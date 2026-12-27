@@ -14,6 +14,7 @@ struct ProductOwnerButton: View {
     @State private var person: EntityPick?
     @State private var picking = false
     @State private var reviewing = false
+    @State private var selected: Set<InventoryEntryCode> = []
     @State private var busy = false
     @State private var receipt: ProductOwnerUndo?
     @State private var message: String?
@@ -26,23 +27,55 @@ struct ProductOwnerButton: View {
             .sheet(isPresented: $picking, onDismiss: { reviewing = person != nil }) {
                 EntityPickerSheet(target: .ledgerParty, scope: .individualOwners) { person = $0.first }
             }
-            .confirmationDialog("Set owner", isPresented: $reviewing, titleVisibility: .visible) {
+            .sheet(isPresented: $reviewing) {
                 if let plan, let person {
-                    if let line = plan.purchaseLine, line.beneficiary == nil {
-                        Button("Count purchase toward \(person.title)") {
-                            Task { await save(plan, person, to: .purchaseLine) }
+                    NavigationStack {
+                        Form {
+                            Section {
+                                Text(reviewMessage(plan))
+                                if let line = plan.purchaseLine, line.beneficiary == nil {
+                                    Button("Count purchase toward \(person.title)") {
+                                        reviewing = false
+                                        Task { await save(plan, person, to: .purchaseLine) }
+                                    }
+                                }
+                            }
+                            if !plan.entries.isEmpty {
+                                Section("Stock only · \(selected.count) of \(plan.entries.count)") {
+                                    ForEach(plan.entries, id: \.id) { entry in
+                                        Toggle(
+                                            isOn: Binding(
+                                                get: { selected.contains(entry.id) },
+                                                set: { include in
+                                                    if include {
+                                                        selected.insert(entry.id)
+                                                    } else {
+                                                        selected.remove(entry.id)
+                                                    }
+                                                }
+                                            )
+                                        ) {
+                                            Text(
+                                                "\(entry.amount.value.formatted()) \(entry.amount.unit) in \(entry.locationName)"
+                                            )
+                                            Text(entry.owner?.name ?? "Household")
+                                        }
+                                    }
+                                    Button("Set selected stock to \(person.title)") {
+                                        reviewing = false
+                                        Task { await save(plan, person, to: .stock) }
+                                    }.disabled(selected.isEmpty)
+                                }
+                            }
+                        }
+                        .formStyle(.grouped)
+                        .navigationTitle("Set owner")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { reviewing = false }
+                            }
                         }
                     }
-                    if !plan.entries.isEmpty {
-                        Button("Set all stock to \(person.title) only") {
-                            Task { await save(plan, person, to: .stock) }
-                        }
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                if let plan {
-                    Text(reviewMessage(plan))
                 }
             }
             if let message {
@@ -80,6 +113,7 @@ struct ProductOwnerButton: View {
                 message = current.purchaseLineReason ?? "Review the owner on the purchase line."
                 return
             }
+            selected = Set(current.entries.map(\.id))
             plan = current
             person = nil
             picking = true
@@ -96,7 +130,10 @@ struct ProductOwnerButton: View {
         do {
             let result = try await appModel.client.setProductOwner(
                 .init(
-                    productId: productID, ownerId: person.id, writeTo: target, fingerprint: plan.fingerprint))
+                    productId: productID, ownerId: person.id, writeTo: target,
+                    entryIds: target == .stock
+                        ? plan.entries.map(\.id).filter { selected.contains($0) } : nil,
+                    fingerprint: plan.fingerprint))
             receipt = result.undo
             message = result.message
             appModel.recordEntityMutation(keys: [.product, .inventory, .purchase, .expense])

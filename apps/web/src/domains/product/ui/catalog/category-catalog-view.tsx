@@ -66,12 +66,14 @@ export function CategoryCatalogView({
     ? findCatalogHomeCategory(cachedHome.categories, categoryId)
     : null;
 
+  // The detail page already has the complete children relation.
   const canHaveSubcategories =
-    subtreeProductCount !== undefined
+    surface === "list" &&
+    (subtreeProductCount !== undefined
       ? (groupOnly && subtreeProductCount > 0) ||
         (catalogQuery.isSuccess &&
           subtreeProductCount > catalogQuery.data.productCount)
-      : cachedNode === null && (groupOnly || catalogQuery.isSuccess);
+      : cachedNode === null && (groupOnly || catalogQuery.isSuccess));
 
   const homeQuery = useQuery({
     ...productOperations.catalogHome.queryOptions(),
@@ -79,11 +81,12 @@ export function CategoryCatalogView({
   });
 
   const subcategories = useMemo(() => {
+    if (surface === "detail") return [];
     const categories = homeQuery.data?.categories ?? cachedHome?.categories;
     if (!categories) return [];
     const node = findCatalogHomeCategory(categories, categoryId);
     return node ? nonEmptyCatalogCategories(node.children) : [];
-  }, [cachedHome?.categories, categoryId, homeQuery.data?.categories]);
+  }, [cachedHome?.categories, categoryId, homeQuery.data?.categories, surface]);
 
   const preview = useEntityPreview("product", {
     responsiveInspector: true,
@@ -141,6 +144,7 @@ export function CategoryCatalogView({
     );
   }
 
+  if (surface === "detail") return null;
   if (canHaveSubcategories && homeQuery.isPending) {
     return <CatalogLoading surface={surface} />;
   }

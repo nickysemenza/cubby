@@ -168,6 +168,25 @@ function useLinkArtistsAction(): EntityActionHandles {
   };
 
   return {
+    availability: ({ rows }: EntityActionResolutionContext) => {
+      const row = singleRow(rows);
+      if (!row) return { status: "hidden" };
+      const feature =
+        productDetailOut.shape.fields.shape.categoryFeature.safeParse(
+          "fields" in row &&
+            row.fields &&
+            typeof row.fields === "object" &&
+            "categoryFeature" in row.fields
+            ? row.fields.categoryFeature
+            : undefined,
+        );
+      return (feature.success && fieldValueOf(feature.data) === "music") ||
+        ("linkedArtists" in row &&
+          Array.isArray(row.linkedArtists) &&
+          row.linkedArtists.length > 0)
+        ? { status: "available" }
+        : { status: "hidden" };
+    },
     run: async (rows) => {
       const row = singleRow(rows);
       return { success: row !== undefined && stage(row) };

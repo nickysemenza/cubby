@@ -269,6 +269,7 @@ function declaredSections<E extends GenericDetailEntity>(
             title: section.title,
             pairs: "one-row",
             workbench: true,
+            createWhenEmpty: plan.seed !== null,
             headerAction: (
               <RelationSectionActions
                 plan={plan}
@@ -857,8 +858,6 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     ...(toolSection ? [toolSection] : []),
     ...(map ? [map] : []),
     ...sections.filter((section) => !leadingIds.has(section.id)),
-    ...(provenanceSection ? [provenanceSection] : []),
-    operatorSection,
   ];
   return (
     <FactsAddProvider onAdd={onEdit}>
@@ -933,6 +932,14 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               activity={!timeline}
               includeNeeds={page}
               onOpenTrace={provenanceSection ? onOpenTrace : undefined}
+              diagnostics={
+                <>
+                  {provenanceSection ? (
+                    <div id="provenance">{provenanceSection.content}</div>
+                  ) : null}
+                  <div id="operator">{operatorSection.content}</div>
+                </>
+              }
             />
           }
           activity={
@@ -1052,12 +1059,20 @@ function DomainSummary<E extends GenericDetailEntity>({
     onOpenFullRecord,
     fullRecordLinks,
   };
-  return Specialized ? (
+  const content = Specialized ? (
     <Suspense fallback={<BandPending />}>
       {/* oxlint-disable-next-line react/static-components -- stable component from the registry */}
       <Specialized {...props} />
     </Suspense>
   ) : null;
+  // The standard workflow already presents the ingredients and method.
+  return entity === "recipe" ? (
+    <Disclosure keepFolded summary="Cooking, prep and formula views">
+      {content}
+    </Disclosure>
+  ) : (
+    content
+  );
 }
 
 /**
@@ -1277,7 +1292,14 @@ function FullEntityDetail<E extends GenericDetailEntity>({
                   emoji={emoji}
                 />
               )}
-              <span className="min-w-0">{title}</span>
+              <span
+                className={
+                  entity === "product" ? "line-clamp-2 min-w-0" : "min-w-0"
+                }
+                title={title}
+              >
+                {title}
+              </span>
             </span>
           }
           rawData={record}

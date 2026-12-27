@@ -36,13 +36,15 @@ const sellerRow = z.object({
   count: z.coerce.number(),
   sellerCount: z.coerce.number(),
   lastPurchase: z.string().nullable(),
+  purchaseId: z.string(),
+  orderId: z.string().nullable(),
   sellerCodes: z.array(z.string()),
 });
 
 /** Reports can be the only read on native. Resolve the same covers used by web pills. */
 async function withCovers<Row extends { id: string }>(
   db: Database,
-  entityKind: "location" | "vendor",
+  entityKind: "location" | "vendor" | "purchase",
   rows: Row[],
 ) {
   if (!rows.length) return [];
@@ -66,7 +68,9 @@ export async function productSellersReport(
     sql`
     SELECT v."shortcode" AS id, v."name", count(DISTINCT p."id")::int AS count, count(*) OVER ()::int AS "sellerCount",
       array_agg(v."shortcode") OVER (ORDER BY v."shortcode" ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS "sellerCodes",
-      max(p."date")::text AS "lastPurchase"
+      max(p."date")::text AS "lastPurchase",
+      (array_agg(p."shortcode" ORDER BY p."date" DESC NULLS LAST, p."id"))[1] AS "purchaseId",
+      (array_agg(p."orderId" ORDER BY p."date" DESC NULLS LAST, p."id"))[1] AS "orderId"
     FROM (${productSellerPurchasesSql}) acquisition
     JOIN "Purchase" p ON p."id" = acquisition."purchaseId"
     JOIN "Vendor" v ON v."id" = acquisition.seller
@@ -77,7 +81,20 @@ export async function productSellersReport(
   `,
     "objects",
   );
-  const rows = await withCovers(db, "vendor", z.array(sellerRow).parse(result));
+  const sellers = z.array(sellerRow).parse(result);
+  const [rows, orders] = await Promise.all([
+    withCovers(db, "vendor", sellers),
+    withCovers(
+      db,
+      "purchase",
+      sellers.map((seller) => ({
+        id: seller.purchaseId,
+        title: seller.orderId
+          ? `Order ${seller.orderId}`
+          : `Purchase from ${seller.name}`,
+      })),
+    ),
+  ]);
   return [
     {
       kind: "records",
@@ -107,6 +124,20 @@ export async function productSellersReport(
         : undefined,
       empty: "No acquisition sellers recorded.",
     },
+    ...(orders.length
+      ? [
+          {
+            kind: "records" as const,
+            title: "Latest purchase from each seller",
+            rows: orders.map((order) => ({
+              ...order,
+              entity: "purchase",
+              trailing: null,
+            })),
+            empty: "No purchases recorded.",
+          },
+        ]
+      : []),
   ];
 }
 

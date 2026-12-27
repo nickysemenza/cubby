@@ -589,6 +589,7 @@ struct EntityDetailContent: View {
     @State private var activityLoaded = false
     @State private var loadingOlderActivity = false
     @State private var trace: RecordTraceModel?
+    @State private var diagnosticsExpanded = false
     @State private var rawExpanded = false
     @State private var openEvidence: Set<String> = []
     @State private var moreDetailsExpanded = false
@@ -670,7 +671,6 @@ struct EntityDetailContent: View {
                     } else {
                         Form {
                             propertySections(anchored: false)
-                            propertiesFoot
                         }
                         .formStyle(.grouped)
                         .navigationLinkIndicatorVisibility(.hidden)
@@ -815,6 +815,11 @@ struct EntityDetailContent: View {
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity, alignment: .top)
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+        .onChange(of: initialSectionID, initial: true) { _, id in
+            if let id, [DetailBandID.trace, "operator", "provenance", "raw-record"].contains(id) {
+                diagnosticsExpanded = true
+            }
+        }
         .modifier(
             DetailContentsNavigation(entries: contentsEntries(bands), initialSectionID: initialSectionID))
     }
@@ -829,10 +834,8 @@ struct EntityDetailContent: View {
             }
             if checklist {
                 moreDetails
-                propertiesFoot
             } else if !usesInspector {
                 propertySections(anchored: true)
-                propertiesFoot
             }
             ForEach(bands.prose + bands.standalone) { section in
                 declared(section).detailContentsAnchor(section.id)
@@ -857,16 +860,6 @@ struct EntityDetailContent: View {
                 }
                 .detailContentsAnchor(DetailBandID.evidence)
             }
-            if shouldShowTrace {
-                DetailTraceSection(model: trace) {
-                    await loadTrace(replacing: false)
-                }
-                .detailContentsAnchor(DetailBandID.trace)
-            }
-            if EntityProvenanceModel.applies(to: descriptor.key) {
-                EntityProvenanceSection(descriptor: descriptor, subject: subject)
-                    .detailContentsAnchor("provenance")
-            }
             if shouldShowActivity {
                 Section {
                     if let activityError {
@@ -884,13 +877,32 @@ struct EntityDetailContent: View {
                 }
                 .detailContentsAnchor(DetailBandID.activity)
             }
-            if developerOverlays {
-                OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
-                    .detailContentsAnchor("operator")
-                DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
-                    RawRecordDisclosure(raw: row.raw)
+            Section {
+                DisclosureGroup("How Cubby knows this", isExpanded: $diagnosticsExpanded) {
+                    DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                    DetailSystemGroup(descriptor: descriptor, row: row)
                 }
-                .detailContentsAnchor("raw-record")
+            }
+            .detailContentsAnchor("diagnostics")
+            if diagnosticsExpanded {
+                if shouldShowTrace {
+                    DetailTraceSection(model: trace) {
+                        await loadTrace(replacing: false)
+                    }
+                    .detailContentsAnchor(DetailBandID.trace)
+                }
+                if EntityProvenanceModel.applies(to: descriptor.key) {
+                    EntityProvenanceSection(descriptor: descriptor, subject: subject)
+                        .detailContentsAnchor("provenance")
+                }
+                if developerOverlays {
+                    OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
+                        .detailContentsAnchor("operator")
+                    DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
+                        RawRecordDisclosure(raw: row.raw)
+                    }
+                    .detailContentsAnchor("raw-record")
+                }
             }
         }
     }
@@ -973,14 +985,6 @@ struct EntityDetailContent: View {
     }
 
     static let moreDetailsID = "properties"
-
-    /// Closes Properties: the quality score opening its checks, then the closed System group.
-    private var propertiesFoot: some View {
-        Section {
-            DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
-            DetailSystemGroup(descriptor: descriptor, row: row)
-        }
-    }
 
     /// A record handoff declared for `section`: one inline web row in that section.
     @ViewBuilder private func sectionHandoffs(_ section: DetailSection) -> some View {
@@ -1139,13 +1143,14 @@ struct EntityDetailContent: View {
         if !visibleEvidence(bands).isEmpty {
             entries.append(.init(id: DetailBandID.evidence, title: "Evidence", group: "Record"))
         }
-        if shouldShowTrace {
+        entries.append(.init(id: "diagnostics", title: "How Cubby knows this", group: "Record"))
+        if diagnosticsExpanded && shouldShowTrace {
             entries.append(.init(id: DetailBandID.trace, title: "Trace", group: "Record"))
         }
         if shouldShowActivity {
             entries.append(.init(id: DetailBandID.activity, title: "Activity", group: "Record"))
         }
-        if developerOverlays {
+        if diagnosticsExpanded && developerOverlays {
             entries.append(.init(id: "raw-record", title: "Raw record", group: "Provenance"))
         }
         return entries

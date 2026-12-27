@@ -361,7 +361,10 @@ afterEach(() => {
 
 it("opens telemetry from the run overview in one record workspace", async () => {
   registerFeaturePluginLoader();
-  await preloadEntityWebPlugin("run");
+  await Promise.all([
+    preloadEntityWebPlugin("run"),
+    preloadEntityWebPlugin("email"),
+  ]);
   const view = render(<GenericEntityDetail entity="run" record={runRecord} />, {
     wrapper: harness.wrapper,
   });

@@ -228,7 +228,7 @@ function readProductStockSummary(blocks: EntityReportOut["blocks"]) {
   return { units, place: places[0], placeCount, isService };
 }
 
-function ReportFigure({
+export function ReportFigure({
   id,
   slot,
   slots,
@@ -245,6 +245,9 @@ function ReportFigure({
   if (slot.slot === "product.sellers" && report && part === "context") {
     const block = report.blocks.find((item) => item.kind === "records");
     const seller = block?.rows[0];
+    const order = report.blocks
+      .flatMap((item) => (item.kind === "records" ? item.rows : []))
+      .find((row) => row.entity === "purchase");
     if (seller?.id)
       return (
         <span className="inline-flex flex-wrap items-center gap-x-1.5">
@@ -256,6 +259,16 @@ function ReportFigure({
               seller.imageUrl ? { url: seller.imageUrl } : undefined
             }
           />
+          {order?.id ? (
+            <EntityRefLink
+              entity="purchase"
+              id={order.id}
+              name={order.title}
+              displayImage={
+                order.imageUrl ? { url: order.imageUrl } : undefined
+              }
+            />
+          ) : null}
           {seller.time ? (
             <span>
               Last bought <ReportTimeDisplay time={seller.time} />
@@ -268,9 +281,6 @@ function ReportFigure({
     const stock = readProductStockSummary(report.blocks);
     const place = stock.place?.id ? (
       <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
-        {stock.place.lines?.[0]?.text ? (
-          <span>{stock.place.lines[0].text} ›</span>
-        ) : null}
         <EntityRefLink
           entity="location"
           id={stock.place.id}
@@ -279,6 +289,9 @@ function ReportFigure({
             stock.place.imageUrl ? { url: stock.place.imageUrl } : undefined
           }
         />
+        {stock.place.lines?.[0]?.text ? (
+          <span>in {stock.place.lines[0].text}</span>
+        ) : null}
         {stock.placeCount > 1 ? `+${stock.placeCount - 1} more` : null}
       </span>
     ) : null;
@@ -371,7 +384,7 @@ function useGlanceRecords(
   };
 }
 
-function RecordsFigure({
+export function RecordsFigure({
   entity,
   id,
   slot,
@@ -390,11 +403,24 @@ function RecordsFigure({
     ) : (
       formatCount(total)
     );
-  const names =
-    query.data?.items.slice(0, 2).map((item) => item.target.label) ?? [];
-  if (names.length === 0) return null;
-  const more = total - names.length;
-  return `${names.join(" · ")}${more > 0 ? ` · +${formatCount(more)}` : ""}`;
+  const records = query.data?.items.slice(0, 2) ?? [];
+  if (!records.length) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {records.map(({ target }) => (
+        <EntityRefLink
+          key={target.entityId}
+          entity={target.entityKind}
+          id={target.entityId}
+          name={target.label}
+          displayImage={target.image}
+        />
+      ))}
+      {total > records.length
+        ? `+${formatCount(total - records.length)}`
+        : null}
+    </span>
+  );
 }
 
 function useGlanceSpend(

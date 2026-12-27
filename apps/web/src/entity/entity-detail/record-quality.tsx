@@ -338,7 +338,7 @@ function AssessedRecordQuality({
   );
 }
 
-export function useQualityTally() {
+function useQualityTally() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
   return {

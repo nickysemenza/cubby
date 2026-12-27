@@ -16,12 +16,6 @@ import {
 } from "~/lib/hooks/use-overflow-fade";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "~/ui/primitives/dropdown-menu";
 import { Kbd } from "~/ui/primitives/kbd";
 
 import { SectionIndexRegistryContext } from "./detail-section-state";
@@ -314,6 +308,30 @@ interface DossierTab {
   secondary?: boolean;
 }
 
+function longSections(
+  sections: readonly IndexedSection[],
+  sectionStates: ReturnType<typeof useIndexedSections>["sectionStates"],
+  hasActivity: boolean,
+) {
+  // Overview, Activity and All count toward the five-tab limit. Keep
+  // additional lists in the document so links and browser find still work.
+  return sections
+    .filter((section) => {
+      const count =
+        section.count ??
+        sectionStates.get(section.id)?.count ??
+        section.knownCount;
+      return (
+        section.mountWhenVisible ||
+        (!section.bare &&
+          !section.overview &&
+          !section.empty &&
+          (count ?? 0) > 5)
+      );
+    })
+    .slice(0, hasActivity ? 2 : 3);
+}
+
 function dossierTabs(
   sections: readonly IndexedSection[],
   primary: IndexedSection | undefined,
@@ -343,23 +361,6 @@ function dossierTabs(
   ];
 }
 
-/** Reserve space for Overview, the selected section and All at every width. */
-function foldTabs(tabs: readonly DossierTab[], active: string) {
-  const strip: DossierTab[] = [];
-  const folded: DossierTab[] = [];
-  const pinned = new Set([OVERVIEW, active, ALL]);
-  let room = 5 - pinned.size;
-  for (const tab of tabs) {
-    if (pinned.has(tab.id)) strip.push(tab);
-    else if (!tab.secondary && tab.count !== 0 && room > 0) {
-      strip.push(tab);
-      room--;
-    } else folded.push(tab);
-  }
-  const all = strip.at(-1)?.id === ALL ? strip.pop() : undefined;
-  return { strip, folded, all };
-}
-
 function TabCount({ count }: { count: number | undefined }) {
   if (count === undefined) return null;
   return (
@@ -372,8 +373,7 @@ function TabCount({ count }: { count: number | undefined }) {
 /**
  * Counted tabs over the dossier's bands: Overview (figures, Needs you and the
  * fact bands), one tab per declared band with its live count, Activity, and
- * All — the whole stacked dossier, so ⌘F reaches every band. Empty band tabs
- * past the first two wait under More. Switching is instant and keeps every
+ * All — the whole stacked dossier, so ⌘F reaches every band. Switching keeps every
  * band mounted, so counts stay live.
  */
 function DossierTabs({
@@ -437,7 +437,6 @@ function DossierTabs({
     }
   }, [active]);
   useOverflowFade(navRef);
-  const { strip, folded, all } = foldTabs(tabs, active);
   const tabButton = (tab: DossierTab) => (
     <button
       key={tab.id}
@@ -459,36 +458,8 @@ function DossierTabs({
       className="flex min-w-0"
     >
       <div ref={navRef} className={cn("record-tabs", OVERFLOW_FADE_X)}>
-        {strip.map(tabButton)}
-        {all ? tabButton(all) : null}
+        {tabs.map(tabButton)}
       </div>
-      {folded.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            data-dossier-more=""
-            aria-label={`More sections, ${formatCount(folded.length)} more`}
-            className="record-tab"
-          >
-            More
-            <span aria-hidden className="record-tab-caret">
-              ▾
-            </span>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-44">
-            {folded.map((tab) => (
-              <DropdownMenuItem
-                key={tab.id}
-                data-dossier-folded-tab={tab.id}
-                onClick={() => onSelect(tab.id)}
-                className="justify-between gap-4 text-sm"
-              >
-                {tab.label}
-                <TabCount count={tab.count} />
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
     </nav>
   );
 }
@@ -566,20 +537,16 @@ export function RecordWorkspace({
   const titleGone = useTitleGone(titleRef, keys && !hosted);
   const bands = [...leadingSections, ...facts, ...sections];
   const current = bands.find((section) => section.id === activeId)?.title;
-  // Untitled and primary domain slot bands stay on Overview; relation and
-  // secondary bands get counted tabs.
-  const tabbed = sections.filter(
-    (section) => !section.bare && !section.overview,
-  );
+  const tabbed = longSections(sections, sectionStates, activity != null);
   const overviewBands = [
     ...leadingSections,
     ...facts,
-    ...sections.filter((section) => section.bare || section.overview),
+    ...sections.filter((section) => !tabbed.includes(section)),
   ];
   const bandKey = [...overviewBands, ...tabbed]
     .map(
       (section) =>
-        `${section.id}:${section.anchor ?? ""}:${section.overview ? "overview" : "tab"}`,
+        `${section.id}:${section.anchor ?? ""}:${tabbed.includes(section) ? "tab" : "overview"}`,
     )
     .join(",");
   const primary =

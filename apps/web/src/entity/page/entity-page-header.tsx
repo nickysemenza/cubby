@@ -31,7 +31,6 @@ import { readPathValue } from "~/entity/read-path";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { IconTile } from "~/ui/domain/icon-tile";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import {
@@ -234,18 +233,6 @@ function DetailBreadcrumb({
             </li>
           );
         })}
-        {heroNo && (
-          <li
-            aria-current="page"
-            className="inline-flex items-center gap-x-1 max-md:hidden"
-          >
-            <Separator />
-            <CopyableShortcode
-              code={heroNo}
-              className="min-h-11 font-mono text-muted-foreground md:min-h-0"
-            />
-          </li>
-        )}
       </ol>
     </nav>
   );
@@ -375,14 +362,8 @@ export function RecordTitleBar({
         <div className="record-identity-details min-w-0 flex-1 basis-64 space-y-0.5">
           <div className="record-identity-name flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <RecordTitle className="record-identity-title">{title}</RecordTitle>
-            {heroNo || status ? (
+            {status ? (
               <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-                {heroNo ? (
-                  <CopyableShortcode
-                    code={heroNo}
-                    className="record-identity-code relative min-h-(--pill-height) rounded-full bg-muted px-2 font-mono text-muted-foreground max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-2.5 max-md:after:content-[''] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:content-['']"
-                  />
-                ) : null}
                 {status}
               </div>
             ) : null}

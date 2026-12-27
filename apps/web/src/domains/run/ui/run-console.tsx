@@ -35,7 +35,6 @@ import {
 import { AgentTranscript, type TraceFilter } from "./agent-transcript";
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
 import { MemberSessionPanel } from "./member-session-panel";
-import { PhotoImportRunView } from "./photo-run-detail";
 import { ResearchPickupControls } from "./research-pickup-controls";
 import { RunActivity } from "./run-activity";
 import { useRunConsoleData } from "./run-console-shared";
@@ -586,7 +585,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
           >
             {isMemberSession ? <MemberSessionPanel code={record.id} /> : null}
 
-            {isPhotoRun ? <PhotoImportRunView run={run} /> : null}
+            {/* The photo-batch section owns the live editor and its drafts. */}
 
             {isOwnedAiWork ? <RunEvaluations record={record} /> : null}
 

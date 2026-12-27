@@ -28,6 +28,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 
 import { DetailActionProvider } from "./detail-action-bar";
 import { CompactSummaryReport } from "./detail-summary";
+import { RecordsFigure, ReportFigure } from "./record-signals";
 import { EntityReportSlot, ReportDetailActions } from "./report-slot";
 
 installFeatures();
@@ -102,6 +103,124 @@ async function choose(name: string, option: string) {
 }
 
 describe("EntityReportSlot records", () => {
+  it("retains a named connection's link and cover in any records cell", async () => {
+    const cover = "https://example.org/cover.jpg";
+    const source = {
+      entityKind: "location",
+      entityId: "LOC-4K7M",
+      label: "Shelf",
+    };
+    const target = {
+      entityKind: "product",
+      entityId: "PRD-4K7M",
+      label: "Ceramic pot",
+      image: { url: cover },
+    };
+    restoreDispatch();
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation !== "entity.connectedRecords")
+        throw new Error(operation);
+      return {
+        ok: true,
+        data: {
+          targetEntity: "product",
+          totalCount: 1,
+          items: [{ target, paths: [[source, target]], shortestHops: 1 }],
+        },
+      };
+    });
+    render(
+      <RecordsFigure
+        entity="location"
+        id={source.entityId}
+        slot={{
+          kind: "records",
+          id: "contents",
+          title: "Contents",
+          viewKey: "contents",
+        }}
+        part="context"
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const link = await screen.findByRole("link", { name: target.label });
+    expect(link.getAttribute("href")).toContain(target.entityId);
+    expect(link.querySelector("[data-entity-pill] img")).toHaveAttribute(
+      "src",
+      cover,
+    );
+  });
+
+  it("keeps named places, sellers and orders as links with their own cover in the overview", async () => {
+    const cover =
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    const records = [
+      { entity: "location", id: "LOC-4K7M", title: "Storage bin" },
+      { entity: "vendor", id: "VEN-4K7M", title: "Test shop" },
+      { entity: "purchase", id: "PUR-4K7M", title: "Order 123" },
+    ];
+    const slots = ["product.stock-summary", "product.sellers"] as const;
+    restoreDispatch();
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation !== "entityReport.getMany") throw new Error(operation);
+      return {
+        ok: true,
+        data: {
+          reports: slots.map((slot, i) => ({
+            slot,
+            report: {
+              blocks: [
+                ...(i === 0
+                  ? [
+                      {
+                        kind: "stats",
+                        figures: [
+                          { label: "Stock", value: 1, format: "count" },
+                        ],
+                      },
+                    ]
+                  : []),
+                ...(i === 0 ? records.slice(0, 1) : records.slice(1)).map(
+                  (record) => ({
+                    kind: "records",
+                    rows: [{ ...record, imageUrl: cover, trailing: null }],
+                    empty: "None",
+                  }),
+                ),
+              ],
+            },
+          })),
+        },
+      };
+    });
+    const { container } = render(
+      <>
+        {slots.map((slot, i) => (
+          <ReportFigure
+            key={slot}
+            id="PRD-4K7M"
+            slot={{
+              kind: "report",
+              slot,
+              id: i === 0 ? "stock" : "bought-from",
+              title: "Test",
+            }}
+            slots={[...slots]}
+            part="context"
+          />
+        ))}
+      </>,
+      { wrapper: harness.wrapper },
+    );
+    for (const record of records) {
+      const link = await screen.findByRole("link", { name: record.title });
+      expect(link.getAttribute("href")).toContain(record.id);
+      expect(
+        container.querySelector(`a[href$="/${record.id}"] img[src="${cover}"]`),
+      ).not.toBeNull();
+    }
+  });
+
   it("batches summary target, path and line covers through the shared media resolver", async () => {
     const cover =
       "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";

@@ -13,7 +13,7 @@ import {
 } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -29,6 +29,7 @@ import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
+import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   AttributeIcon,
@@ -49,7 +50,6 @@ import {
   QualityResult,
   QualityTally,
   useQualityAssessment,
-  useQualityTally,
 } from "./record-quality";
 import { RecordConnectedPills } from "./record-relations";
 import { declaredNeedsOf, useNeedsYou } from "./record-signals";
@@ -537,7 +537,7 @@ function TechnicalFacts<E extends GenericDetailEntity>({
     {
       label: "ID",
       icon: <AttributeIcon name="identifier" />,
-      value: record.id,
+      value: <CopyableShortcode code={record.id} />,
       className: "font-mono tabular-nums",
     },
     {
@@ -572,6 +572,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   record,
   activity = true,
   includeNeeds = false,
+  diagnostics,
   onOpenTrace,
 }: {
   entity: E;
@@ -580,6 +581,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   activity?: boolean;
   /** True on full dossier pages, where the rail leads with Needs you. */
   includeNeeds?: boolean;
+  diagnostics?: ReactNode;
   /** Opens the record's Trace lens from the rail strip. */
   onOpenTrace?: () => void;
 }) {
@@ -598,6 +600,20 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   const alert =
     recordStateOf(queryClient, entity, record)?.failed === true ||
     needs.error != null;
+  const [open, setOpen] = useState(alert);
+  useEffect(() => {
+    const reveal = () => {
+      const id = window.location.hash.slice(1);
+      if (id !== "operator" && id !== "provenance") return;
+      setOpen(true);
+      requestAnimationFrame(() =>
+        document.getElementById(id)?.scrollIntoView(),
+      );
+    };
+    reveal();
+    window.addEventListener("hashchange", reveal);
+    return () => window.removeEventListener("hashchange", reveal);
+  }, []);
   return (
     <div
       data-machinery-column
@@ -608,14 +624,18 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
       <RecordConnectedPills entity={entity} recordId={record.id} />
       <div data-record-machinery-disclosure className="min-w-0">
         <Disclosure
-          defaultOpen={alert}
+          trace
+          open={open}
+          onOpenChange={setOpen}
           summary={
             <span className="text-xs font-semibold">How Cubby knows this</span>
           }
         >
           <div className="grid min-w-0 gap-4 pt-2">
             <RailState entity={entity} record={record} />
+            <QualityTally />
             <QualityBreakdown />
+            {diagnostics}
             <RecordProvenance entity={entity} record={record} />
             <RecordTraceStrip
               entity={entity}
@@ -655,9 +675,8 @@ export function RecordMachineryStrip<E extends GenericDetailEntity>({
   record: DetailRecordOf<E>;
 }) {
   const queryClient = useQueryClient();
-  const tally = useQualityTally();
   const declared = recordStateOf(queryClient, entity, record);
-  if (!declared && !tally) return null;
+  if (!declared) return null;
   return (
     <div
       data-machinery-strip
@@ -670,11 +689,6 @@ export function RecordMachineryStrip<E extends GenericDetailEntity>({
           wait={declared.wait}
           stalled={declared.stalled}
         />
-      ) : null}
-      {tally ? (
-        <span className="ms-auto">
-          <QualityTally />
-        </span>
       ) : null}
     </div>
   );

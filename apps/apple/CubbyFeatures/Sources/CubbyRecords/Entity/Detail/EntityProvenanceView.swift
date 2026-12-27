@@ -26,7 +26,7 @@ struct EntityProvenanceSection: View {
                     LoadingIndicator(label: "Loading provenance")
                 }
             } label: {
-                Text("How Cubby knows this")
+                Text("Sources and provenance")
             }
             .accessibilityIdentifier("detail.provenance.disclosure")
 

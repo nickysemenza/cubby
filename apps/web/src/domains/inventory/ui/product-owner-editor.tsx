@@ -172,7 +172,9 @@ function OwnerForm({
       ) : null}
       {picked && target?.writeTo === "stock" && current.entries.length > 1 ? (
         <fieldset className="grid gap-1.5 text-sm">
-          <legend className="mb-1 text-muted-foreground">Which ones?</legend>
+          <legend className="mb-1 text-muted-foreground">
+            Which ones? {chosen.length} of {current.entries.length}
+          </legend>
           {current.entries.map((entry) => (
             <label key={entry.id} className="flex items-start gap-2">
               <Checkbox

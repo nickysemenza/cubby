@@ -18,6 +18,10 @@ import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-par
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import {
+  productSellersReport,
+  productStockSummary,
+} from "~/server/generic/entity-report/repo/summary";
+import {
   createLocationFixture,
   createProductFixture,
   makeExpenseInput,
@@ -93,6 +97,7 @@ describe("a product's owner", () => {
     return {
       productId,
       code: product.id,
+      order: purchase.shortcode,
       line,
       plan: () => readProductOwnerPlan(ctx.db, productId),
       owners: async () =>
@@ -103,6 +108,34 @@ describe("a product's owner", () => {
         (await readExpenseById(ctx.db, line.entityId)).beneficiaries,
     };
   };
+
+  it("preserves the seller, purchase and storage identities on a bought product", async () => {
+    const subject = await bought("Shelved", null);
+    const sellers = await productSellersReport(ctx.db, subject.productId);
+    expect(sellers).toMatchObject([
+      {
+        kind: "records",
+        rows: [
+          { entity: "vendor", id: expect.any(String), title: "Shelved vendor" },
+        ],
+      },
+      { kind: "records", rows: [{ entity: "purchase", id: subject.order }] },
+    ]);
+    const stock = await productStockSummary(
+      ctx.db,
+      subject.code,
+      subject.productId,
+    );
+    expect(stock.find((block) => block.kind === "records")?.rows).toMatchObject(
+      [
+        {
+          entity: "location",
+          id: expect.any(String),
+          title: "Shelved shelf 0",
+        },
+      ],
+    );
+  });
 
   it("records the owner on the purchase line, and undo restores the exact shares", async () => {
     const ownerId = await person("Synthetic owner");

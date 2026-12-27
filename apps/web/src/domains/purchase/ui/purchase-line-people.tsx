@@ -165,6 +165,21 @@ function PeopleDialog({
               onPick={setPicked}
             />
           ) : null}
+          {open.length > 1 ? (
+            <label className="flex min-h-9 items-center gap-2 text-sm font-medium">
+              <Checkbox
+                checked={chosen.length === open.length}
+                onCheckedChange={(all) =>
+                  setSelected(
+                    new Set(all ? open.map((line) => line.expenseId) : []),
+                  )
+                }
+              />
+              {open.length === lines.length
+                ? "Everything here"
+                : "All unassigned lines"}
+            </label>
+          ) : null}
           <ul className="divide-y divide-hairline-soft">
             {lines.map((line) => (
               <LineRow

@@ -1,5 +1,7 @@
+import { productDetailOut } from "@cubby/schemas/entities/product";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
@@ -61,6 +63,27 @@ export function useAddToInventoryAction(): EntityActionHandles {
   );
 
   return {
+    availability: ({ rows }) => {
+      for (const row of rows) {
+        if (
+          !("fields" in row) ||
+          !row.fields ||
+          typeof row.fields !== "object" ||
+          !("categoryFeature" in row.fields)
+        )
+          continue;
+        const feature =
+          productDetailOut.shape.fields.shape.categoryFeature.safeParse(
+            row.fields.categoryFeature,
+          );
+        if (
+          feature.success &&
+          isServiceProductFeature(fieldValueOf(feature.data))
+        )
+          return { status: "hidden" };
+      }
+      return { status: "available" };
+    },
     run,
     rowMenuItem: (row) => (
       <VerbMenuItem

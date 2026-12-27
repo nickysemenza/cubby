@@ -133,10 +133,11 @@ private struct ReportSlotContent: View {
             if let presentation = model.presentation {
                 if glance != nil {
                     if let figure = presentation.glance {
-                        GlanceFigure(figure: figure.figure, context: figure.context)
-                        if host?.entity == .product,
-                            glance?.cellID == "stock" || glance?.cellID == "bought-from"
-                        {
+                        let linked =
+                            host?.entity == .product
+                            && (glance?.cellID == "stock" || glance?.cellID == "bought-from")
+                        GlanceFigure(figure: figure.figure, context: linked ? nil : figure.context)
+                        if linked {
                             ForEach(Array(presentation.blocks.enumerated()), id: \.offset) { _, block in
                                 if case .records(let records) = block {
                                     ForEach(records.rows) { row in
@@ -146,6 +147,9 @@ private struct ReportSlotContent: View {
                                                     entity: entity, id: id, title: row.title,
                                                     imageURL: row.imageURL),
                                                 style: .chip)
+                                            if entity == .location, let path = row.lines.first?.text {
+                                                Text("in \(path)").font(.caption).foregroundStyle(.secondary)
+                                            }
                                         }
                                     }
                                 }
