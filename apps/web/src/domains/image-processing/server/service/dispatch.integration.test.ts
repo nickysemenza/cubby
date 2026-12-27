@@ -15,6 +15,7 @@ import {
   createImageProcessingJobs,
   createTransparentDerivativeAndJob,
   readClaimedImageRequester,
+  recordCloudImageProviderRequest,
   retryImageProcessingNow,
 } from "~/domains/image-processing/server/repo/image-processing";
 import {
@@ -175,7 +176,9 @@ describe("cloud image drain", () => {
     await seedPhotoRunMember();
     const owner = await photoRun();
     const consumer = await photoRun();
-    const [exclusive, shared, rescheduled] = await queue(3, { runId: owner });
+    const [exclusive, shared, rescheduled, paid] = await queue(4, {
+      runId: owner,
+    });
     const q = getDb(ctx.db);
     const [ownerRow] = await q
       .select({ shortcode: run.shortcode })
@@ -189,6 +192,11 @@ describe("cloud image drain", () => {
       });
     const exclusiveLease = (await claim(exclusive!))!;
     const sharedLease = (await claim(shared!))!;
+    const sent = (await claim(paid!))!;
+    await recordCloudImageProviderRequest(ctx.db, {
+      receiptId: sent.receiptId,
+      attemptId: sent.attemptId,
+    });
     await q.insert(photoRunImage).values({
       runId: consumer,
       imageId: sharedLease.imageId,
@@ -200,6 +208,18 @@ describe("cloud image drain", () => {
       key: "test/synthetic-transparent.png",
       runId: owner,
     }))!;
+    const catalog = (await createTransparentDerivativeAndJob(ctx.db, {
+      imageId: sharedLease.imageId,
+      sourceContentHash: hash,
+      key: "test/catalog.png",
+      runId: owner,
+    }))!;
+    const reuse = await createTransparentDerivativeAndJob(ctx.db, {
+      imageId: sharedLease.imageId,
+      sourceContentHash: hash,
+      key: "test/catalog.png",
+    });
+    expect(reuse?.jobId).toBe(catalog.jobId);
     const rows = (ids: ImageJobId[]) =>
       q
         .select()
@@ -210,6 +230,10 @@ describe("cloud image drain", () => {
       runPublicId: ownerRow!.shortcode,
       action: "cancel",
     });
+    expect(await rows([catalog.jobId])).toMatchObject([
+      { state: "pending", runId: null },
+    ]);
+    await expect(assertImageLeaseHeld(ctx.db, sent)).resolves.toBeUndefined();
     const stopped = await rows([exclusive!, derivative.jobId, rescheduled!]);
     expect(stopped).toHaveLength(3);
     for (const job of stopped)

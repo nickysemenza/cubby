@@ -157,10 +157,27 @@ it("uploads the first batch from a device-free member session, preserves EXIF an
   expect((await call("create_run", input)).structuredContent).toEqual({
     runId,
   });
-  const items = [
-    file,
-    ...[1, 2].map((i) => ({ ...file, clientId: `photo-${i}` })),
+  const files = [
+    photo,
+    Buffer.concat([photo, Buffer.from([1])]),
+    Buffer.concat([photo, Buffer.from([2])]),
   ];
+  const items = files.map((bytes, i) => ({
+    ...file,
+    clientId: i ? `photo-${i}` : file.clientId,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }));
+  const duplicate = { ...file, clientId: "duplicate" };
+  expect(
+    (
+      await call("stage_upload", {
+        runId,
+        clientBatchId,
+        items: [file, duplicate],
+      })
+    ).isError,
+  ).toBe(true);
   const stageInput = { runId, clientBatchId, items };
   const stage = await call("stage_upload", stageInput);
   expect(stage.isError ? stage.content : null).toBeNull();
@@ -170,20 +187,24 @@ it("uploads the first batch from a device-free member session, preserves EXIF an
   expect((await call("stage_upload", stageInput)).structuredContent).toEqual(
     staged,
   );
+  expect(
+    (await call("stage_upload", { runId, clientBatchId, items: [duplicate] }))
+      .isError,
+  ).toBe(true);
   const uploaded = await Promise.all(
     staged.items.map(async (item, position) => {
       if (item.kind !== "upload") throw new Error("Expected a new upload URL");
       const put = await fetch(item.uploadUrl, {
         method: "PUT",
         headers: { "Content-Type": file.contentType },
-        body: new Uint8Array(photo),
+        body: new Uint8Array(files[position]!),
       });
       expect(put.ok).toBe(true);
       return {
         clientId: item.clientId,
         imageId: item.imageId,
         position,
-        sha256: file.sha256,
+        sha256: items[position]!.sha256,
         width: file.width,
         height: file.height,
         expectedCapture,

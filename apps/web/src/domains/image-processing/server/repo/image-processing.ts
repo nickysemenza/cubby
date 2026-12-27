@@ -267,10 +267,16 @@ function otherActivePhotoRequester(
 /** Share the existing job and its lease with another live photo Run. */
 export async function readClaimedImageRequester(
   db: Database,
-  job: Pick<ClaimedImageProcessingJob, "imageId" | "runId">,
+  job: Pick<ClaimedImageProcessingJob, "id" | "imageId" | "runId">,
 ) {
   const owner = await readImageWorkRequester(db, job.runId);
   if (!owner.cancelled || !job.runId) return owner;
+  const [current] = await getDb(db)
+    .select({ runId: imageProcessingJob.runId })
+    .from(imageProcessingJob)
+    .where(eq(imageProcessingJob.id, job.id));
+  if (current && current.runId !== job.runId)
+    return readImageWorkRequester(db, current.runId);
   const [other] = await otherActivePhotoRequester(
     getDb(db),
     job.imageId,
@@ -639,6 +645,13 @@ export async function createImageProcessingJobs(
         }),
         ...created,
       ];
+      await retainIndependentDemand(
+        tx,
+        batched.flatMap((input) => {
+          const row = found.get(identity(input));
+          return !input.runId && row?.state === "pending" ? [row.id] : [];
+        }),
+      );
       const cancelledByRequester = new Map<RunId | null, ImageJobId[]>();
       for (const input of batched) {
         const row = found.get(identity(input));
@@ -717,6 +730,8 @@ async function ensureImageProcessingJob(
         state: "pending" as const,
       }),
     });
+    if (!values.runId && row.runId && row.state === "pending")
+      await retainIndependentDemand(tx, [row.id]);
     const reopened =
       row.lastError === REQUESTER_CANCELLED
         ? await reopenCancelledImageJobs(tx, [row.id], values.runId)
@@ -728,6 +743,24 @@ async function ensureImageProcessingJob(
       await ringImageProcessingCompanionsAfterCommit(tx);
     return row;
   });
+}
+
+// A catalog request survives cancellation of the Run that first requested the job.
+async function retainIndependentDemand(
+  tx: DrizzleTransaction,
+  ids: ImageJobId[],
+) {
+  if (!ids.length) return;
+  await tx
+    .update(imageProcessingJob)
+    .set({ runId: null })
+    .where(
+      and(
+        inArray(imageProcessingJob.id, ids),
+        isNotNull(imageProcessingJob.runId),
+        eq(imageProcessingJob.state, "pending"),
+      ),
+    );
 }
 
 /** New demand can reuse the job identity after the previous requester stopped. */
@@ -851,6 +884,11 @@ export async function retireCancelledImageProcessingJobs(
 ): Promise<number> {
   return withTransactionOn(db, async (tx) => {
     const exclusive = and(
+      // After send, the original lease owns settlement even if its Run stops.
+      sql`NOT EXISTS (SELECT 1 FROM "ImageProcessingEvent" sent
+        WHERE sent."jobId" = ${imageProcessingJob.id}
+          AND sent."eventKey" = ${imageProcessingJob.attemptId} || ${cloudImageProviderRequestedKey("")}
+          AND sent.event = ${CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT})`,
       eq(imageProcessingJob.state, "pending"),
       notDeleted(imageProcessingJob),
       "runId" in scope
@@ -1090,8 +1128,9 @@ const imageRunOwned = () =>
 export async function assertImageLeaseHeld(
   db: Database,
   claim: { id: ImageJobId; attemptId: string },
+  lockForSend = false,
 ) {
-  const [held] = await getDb(db)
+  const lease = getDb(db)
     .select({ id: imageProcessingJob.id })
     .from(imageProcessingJob)
     .where(
@@ -1102,6 +1141,7 @@ export async function assertImageLeaseHeld(
         sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
       ),
     );
+  const [held] = await (lockForSend ? lease.for("update") : lease);
   if (!held) throw new WorkSupersededError();
 }
 

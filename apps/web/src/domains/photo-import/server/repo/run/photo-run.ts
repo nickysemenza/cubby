@@ -370,6 +370,40 @@ export async function stagePhotoRunUpload(
         );
       return !receipt;
     });
+    // The Run lock serializes staging across batches. A replay retains its original receipt.
+    const hashes = new Set(newFiles.map((item) => item.sha256));
+    if (hashes.size !== newFiles.length)
+      throw new Error("Duplicate photo bytes. Stage each file once.");
+    if (hashes.size) {
+      const [duplicate] = await tx
+        .select({ id: runOperation.operationId })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, run.id),
+            eq(runOperation.kind, PHOTO_UPLOAD_KIND),
+            eq(runOperation.state, "completed"),
+            inArray(sql<string>`${runOperation.result}->>'sha256'`, [
+              ...hashes,
+            ]),
+          ),
+        )
+        .limit(1);
+      const [target] = await tx
+        .select({ id: photoRunImage.id })
+        .from(photoRunImage)
+        .where(
+          and(
+            eq(photoRunImage.runId, run.id),
+            inArray(photoRunImage.targetFingerprint, [...hashes]),
+          ),
+        )
+        .limit(1);
+      if (duplicate || target)
+        throw new Error(
+          "Photo already staged in this Run. Reuse its original batch and client ID.",
+        );
+    }
     const created = await createPendingImageRecords(
       transactionDb,
       newFiles.map((item) => ({

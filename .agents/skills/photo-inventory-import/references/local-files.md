@@ -3,6 +3,8 @@
 Use the member’s Cubby MCP session with access to the selected files. Check
 the current `run` action schemas before uploading. Keep a local manifest with
 stable batch and file IDs, file hashes, capture times and original positions.
+Remove byte-identical copies before counting the batch. For a retry, reuse the
+original client and batch IDs. Similar photos with different hashes need review.
 
 1. Call `run.create_run` with a new UUID as `clientBatchId`, `imageCount`,
    and any known `ledgerPartyId`, `notes` and `defaults`. Choose `processor: "external"` to group in this

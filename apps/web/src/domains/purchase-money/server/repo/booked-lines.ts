@@ -17,17 +17,17 @@ import { acceptedOrderLinesForObservationsSql } from "./accepted-order-read";
 export async function bookedLines(tx: Database, observationId: string) {
   const { rows } = await repositoryQueries(tx).execute<{
     live: number;
-    itemized: number;
+    itemIndices: number[] | null;
     gone: number;
     liveCostMinor: string;
     purchaseId: string | null;
   }>(sql`
     SELECT count(expense.id)::int AS live,
-      count(expense.id) FILTER (
+      array_agg(DISTINCT line."lineIndex") FILTER (
         WHERE expense."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)}
           AND expense."economicRole" = ${sqlEnumConstant(expenseEconomicRoleSchema, expenseEconomicRoleSchema.enum.vendor)}
           AND NOT expense.future
-      )::int AS itemized,
+      ) AS "itemIndices",
       count(line."expenseId") FILTER (WHERE expense.id IS NULL)::int AS gone,
       coalesce(sum(expense."costMinor"), 0)::text AS "liveCostMinor",
       min(line."purchaseId"::text) AS "purchaseId"
@@ -38,7 +38,7 @@ export async function bookedLines(tx: Database, observationId: string) {
   const row = rows[0]!;
   return {
     live: row.live,
-    itemized: row.itemized,
+    itemIndices: new Set(row.itemIndices ?? []),
     gone: row.gone,
     liveCostMinor: BigInt(row.liveCostMinor),
     purchaseId: row.purchaseId,

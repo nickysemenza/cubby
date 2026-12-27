@@ -57,10 +57,24 @@ type ObservationSummaryRow = {
   extraction: {
     status: string;
     reason?: string;
-    candidate?: { orderId?: string | null };
+    candidate?: {
+      orderId?: string | null;
+      sourceEvent?: string | null;
+      lines?: readonly { lineKind: string }[];
+    };
   };
   createdAt: Date;
 };
+
+function requiredItemCount(row: ObservationSummaryRow) {
+  const candidate = row.extraction.candidate;
+  return (candidate?.sourceEvent ?? "confirmation") === "confirmation"
+    ? (candidate?.lines?.filter(
+        (line) =>
+          line.lineKind === "principal" || line.lineKind === "unclassified",
+      ).length ?? 0)
+    : 0;
+}
 
 function classifyConvergenceRow(
   row: ObservationSummaryRow,
@@ -96,7 +110,8 @@ function classifyConvergenceRow(
     ? (lookup.settledByPurchase.get(resolvedPurchaseId) ?? 0n)
     : 0n;
   const netSpendMinor = exp ? BigInt(exp.netSpendMinor) : 0n;
-  const itemized = Boolean(exp?.itemized);
+  const requiredItems = requiredItemCount(row);
+  const itemized = Boolean(exp?.itemized && exp.itemLines >= requiredItems);
   const expenseCount = exp?.expenseCount ?? 0;
   const lifecycleDisposition = purchaseRow?.lifecycleDisposition ?? null;
 
@@ -304,7 +319,7 @@ export async function readCaptureConvergenceReceipt(
               linkedProductLines: sql<number>`count(${product.id}) filter (where ${productLine})::int`,
               identifiedLines: sql<number>`count(*) filter (where ${productLine} and ${qualitySnapshot.checks}->>'product_external_id' = ${sqlEnumConstant(entityQualityCheckState, entityQualityCheckState.enum.pass)})::int`,
               expenseCount: sql<number>`count(*)::int`,
-              itemized: sql<boolean>`bool_or(${expense.lineBasis} = ${itemLineBasis})`,
+              itemized: sql<boolean>`bool_or(${expense.lineBasis} = ${itemLineBasis}) AND NOT bool_or(${expense.lineBasis} = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)})`,
               netSpendMinor: sql<string>`coalesce(sum(${expense.cost}), 0)::text`,
             })
             .from(expense)

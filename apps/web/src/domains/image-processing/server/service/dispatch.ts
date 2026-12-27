@@ -141,7 +141,7 @@ async function runClaimedCloudImageJob(
       // fence before any provider call leaves, keyed directly by receiptId so
       // a token change on the job can never lose the marker.
       await withImageProcessingTransaction(db, async (tx) => {
-        await assertImageLeaseHeld(tx, claimed);
+        await assertImageLeaseHeld(tx, claimed, true);
         await recordCloudImageProviderRequest(tx, {
           receiptId: claimed.receiptId,
           attemptId: claimed.attemptId,

@@ -72,18 +72,23 @@ async function settleCapture(
   if (captured.extraction.status !== "ready")
     return untouched("needs_review", extractionReason);
   const candidate = captured.extraction.candidate;
-  const expectsItems =
+  const requiredItems =
     (candidate.sourceEvent ?? mailEvent.enum.confirmation) ===
-      mailEvent.enum.confirmation &&
-    candidate.lines.some(
-      ({ lineKind }) => lineKind === "principal" || lineKind === "unclassified",
-    );
+    mailEvent.enum.confirmation
+      ? candidate.lines.flatMap(({ lineKind }, index) =>
+          lineKind === "principal" || lineKind === "unclassified"
+            ? [index]
+            : [],
+        )
+      : [];
+  const complete = (bindings: Awaited<ReturnType<typeof bookedLines>>) =>
+    requiredItems.every((index) => bindings.itemIndices.has(index));
   // A capture is linked to the Purchase it names before it is booked there.
   const lines = captured.purchaseId
     ? await bookedLines(tx, observationId)
     : null;
   if (lines?.gone) return untouched("conflict", LINES_GONE);
-  if (lines?.live && (!expectsItems || lines.itemized))
+  if (lines?.live && complete(lines))
     return {
       status: "already_settled",
       reason: null,
@@ -119,7 +124,7 @@ async function settleCapture(
     const booked = await bookedLines(tx, observationId);
     if (booked.gone)
       return { status: "conflict", reason: LINES_GONE, purchaseId };
-    if (expectsItems && !booked.itemized)
+    if (!complete(booked))
       return { status: "conflict", reason: ITEMS_MISSING, purchaseId };
     return {
       status:
