@@ -95,10 +95,9 @@ package final class FieldInspection: Identifiable {
             && surface == other.surface
     }
 
-    /// Whether a mutation of `keys` can change this evidence.
-    func depends(on keys: Set<EntityKey>) -> Bool {
-        let sources = (explanation?.sources ?? []).compactMap { $0.entity?.entityKind }
-        return !keys.isDisjoint(with: [subject.entity] + sources)
+    /// The kinds of record whose writes can change this evidence.
+    var sourceKeys: Set<EntityKey> {
+        Set([subject.entity] + (explanation?.sources ?? []).compactMap { $0.entity?.entityKind })
     }
 
     func loadIfNeeded(_ appModel: AppModel) async {

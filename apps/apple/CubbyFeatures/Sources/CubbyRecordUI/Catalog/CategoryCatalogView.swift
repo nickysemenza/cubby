@@ -18,7 +18,6 @@ package struct CategoryCatalogView: View {
     @State private var catalogLoad = RetainedLoad<ProductCatalogOut>(context: "Load category catalog")
     @State private var subcategoriesLoad = RetainedLoad<[CatalogHomeNode]>(context: "Load subcategories")
     @State private var loadedKey: LoadKey?
-    @State private var seenRevision = 0
 
     private struct LoadKey: Hashable {
         let host: String
@@ -64,17 +63,15 @@ package struct CategoryCatalogView: View {
                 let sameCategory =
                     loadedKey?.host == loadKey.host && loadedKey?.categoryId == loadKey.categoryId
                 loadedKey = loadKey
-                seenRevision = appModel.entityMutationRevision
                 // A pull changes only the token, so the catalog stays up while it is read again.
                 if sameCategory { await refresh() } else { await reload() }
             }
-            .task(id: appModel.entityMutationRevision) {
-                let revision = appModel.entityMutationRevision
-                guard revision > seenRevision else { return }
-                seenRevision = revision
-                guard loadedKey == loadKey,
-                    !appModel.entityMutationKeys.isDisjoint(with: [.product, .productCategory])
-                else { return }
+            .reloadsForEntityChanges(of: [.product, .productCategory]) {
+                if loadedKey == loadKey { await refresh() }
+            }
+            .reloadsForImageChanges {
+                $0.pictures?.isEmpty != true
+            } reload: {
                 await refresh()
             }
             .accessibilityIdentifier("catalog.categoryView.\(categoryId)")

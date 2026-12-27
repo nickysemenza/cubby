@@ -336,8 +336,13 @@ package struct EntityListView: View {
         .task(id: priceRevision) {
             if priceRevision > 0 { prices.invalidate() }
         }
-        .task(id: appModel.entityRevision(of: [key])) {
-            guard appModel.entityRevision(of: [key]) > 0, model?.phase == .loaded else { return }
+        .reloadsForEntityChanges(of: [key]) { [model] in
+            if let model, model.phase == .loaded { await refreshVisible(model) }
+        }
+        .reloadsForImageChanges { [model] in
+            guard let model, await $0.concerns(model) else { return false }
+            return model.phase == .loaded
+        } reload: { [model] in
             if let model { await refreshVisible(model) }
         }
         .refreshControl { [model] in

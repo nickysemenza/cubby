@@ -20,6 +20,7 @@ package struct ImageEntityDetailView: View {
     @State private var diagnostics = ImageDiagnosticsCompareModel()
     @State private var processing = ImageProcessingHistoryModel()
     @State private var showingAllAnalyses = false
+    @State private var latestLoad = 0
 
     package init(id: ImageCode) {
         self.id = id
@@ -111,6 +112,11 @@ package struct ImageEntityDetailView: View {
             }
         }
         .task(id: "\(appModel.host):\(id.rawValue)") { await load() }
+        .reloadsForImageChanges {
+            $0.concerns(id.rawValue)
+        } reload: {
+            await load()
+        }
         .sheet(isPresented: $showingAllAnalyses) {
             NavigationStack {
                 ImageAnalysisHistoryView(id: id, model: processing, client: appModel.client)
@@ -127,6 +133,8 @@ package struct ImageEntityDetailView: View {
 
     private func load() async {
         error = nil
+        latestLoad += 1
+        let current = latestLoad
         do {
             async let loadedRow = appModel.client.row(EntityCatalog[.image], id: id.rawValue)
             async let analyses = processing.load(id: id, client: appModel.client)
@@ -134,8 +142,11 @@ package struct ImageEntityDetailView: View {
                 throw DecodingError.dataCorrupted(
                     .init(codingPath: [], debugDescription: "Image detail returned null"))
             }
-            self.detail = try resolvedRow.decode(ImageDetailOut.self)
-            self.row = resolvedRow
+            let detail = try resolvedRow.decode(ImageDetailOut.self)
+            if current == latestLoad {
+                self.detail = detail
+                self.row = resolvedRow
+            }
             await analyses
         } catch {
             self.error = error.userMessage
@@ -298,6 +309,7 @@ private final class ImageProcessingHistoryModel {
     private(set) var nextCursor: String?
     private(set) var loading = false
     private var loadedID: ImageCode?
+    private var queuedID: ImageCode?
     var preferred: ImageDescriptionAnalysis? {
         currentAnalyses.first(where: \.preferred) ?? currentAnalyses.first
     }
@@ -308,9 +320,21 @@ private final class ImageProcessingHistoryModel {
     }
 
     func load(id: ImageCode, client: CubbyClient, reset: Bool = true) async {
-        guard !loading else { return }
+        guard !loading else {
+            // The read in flight may predate the change that asked for this one.
+            if reset { queuedID = id }
+            return
+        }
         loading = true
-        defer { loading = false }
+        await read(id: id, client: client, reset: reset)
+        loading = false
+        if let next = queuedID {
+            queuedID = nil
+            await load(id: next, client: client)
+        }
+    }
+
+    private func read(id: ImageCode, client: CubbyClient, reset: Bool) async {
         if reset, loadedID != id {
             loadedID = id
             analyses = []

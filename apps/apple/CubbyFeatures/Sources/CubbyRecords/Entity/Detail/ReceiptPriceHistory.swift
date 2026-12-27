@@ -85,12 +85,10 @@ struct ReceiptPriceHistory: View {
                 if !Task.isCancelled { failure = error.userMessage }
             }
         }
-        .onChange(of: appModel.entityMutationRevision) {
-            if !appModel.entityMutationKeys.isDisjoint(with: [.purchase, .expense, .product]) {
-                locked = nil
-                selection = nil
-                retry += 1
-            }
+        .reloadsForEntityChanges(of: [.purchase, .expense, .product]) {
+            locked = nil
+            selection = nil
+            retry += 1
         }
     }
 

@@ -35,9 +35,7 @@ package struct MealNutritionSlot: View {
             }
             await nutrition?.refresh()
         }
-        .task(id: appModel.entityMutationRevision) {
-            guard appModel.entityMutationRevision > 0, appModel.entityMutationKeys.contains(.meal)
-            else { return }
+        .reloadsForEntityChanges(of: [.meal]) {
             await nutrition?.refresh()
         }
     }

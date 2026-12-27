@@ -1152,13 +1152,8 @@ struct EntityJournalSectionView: View {
             await model.list.loadInitial()
             await model.loadConnectionEvidence()
         }
-        .task(id: appModel.entityMutationRevision) {
-            guard appModel.entityMutationRevision > 0,
-                model.list.phase == .loaded,
-                appModel.entityMutationKeys.contains(model.target.key)
-                    || appModel.entityMutationKeys.contains(model.source.key)
-                    || appModel.entityMutationKeys.contains(.image)
-            else { return }
+        .reloadsForEntityChanges(of: [model.target.key, model.source.key, .image]) {
+            guard model.list.phase == .loaded else { return }
             await model.list.refresh()
             await model.loadConnectionEvidence()
         }

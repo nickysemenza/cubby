@@ -9,7 +9,6 @@ package struct CatalogHomeView: View {
     @Environment(AppModel.self) private var appModel
     @State private var load = RetainedLoad<[CatalogHomeNode]>(context: "Load catalog")
     @State private var loadedHost: String?
-    @State private var seenRevision = 0
     @State private var searchText = ""
 
     private let preloadedCategories: [CatalogHomeNode]?
@@ -54,17 +53,14 @@ package struct CatalogHomeView: View {
             guard preloadedCategories == nil else { return }
             if loadedHost == appModel.host, load.value != nil, load.failure == nil { return }
             loadedHost = appModel.host
-            seenRevision = appModel.entityMutationRevision
             await reload()
         }
-        .task(id: appModel.entityMutationRevision) {
-            guard preloadedCategories == nil else { return }
-            let revision = appModel.entityMutationRevision
-            guard revision > seenRevision else { return }
-            seenRevision = revision
-            guard loadedHost == appModel.host,
-                !appModel.entityMutationKeys.isDisjoint(with: [.product, .productCategory])
-            else { return }
+        .reloadsForEntityChanges(of: [.product, .productCategory]) {
+            if preloadedCategories == nil, loadedHost == appModel.host { await refresh() }
+        }
+        .reloadsForImageChanges {
+            preloadedCategories == nil && $0.pictures?.isEmpty != true
+        } reload: {
             await refresh()
         }
     }

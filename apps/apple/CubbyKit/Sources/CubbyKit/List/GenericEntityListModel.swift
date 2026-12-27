@@ -622,6 +622,20 @@ public final class GenericEntityListModel {
         if view == .timeline { await loadTimeline() }
     }
 
+    /// Every row this list has loaded, wherever it is shown.
+    public var loadedRows: [EntityRow] {
+        rows + branches.values.flatMap(\.rows) + (searchModel?.rows ?? [])
+            + foldedGroupMembers.values.flatMap { load in
+                if case .loaded(let members) = load { members } else { [EntityRow]() }
+            }
+    }
+
+    /// Waits for the request in flight, if any, so a caller judges the rows it brings.
+    public func settle() async {
+        await requestTask?.value
+        await searchModel?.settled()
+    }
+
     /// Replaces the accumulated result with a fresh first page. Existing rows remain visible
     /// while the request is running and if it fails.
     public func refresh() async {
