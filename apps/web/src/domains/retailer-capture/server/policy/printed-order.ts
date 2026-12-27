@@ -7,6 +7,7 @@ import {
   type ItemizedOrderClaim,
   type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
+import { readOrderMarkup } from "@cubby/schemas/values/browser-order";
 import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
@@ -502,23 +503,6 @@ const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
   /\b(?:charged\b|deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
 
-/** The page's order markup, empty when it has none. */
-function documents(summary: string | undefined): unknown[] {
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(summary || "[]");
-  } catch {
-    // SILENT: The capture limit can cut JSON mid-token. The claim is refused.
-  }
-  if (
-    typeof parsed !== "object" ||
-    !parsed ||
-    "orderEvidenceIncomplete" in parsed
-  )
-    refuse("page_unusable", "The page's order markup was cut short.");
-  return Array.isArray(parsed) ? parsed : [parsed];
-}
-
 /** What the page's text alone settles, for the checks that follow. */
 export type PageFacts = {
   cardEndings: string[];
@@ -597,7 +581,9 @@ const UNDONE_TITLE =
 /** Refuse an order that a page's own markup calls cancelled, returned, one of
  * several or paid in parts. What a page's words mean, both readers answer. */
 function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
-  const jsonLd = documents(jsonLdSummary);
+  const jsonLd = readOrderMarkup(jsonLdSummary);
+  if (!jsonLd)
+    refuse("page_unusable", "The page's order markup was cut short.");
   if (pageConflictCues({ jsonLd }).length)
     refuse(
       "order_unclear",

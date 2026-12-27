@@ -120,6 +120,16 @@ it("requires a unique order date on the same detail when a date is supplied", ()
   ).toBe(false);
 });
 
+it.each(["[{", "null", "false", '{"orderEvidenceIncomplete":true}'])(
+  "rejects invalid order markup %s even with a matching visible order",
+  (jsonLdSummary) => {
+    const dated = { ...order, orderDate: "2026-01-14" };
+    const pages = [{ ...detail, jsonLdSummary }];
+    expect(supportsOrderFinding(pages, source, order)).toBe(false);
+    expect(supportsOrderFinding(pages, source, dated)).toBe(false);
+  },
+);
+
 it("keeps the seller calendar date and refuses conflicting or incomplete evidence", () => {
   const dated = { ...order, orderDate: "2026-01-14" };
   const jsonLdSummary = JSON.stringify([
@@ -142,9 +152,6 @@ it("keeps the seller calendar date and refuses conflicting or incomplete evidenc
       source,
       dated,
     ),
-  ).toBe(false);
-  expect(
-    supportsOrderFinding([{ ...detail, jsonLdSummary: "[{" }], source, dated),
   ).toBe(false);
   expect(
     supportsOrderFinding(

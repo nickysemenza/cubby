@@ -49,3 +49,21 @@ export function browserJsonLdSummary(
   const compact = JSON.stringify(browserOrderFacts(items));
   return compact.length <= 8000 ? compact : '{"orderEvidenceIncomplete":true}';
 }
+
+/** No markup gives no documents. Invalid or truncated markup cannot prove an order. */
+export function readOrderMarkup(summary: string | undefined): unknown[] | null {
+  if (!summary) return [];
+  try {
+    const value: unknown = JSON.parse(summary);
+    if (
+      !value ||
+      typeof value !== "object" ||
+      "orderEvidenceIncomplete" in value
+    )
+      return null;
+    return Array.isArray(value) ? value : [value];
+  } catch {
+    // SILENT: A capture can end mid-token. Callers must hold or refuse it.
+    return null;
+  }
+}

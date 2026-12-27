@@ -17,6 +17,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { browserHoldDetail } from "@cubby/schemas/purchase-import";
 import type { ItemizationRefusal } from "@cubby/schemas/purchase-itemization";
+import { readOrderMarkup } from "@cubby/schemas/values/browser-order";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -199,20 +200,11 @@ const words = (value: string | undefined) => value?.split(" ") ?? [];
 /** What the stored page says about which order it is, apart from any reading. */
 async function pageIdentity(page: BrowserCommandObservation) {
   const { identifiers, finalUrl, jsonLdSummary } = page;
-  let markup: unknown = null;
-  try {
-    markup = JSON.parse(jsonLdSummary || "[]");
-  } catch {
-    // SILENT: The capture limit can cut JSON mid-token, a conflict below.
-  }
-  const isCut =
-    typeof markup !== "object" ||
-    !markup ||
-    "orderEvidenceIncomplete" in markup;
-  const jsonLd = isCut ? [] : [markup].flat();
-  const orderIds = [identifiers.orderId, ...jsonLdOrderIds(jsonLd)].flatMap(
-    (id) => canonicalOrderId(id ?? null) ?? [],
-  );
+  const jsonLd = readOrderMarkup(jsonLdSummary);
+  const orderIds = [
+    identifiers.orderId,
+    ...jsonLdOrderIds(jsonLd ?? []),
+  ].flatMap((id) => canonicalOrderId(id ?? null) ?? []);
   const locator = page.links.find(({ kind }) => kind === "order")?.href;
   const detailUrl = locator ?? finalUrl;
   return {
@@ -220,8 +212,7 @@ async function pageIdentity(page: BrowserCommandObservation) {
     // What cut markup says is unknown, so its order waits for the member.
     conflicts: [
       ...words(identifiers.conflicts),
-      ...pageConflictCues({ jsonLd }),
-      ...(isCut ? ["page_conflict_cue"] : []),
+      ...(jsonLd ? pageConflictCues({ jsonLd }) : ["page_conflict_cue"]),
     ],
     detailUrl,
     urls: [...new Set([detailUrl, finalUrl])],

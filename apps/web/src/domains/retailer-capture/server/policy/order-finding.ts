@@ -5,6 +5,7 @@ import type {
 import {
   browserOrderKey,
   browserOrderFacts,
+  readOrderMarkup,
 } from "@cubby/schemas/values/browser-order";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
@@ -20,23 +21,8 @@ const structuredOrder = z.object({
 });
 
 export function documentOrder(page: BrowserCommandObservation) {
-  const summary = page.jsonLdSummary;
-  let jsonLd: unknown[] = [];
-  if (summary) {
-    try {
-      const parsed: unknown = JSON.parse(summary);
-      if (
-        parsed &&
-        typeof parsed === "object" &&
-        "orderEvidenceIncomplete" in parsed
-      )
-        return null;
-      jsonLd = Array.isArray(parsed) ? parsed : [parsed];
-    } catch {
-      // SILENT: The capture limit can cut JSON mid-token. Never parse a partial order.
-      return null;
-    }
-  }
+  const jsonLd = readOrderMarkup(page.jsonLdSummary);
+  if (!jsonLd) return null;
   const body = page.text.split("\n");
   const lines = [
     ...page.headings,
