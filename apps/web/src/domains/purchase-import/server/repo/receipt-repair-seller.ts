@@ -47,9 +47,11 @@ import {
   shopOrder,
   vendor,
 } from "~/server/db/schema";
+import { htmlWasm } from "~/server/wasm-html";
 
 import type { PurchaserProof } from "../policy/purchaser-evidence";
 import { readCompleteMail } from "./gmail/read-content";
+import { printedMailUrls, shopifyOrderLink } from "./gmail/shopify-order-links";
 import { importVendorCandidates } from "./import-vendor";
 import { readPurchaserDecision } from "./purchaser-evidence";
 import {
@@ -57,31 +59,10 @@ import {
   type ReceiptRepairHandoff,
 } from "./receipt-repair-handoff";
 
-function matchingShopifySender(
-  address: string,
-  shopId: string | null,
-  domain: string,
-  links: readonly string[],
-) {
-  if (
-    !shopId ||
-    !/^\d+$/u.test(shopId) ||
-    address !== `store+${shopId}@t.shopifyemail.com`
-  )
-    return false;
-  const shopIds = links.flatMap((href) => {
-    const url = URL.parse(href);
-    if (
-      url?.protocol !== "https:" ||
-      url.username ||
-      url.password ||
-      distinctWebsiteDomain(url.origin) !== domain
-    )
-      return [];
-    return /^\/(\d+)\/orders\/[^/]+/u.exec(url.pathname)?.[1] ?? [];
-  });
-  return shopIds.length > 0 && shopIds.every((id) => id === shopId);
-}
+const rejectedSender = (senderRefusal: string) => ({
+  sender: null,
+  senderRefusal,
+});
 
 function shopReceiptSender(
   repair: ReceiptRepairHandoff,
@@ -93,30 +74,80 @@ function shopReceiptSender(
     mail.id !== repair.original.orderMailId ||
     mail.rawChecksum !== repair.candidate.checksum
   )
-    return null;
+    return rejectedSender(
+      "The retained receipt changed. Select the original again.",
+    );
   const domain = distinctWebsiteDomain(
     source.sellerDomain && `https://${source.sellerDomain}`,
   );
+  if (!domain)
+    return rejectedSender(
+      "The saved Shop order has no verifiable seller domain. Refresh the Shop order.",
+    );
   const address = senderAddress(mail.sender);
-  if (!domain || !address) return null;
-  const { text, links, truncated } = readCompleteMail(mail.content);
+  if (!address)
+    return rejectedSender(
+      "Select an original receipt with a readable sender address.",
+    );
+
+  const platform = address.endsWith("@t.shopifyemail.com");
+  const { text, truncated } = readCompleteMail(mail.content);
   const html = mail.content.bodyHtml
-    ? readCompleteMail({ ...mail.content, bodyText: null })
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml)
     : null;
-  const platform =
-    verified &&
-    matchingShopifySender(address, source.shopifyShopId, domain, [
-      ...links,
-      ...(html?.links ?? []),
-    ]);
-  if (
-    (!platform && distinctSenderDomain(address) !== domain) ||
-    truncated ||
-    html?.truncated ||
-    senderDoubt(mail, html?.text ?? text, platform)
-  )
-    return null;
-  return { address, domain, text, platform };
+  if (truncated || html?.truncated)
+    return rejectedSender(
+      "The retained receipt is incomplete. Select its complete original.",
+    );
+  const doubt = senderDoubt(
+    mail,
+    html ? [html.preheader, html.text].filter(Boolean).join("\n") : text,
+    platform,
+  );
+  if (doubt) return rejectedSender(doubt[1]);
+
+  if (platform) {
+    const shopId = source.shopifyShopId;
+    if (!verified || !shopId || !/^\d+$/u.test(shopId))
+      return rejectedSender(
+        "The saved Shop order has no verified numeric Shopify ID. Refresh the official Shop order.",
+      );
+    if (address !== `store+${shopId}@t.shopifyemail.com`)
+      return rejectedSender(
+        "The authenticated Shopify sender names a different Shop. Select the confirmation for this Shop order.",
+      );
+    // This proof uses the retained MIME evidence before applying model link
+    // budgets. Only the Shopify ID is retained from an order URL.
+    const ids = [
+      ...printedMailUrls(mail.content.bodyText),
+      ...printedMailUrls(html?.text ?? null),
+      ...(html?.links.map(({ href }) => href) ?? []),
+    ].flatMap((href) => {
+      const link = shopifyOrderLink(href);
+      if (
+        !link ||
+        link.url.protocol !== "https:" ||
+        link.url.username ||
+        link.url.password ||
+        distinctWebsiteDomain(link.url.origin) !== domain
+      )
+        return [];
+      return [link.shopId];
+    });
+    if (!ids.length)
+      return rejectedSender(
+        "The original receipt has no Shopify order link on the saved seller's domain. Select the merchant's order confirmation.",
+      );
+    if (ids.some((id) => id !== shopId))
+      return rejectedSender(
+        "A merchant order link names a different Shopify ID than the saved order. Select the matching confirmation.",
+      );
+  } else if (distinctSenderDomain(address) !== domain) {
+    return rejectedSender(
+      "The authenticated sender does not match the saved seller's domain. Select the merchant's original receipt.",
+    );
+  }
+  return { sender: { address, domain, text, platform }, senderRefusal: null };
 }
 
 /** The initiating Shop order, kept even when Shop supplied only part of it. */
@@ -149,9 +180,11 @@ async function readReceiptShop(
   return {
     source,
     verified,
-    sender:
-      (verified || !repair.orderKey) &&
-      shopReceiptSender(repair, mail, source, !!verified),
+    ...(verified || !repair.orderKey
+      ? shopReceiptSender(repair, mail, source, !!verified)
+      : rejectedSender(
+          "Refresh the official Shop order before retrying the receipt repair.",
+        )),
   };
 }
 
@@ -430,10 +463,11 @@ export async function householdShopVendorProof(
   lockedShop?: ReceiptShop,
 ): Promise<HouseholdShopVendorProof | null> {
   const shop = lockedShop ?? (await readReceiptShop(db, repair, mail));
-  if (!shop?.verified || !shop.sender)
+  if (!shop?.verified)
     throw receiptRepairRefused(
-      "Use the original authenticated receipt for this official Shop order. For Shopify mail, its sender and merchant order link must name the same Shop.",
+      "Refresh the official Shop order before retrying the receipt repair.",
     );
+  if (!shop.sender) throw receiptRepairRefused(shop.senderRefusal);
   const { source, sender } = shop;
   const { address, domain, platform } = sender;
   if (!platform) return mailProofVendor(db, mail);
