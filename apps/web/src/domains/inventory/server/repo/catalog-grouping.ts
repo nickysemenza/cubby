@@ -1,4 +1,4 @@
-import { entityIdSchema } from "@cubby/schemas/identifiers";
+import { catalogTableColumnSchema } from "@cubby/schemas/catalog-table";
 import { listGroupByDimensionsSchema } from "@cubby/schemas/pagination";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -6,11 +6,10 @@ import { z } from "zod";
 import {
   inventoryCatalogCategory,
   inventoryCatalogChoices,
-  inventoryCatalogColumnKey,
+  inventoryCatalogSpecKey,
   isInventoryCatalogGroup,
 } from "~/domains/inventory/catalog-grouping";
 import { currentCatalogCellsSql } from "~/domains/product/server/repo/catalog-table-cells";
-import { loadCategoryTables } from "~/domains/product/server/repo/catalog-tables";
 import { SIZE_COLUMN_KEY } from "~/domains/product/server/repo/catalog-tables-plan";
 import { inputsHashSql } from "~/domains/product/server/repo/product-groups";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -21,8 +20,11 @@ import {
   listPrepare,
   type ListGroupSql,
 } from "~/server/generic/list/repo/field-compiler";
+import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 
-const categoryRow = z.object({ id: entityIdSchema("productCategory") });
+const catalogTableRows = z.array(
+  z.object({ id: z.uuid(), columns: z.array(catalogTableColumnSchema) }),
+);
 
 export const inventoryCatalogGrouping = {
   matches: isInventoryCatalogGroup,
@@ -41,35 +43,50 @@ export const inventoryCatalogGrouping = {
       if (!category)
         return fail("Catalog grouping requires stock in one category.");
 
+      const selected = sql`(SELECT id FROM "ProductCategory"
+        WHERE shortcode = ${category} AND ${notDeleted("ProductCategory")})`;
+      const categories =
+        filters.includeSubProductCategories === false
+          ? selected
+          : hierarchyDescendantsSql("productCategory", selected);
       const { rows } = await repositoryQueries(db).execute<
         Record<string, unknown>
-      >(sql`
-      SELECT id FROM "ProductCategory"
-      WHERE shortcode = ${category} AND ${notDeleted("ProductCategory")}`);
-      const categoryId = categoryRow.safeParse(rows[0]).data?.id;
-      const tables = categoryId ? await loadCategoryTables(db, categoryId) : [];
+      >(
+        sql`SELECT id, columns FROM "CatalogTable"
+          WHERE "categoryId" IN ${categories} ORDER BY position, id`,
+      );
+      const tables = catalogTableRows.parse(rows);
       const choices = inventoryCatalogChoices(tables);
       const groups = new Map<string, ListGroupSql>();
       for (const dimension of dimensions) {
-        const column = inventoryCatalogColumnKey(dimension.key);
         const choice = choices.find(({ key }) => key === dimension.key);
-        if (!column || !choice || dimension.level || dimension.bucket)
+        if (!choice || dimension.level || dimension.bucket)
           return fail(
             `Unknown catalog grouping field "${dimension.key}" in this category.`,
           );
 
-        const cell = sql`(${currentCatalogCellsSql}) -> ${column}::text ->> 'value'`;
+        const columnsByTable = Object.fromEntries(
+          tables.flatMap(({ id, columns }) => {
+            const column = columns.find(
+              (item) => inventoryCatalogSpecKey(item) === choice.key,
+            );
+            return column ? [[id, column] as const] : [];
+          }),
+        );
+        const spec = sql`(${JSON.stringify(columnsByTable)}::jsonb -> ct.id::text)`;
+        const column = sql`(${spec} ->> 'key')`;
+        const cell = sql`(${currentCatalogCellsSql}) -> ${column} ->> 'value'`;
         const normalized = sql`nullif(regexp_replace(${cell}, '^[[:space:]]+|[[:space:]]+$', '', 'g'), '')`;
-        const size = sql`CASE WHEN entry."cellsHash" = ${inputsHashSql}
+        const size = sql`CASE WHEN ${column} = ${SIZE_COLUMN_KEY} AND entry."cellsHash" = ${inputsHashSql}
           THEN nullif(btrim(p.size), '') END`;
         const label = sql`(
-        SELECT ${column === SIZE_COLUMN_KEY ? sql`coalesce(${normalized}, ${size})` : normalized}
+        SELECT coalesce(${normalized}, ${size})
         FROM "Product" p
         JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
         JOIN "CatalogTable" ct ON ct.id = entry."tableId" AND ct."categoryId" = p."categoryId"
-        WHERE p.id = ${inventoryEntry.productId} AND p."categoryId" = ${categoryId}::uuid
+        WHERE p.id = ${inventoryEntry.productId}
           AND ${notDeleted("p")}
-          AND ct.columns @> jsonb_build_array(jsonb_build_object('key', ${column}::text))
+          AND ct.columns @> jsonb_build_array(${spec})
       )`;
         // Catalog text can equal a reserved list key. Namespace every known value.
         groups.set(choice.key, {

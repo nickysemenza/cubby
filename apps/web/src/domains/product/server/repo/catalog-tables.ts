@@ -30,6 +30,7 @@ import { productGroupFacts } from "@cubby/schemas/product-group";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { comparisonPricePositions } from "~/domains/product/comparison-price-positions";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
@@ -613,15 +614,32 @@ export async function readProductCatalog(
         ] as const;
       }),
     ]);
-  const unitPrices = new Map(
-    [...families.values()].flatMap((members) => [
-      ...comparableUnitPrices(
+  const familyPrices = new Map(
+    [...families.values()].flatMap((members) => {
+      const unitPrices = comparableUnitPrices(
         members.map((member) => ({
           ...member,
           price: lastPaid.get(member.shortcode)?.price ?? null,
         })),
-      ),
-    ]),
+      );
+      const prices = members.map(({ id, shortcode }) => ({
+        id,
+        lastPaid: lastPaid.get(shortcode),
+        unitPrice: unitPrices.get(id),
+      }));
+      const positions = comparisonPricePositions(prices);
+      return prices.map(
+        ({ id, unitPrice }) =>
+          [
+            id,
+            {
+              lastPricePosition: positions.lastPaid.get(id),
+              unitPrice,
+              unitPricePosition: positions.unitPrice.get(id),
+            },
+          ] as const,
+      );
+    }),
   );
 
   const validTableIds = new Set(tables.map((t) => t.id));
@@ -698,7 +716,7 @@ export async function readProductCatalog(
           sizeSortValue: sortableScalarValue(m),
           lastPrice: paidInfo?.price ?? null,
           lastPriceDate: paidInfo?.date ?? null,
-          unitPrice: unitPrices.get(m.id),
+          ...familyPrices.get(m.id),
           purchased: purchased.get(m.id),
           onHandUnits: quantities.get(m.id)?.onHandUnits ?? null,
           photoUrl: covers.get(m.id) ?? null,

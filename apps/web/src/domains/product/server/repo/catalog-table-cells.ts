@@ -5,6 +5,7 @@ import type {
 import { sql } from "drizzle-orm";
 
 import { SIZE_COLUMN_KEY } from "./catalog-tables-plan";
+import { isMassOrCountMeasure } from "./product-group-facts";
 import { inputsHashSql } from "./product-groups";
 
 /** Read only cells verified against the current Product inputs (aliases p and entry). */
@@ -29,7 +30,12 @@ export function resolvedCatalogSpecs(row: {
 }): Record<string, string> | undefined {
   const specs = row.columns.flatMap(({ key, label }) => {
     const value = catalogCellText(row, key);
-    return value ? [[label, value] as const] : [];
+    if (
+      !value ||
+      (label.trim().toLowerCase() === "size" && isMassOrCountMeasure(value))
+    )
+      return [];
+    return [[label, value] as const];
   });
   return specs.length ? Object.fromEntries(specs) : undefined;
 }

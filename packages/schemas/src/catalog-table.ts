@@ -58,6 +58,8 @@ export type CatalogFilterColumnOut = z.infer<
   typeof catalogFilterColumnOutSchema
 >;
 
+const pricePosition = z.enum(["Low", "High"]);
+
 const catalogRowOutSchema = z.object({
   id: productShortcode,
   name: z.string(),
@@ -67,7 +69,9 @@ const catalogRowOutSchema = z.object({
   /** Last paid price in USD dollars, or null when unknown. */
   lastPrice: z.number().nullable(),
   lastPriceDate: z.iso.date().nullable(),
+  lastPricePosition: pricePosition.optional(),
   unitPrice: productGroupUnitPrice.optional(),
+  unitPricePosition: pricePosition.optional(),
   purchased: productPurchased.optional(),
   onHandUnits: z.number().nullable(),
   photoUrl: z.string().nullable(),

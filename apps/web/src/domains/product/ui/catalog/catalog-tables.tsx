@@ -19,7 +19,6 @@ import {
   LastPaidCell,
   UnitPriceCell,
 } from "~/domains/product/ui/product-comparison-cells";
-import { comparisonPricePositions } from "~/domains/product/ui/product-comparison-model";
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
@@ -87,14 +86,8 @@ function rowCountText(matching: number, total: number, filtered: boolean) {
   return `${formatCount(total)} ${noun}`;
 }
 
-type PricePositionsByGroup = ReadonlyMap<
-  string,
-  ReturnType<typeof comparisonPricePositions>
->;
-
 function CatalogTableBlock({
   table,
-  positionsByGroup,
   photoSize,
   headingAs,
   hideHeading,
@@ -102,7 +95,6 @@ function CatalogTableBlock({
   onOpen,
 }: {
   readonly table: CatalogTableSectionOut;
-  readonly positionsByGroup: PricePositionsByGroup;
   readonly photoSize: "small" | "large";
   readonly headingAs: "h2" | "h3" | "h4";
   readonly hideHeading: boolean;
@@ -388,16 +380,12 @@ function CatalogTableBlock({
             },
       cell: (entry) => {
         if (entry.kind === "group") return null;
-        const { id, group, lastPrice, lastPriceDate } = entry.row;
+        const { lastPrice, lastPriceDate, lastPricePosition } = entry.row;
         return (
           <LastPaidCell
             price={lastPrice}
             date={lastPriceDate}
-            position={
-              group
-                ? positionsByGroup.get(group.id)?.lastPaid.get(id)
-                : undefined
-            }
+            position={lastPricePosition}
           />
         );
       },
@@ -417,15 +405,11 @@ function CatalogTableBlock({
             },
       cell: (entry) => {
         if (entry.kind === "group") return null;
-        const { id, group, unitPrice } = entry.row;
+        const { unitPrice, unitPricePosition } = entry.row;
         return (
           <UnitPriceCell
             label={unitPrice?.label}
-            position={
-              group
-                ? positionsByGroup.get(group.id)?.unitPrice.get(id)
-                : undefined
-            }
+            position={unitPricePosition}
           />
         );
       },
@@ -563,30 +547,6 @@ export function CatalogTables({
     "small",
   );
 
-  const positionsByGroup = useMemo(() => {
-    const groups = new Map<string, Map<string, CatalogRowOut>>();
-    for (const table of tables) {
-      for (const row of table.rows) {
-        if (!row.group) continue;
-        const members = groups.get(row.group.id) ?? new Map();
-        members.set(row.id, row);
-        groups.set(row.group.id, members);
-      }
-    }
-    return new Map(
-      [...groups].map(([id, members]) => [
-        id,
-        comparisonPricePositions(
-          [...members.values()].map((row) => ({
-            id: row.id,
-            lastPaid: row.lastPrice === null ? null : { price: row.lastPrice },
-            unitPrice: row.unitPrice,
-          })),
-        ),
-      ]),
-    );
-  }, [tables]);
-
   return (
     <Stack
       gap="lg"
@@ -615,7 +575,6 @@ export function CatalogTables({
           <CatalogTableBlock
             key={table.id}
             table={table}
-            positionsByGroup={positionsByGroup}
             photoSize={photoSize}
             headingAs={headingAs}
             hideHeading={shouldHideCatalogTableHeading(tables, table)}

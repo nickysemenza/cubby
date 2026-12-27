@@ -180,6 +180,45 @@ describe("product group facts", () => {
     });
   });
 
+  it("projects a stored battery count once and prices it per piece", () => {
+    const batteries = [4, 12].map((count) => {
+      const size = `${count} count`;
+      const row = {
+        id: String(count),
+        name: `Synthetic AA Battery ${count} pack`,
+        size,
+        color: null,
+        price: 12,
+        facts: {
+          amount: { value: size, from: "size" as const },
+          size: { value: size, from: "size" as const },
+        },
+      };
+      return {
+        ...row,
+        facts: readProductGroupFacts(row, { Size: size, Amount: size }),
+      };
+    });
+    expect(batteries.map(({ facts }) => facts)).toEqual([
+      { count: { value: "4 count", from: "size" } },
+      { count: { value: "12 count", from: "size" } },
+    ]);
+    expect(comparableUnitPrices(batteries).get("4")).toMatchObject({
+      price: 3,
+      unit: "each",
+    });
+    expect(comparableUnitPrices(batteries).get("12")).toMatchObject({
+      price: 1,
+      unit: "each",
+    });
+    expect(
+      readProductGroupFacts(
+        { ...batteries[0]!, name: "Synthetic Cable 4 pack, 3 ft" },
+        { Size: "4 count" },
+      ).size?.value,
+    ).toBe("3 ft");
+  });
+
   it("prices the piece count when the outer package count is one", () => {
     const products = [
       ["a", "Quillmoor Oat Bites, 20 count · Pack of 1"],
@@ -232,6 +271,35 @@ describe("product group facts", () => {
       price: 24,
       unit: "kg",
     });
+  });
+
+  it("treats both Storage Box and Storage Boxes capacities as size", () => {
+    const rows = ["Storage Box 12 gal", "Storage Boxes 24 gal"].map((name) => ({
+      ...plain,
+      name,
+      id: name,
+      price: 12,
+      facts: recover(name),
+    }));
+    expect(rows.map(({ facts }) => facts.size?.value)).toEqual([
+      "12 gal",
+      "24 gal",
+    ]);
+    expect(comparableUnitPrices(rows).size).toBe(0);
+  });
+
+  it("keeps filament diameter when its generic Size spec repeats mass", () => {
+    const facts = readProductGroupFacts(
+      {
+        ...plain,
+        name: "Synthetic PLA Red 1.75 mm",
+        size: "1 kg",
+        facts: {},
+      },
+      { Size: "1 kg" },
+    );
+    expect(facts.size?.value).toBe("1.75 mm");
+    expect(facts.amount?.value).toBe("1 kg");
   });
 
   it("does not price a pack as one of its pieces", () => {

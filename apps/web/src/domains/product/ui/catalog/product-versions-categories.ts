@@ -16,9 +16,7 @@ interface VersionCategory {
 
 type CategoryCount = { count: number };
 
-export function versionCategoryAncestors(
-  categories: readonly VersionCategory[],
-) {
+function versionCategoryAncestors(categories: readonly VersionCategory[]) {
   const parents = new Map(categories.map(({ id, parentId }) => [id, parentId]));
   const ancestors = (id: string) => {
     const path = new Set([id]);
@@ -102,4 +100,20 @@ export function versionCategoryNavigation(
   };
   for (const node of nodes) visit(node, []);
   return { nodes, options, branches, ancestors };
+}
+
+export function searchVersionCategories<T>(
+  nodes: OutlineNode<T>[],
+  term: string,
+) {
+  const expandedIds = new Set<string>();
+  const filter = (items: OutlineNode<T>[]): OutlineNode<T>[] =>
+    items.flatMap((node) => {
+      const children = node.children ? filter(node.children) : [];
+      if (!children.length && !node.name.toLocaleLowerCase().includes(term))
+        return [];
+      if (children.length) expandedIds.add(node.id);
+      return [{ ...node, children }];
+    });
+  return { nodes: filter(nodes), expandedIds };
 }

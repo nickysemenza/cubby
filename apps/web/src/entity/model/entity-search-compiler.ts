@@ -1,7 +1,7 @@
 import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
-import { inventoryCatalogColumnKey } from "~/domains/inventory/catalog-grouping";
+import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
 import {
   urlEnumListParam,
   urlPlainDateParam,
@@ -40,7 +40,7 @@ const groupByField = <const Keys extends readonly [string, ...string[]]>(
             (key) =>
               catalog &&
               typeof key === "string" &&
-              inventoryCatalogColumnKey(key) !== undefined,
+              isInventoryCatalogSpecKey(key),
           ),
         ]),
         level: z.number().int().positive().optional(),

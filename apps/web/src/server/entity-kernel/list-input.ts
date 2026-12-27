@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/pagination";
 import { z } from "zod";
 
-import { inventoryCatalogColumnKey } from "~/domains/inventory/catalog-grouping";
+import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
 import { createAppError } from "~/server/errors/app-error";
 
 import type { EntityBindingSchemas, EntityKernelCoreBinding } from "./adapter";
@@ -81,7 +81,7 @@ export const parseGroupBy = <
       // The inventory repository checks this key against the scoped catalog.
       if (
         binding.entity === "inventory" &&
-        inventoryCatalogColumnKey(dimension.key) &&
+        isInventoryCatalogSpecKey(dimension.key) &&
         dimension.bucket === undefined &&
         dimension.level === undefined
       )

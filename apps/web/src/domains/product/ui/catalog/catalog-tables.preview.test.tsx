@@ -118,8 +118,10 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           size: "1/2 in.",
           sizeSortValue: 0.5,
           lastPrice: 3.4,
+          lastPricePosition: "Low",
           onHandUnits: 2,
           unitPrice: { price: 3.4, unit: "each", label: "$3.40/ea" },
+          unitPricePosition: "Low",
           purchased: {
             knownUnitCount: 2,
             orderCount: 1,
@@ -708,6 +710,11 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
     name: /1\/2 in\. Copper 90-Degree Press Elbow/u,
   });
   expect(within(elbow).getAllByText("Low", { exact: false })).toHaveLength(2);
+  // The costliest elbow is in another category, so this one has no badge.
+  const middleElbow = within(fittingsSection).getByRole("row", {
+    name: /3\/4 in\. Copper 90-Degree Press Elbow/u,
+  });
+  expect(within(middleElbow).queryByText("High", { exact: false })).toBeNull();
   expect(
     within(elbow).getByRole("button", { name: "2 units · 1 order" }),
   ).toBeVisible();

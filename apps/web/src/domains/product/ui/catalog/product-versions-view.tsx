@@ -37,6 +37,7 @@ import {
 } from "~/ui/data-ink/table/static-table";
 import { TreeOutline } from "~/ui/data-ink/tree-outline";
 import { Picker } from "~/ui/forms/picker";
+import { SearchField } from "~/ui/forms/search-field";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -52,6 +53,7 @@ import { CatalogPhoto } from "./catalog-photo";
 import { OtherFiltersNotice } from "./other-filters-notice";
 import {
   ALL_VERSION_CATEGORIES,
+  searchVersionCategories,
   versionCategoryNavigation,
 } from "./product-versions-categories";
 import {
@@ -325,6 +327,7 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
   const versionsQuery = useQuery(productOperations.versions.queryOptions());
   const groups = versionsQuery.data?.groups;
   const { categories } = useProductCategories();
+  const [categoryQuery, setCategoryQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>();
   const [sort, setSort] = useState<VersionsSort>("default");
   const [groupDisclosure, setGroupDisclosure] = useState({
@@ -333,12 +336,17 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
   });
 
   const show = versionsShow(search);
-  const { brandId, categoryId, hasOtherFilters, clearOtherFiltersPatch } =
-    useMemo(
-      () =>
-        analyzeVersionsSearch(search, getEntityFilters(queryClient, "product")),
-      [queryClient, search],
-    );
+  const {
+    brandId,
+    categoryId,
+    includeCategoryDescendants,
+    hasOtherFilters,
+    clearOtherFiltersPatch,
+  } = useMemo(
+    () =>
+      analyzeVersionsSearch(search, getEntityFilters(queryClient, "product")),
+    [queryClient, search],
+  );
   const brands = useMemo(() => versionsBrandOptions(groups ?? []), [groups]);
   const filteredSections = useMemo(
     () => versionsSections(groups ?? [], { show, brandId, sort }),
@@ -353,13 +361,29 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
     () =>
       categoryId === null
         ? filteredSections
-        : filteredSections.filter(({ id }) => ancestors(id).has(categoryId)),
-    [ancestors, categoryId, filteredSections],
+        : filteredSections.filter(({ id }) =>
+            includeCategoryDescendants
+              ? ancestors(id).has(categoryId)
+              : id === categoryId,
+          ),
+    [ancestors, categoryId, filteredSections, includeCategoryDescendants],
+  );
+  const searchTerm = categoryQuery.trim().toLocaleLowerCase();
+  const categoryMatches = useMemo(
+    () =>
+      searchTerm
+        ? searchVersionCategories(categoryNavigation.nodes, searchTerm)
+        : null,
+    [categoryNavigation.nodes, searchTerm],
   );
   const expandedIds = expanded ?? branches;
   const categorySelection = categoryId ?? ALL_VERSION_CATEGORIES;
   const selectCategory = (id: string) =>
-    navigate({ category: id === ALL_VERSION_CATEGORIES ? undefined : id });
+    navigate(
+      id === ALL_VERSION_CATEGORIES
+        ? { category: undefined, includeSubProductCategories: undefined }
+        : { category: id },
+    );
 
   const isGroupOpen = useCallback(
     (id: string) =>
@@ -412,12 +436,12 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
         data-slot="product-versions-view"
         className="flex w-full max-w-7xl min-w-0 gap-4 max-md:pt-2"
       >
-        <aside className="hidden w-44 shrink-0 self-start border-r border-hairline-soft pr-2 lg:block">
+        <aside className="sticky top-[calc(var(--app-chrome-top,0px)+0.5rem)] hidden max-h-[calc(100dvh-var(--app-chrome-top,0px)-var(--app-chrome-bottom,0px)-1rem)] w-56 shrink-0 flex-col self-start border-r border-hairline-soft pr-2 lg:flex">
           <div className="flex items-center justify-between gap-1 px-2">
             <h2 className="text-xs font-semibold text-foreground">
               Categories
             </h2>
-            {branches.size > 0 ? (
+            {!categoryMatches && branches.size > 0 ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -438,21 +462,36 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
               </Button>
             ) : null}
           </div>
-          <TreeOutline
-            nodes={categoryNavigation.nodes}
-            label="Version categories"
-            expandedIds={expandedIds}
-            onToggle={(id) =>
-              setExpanded((current) => toggleInSet(current ?? branches, id))
-            }
-            selectedId={categorySelection}
-            onSelect={selectCategory}
-            renderTrailing={({ data }) => (
-              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                {formatCount(data.count)}
-              </span>
-            )}
+          <SearchField
+            label="Search categories"
+            value={categoryQuery}
+            onChange={setCategoryQuery}
+            className="my-1 min-w-0 shrink-0"
           />
+          <div className="min-h-0 overflow-y-auto overscroll-contain [&_[data-tree-action]>span]:overflow-visible [&_[data-tree-action]>span]:py-1 [&_[data-tree-action]>span]:wrap-anywhere [&_[data-tree-action]>span]:whitespace-normal">
+            <TreeOutline
+              nodes={categoryMatches?.nodes ?? categoryNavigation.nodes}
+              query={categoryQuery}
+              label="Version categories"
+              expandedIds={categoryMatches?.expandedIds ?? expandedIds}
+              locked={categoryMatches !== null}
+              onToggle={(id) =>
+                setExpanded((current) => toggleInSet(current ?? branches, id))
+              }
+              selectedId={categorySelection}
+              onSelect={selectCategory}
+              renderTrailing={({ data }) => (
+                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {formatCount(data.count)}
+                </span>
+              )}
+            />
+            {categoryMatches?.nodes.length === 0 ? (
+              <p className="px-2 pb-2 text-xs text-muted-foreground">
+                No matching categories.
+              </p>
+            ) : null}
+          </div>
         </aside>
         <Stack gap="lg" className="min-w-0 flex-1">
           {hasOtherFilters ? (
@@ -539,6 +578,7 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
                       versions: undefined,
                       brandId: undefined,
                       category: undefined,
+                      includeSubProductCategories: undefined,
                     })
                   }
                 >

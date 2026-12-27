@@ -374,3 +374,69 @@ it("scrolls the comparison table and filters by category on a phone", async () =
   );
   expect(screen.queryByRole("region", { name: /No category/u })).toBeNull();
 });
+
+it("keeps exact category URLs when clearing unrelated filters", async () => {
+  await page.viewport(1440, 800);
+  open({
+    view: "versions",
+    category: KITCHEN.id,
+    includeSubProductCategories: "false",
+    searchQuery: "mug",
+  });
+
+  const tree = await screen.findByRole("tree", { name: "Version categories" });
+  const kitchen = await within(tree).findByRole("treeitem", {
+    name: "Kitchenware",
+  });
+  if (SHOT_DIR)
+    await page.screenshot({ path: `${SHOT_DIR}/versions-exact.png` });
+  expect(kitchen).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("region", { name: /Mugs/u })).toBeNull();
+  expect(screen.getByText("No versions match these filters.")).toBeVisible();
+
+  const notice = screen
+    .getByText(/not by search or other filters/u)
+    .closest('[data-slot="catalog-other-filters-notice"]')!;
+  await userEvent.click(
+    within(notice as HTMLElement).getByRole("button", {
+      name: "Clear filters",
+    }),
+  );
+  expect(screen.queryByText(/not by search or other filters/u)).toBeNull();
+  expect(screen.queryByRole("region", { name: /Mugs/u })).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  await userEvent.click(
+    within(kitchen).getByRole("button", { name: "Kitchenware" }),
+  );
+  expect(await screen.findByRole("region", { name: /Mugs/u })).toBeVisible();
+});
+
+it("searches the category rail and reveals matches under collapsed branches", async () => {
+  await page.viewport(1440, 800);
+  open();
+
+  const tree = await screen.findByRole("tree", { name: "Version categories" });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Collapse all categories" }),
+  );
+  const search = screen.getByRole("textbox", { name: "Search categories" });
+  await userEvent.fill(search, "mug");
+  expect(
+    within(tree).getByRole("treeitem", { name: "Kitchenware" }),
+  ).toBeVisible();
+  expect(within(tree).getByRole("treeitem", { name: "Mugs" })).toBeVisible();
+  expect(
+    within(tree).queryByRole("treeitem", { name: "No category" }),
+  ).toBeNull();
+  expect(within(tree).getByText("Mug", { selector: "mark" })).toBeVisible();
+
+  await userEvent.fill(search, "no matching category");
+  expect(screen.getByText("No matching categories.")).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(within(tree).queryByRole("treeitem", { name: "Mugs" })).toBeNull();
+  expect(
+    within(tree).getByRole("treeitem", { name: "No category" }),
+  ).toBeVisible();
+});

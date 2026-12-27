@@ -2,6 +2,7 @@ import {
   FILTER_EXACT,
   FILTER_NONE,
   FILTER_SUBTREE,
+  includesSubtree,
 } from "@cubby/schemas/filter-sentinel-fields";
 import {
   productCategoryShortcode,
@@ -13,16 +14,17 @@ import type {
 } from "@cubby/schemas/product-group";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
-import { compileFilterCodec, type FilterSpecCore } from "~/entity/filters";
+import {
+  compileFilterCodec,
+  filterGetterFromColumnFilters,
+  type FilterSpecCore,
+} from "~/entity/filters";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 export type VersionsShow = "all" | "onHand" | "missing";
 export type VersionsSort = "default" | "lastPaid" | "unitPrice";
 
-export function sortVersions(
-  versions: readonly ProductVersion[],
-  sort: VersionsSort,
-) {
+function sortVersions(versions: readonly ProductVersion[], sort: VersionsSort) {
   if (sort === "default") return versions;
   return [...versions].sort((a, b) => {
     if (sort === "lastPaid")
@@ -151,6 +153,10 @@ export function analyzeVersionsSearch(
   };
   const brandId = single("brandId", vendorShortcode);
   const categoryId = single("categoryId", productCategoryShortcode);
+  const categoryFilter = decoded.find(({ id }) => id === "categoryId")?.value;
+  const includeCategoryDescendants = includesSubtree(
+    Array.isArray(categoryFilter) ? categoryFilter : [],
+  );
   const kept = new Set([
     ...(brandId ? ["brandId"] : []),
     ...(categoryId ? ["categoryId"] : []),
@@ -158,18 +164,17 @@ export function analyzeVersionsSearch(
   const hasSearchQuery =
     typeof search.searchQuery === "string" && search.searchQuery.trim() !== "";
 
-  const clearOtherFiltersPatch: Record<string, string | undefined> = {
+  const clearOtherFiltersPatch = {
+    ...codec.encode(
+      filterGetterFromColumnFilters(decoded.filter(({ id }) => kept.has(id))),
+    ),
     searchQuery: undefined,
   };
-  for (const key of codec.keys) {
-    if (key in search) clearOtherFiltersPatch[key] = undefined;
-  }
-  if (brandId) clearOtherFiltersPatch.brandId = brandId;
-  if (categoryId) clearOtherFiltersPatch.category = categoryId;
 
   return {
     brandId,
     categoryId,
+    includeCategoryDescendants,
     hasOtherFilters:
       hasSearchQuery || decoded.some((filter) => !kept.has(filter.id)),
     clearOtherFiltersPatch,

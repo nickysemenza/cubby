@@ -53,6 +53,8 @@ const memberRow = z.object({
   size: z.string().nullable(),
   color: z.string().nullable(),
   facts: productGroupFacts,
+  categoryName: z.string().nullish(),
+  catalogTableTitle: z.string().nullish(),
 });
 type MemberRow = z.infer<typeof memberRow>;
 
@@ -116,9 +118,12 @@ export async function loadProductGroupFamilies(
   >(sql`
     SELECT p.id, p.shortcode, p.name, p.size, p.color,
       p."brandId", peer."groupKey",
+      cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
       coalesce(peer.facts, '{}'::jsonb) AS facts
     FROM "ProductCatalogEntry" peer
     JOIN "Product" p ON p.id = peer."productId" AND ${notDeleted("p")}
+    LEFT JOIN "ProductCategory" cat ON cat.id = p."categoryId" AND ${notDeleted("cat")}
+    LEFT JOIN "CatalogTable" tbl ON tbl.id = peer."tableId" AND tbl."categoryId" = cat.id
     WHERE peer."groupKey" = ANY(${uuidArrayParam([...groupKeysSet])})
     ORDER BY p.name, p.id`);
 
@@ -133,6 +138,8 @@ export async function loadProductGroupFamilies(
       name: row.name,
       size: row.size,
       color: row.color,
+      categoryName: row.categoryName,
+      catalogTableTitle: row.catalogTableTitle,
       facts: readProductGroupFacts(row),
     };
     if (list) list.push(member);
@@ -299,7 +306,7 @@ export async function readProductVersions(
     SELECT p.id, p.shortcode, p.name, p.size, p.color,
       coalesce(entry.facts, '{}'::jsonb) AS facts, entry."groupKey",
       brand.shortcode AS "brandCode", brand.name AS "brandName",
-      cat.shortcode AS "categoryCode", cat.name AS "categoryName",
+      cat.shortcode AS "categoryCode", cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
       ${currentCatalogCellsSql} AS cells, coalesce(tbl.columns, '[]'::jsonb) AS columns
     FROM "Product" p
     JOIN "ProductCatalogEntry" entry

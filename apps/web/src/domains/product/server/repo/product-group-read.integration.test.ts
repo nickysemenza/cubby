@@ -152,6 +152,95 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     expect(stored.map(({ facts }) => facts)).toEqual([{}, {}]);
   });
 
+  it("shows a legacy battery count once and uses kg for a dedicated filament table", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Workshop",
+    });
+    const category = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Supplies",
+    });
+    async function family(
+      tableTitle: string,
+      members: readonly (readonly [name: string, size: string])[],
+    ) {
+      const groupKey = crypto.randomUUID();
+      const tableId = crypto.randomUUID();
+      await getDb(ctx.db)
+        .insert(catalogTable)
+        .values({
+          id: tableId,
+          categoryId: category.id,
+          title: tableTitle,
+          columns: [{ key: "size", label: "Size", kind: "text" }],
+        });
+      const items = [];
+      for (const [name, size] of members) {
+        const item = await insertWithShortcode(ctx.db, "product", {
+          name,
+          size,
+          brandId: brand.id,
+          categoryId: category.id,
+        });
+        await getDb(ctx.db)
+          .insert(productCatalogEntry)
+          .values({
+            productId: item.id,
+            groupKey,
+            tableId,
+            factsHash: "legacy",
+            facts: { amount: { value: size, from: "size" } },
+          });
+        await insertWithShortcode(ctx.db, "expense", {
+          name: "Synthetic order line",
+          productId: item.id,
+          cost: moneyToMinor(12),
+          productQuantity: 1,
+          date: "2026-11-01",
+          lineKind: "principal",
+          costType: "materials",
+          trade: "other",
+        });
+        items.push(item);
+      }
+      return items;
+    }
+    const [battery] = await family("Batteries", [
+      ["Synthetic AA Battery 4 pack", "4 count"],
+      ["Synthetic AA Battery 12 pack", "12 count"],
+    ]);
+    const [filament] = await family("3D Printer Filament", [
+      ["Synthetic PLA Red 1.75 mm", "1 kg"],
+      ["Synthetic PLA Blue 2.85 mm", "1 kg"],
+    ]);
+    const { groups } = await readProductVersions(ctx.db);
+    const versions = groups.flatMap(({ versions }) => versions);
+    expect(versions.find(({ id }) => id === battery!.shortcode)).toMatchObject({
+      facts: { count: { value: "4 count", from: "size" } },
+      label: "4 count",
+      unitPrice: { price: 3, unit: "each" },
+    });
+    const batteryVersion = versions.find(({ id }) => id === battery!.shortcode);
+    expect(batteryVersion?.facts?.size).toBeUndefined();
+    expect(batteryVersion?.facts?.amount).toBeUndefined();
+    expect(batteryVersion?.specs?.Size).toBeUndefined();
+    const filamentVersion = versions.find(
+      ({ id }) => id === filament!.shortcode,
+    );
+    expect(filamentVersion?.unitPrice).toMatchObject({ price: 12, unit: "kg" });
+    expect(filamentVersion?.facts?.size?.value).toBe("1.75 mm");
+    expect(filamentVersion?.facts?.amount?.value).toBe("1 kg");
+    expect(filamentVersion?.specs?.Size).toBeUndefined();
+
+    const catalog = await readProductCatalog(ctx.db, category.id);
+    const rows = catalog.tables.flatMap(({ rows }) => rows);
+    expect(
+      rows.find(({ id }) => id === filament!.shortcode)?.unitPrice,
+    ).toMatchObject({ price: 12, unit: "kg" });
+    expect(
+      rows.find(({ id }) => id === battery!.shortcode)?.unitPrice,
+    ).toMatchObject({ price: 3, unit: "each" });
+  });
+
   const callProductGroup = async (
     input: { id: string } | { ids: string[] },
   ) => {

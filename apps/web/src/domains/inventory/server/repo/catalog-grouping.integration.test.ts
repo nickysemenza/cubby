@@ -22,23 +22,31 @@ describe("inventory catalog grouping", () => {
     const category = await insertFieldsFixture(ctx.db, "productCategory", {
       name: "3D printing supplies",
     });
+    const child = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Filaments",
+      parentId: category.id,
+    });
     const foreign = await insertFieldsFixture(ctx.db, "productCategory", {
       name: "Other supplies",
     });
-    const [table, foreignTable] = await db
+    const [table, childTable, foreignTable] = await db
       .insert(catalogTable)
       .values(
-        [category, foreign].map(({ id }) => ({
+        [category, child, foreign].map(({ id }) => ({
           categoryId: id,
           title: "Filaments",
           columns: [
-            { key: "material", label: "Material", kind: "text" },
+            {
+              key: id === child.id ? "type" : "material",
+              label: "Material",
+              kind: "text",
+            },
             { key: "diameter", label: "Diameter", kind: "length" },
           ] satisfies CatalogTableColumn[],
         })),
       )
       .returning();
-    if (!table || !foreignTable)
+    if (!table || !childTable || !foreignTable)
       throw new Error("Catalog fixture creation failed");
 
     const home = await insertFieldsFixture(ctx.db, "location", {
@@ -66,12 +74,12 @@ describe("inventory catalog grouping", () => {
       products.push(
         await insertFieldsFixture(ctx.db, "product", {
           name,
-          categoryId: category.id,
+          categoryId: name === "PLA spool" ? child.id : category.id,
         }),
       );
     }
     const hashes = new Map(
-      (await loadCategoryCatalogInputs(ctx.db, [category.id])).map(
+      (await loadCategoryCatalogInputs(ctx.db, [category.id, child.id])).map(
         ({ id, inputsHash }) => [id, inputsHash],
       ),
     );
@@ -83,10 +91,13 @@ describe("inventory catalog grouping", () => {
         await db.insert(productCatalogEntry).values({
           productId: product.id,
           factsHash: "",
-          tableId: index === 3 ? foreignTable.id : table.id,
+          tableId: [table.id, childTable.id, table.id, foreignTable.id][index],
           cellsHash: index === 2 ? "stale" : inputsHash,
           cells: {
-            material: { value: index === 0 ? "ABS" : " PLA ", from: "name" },
+            [index === 1 ? "type" : "material"]: {
+              value: index === 0 ? "ABS" : " PLA ",
+              from: "name",
+            },
             diameter: { value: "1.75 mm", from: "name" },
           },
         });
@@ -119,14 +130,16 @@ describe("inventory catalog grouping", () => {
 
     const read = (
       pageIndex: number,
-      key = "catalog:material",
+      key = "catalog:text:material",
       placement: "stock" | "installed" = "stock",
+      includeSubProductCategories?: boolean,
     ) =>
       executeEntityAs(req, "list", {
         entity: "inventory",
         filters: {
           categoryFilter: [category.shortcode],
           placementFilter: [placement],
+          includeSubProductCategories,
         },
         groupBy: [{ key }],
         pagination: { pageIndex, pageSize: 2 },
@@ -150,17 +163,24 @@ describe("inventory catalog grouping", () => {
     expect(
       pages.flatMap(({ items }) => items.map(({ id }) => id)).sort(),
     ).toEqual(stockIds.sort());
-    const diameter = await read(0, "catalog:diameter");
+    const exact = await read(0, "catalog:text:material", "stock", false);
+    expect(
+      exact.meta.groups?.map(({ label, count }) => [label, count]),
+    ).toEqual([
+      ["ABS", 1],
+      ["Unknown", 3],
+    ]);
+    const diameter = await read(0, "catalog:length:diameter");
     expect(
       diameter.meta.groups?.map(({ label, count }) => [label, count]),
     ).toEqual([
       ["1.75 mm", 3],
       ["Unknown", 3],
     ]);
-    await expect(read(0, "catalog:missing")).rejects.toThrow(
+    await expect(read(0, "catalog:text:missing")).rejects.toThrow(
       /Unknown catalog grouping field/u,
     );
-    await expect(read(0, "catalog:material", "installed")).rejects.toThrow(
+    await expect(read(0, "catalog:text:material", "installed")).rejects.toThrow(
       /requires stock/u,
     );
   });

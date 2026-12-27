@@ -116,6 +116,63 @@ describe("catalog tables", () => {
       Promise.resolve(row),
     );
 
+  it("ranks last paid and unit prices across categories in the same family", async () => {
+    const first = await category("Baking chocolate");
+    const second = await category("Drinking chocolate");
+    const brandId = await brand();
+    const groupKey = crypto.randomUUID();
+    for (const [price, flavor, categoryId] of [
+      [10, "Milk", first.id],
+      [20, "Dark", first.id],
+      [30, "Extra Dark", second.id],
+    ] as const) {
+      const product = await item(`${flavor} Chocolate 1 oz`, categoryId, {
+        brandId,
+        size: "1 oz",
+      });
+      await getDb(ctx.db)
+        .insert(productCatalogEntry)
+        .values({
+          productId: product.id,
+          groupKey,
+          facts: { amount: { value: "1 oz", from: "name" } },
+          factsHash: "chocolate-family",
+        });
+      await insertWithShortcode(ctx.db, "expense", {
+        name: "Paid order",
+        productId: product.id,
+        cost: moneyToMinor(price),
+        productQuantity: 1,
+        date: "2026-11-01",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+    }
+
+    const [firstCatalog, secondCatalog] = await Promise.all([
+      readProductCatalog(ctx.db, first.id),
+      readProductCatalog(ctx.db, second.id),
+    ]);
+    const firstRows = firstCatalog.tables.flatMap(({ rows }) => rows);
+    const [high] = secondCatalog.tables.flatMap(({ rows }) => rows);
+    const low = firstRows.find(({ lastPrice }) => lastPrice === 10);
+    const middle = firstRows.find(({ lastPrice }) => lastPrice === 20);
+    expect(low).toMatchObject({
+      lastPricePosition: "Low",
+      unitPricePosition: "Low",
+    });
+    expect(middle?.unitPrice?.price).toBeCloseTo(20);
+    expect(middle?.lastPricePosition).toBeUndefined();
+    expect(middle?.unitPricePosition).toBeUndefined();
+    expect(high).toMatchObject({
+      group: null,
+      lastPrice: 30,
+      lastPricePosition: "High",
+      unitPricePosition: "High",
+    });
+  });
+
   it("gates upkeep, drops invented cells, hides stale cells (F), and finds latest paid price past free lines (L)", async () => {
     const parent = await category("Hardware");
     const fasteners = await category("Fasteners", parent.id);

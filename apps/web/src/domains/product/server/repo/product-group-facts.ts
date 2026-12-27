@@ -182,14 +182,17 @@ type PricedMember = FactColumns & {
   id: string;
   facts: ProductGroupFacts;
   price: number | null;
+  categoryName?: string | null | undefined;
+  catalogTableTitle?: string | null | undefined;
 };
 type UnitPrice = ProductGroupUnitPrice;
 
 const GRAMS_PER_OUNCE = 28.349_523_125;
 const ML_PER_FLUID_OUNCE = 29.573_529_562_5;
 const FILAMENT = /\bfilament\b/iu;
+const FILAMENT_CLASS = /\bfilaments?\s*$/iu;
 const STORAGE_CAPACITY =
-  /\b(?:storage (?:bins?|boxes?|containers?)|totes?)\b/iu;
+  /\b(?:storage (?:bins?|box(?:es)?|containers?)|totes?)\b/iu;
 const isCapacity = (member: FactColumns) => STORAGE_CAPACITY.test(member.name);
 
 /**
@@ -218,7 +221,12 @@ export function comparableUnitPrices(
     basis.rows.push({ id: member.id, price: member.price, quantity });
     bases.set(key, basis);
   };
-  const massUnit = members.some(({ name }) => FILAMENT.test(name))
+  const massUnit = members.some(
+    ({ name, categoryName, catalogTableTitle }) =>
+      FILAMENT.test(name) ||
+      FILAMENT_CLASS.test(categoryName ?? "") ||
+      FILAMENT_CLASS.test(catalogTableTitle ?? ""),
+  )
     ? "kg"
     : "oz";
   for (const member of members) {
@@ -391,6 +399,29 @@ const LENGTH_TEXT = new RegExp(
 const measureText = (value: string | null, pattern: RegExp) =>
   [...(value ?? "").matchAll(pattern)].map(([match]) => match.trim());
 
+/** A labeled count, with no weight, capacity or length. */
+function isCountOnlyMeasure(value: string): boolean {
+  return (
+    sizeColumnKey(value) === "count" &&
+    measureText(value, LENGTH_TEXT).length === 0
+  );
+}
+
+/** A catalog Size column is redundant when the value has a mass or count basis. */
+export function isMassOrCountMeasure(value: string): boolean {
+  return isCountOnlyMeasure(value) || extractNetQuantities([value]).has("mass");
+}
+
+function normalizeCountFacts(facts: ProductGroupFacts) {
+  // Count-only legacy facts can duplicate a count already projected from Product.size.
+  for (const key of ["amount", "size"] as const) {
+    const fact = facts[key];
+    if (!fact || !isCountOnlyMeasure(fact.value)) continue;
+    facts.count ??= fact;
+    delete facts[key];
+  }
+}
+
 /** Repair omissions and obsolete facts in stored answers when projecting reads. */
 export function readProductGroupFacts(
   member: FactColumns & { facts: ProductGroupFacts },
@@ -400,6 +431,10 @@ export function readProductGroupFacts(
     Object.entries(specs ?? {}).find(([label]) =>
       labels.includes(plain(label)),
     )?.[1];
+  const physicalSpec = (...labels: string[]) => {
+    const value = spec(...labels);
+    return value && !isCountOnlyMeasure(value) ? value : undefined;
+  };
   const stored = member.facts;
   const proposed = Object.fromEntries(
     productGroupFactKey.options.map((key) => [key, stored[key]?.value]),
@@ -415,14 +450,12 @@ export function readProductGroupFacts(
   });
   const infer = (value: string | null | undefined) =>
     verifyProductValue(member, value);
+  normalizeCountFacts(facts);
   // Some old answers stored the only measure under Size regardless of its units.
   const capacity = isCapacity(member);
-  if (facts.size && !capacity) {
-    const key = sizeColumnKey(facts.size.value);
-    if (key !== "size") {
-      facts[key] ??= facts.size;
-      delete facts.size;
-    }
+  if (facts.size && !capacity && sizeColumnKey(facts.size.value) === "amount") {
+    facts.amount ??= facts.size;
+    delete facts.size;
   }
   const texts = [member.size, member.name];
   const declared = declaredSize({ ...member, aliases: null });
@@ -464,8 +497,12 @@ export function readProductGroupFacts(
     delete facts.amount;
   }
   const amounts = texts.flatMap((text) => measureText(text, AMOUNT_TEXT));
+  const genericSize = spec("size");
   const sizeText =
-    spec("dimensions", "length", "size", "capacity") ??
+    physicalSpec("dimensions", "length", "capacity") ??
+    (genericSize && !isMassOrCountMeasure(genericSize)
+      ? genericSize
+      : undefined) ??
     texts.flatMap((text) => measureText(text, DIMENSION_TEXT))[0] ??
     inferSingleLength(member.size) ??
     inferSingleLength(member.name) ??
@@ -476,7 +513,7 @@ export function readProductGroupFacts(
   if (itemSize) facts.size ??= itemSize;
   if (!facts.amount && !capacity) {
     const amount = infer(
-      spec("net weight", "net volume", "amount", "mass") ??
+      physicalSpec("net weight", "net volume", "amount", "mass") ??
         amounts.find((value) => {
           const weights = declaredSize({
             name: value,
