@@ -1,6 +1,8 @@
 import {
+  act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -8,6 +10,7 @@ import {
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { authClient } from "~/lib/auth-client";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { authApiKeysQuery, authSessionsQuery } from "./account-queries";
@@ -61,6 +64,13 @@ async function renderAccess(keys: (typeof key)[]) {
       throw new Error(`Unexpected auth operation: ${url.pathname}`);
     },
   );
+  // UI files share the auth client. Load this fixture's session before
+  // SessionSettings reads the cached value on its first render.
+  const session = renderHook(() => authClient.useSession());
+  await act(async () => {
+    await session.result.current.refetch();
+  });
+  session.unmount();
   harness.queryClient.setQueryData(authSessionsQuery.queryKey, []);
   restoreDispatch = overrideOperationDispatch(async (operation) => {
     if (operation === "oauth.listConnectedApps") return { ok: true, data: [] };
