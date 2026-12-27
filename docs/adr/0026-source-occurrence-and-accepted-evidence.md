@@ -31,9 +31,13 @@ the choice. New conflicting facts reopen review without changing accepted
 money. Reads, Work and reconciliation follow the occurrence so an earlier
 decision cannot hide a later conflict.
 
-For a description change, require an explicit later observation time and
-matching event, account, date and amount. Keep the evidence for review if
-the wording could change the transaction kind, direction or hold status.
+To accept a wording change automatically, require an explicit later observation
+time and the same event, booking account, date and amount. Resolve the account
+using the same member decisions as reconciliation. Keep payment app and
+person-to-person edits for review because the wording can identify a different
+recipient even when the amount and category agree. Also hold changes that
+could alter the transaction kind, direction or treatment as an authorization
+hold. A hold that loses its status alone cannot delay a later settlement.
 
 ## Concurrency and preservation
 

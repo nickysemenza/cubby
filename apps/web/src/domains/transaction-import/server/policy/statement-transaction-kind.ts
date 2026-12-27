@@ -8,6 +8,7 @@ import type {
   StatementKindVotes,
 } from "@cubby/schemas/statement-answers";
 
+import { paymentAppVendorName } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import {
   statementEffectiveMovement,
   type StatementEffectiveMovement,
@@ -541,8 +542,8 @@ export function ownAccountNamed(
 
 /**
  * Whether a charge books the same under either of two descriptions: one kind
- * from the same rule, on the same person-to-person rail. A movement between
- * accounts never qualifies, because its description can name the other side.
+ * from the same rule. A movement between accounts, or a row a person can be on
+ * the other side of, never qualifies, because its description can name them.
  */
 export function statementWordingsBookAlike(
   charge: Omit<
@@ -561,21 +562,21 @@ export function statementWordingsBookAlike(
     return {
       kind,
       kindSource,
-      rail: statementP2PRail(
-        { rawDescription, merchant },
-        { storedValue: charge.accountKind === "stored_value" },
-      ),
-      moves:
+      namesOtherSide:
         isMoneyMoveKind(kind) ||
-        statementMayNameOwnAccount(`${rawDescription} ${merchant ?? ""}`),
+        statementMayNameOwnAccount(`${rawDescription} ${merchant ?? ""}`) ||
+        statementP2PRail(
+          { rawDescription, merchant },
+          { storedValue: charge.accountKind === "stored_value" },
+        ) ||
+        paymentAppVendorName([rawDescription, merchant]) !== null,
     };
   };
   const [was, is] = [read(before), read(after)];
   return (
-    !was.moves &&
-    !is.moves &&
+    !was.namesOtherSide &&
+    !is.namesOtherSide &&
     was.kind === is.kind &&
-    was.kindSource === is.kindSource &&
-    was.rail === is.rail
+    was.kindSource === is.kindSource
   );
 }

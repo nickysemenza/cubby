@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import type { BankAccountCandidate } from "~/domains/financial-transaction/server/policy/bank-identity";
 import {
+  bankDecisionSubjects,
   resolveBankAccountWithDecisions,
   type BankDecisionRecord,
 } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
@@ -180,7 +181,7 @@ export type SourceIntakeLoaded = {
   retained: Observation[];
   /** Retained observations a member explicitly replaced within their event. */
   supersededIds: ReadonlySet<Observation["id"]>;
-  /** What outranks an event's own `accountId`, as booking reads it. */
+  /** What outranks an event's own `accountId`, as booking reads it, newest first. */
   accountDecisions: readonly BankDecisionRecord[];
   acceptedAccountIds: ReadonlyMap<string, string>;
   accounts?: readonly IntakeAccountCandidate[];
@@ -580,7 +581,10 @@ type RevisionFacts = Pick<
   providerData?: unknown;
 };
 
-/** The account booking would use for this event, or none when it is unproven. */
+/**
+ * The account booking would use for this event while `recordId` is its current
+ * observation, or none when it is unproven.
+ */
 function effectiveAccount(
   {
     source,
@@ -589,11 +593,17 @@ function effectiveAccount(
     acceptedAccountIds,
   }: SourceIntakeLoaded,
   owner: Pick<Owner, "accountId" | "acceptedTransactionId"> & { id: string },
+  recordId: string | null,
   row: Row,
 ): IntakeAccountCandidate | undefined {
+  const subjects = bankDecisionSubjects({
+    ownerId: owner.id,
+    recordId,
+    acceptedTransactionId: owner.acceptedTransactionId,
+  });
   const resolution = resolveBankAccountWithDecisions({
-    decisions: accountDecisions.filter(
-      (choice) => choice.subject === `bank:${owner.id}`,
+    decisions: accountDecisions.filter((choice) =>
+      subjects.includes(choice.subject),
     ),
     existingTransactionAccountId:
       acceptedAccountIds.get(owner.acceptedTransactionId ?? "") ?? null,
@@ -785,9 +795,25 @@ function planHeads(
       row.incoming.identity?.kind === "provider" &&
       !identityConflict &&
       owner.reviewState === "ready";
+    const accountWhileCurrent = (recordId: string | null) =>
+      effectiveAccount(
+        loaded,
+        { ...owner, accountId },
+        recordId,
+        row.incoming.row,
+      );
     const bookedAccount = orderable
-      ? effectiveAccount(loaded, { ...owner, accountId }, row.incoming.row)
+      ? accountWhileCurrent(owner.currentObservationId)
       : undefined;
+    // An account chosen on one observation is not read for the next, so the
+    // head cannot leave it when that would book to another account.
+    const keepsAccount = () =>
+      accountWhileCurrent(owner.currentObservationId)?.id ===
+      accountWhileCurrent(
+        row.observation?.factFingerprint === row.incoming.factFingerprint
+          ? row.observation.id
+          : null,
+      )?.id;
     // Only this reading of the description is new, not what Monarch said.
     const restated =
       !identityConflict &&
@@ -826,6 +852,7 @@ function planHeads(
       (current?.providerStatus === "pending" &&
         row.incoming.row.providerStatus === null);
     // Any later row follows a hold: a new hold, or the charge that settles it.
+    // A hold that only lost its status is neither.
     const pendingToPosted =
       !stalePendingReplay &&
       row.incoming.identity?.kind === "provider" &&
@@ -834,7 +861,7 @@ function planHeads(
       owner.withdrawnAt === null &&
       observedLater &&
       current &&
-      (currentHold ||
+      ((currentHold && !(incomingHold && statusRegression)) ||
         (current.providerStatus === "pending" &&
           row.incoming.row.providerStatus === "posted")) &&
       (owner.acceptedTransactionId === null || sameAmount) &&
@@ -842,21 +869,22 @@ function planHeads(
       (current.providerAccountId == null ||
         account == null ||
         current.providerAccountId === account);
-    const orderedRevision =
+    const follows =
       differentFacts &&
       !settledReplay &&
       ((annotationsOnly && !statusRegression && observedLater) ||
         pendingToPosted ||
         reworded);
+    const orderedRevision = follows && keepsAccount();
     const disputed =
       differentFacts &&
       !settledReplay &&
-      !annotationsOnly &&
-      !pendingToPosted &&
-      !stalePendingReplay &&
-      !reworded &&
-      // An unordered reading that books alike is not a question.
-      !(restated && harmless) &&
+      !orderedRevision &&
+      (follows ||
+        (!annotationsOnly &&
+          !stalePendingReplay &&
+          // An unordered reading that books alike is not a question.
+          !(restated && harmless))) &&
       owner.reviewState === "ready";
     // Joining an earlier reading would lose the one that must now be chosen.
     const stands =
@@ -870,7 +898,8 @@ function planHeads(
       : orderedRevision ||
           (reexportedPosition(row.incoming.identity, owner) &&
             !differentFacts &&
-            observedLater)
+            observedLater &&
+            keepsAccount())
         ? observation
         : disputed && owner.withdrawnAt === null
           ? null

@@ -157,6 +157,7 @@ describe("statement revisions", () => {
     identity:
       | { kind: "credit_card"; network: "visa" }
       | { kind: "bank_account"; accountType: "checking" }
+      | { kind: "stored_value" }
       | { kind: "loan" } = { kind: "credit_card", network: "visa" },
     key = ACCOUNT,
   ) => {
@@ -547,6 +548,7 @@ describe("statement revisions", () => {
       { kind: "bank_account", accountType: "checking" },
       "synthetic-bank",
     );
+    await seedAccount({ kind: "stored_value" }, "synthetic-wallet");
     const on =
       (accountDescriptor: string, account: string) =>
       (id: string, cleansed: string) => ({
@@ -564,6 +566,7 @@ describe("statement revisions", () => {
     const unmapped = on("Unmapped label", "unmapped");
     const loan = on("Synthetic loan", "synthetic-loan");
     const bank = on("Synthetic bank", "synthetic-bank");
+    const wallet = on("Synthetic wallet", "synthetic-wallet");
     const hold = "UBER *PENDING";
     const cases: {
       id: string;
@@ -630,6 +633,12 @@ describe("statement revisions", () => {
           ["bank-safe", "FIRST WORDING", "SECOND WORDING", true],
           ["bank-rail", "FIRST WORDING", "VENMO SECOND WORDING", false],
           ["bank-own-account", "VENMO", "TRANSFER TO VENMO", false],
+          // On a rail for people, the wording can name someone else.
+          ["bank-off-rail", "VENMO FIRST WORDING", "SECOND WORDING", false],
+          ["bank-person", "VENMO ALICE", "VENMO BOB", false],
+          ["bank-check", "CHECK 101", "CHECK 102", false],
+          ["bank-paypal", "PP*FIRST WORDING", "PP*SECOND WORDING", false],
+          ["bank-splitwise", "SPLITWISE ALICE", "SPLITWISE BOB", false],
         ] as const
       ).map(([id, before, after, moves]) => ({
         id,
@@ -637,6 +646,18 @@ describe("statement revisions", () => {
         to: bank(id, after),
         moves,
       })),
+      {
+        id: "bank-rail-merchant",
+        from: { ...bank("bank-rail-merchant", "ONE"), merchant: "PayPal" },
+        to: { ...bank("bank-rail-merchant", "TWO"), merchant: "PayPal" },
+        moves: false,
+      },
+      {
+        id: "wallet",
+        from: wallet("wallet", "FIRST WORDING"),
+        to: wallet("wallet", "SECOND WORDING"),
+        moves: false,
+      },
       {
         id: "bank-transfer-rail",
         from: {
@@ -1233,5 +1254,327 @@ describe("statement revisions", () => {
         ),
       ),
     ).toMatchObject({ withdrawn: 1, conflicts: [] });
+  });
+
+  it("reads every account choice booking reads, and keeps one the new version would lose", async () => {
+    const { account: card } = await seedAccount();
+    const { account: loan } = await seedAccount(
+      { kind: "loan" },
+      "synthetic-loan",
+    );
+    const { account: other } = await seedAccount(
+      { kind: "credit_card", network: "visa" },
+      "synthetic-other",
+    );
+    type Subject = "bank" | "event" | "record" | "charge";
+    const cases: {
+      id: string;
+      choices: [Subject, { shortcode: string }][];
+      to?: RowOverrides;
+      moves: boolean;
+    }[] = [
+      { id: "none", choices: [], moves: true },
+      { id: "event-loan", choices: [["event", loan]], moves: false },
+      { id: "record-loan", choices: [["record", loan]], moves: false },
+      { id: "charge-loan", choices: [["charge", loan]], moves: false },
+      // The newest choice wins, whichever subject holds it.
+      {
+        id: "newest-loan",
+        choices: [
+          ["bank", card],
+          ["event", loan],
+        ],
+        moves: false,
+      },
+      {
+        id: "newest-card",
+        choices: [
+          ["event", loan],
+          ["bank", card],
+        ],
+        moves: true,
+      },
+      // A choice made on one version is not read for the next.
+      { id: "record-same", choices: [["record", card]], moves: true },
+      { id: "record-other", choices: [["record", other]], moves: false },
+      {
+        id: "record-annotated",
+        choices: [["record", other]],
+        to: { cleansed: "PAYMENT", providerNotes: "note" },
+        moves: false,
+      },
+      {
+        id: "event-annotated",
+        choices: [["event", other]],
+        to: { cleansed: "PAYMENT", providerNotes: "note" },
+        moves: true,
+      },
+    ];
+    const versions = (
+      fingerprint: string,
+      day: number,
+      overrides: (entry: (typeof cases)[number]) => RowOverrides,
+    ) =>
+      record(
+        collection(
+          fingerprint,
+          cases.map((entry) =>
+            row({ providerTransactionId: entry.id, ...overrides(entry) }),
+          ),
+          at(day),
+        ),
+      );
+    await versions("first", 1, () => ({ cleansed: "OPENING WORDING" }));
+    // The current version is then no longer the event's own first row.
+    await versions("second", 2, () => ({ cleansed: "PAYMENT" }));
+    for (const { id, choices } of cases) {
+      const event = await owner(id);
+      expect(event.currentObservationId).not.toBe(event.id);
+      const charge = choices.some(([subject]) => subject === "charge")
+        ? await seedBankTransaction(ctx.db, {
+            accountId: card.id,
+            kind: "purchase",
+            status: "posted",
+            amount: moneyToMinor(40),
+            postedDate: "2026-05-04",
+            transactionDate: "2026-05-04",
+          })
+        : null;
+      if (charge)
+        await getDb(ctx.db)
+          .update(sourceTransactionRecord)
+          .set({ acceptedTransactionId: charge.id })
+          .where(eq(sourceTransactionRecord.id, event.id));
+      const subjects: Record<Subject, string> = {
+        bank: `bank:${event.id}`,
+        event: `sourceTransactionRecord:${event.id}`,
+        record: `sourceTransactionRecord:${event.currentObservationId}`,
+        charge: `financialTransaction:${charge?.id}`,
+      };
+      for (const [subject, account] of choices)
+        await getDb(ctx.db).insert(decision).values({
+          channel: "assignment",
+          kind: "set",
+          subject: subjects[subject],
+          slot: "accountId",
+          field: "accountId",
+          value: account.shortcode,
+          other: null,
+          actorKind: "member",
+        });
+    }
+    const before = new Map(
+      await Promise.all(
+        cases.map(
+          async ({ id }) =>
+            [id, (await owner(id)).currentObservationId] as const,
+        ),
+      ),
+    );
+    await versions(
+      "third",
+      3,
+      ({ to }) => to ?? { cleansed: "PROPERTY TAX DISBURSEMENT" },
+    );
+    expect(
+      await Promise.all(
+        cases.map(async ({ id }) => {
+          const event = await owner(id);
+          return {
+            id,
+            moved:
+              event.currentObservationId !== null &&
+              event.currentObservationId !== before.get(id),
+            reviewState: event.reviewState,
+          };
+        }),
+      ),
+    ).toEqual(
+      cases.map(({ id, moves }) => ({
+        id,
+        moved: moves,
+        reviewState: moves ? "ready" : "revision_order_unknown",
+      })),
+    );
+  });
+
+  it("keeps a re-exported version that holds its own account choice", async () => {
+    await seedAccount();
+    const { account: loan } = await seedAccount(
+      { kind: "loan" },
+      "synthetic-loan",
+    );
+    const exported = (fingerprint: string, day: number) =>
+      record(
+        collection(
+          fingerprint,
+          [row({ rowPosition: 1, providerTransactionId: null })],
+          { ...at(day), source: "copilot" },
+        ),
+      );
+    const event = async () => {
+      const [found] = await getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord)
+        .where(isNotNull(sourceTransactionRecord.identityKind));
+      return found!;
+    };
+    await exported("first", 1);
+    await exported("second", 2);
+    const moved = await event();
+    expect(moved.currentObservationId).not.toBe(moved.id);
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "set",
+        subject: `sourceTransactionRecord:${moved.currentObservationId}`,
+        slot: "accountId",
+        field: "accountId",
+        value: loan.shortcode,
+        other: null,
+        actorKind: "member",
+      });
+    expect((await exported("third", 3)).conflicts).toEqual([]);
+    expect(await event()).toMatchObject({
+      currentObservationId: moved.currentObservationId,
+      reviewState: "ready",
+    });
+  });
+
+  it("keeps a hold that loses its status, and still settles it", async () => {
+    const HOLD = "UBER *PENDING";
+    const TRIP = "UBER TRIP";
+    type Step = [
+      day: number,
+      cleansed: string,
+      status: "pending" | "posted" | null,
+      amount: number,
+    ];
+    type Outcome = { step: Step; reviewState: string } | "held";
+    const cases: { id: string; steps: Step[]; ends: Outcome }[] = [];
+    const add = (id: string, steps: Step[], end: number | "held") =>
+      cases.push({
+        id,
+        steps,
+        ends:
+          end === "held" ? end : { step: steps[end]!, reviewState: "ready" },
+      });
+    add(
+      "pending-lost-then-earlier-trip",
+      [
+        [1, HOLD, "pending", -40],
+        [5, HOLD, null, -40],
+        [4, TRIP, "posted", -48],
+      ],
+      2,
+    );
+    add(
+      "posted-lost-then-earlier-trip",
+      [
+        [1, HOLD, "posted", -40],
+        [5, HOLD, null, -40],
+        [4, TRIP, "posted", -48],
+      ],
+      2,
+    );
+    add(
+      "posted-to-pending",
+      [
+        [1, HOLD, "posted", -40],
+        [5, HOLD, "pending", -40],
+      ],
+      0,
+    );
+    add(
+      "settles-without-status",
+      [
+        [1, HOLD, "pending", -40],
+        [2, TRIP, null, -48],
+      ],
+      1,
+    );
+    add(
+      "posted-hold-settles-without-status",
+      [
+        [1, HOLD, "posted", -40],
+        [2, TRIP, null, -48],
+      ],
+      1,
+    );
+    add(
+      "new-hold",
+      [
+        [1, HOLD, "pending", -40],
+        [2, HOLD, "pending", -44],
+        [3, TRIP, "posted", -48],
+      ],
+      2,
+    );
+    add(
+      "gains-status",
+      [
+        [1, HOLD, null, -40],
+        [2, HOLD, "pending", -44],
+      ],
+      1,
+    );
+    // Neither the amount nor the lost status says which hold stands.
+    add(
+      "new-hold-without-status",
+      [
+        [1, HOLD, "pending", -40],
+        [2, HOLD, null, -44],
+      ],
+      "held",
+    );
+    const outcomes: unknown[] = [];
+    for (const { id, steps } of cases) {
+      for (const [
+        index,
+        [day, cleansed, providerStatus, amount],
+      ] of steps.entries())
+        await record(
+          collection(
+            `${id}-${index}`,
+            [
+              row({
+                providerTransactionId: id,
+                cleansed,
+                providerStatus,
+                providerAmount: amount,
+              }),
+            ],
+            at(day),
+          ),
+        );
+      const event = await owner(id);
+      const current = await head(id);
+      outcomes.push({
+        id,
+        reviewState: event.reviewState,
+        head: current
+          ? [current.rawDescription, current.providerStatus, -current.amount]
+          : null,
+        day: event.lastObservedAt.getUTCDate(),
+      });
+    }
+    expect(outcomes).toEqual(
+      cases.map(({ id, steps, ends }) =>
+        ends === "held"
+          ? {
+              id,
+              reviewState: "revision_order_unknown",
+              head: null,
+              day: steps.at(-1)![0],
+            }
+          : {
+              id,
+              reviewState: ends.reviewState,
+              head: ends.step.slice(1),
+              day: ends.step[0],
+            },
+      ),
+    );
   });
 });

@@ -83,6 +83,27 @@ export type BankDecisionRecord = {
   value: unknown;
 };
 
+/**
+ * Every subject whose decisions steer booking one statement record. The newest
+ * decision wins whichever subject holds it. A choice on the record itself is
+ * read only while that record is the event's current observation.
+ */
+export const bankDecisionSubjects = (event: {
+  ownerId: string;
+  /** Null for an observation not stored yet, which no decision can name. */
+  recordId: string | null;
+  acceptedTransactionId: string | null;
+}): string[] => [
+  ...new Set([
+    `bank:${event.ownerId}`,
+    `sourceTransactionRecord:${event.ownerId}`,
+    ...(event.recordId ? [`sourceTransactionRecord:${event.recordId}`] : []),
+    ...(event.acceptedTransactionId
+      ? [`financialTransaction:${event.acceptedTransactionId}`]
+      : []),
+  ]),
+];
+
 export type BankAccountPolicyInfo = BankAccountCandidate & {
   ledgerPartyId: string | null;
   ledgerParty: { id: string; kind: string; name: string } | null;

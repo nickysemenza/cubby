@@ -4,9 +4,10 @@ import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-f
 import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { bankDecisionSubjects } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
 import {
   conflictReceipts,
   monarchPayloadDescription,
@@ -482,8 +483,8 @@ export async function lockAndLoadSourceIntake(
         .where(inArray(sourceTransactionRecord.eventId, ownerIds))
         .orderBy(sourceTransactionRecord.createdAt, sourceTransactionRecord.id)
     : [];
-  // The member choices that outrank these rows: a replaced observation, and an
-  // event's account.
+  // The choices that outrank these rows: a replaced observation, and the
+  // account booking reads, newest first across its subjects.
   const choices = retained.length
     ? await query
         .select()
@@ -503,12 +504,22 @@ export async function lockAndLoadSourceIntake(
               and(
                 inArray(
                   decisionCurrentState.subject,
-                  ownerIds.map((id) => `bank:${id}`),
+                  retained.flatMap((row) =>
+                    bankDecisionSubjects({
+                      ownerId: row.eventId,
+                      recordId: row.id,
+                      acceptedTransactionId: row.acceptedTransactionId,
+                    }),
+                  ),
                 ),
                 eq(decisionCurrentState.slot, "accountId"),
               ),
             ),
           ),
+        )
+        .orderBy(
+          desc(decisionCurrentState.at),
+          desc(decisionCurrentState.decisionId),
         )
     : [];
   const superseded = new Set(
