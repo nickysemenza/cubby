@@ -598,7 +598,7 @@ describe("photo import finalize", () => {
         },
         ctx.actor,
       ),
-    ).rejects.toThrow("not a photo-inventory run");
+    ).rejects.toThrow("forbids photo_commit");
   });
 
   it("refuses photo-only run_read actions on a purchase_repair Run with typed errors", async () => {
