@@ -33,6 +33,7 @@ import {
   type ProductVariantComparator,
   type VisualProductMatchLookup,
 } from "./photo-product-candidates";
+import { photoProductVetoCte } from "./run/converge-open-proposals";
 import { listPhotoGroupProposals } from "./run/proposals";
 
 const scopes = (proposal: PhotoGroupProposal) => [
@@ -89,16 +90,17 @@ export async function rejectPhotoProductCandidate(
 async function loadRunRejections(db: Database, runId: string) {
   const runUuid = await resolveOrThrow(db, "run", runId);
   const rows = await getDb(db).execute<{
-    scope: { scope: string };
+    scope: string;
     id: string;
     name: string;
   }>(sql`
-    SELECT jsonb_build_object(${"scope"}::text, ${"photo-group-image:"} || image.shortcode) AS scope,
+    ${photoProductVetoCte(runUuid)}
+    SELECT ${"photo-group-image:"} || image.shortcode AS scope,
       p.shortcode AS id, p.name
-    FROM (SELECT DISTINCT ON (subject, slot) * FROM "Decision" WHERE subject LIKE ${`photo-candidate/${runUuid}/%`}
-      AND channel=${"veto"} AND field=${"product"} ORDER BY subject, slot, at DESC, id DESC) d
-    JOIN "Product" p ON p.id::text=d.value #>> '{}' JOIN "Image" image ON image.id::text=split_part(d.subject, '/', 3)
-    WHERE d.kind=${"veto"} AND ${notDeleted("p")}`);
+    FROM resolved r
+    JOIN "Product" p ON p.id = r.product_id
+    JOIN "Image" image ON image.id::text = r.image_id
+    WHERE ${notDeleted("p")}`);
   return rows.rows;
 }
 
@@ -112,7 +114,7 @@ export async function loadRejectedPhotoProductCandidates(
   const rows = snapshot ?? (await loadRunRejections(db, runId));
   const rejected = new Map(
     rows
-      .filter((row) => row.scope && wanted.has(row.scope.scope))
+      .filter((row) => wanted.has(row.scope))
       .map((row) => [
         row.id,
         {

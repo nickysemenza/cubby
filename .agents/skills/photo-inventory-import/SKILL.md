@@ -10,10 +10,9 @@ For initial grouping, load
 [run-workflow.md](references/run-workflow.md). It gives the ordered MCP steps,
 review stop, and run identity used by the import-run agent, Codex, and Claude.
 
-A household member uploads photos through the Cubby iOS/macOS app
-(`PhotoImportRunUploader`) into a `photo_inventory` `Run` (`RUN-…`). Use the
+Upload through the app or [from local files](references/local-files.md). Use the
 requested apply mode. `defaults` carries the capture intent (`receive`, `evidence`, or `historical`) and
-optional storage `locationId` from the native app. A new belongings import defaults
+optional storage `locationId` for the run. A new belongings import defaults
 to `receive`; uploading never receives stock. Read these shared defaults before
 proposing groups, and preserve explicit per-item exceptions.
 `ledgerPartyId` identifies the owner. Keep each run to one member. Free-text `notes` gives context such as a location by time window
@@ -133,7 +132,7 @@ Ownership has no `person` value. Start from the default location, then apply per
 do not ask per item or invent a holding location. Notes that say where items are stored
 ("stored in bedroom closet") mean the pictured items are owned and kept there:
 propose `receive` into that Location for each item, not `evidence`, unless the
-photos or member say it is counted, historical, or only a reference. Historical or sold items and stock
+photos or member say it is counted, historical, or only a reference. Historical or [sold items](references/historical-sale.md) and stock
 already counted attach evidence without receiving anything; historical intent
 does not record a sale. If ownership is genuinely ambiguous, retain an explicit `unresolvedReason`.
 Use `counted` if these photos show the already-recorded item. Stock is added
@@ -157,11 +156,15 @@ with `conflict` hit an exact case-insensitive name/alias collision (re-propose
 with that `existingId` or a distinctly different name); `lastError` is a
 failed approval to fix and re-propose.
 
-Set the Product's `imageOrder` (own item cutout first, verified catalog image
-second, labels last) only when a catalog image is added after the own photo
-already exists — see the cover-order note in
-[product identity](../product-enrichment/references/product-identity.md). A
-group with only its own photos needs no reordering.
+For a label-only group with a member-selected listing photo, keep the label
+as evidence. After approval, use the committed Product ID and the
+[catalog attachment workflow](../product-enrichment/references/writes-and-images.md).
+Verify the exact variant, read the gallery, then attach the listing once via
+`image.attach_file` with catalog provenance and the current `expectedImageCount`.
+Use it as cover only when there is no own item photo. Verify both images survived.
+If attachment fails, retry only the gallery step. Never create another Product
+or receive more stock for a cover. Follow [cover order](../product-enrichment/references/product-identity.md)
+when an own item photo exists.
 
 ## Finish
 

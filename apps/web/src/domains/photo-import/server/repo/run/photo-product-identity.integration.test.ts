@@ -5,7 +5,10 @@ import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { rejectPhotoProductCandidate } from "~/domains/photo-import/server/repo/photo-group-candidates";
+import {
+  loadRejectedPhotoProductCandidates,
+  rejectPhotoProductCandidate,
+} from "~/domains/photo-import/server/repo/photo-group-candidates";
 import { convergePhotoPurchaseDuplicatesPage } from "~/domains/product/server/operations/converge-duplicates";
 import { findProductIdentityReviewCandidates } from "~/domains/product/server/repo/identity-guard";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
@@ -27,7 +30,11 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import { recordPhotoProductVetoes } from "./converge-open-proposals";
-import { approvePhotoGroupProposals, proposePhotoGroups } from "./proposals";
+import {
+  approvePhotoGroupProposals,
+  listPhotoGroupProposals,
+  proposePhotoGroups,
+} from "./proposals";
 import { commitPhotoGroup } from "./writer";
 
 describe("photo Product creation identity", () => {
@@ -393,6 +400,15 @@ describe("photo Product creation identity", () => {
       },
       ctx.actor,
     );
+
+    const review = await listPhotoGroupProposals(ctx.db, run.shortcode);
+    expect(
+      await loadRejectedPhotoProductCandidates(
+        ctx.db,
+        run.shortcode,
+        review.proposals[0]!,
+      ),
+    ).toMatchObject([{ id: survivor.shortcode, rejected: true }]);
 
     const approved = await approvePhotoGroupProposals(
       ctx.db,

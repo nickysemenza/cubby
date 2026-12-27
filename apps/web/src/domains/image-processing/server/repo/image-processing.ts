@@ -904,7 +904,7 @@ export async function retireCancelledImageProcessingJobs(
       .from(imageProcessingJob)
       .where(exclusive)
       .orderBy(asc(imageProcessingJob.id))
-      .for("update", { skipLocked: "lane" in scope });
+      .for("update", "lane" in scope ? { skipLocked: true } : {});
     if (!candidates.length) return 0;
     // Recheck demand after waiting for scheduling transactions that locked a job.
     const jobs = await tx

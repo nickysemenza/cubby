@@ -187,23 +187,12 @@ export function storedPhotoGroupReview(
 // Photo-lineage candidate vetoes
 // ---------------------------------------------------------------------------
 
-/**
- * Live member vetoes of a Product for a run's photos, newest per slot:
- * image UUID → live vetoed Products. A veto follows the photo through
- * regrouping and follows the Product through merges.
- */
-export async function loadPhotoProductVetoes(
-  db: Database,
+export function photoProductVetoCte(
   runId: RunId,
   imageIds?: readonly ImageId[],
-): Promise<Map<ImageId, Set<ProductId>>> {
-  const out = new Map<ImageId, Set<ProductId>>();
-  if (imageIds && imageIds.length === 0) return out;
+) {
   const subjects = imageIds?.map((id) => `photo-candidate/${runId}/${id}`);
-  const rows = await getDb(db).execute<{
-    imageId: ImageId;
-    productId: ProductId;
-  }>(sql`
+  return sql`
     WITH RECURSIVE latest AS (
       SELECT DISTINCT ON (subject, slot) subject, kind, value FROM "Decision"
       WHERE ${
@@ -221,7 +210,26 @@ export async function loadPhotoProductVetoes(
       FROM resolved r
       JOIN "Entity" e ON e.id = r.product_id
       WHERE e."mergedIntoId" IS NOT NULL
-    )
+    )`;
+}
+
+/**
+ * Live member vetoes of a Product for a run's photos, newest per slot:
+ * image UUID → live vetoed Products. A veto follows the photo through
+ * regrouping and follows the Product through merges.
+ */
+export async function loadPhotoProductVetoes(
+  db: Database,
+  runId: RunId,
+  imageIds?: readonly ImageId[],
+): Promise<Map<ImageId, Set<ProductId>>> {
+  const out = new Map<ImageId, Set<ProductId>>();
+  if (imageIds && imageIds.length === 0) return out;
+  const rows = await getDb(db).execute<{
+    imageId: ImageId;
+    productId: ProductId;
+  }>(sql`
+    ${photoProductVetoCte(runId, imageIds)}
     SELECT r.image_id AS "imageId", p.id AS "productId"
     FROM resolved r
     JOIN "Product" p ON p.id = r.product_id

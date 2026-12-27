@@ -180,7 +180,7 @@ function memberPaging(fields: Readonly<Record<string, z.core.$ZodType>>) {
   return { paging, size: fields.limit };
 }
 
-/** The published `pageSize`, with the member's own bounds and default. */
+/** The member's page-size bounds and fallback. */
 function pageSizeField(
   name: string,
   size: z.core.$ZodType,
@@ -204,11 +204,7 @@ function pageSizeField(
     z.globalRegistry.get(number)?.description ??
     z.globalRegistry.get(size)?.description;
   const field = described ? integer.describe(described) : integer;
-  return {
-    schema: fallback === undefined ? field.optional() : field.default(fallback),
-    max,
-    fallback,
-  };
+  return { field, max, fallback };
 }
 
 const objectOptions = (schema: z.core.$ZodType): z.ZodObject[] =>
@@ -664,6 +660,16 @@ export function pagedRead(
   const { paging } = detected;
   const items = spec.items ?? "items";
   const size = pageSizeField(name, detected.size, paging);
+  const defaultsToIdCount = name === "entity_read.list";
+  const publishedSize = defaultsToIdCount
+    ? size.field
+        .optional()
+        .describe(
+          `${size.field.description ?? "Rows per page"}. Defaults to ${size.fallback}, or the number of requested filters.ids if larger. Follow nextCursor when page limits leave more matches.`,
+        )
+    : size.fallback === undefined
+      ? size.field.optional()
+      : size.field.default(size.fallback);
   const outputs = objectOptions(output);
   const rows = outputs.flatMap((option) => rowsOf(option, items));
   if (rows.length === 0)
@@ -677,7 +683,7 @@ export function pagedRead(
   const detail = spec.fullRows ? "full" : "compact";
   const published = publishedInput(input, {
     cursor: cursorField,
-    pageSize: size.schema,
+    pageSize: publishedSize,
     ...(selects
       ? {
           ...mcpRowSelectionFields,
@@ -1045,7 +1051,14 @@ export function pagedRead(
                 : detail,
           })
         : null;
-      const requested = pageSize ?? size.fallback;
+      const ids = defaultsToIdCount
+        ? outputObject.safeParse(input.filters).data?.ids
+        : undefined;
+      const requested =
+        pageSize ??
+        (Array.isArray(ids)
+          ? Math.min(size.max, Math.max(size.fallback ?? 0, ids.length))
+          : size.fallback);
       const callMember = (call: ReturnType<typeof memberRequest>) =>
         fetch(
           Object.fromEntries(
