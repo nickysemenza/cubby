@@ -15,12 +15,14 @@ import {
   hasDueCloudImageJobsForPhotoRun,
   wakeCloudImageJobsAfterCommit,
 } from "~/domains/image-processing/server/repo/cloud-image-wake";
+import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   assertPhotoRunReviewer,
   readPhotoRunReview,
 } from "~/domains/photo-import/server/repo/run/proposals";
 import { loadPhotoRun } from "~/domains/photo-import/server/repo/run/run-state";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
+import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
@@ -29,6 +31,7 @@ import {
   run as runTable,
   runPushRegistration,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { createLogger } from "~/server/observability/log";
 
@@ -98,6 +101,47 @@ export async function advancePhotoRunQuietly(
 }
 
 type PhotoRunTransaction = Parameters<Parameters<typeof withTransaction>[1]>[0];
+type PhotoRunInputChange<T> = {
+  input: PhotoInventoryRunInput;
+  result: T;
+  set?: object;
+  after?: (tx: PhotoRunTransaction) => Promise<void>;
+};
+
+export async function requirePhotoUploadMember(
+  db: Database,
+  actor: ActorContext,
+) {
+  requireMemberControl(actor);
+  if (!(await currentMemberLedgerParty(db, actor)))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Photo uploads require a household member",
+    );
+}
+
+export function assertPhotoUploadOwner(
+  run: Pick<
+    Awaited<ReturnType<typeof loadPhotoRun>>,
+    "actorUserId" | "deletedAt"
+  >,
+  actor: ActorContext,
+) {
+  if (run.deletedAt || run.actorUserId !== actor.userId)
+    throw createAppError("RUN_NOT_FOUND", "Photo upload Run was not found");
+}
+
+export async function requireHostedPhotoGrouping(
+  db: Database,
+  actorUserId: string,
+  processor: PhotoRunProcessor | null,
+) {
+  if (
+    processor === "cubby" &&
+    !(await findActivePurchaseAgentGrant(db, actorUserId))
+  )
+    throw createAppError("RUN_CONTROL_REFUSED", AGENT_CONNECTION_REQUIRED);
+}
 
 /**
  * Change a photo Run's input by compare-and-set on the input it read: a
@@ -112,21 +156,19 @@ async function updatePhotoRunInput<T>(
     run: Awaited<ReturnType<typeof loadPhotoRun>> & {
       input: PhotoInventoryRunInput;
     },
-  ) => {
-    input: PhotoInventoryRunInput;
-    result: T;
-    set?: object;
-    after?: (tx: PhotoRunTransaction) => Promise<void>;
-  },
+  ) => PhotoRunInputChange<T> | Promise<PhotoRunInputChange<T>>,
+  uploadActor?: ActorContext,
 ): Promise<T> {
+  if (uploadActor) await requirePhotoUploadMember(db, uploadActor);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const run = await loadPhotoRun(db, publicId);
+    if (uploadActor) assertPhotoUploadOwner(run, uploadActor);
     if (!run.input?.processor)
       throw new Error(
         `Photo run ${publicId} predates per-Run grouping choice; start a new run`,
       );
     const read = run.input;
-    const changed = change({ ...run, input: read });
+    const changed = await change({ ...run, input: read });
     if (changed.input === read && !changed.set && !changed.after)
       return changed.result;
     const swapped = await withTransaction(db, async (tx) => {
@@ -140,6 +182,7 @@ async function updatePhotoRunInput<T>(
             eq(runTable.id, run.id),
             sql`${runTable.input} = ${JSON.stringify(read)}::jsonb`,
             eq(runTable.status, run.status),
+            uploadActor ? isNull(runTable.deletedAt) : undefined,
             // Retirement is permanent once set, so only its absence can change.
             run.retiredAt ? undefined : isNull(runTable.retiredAt),
           ),
@@ -183,91 +226,108 @@ const OPEN_FOR_UPLOAD: ReadonlySet<RunStatus> = new Set([
 export async function admitPhotoRunBatch(
   db: Database,
   input: { runId: string; clientBatchId: string; imageCount: number },
+  uploadActor?: ActorContext,
 ) {
-  const admitted = await updatePhotoRunInput(db, input.runId, (run) => {
-    const existing = run.input.batches.find(
-      (batch) => batch.clientBatchId === input.clientBatchId,
-    );
-    if (existing)
-      return {
-        input: run.input,
-        result: { positionOffset: existing.positionOffset },
-      };
-    if (!OPEN_FOR_UPLOAD.has(run.status))
-      throw new Error(
-        `Photo run ${input.runId} is ${run.status} and cannot take more photos`,
+  const admitted = await updatePhotoRunInput(
+    db,
+    input.runId,
+    async (run) => {
+      const existing = run.input.batches.find(
+        (batch) => batch.clientBatchId === input.clientBatchId,
       );
-    // Retirement is permanent: a retired coordinator never runs again, so a
-    // Cubby Run cannot regroup. An external Run needs no coordinator.
-    if (run.input.processor === "cubby" && run.retiredAt)
-      throw new Error(
-        `Photo run ${input.runId} has finished and its grouping agent was retired; start a new photo import for these photos`,
-      );
-    const positionOffset = run.input.batches.reduce(
-      (sum, batch) => sum + batch.imageCount,
-      0,
-    );
-    const next: PhotoInventoryRunInput = {
-      ...run.input,
-      batches: [
-        ...run.input.batches,
-        {
-          clientBatchId: input.clientBatchId,
-          imageCount: input.imageCount,
-          positionOffset,
-          state: "open",
-        },
-      ],
-    };
-    const reopen = {
-      status: "running",
-      failureCode: null,
-      endedAt: null,
-    };
-    const restoreUnresolved = async (tx: PhotoRunTransaction) => {
-      await tx
-        .update(photoRunImage)
-        .set({ state: "pending", updatedAt: new Date() })
-        .where(
-          and(
-            eq(photoRunImage.runId, run.id),
-            eq(photoRunImage.state, "unresolved"),
-          ),
+      if (existing) {
+        if (uploadActor && existing.imageCount !== input.imageCount)
+          throw new Error(
+            "This upload batch already has a different imageCount",
+          );
+        return {
+          input: run.input,
+          result: { positionOffset: existing.positionOffset },
+        };
+      }
+      if (!OPEN_FOR_UPLOAD.has(run.status))
+        throw new Error(
+          `Photo run ${input.runId} is ${run.status} and cannot take more photos`,
         );
-    };
-    if (run.input.processor !== "cubby")
+      // Retirement closes the operation ledger used by file uploads.
+      // Native uploads into external runs need no coordinator or ledger.
+      if (run.retiredAt && (run.input.processor === "cubby" || uploadActor))
+        throw new Error(
+          `Photo run ${input.runId} has finished and its grouping agent was retired; start a new photo import for these photos`,
+        );
+      if (uploadActor)
+        await requireHostedPhotoGrouping(
+          db,
+          uploadActor.userId,
+          run.input.processor,
+        );
+      const positionOffset = run.input.batches.reduce(
+        (sum, batch) => sum + batch.imageCount,
+        0,
+      );
+      const next: PhotoInventoryRunInput = {
+        ...run.input,
+        batches: [
+          ...run.input.batches,
+          {
+            clientBatchId: input.clientBatchId,
+            imageCount: input.imageCount,
+            positionOffset,
+            state: "open",
+          },
+        ],
+      };
+      const reopen = {
+        status: "running",
+        failureCode: null,
+        endedAt: null,
+      };
+      const restoreUnresolved = async (tx: PhotoRunTransaction) => {
+        await tx
+          .update(photoRunImage)
+          .set({ state: "pending", updatedAt: new Date() })
+          .where(
+            and(
+              eq(photoRunImage.runId, run.id),
+              eq(photoRunImage.state, "unresolved"),
+            ),
+          );
+      };
+      if (run.input.processor !== "cubby")
+        return {
+          input: next,
+          result: { positionOffset },
+          set: reopen,
+          after: restoreUnresolved,
+        };
       return {
         input: next,
         result: { positionOffset },
-        set: reopen,
-        after: restoreUnresolved,
-      };
-    return {
-      input: next,
-      result: { positionOffset },
-      set: {
-        ...reopen,
-        dispatchEventId: null,
-        coordinatorStartedAt: null,
-        dispatchError: null,
-      },
-      after: async (tx) => {
-        await restoreUnresolved(tx);
-        await tx
-          .delete(photoGroupProposal)
-          .where(
-            and(
-              eq(photoGroupProposal.runId, run.id),
-              eq(photoGroupProposal.state, "proposed"),
-              or(
-                isNull(photoGroupProposal.origin),
-                ne(photoGroupProposal.origin, "member"),
+        set: {
+          ...reopen,
+          dispatchEventId: null,
+          coordinatorStartedAt: null,
+          dispatchError: null,
+        },
+        after: async (tx) => {
+          await restoreUnresolved(tx);
+          await tx
+            .delete(photoGroupProposal)
+            .where(
+              and(
+                eq(photoGroupProposal.runId, run.id),
+                eq(photoGroupProposal.state, "proposed"),
+                or(
+                  isNull(photoGroupProposal.origin),
+                  ne(photoGroupProposal.origin, "member"),
+                ),
               ),
-            ),
-          );
-      },
-    };
-  });
+            );
+        },
+      };
+    },
+    uploadActor,
+  );
   const lifecycle = await advancePhotoRun(db, input.runId);
   return {
     runId: runShortcode.parse(input.runId),
@@ -284,29 +344,44 @@ export async function admitPhotoRunBatch(
 export async function sealPhotoRunBatch(
   db: Database,
   input: { runId: string; clientBatchId?: string | undefined },
+  uploadActor?: ActorContext,
 ) {
-  const runId = await updatePhotoRunInput(db, input.runId, (run) => {
-    if (
-      input.clientBatchId &&
-      !run.input.batches.some(
-        (batch) => batch.clientBatchId === input.clientBatchId,
+  const runId = await updatePhotoRunInput(
+    db,
+    input.runId,
+    (run) => {
+      if (
+        input.clientBatchId &&
+        !run.input.batches.some(
+          (batch) => batch.clientBatchId === input.clientBatchId,
+        )
       )
-    )
-      throw new Error(
-        `Upload batch ${input.clientBatchId} was never admitted to ${input.runId}`,
-      );
-    return {
-      input: {
-        ...run.input,
-        batches: run.input.batches.map((batch) =>
-          !input.clientBatchId || batch.clientBatchId === input.clientBatchId
-            ? { ...batch, state: "sealed" as const }
-            : batch,
-        ),
-      },
-      result: run.id,
-    };
-  });
+        throw new Error(
+          `Upload batch ${input.clientBatchId} was never admitted to ${input.runId}`,
+        );
+      if (
+        !run.input.batches.some(
+          (batch) =>
+            batch.state === "open" &&
+            (!input.clientBatchId ||
+              batch.clientBatchId === input.clientBatchId),
+        )
+      )
+        return { input: run.input, result: run.id };
+      return {
+        input: {
+          ...run.input,
+          batches: run.input.batches.map((batch) =>
+            !input.clientBatchId || batch.clientBatchId === input.clientBatchId
+              ? { ...batch, state: "sealed" as const }
+              : batch,
+          ),
+        },
+        result: run.id,
+      };
+    },
+    uploadActor,
+  );
   let repairedAndWoke = false;
   const lifecycle = await advancePhotoRunWithRepair(
     db,
