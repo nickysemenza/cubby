@@ -43,6 +43,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import type { OperationWireValue } from "~/lib/operation-result";
 import { mock } from "~/lib/test/mock-schema";
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { Unfolded } from "~/ui/surfaces/disclosure";
 
 import { PhotoImportRunView } from "./photo-run-detail";
 
@@ -732,7 +733,10 @@ it("retries a failed candidate read without disabling approval", async () => {
           {
             groupKey: proposedSweater.groupKey,
             status: calls === 1 ? "failed" : "ready",
-            error: calls === 1 ? "Synthetic candidate check unavailable" : null,
+            error:
+              calls === 1
+                ? 'Failed query: insert into "Synthetic" values ($1) params: fixture'
+                : null,
             candidates: [],
             rejectedCandidates: [],
             selectedComparison: null,
@@ -743,17 +747,16 @@ it("retries a failed candidate read without disabling approval", async () => {
   });
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await openCard();
-  expect(await screen.findByText("Couldn't check ·")).toBeVisible();
   expect(
-    screen.getByText("Synthetic candidate check unavailable"),
+    await screen.findByText("Couldn't check for matching Products."),
   ).toBeVisible();
+  expect(screen.queryByText(/Failed query/)).not.toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: /Create product and/ }),
   ).toBeEnabled();
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(
-    await screen.findByText("No matching existing Products."),
-  ).toBeVisible();
+  expect(await screen.findByText("No matches found")).toBeVisible();
+  expect(screen.queryByText(/Couldn't check/)).not.toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: /Create product and/ }),
   ).toBeEnabled();
@@ -761,7 +764,7 @@ it("retries a failed candidate read without disabling approval", async () => {
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(402);
 });
 
-it("keeps a weak candidate behind Compare instead of presenting a duplicate warning", async () => {
+it("keeps a weak candidate folded instead of presenting a duplicate warning", async () => {
   presentProposal();
   const candidate = mock(photoProductCandidate, {
     overrides: {
@@ -794,15 +797,114 @@ it("keeps a weak candidate behind Compare instead of presenting a duplicate warn
   );
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await openCard();
-  expect(
-    await screen.findByRole("button", { name: "Compare existing Products" }),
-  ).toBeVisible();
+  expect(await screen.findByText("1 to compare")).toBeVisible();
   expect(screen.queryByText(candidate.name)).not.toBeInTheDocument();
   expect(screen.queryByText(/Possible duplicate:/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByText("Choose a different Product"));
+  await waitFor(() => expect(screen.getByText(candidate.name)).toBeVisible());
   expect(
     screen.getByRole("button", { name: /Create product and/ }),
   ).toBeEnabled();
 });
+
+it.each([
+  ["desktop", 1440, 900],
+  ["phone", 402, 874],
+] as const)(
+  "leads with photos and the open question on %s, folding other corrections until wanted",
+  async (_name, width, height) => {
+    await page.viewport(width, height);
+    const claim = "Synthetic visual claim";
+    harness.queryClient.setQueryData(
+      photoImport.review.queryKey({ runId: RUN_ID }),
+      {
+        ...review,
+        review: {
+          ...review.review,
+          proposals: [
+            {
+              ...proposedSweater,
+              images: committedSweater.images,
+              product: {
+                kind: "create",
+                create: { name: "Fixture sweater", color: "White" },
+              },
+              review: {
+                observedName: "Fixture sweater",
+                stockIntent: "evidence",
+                unresolvedReason: "Synthetic unread brand tag",
+              },
+            },
+          ],
+        },
+        images: review.images.map((image) => ({
+          ...image,
+          targetState: "pending",
+          describe: "ready",
+          descriptionEvidence: {
+            description: "Synthetic description",
+            claims: [{ text: claim, evidenceKind: "visual" }],
+            missingReason: null,
+            authority: "analysis",
+            correction: null,
+          },
+        })),
+      },
+    );
+    const saves: unknown[] = [];
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "photoImport.candidatesBatch")
+        return { ok: true, data: { groups: [] } };
+      if (operation !== "photoImport.saveGroups")
+        throw new Error(`Unexpected operation ${operation}`);
+      saves.push(input);
+      throw new Error("Synthetic save rejected");
+    });
+    // The Run page prints ordinary disclosures open, as this wrapper does.
+    render(
+      <Unfolded>
+        <PhotoImportRunView run={run} />
+      </Unfolded>,
+      { wrapper: harness.wrapper },
+    );
+    await openCard();
+
+    const question = await screen.findByText("Synthetic unread brand tag");
+    const name = screen.getByRole("textbox", { name: "New product name" });
+    expect(
+      question.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const card = within(
+      document.querySelector<HTMLElement>("[data-photo-group]")!,
+    );
+    expect(card.getByLabelText("Label text")).toHaveTextContent("Patagonia");
+    expect(card.queryByText(claim)).not.toBeInTheDocument();
+    expect(card.queryByRole("textbox", { name: "Fit" })).toBeNull();
+    // A folded value that approval will save is still named.
+    expect(card.getByText("White")).toBeVisible();
+
+    await userEvent.click(card.getByText("Choose a different Product"));
+    const picker = () =>
+      card.queryByRole("combobox", { name: "existing product" });
+    const choice = within(card.getByRole("group", { name: "Product choice" }));
+    expect(picker()).toBeNull();
+    await userEvent.click(choice.getByRole("button", { name: "Existing" }));
+    expect(picker()).toBeVisible();
+    await userEvent.click(choice.getByRole("button", { name: "New" }));
+    expect(picker()).toBeNull();
+    expect(saves).toEqual([]);
+
+    // A rejected edit keeps its fold open so the reviewer can fix it.
+    await userEvent.click(card.getByText("More details"));
+    const fit = card.getByRole("textbox", { name: "Fit" });
+    await userEvent.type(fit, "Relaxed");
+    await userEvent.click(card.getByText("More details"));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(fit).toBeVisible();
+    expect(fit).toHaveValue("Relaxed");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  },
+);
 
 it.each(["description", "cutout"] as const)(
   "treats %s failure according to the server approval boundary",
@@ -1023,16 +1125,12 @@ it("shows a proven pre-bound Product, refreshes candidates on demand, and restor
   expect(await screen.findByText("Proven · Barcode (GTIN)")).toBeVisible();
   await waitFor(() => expect(candidateReads).toBeGreaterThan(0));
   const reads = candidateReads;
+  await userEvent.click(screen.getByText("Choose a different Product"));
   await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(candidateReads).toBe(reads + 1));
-  await userEvent.click(
-    screen.getByRole("button", { name: "Compare existing Products" }),
-  );
   expect(
     screen.getByText("Proven · Brand + Model + Color + Size"),
   ).toBeVisible();
-
-  await userEvent.click(screen.getByText("Choose a different Product"));
   await userEvent.click(
     within(screen.getByRole("group", { name: "Product choice" })).getByRole(
       "button",
@@ -1175,7 +1273,7 @@ it("keeps a dirty field through refresh and saves it before approval", async () 
   );
   expect(submittedRevision).toBeUndefined();
 
-  await userEvent.click(screen.getByText("Notes and tags", { exact: true }));
+  await userEvent.click(screen.getByText("More details", { exact: true }));
   const notes = screen.getByRole("textbox", { name: "Product notes" });
   await userEvent.type(notes, "Label confirmed: medium");
   await userEvent.click(name);
@@ -1605,6 +1703,7 @@ it.each(["create", "existing"] as const)(
         "Fixture New Label",
       ]),
     );
+    // The proposed brand already opened Product changes.
     if (kind === "existing")
       await userEvent.click(
         screen.getByRole("checkbox", { name: "Change brand" }),
@@ -1703,7 +1802,10 @@ it("retains failed batch selection and its diagnostic while successful items bec
   ).toBeChecked();
   await openCard("Retry fixture shirt");
   expect(
-    await screen.findByText("Last approval failed: Synthetic approval failure"),
+    await screen.findByText(
+      "Last approval failed: Synthetic approval failure",
+      { selector: ":not([hidden])" },
+    ),
   ).toBeVisible();
   await userEvent.click(
     screen.getByRole("button", { name: /^All items\s+\d+$/ }),
@@ -1712,6 +1814,52 @@ it("retains failed batch selection and its diagnostic while successful items bec
   expect(
     screen.getByRole("button", { name: "Ready fixture shirt" }),
   ).toBeVisible();
+});
+
+it("keeps long questions off narrow cards and advances through issues in order", async () => {
+  const blockedReason =
+    "Compare the similar jackets before counting another copy.";
+  const proposals = Array.from(
+    { length: 9 },
+    (_, index): PhotoGroupProposal => ({
+      ...proposedSweater,
+      groupKey: `jacket-${index}`,
+      blockedReason,
+      product: { kind: "create", create: { name: `Jacket ${index}` } },
+    }),
+  );
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      lifecycle: { ...review.lifecycle, phase: "ready_for_review" },
+      review: { ...review.review, runStatus: "running", proposals },
+      images: review.images.map((image) => ({
+        ...image,
+        targetState: "pending",
+        describe: "ready",
+      })),
+    } satisfies PhotoRunReview,
+  );
+  answerOperations({ groups: [] });
+  await page.viewport(375, 812);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  const card = await screen.findByRole("button", { name: "Jacket 3" });
+  expect(card).toHaveAccessibleDescription(blockedReason);
+  for (const badge of screen.getAllByText("Check count")) {
+    expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth);
+  }
+  await userEvent.click(card);
+  const nav = await screen.findByRole("navigation", {
+    name: "Items to review",
+  });
+  expect(within(nav).getAllByRole("button")).toHaveLength(5);
+  await userEvent.click(screen.getByRole("button", { name: "Next issue" }));
+  expect(within(nav).getByRole("button", { name: /Jacket 4/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
 });
 
 it("renders Needs attention first then Ready to approve on the Shelf on desktop and phone, preserving selection across detail and back", async () => {
