@@ -100,6 +100,7 @@ describe("one Pi receipt investigation", () => {
       attributedSender,
       keepShopLink,
       sellerConflict,
+      householdTarget,
     }: {
       householdRepair: boolean;
       reuse: boolean;
@@ -107,6 +108,7 @@ describe("one Pi receipt investigation", () => {
       attributedSender: boolean;
       keepShopLink: boolean;
       sellerConflict: boolean;
+      householdTarget?: "purchase" | "expense";
     },
   ) {
     const extraction = receiptCandidate(home.vendor.name);
@@ -134,14 +136,15 @@ describe("one Pi receipt investigation", () => {
       .update(vendor)
       .set({
         name: "Synthetic Press and Editions",
-        ...(reuse && {
-          website: null,
-          aliases: [],
-          orderEmailSenders: attributedSender
-            ? [`store+${fixtureShop.shopify_shop_id}@t.shopifyemail.com`]
-            : [],
-          browserDomains: [],
-        }),
+        ...(reuse &&
+          !householdTarget && {
+            website: null,
+            aliases: [],
+            orderEmailSenders: attributedSender
+              ? [`store+${fixtureShop.shopify_shop_id}@t.shopifyemail.com`]
+              : [],
+            browserDomains: [],
+          }),
       })
       .where(eq(vendor.id, home.vendor.id));
     home.vendor.name = "Synthetic Press and Editions";
@@ -169,6 +172,77 @@ describe("one Pi receipt investigation", () => {
       });
       Object.assign(extraction.lines[0]!, { sku, costType: "materials" });
     }
+    extraction.lines[1] = {
+      title: "Shipping",
+      amount: 8,
+      lineKind: "shipping",
+    };
+    extraction.sourceReferences!.lines[1] = "Shipping $8.00";
+    const bank = await (async () => {
+      if (!reuse) return null;
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic purchaser card",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: purchaser.id,
+      });
+      const booking = await fixture.bankPurchase(
+        { ...home, party: purchaser, card },
+        { date: DAY },
+      );
+      await q()
+        .update(purchase)
+        .set({ statedTotal: null, purchaserOverrideId: null })
+        .where(eq(purchase.id, booking.id));
+      const allocations = () =>
+        q()
+          .select({
+            id: financialTransactionAllocation.id,
+            transactionId: financialTransactionAllocation.transactionId,
+            amount: financialTransactionAllocation.amountMinor,
+          })
+          .from(financialTransactionAllocation)
+          .where(eq(financialTransactionAllocation.purchaseId, booking.id));
+      const prior = await allocations();
+      await q()
+        .update(financialTransaction)
+        .set({
+          rawDescription: sellerConflict
+            ? "SP UNRELATED CRAFT TOWN GBR"
+            : "SP SYNTHETIC PRESS ED TOWN GBR",
+          merchant: null,
+        })
+        .where(eq(financialTransaction.id, prior[0]!.transactionId));
+      const [placeholder] = await q()
+        .select({ id: expense.id, shortcode: expense.shortcode })
+        .from(expense)
+        .where(eq(expense.purchaseId, booking.id));
+      return {
+        id: booking.id,
+        shortcode: booking.shortcode,
+        placeholder: placeholder!,
+        allocations,
+        prior,
+      };
+    })();
+    if (householdTarget && bank) {
+      return {
+        target:
+          householdTarget === "purchase"
+            ? {
+                entity: "purchase" as const,
+                id: parseShortcodeFor("purchase", bank.shortcode),
+              }
+            : {
+                entity: "expense" as const,
+                id: parseShortcodeFor("expense", bank.placeholder.shortcode),
+              },
+        linked: async () => bank.id,
+        extraction,
+        bank,
+        product: knownProduct,
+        startingLink: bank.id,
+      };
+    }
     const mapped = await mapShopOrder({
       ...fixtureShop,
       label: "Synthetic preorder",
@@ -194,47 +268,6 @@ describe("one Pi receipt investigation", () => {
       ledgerPartyId: purchaser.id,
       vendorId: null,
     });
-    extraction.lines[1] = {
-      title: "Shipping",
-      amount: 8,
-      lineKind: "shipping",
-    };
-    extraction.sourceReferences!.lines[1] = "Shipping $8.00";
-    const bank = await (async () => {
-      if (!reuse) return null;
-      const card = await insertWithShortcode(ctx.db, "financialAccount", {
-        name: "Synthetic purchaser card",
-        identity: { kind: "credit_card", network: "visa" },
-        ledgerPartyId: purchaser.id,
-      });
-      const booking = await fixture.bankPurchase(
-        { ...home, party: purchaser, card },
-        { date: DAY },
-      );
-      await q()
-        .update(purchase)
-        .set({ statedTotal: null, purchaserOverrideId: null })
-        .where(eq(purchase.id, booking.id));
-      const allocations = () =>
-        q()
-          .select({
-            transactionId: financialTransactionAllocation.transactionId,
-            amount: financialTransactionAllocation.amountMinor,
-          })
-          .from(financialTransactionAllocation)
-          .where(eq(financialTransactionAllocation.purchaseId, booking.id));
-      const prior = await allocations();
-      await q()
-        .update(financialTransaction)
-        .set({
-          rawDescription: sellerConflict
-            ? "SP UNRELATED CRAFT TOWN GBR"
-            : "SP SYNTHETIC PRESS ED TOWN GBR",
-          merchant: null,
-        })
-        .where(eq(financialTransaction.id, prior[0]!.transactionId));
-      return { id: booking.id, allocations, prior };
-    })();
     const startingLink = keepShopLink ? bank!.id : null;
     if (startingLink)
       await q()
@@ -348,6 +381,12 @@ describe("one Pi receipt investigation", () => {
       },
     ]);
     expect(await bank.allocations()).toEqual(bank.prior);
+    expect(
+      await q()
+        .select({ deletedAt: expense.deletedAt })
+        .from(expense)
+        .where(eq(expense.id, bank.placeholder.id)),
+    ).toEqual([{ deletedAt: null }]);
   }
 
   it.each([
@@ -358,6 +397,8 @@ describe("one Pi receipt investigation", () => {
     "book household receipt with no number into posted charge",
     "book household receipt through a verified Shopify sender",
     "book household receipt through a linked Shop",
+    "book household receipt from a numberless Purchase",
+    "book household receipt from a posted Expense",
     "book household receipt with an unconfirmed statement seller",
     "book household receipt from wrong Shopify shop",
     "cancel during prepare",
@@ -384,8 +425,16 @@ describe("one Pi receipt investigation", () => {
       const share = (enabled: boolean) =>
         setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
       if (shared) await share(true);
+      const householdTarget =
+        outcome === "book household receipt from a numberless Purchase"
+          ? "purchase"
+          : outcome === "book household receipt from a posted Expense"
+            ? "expense"
+            : undefined;
       const numberless =
-        outcome === "book household receipt with no number into posted charge";
+        outcome ===
+          "book household receipt with no number into posted charge" ||
+        householdTarget === "purchase";
       const attributedSender =
         outcome === "book household receipt through a verified Shopify sender";
       const keepShopLink =
@@ -399,18 +448,22 @@ describe("one Pi receipt investigation", () => {
           outcome.endsWith("into posted charge") ||
           attributedSender ||
           keepShopLink ||
-          sellerConflict,
+          sellerConflict ||
+          !!householdTarget,
         numberless,
         attributedSender,
         keepShopLink,
         sellerConflict,
+        householdTarget,
       });
       const originalText = pageText().split("\nPayment method\n")[0]!;
       const text = numberless
         ? originalText.replace(`Order # ${ORDER}\n`, "")
         : originalText;
       const platformSender =
-        householdRepair && outcome !== "book household receipt";
+        householdRepair &&
+        !householdTarget &&
+        outcome !== "book household receipt";
       const wrongShop =
         outcome === "book household receipt from wrong Shopify shop";
       const receiptText = householdRepair
@@ -614,7 +667,12 @@ describe("one Pi receipt investigation", () => {
         expect(context.structuredOutput).toMatchObject({
           mode: "repair",
           targetKind: "investigation",
-          investigation: { householdReceiptRepair: true },
+          investigation: {
+            householdReceiptRepair: true,
+            ...(householdTarget && {
+              target: { entity: "purchase", id: seeded.bank?.shortcode },
+            }),
+          },
         });
       };
       if (householdRepair) await verifyRepairContext();
@@ -1022,6 +1080,19 @@ describe("one Pi receipt investigation", () => {
         { ledgerPartyId: householdRepair ? party.id : home.party.id },
       ]);
       expect(dispatched()).toEqual([runId]);
+      const verifyHouseholdReadback = async () => {
+        expect((await acquire()).structuredOutput).toMatchObject({
+          status: "import_verified",
+          purchaseId: seeded.bank?.shortcode,
+        });
+        expect(
+          await q()
+            .select({ deletedAt: expense.deletedAt })
+            .from(expense)
+            .where(eq(expense.id, seeded.bank!.placeholder.id)),
+        ).toEqual([{ deletedAt: expect.any(Date) }]);
+      };
+      if (householdTarget) await verifyHouseholdReadback();
       const verifyRevocation = async () => {
         await share(false);
         await expect(

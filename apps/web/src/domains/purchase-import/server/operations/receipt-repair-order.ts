@@ -39,6 +39,7 @@ import {
 import { isUneditedBankLump } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
 import { printedOrderIds } from "~/domains/retailer-capture/server/policy/printed-order";
 import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { INVESTIGATION_GMAIL_CANDIDATE } from "~/domains/run/server/repo/run-operation";
@@ -283,10 +284,29 @@ export async function assertNoReceiptReversal(
     );
 }
 
+/** A direct household receipt must authenticate the Vendor of the pinned booking. */
+export async function assertDirectHouseholdReceiptSeller(
+  db: Database,
+  repair: ReceiptRepairHandoff,
+  mail: RetainedMail,
+  vendorId: VendorId | null,
+) {
+  if (!repair.scope.householdReceipt || householdShopRepair(repair)) return;
+  const content = mailReadContent(mail.content, {});
+  if (
+    senderDoubt(mail, content.bodyText ?? "") ||
+    !vendorId ||
+    (await mailProofVendor(db, mail))?.vendor.id !== vendorId
+  )
+    throw receiptRepairRefused(
+      "The direct receipt must authenticate the seller of the household Purchase.",
+    );
+}
+
 /**
- * A numberless receipt can reuse a single visible booking only when the live
- * seller, exact order day, total and priced merchandise agree. The ordinary
- * writer still checks links, ownership, charges and other pending candidates.
+ * A numberless receipt can reuse a single visible booking. An itemized booking
+ * needs the same seller, order day, total and priced merchandise. For a
+ * household bank placeholder, verify the posting before the writer replaces it.
  */
 export async function numberlessReceiptPurchase(
   db: Database,
@@ -301,7 +321,8 @@ export async function numberlessReceiptPurchase(
     throw receiptRepairRefused(
       "An order without a number needs a printed date and final total.",
     );
-  const seller = householdShopRepair(repair)
+  const fromShop = householdShopRepair(repair);
+  const seller = fromShop
     ? await householdShopVendorProof(db, repair, mail)
     : await mailProofVendor(db, mail);
   if (seller?.vendor.id !== vendorId)
@@ -344,8 +365,11 @@ export async function numberlessReceiptPurchase(
   if (!code || rival || (requested && code !== requested)) throw ambiguous();
 
   if (
-    householdShopRepair(repair) &&
-    leads.some(({ basis }) => basis === "statement_lump")
+    repair.scope.householdReceipt &&
+    leads.some(
+      (lead) =>
+        lead.basis === "statement_lump" && (fromShop || lead.date === date),
+    )
   ) {
     const booking = await fittingCharge(db, {
       mail,

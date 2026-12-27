@@ -1085,13 +1085,33 @@ export async function startPurchaseInvestigation(
 ): Promise<StartPurchaseRepairOut> {
   const member = { userId: actor.userId, ledgerPartyId: party.id };
   const scope = await readInvestigationTarget(db, member, investigation.target);
+  // An itemization can retire the expense that opened the investigation.
+  const expensePurchase =
+    mode === "repair" && investigation.target.entity === "expense"
+      ? scope.householdReceipt?.purchase
+      : null;
   const lockedScope = async (tx: Database) => {
-    await readInvestigationTarget(
+    if (expensePurchase)
+      await repositoryQueries(tx)
+        .select({ id: expense.id })
+        .from(expense)
+        .where(eq(expense.shortcode, investigation.target.id))
+        .for("share");
+    const current = await readInvestigationTarget(
       tx,
       member,
       investigation.target,
       scope.purchase ?? null,
     );
+    if (
+      expensePurchase &&
+      (current.householdReceipt?.purchase !== expensePurchase ||
+        current.householdReceipt.purchaserPartyId !==
+          scope.householdReceipt?.purchaserPartyId)
+    )
+      throw refused(
+        "The Expense's household Purchase changed. Start a fresh investigation.",
+      );
   };
   if (scope.purchase)
     return startPurchaseRepairRun(
@@ -1114,7 +1134,12 @@ export async function startPurchaseInvestigation(
         kind: "purchase_repair",
         targetKind: "investigation",
         mode,
-        investigation,
+        investigation: expensePurchase
+          ? {
+              ...investigation,
+              target: { entity: "purchase", id: expensePurchase },
+            }
+          : investigation,
         initialUrl: null,
         allowedOrigins: [],
       },

@@ -246,6 +246,7 @@ import {
 } from "./mail-source-admission";
 import { linkImportedMail } from "./mail-tool";
 import {
+  assertDirectHouseholdReceiptSeller,
   assertNoReceiptReversal,
   assertReceiptRepairIdentity,
   assertReceiptRepairOrder,
@@ -333,6 +334,7 @@ async function reviewReceiptRepairPreparation(
   requested = pinned ?? requested;
   if ((repair.orderKey && !repair.scope.householdReceipt) || !mail)
     return requested;
+  await assertDirectHouseholdReceiptSeller(db, repair, mail, vendorId);
   const target =
     !candidate.orderId && vendorId
       ? await numberlessReceiptPurchase(
@@ -389,6 +391,7 @@ async function verifyPreparedReceipt(
 ) {
   if (!repair || !mail)
     return { shop: null, vendorId, sellerBookingId: undefined };
+  await assertDirectHouseholdReceiptSeller(db, repair, mail, vendorId);
   const { targetPurchaseId } = order;
   assertReceiptRepairIdentity(repair, receipt.orderId, distinctFrom);
   await assertNoReceiptReversal(db, repair, vendorId, receipt.orderId);
@@ -2584,7 +2587,6 @@ async function commitInRun(
       >();
       /** Each Email's compact HTML text, for the purchaser check. */
       const purchaserHtml = new Map<string, string | null>();
-      const purchaserMailboxes = new Set<string>();
       const preTxMail = new Map<string, RetainedMail | null>();
       const preTxUniqueMails = new Map<string, RetainedMail>();
       for (const { order } of preTxStored) {
@@ -2605,16 +2607,24 @@ async function commitInRun(
         if (mail && !preTxUniqueMails.has(mail.id)) {
           preTxUniqueMails.set(mail.id, mail);
           purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
-          if (mail.ledgerPartyId === scope.ledgerPartyId)
-            purchaserMailboxes.add(mail.mailboxId);
         }
       }
       const uniqueMails = [...preTxUniqueMails.values()];
+      // A sealed repair can read only its selected original. Use that
+      // mailbox's owner for recipient proof while keeping the Run actor.
+      const ownerPartyId =
+        scope.receiptRepairParentId && uniqueMails.length === 1
+          ? uniqueMails[0]!.ledgerPartyId
+          : scope.ledgerPartyId;
+      const purchaserMailboxes = uniqueMails
+        .filter(({ ledgerPartyId }) => ledgerPartyId === ownerPartyId)
+        .map(({ mailboxId }) => mailboxId);
       const ownerContextPromise: Promise<MailOwnerContext | null> =
-        purchaserMailboxes.size
+        purchaserMailboxes.length
           ? readMailOwnerEvidence(db, {
-              ledgerPartyId: scope.ledgerPartyId,
-              mailboxIds: [...purchaserMailboxes],
+              ledgerPartyId: ownerPartyId,
+              mailboxIds: purchaserMailboxes,
+              readOnly: ownerPartyId !== scope.ledgerPartyId,
             })
           : Promise.resolve(null);
       const attachmentPrepPromise = (async () => {
