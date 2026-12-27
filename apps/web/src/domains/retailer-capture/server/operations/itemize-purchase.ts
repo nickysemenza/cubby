@@ -290,7 +290,9 @@ function citedLinks(
       const [line, reading] = [lines[own]!, read.lines[other]!];
       const text =
         rowTexts.get(other) ??
-        (isOnly && !evidence
+        (isOnly &&
+        !evidence &&
+        !page.positions?.some(({ end }) => end !== undefined)
           ? textAtTitle(page.text, [line.title, reading.title])
           : "");
       const links = pairs.has(own) ? lineLinks.get(other) : undefined;

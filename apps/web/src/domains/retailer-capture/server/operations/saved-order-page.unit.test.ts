@@ -330,6 +330,36 @@ describe("an order clip as a stored page", () => {
       ]);
     });
 
+    it.each([
+      [
+        "another item",
+        { ...BLUE_ROW, ref: "i1" },
+        ["Red mug\n$10.00", "Blue mug\n$10.00"],
+      ],
+      ["a place with no end", { ref: "i1", offset: blue }, ["Red mug\n$10.00"]],
+    ])(
+      "binds no photo shown again at %s, but keeps each exact item",
+      async (_, again, items) => {
+        const doc = savedOrderEvidence(
+          await pageOf({ images: [photo("i1")], positions: [RED_ROW, again] }),
+          true,
+        )!;
+        expect(
+          doc.blocks.map(({ text, imageIds }) => [text, imageIds]),
+        ).toEqual(items.map((item) => [item, []]));
+        const { lineLinks, rowTexts } = resolveEvidenceBindings(
+          {
+            ...order,
+            lines: [{ ...line(["b1"], "l1", "i1"), title: "Red mug" }],
+          },
+          doc,
+          HOST,
+        );
+        expect(rowTexts.get(0)).toBe("Red mug\n$10.00");
+        expect(lineLinks.get(0)).toBeUndefined();
+      },
+    );
+
     it("takes a start on the line break before the item", async () => {
       const page = await pageOf({
         positions: [RED_ROW, { ...BLUE_ROW, offset: blue - 1 }],
@@ -363,7 +393,6 @@ describe("an order clip as a stored page", () => {
         "holds a second photo with no end",
         { positions: [RED_ROW, { ref: "i2", offset: 14 }] },
       ],
-      ["is shown twice", { positions: [RED_ROW, { ref: "i1", offset: blue }] }],
       ["is not on the page", { positions: [{ ...RED_ROW, ref: "i9" }] }],
       ["shares its reference", { images: [photo("i1"), photo("i1")] }],
       ["is on an order list", { kind: "order_list" }],

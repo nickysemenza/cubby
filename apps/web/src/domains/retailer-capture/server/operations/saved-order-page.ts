@@ -222,7 +222,7 @@ export async function savedOrderPage(
 /**
  * The item text of each photo that Chrome gave an exact end. An offset alone
  * does not say where its item stops, so a place without an end, or one that is
- * cut, shared or printed in a table as well, names no item.
+ * cut, overlaps another photo's or is printed in a table as well, names no item.
  */
 function photoRows({
   kind,
@@ -270,14 +270,13 @@ function photoRows({
     const startsLine =
       offset === 0 || text[offset - 1] === "\n" || text[offset] === "\n";
     const endsLine = end === text.length || text[end] === "\n";
-    const isShared = photos.some(
+    const isOverlapped = photos.some(
       (other) =>
         other !== photo &&
-        (other.ref === ref ||
-          (other.offset < end &&
-            Math.max(other.end ?? 0, other.offset + 1) > offset)),
+        other.offset < end &&
+        Math.max(other.end ?? 0, other.offset + 1) > offset,
     );
-    if (!startsLine || !endsLine || isShared) return [];
+    if (!startsLine || !endsLine || isOverlapped) return [];
     const words = text.slice(offset, end).trim();
     return !words ||
       words.length > 600 ||
@@ -368,10 +367,14 @@ export function savedOrderEvidence(
       for (const { ref, words } of photoRows(page)) {
         if (blocks.length >= 160) break;
         add([ref], words);
-        // Chrome strips queries, so photos of two variants can share an address.
-        // It then shows neither, but the row still says where its item ends.
+        // Chrome strips queries, so photos of two variants can share an address,
+        // under two references or one reference in two places. It then shows
+        // neither, but the row still says where its item ends.
         const src = images.find((image) => image.ref === ref)?.src;
-        if (images.some((image) => image.ref !== ref && image.src === src))
+        if (
+          positions.filter((place) => place.ref === ref).length > 1 ||
+          images.some((image) => image.ref !== ref && image.src === src)
+        )
           blocks.at(-1)!.imageIds = [];
       }
     if (!blocks.length) return undefined;

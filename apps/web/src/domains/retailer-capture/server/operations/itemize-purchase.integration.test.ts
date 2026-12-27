@@ -2045,7 +2045,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(stored).not.toHaveProperty("color");
   });
 
-  it("saves no color from below the exact end of an uncited item", async () => {
+  it.each([
+    ["an uncited item", "", expect.stringContaining("[b1] [i1] Crew tee")],
+    [
+      "an item whose photo is shown again",
+      "Navy",
+      expect.stringContaining("[b1] Crew tee"),
+    ],
+    ["an item with overlapping photos", "$20.00", undefined],
+  ])("saves no color from below the exact end of %s", async (_, again, b1) => {
     const home = await household();
     const target = await bankPurchase(home, { orderId: ORDER });
     const row = "Crew tee\n$20.00";
@@ -2056,13 +2064,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: {
         text,
         images: [{ ref: "i1", src, alt: "", width: 200, height: 200 }],
-        positions: [{ ref: "i1", offset, end: offset + row.length }],
+        positions: [
+          { ref: "i1", offset, end: offset + row.length },
+          ...(again
+            ? [{ ref: "i1", offset: text.indexOf(again, offset) }]
+            : []),
+        ],
       },
       reading: { lines: [{ ...read("Crew tee", 20), color: "Navy" }] },
     });
     const claimed = { ...item("Crew tee", 20), color: "Navy" };
     applied(await itemize({ order: { ...claim, lines: [claimed] } }));
-    expect(reads[0]?.evidence).toContain("[b1] [i1] Crew tee");
+    expect(reads[0]?.evidence).toEqual(b1);
     const [stored] = await storedLines();
     expect(stored).toMatchObject({ title: "Crew tee" });
     expect(stored).not.toHaveProperty("color");

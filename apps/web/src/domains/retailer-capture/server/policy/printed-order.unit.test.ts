@@ -58,8 +58,11 @@ it.each([
 it.each([
   ["only as the count", "2", "Qty: 2\n$20.00", undefined],
   ["only as the count, twice", "2", "Qty: 2\n$20.00\nQty: 2", undefined],
-  ["beside the count", "2", "Size 2\nQty: 2\n$20.00", "2"],
-  ["beside the count in one row", "2", "2 2 $20.00", "2"],
+  ["as the count and its sum", "2", "Qty: 2\n2 × $10.00\n$20.00", undefined],
+  // Nothing but a label's wording tells these from a count printed twice.
+  ["beside the count", "2", "Size 2\nQty: 2\n$20.00", undefined],
+  ["beside the count in one row", "2", "2 2 $20.00", undefined],
+  ["with its label", "Size 2", "Size 2\nQty: 2\n$20.00", "Size 2"],
   ["only as the price", "20", "$20", undefined],
   ["as the price with its sign", "$20.00", "$20.00", undefined],
   ["beside the price", "20", "Size 20\n$20", "20"],
@@ -75,15 +78,16 @@ it.each([
   expect(agreedOptions(line, line, `Crew tee\n${row}`).size).toBe(kept);
 });
 
-it("does not take the only count for a size when neither reader gave a quantity", () => {
+it.each([
+  ["once", "Qty: 2\n$12.00"],
+  ["twice", "Qty: 2\n2 × $6.00\n$12.00"],
+])("takes no count printed %s for a size without a quantity", (_, row) => {
   const line = fromPartial<Parameters<typeof agreedOptions>[0]>({
     title: "Pine mug",
     quantity: null,
     size: "2",
   });
-  expect(
-    agreedOptions(line, line, "Pine mug\nQty: 2\n$12.00").size,
-  ).toBeUndefined();
+  expect(agreedOptions(line, line, `Pine mug\n${row}`).size).toBeUndefined();
 });
 
 it("recognizes a denied authorization as a payment conflict", () => {

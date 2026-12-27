@@ -1372,21 +1372,19 @@ export function checkSameMoney(
  * The color and size that both readings of one item quote exactly as its own
  * text prints them. One that a reading leaves out or the text does not print is
  * left out. Two different ones that the text prints are refused. A bare number
- * may be a price or the count, so it has to be printed besides those.
+ * may be a price or the count. A price is no option, and neither is a number
+ * that equals the count or that no count was read beside: a page can print its
+ * count any number of times, so printing it again proves nothing.
  */
 export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
   const printed = plain(text);
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
-    // A line printed or cited twice is no second place.
-    const rows = [...new Set(text.split("\n").map(plain))];
-    const unpriced = rows.join("\n").replace(MONEY, " ");
-    const found = [...unpriced.matchAll(new RegExp(standing(value), "gu"))];
-    const isCount =
-      [claimed.quantity, read.quantity].every((q) => q == null) ||
-      [claimed.quantity, read.quantity].includes(Number(value));
-    return found.length > (isCount ? 1 : 0);
+    const counts = [claimed.quantity, read.quantity];
+    const mayBeCount =
+      counts.every((count) => count == null) || counts.includes(Number(value));
+    return !mayBeCount && prints(printed.replace(MONEY, " "), value);
   };
   for (const option of ["color", "size"] as const) {
     const own = plain(claimed[option] ?? "");
