@@ -318,6 +318,18 @@ describe("an order clip as a stored page", () => {
       expect(bind("Red mug", "b2", "i2")).toBeUndefined();
     });
 
+    it("binds no address that two photos share, but keeps their items", async () => {
+      const { src } = photo("i1");
+      const doc = savedOrderEvidence(
+        await pageOf({ images: [photo("i1"), { ...photo("i2"), src }] }),
+        true,
+      );
+      expect(doc?.blocks).toMatchObject([
+        { text: "Red mug\n$10.00", imageIds: [] },
+        { text: "Blue mug\n$10.00", imageIds: [] },
+      ]);
+    });
+
     it("takes a start on the line break before the item", async () => {
       const page = await pageOf({
         positions: [RED_ROW, { ...BLUE_ROW, offset: blue - 1 }],

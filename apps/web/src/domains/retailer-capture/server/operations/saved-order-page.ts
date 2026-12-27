@@ -365,8 +365,15 @@ export function savedOrderEvidence(
       }
     }
     if (exactRowsOnly)
-      for (const { ref, words } of photoRows(page))
-        if (blocks.length < 160) add([ref], words);
+      for (const { ref, words } of photoRows(page)) {
+        if (blocks.length >= 160) break;
+        add([ref], words);
+        // Chrome strips queries, so photos of two variants can share an address.
+        // It then shows neither, but the row still says where its item ends.
+        const src = images.find((image) => image.ref === ref)?.src;
+        if (images.some((image) => image.ref !== ref && image.src === src))
+          blocks.at(-1)!.imageIds = [];
+      }
     if (!blocks.length) return undefined;
   } else {
     starts.forEach((start, index) => {

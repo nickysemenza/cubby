@@ -2045,6 +2045,29 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(stored).not.toHaveProperty("color");
   });
 
+  it("saves no color from below the exact end of an uncited item", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const row = "Crew tee\n$20.00";
+    const text = receipt(`${row}\nNavy`);
+    const offset = text.indexOf(row);
+    const src = "https://cdn.example.test/tee.jpg";
+    const { itemize, reads } = await repairRun(home, target, {
+      page: {
+        text,
+        images: [{ ref: "i1", src, alt: "", width: 200, height: 200 }],
+        positions: [{ ref: "i1", offset, end: offset + row.length }],
+      },
+      reading: { lines: [{ ...read("Crew tee", 20), color: "Navy" }] },
+    });
+    const claimed = { ...item("Crew tee", 20), color: "Navy" };
+    applied(await itemize({ order: { ...claim, lines: [claimed] } }));
+    expect(reads[0]?.evidence).toContain("[b1] [i1] Crew tee");
+    const [stored] = await storedLines();
+    expect(stored).toMatchObject({ title: "Crew tee" });
+    expect(stored).not.toHaveProperty("color");
+  });
+
   /** The readings agree on one item, but its titles are too loose for a link. */
   const looselyTitled = async (color: string) => {
     const home = await household();

@@ -1384,15 +1384,27 @@ export function checkSameMoney(
 /**
  * The color and size that both readings of one item quote exactly as its own
  * text prints them. One that a reading leaves out or the text does not print is
- * left out. Two different ones that the text prints are refused.
+ * left out. Two different ones that the text prints are refused. A bare number
+ * may be a price or the count, so it has to be printed besides those.
  */
 export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
   const printed = plain(text);
+  const isPrinted = (value: string) => {
+    if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
+    // A line printed or cited twice is no second place.
+    const rows = [...new Set(text.split("\n").map(plain))];
+    const unpriced = rows.join("\n").replace(MONEY, " ");
+    const found = [...unpriced.matchAll(new RegExp(standing(value), "gu"))];
+    const isCount =
+      [claimed.quantity, read.quantity].every((q) => q == null) ||
+      [claimed.quantity, read.quantity].includes(Number(value));
+    return found.length > (isCount ? 1 : 0);
+  };
   for (const option of ["color", "size"] as const) {
     const own = plain(claimed[option] ?? "");
     const other = plain(read[option] ?? "");
-    if (!prints(printed, own) || !prints(printed, other)) continue;
+    if (!isPrinted(own) || !isPrinted(other)) continue;
     if (own === other) agreed[option] = claimed[option]!;
     // "Navy" and "Navy blue" do not contradict each other.
     else

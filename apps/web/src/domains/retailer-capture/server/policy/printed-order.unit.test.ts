@@ -55,6 +55,37 @@ it.each([
   expect(options.color).toBe(color);
 });
 
+it.each([
+  ["only as the count", "2", "Qty: 2\n$20.00", undefined],
+  ["only as the count, twice", "2", "Qty: 2\n$20.00\nQty: 2", undefined],
+  ["beside the count", "2", "Size 2\nQty: 2\n$20.00", "2"],
+  ["beside the count in one row", "2", "2 2 $20.00", "2"],
+  ["only as the price", "20", "$20", undefined],
+  ["as the price with its sign", "$20.00", "$20.00", undefined],
+  ["beside the price", "20", "Size 20\n$20", "20"],
+  ["as neither", "9.5", "9.5\nQty: 2\n$20.00", "9.5"],
+  ["with its unit", "2 oz", "2 oz\nQty: 2\n$20.00", "2 oz"],
+])("keeps a size printed %s only if it is one", (_, size, row, kept) => {
+  const line = fromPartial<Parameters<typeof agreedOptions>[0]>({
+    title: "Crew tee",
+    quantity: 2,
+    amount: 20,
+    size,
+  });
+  expect(agreedOptions(line, line, `Crew tee\n${row}`).size).toBe(kept);
+});
+
+it("does not take the only count for a size when neither reader gave a quantity", () => {
+  const line = fromPartial<Parameters<typeof agreedOptions>[0]>({
+    title: "Pine mug",
+    quantity: null,
+    size: "2",
+  });
+  expect(
+    agreedOptions(line, line, "Pine mug\nQty: 2\n$12.00").size,
+  ).toBeUndefined();
+});
+
 it("recognizes a denied authorization as a payment conflict", () => {
   expect(printedPaymentConflict("Authorization was denied")).toBe(true);
 });

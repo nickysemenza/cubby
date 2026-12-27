@@ -261,8 +261,8 @@ function textAtTitle(text: string, titles: readonly string[]) {
  * second reader cites them, so a line gets those of the one line it can be
  * there, and the color and size that both read in its row. An order's one item
  * is the same in both readings under any title they agreed on, but a looser
- * title earns it no link. Without a verified row, only its text at its title
- * can print a color or size. */
+ * title earns it no link. Only on a page without rows to cite can its text at
+ * its title print a color or size. */
 function citedLinks(
   { lines }: ReturnType<typeof claimAsExtraction>,
   read: BrowserExtractedOrder,
@@ -286,7 +286,9 @@ function citedLinks(
       const [line, reading] = [lines[own]!, read.lines[other]!];
       const text =
         rowTexts.get(other) ??
-        (isOnly ? textAtTitle(page.text, [line.title, reading.title]) : "");
+        (isOnly && !evidence
+          ? textAtTitle(page.text, [line.title, reading.title])
+          : "");
       const links = pairs.has(own) ? lineLinks.get(other) : undefined;
       return [
         own,
