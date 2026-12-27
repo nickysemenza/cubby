@@ -92,6 +92,7 @@ export async function mailFillsBooked(
   tx: Database,
   mail: RetainedMail | null,
   extraction: Observation["extraction"],
+  verifiedShopReceipt = false,
 ): Promise<boolean> {
   const order = extraction.candidate;
   if (
@@ -113,9 +114,27 @@ export async function mailFillsBooked(
   const printed = lines.replace(/\S+/gu, (word) =>
     bareWord(word) === bareWord(order.orderId ?? " ") ? " " : word,
   );
+  // The sealed Shop and its exact payment citation can show a prepaid
+  // preorder. A balance or installment elsewhere still blocks the fill.
+  const [payment] = order.payments;
+  const paidPreorderQuotes =
+    verifiedShopReceipt &&
+    order.payments.length === 1 &&
+    payment?.tender === "card" &&
+    payment.cardLastFour &&
+    payment.amount === order.printedGrandTotal
+      ? order.sourceReferences?.lines.filter(
+          (_, index) => order.lines[index]?.lineKind === "principal",
+        )
+      : undefined;
   return (
     !truncated &&
-    statesTotal(printed, order.printedGrandTotal, order.lines) &&
+    statesTotal(
+      printed,
+      order.printedGrandTotal,
+      order.lines,
+      paidPreorderQuotes,
+    ) &&
     (await repairWritesEnabled(tx))
   );
 }

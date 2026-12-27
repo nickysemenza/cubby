@@ -157,19 +157,47 @@ const QUANTITY_HEADING = /^\|?\s*(?:qty|quantity)\s*[:x|]?\s*\|?$/iu;
 const QUANTITY_NUMBER = /^\d+(?:\.\d+)?$/u;
 const ITEM_QUANTITY = new RegExp(`(?:^|[\\s|])${QUANTITY}$`, "iu");
 const QUANTITY_MARKER = new RegExp(`(?:^|[\\s|])${QUANTITY}(?=$|[\\s|])`, "iu");
+const ITEM_MULTIPLIER = /(?:^|[\s|])×\s*(\d+(?:\.\d+)?)$/u;
 const ITEM_DETAIL =
   /^(?:(?:size|colou?r|sku|style|variant)\s*:?\s+\S+(?: |$))+$/iu;
+
+function inlineMultiplier(label: string, hasPrintedQuantity: boolean) {
+  const multiplier = ITEM_MULTIPLIER.exec(label);
+  if (!multiplier) return null;
+  const title = label.slice(0, multiplier.index);
+  // Treat a numeric pair as dimensions. A third number may state the
+  // quantity when the receipt has not already stated it separately.
+  if (!/(?:^|[\s×])\d+(?:\.\d+)?$/u.test(title)) return multiplier;
+  return !hasPrintedQuantity &&
+    /(?:^|\s)\d+(?:\.\d+)?\s*×\s*\d+(?:\.\d+)?$/u.test(title)
+    ? multiplier
+    : null;
+}
 
 function pricedItem(rows: readonly string[]) {
   const lastLabel = printedAmountRowLabel(rows.at(-1)!);
   if (lastLabel === null) return null;
-  const [title, ...details] = [
-    ...rows.slice(0, -1),
-    ...(lastLabel ? [lastLabel] : []),
-  ];
-  if (!title) return null;
+  const labels = [...rows.slice(0, -1), ...(lastLabel ? [lastLabel] : [])];
   const quantities: number[] = [];
-  let label = title.replace(/[\s:|]+$/u, "");
+  // A wrapped label can end with the receipt's inline multiplication count.
+  const countRow = labels.findLastIndex((row) => ITEM_MULTIPLIER.test(row));
+  const titleRows = countRow < 0 ? 1 : countRow + 1;
+  const title = labels.slice(0, titleRows);
+  if (
+    !title.length ||
+    title
+      .slice(0, -1)
+      .some(
+        (row) =>
+          printedAmountRowLabel(row) !== null ||
+          ITEM_DETAIL.test(row) ||
+          QUANTITY_HEADING.test(row) ||
+          QUANTITY_MARKER.test(row),
+      )
+  )
+    return null;
+  const details = labels.slice(titleRows);
+  let label = title.join(" ").replace(/[\s:|]+$/u, "");
   for (
     let quantity = ITEM_QUANTITY.exec(label);
     quantity;
@@ -195,12 +223,17 @@ function pricedItem(rows: readonly string[]) {
     if (quantity) quantities.push(Number(quantity[1]));
     else if (!ITEM_DETAIL.test(row) || QUANTITY_MARKER.test(row)) return null;
   }
+  const multiplier = inlineMultiplier(label, quantities.length > 0);
+  if (multiplier) {
+    quantities.push(Number(multiplier[1]));
+    label = label.slice(0, multiplier.index).replace(/[\s:|]+$/u, "");
+  }
   return QUANTITY_HEADING.test(label) || QUANTITY_MARKER.test(label)
     ? null
     : { label, quantities };
 }
 
-/** One-off repair requires the original order date and self-contained priced rows. */
+/** Verify each printed receipt fact against its own rows in the original. */
 export function receiptCitationError(
   candidate: ExtractedOrderCandidate,
   body: string,
@@ -324,6 +357,15 @@ const OTHER_TENDER = new RegExp(
   "u",
 );
 
+/** A printed Payment method heading can introduce the next priced tender. */
+function pricedTender(rows: readonly string[]) {
+  const [heading, divider] = rows;
+  const underHeading = /^payment method:?$/iu.test(heading ?? "");
+  return pricedLabel(
+    underHeading ? rows.slice(/^-{3,}$/u.test(divider ?? "") ? 2 : 1) : rows,
+  );
+}
+
 function paymentCitationError(
   source: readonly string[],
   payments: ExtractedOrderCandidate["payments"],
@@ -340,7 +382,7 @@ function paymentCitationError(
       return `Omit payment ${index + 1}'s charge time so the repair uses the order day.`;
     const quote = quotes[index] ?? "";
     const citation = citedPriceRows(source, quote);
-    const label = citation && pricedLabel(citation.rows)?.toLowerCase();
+    const label = citation && pricedTender(citation.rows)?.toLowerCase();
     if (!citation || !label)
       return `Copy payment ${index + 1}'s printed tender and amount together.`;
     if (!occupyRows(occupied, citation))
@@ -363,7 +405,8 @@ function paymentCitationError(
     )
       return `Copy payment ${index + 1}'s printed tender and amount together.`;
     if (ending) citedEndings.add(ending);
-    citedPayments.add(citation.start);
+    for (let row = citation.start; row < citation.end; row++)
+      citedPayments.add(row);
     paymentAmounts.push(moneyToMinor(payment.amount));
   }
   if (source.some(printedPaymentConflict))

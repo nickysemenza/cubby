@@ -57,6 +57,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   purchase,
+  purchasePaymentEvidence,
   shopOrder,
   vendorAccount,
   run,
@@ -76,6 +77,12 @@ import {
   RECEIPT_TIME,
   syntheticGmail,
 } from "./investigation.fixtures";
+
+const WRAPPED_RECEIPT_TITLE = "Pre-Order: A Long Journal’s Spring 28 Edition";
+const WRAPPED_ITEM_QUOTE =
+  "Pre-Order: A Long Journal’s Spring\r\n28 Edition × 1\r\n\r\n$12.00";
+const SHOPIFY_PAYMENT_QUOTE =
+  "Payment method\r\n--------------\r\n\r\nEnding in 1234 — $20.00";
 
 describe("one Pi receipt investigation", () => {
   const ctx = withTestDb();
@@ -105,6 +112,8 @@ describe("one Pi receipt investigation", () => {
       keepShopLink,
       sellerConflict,
       householdTarget,
+      wrappedReceipt,
+      wrongCard,
     }: {
       householdRepair: boolean;
       reuse: boolean;
@@ -113,6 +122,8 @@ describe("one Pi receipt investigation", () => {
       keepShopLink: boolean;
       sellerConflict: boolean;
       householdTarget?: "purchase" | "expense";
+      wrappedReceipt: boolean;
+      wrongCard: boolean;
     },
   ) {
     const extraction = receiptCandidate(home.vendor.name);
@@ -157,9 +168,10 @@ describe("one Pi receipt investigation", () => {
       extraction.orderId = null;
       extraction.sourceReferences!.orderId = null;
     }
-    const knownProduct = reuse
-      ? await insertWithShortcode(ctx.db, "product", { name: "Pine mug" })
-      : null;
+    const knownProduct =
+      reuse && !wrappedReceipt
+        ? await insertWithShortcode(ctx.db, "product", { name: "Pine mug" })
+        : null;
     if (knownProduct) {
       const sku = "SYNTH-PINE";
       const source = await resolveVendorProductIdentifierSource(ctx.db, {
@@ -182,12 +194,41 @@ describe("one Pi receipt investigation", () => {
       lineKind: "shipping",
     };
     extraction.sourceReferences!.lines[1] = "Shipping $8.00";
+    if (wrappedReceipt) {
+      extraction.orderedAt = null;
+      extraction.lines[0] = {
+        title: WRAPPED_RECEIPT_TITLE,
+        amount: 12,
+        quantity: 1,
+        lineKind: "principal",
+      };
+      extraction.payments = [
+        { amount: 20, tender: "card", cardLastFour: "1234" },
+      ];
+      Object.assign(extraction.sourceReferences!, {
+        orderedAt: null,
+        lines: [WRAPPED_ITEM_QUOTE, "Shipping\r\n\r\n$8.00"],
+        payments: [SHOPIFY_PAYMENT_QUOTE],
+        printedGrandTotal: "Total\r\n\r\n$20.00 USD",
+      });
+    }
     const bank = await (async () => {
       if (!reuse) return null;
       const card = await insertWithShortcode(ctx.db, "financialAccount", {
         name: "Synthetic purchaser card",
         identity: { kind: "credit_card", network: "visa" },
         ledgerPartyId: purchaser.id,
+        ...(wrappedReceipt && {
+          cardNumbers: [
+            {
+              last4: wrongCard ? "9876" : "1234",
+              kind: "primary",
+              validFrom: null,
+              validTo: null,
+              note: null,
+            },
+          ],
+        }),
       });
       const booking = await fixture.bankPurchase(
         { ...home, party: purchaser, card },
@@ -260,10 +301,10 @@ describe("one Pi receipt investigation", () => {
         {
           item: {
             id: "gid://shopify/ProductVariant/30004",
-            price: 600,
-            title: "Pine mug",
+            price: wrappedReceipt ? 1200 : 600,
+            title: wrappedReceipt ? WRAPPED_RECEIPT_TITLE : "Pine mug",
           },
-          quantity: { total: 2 },
+          quantity: { total: wrappedReceipt ? 1 : 2 },
         },
       ],
     });
@@ -393,6 +434,57 @@ describe("one Pi receipt investigation", () => {
     ).toEqual([{ deletedAt: null }]);
   }
 
+  function receiptCase(outcome: string) {
+    const retainedShopLink = outcome.includes("from a retained Shopify");
+    const wrappedReceipt = outcome.includes("wrapped receipt");
+    const wrongCard = outcome.endsWith("wrong card");
+    const wrongDay = outcome.endsWith("wrong day");
+    const reusedNumberAt = outcome.includes("with an old order number")
+      ? outcome.endsWith("prepare")
+        ? "prepare"
+        : "commit"
+      : undefined;
+    const plainShopLink = outcome.includes("plain text link") || wrappedReceipt;
+    const householdTarget: "expense" | "purchase" | undefined =
+      outcome === "book household receipt from a numberless Purchase"
+        ? "purchase"
+        : outcome === "book household receipt from a posted Expense"
+          ? "expense"
+          : undefined;
+    const numberless =
+      outcome === "book household receipt with no number into posted charge" ||
+      householdTarget === "purchase";
+    const attributedSender =
+      outcome === "book household receipt through a verified Shopify sender";
+    const keepShopLink =
+      outcome === "book household receipt through a linked Shop";
+    const sellerConflict =
+      outcome === "book household receipt with an unconfirmed statement seller";
+    const reuse =
+      outcome.endsWith("into posted charge") ||
+      attributedSender ||
+      keepShopLink ||
+      sellerConflict ||
+      (retainedShopLink &&
+        !reusedNumberAt &&
+        !outcome.endsWith("into a new Purchase")) ||
+      !!householdTarget;
+    return {
+      reuse,
+      numberless,
+      attributedSender,
+      keepShopLink,
+      sellerConflict,
+      householdTarget,
+      wrappedReceipt,
+      wrongCard,
+      wrongDay,
+      reusedNumberAt,
+      retainedShopLink,
+      plainShopLink,
+    };
+  }
+
   it.each([
     "book",
     "book shared",
@@ -400,6 +492,12 @@ describe("one Pi receipt investigation", () => {
     "book household receipt into posted charge",
     "book household receipt from a retained Shopify plain text link",
     "book household receipt from a retained Shopify HTML link",
+    "book household receipt from a retained Shopify wrapped receipt into posted charge",
+    "book household receipt from a retained Shopify wrapped receipt into a new Purchase",
+    "book household receipt from a retained Shopify wrapped receipt with the wrong card",
+    "book household receipt from a retained Shopify wrapped receipt on the wrong day",
+    "book household receipt from a retained Shopify wrapped receipt with an old order number at prepare",
+    "book household receipt from a retained Shopify wrapped receipt with an old order number at commit",
     "book household receipt with no number into posted charge",
     "book household receipt through a verified Shopify sender",
     "book household receipt through a linked Shop",
@@ -432,39 +530,23 @@ describe("one Pi receipt investigation", () => {
       const share = (enabled: boolean) =>
         setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
       if (shared) await share(true);
-      const retainedShopLink = outcome.includes("from a retained Shopify");
-      const plainShopLink = outcome.includes("plain text link");
-      const householdTarget =
-        outcome === "book household receipt from a numberless Purchase"
-          ? "purchase"
-          : outcome === "book household receipt from a posted Expense"
-            ? "expense"
-            : undefined;
-      const numberless =
-        outcome ===
-          "book household receipt with no number into posted charge" ||
-        householdTarget === "purchase";
-      const attributedSender =
-        outcome === "book household receipt through a verified Shopify sender";
-      const keepShopLink =
-        outcome === "book household receipt through a linked Shop";
-      const sellerConflict =
-        outcome ===
-        "book household receipt with an unconfirmed statement seller";
+      const {
+        wrongDay,
+        reusedNumberAt,
+        retainedShopLink,
+        plainShopLink,
+        ...options
+      } = receiptCase(outcome);
+      const {
+        wrappedReceipt,
+        wrongCard,
+        numberless,
+        householdTarget,
+        sellerConflict,
+      } = options;
       const seeded = await seedTarget(home, party, {
         householdRepair,
-        reuse:
-          outcome.endsWith("into posted charge") ||
-          attributedSender ||
-          keepShopLink ||
-          sellerConflict ||
-          retainedShopLink ||
-          !!householdTarget,
-        numberless,
-        attributedSender,
-        keepShopLink,
-        sellerConflict,
-        householdTarget,
+        ...options,
       });
       const originalText = pageText().split("\nPayment method\n")[0]!;
       const text = numberless
@@ -479,16 +561,26 @@ describe("one Pi receipt investigation", () => {
       const wrongDomain =
         outcome ===
         "book household receipt from a Shopify link on a different domain";
-      const receiptText = householdRepair
-        ? text
-            .replace("Oak tray\nQty: 1\n$8.00", "Shipping $8.00")
-            .replace(
-              "Shipping $8.00",
-              seeded.product
-                ? "SKU: SYNTH-PINE\nShipping $8.00"
-                : "Shipping $8.00",
-            )
-        : text;
+      const receiptText = wrappedReceipt
+        ? [
+            "Order details",
+            `Order # ${ORDER}`,
+            WRAPPED_ITEM_QUOTE,
+            "Subtotal\r\n\r\n$12.00",
+            "Shipping\r\n\r\n$8.00",
+            "Total\r\n\r\n$20.00 USD",
+            SHOPIFY_PAYMENT_QUOTE,
+          ].join("\r\n\r\n")
+        : householdRepair
+          ? text
+              .replace("Oak tray\nQty: 1\n$8.00", "Shipping $8.00")
+              .replace(
+                "Shipping $8.00",
+                seeded.product
+                  ? "SKU: SYNTH-PINE\nShipping $8.00"
+                  : "Shipping $8.00",
+              )
+          : text;
       const testKey = "synthetic-only-key-".repeat(80);
       const shopId = wrongShop ? "909090" : shopOrderFixture().shopify_shop_id;
       const shopLink = retainedShopLink
@@ -518,9 +610,13 @@ describe("one Pi receipt investigation", () => {
             ],
           }
         : plainMailPart(receiptText);
+      const receiptInstant = new Date(
+        Date.parse(RECEIPT_TIME) +
+          (wrongDay ? 86400000 : wrappedReceipt ? 3000 : 0),
+      );
       const original = {
         id: "exact-receipt",
-        internalDate: String(Date.parse(RECEIPT_TIME)),
+        internalDate: String(receiptInstant.getTime()),
         payload: {
           ...payload,
           headers: [
@@ -555,7 +651,7 @@ describe("one Pi receipt investigation", () => {
             ...mailboxOwner,
             mailboxId,
             messageId: original.id,
-            receivedAt: new Date(RECEIPT_TIME),
+            receivedAt: receiptInstant,
             sender: normalized.mail.headers.from,
             subject: normalized.mail.headers.subject,
             checksum,
@@ -724,7 +820,10 @@ describe("one Pi receipt investigation", () => {
       if (householdRepair) await verifyRepairContext();
       const search = await call("run_read", "investigation_mail_search", {
         anchor: householdRepair
-          ? { kind: "receipt", terms: ["Pine mug"] }
+          ? {
+              kind: "receipt",
+              terms: [wrappedReceipt ? "A Long Journal" : "Pine mug"],
+            }
           : { kind: "order", value: ORDER },
       });
       const {
@@ -750,7 +849,9 @@ describe("one Pi receipt investigation", () => {
           .object({ candidates: z.array(z.object({ text: z.string() })) })
           .parse(search.structuredOutput);
         const excerpt = data.candidates[0]!.text;
-        expect(excerpt).toContain("Grand total $20.00");
+        expect(excerpt).toContain(
+          wrappedReceipt ? "$20.00 USD" : "Grand total $20.00",
+        );
         expect.soft(excerpt.includes("synthetic-only-key-")).toBe(false);
         expect.soft(excerpt.includes("synthetic-fragment")).toBe(false);
       };
@@ -1044,7 +1145,66 @@ describe("one Pi receipt investigation", () => {
         );
       if (outcome === "cancel during prepare")
         return verifyCancellation(prepare, extractionCall.id);
+      const seedOldSameNumber = (phase: "prepare" | "commit") =>
+        reusedNumberAt === phase
+          ? insertWithShortcode(ctx.db, "purchase", {
+              vendorId: home.vendor.id,
+              purchaserOverrideId: party.id,
+              orderId: ORDER,
+              date: "2025-09-01",
+              statedTotal: 2000n,
+            })
+          : null;
+      const verifyReusedNumber = async (
+        reply: Awaited<ReturnType<typeof call>>,
+        old: NonNullable<Awaited<ReturnType<typeof seedOldSameNumber>>>,
+      ) => {
+        expect(reply).toMatchObject({
+          isError: true,
+          output: expect.arrayContaining([
+            expect.objectContaining({
+              text: expect.stringContaining(
+                "reused a printed order ID outside the order date window",
+              ),
+            }),
+          ]),
+        });
+        expect(await seeded.linked()).toBeNull();
+        expect(await fixture.livePurchases(home.vendor.id)).toMatchObject([
+          { id: old.id, orderId: ORDER, date: old.date, statedTotal: 2000n },
+        ]);
+      };
+      const oldAtPrepare = await seedOldSameNumber("prepare");
       const prep = await prepare();
+      if (oldAtPrepare) return verifyReusedNumber(prep, oldAtPrepare);
+      const verifyWrongDay = async () => {
+        expect(prep).toMatchObject({
+          isError: true,
+          output: [
+            expect.objectContaining({
+              text: expect.stringContaining("disagree on the date"),
+            }),
+          ],
+        });
+        expect(await seeded.linked()).toBeNull();
+        await verifyRestoredCharge(seeded.bank!);
+      };
+      const verifyWrongCard = async () => {
+        expect(prep).toMatchObject({
+          isError: true,
+          output: [
+            expect.objectContaining({
+              text: expect.stringContaining(
+                "printed tender does not match the posted charge",
+              ),
+            }),
+          ],
+        });
+        expect(await seeded.linked()).toBeNull();
+        await verifyRestoredCharge(seeded.bank!);
+      };
+      if (wrongCard) return verifyWrongCard();
+      if (wrongDay) return verifyWrongDay();
       if (prep.isError) throw new Error(JSON.stringify(prep.output));
       const prepared = preparePurchaseImportOut.parse(prep.structuredOutput);
       await attempts.settlePreparation(
@@ -1092,12 +1252,14 @@ describe("one Pi receipt investigation", () => {
           "commit-once",
         );
       }
+      const oldAtCommit = await seedOldSameNumber("commit");
       const result = await call(
         "purchase_import",
         "commit",
         compact,
         "commit-once",
       );
+      if (oldAtCommit) return verifyReusedNumber(result, oldAtCommit);
       if (result.isError) throw new Error(JSON.stringify(result.output));
       expect(loseCommitAnswer).toBe(false);
       expect(result.structuredOutput).toMatchObject({
@@ -1134,14 +1296,39 @@ describe("one Pi receipt investigation", () => {
         status: "completed",
         ledgerPartyId: mailboxOwner.ledgerPartyId,
       });
-      expect(
-        await q()
-          .select()
-          .from(sourceOrderObservation)
-          .where(eq(sourceOrderObservation.emailId, retained!.id)),
-      ).toMatchObject([
+      const observations = await q()
+        .select()
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.emailId, retained!.id));
+      expect(observations).toMatchObject([
         { ledgerPartyId: householdRepair ? party.id : home.party.id },
       ]);
+      const verifyWrappedBooking = async () => {
+        const [observation] = observations;
+        expect(observation?.extraction.candidate?.orderedAt).toBeNull();
+        expect(
+          await q().select().from(purchase).where(eq(purchase.id, linked!)),
+        ).toMatchObject([{ date: DAY }]);
+        expect(
+          await q()
+            .select()
+            .from(purchasePaymentEvidence)
+            .where(
+              eq(purchasePaymentEvidence.orderObservationId, observation!.id),
+            ),
+        ).toMatchObject([
+          { amountMinor: 2000n, cardLastFour: "1234", tender: "card" },
+        ]);
+        const verifyNoAllocation = async () =>
+          expect(
+            await q()
+              .select()
+              .from(financialTransactionAllocation)
+              .where(eq(financialTransactionAllocation.purchaseId, linked!)),
+          ).toEqual([]);
+        if (!seeded.bank) await verifyNoAllocation();
+      };
+      if (wrappedReceipt) await verifyWrappedBooking();
       expect(dispatched()).toEqual([runId]);
       const verifyHouseholdReadback = async () => {
         expect((await acquire()).structuredOutput).toMatchObject({

@@ -315,8 +315,11 @@ export async function numberlessReceiptPurchase(
   mail: RetainedMail,
   receipt: ExtractedOrderCandidate,
   requested?: PurchaseShortcode | null,
+  verifiedShopDay?: string | null,
 ): Promise<PurchaseShortcode | undefined> {
-  const date = receipt.orderedAt && printedOrderDate(receipt.orderedAt);
+  const date = receipt.orderedAt
+    ? printedOrderDate(receipt.orderedAt)
+    : verifiedShopDay;
   if (!date || receipt.printedGrandTotal === null)
     throw receiptRepairRefused(
       "An order without a number needs a printed date and final total.",
