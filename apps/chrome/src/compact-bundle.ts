@@ -208,8 +208,8 @@ export function compactPageBundle(
         title,
       ) ||
       document.querySelector("form[name='signIn']") ||
-      [...document.querySelectorAll("input[type=password]")].some(
-        (input) => !input.checkVisibility || input.checkVisibility(),
+      [...document.querySelectorAll("input[type=password]")].some((input) =>
+        input.checkVisibility(),
       )
     )
       return "login_required";
@@ -620,15 +620,12 @@ export function compactPageBundle(
   };
 
   const visible = (element: Element) =>
-    !element.closest(UNREAD) &&
-    (typeof (element as HTMLElement).checkVisibility !== "function" ||
-      (element as HTMLElement).checkVisibility());
+    !element.closest(UNREAD) && element.checkVisibility();
 
-  const readableElement = (element: Element, allowCollapsed = false) =>
-    allowCollapsed ? !element.closest(UNREAD) : visible(element);
+  /** Readable content, whether or not the page currently shows it. */
+  const mounted = (element: Element) => !element.closest(UNREAD);
 
   const rendered = (element: Element) =>
-    typeof element.checkVisibility === "function" &&
     element.checkVisibility({
       opacityProperty: true,
       visibilityProperty: true,
@@ -651,13 +648,13 @@ export function compactPageBundle(
     "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,[role='gridcell'],[role='cell'],[role='rowheader'],header,footer,main,aside,a";
 
   /**
-   * An element's text without `UNREAD` descendants; when `allowCollapsed` is
-   * false (default), also skips hidden descendants. Preserves inline text
-   * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
-   * separating distinct block/cell/link boundaries with a space.
+   * An element's text from the descendants `accept` allows, by default only
+   * visible ones outside `UNREAD`. Preserves inline text continuity
+   * (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while separating
+   * distinct block/cell/link boundaries with a space.
    */
   const isSeparatedContainer = (el: Element | null): boolean => {
-    if (!el || typeof getComputedStyle !== "function") return false;
+    if (!el) return false;
     const display = getComputedStyle(el).display;
     return (
       display === "flex" ||
@@ -706,18 +703,14 @@ export function compactPageBundle(
         last.left - first.right >= 1)
     );
   };
-  const walkText = (
-    root: Element,
-    allowCollapsed = false,
-    accept = readableElement,
-  ) => {
+  const walkText = (root: Element, accept = visible) => {
     let text = "";
     let lastBlock: Element | null = null;
     let previous: Node | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent || !accept(parent, allowCollapsed)) continue;
+      if (!parent || !accept(parent)) continue;
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
       const block = parent.closest(BLOCK_SEPARATOR);
@@ -754,7 +747,7 @@ export function compactPageBundle(
           !el.closest(SITE_CHROME) &&
           !el.closest(CART_SIDEBAR) &&
           !isInSupportLinkCluster(el) &&
-          clean(walkText(el, false, navigationVisible)).toLowerCase() === hint,
+          visibleRowText(el).toLowerCase() === hint,
       );
       if (matches.length === 1) return matches[0];
     }
@@ -918,15 +911,8 @@ export function compactPageBundle(
             inactiveLink(anchor)
           )
             continue;
-          const raw = anchor.getAttribute("href");
-          const href = safeUrl(raw);
-          if (
-            raw &&
-            href &&
-            !lostNonTrackingQueryParam(raw, href) &&
-            links.some((link) => link.href === href)
-          )
-            hrefs.add(href);
+          const href = losslessUrl(anchor.getAttribute("href"));
+          if (href && links.some((link) => link.href === href)) hrefs.add(href);
           if (hrefs.size === 8) break;
         }
         const thumbnail = row.querySelector("table")
@@ -975,82 +961,42 @@ export function compactPageBundle(
     /^(?:context|view|layout|display|storefront_?mode)$/iu;
   const DISPLAY_METADATA_VALUE = /^[a-z][a-z_-]{0,23}$/iu;
   /**
-   * Compare `raw` against its sanitized `cleaned` URL, returning any dropped
-   * non-tracking query parameters plus a sorted non-tracking signature for
-   * collision detection. Fails closed on malformed or still-encoded escapes.
+   * The non-tracking query parameters lost when `raw` was sanitized to
+   * `cleaned`, plus a signature of all of them for collision detection.
+   * Null when an escape is malformed or still encoded.
    */
-  const inspectQueryLoss = (
-    raw: string | null | undefined,
-    cleaned: string,
-  ): {
-    malformed: boolean;
-    dropped: { name: string; value: string; valueForms: string[] }[];
-    nonTrackingSig: string;
-  } => {
-    if (!raw) return { malformed: false, dropped: [], nonTrackingSig: "" };
-    try {
-      const rawUrl = new URL(raw, location.href);
-      if (!rawUrl.search)
-        return { malformed: false, dropped: [], nonTrackingSig: "" };
-      const cleanUrl = new URL(cleaned);
-      const remaining = new Map<string, string[]>();
-      for (const [key, value] of cleanUrl.searchParams.entries()) {
-        if (TRACKING_PARAM.test(key)) continue;
-        const list = remaining.get(key) ?? [];
-        list.push(value);
-        remaining.set(key, list);
-      }
-      const dropped: { name: string; value: string; valueForms: string[] }[] =
-        [];
-      const nonTracking: [string, string][] = [];
-      for (const pair of rawUrl.search.slice(1).split("&")) {
-        if (!pair) continue;
-        const [, rawName = pair, rawValue = ""] =
-          /^([^=]*)=(.*)$/su.exec(pair) ?? [];
-        const nameForms = decodeStrict(rawName.replace(/\+/gu, " "));
-        if (!nameForms)
-          return { malformed: true, dropped: [], nonTrackingSig: "" };
-        const name = nameForms.at(-1)!;
-        if (TRACKING_PARAM.test(name)) continue;
-        const valueForms = decodeStrict(rawValue.replace(/\+/gu, " "));
-        if (!valueForms)
-          return { malformed: true, dropped: [], nonTrackingSig: "" };
-        const value = valueForms.at(-1)!;
-        nonTracking.push([name.toLowerCase(), value]);
-        const keptValues = remaining.get(name);
-        const matchIndex = keptValues ? keptValues.indexOf(value) : -1;
-        if (matchIndex !== -1 && keptValues) {
-          keptValues.splice(matchIndex, 1);
-          if (!keptValues.length) remaining.delete(name);
-        } else {
-          dropped.push({ name, value, valueForms });
-        }
-      }
-      if (remaining.size > 0)
-        return { malformed: true, dropped, nonTrackingSig: "" };
-      nonTracking.sort((a, b) =>
-        a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]),
-      );
-      return {
-        malformed: false,
-        dropped,
-        nonTrackingSig: nonTracking.length ? JSON.stringify(nonTracking) : "",
-      };
-    } catch {
-      return { malformed: true, dropped: [], nonTrackingSig: "" };
+  const inspectQueryLoss = (raw: string, cleaned: string) => {
+    const remaining = [...new URL(cleaned).searchParams].filter(
+      ([name]) => !TRACKING_PARAM.test(name),
+    );
+    const dropped: { name: string; value: string; valueForms: string[] }[] = [];
+    const nonTracking: string[] = [];
+    for (const pair of new URL(raw, location.href).search.slice(1).split("&")) {
+      if (!pair) continue;
+      const [nameForms, valueForms] = decodePair(pair);
+      const name = nameForms?.at(-1);
+      if (name === undefined) return null;
+      if (TRACKING_PARAM.test(name)) continue;
+      const value = valueForms?.at(-1);
+      if (!valueForms || value === undefined) return null;
+      nonTracking.push(JSON.stringify([name.toLowerCase(), value]));
+      const kept = remaining.findIndex(([n, v]) => n === name && v === value);
+      if (kept === -1) dropped.push({ name, value, valueForms });
+      else remaining.splice(kept, 1);
     }
+    if (remaining.length) return null;
+    return { dropped, sig: nonTracking.sort().join() };
   };
   /**
-   * True when sanitizing `raw` dropped any non-tracking query parameter
-   * (matching `canonicalAgentHref` in `background-tasks.ts`), preventing
-   * distinct pages like `/receipt?receipt_number=1` from collapsing onto `/receipt`.
+   * `safeUrl`, or null when it would drop a non-tracking query parameter
+   * (matching `canonicalAgentHref` in `background-tasks.ts`), so distinct
+   * pages like `/receipt?receipt_number=1` never collapse onto `/receipt`.
    */
-  const lostNonTrackingQueryParam = (
-    raw: string | null | undefined,
-    cleaned: string,
-  ): boolean => {
-    const loss = inspectQueryLoss(raw, cleaned);
-    return loss.malformed || loss.dropped.length > 0;
+  const losslessUrl = (raw: string | null) => {
+    const href = safeUrl(raw);
+    return raw && href && inspectQueryLoss(raw, href)?.dropped.length === 0
+      ? href
+      : null;
   };
 
   // Pi chooses what to follow from visible labels. Only an explicit
@@ -1196,7 +1142,7 @@ export function compactPageBundle(
     for (const id of ids.split(/\s+/u)) {
       const node = document.getElementById(id);
       if (!node || !navigationVisible(node)) return "";
-      parts.push(walkText(node, false, navigationVisible));
+      parts.push(visibleRowText(node));
     }
     return clean(parts.join(" "));
   };
@@ -1328,7 +1274,7 @@ export function compactPageBundle(
       if (parsed.origin !== location.origin && !pairedDetails.has(href))
         return null;
       if (
-        lostNonTrackingQueryParam(rawHref, href) &&
+        losslessUrl(rawHref) !== href &&
         !(normalizedDetails.get(anchor) === href && pairedDetails.has(href))
       )
         return null;
@@ -1336,15 +1282,12 @@ export function compactPageBundle(
       if (navigation.has(href)) return null;
       const path = linkPath(parsed, anchor);
       if (!path) return null;
-      const words = (link: HTMLAnchorElement) =>
-        clean(walkText(link, false, navigationVisible));
       // An address names an icon, unless a link to it has a name of its own.
       const named = (link: HTMLAnchorElement) =>
-        safeUrl(link.getAttribute("href")) === href &&
-        !lostNonTrackingQueryParam(link.getAttribute("href"), href) &&
+        losslessUrl(link.getAttribute("href")) === href &&
         navigationVisible(link) &&
-        (clean(link.ariaLabel) || labels.has(link) || words(link));
-      let printed = words(anchor);
+        (clean(link.ariaLabel) || labels.has(link) || visibleRowText(link));
+      let printed = visibleRowText(anchor);
       if (!printed && path === "index" && !anchors.some(named))
         printed =
           clean(anchor.querySelector("img")?.alt) ||
@@ -1397,35 +1340,31 @@ export function compactPageBundle(
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
-        links.delete(href);
-        navigation.add(href);
-        continue;
-      }
-
-      if (
+      } else if (
         text &&
         (next || parsed.searchParams.has("page")) &&
         pages.size < 10
       ) {
         pages.set(href, link);
-        navigation.add(href);
-        links.delete(href);
       } else if (menu && room && text && !product && path === "index") {
         const entries = group ?? [];
         entries.push(link);
         menus.set(menu, entries);
-        navigation.add(href);
-        links.delete(href);
-      } else if (
-        !pages.has(href) &&
-        links.size < 50 &&
-        !links.has(href) &&
-        text &&
-        !anchor.closest(SITE_CHROME)
-      ) {
-        if (product) link.product = true;
-        links.set(href, link);
+      } else {
+        if (
+          links.size < 50 &&
+          !links.has(href) &&
+          text &&
+          !anchor.closest(SITE_CHROME)
+        ) {
+          if (product) link.product = true;
+          links.set(href, link);
+        }
+        continue;
       }
+      // A reserved destination never also takes an ordinary link slot.
+      navigation.add(href);
+      links.delete(href);
     }
     if (!menus.get(document.body)?.length) menus.delete(document.body);
     const rankNavigation = () => {
@@ -1550,7 +1489,7 @@ export function compactPageBundle(
     const galleryImage = (image: HTMLImageElement) =>
       readableImage(image) &&
       !image.closest(AD_OR_CHROME_IMAGE) &&
-      !insideRecommendationSection(image, false, true) &&
+      !insideRecommendationSection(image, "gallery") &&
       !isInSupportLinkCluster(image);
     // Like an order row, a product page keeps a named picture that has not
     // loaded. Its size is unknown, so its box on the page must be large.
@@ -1724,14 +1663,10 @@ export function compactPageBundle(
           if (!allowed.has(attribute.name))
             element.removeAttribute(attribute.name);
           else if (attribute.name === "href" || attribute.name === "src") {
-            const cleanAttr = safeUrl(attribute.value);
-            if (!cleanAttr) element.removeAttribute(attribute.name);
-            else {
-              const bare = new URL(cleanAttr);
-              bare.search = "";
-              bare.hash = "";
-              element.setAttribute(attribute.name, bare.href);
-            }
+            const safe = safeUrl(attribute.value);
+            const bare = safe && bareUrl(safe);
+            if (bare) element.setAttribute(attribute.name, bare);
+            else element.removeAttribute(attribute.name);
           }
       const html = copy.outerHTML;
       const withLd = fromLd ? `<div>${fromLd.script}${html}</div>` : html;
@@ -1780,8 +1715,9 @@ export function compactPageBundle(
   const MONEY =
     /(?:-\s?)?(?:[$€£]\s?-?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD))/gu;
   const HAS_MONEY = new RegExp(MONEY.source, "u");
-  const elementText = (element: Element) =>
-    clean((element as HTMLElement).innerText ?? element.textContent ?? "");
+  const renderedText = (element: Element | null) =>
+    (element as HTMLElement | null)?.innerText ?? element?.textContent ?? "";
+  const elementText = (element: Element | null) => clean(renderedText(element));
 
   const ORDER_HEADING_ONLY =
     /^(?:order(?:\s+(?:details|summary|number|no\.?|num|id|code))?|confirmation(?:\s+(?:number|no\.?|num|id|code))?)\s*:?$/iu;
@@ -1834,11 +1770,7 @@ export function compactPageBundle(
       // Walk visible text only, so hidden descendants never reach order-number
       // pairing or status lines.
       const text = clean(
-        walkText(
-          element,
-          false,
-          investigation ? navigationVisible : readableElement,
-        ),
+        walkText(element, investigation ? navigationVisible : visible),
       );
       if (text.length < 3 || text.length > 300) continue;
 
@@ -1990,7 +1922,7 @@ export function compactPageBundle(
   const EVIDENCE_ACTION_SEGMENT =
     /\/(?:cancel|delete|remove|logout|log-out|signout|sign-out|unsubscribe|reorder|buy|buy-again|checkout|cart|add-to-cart|return|returns|start-return|refund|refunds|confirm|approve|verify|reset|auth|login|log-in|signin|sign-in|oauth|sso|magic|pay|place-order|place_order|invoice|receipt|print|download|review|write-review|feedback|contact|support|help)(?:\/|$)/iu;
   const EVIDENCE_INACTIVE_SELECTOR =
-    '[inert],[aria-disabled="true"],[download],[role="button"]';
+    '[inert],[aria-disabled="true"],[download],[role="button"],[onclick]';
   const WHOLE_ACTION_LABEL =
     /^(?:(?:buy|order)\s+(?:it\s+|this\s+(?:item\s+)?)?again|reorder(?:\s+(?:this\s+)?(?:item|order))?|add(?:\s+this(?:\s+item)?)?\s+to\s+(?:cart|bag|basket)|track(?:\s+(?:your\s+|this\s+)?(?:package|order|shipment))?|cancel(?:\s+(?:this\s+|your\s+)?(?:item|order))?|return(?:\s+(?:or\s+replace)?\s*(?:this\s+|your\s+)?(?:items?|order))?|refund|request\s+(?:a\s+|an\s+|item\s+)?refund|(?:view|print|download)\s+(?:or\s+print\s+)?(?:your\s+)?(?:invoice|receipt|pdf)|(?:leave|write)\s+(?:a\s+)?(?:product\s+|seller\s+)?(?:review|feedback)|(?:get\s+)?(?:product\s+)?(?:help|support)|contact\s+(?:customer\s+service|seller|support)|send\s+message|message\s+seller|share\s+gift\s+receipt|archive(?:\s+(?:this\s+)?order)?|hide(?:\s+(?:this\s+)?order)?|subscribe|save\s+changes|edit|update|delete|remove|sign\s*(?:in|out)(?:\s+of\s+account)?|log\s*(?:in|out)(?:\s+of\s+account)?)$/iu;
 
@@ -2080,10 +2012,9 @@ export function compactPageBundle(
         !fullText ||
         HAS_MONEY.test(fullText) ||
         labeledOrderIds(fullText).length > 0 ||
-        clean(walkText(container, true)) !== fullText
+        clean(walkText(container, mounted)) !== fullText
       )
         return false;
-      let headingCount = 0;
       const seenHeadings = new Set<Element>();
       const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -2097,10 +2028,9 @@ export function compactPageBundle(
         if (heading && container.contains(heading)) {
           if (!seenHeadings.has(heading)) {
             seenHeadings.add(heading);
-            headingCount += 1;
             const hText = clean(walkText(heading));
             if (
-              headingCount > 6 ||
+              seenHeadings.size > 6 ||
               hText.length > 60 ||
               CONFLICT_CUE_WORD.test(hText)
             )
@@ -2154,11 +2084,10 @@ export function compactPageBundle(
 
   const classifyHeading = (
     heading: Element,
-    allowHidden: boolean,
+    accept: (element: Element) => boolean,
   ): "recommendation" | "order" | null => {
-    if (!readableElement(heading, allowHidden) || isProductHeading(heading))
-      return null;
-    const title = clean(walkText(heading, allowHidden));
+    if (!accept(heading) || isProductHeading(heading)) return null;
+    const title = clean(walkText(heading, accept));
     if (RECOMMENDATION_HEADING.test(title)) return "recommendation";
     if (ORDER_SECTION_HEADING.test(title)) return "order";
     return null;
@@ -2173,14 +2102,11 @@ export function compactPageBundle(
   };
   const insideRecommendationSection = (
     element: Element,
-    allowHidden = false,
-    gallery = false,
+    scope: keyof typeof sections = "visible",
   ): boolean => {
-    const cache = gallery
-      ? sections.gallery
-      : allowHidden
-        ? sections.collapsed
-        : sections.visible;
+    const cache = sections[scope];
+    const gallery = scope === "gallery";
+    const accept = scope === "collapsed" ? mounted : visible;
     let child: Element | null = element;
     for (
       let depth = 0;
@@ -2201,7 +2127,7 @@ export function compactPageBundle(
           break;
         }
         seen.push(sibling);
-        if (!readableElement(sibling, allowHidden)) continue;
+        if (!accept(sibling)) continue;
         const selector = "h1,h2,h3,h4";
         const headings = sibling.matches(selector)
           ? [sibling]
@@ -2209,7 +2135,7 @@ export function compactPageBundle(
         for (const heading of headings) {
           const sealed = heading.closest("section,article,aside,nav");
           if (sealed && sibling.contains(sealed)) continue;
-          const kind = classifyHeading(heading, allowHidden);
+          const kind = classifyHeading(heading, accept);
           if (kind || (gallery && heading.matches("h1"))) {
             boundary = kind === "recommendation";
             break;
@@ -2232,33 +2158,27 @@ export function compactPageBundle(
     if (
       element.closest(DISCLOSURE_EXCLUDED) ||
       isInSupportLinkCluster(element) ||
-      insideRecommendationSection(element, true)
+      insideRecommendationSection(element, "collapsed")
     )
       return false;
-    const rootStyle =
-      typeof getComputedStyle === "function"
-        ? getComputedStyle(disclosureRoot)
-        : null;
-    const rootVisible = !rootStyle || rootStyle.visibility === "visible";
+    const rootVisible =
+      getComputedStyle(disclosureRoot).visibility === "visible";
     let node: Element | null = element;
     for (; node && node !== disclosureRoot; node = node.parentElement) {
       if (node.matches("form, details:not([open])")) return false;
-      if (typeof getComputedStyle === "function") {
-        const style = getComputedStyle(node);
-        if (
-          style.display === "none" ||
-          style.contentVisibility === "hidden" ||
-          parseFloat(style.opacity) === 0
-        )
-          return false;
-        if (
-          rootVisible
-            ? style.visibility === "hidden" || style.visibility === "collapse"
-            : (node as HTMLElement).style?.visibility === "hidden" ||
-              (node as HTMLElement).style?.visibility === "collapse"
-        )
-          return false;
-      }
+      const style = getComputedStyle(node);
+      // Under a hidden root every descendant computes hidden, so only its own
+      // inline style can tell a separately hidden one apart.
+      const visibility = (rootVisible ? style : (node as HTMLElement).style)
+        ?.visibility;
+      if (
+        style.display === "none" ||
+        style.contentVisibility === "hidden" ||
+        parseFloat(style.opacity) === 0 ||
+        visibility === "hidden" ||
+        visibility === "collapse"
+      )
+        return false;
     }
     return node === disclosureRoot && !disclosureRoot.matches("form");
   };
@@ -2273,67 +2193,15 @@ export function compactPageBundle(
     return false;
   };
 
-  const openableDetails = (details: Element) =>
-    details.matches("details:not([open])") &&
-    visible(details) &&
-    rendered(details) &&
-    ancestorsNavigationVisible(details) &&
-    collapsedReadable(details, details);
-
-  const UNREAD_NON_BUTTON = UNREAD.replace(",button", "");
-
-  const toggleVisible = (element: Element) => {
-    if (
-      !element.matches("button, summary, a, [role='button']") ||
-      element.matches(":disabled, [aria-disabled='true']") ||
-      element.closest(UNREAD_NON_BUTTON) ||
-      element.closest("[inert],[aria-disabled='true']") ||
-      element.closest(COLLAPSED_CHROME) ||
-      insideRecommendationSection(element)
-    )
-      return false;
-    if (typeof element.checkVisibility === "function")
-      return element.checkVisibility({
-        opacityProperty: true,
-        visibilityProperty: true,
-      });
-    const style = getComputedStyle(element);
-    return (
-      style.display !== "none" &&
-      style.visibility !== "hidden" &&
-      style.visibility !== "collapse" &&
-      parseFloat(style.opacity) !== 0
-    );
-  };
-
-  const collectControlledDisclosures = () => {
-    const roots: Element[] = [];
-    if (!document.body) return roots;
-    for (const toggle of document.body.querySelectorAll(
-      '[aria-expanded="false"][aria-controls]',
-    )) {
-      // Native `<button>` controls live in `UNREAD` so button labels stay out
-      // of page text; check visibility directly so disclosure toggles work.
-      const canOpen = toggleVisible(toggle);
-      const rawIds = toggle.getAttribute("aria-controls") ?? "";
-      for (const token of rawIds.split(/\s+/u)) {
-        if (!token) continue;
-        const target = document.getElementById(token);
-        if (!target) continue;
-        if (
-          canOpen &&
-          !visible(target) &&
-          !target.matches("html, body, main") &&
-          !target.closest("details:not([open]), form") &&
-          ancestorsNavigationVisible(target) &&
-          collapsedReadable(target, target) &&
-          !roots.includes(target)
-        )
-          roots.push(target);
-      }
-    }
-    return roots;
-  };
+  // Native `<button>` controls live in `UNREAD` so button labels stay out of
+  // page text; a disclosure toggle may still be one.
+  const TOGGLE_EXCLUDED = `${UNREAD.replace(",button", "")},[inert],[aria-disabled='true'],${COLLAPSED_CHROME}`;
+  const toggleVisible = (element: Element) =>
+    element.matches("button, summary, a, [role='button']") &&
+    !element.matches(":disabled") &&
+    !element.closest(TOGGLE_EXCLUDED) &&
+    !insideRecommendationSection(element) &&
+    rendered(element);
 
   // A card enclosing a row is not another item. Walk each shared ancestor
   // once instead of comparing every pair of rows.
@@ -2354,8 +2222,7 @@ export function compactPageBundle(
   // traversed once structurally in DOM order without semantic heuristics.
   const mountedDisclosureRows = () => {
     const root = document.querySelector("main") ?? document.body;
-    const rows: { row: Element; disclosureRoot: Element }[] = [];
-    if (!root) return rows;
+    if (!root) return [];
     const rowRoots = new Map<Element, Element>();
     const addRow = (el: Element, disclosureRoot: Element) => {
       if (!rowRoots.has(el)) rowRoots.set(el, disclosureRoot);
@@ -2363,7 +2230,7 @@ export function compactPageBundle(
     const collectRows = (panel: Element, disclosureRoot: Element) => {
       const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
       const excluded = (el: Element) => visible(el) || !readable(el);
-      const textOf = (el: Element) => clean(walkText(el, false, readable));
+      const textOf = (el: Element) => clean(walkText(el, readable));
       if (excluded(panel)) return;
       const structured = [
         ...panel.querySelectorAll("tr, li, article, [role='row']"),
@@ -2396,27 +2263,49 @@ export function compactPageBundle(
       }
       addRow(node, disclosureRoot);
     };
-    const seen = new Set<Element>();
     for (const details of root.querySelectorAll("details:not([open])")) {
-      if (!openableDetails(details)) continue;
-      seen.add(details);
-      const summary = [...details.children].find(
-        (c) => c.tagName === "SUMMARY",
-      );
-      const body = [...details.children].filter((c) => c !== summary);
+      if (
+        !rendered(details) ||
+        !ancestorsNavigationVisible(details) ||
+        !collapsedReadable(details, details)
+      )
+        continue;
+      const body = [...details.children].filter((c) => c.tagName !== "SUMMARY");
       if (body.length) body.forEach((child) => collectRows(child, details));
       else addRow(details, details);
     }
-    for (const panel of collectControlledDisclosures())
-      if (root.contains(panel) && !seen.has(panel)) collectRows(panel, panel);
-    const ordered = innermost([...rowRoots.keys()]).sort((a, b) =>
-      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
-    );
-    for (const row of ordered) {
-      if (row.querySelector("select")) continue;
-      rows.push({ row, disclosureRoot: rowRoots.get(row)! });
+    for (const toggle of document.querySelectorAll(
+      '[aria-expanded="false"][aria-controls]',
+    )) {
+      if (!toggleVisible(toggle)) continue;
+      for (const id of toggle.getAttribute("aria-controls")!.split(/\s+/u)) {
+        const panel = document.getElementById(id);
+        // `collectRows` skips a panel that is already visible or unreadable.
+        if (
+          panel &&
+          root.contains(panel) &&
+          !panel.matches("html, body, main") &&
+          !panel.closest("details:not([open]), form") &&
+          ancestorsNavigationVisible(panel)
+        )
+          collectRows(panel, panel);
+      }
     }
-    return rows;
+    return innermost([...rowRoots.keys()])
+      .filter((row) => !row.querySelector("select"))
+      .sort((a, b) =>
+        a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+          ? -1
+          : 1,
+      )
+      .map((row) => {
+        const disclosureRoot = rowRoots.get(row)!;
+        return {
+          row,
+          disclosureRoot,
+          readable: (el: Element) => collapsedReadable(el, disclosureRoot),
+        };
+      });
   };
 
   const STRUCTURAL_BOUNDARY =
@@ -2428,18 +2317,12 @@ export function compactPageBundle(
 
   const cleanDomImage = (
     img: HTMLImageElement,
-    readable: (el: Element) => boolean,
-    isCollapsed: boolean,
+    readable: (el: HTMLImageElement) => boolean,
     minSize = 16,
   ): { fullUrl: string; stripped: string; alt: string } | null => {
     if (
       img.closest(AD_OR_CHROME_IMAGE) ||
-      isInSupportLinkCluster(img) ||
-      (isCollapsed
-        ? !readable(img)
-        : Boolean(img.closest("[inert]")) ||
-          !rendered(img) ||
-          !readableImage(img)) ||
+      !readable(img) ||
       !thumbnailSize(img, minSize)
     )
       return null;
@@ -2459,7 +2342,6 @@ export function compactPageBundle(
   };
 
   const isHorizontalRow = (el: Element): boolean => {
-    if (typeof getComputedStyle !== "function") return false;
     const style = getComputedStyle(el);
     if (style.display === "table-row") return true;
     if (
@@ -2478,11 +2360,11 @@ export function compactPageBundle(
    * Ordered, bounded structural DOM evidence for Pi: walks visible main
    * content in DOM order and interleaves mounted accessible disclosures
    * without semantic item/price/SKU/title/recommendation guesses.
-   * When `probeOnly` is true, stops as soon as one priced structural row
-   * is confirmed for passive receipt admission.
+   * Without `collectDoc`, stops as soon as one priced structural row is
+   * confirmed for passive receipt admission.
    */
   const readEvidence = (
-    probeOnly: boolean,
+    collectDoc: boolean,
   ): {
     hasItemRow: boolean;
     evidence: {
@@ -2495,14 +2377,32 @@ export function compactPageBundle(
     const MAX_LINKS = 120;
     const MAX_IMAGES = 60;
     const MAX_VISITS = 6_000;
-    const collectDoc = !probeOnly && limits.text > 0;
     const EVIDENCE_CHROME = `${SITE_CHROME},${CART_SIDEBAR},[role='menu'],[role='tooltip']`;
     const PRICED_ROW_EXCLUDED = `${NON_LINE_CHROME},dialog,[role='dialog'],[aria-modal='true'],[role='menu'],[role='tooltip'],[role='banner'],[role='complementary']`;
 
+    // Each reader below takes `evidenceVisible`, or a disclosure's own
+    // `collapsedReadable`, which already excludes the same page chrome.
     const evidenceVisible = (el: Element) =>
       navigationVisible(el) &&
       !el.closest(EVIDENCE_CHROME) &&
       !isInSupportLinkCluster(el);
+    const visibleImage = (img: HTMLImageElement) =>
+      !img.closest("[inert]") &&
+      rendered(img) &&
+      readableImage(img) &&
+      !isInSupportLinkCluster(img);
+    const evidenceImage = (
+      img: HTMLImageElement,
+      readable: (el: Element) => boolean,
+    ) =>
+      cleanDomImage(
+        img,
+        readable === evidenceVisible ? visibleImage : readable,
+      );
+    const anchorsIn = (el: Element) =>
+      el.matches("a[href]")
+        ? [el as HTMLAnchorElement]
+        : [...el.querySelectorAll<HTMLAnchorElement>("a[href]")];
 
     const blocks: BundleEvidenceBlock[] = [];
     const images: BundleEvidenceImage[] = [];
@@ -2514,16 +2414,17 @@ export function compactPageBundle(
     const textCache = new WeakMap<Element, string>();
     const assetCache = new WeakMap<
       Element,
-      { linkHrefs: Set<string>; imgUrls: Set<string> }
+      { links: number; images: number }
     >();
     let nextGroup = 0;
     let hasItemRow = false;
     let visits = 0;
 
-    const visibleText = (el: Element) => {
+    const textOf = (el: Element, readable = evidenceVisible) => {
+      if (readable !== evidenceVisible) return clean(walkText(el, readable));
       const cached = textCache.get(el);
       if (cached !== undefined) return cached;
-      const value = clean(walkText(el, false, evidenceVisible));
+      const value = clean(walkText(el, evidenceVisible));
       textCache.set(el, value);
       return value;
     };
@@ -2537,26 +2438,21 @@ export function compactPageBundle(
       sig: string;
       allowed: boolean;
     } | null => {
-      if (
-        !readable(anchor) ||
-        anchor.closest(EVIDENCE_CHROME) ||
-        anchor.closest(EVIDENCE_INACTIVE_SELECTOR) ||
-        anchor.closest("[onclick]") ||
-        isInSupportLinkCluster(anchor)
-      )
+      if (!readable(anchor) || anchor.closest(EVIDENCE_INACTIVE_SELECTOR))
         return null;
-      const ariaLabel = clean(anchor.getAttribute("aria-label"));
-      const titleAttr = clean(anchor.getAttribute("title"));
-      const labelledBy = referencedLabel(anchor);
+      const label = sliceSafe(textOf(anchor, readable), 300);
       if (
-        (ariaLabel && WHOLE_ACTION_LABEL.test(ariaLabel)) ||
-        (titleAttr && WHOLE_ACTION_LABEL.test(titleAttr)) ||
-        (labelledBy && WHOLE_ACTION_LABEL.test(labelledBy))
+        [
+          anchor.getAttribute("aria-label"),
+          anchor.getAttribute("title"),
+          referencedLabel(anchor),
+          label,
+        ].some((name) => WHOLE_ACTION_LABEL.test(clean(name)))
       )
         return null;
       const rawHref = anchor.getAttribute("href");
       const href = productLink(rawHref);
-      if (!href || href === pageUrl) return null;
+      if (!rawHref || !href || href === pageUrl) return null;
       const parsed = new URL(href);
       if (parsed.pathname === "/") return null;
       const decodedPath = decodeStrict(parsed.pathname);
@@ -2575,20 +2471,10 @@ export function compactPageBundle(
           decodedPath.some((form) => UNSAFE_LINK_WORD.test(form)))
       )
         return null;
-      const label = sliceSafe(
-        readable === evidenceVisible
-          ? visibleText(anchor)
-          : clean(walkText(anchor, false, readable)),
-        300,
-      );
-      if (label && WHOLE_ACTION_LABEL.test(label)) return null;
       const loss = inspectQueryLoss(rawHref, href);
       // Never cite a signed anchor. A separate public anchor can still
       // identify the same image or item without its credentials.
-      if (
-        loss.malformed ||
-        loss.dropped.some(({ name }) => SECRET_QUERY_KEY.test(name))
-      )
+      if (!loss || loss.dropped.some(({ name }) => SECRET_QUERY_KEY.test(name)))
         return null;
       const segments = parsed.pathname.split("/").filter(Boolean);
       const allowed =
@@ -2602,65 +2488,53 @@ export function compactPageBundle(
                 (form) => UNSAFE_LINK_WORD.test(form) || LINK_ACTION.test(form),
               ),
           ));
-      return { href, label, sig: loss.nonTrackingSig, allowed };
+      return { href, label, sig: loss.sig, allowed };
     };
 
-    const assetSets = (el: Element) => {
-      const cached = assetCache.get(el);
+    /** Distinct citable links and images in `el`, counted no further than two. */
+    const assetCounts = (el: Element, readable = evidenceVisible) => {
+      const cached =
+        readable === evidenceVisible ? assetCache.get(el) : undefined;
       if (cached) return cached;
-      const linkHrefs = new Set<string>();
-      const imgUrls = new Set<string>();
-      for (const anchor of el.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-        const cleaned = cleanEvidenceLink(anchor, evidenceVisible);
-        if (cleaned?.allowed) linkHrefs.add(cleaned.href);
-        if (linkHrefs.size > 1) break;
+      const hrefs = new Set<string>();
+      const urls = new Set<string>();
+      for (const anchor of anchorsIn(el)) {
+        const cleaned = cleanEvidenceLink(anchor, readable);
+        if (cleaned?.allowed) hrefs.add(cleaned.href);
+        if (hrefs.size > 1) break;
       }
       for (const img of el.querySelectorAll("img")) {
-        const cleaned = cleanDomImage(img, evidenceVisible, false);
-        if (cleaned) imgUrls.add(cleaned.fullUrl);
-        if (imgUrls.size > 1) break;
+        const cleaned = evidenceImage(img, readable);
+        if (cleaned) urls.add(cleaned.fullUrl);
+        if (urls.size > 1) break;
       }
-      const result = { linkHrefs, imgUrls };
-      assetCache.set(el, result);
-      return result;
+      const counts = { links: hrefs.size, images: urls.size };
+      if (readable === evidenceVisible) assetCache.set(el, counts);
+      return counts;
     };
-
-    const hasCollapsedAssets = (
-      row: Element,
-      readable: (node: Element) => boolean,
-    ) => {
-      const anchors = row.matches("a[href]")
-        ? [row as HTMLAnchorElement]
-        : [...row.querySelectorAll<HTMLAnchorElement>("a[href]")];
-      for (const anchor of anchors) {
-        if (cleanEvidenceLink(anchor, readable)?.allowed) return true;
-      }
-      for (const img of row.querySelectorAll("img")) {
-        if (cleanDomImage(img, readable, true)) return true;
-      }
-      return false;
+    const hasAssets = (el: Element, readable = evidenceVisible) => {
+      const { links, images } = assetCounts(el, readable);
+      return links + images > 0;
     };
 
     const isPricedRow = (
       el: Element,
       text: string,
-      grouped: boolean,
-      isCollapsed: boolean,
       readable: (node: Element) => boolean,
     ) => {
       if (
-        !grouped ||
         el.querySelector("select") ||
         el.closest(PRICED_ROW_EXCLUDED) ||
         (el.closest("header") && !el.closest("main")) ||
-        insideRecommendationSection(el, isCollapsed) ||
+        insideRecommendationSection(
+          el,
+          readable === evidenceVisible ? "visible" : "collapsed",
+        ) ||
         !HAS_MONEY.test(text) ||
         SUMMARY_ROW.test(text)
       )
         return false;
-      const anchors = el.matches("a[href]")
-        ? [el as HTMLAnchorElement]
-        : [...el.querySelectorAll<HTMLAnchorElement>("a[href]")];
+      const anchors = anchorsIn(el);
       if (
         anchors.some(
           (anchor) =>
@@ -2669,26 +2543,23 @@ export function compactPageBundle(
         )
       )
         return false;
-      const hasValidImage = [...el.querySelectorAll("img")].some((img) =>
-        Boolean(cleanDomImage(img, readable, isCollapsed)),
-      );
-      if (el.matches("a[href]")) {
-        const hasCardKids =
-          hasValidImage ||
-          [...el.children].filter((child) => readable(child)).length >= 2;
-        if (!hasCardKids) return false;
-      } else if (
-        el.matches("div") &&
-        !isHorizontalRow(el) &&
-        !hasValidImage &&
-        anchors.length === 1 &&
-        clean(walkText(anchors[0]!, false, readable)) === text
-      ) {
-        const anchor = anchors[0]!;
-        const hasCardKids =
-          [...anchor.children].filter((child) => readable(child)).length >= 2;
-        if (!hasCardKids) return false;
-      }
+      // A link that is the whole row needs a photo or two parts of its own;
+      // otherwise it is prose that mentions an amount.
+      const [only] = anchors;
+      const wholeLink =
+        only === el ||
+        (el.matches("div") &&
+          !isHorizontalRow(el) &&
+          anchors.length === 1 &&
+          textOf(only!, readable) === text);
+      if (
+        wholeLink &&
+        [...only!.children].filter(readable).length < 2 &&
+        ![...el.querySelectorAll("img")].some((img) =>
+          evidenceImage(img, readable),
+        )
+      )
+        return false;
       const withoutMoney = clean(text.replace(MONEY, ""));
       return withoutMoney.length >= 2 && /\p{L}/u.test(withoutMoney);
     };
@@ -2727,9 +2598,8 @@ export function compactPageBundle(
       img: HTMLImageElement,
       groupId: string | undefined,
       readable: (el: Element) => boolean,
-      isCollapsed: boolean,
     ): string | null => {
-      const cleaned = cleanDomImage(img, readable, isCollapsed);
+      const cleaned = evidenceImage(img, readable);
       if (!cleaned) return null;
       const dedupeKey = `${groupId ?? ""}\0${cleaned.fullUrl}`;
       const existing = imageByKey.get(dedupeKey);
@@ -2750,33 +2620,24 @@ export function compactPageBundle(
     const emitBlock = (
       el: Element,
       grouped: boolean,
-      readable: (node: Element) => boolean,
-      isCollapsed: boolean,
+      readable = evidenceVisible,
     ) => {
-      if (collectDoc && blocks.length >= MAX_BLOCKS) return;
-      const rawText =
-        !isCollapsed && readable === evidenceVisible
-          ? visibleText(el)
-          : clean(walkText(el, false, readable));
-      const text = sliceSafe(rawText, 600);
+      const text = sliceSafe(textOf(el, readable), 600);
       if (text.length < 2) return;
-      const priced = isPricedRow(el, text, grouped, isCollapsed, readable);
+      const priced = grouped && isPricedRow(el, text, readable);
       if (priced) hasItemRow = true;
       if (!collectDoc) return;
       const blockId = `b${blocks.length + 1}`;
       const groupId = grouped ? `g${++nextGroup}` : undefined;
       const linkIds: string[] = [];
       const imageIds: string[] = [];
-      const anchors = el.matches("a[href]")
-        ? [el as HTMLAnchorElement]
-        : [...el.querySelectorAll<HTMLAnchorElement>("a[href]")];
-      for (const anchor of anchors) {
+      for (const anchor of anchorsIn(el)) {
         const id = registerLink(anchor, groupId, readable);
         if (id && !linkIds.includes(id) && linkIds.length < 16)
           linkIds.push(id);
       }
       for (const img of el.querySelectorAll("img")) {
-        const id = registerImage(img, groupId, readable, isCollapsed);
+        const id = registerImage(img, groupId, readable);
         if (id && !imageIds.includes(id) && imageIds.length < 8)
           imageIds.push(id);
       }
@@ -2786,14 +2647,14 @@ export function compactPageBundle(
         ...(groupId ? { groupId } : {}),
         ...(linkIds.length ? { linkIds } : {}),
         ...(imageIds.length ? { imageIds } : {}),
-        ...(isCollapsed ? { collapsed: true } : {}),
+        ...(readable !== evidenceVisible ? { collapsed: true } : {}),
         ...(priced ? { priced: true } : {}),
       });
     };
 
     const disclosuresByRoot = new Map<
       Element,
-      { row: Element; disclosureRoot: Element }[]
+      ReturnType<typeof mountedDisclosureRows>
     >();
     const disclosureAncestors = new Set<Element>();
     for (const entry of mountedDisclosureRows()) {
@@ -2809,25 +2670,22 @@ export function compactPageBundle(
     }
 
     const done = () =>
-      (probeOnly && hasItemRow) ||
-      (collectDoc && blocks.length >= MAX_BLOCKS) ||
+      (!collectDoc && hasItemRow) ||
+      blocks.length >= MAX_BLOCKS ||
       visits >= MAX_VISITS;
 
     const emitDisclosureRoot = (root: Element) => {
-      if (root.matches("details:not([open])") && collectDoc) {
+      if (root.matches("details:not([open])")) {
         const summary = [...root.children].find((c) => c.tagName === "SUMMARY");
-        if (summary && evidenceVisible(summary))
-          emitBlock(summary, false, evidenceVisible, false);
+        if (summary && evidenceVisible(summary)) emitBlock(summary, false);
       }
-      for (const { row, disclosureRoot } of disclosuresByRoot.get(root) ?? []) {
+      for (const { row, readable } of disclosuresByRoot.get(root) ?? []) {
         if (done()) break;
-        const readable = (node: Element) =>
-          collapsedReadable(node, disclosureRoot);
         const grouped =
           row.matches("tr, li, [role='row']") ||
           isHorizontalRow(row) ||
-          hasCollapsedAssets(row, readable);
-        emitBlock(row, grouped, readable, true);
+          hasAssets(row, readable);
+        emitBlock(row, grouped, readable);
       }
     };
 
@@ -2840,41 +2698,35 @@ export function compactPageBundle(
           !node.matches(BLOCK_CHILD) &&
           evidenceVisible(node)
         ) {
-          if (visibleText(node)) return true;
-          if (node.matches("a[href]")) {
-            if (
-              cleanEvidenceLink(node as HTMLAnchorElement, evidenceVisible)
-                ?.allowed
-            )
-              return true;
-          } else if (node.matches("img")) {
-            if (cleanDomImage(node, evidenceVisible, false)) return true;
-          } else {
-            const { linkHrefs, imgUrls } = assetSets(node);
-            if (linkHrefs.size > 0 || imgUrls.size > 0) return true;
-          }
+          if (
+            textOf(node) ||
+            (node.matches("a[href]")
+              ? cleanEvidenceLink(node as HTMLAnchorElement, evidenceVisible)
+                  ?.allowed
+              : node instanceof HTMLImageElement
+                ? evidenceImage(node, evidenceVisible)
+                : hasAssets(node))
+          )
+            return true;
         }
       }
       return false;
     };
 
     const shouldEmitCard = (el: Element): boolean => {
-      const text = visibleText(el);
+      const text = textOf(el);
       if (text.length < 2 || text.length > 600) return false;
-      const { linkHrefs, imgUrls } = assetSets(el);
-      if (linkHrefs.size > 1 || imgUrls.size > 1) return false;
+      const { links, images } = assetCounts(el);
+      if (links > 1 || images > 1) return false;
       if (el.matches("li")) return true;
-      if (linkHrefs.size + imgUrls.size >= 1) {
+      if (links + images > 0) {
         if (hasDirectInlineContent(el)) return true;
         const subsumedByChild = [...el.children].some((child) => {
           if (!evidenceVisible(child) || !child.matches(BLOCK_CHILD))
             return false;
-          if (!visibleText(child)) return false;
-          const childAssets = assetSets(child);
-          return (
-            childAssets.linkHrefs.size === linkHrefs.size &&
-            childAssets.imgUrls.size === imgUrls.size
-          );
+          if (!textOf(child)) return false;
+          const inner = assetCounts(child);
+          return inner.links === links && inner.images === images;
         });
         if (!subsumedByChild) return true;
       }
@@ -2897,15 +2749,9 @@ export function compactPageBundle(
         el.matches("tr, [role='row']") &&
         !el.querySelector("table, tr, [role='row']")
       ) {
-        const { linkHrefs, imgUrls } = assetSets(el);
         emitBlock(
           el,
-          !el.matches("tr") ||
-            Boolean(el.querySelector("td")) ||
-            linkHrefs.size > 0 ||
-            imgUrls.size > 0,
-          evidenceVisible,
-          false,
+          !el.matches("tr") || Boolean(el.querySelector("td")) || hasAssets(el),
         );
         return;
       }
@@ -2913,7 +2759,7 @@ export function compactPageBundle(
         el.matches("h1, h2, h3, h4, h5, h6, p, dt, dd, caption, figcaption") &&
         !el.querySelector(BLOCK_CHILD)
       ) {
-        emitBlock(el, false, evidenceVisible, false);
+        emitBlock(el, false);
         return;
       }
       if (
@@ -2925,7 +2771,7 @@ export function compactPageBundle(
           el as HTMLAnchorElement,
           evidenceVisible,
         );
-        emitBlock(el, Boolean(cleaned?.allowed), evidenceVisible, false);
+        emitBlock(el, Boolean(cleaned?.allowed));
         return;
       }
       if (
@@ -2945,22 +2791,19 @@ export function compactPageBundle(
           }
         }
         if (!el.querySelector(BLOCK_CHILD)) {
-          const { linkHrefs, imgUrls } = assetSets(el);
-          const grouped =
-            el.matches("li") ||
-            isHorizontalRow(el) ||
-            linkHrefs.size > 0 ||
-            imgUrls.size > 0;
-          emitBlock(el, grouped, evidenceVisible, false);
+          emitBlock(
+            el,
+            el.matches("li") || isHorizontalRow(el) || hasAssets(el),
+          );
           return;
         }
         if (shouldEmitCard(el)) {
-          emitBlock(el, true, evidenceVisible, false);
+          emitBlock(el, true);
           return;
         }
       }
       if (!el.matches(BLOCK_CHILD) && !el.querySelector(BLOCK_CHILD)) {
-        emitBlock(el, false, evidenceVisible, false);
+        emitBlock(el, false);
         return;
       }
       for (const child of el.children) walk(child);
@@ -3180,8 +3023,8 @@ export function compactPageBundle(
       url.search &&
       [...url.searchParams.keys()].some((key) => TRACKING_PARAM.test(key))
     ) {
-      const cleanHref = safeUrl(url.href);
-      if (cleanHref && !lostNonTrackingQueryParam(url.href, cleanHref)) {
+      const cleanHref = losslessUrl(url.href);
+      if (cleanHref) {
         const cleanUrl = new URL(cleanHref);
         if (
           detailPathOrderId(cleanUrl) ||
@@ -3204,7 +3047,7 @@ export function compactPageBundle(
   const visibleRowText = (element: Element) => {
     const saved = siblingText.get(element);
     if (saved !== undefined) return saved;
-    const text = clean(walkText(element, false, navigationVisible));
+    const text = clean(walkText(element, navigationVisible));
     siblingText.set(element, text);
     return text;
   };
@@ -3358,10 +3201,7 @@ export function compactPageBundle(
       ...document.querySelectorAll<HTMLInputElement>(
         "input[autocomplete^='cc-'], input[name*='card' i], input[name*='cvv' i]",
       ),
-    ].some(
-      (input) =>
-        typeof input.checkVisibility !== "function" || input.checkVisibility(),
-    );
+    ].some((input) => input.checkVisibility());
 
   readJsonLd();
   const { values: openGraph, image: openGraphImage } = readOpenGraph();
@@ -3484,7 +3324,7 @@ export function compactPageBundle(
       if (
         !controlVisible(control) ||
         control.closest(AD_OR_CHROME_IMAGE) ||
-        insideRecommendationSection(control, false, true)
+        insideRecommendationSection(control, "gallery")
       )
         continue;
       const label =
@@ -3555,14 +3395,13 @@ export function compactPageBundle(
   const readDisclosures = () => {
     const items: string[] = [];
     const photos: { imageSrc: string; alt: string }[] = [];
-    for (const { row, disclosureRoot } of mountedDisclosureRows()) {
+    for (const { row, readable } of mountedDisclosureRows()) {
       if (items.length >= 100) break;
-      const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
-      const text = sliceSafe(clean(walkText(row, false, readable)), 600);
+      const text = sliceSafe(clean(walkText(row, readable)), 600);
       if (!text) continue;
       items.push(text);
       const imgs = [...row.querySelectorAll("img")].flatMap((img) => {
-        const cleaned = cleanDomImage(img, readable, true, 32);
+        const cleaned = cleanDomImage(img, readable, 32);
         return cleaned ? [{ imageSrc: cleaned.fullUrl, alt: cleaned.alt }] : [];
       });
       if (imgs.length === 1) photos.push(imgs[0]!);
@@ -3573,7 +3412,7 @@ export function compactPageBundle(
   const receiptItems = () => {
     const empty = { hasItemRow: false, evidence: null };
     if (!scanLabels || mode === "context") return empty;
-    if (!investigation) return readEvidence(mode === "probe");
+    if (!investigation) return readEvidence(mode === "evidence");
 
     // WASM only needs an item to disambiguate a product with a printed
     // order ID. Pi reads mounted disclosures structurally on receipt pages.
@@ -3598,10 +3437,10 @@ export function compactPageBundle(
   };
   const { evidence, ...items } = receiptItems();
 
+  const primaryRoot =
+    document.querySelector("main, [role='main'], article") ?? document.body;
   // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
   const computePassiveContext = (): BundlePassiveContext => {
-    const primaryRoot =
-      document.querySelector("main, [role='main'], article") ?? document.body;
     const rawTitle = title.toLowerCase();
     const isInboxTitle =
       /\b(?:inbox|webmail|messages?|threads?|unread|search results|transactions?|activity|statements?)\b/iu.test(
@@ -3622,13 +3461,7 @@ export function compactPageBundle(
         continue;
       if (++gridRows === 5) break;
     }
-    const primaryText = primaryRoot
-      ? clean(
-          (primaryRoot instanceof HTMLElement
-            ? primaryRoot.innerText
-            : primaryRoot.textContent) ?? "",
-        )
-      : "";
+    const primaryText = elementText(primaryRoot);
     const hasReceiptTotals =
       /\b(?:order\s+total|grand\s+total|subtotal|total\s+paid|amount\s+paid|total\s+charged)\b/iu.test(
         primaryText,
@@ -3641,26 +3474,17 @@ export function compactPageBundle(
 
     const ORDER_ID_RE =
       /\b(?:order(?:\s+(?:details?|summary|confirmation|history))?|confirmation|invoice|receipt)\s*(?:number|num|no\.?|id|#)?\s*[:#-]?\s*([A-Z0-9][A-Z0-9-]{3,31})\b/giu;
-    const primaryOrderIds: string[] = [];
-    const seenPrimary = new Set<string>();
+    // Only a single number identifies the receipt, so a few prove a conflict.
+    const primaryIds = new Map<string, string>();
     const addPrimaryIds = (text: string) => {
-      ORDER_ID_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = ORDER_ID_RE.exec(text)) !== null) {
-        const raw = m[1]?.trim();
-        if (!raw || !/[0-9]/u.test(raw)) continue;
-        const key = raw.toUpperCase();
-        if (!seenPrimary.has(key)) {
-          seenPrimary.add(key);
-          primaryOrderIds.push(raw);
-          if (primaryOrderIds.length >= 6) break;
-        }
+      for (const [, id = ""] of text.matchAll(ORDER_ID_RE)) {
+        const key = id.toUpperCase();
+        if (/[0-9]/u.test(id) && !primaryIds.has(key) && primaryIds.size < 6)
+          primaryIds.set(key, id);
       }
     };
     for (const h of headings.slice(0, 12)) addPrimaryIds(h);
-    if (!multiRecordView && primaryRoot) {
-      addPrimaryIds(primaryText.slice(0, 2_000));
-    }
+    if (!multiRecordView) addPrimaryIds(primaryText.slice(0, 2_000));
 
     const hasTotalLine =
       hasReceiptTotals ||
@@ -3669,7 +3493,7 @@ export function compactPageBundle(
       );
 
     return {
-      primaryOrderIds,
+      primaryOrderIds: [...primaryIds.values()],
       multiRecordView,
       hasTotalLine,
       hasTransactionContext: hasTransactionCue || hasReceiptTotals,
@@ -3679,12 +3503,6 @@ export function compactPageBundle(
   // Primary-region hydration readiness so SPA shells (e.g. /orders/ nav shells)
   // wait for meaningful primary content instead of returning empty shells.
   const computeReadiness = (): BundleReadiness => {
-    const primaryRoot =
-      document.querySelector("main, [role='main'], article") ?? document.body;
-    const renderedText = (element: Element | null) =>
-      element instanceof HTMLElement
-        ? element.innerText
-        : (element?.textContent ?? "");
     let text =
       primaryRoot && rendered(primaryRoot) ? renderedText(primaryRoot) : "";
     if (primaryRoot === document.body) {
