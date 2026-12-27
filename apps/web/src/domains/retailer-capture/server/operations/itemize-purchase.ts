@@ -109,6 +109,7 @@ import {
   refuse,
   sharedUnit,
   otherMasks,
+  pagesForReader,
   withoutIncluded,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
@@ -390,7 +391,7 @@ const readClipOrder: OrderReader = async (page, owner) => {
     ? ORDER_REREAD_FEATURE
     : BROWSER_ORDER_EXTRACTION_FEATURE;
   const { answer, model } = await askModel<AnsweredOrder>(
-    page.mail ? { ...feature, schema: linkedReceiptSchema } : feature,
+    { ...feature, schema: linkedReceiptSchema },
     BROWSER_ORDER_EXTRACTION_FEATURE.request(page),
     owner,
   );
@@ -437,8 +438,9 @@ const unreadable = (
 /**
  * One reading per page per Run, however often the Run read that page. A
  * corrected claim is held to the reading already made, so nothing is gained
- * by asking again. Only a reading that contradicts itself is replaced, once,
- * by whatever the second one says. A doubt about the mail itself stands.
+ * by asking again, nor by reading another page of the order in between. Only a
+ * reading that contradicts itself is replaced, once, by whatever the second one
+ * says. A doubt about the order itself stands.
  */
 async function readPageOnce(
   db: Database,
@@ -446,26 +448,37 @@ async function readPageOnce(
   read: OrderReader,
 ): Promise<OrderReading> {
   const { runId } = owner;
+  const { otherPages: _others, ...own } = page;
   try {
     return await executeLeasedOperation(
       db,
       {
         runId,
-        operationId: `order-reading:${digestValue(page)}`,
+        operationId: `order-reading:${digestValue(own)}`,
         kind: ORDER_READING,
         payload: { page: digestValue(page) },
+        // A reading that failed said nothing yet.
+        retryFailedWithChangedInput: async () => true,
       },
       async () => {
         const started = Date.now();
         const first = await read(page, { db, ...owner });
         return contradictsItself(first.order) &&
-          (!page.mail || isAllYes(first.order.answers)) &&
+          isAllYes(first.order.answers) &&
           Date.now() - started < REREAD_WITHIN_MS
           ? read(page, { db, ...owner, again: true })
           : first;
       },
     );
   } catch (error) {
+    if (
+      error instanceof AppError &&
+      error.reason === "RUN_OPERATION_REPLAY_CONFLICT"
+    )
+      return refuse(
+        "already_answered",
+        "This Run read more of this order after Cubby's second reader answered about it, and that reader is asked once. Report that answer.",
+      );
     return unreadable(error, { runId, commandId });
   }
 }
@@ -714,6 +727,26 @@ async function isConfirmedByMail(
   return true;
 }
 
+/** All that the second reader is given: the page or mail, what the Run's other
+ * pages say of the same order, and nothing of the claim. */
+function readerBundle(
+  page: Parameters<typeof pagesForReader>[0],
+  pages: Parameters<typeof pagesForReader>[1] = [],
+  orderId: string | null,
+  isMail: boolean,
+): BrowserClipBundle {
+  const { own, others } = pagesForReader(page, pages, orderId ?? "");
+  const bundled = (part: typeof own) =>
+    bundleOf({ pageUrl: page.finalUrl, ...part });
+  return {
+    ...bundled(own),
+    readOn: page.observedAt.slice(0, 10),
+    questions: true,
+    ...(isMail && { mail: true }),
+    ...(others.length && { otherPages: others.map(bundled) }),
+  };
+}
+
 /** Everything that can be settled without the second reading. */
 async function checkRequest(
   tx: Database,
@@ -762,19 +795,19 @@ async function checkRequest(
   const read = pageRef ? await readRunPage(tx, scope, pageRef) : null;
   const page = cited?.page ?? read!.page;
   const { ledgerPartyId } = scope.loaded.member;
-  const charge = await soleCharge(
-    tx,
-    target.id,
-    ledgerPartyId,
-    cited !== null &&
+  const charge =
+    cited &&
+    (await soleCharge(
+      tx,
+      target.id,
+      ledgerPartyId,
       !isUnattended(scope.loaded.run) &&
-      (target.purchaserOverrideId ?? target.vendorAccountId) !== null,
-  );
-  const paidWhole = charge?.amountMinor === moneyToMinor(order.total);
+        (target.purchaserOverrideId ?? target.vendorAccountId) !== null,
+    ));
   const facts = cited
     ? checkReceiptMail(page, order)
-    : checkStoredPage(page, order, read?.pages, paidWhole);
-  if (cited && !paidWhole)
+    : checkStoredPage(page, order, read?.pages);
+  if (cited && charge?.amountMinor !== moneyToMinor(order.total))
     refuse(
       "needs_member",
       "Cubby has no one final charge of this mail's total that paid for this purchase alone.",
@@ -818,16 +851,7 @@ async function checkRequest(
     requestDigest,
     receipts,
     page,
-    bundle: {
-      ...bundleOf({
-        pageUrl: page.finalUrl,
-        title: page.title,
-        compactText: page.text,
-        tables: page.tables,
-      }),
-      readOn: page.observedAt.slice(0, 10),
-      ...(cited && { mail: true as const }),
-    },
+    bundle: readerBundle(page, read?.pages, order.orderId, cited !== null),
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     route: read?.route ?? null,
@@ -957,10 +981,11 @@ function asCharged(
  * may miss its number, which the page can call a transaction's. */
 function asPrinted(
   claim: ItemizePurchaseRequest["order"],
-  given: BrowserExtractedOrder,
+  given: AnsweredOrder,
   facts: PageFacts,
   isOwnAddress: boolean,
 ) {
+  checkAnswers(given.answers, "A second reading");
   const order = withoutIncluded(claimAsExtraction(claim), facts.lines);
   const reading =
     isOwnAddress && !given.orderId

@@ -39,17 +39,17 @@ export const SUBSCRIPTION_TITLE_RULE =
   "When a subscription, app or membership prints its name and its plan or term on separate lines above one price, the title is the first printed line of the name, then the plan: 'Acorn - Day Planner', 'Acorn', 'Plus (Yearly)' is 'Acorn - Day Planner Plus (Yearly)'. Never give only the plan or term. Every other title is the item's own name line: never add a color, size, seller or heading line to it.";
 
 const receiptAnswer = z.enum(["yes", "no", "unsure"]);
-/** Asked of both readers of a mail, whose total must be the one charge of its
- * purchase. Unless both say yes to all three, nothing is booked. */
+/** Asked of both readers of a page or a mail. Unless both say yes to all three,
+ * nothing is booked. */
 export const receiptAnswers = z.strictObject({
   isReceipt: receiptAnswer.describe(
-    "Does this mail show one whole purchase, as a receipt, an order confirmation, a shipping notice or a paid invoice can, also an invoice for one billing period? Say no for an advert or a quote, for only a part of an order, and for several orders in one mail.",
+    "Does this mail or page show one whole purchase, as a receipt, an order's own page, an order confirmation, a shipping notice or a paid invoice can, also an invoice for one billing period? Say no for an advert or a quote, for only a part of an order, and for several orders in one.",
   ),
   stands: receiptAnswer.describe(
-    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and no part of it paid with a gift card, points, store credit or a balance bought before? A deduction in the mail's sum is judged by its name. 'Gift card -$5.00', points, store credit or a prepaid balance is such a payment: say no. A promotion, a coupon or the credits of the seller's own membership ('Acorn One credits -$1.00') is a price cut and no store credit: say yes, and give it as a discount charge and never as a payment. A mail need not say how it was paid. 'Total paid today $0.00' beside the full total only means that the charge came later: say yes, and give no warning for it. A store's general terms about returns do not count.",
+    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and no part of it paid with a gift card, points, store credit or a balance bought before? A deduction in the mail's sum is judged by its name. 'Gift card -$5.00', points, store credit or a prepaid balance is such a payment: say no. A promotion, a coupon or the credits of the seller's own membership ('Acorn One credits -$1.00') is a price cut and no store credit: say yes, and give it as a discount charge and never as a payment. It need not say how it was paid. 'Total paid today $0.00' beside the full total only means that the charge came later: say yes, and give no warning for it. A store's general terms about returns, a menu entry or a button, such as 'Returns & Orders' or 'Request item refund', and points earned do not count: only what happened to this purchase does.",
   ),
   listsEveryItem: receiptAnswer.describe(
-    "Does the mail list every item bought, each with its name and a price of its own? Say no when it only says how many more there are, or when the one price near an item is the total of the order, the shipment or the payment. The one exception is a mail for a single service, such as a ride, a stay or a plan, that prints its total and no other price: say yes, and give one item with the name the mail gives the service and that total as its amount, and no charge for a tax inside it. Suggested products are not items bought. Free is a price. An item's own price may equal the total: when the mail prints both, as in 'Price $9.00' and 'Order total $9.00', the item has its price and the answer is yes.",
+    "Does it list every item bought, each with its name and a price of its own? Say no when it only says how many more there are, or when the one price near an item is the total of the order, the shipment or the payment. The one exception is a mail for a single service, such as a ride, a stay or a plan, that prints its total and no other price: say yes, and give one item with the name it gives the service and that total as its amount, and no charge for a tax inside it. Suggested products are not items bought. Free is a price. An item's own price may equal the total: when it prints both, as in 'Price $9.00' and 'Order total $9.00', the item has its price and the answer is yes.",
   ),
 });
 export type ReceiptAnswers = z.output<typeof receiptAnswers>;
@@ -165,7 +165,7 @@ const itemizedOrderClaim = z.strictObject({
   answers: receiptAnswers
     .optional()
     .describe(
-      "Required with `emailShortcode`. Answer from the mail alone, and say unsure when it leaves a doubt.",
+      "Required. Answer from the cited mail or page alone, and `stands` also from every other page of this order you read. Say unsure when they leave a doubt.",
     ),
 });
 export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
