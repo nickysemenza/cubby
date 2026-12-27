@@ -782,8 +782,100 @@ describe("household change invalidation", () => {
     expect(urgency(picture, products)).toBeUndefined();
     // A refetch that started before the cutout may land with the old picture.
     products.setState({ fetchStatus: "fetching" });
-    expect(urgency(picture, products)).toBe("now");
+    expect(urgency(picture, products)).toBe("landing");
     expect(urgency(work, products)).toBeUndefined();
+    client.clear();
+  });
+
+  it("rereads a read in flight only when it lands with the changed image", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const { query, read, unsubscribe } = observeCached<unknown>(
+      client,
+      "entity.list",
+      { entity: "product" },
+      [["product"]],
+      { data: [] },
+      { entity: "product" },
+    );
+    const reads: PromiseWithResolvers<unknown>[] = [];
+    read.mockImplementation(() => {
+      const next = Promise.withResolvers<unknown>();
+      reads.push(next);
+      return next.promise;
+    });
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    const land = async (ids: string[]) => {
+      reads.shift()?.resolve({ data: ids.map((id) => ({ image: { id } })) });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    Socket.current.ring({ product: null });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const id of ["IMG-B4G3", "IMG-C5H4"])
+      Socket.current.ring({ imagePicture: [id] });
+    await vi.advanceTimersByTimeAsync(0);
+    await land(["IMG-A3F2"]);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    Socket.current.ring({ product: null });
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.current.ring({ imagePicture: ["IMG-D6J5"] });
+    await vi.advanceTimersByTimeAsync(0);
+    await land(["IMG-D6J5"]);
+    expect(read).toHaveBeenCalledTimes(3);
+    await land(["IMG-D6J5"]);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(query.state.fetchStatus).toBe("idle");
+
+    stop();
+    unsubscribe();
+    client.clear();
+  });
+
+  it("drops a delayed reread that an immediate one already covers", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const images = observeCached(
+      client,
+      "entity.list",
+      { entity: "image" },
+      [["image"]],
+      { data: [{ id: "IMG-A3F2" }] },
+      { entity: "image" },
+    );
+    const siblingJob = observeCached(
+      client,
+      "entity.detail",
+      { entity: "imageJob", shortcode: "IPR-B4G3" },
+      [["imageJob"]],
+      { image: { id: "IMG-A3F2" } },
+    );
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    Socket.current.ring({ imageStatus: ["IMG-B4G3"] });
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.current.ring({ imageStatus: ["IMG-B4G3"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(images.read).toHaveBeenCalledTimes(1);
+    expect(siblingJob.read).not.toHaveBeenCalled();
+    Socket.current.ring({
+      imageJob: ["IPR-A3F2"],
+      imagePicture: ["IMG-A3F2"],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(images.read).toHaveBeenCalledTimes(2);
+    // Another job's cutout changed the picture this job's page shows.
+    expect(siblingJob.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(images.read).toHaveBeenCalledTimes(2);
+
+    stop();
+    images.unsubscribe();
+    siblingJob.unsubscribe();
     client.clear();
   });
 

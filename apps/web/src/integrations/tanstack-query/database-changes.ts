@@ -75,7 +75,14 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     for (const query of client.getQueryCache().getAll()) {
       const when = urgency(query);
       if (!when || reconciled(query)) continue;
-      (when === "now" ? pending : imageWork).add(query);
+      if (when === "landing") {
+        const recheck = () => {
+          if (stopped || urgency(query) !== "now") return;
+          pending.add(query);
+          requestRefresh();
+        };
+        void query.promise?.then(recheck, recheck);
+      } else (when === "now" ? pending : imageWork).add(query);
     }
   }
 
@@ -128,6 +135,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     else takeDueImageWork();
     if (!full && !pending.size) return;
     const queued = pending;
+    // This pass already covers what these were waiting for.
+    for (const query of queued) imageWork.delete(query);
     pending = new Set();
     resync = false;
     fullRing = false;

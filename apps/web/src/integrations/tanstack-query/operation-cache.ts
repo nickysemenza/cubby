@@ -245,8 +245,20 @@ function readsOtherRecords(query: Query) {
   return Boolean(entity) && !IMAGE_WORK_ENTITIES.has(String(entity));
 }
 
-/** `now` rereads at once; `soon` joins the next bounded pass over image work. */
-export type ChangeUrgency = "now" | "soon";
+/**
+ * `now` rereads at once; `soon` joins the next bounded pass over image work;
+ * `landing` asks again once the read in flight lands, which may bring the image.
+ */
+export type ChangeUrgency = "now" | "soon" | "landing";
+
+function whenShown(
+  query: Query,
+  ids: readonly string[] | null | undefined,
+): ChangeUrgency | undefined {
+  if (ids === undefined) return undefined;
+  if (showsImage(query, ids)) return "now";
+  return query.state.fetchStatus === "fetching" ? "landing" : undefined;
+}
 
 const unionIds = (
   ...sets: readonly (readonly string[] | null | undefined)[]
@@ -279,6 +291,11 @@ export function databaseChangeUrgency(
     ...ordinary,
     ...(imageJob === undefined ? {} : { imageJob }),
   });
+  // Another job on the same image can change the picture this job's page shows.
+  const sourcePicture = (query: Query) =>
+    query.meta?.operation === "entity.detail"
+      ? whenShown(query, pictures)
+      : undefined;
   const dependsOnImageWork = matchesRecordChanges({
     relatedData: null,
     image: images,
@@ -287,23 +304,17 @@ export function databaseChangeUrgency(
   return (query) => {
     const record = queryRecord(query);
     if (record?.type === "imageJob" && imageJob !== undefined)
-      return matchesJob(query) ? "now" : undefined;
+      return matchesJob(query) ? "now" : sourcePicture(query);
     if (matchesOrdinary(query)) return "now";
     if (record?.type === "image")
       return images === null || images.includes(record.shortcode)
         ? "now"
         : undefined;
-    if (record?.type === "imageJob") return undefined;
+    if (record?.type === "imageJob") return sourcePicture(query);
     if (!dependsOnImageWork(query)) return undefined;
-    if (readsOtherRecords(query)) {
+    if (readsOtherRecords(query))
       // Lists show only pictures; a record's own page can also show the analysis.
-      const relevant = record ? images : pictures;
-      // An unfinished read may land with the image, so it counts as showing it.
-      return relevant !== undefined &&
-        (query.state.fetchStatus === "fetching" || showsImage(query, relevant))
-        ? "now"
-        : undefined;
-    }
+      return whenShown(query, record ? images : pictures);
     const isList = query.meta?.operation?.startsWith("entity.");
     const shown = isList ? pictures : images;
     return shown && showsImage(query, shown) ? "now" : "soon";
