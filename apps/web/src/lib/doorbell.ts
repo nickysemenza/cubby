@@ -19,12 +19,36 @@ export const doorbellTopic = z.enum([
 ]);
 export type DoorbellTopic = z.infer<typeof doorbellTopic>;
 
-/** Public record shortcodes, or null when the entire category may have changed. */
+/**
+ * Public record shortcodes, or null when the entire category may have changed.
+ * Non-entity image categories, both valued by image shortcodes (or null):
+ * - `imageStatus`: processing state, analyses, description or identification changed; no list picture changed.
+ * - `imagePicture`: displayed pixels changed (cutout ready or withdrawn); same image id, new representation.
+ */
 const databaseChanges = z.record(
   z.string().min(1),
   z.array(z.string().min(1)).max(200).nullable(),
 );
 export type DatabaseChanges = z.infer<typeof databaseChanges>;
+
+const IMAGE_PROCESSING_CHANGE_CATEGORIES = new Set<string>([
+  "imageStatus",
+  "imagePicture",
+  "imageJob",
+]);
+
+/** True when every category in a change hint is image-processing-only (never resets badges). */
+export function isImageProcessingOnlyChanges(
+  changes: DatabaseChanges,
+): boolean {
+  const categories = Object.keys(changes);
+  return (
+    categories.length > 0 &&
+    categories.every((category) =>
+      IMAGE_PROCESSING_CHANGE_CATEGORIES.has(category),
+    )
+  );
+}
 
 /** Entities whose detail reads display ancestor/parent fields from another record of the same type. */
 const HIERARCHICAL_CHANGE_ENTITIES = new Set<string>([

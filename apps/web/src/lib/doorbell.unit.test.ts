@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   doorbellFrame,
   doorbellRing,
+  isImageProcessingOnlyChanges,
   mergeDatabaseChanges,
   type DatabaseChanges,
 } from "./doorbell";
@@ -52,5 +53,29 @@ describe("record change hints", () => {
     expect(capped.task).toHaveLength(200);
     mergeDatabaseChanges(capped, { task: ["TSK-EXTRA"] });
     expect(capped.task).toBeNull();
+  });
+
+  it("distinguishes processing-only change hints from ordinary and mixed hints", () => {
+    expect(
+      isImageProcessingOnlyChanges({
+        imageJob: ["IPR-A3F2"],
+        imageStatus: ["IMG-A3F2"],
+      }),
+    ).toBe(true);
+    expect(
+      isImageProcessingOnlyChanges({
+        imageJob: ["IPR-A3F2"],
+        imageStatus: ["IMG-A3F2"],
+        imagePicture: ["IMG-A3F2"],
+      }),
+    ).toBe(true);
+    expect(
+      isImageProcessingOnlyChanges({
+        imageStatus: ["IMG-A3F2"],
+        product: ["PRD-A3F2"],
+      }),
+    ).toBe(false);
+    expect(isImageProcessingOnlyChanges({ image: ["IMG-A3F2"] })).toBe(false);
+    expect(isImageProcessingOnlyChanges({})).toBe(false);
   });
 });

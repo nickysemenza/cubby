@@ -301,6 +301,8 @@ export const ripple = {
   /** Culling pending uploads / unreferenced files resolves the Problems
    * "unreferenced files" section alongside the image list. */
   imageCull: rippleTags([["image"], ["problems"], ["dashboard"]]),
+  /** Image processing jobs are not part of `dashboard.counts`. */
+  imageJob: exactRippleTags([["imageJob"]]),
 
   "usda-food": rippleTags([["usda-food"]]),
 

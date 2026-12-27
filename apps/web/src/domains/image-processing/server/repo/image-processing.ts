@@ -76,6 +76,7 @@ import { readConfirmedDescription } from "~/domains/image/server/repo/image-desc
 import { MAIL_UPLOAD_REASONS } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/domains/photo-import/server/repo/run/photo-run-advance";
 import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
+import type { DatabaseChanges } from "~/lib/doorbell";
 import {
   generateImageKey,
   PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
@@ -145,34 +146,67 @@ import {
 /** Doorbell readers address records by shortcode, while workers hold storage UUIDs. */
 async function imageProcessingRecordChanges(
   db: Database | DrizzleTransaction,
-  jobIds: readonly (typeof imageProcessingJob.$inferSelect.id)[],
-  imageIds: readonly ImageId[] = [],
-) {
+  input: {
+    jobIds?: readonly (typeof imageProcessingJob.$inferSelect.id)[];
+    statusImageIds?: readonly ImageId[];
+    pictureImageIds?: readonly ImageId[];
+  },
+): Promise<{ categories: string[]; changes: DatabaseChanges }> {
   const dbc = unwrapDb(db);
-  return {
-    imageJob:
-      jobIds.length > 200
+  const categories: string[] = [];
+  const changes: DatabaseChanges = {};
+
+  const uniqueJobIds = [...new Set(input.jobIds ?? [])];
+  if (uniqueJobIds.length > 0) {
+    categories.push("imageJob");
+    changes.imageJob =
+      uniqueJobIds.length > 200
         ? null
-        : jobIds.length
-          ? (
-              await dbc
-                .select({ shortcode: imageProcessingJob.shortcode })
-                .from(imageProcessingJob)
-                .where(inArray(imageProcessingJob.id, [...jobIds]))
-            ).map((row) => row.shortcode)
-          : [],
-    image:
-      imageIds.length > 200
-        ? null
-        : imageIds.length
-          ? (
-              await dbc
-                .select({ shortcode: image.shortcode })
-                .from(image)
-                .where(inArray(image.id, [...imageIds]))
-            ).map((row) => row.shortcode)
-          : [],
-  };
+        : (
+            await dbc
+              .select({ shortcode: imageProcessingJob.shortcode })
+              .from(imageProcessingJob)
+              .where(inArray(imageProcessingJob.id, uniqueJobIds))
+          ).map((row) => row.shortcode);
+  }
+
+  const statusIds = [...new Set(input.statusImageIds ?? [])];
+  const pictureIds = [...new Set(input.pictureImageIds ?? [])];
+  const resolveImageIds = [
+    ...new Set([
+      ...(statusIds.length > 0 && statusIds.length <= 200 ? statusIds : []),
+      ...(pictureIds.length > 0 && pictureIds.length <= 200 ? pictureIds : []),
+    ]),
+  ];
+  const imageShortcodes =
+    resolveImageIds.length > 0
+      ? new Map(
+          (
+            await dbc
+              .select({ id: image.id, shortcode: image.shortcode })
+              .from(image)
+              .where(inArray(image.id, resolveImageIds))
+          ).map((row) => [row.id, row.shortcode]),
+        )
+      : new Map<string, string>();
+
+  const shortcodesFor = (ids: readonly ImageId[]): string[] | null =>
+    ids.length > 200
+      ? null
+      : ids.flatMap((id) => {
+          const shortcode = imageShortcodes.get(id);
+          return shortcode ? [shortcode] : [];
+        });
+
+  if (statusIds.length > 0) {
+    categories.push("imageStatus");
+    changes.imageStatus = shortcodesFor(statusIds);
+  }
+  if (pictureIds.length > 0) {
+    categories.push("imagePicture");
+    changes.imagePicture = shortcodesFor(pictureIds);
+  }
+  return { categories, changes };
 }
 
 /** Transient server failures use the same retry budget as device failures. */
@@ -986,13 +1020,14 @@ export async function retireCancelledImageProcessingJobs(
           eq(imageDerivative.status, "pending"),
         ),
       );
+    const change = await imageProcessingRecordChanges(tx, {
+      jobIds: ids,
+      statusImageIds: jobs.map(({ imageId }) => imageId),
+    });
     await recordChange(tx, {
       kind: "projection",
-      categories: ["image", "imageJob"],
+      ...change,
       ringFromBackground: true,
-      changes: await imageProcessingRecordChanges(tx, ids, [
-        ...new Set(jobs.map(({ imageId }) => imageId)),
-      ]),
     });
     return jobs.length;
   });
@@ -1038,14 +1073,20 @@ export async function retireObsoleteImageProcessingJobs(
         lastError: sql`coalesce(${imageProcessingJob.lastError}, 'Image source, type or processor is obsolete')`,
       })
       .where(and(obsolete, inArray(imageProcessingJob.id, batch)))
-      .returning({ id: imageProcessingJob.id }),
+      .returning({
+        id: imageProcessingJob.id,
+        imageId: imageProcessingJob.imageId,
+      }),
   };
   const ids = result.rows.map((row) => row.id);
   if (!ids.length) return 0;
+  const change = await imageProcessingRecordChanges(db, {
+    jobIds: ids,
+    statusImageIds: result.rows.map((row) => row.imageId),
+  });
   await recordChange(db, {
     kind: "projection",
-    categories: ["imageJob"],
-    changes: await imageProcessingRecordChanges(db, ids),
+    ...change,
   });
   return ids.length;
 }
@@ -1283,6 +1324,7 @@ export async function claimImageProcessingJob(
             originalContentType: image.contentType,
             imageShortcode: image.shortcode,
             derivativeKey: imageDerivative.key,
+            derivativeStatus: imageDerivative.status,
             liftAvailable: liftLimited
               ? sql<boolean>`CASE WHEN ${imageProcessingJob.kind} = ${"subject_lift"}
                   THEN ${liveImageLeases(sql`l.kind = ${"subject_lift"}`)} < ${SUBJECT_LIFT_SLOTS} ELSE true END`
@@ -1443,6 +1485,7 @@ export async function claimImageProcessingJob(
         await ringDeviceWorkAt(tx, leaseExpiresAt);
       let derivativeId = candidate.derivativeId;
       let derivativeKey = candidate.derivativeKey;
+      let withdrewReadyCutout = false;
       // Every lease gets a new server-chosen key. A late PUT authorized by an
       // earlier presigned URL can therefore never overwrite the next attempt.
       if (candidate.kind === "subject_lift") {
@@ -1468,11 +1511,13 @@ export async function claimImageProcessingJob(
               reason: "Superseded image-processing output key",
             })
             .onConflictDoNothing();
-        if (derivativeId && needsNewKey)
+        if (derivativeId && needsNewKey) {
+          withdrewReadyCutout = candidate.derivativeStatus === "ready";
           await tx
             .update(imageDerivative)
             .set({ key: derivativeKey, status: "pending", failureReason: null })
             .where(eq(imageDerivative.id, derivativeId));
+        }
       }
       await tx
         .update(imageProcessingJob)
@@ -1501,11 +1546,16 @@ export async function claimImageProcessingJob(
       // open image screens rely on this ring instead of polling.
       await recordChange(tx, {
         kind: "projection",
-        categories: ["image", "imageJob"],
+        categories: withdrewReadyCutout
+          ? ["imageJob", "imageStatus", "imagePicture"]
+          : ["imageJob", "imageStatus"],
         ringFromBackground: true,
         changes: {
           imageJob: [candidate.shortcode],
-          image: [candidate.imageShortcode],
+          imageStatus: [candidate.imageShortcode],
+          ...(withdrewReadyCutout
+            ? { imagePicture: [candidate.imageShortcode] }
+            : {}),
         },
       });
       return {
@@ -1701,15 +1751,14 @@ export async function releaseImageProcessingLease(
       })
       .where(imageJobReference(input.jobId));
     // The displayed status returns from Leased to Pending; rings replace polling.
+    const releaseChange = await imageProcessingRecordChanges(tx, {
+      jobIds: [job.id],
+      statusImageIds: [parseEntityId("image", job.imageId)],
+    });
     await recordChange(tx, {
       kind: "projection",
-      categories: ["image", "imageJob"],
+      ...releaseChange,
       ringFromBackground: true,
-      changes: await imageProcessingRecordChanges(
-        tx,
-        [input.jobId],
-        [parseEntityId("image", job.imageId)],
-      ),
     });
     // Released device work goes to another companion: ring at once, or once
     // a delayed release comes due.
@@ -1746,6 +1795,7 @@ export async function retryImageProcessingNow(
     const rows = await tx
       .select({
         id: imageProcessingJob.id,
+        imageId: imageProcessingJob.imageId,
         attempts: imageProcessingJob.attempts,
       })
       .from(imageProcessingJob)
@@ -1802,10 +1852,13 @@ export async function retryImageProcessingNow(
         )
         .onConflictDoNothing();
     await ringImageProcessingCompanionsAfterCommit(tx);
+    const retryChange = await imageProcessingRecordChanges(tx, {
+      jobIds: ids,
+      statusImageIds: rows.map((row) => row.imageId),
+    });
     await recordChange(tx, {
       kind: "projection",
-      categories: ["imageJob"],
-      changes: await imageProcessingRecordChanges(tx, ids),
+      ...retryChange,
     });
     return ids;
   });
@@ -2024,9 +2077,9 @@ async function exhaustImageProcessingJob(
   await failPendingImageDerivative(tx, job, reason);
   await recordChange(tx, {
     kind: "projection",
-    categories: ["image", "imageJob"],
+    categories: ["imageJob", "imageStatus"],
     ringFromBackground: true,
-    changes: { imageJob: [job.shortcode], image: [job.imageShortcode] },
+    changes: { imageJob: [job.shortcode], imageStatus: [job.imageShortcode] },
   });
 }
 
@@ -2327,11 +2380,17 @@ async function applyImageCompletion(
       level: outcome.status === "failed" ? "error" : "info",
       details: outcome,
     });
+    const pictureChanged =
+      outcome.kind === "subject_lift" && outcome.status === "completed";
+    const completionChange = await imageProcessingRecordChanges(tx, {
+      jobIds: [job.id],
+      statusImageIds: [job.imageId],
+      pictureImageIds: pictureChanged ? [job.imageId] : [],
+    });
     await recordChange(tx, {
       kind: "projection",
-      categories: ["image", "imageJob", "relatedData"],
+      ...completionChange,
       ringFromBackground: true,
-      changes: await imageProcessingRecordChanges(tx, [job.id], [job.imageId]),
     });
     if (
       job.kind === "describe_image" &&
@@ -2485,11 +2544,13 @@ export async function saveImageDescriptionAnalysis(
   });
   if (!result)
     throw new Error("Persisted image description analysis is unavailable");
+  const analysisChange = await imageProcessingRecordChanges(db, {
+    statusImageIds: [input.imageId],
+  });
   await recordChange(db, {
     kind: "projection",
-    categories: ["image"],
+    ...analysisChange,
     ringFromBackground: true,
-    changes: await imageProcessingRecordChanges(db, [], [input.imageId]),
   });
 }
 
