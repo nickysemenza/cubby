@@ -79,6 +79,7 @@ async function readRunAccount(
 export type CaptureReviewHold = {
   detail: string;
   aliases?: readonly string[];
+  unverified?: boolean;
 };
 
 function buildExtractionOutcome(
@@ -86,6 +87,12 @@ function buildExtractionOutcome(
   vendorName: string,
   reviewHold?: CaptureReviewHold,
 ): ImportExtractionOutcome {
+  // Releasing a hold must never promote a disputed claim to a ready order.
+  if (reviewHold?.unverified)
+    return holdForReview(
+      { status: "unreadable", detail: reviewHold.detail },
+      reviewHold,
+    );
   const outcome = conservedExtractionOutcome(order, vendorName);
   return reviewHold ? holdForReview(outcome, reviewHold) : outcome;
 }

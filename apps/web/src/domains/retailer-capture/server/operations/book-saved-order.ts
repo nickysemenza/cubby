@@ -471,7 +471,11 @@ export async function bookSavedOrder(
           route: "browser_capture",
           // With every alias, a later clip from any of its addresses finds it.
           ...(doubts.length && {
-            reviewHold: { detail: browserHoldDetail(doubts), aliases },
+            reviewHold: {
+              detail: browserHoldDetail(doubts),
+              aliases,
+              unverified: saved.doubts.length > 0,
+            },
           }),
         },
       );

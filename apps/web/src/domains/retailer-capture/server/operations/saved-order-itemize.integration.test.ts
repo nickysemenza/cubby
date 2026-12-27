@@ -287,6 +287,11 @@ describe("itemizing a saved order page that names no purchase", () => {
       expect(await itemize()).toMatchObject({ status: "refused", reason });
       expect(await money()).toEqual(before);
       expect(await holds()).toHaveLength(1);
+      const [held] = await q().select().from(sourceOrderObservation);
+      expect(held?.extraction.status).toBe(
+        reason === "held" ? "needs_review" : "unreadable",
+      );
+      expect(Boolean(held?.extraction.candidate)).toBe(reason === "held");
     },
   );
 
