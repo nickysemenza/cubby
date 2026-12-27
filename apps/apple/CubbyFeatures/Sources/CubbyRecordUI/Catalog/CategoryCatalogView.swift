@@ -61,9 +61,12 @@ package struct CategoryCatalogView: View {
         content
             .task(id: loadKey) {
                 if loadedKey == loadKey, catalogLoad.value != nil, catalogLoad.failure == nil { return }
+                let sameCategory =
+                    loadedKey?.host == loadKey.host && loadedKey?.categoryId == loadKey.categoryId
                 loadedKey = loadKey
                 seenRevision = appModel.entityMutationRevision
-                await reload()
+                // A pull changes only the token, so the catalog stays up while it is read again.
+                if sameCategory { await refresh() } else { await reload() }
             }
             .task(id: appModel.entityMutationRevision) {
                 let revision = appModel.entityMutationRevision

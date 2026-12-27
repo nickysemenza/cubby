@@ -297,6 +297,7 @@ private final class ImageProcessingHistoryModel {
     private(set) var total = 0
     private(set) var nextCursor: String?
     private(set) var loading = false
+    private var loadedID: ImageCode?
     var preferred: ImageDescriptionAnalysis? {
         currentAnalyses.first(where: \.preferred) ?? currentAnalyses.first
     }
@@ -310,9 +311,12 @@ private final class ImageProcessingHistoryModel {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        if reset {
+        if reset, loadedID != id {
+            loadedID = id
+            analyses = []
             currentAnalyses = []
             confirmation = nil
+            unparsed = []
         }
         do {
             let page = try await client.imageAnalyses(

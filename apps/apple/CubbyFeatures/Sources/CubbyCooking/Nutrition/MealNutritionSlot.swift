@@ -8,6 +8,7 @@ package struct MealNutritionSlot: View {
     let mealID: String
     @Environment(AppModel.self) private var appModel
     @State private var nutrition: MealNutritionModel?
+    @State private var loadedMealID: String?
 
     package init(mealID: String) {
         self.mealID = mealID
@@ -27,9 +28,12 @@ package struct MealNutritionSlot: View {
             }
         }
         .task(id: mealID) {
-            let model = MealNutritionModel(query: .meal(mealID), client: appModel.client)
-            nutrition = model
-            await model.refresh()
+            // Scrolling back to the same meal rereads it in place.
+            if loadedMealID != mealID {
+                loadedMealID = mealID
+                nutrition = MealNutritionModel(query: .meal(mealID), client: appModel.client)
+            }
+            await nutrition?.refresh()
         }
         .task(id: appModel.entityMutationRevision) {
             guard appModel.entityMutationRevision > 0, appModel.entityMutationKeys.contains(.meal)
