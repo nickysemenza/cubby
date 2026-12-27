@@ -1802,7 +1802,10 @@ it("retains failed batch selection and its diagnostic while successful items bec
   ).toBeChecked();
   await openCard("Retry fixture shirt");
   expect(
-    await screen.findByText("Last approval failed: Synthetic approval failure"),
+    await screen.findByText(
+      "Last approval failed: Synthetic approval failure",
+      { selector: ":not([hidden])" },
+    ),
   ).toBeVisible();
   await userEvent.click(
     screen.getByRole("button", { name: /^All items\s+\d+$/ }),
