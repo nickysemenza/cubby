@@ -6,17 +6,21 @@ import {
 } from "@cubby/schemas/pagination";
 import type { ProductGroupFacts } from "@cubby/schemas/product-group";
 import { testUserId } from "@cubby/schemas/testing";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
-import { readProductGroup } from "~/domains/product/server/repo/product-group-read";
+import {
+  readProductGroup,
+  readProductVersions,
+} from "~/domains/product/server/repo/product-group-read";
 import { loadEntityListSchemas } from "~/entity/model/read-schemas/loaders";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { productCatalogEntry } from "~/server/db/schema";
+import { product, productCatalogEntry } from "~/server/db/schema";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { buildKernelContext } from "~/server/entity-kernel/reference-universe.fixtures";
 import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
@@ -571,6 +575,86 @@ describe("product list server-side group folding", () => {
     expect(productGroups.every((g) => g.foldedSiblings === undefined)).toBe(
       true,
     );
+  });
+
+  it("reads every group with its versions, leaving out deleted and unbranded Products", async () => {
+    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const generic = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Generic",
+      systemKey: "synthetic-generic",
+    });
+    const mugs = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Mugs",
+    });
+    const seedGroup = async (
+      brandId: VendorId,
+      members: { name: string; facts: ProductGroupFacts }[],
+    ) => {
+      const key = crypto.randomUUID();
+      const products = [];
+      for (const { name, facts } of members) {
+        const seeded = await seedProduct(ctx.db, { name, brandId });
+        await putCatalogEntry(ctx.db, seeded.id, key, facts);
+        products.push(seeded);
+      }
+      return products;
+    };
+    const color = (value: string): ProductGroupFacts => ({
+      color: { value, from: "name" },
+    });
+    await seedGroup(bramble.id, [
+      { name: "Bramble Apron Rust", facts: color("Rust") },
+      { name: "Bramble Apron", facts: {} },
+    ]);
+    const [mug] = await seedGroup(bramble.id, [
+      { name: "Bramble Mug Blue", facts: color("Blue") },
+      { name: "Bramble Mug Slate", facts: color("Slate") },
+    ]);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ categoryId: mugs.id })
+      .where(eq(product.id, mug!.id));
+    const [, goneTray] = await seedGroup(bramble.id, [
+      { name: "Bramble Tray Oak", facts: color("Oak") },
+      { name: "Bramble Tray Ash", facts: color("Ash") },
+    ]);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, goneTray!.id));
+    await seedGroup(generic.id, [
+      { name: "Generic Cup Red", facts: color("Red") },
+      { name: "Generic Cup Green", facts: color("Green") },
+    ]);
+
+    const { groups } = await readProductVersions(ctx.db);
+    expect(
+      groups.map(({ title, brand, category, versions }) => ({
+        title,
+        brand: brand.name,
+        category: category?.name ?? null,
+        versions: versions.map(({ label, missing }) => ({ label, missing })),
+      })),
+    ).toEqual([
+      {
+        title: "Bramble Mug",
+        brand: "Bramble & Co",
+        category: "Mugs",
+        versions: [
+          { label: "Blue", missing: [] },
+          { label: "Slate", missing: [] },
+        ],
+      },
+      {
+        title: "Bramble Apron",
+        brand: "Bramble & Co",
+        category: null,
+        versions: expect.arrayContaining([
+          { label: "Rust", missing: [] },
+          { label: null, missing: ["Color"] },
+        ]),
+      },
+    ]);
   });
 
   it("folds and expands a kit that is itself a member of a Product group", async () => {

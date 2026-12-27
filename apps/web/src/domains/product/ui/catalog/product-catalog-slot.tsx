@@ -9,7 +9,6 @@ import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityMetadata } from "~/entity/metadata";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { BackIcon } from "~/ui/icons/back.gen";
-import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
@@ -22,6 +21,8 @@ import {
   type CatalogHomeNode,
 } from "./catalog-table-model";
 import { CategoryCatalogView } from "./category-catalog-view";
+import { OtherFiltersNotice } from "./other-filters-notice";
+import { ProductVersionsListSlot } from "./product-versions-view";
 
 function SingleCategoryCatalogPane({
   categoryId,
@@ -114,23 +115,11 @@ const ProductCatalogListSlot: ListSlotComponent = ({ search, navigate }) => {
       className="max-w-full min-w-0 max-md:pt-2"
     >
       {hasOtherFilters ? (
-        <Alert data-slot="catalog-other-filters-notice">
-          <AlertDescription>
-            {singleCategoryId
-              ? "Catalog shows the whole category, not active search or other filters."
-              : "Catalog shows whole categories, not active search or other filters."}
-          </AlertDescription>
-          <div data-slot="alert-action">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={handleClearOtherFilters}
-            >
-              Clear filters
-            </Button>
-          </div>
-        </Alert>
+        <OtherFiltersNotice onClear={handleClearOtherFilters}>
+          {singleCategoryId
+            ? "Catalog shows the whole category, not active search or other filters."
+            : "Catalog shows whole categories, not active search or other filters."}
+        </OtherFiltersNotice>
       ) : null}
 
       {singleCategoryId ? (
@@ -156,4 +145,5 @@ const ProductCatalogListSlot: ListSlotComponent = ({ search, navigate }) => {
 
 export const productListSlots = {
   catalog: ProductCatalogListSlot,
+  versions: ProductVersionsListSlot,
 } satisfies Record<ListSlotId<"product">, ListSlotComponent>;
