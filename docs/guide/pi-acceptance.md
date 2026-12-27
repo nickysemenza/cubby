@@ -2849,15 +2849,46 @@ identity separate from individual email checksums, and reconciles and undoes
 across every cited email. `receiptEndExtension` also ends the Run after an
 applied multi-mail fill.
 
-Local proof: PostgreSQL integration tests exercise a four-email synthetic
-confirmation + shipped + delivered set with a deterministic mock second reader
-(bundling, permutation-stable replay, full multi-mail undo, sender-auth
-refusal, missing order-number refusal, mismatched order-number refusal, and
-cancellation/refund refusal) and unit tests cover schema bounds and
-`receiptEndExtension`.
+Local proof (`72fa64c`, 27 December 2026):
 
-Open proof gaps: live model blind-second-reader deduplication accuracy across
-real shipped/delivered email pairs, single-counting of repeated order-level
-tax/shipping/fees without inventing missing parcels, and end-to-end Pi turns,
-tokens, latency, and cost on real multi-parcel fulfillment threads remain
-unmeasured.
+- **Deterministic PostgreSQL + unit checks:** integration tests cover a
+  four-email synthetic confirmation + shipped + delivered set with a mock second
+  reader (bundling, permutation-stable replay, unlinked-mail linking and full
+  undo, sender-auth refusal, missing/mismatched order-number refusal, and
+  unindexed sibling cancellation/refund refusal); unit tests cover schema bounds
+  and `receiptEndExtension`.
+- **Local subscription live-model replay** (run with
+  `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/retailer-capture/server/operations/itemize-purchase-mail.integration.test.ts -t "runs live-model Pi and blind second reader" --silent=false`):
+  - **End-to-end Pi + in-loop blind second reader (4-email synthetic order):**
+    `gpt-6.1-terra` finished in 2 turns and 23.40 s total wall time with 0
+    browser visits (Turn 1: 6.60 s, 20,392 input / 8,064 cached / 200 output
+    tokens reading all 4 emails via parallel `repair_receipt`; Turn 2: 7.74 s Pi
+    and 8.38 s blind second reader on the 2 distinct delivered notices Pi cited
+    in `emailShortcodes`, 21,598 input / 8,064 cached / 282 output tokens for Pi
+    and 14,397 input / 242 output tokens for the reader), `receiptEndExtension`
+    ended the Run immediately after `applied`, Postgres committed the exact 3
+    lines, and undo restored the starting state.
+  - **Blind second reader (`gpt-6.3-astra`, `effort: "low"`, production
+    `browserOrderExtractionRequest` with `mail: true, multiMail: true`):**
+    passed 3/3 targeted synthetic bundles — explicit 4-email shipped+delivered
+    overlap with 3 repeated order-level tax totals and waived shipping (7.96 s,
+    14,613 input / 251 output tokens, deduplicated to exact 2 items and single
+    tax, `itemize_purchase` applied), 3-email missing-parcel counterexample
+    (deterministic `not_printed` refused a fabricated missing item at 0 model
+    tokens; direct blind-reader call took 7.90 s, 14,389 input / 215 output
+    tokens, extracted only the 1 printed item, invented nothing, and answered
+    `listsEveryItem: "no"`), and 3-email genuine repeated item across two
+    distinct shipments (7.98 s, 14,384 input / 230 output tokens, preserved both
+    lines, counted tax once, and applied cleanly).
+- **Live production safe-hold observation (`cubby@72fa64c`):** a live
+  `purchase_repair` Run (`gpt-6.1-terra`, `includedOnly: true`) on a real
+  multi-parcel thread with an overlapping shipped/delivered pair, a delayed
+  second parcel, and a total mismatch against the posted bank charge completed
+  in 24.7 s model time / 56.4 s wall time (`findings_only`, zero writes to the
+  allocation).
+
+Open proof gaps: live production `applied` multi-parcel fill and billed
+production cost on a real household multi-parcel order whose partial-fulfillment
+emails reconcile cleanly to a single booked bank charge remain open (no
+currently unitemized household order matched that shape without a split charge,
+return, or cancellation).

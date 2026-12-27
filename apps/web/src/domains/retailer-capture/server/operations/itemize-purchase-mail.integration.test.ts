@@ -3053,5 +3053,759 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(afterUndo.get(parcelA.emailId) ?? []).toEqual([]);
       expect(afterUndo.get(parcelB.emailId) ?? []).toEqual([]);
     });
+
+    it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
+      "runs live-model Pi and blind second reader end to end across multi-parcel fulfillment emails and counterexamples",
+      async () => {
+        const { REPLAY_PEER_MODEL } =
+          await import("@cubby/schemas/values/ai/models");
+        const { purchaseRepairContextMcpResult } =
+          await import("@cubby/schemas/purchase-agent-services");
+        const { createToolSearchExtension } =
+          await import("@earendil-works/pi-durable/tool-search");
+        const { investigateFixture } =
+          await import("tooling/ai/browser-investigation");
+        const { runSubscriptionStructured } =
+          await import("tooling/e2e/subscription-replay");
+        const { cubbyMcpExtension } =
+          await import("~/domains/purchase-agent/server/service/cubby-mcp");
+        const { receiptEndExtension } =
+          await import("~/domains/purchase-agent/server/service/receipt-end");
+        const { purchaseAgentToolCatalog } =
+          await import("~/server/mcp/agent-tool-catalog");
+        const { itemizePurchaseRequest } =
+          await import("@cubby/schemas/purchase-itemization");
+        const { requireActor } = await import("~/server/http/request-context");
+        const { createMcpServer } = await import("~/server/mcp/server");
+        const { callMcpTool } = await import("~/server/testing/mcp-test-utils");
+        const { createTestRequestContext } =
+          await import("~/server/testing/request-context");
+        const { browserOrderExtractionRequest, linkedReceiptSchema } =
+          await import("~/server/ai/policy/prompts/browser-clip");
+
+        const readerMetrics: Array<{
+          label: string;
+          model: string;
+          wallMs: number;
+          usage: unknown;
+          lines: Array<{
+            title: string;
+            quantity: number | null;
+            amount: number | null;
+          }>;
+          charges: unknown[];
+          answers: unknown;
+        }> = [];
+        const makeLiveReader =
+          (label: string) =>
+          async (
+            bundle: Parameters<typeof browserOrderExtractionRequest>[0],
+          ) => {
+            const req = browserOrderExtractionRequest(bundle);
+            const prompt = [
+              "SYSTEM INSTRUCTIONS:",
+              ...(req.systemPrompts ?? []),
+              "",
+              "USER INPUT:",
+              String(req.messages[0]?.content ?? ""),
+            ].join("\n");
+            const started = Date.now();
+            const res = await runSubscriptionStructured({
+              synthetic: true,
+              model: REPLAY_PEER_MODEL,
+              effort: "low",
+              schema: linkedReceiptSchema,
+              prompt,
+            });
+            readerMetrics.push({
+              label,
+              model: res.model,
+              wallMs: Date.now() - started,
+              usage: res.measurement,
+              lines: res.value.lines.map((l) => ({
+                title: l.title,
+                quantity: l.quantity,
+                amount: l.amount,
+              })),
+              charges: res.value.charges,
+              answers: res.value.answers,
+            });
+            return { order: res.value, model: res.model };
+          };
+
+        // 1. Positive end-to-end Pi + real blind second reader on 4-email multi-parcel order
+        const home = await household();
+        const target = await bankPurchase(home, {
+          orderId: ORDER,
+          amount: 35.1,
+        });
+        const confirm = await receive(home, target, {
+          mark: "a",
+          subject: "Thanks for your order",
+          receivedAt: new Date(`${DAY}T10:00:00Z`),
+          text: [
+            `Order # ${ORDER}`,
+            `Order date: ${DAY}`,
+            `We're on it! We'll let you know when your items ship.`,
+            `Order total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: { orderKeys: [ORDER], mailKeysChecksum: "a".repeat(64) },
+        });
+        await receive(home, target, {
+          mark: "b",
+          subject: "Part of your order is on the way",
+          receivedAt: new Date(`${DAY}T15:05:00Z`),
+          text: [
+            `Order # ${ORDER}`,
+            `Carrier: FedEx | Tracking: 771122334455`,
+            `1 item shipped`,
+            `Birch Cutting Board, 12x16 in`,
+            `$23.50/EA | Qty: 1 | $23.50`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+          ].join("\n"),
+          stored: { orderKeys: [ORDER], mailKeysChecksum: "b".repeat(64) },
+        });
+        await receive(home, target, {
+          mark: "c",
+          subject: "Some of your items were delivered at 3:18 pm",
+          receivedAt: new Date("2026-02-04T23:18:00Z"),
+          text: [
+            `Order # ${ORDER}`,
+            `Carrier: FedEx | Tracking: 771122334455`,
+            `1 item delivered`,
+            `Birch Cutting Board, 12x16 in`,
+            `$23.50/EA | Qty: 1 | $23.50`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: { orderKeys: [ORDER], mailKeysChecksum: "c".repeat(64) },
+        });
+        const deliv2 = await receive(home, target, {
+          mark: "d",
+          subject: "Some of your items were delivered at 5:42 pm",
+          receivedAt: new Date("2026-02-06T01:42:00Z"),
+          text: [
+            `Order # ${ORDER}`,
+            `Carrier: UPS | Tracking: 1Z999AA10123456784`,
+            `1 item delivered`,
+            `Linen Dish Towels, 4 Pack`,
+            `$8.75/EA | Qty: 1 | $8.75`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: { orderKeys: [ORDER], mailKeysChecksum: "d".repeat(64) },
+        });
+
+        const { run, itemize } = await repairRun(home, target);
+        const before = await stateOf(target.id);
+        const mcpServer = createMcpServer();
+        const mcpReqCtx = requireActor(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        );
+        const generation = run.dispatchEventId!;
+        const liveReader = makeLiveReader("pi_e2e_4_email_multi_parcel");
+        let appliedReceiptRef: string | null = null;
+        let usedEmailShortcodes: string[] | null = null;
+        let proposalSaved = false;
+
+        const invokedCalls: Array<{
+          tool: string;
+          action: string;
+          isError: boolean;
+          preview: string;
+        }> = [];
+        const invoke = (async (tool: string, args: Record<string, unknown>) => {
+          const action = String(args["action"] ?? "");
+          const input = (args["input"] ?? {}) as Record<string, unknown>;
+          const record = (res: {
+            content: Array<{ type: "text"; text: string }>;
+            structuredContent?: unknown;
+            isError: boolean;
+          }) => {
+            invokedCalls.push({
+              tool,
+              action,
+              isError: res.isError,
+              preview: (res.content[0]?.text ?? "").slice(0, 180),
+            });
+            return res;
+          };
+          try {
+            if (action === "describe") {
+              const described = await callMcpTool(
+                mcpServer,
+                tool,
+                { action: "describe", input },
+                mcpReqCtx,
+              );
+              return record({
+                content: described.content as Array<{
+                  type: "text";
+                  text: string;
+                }>,
+                structuredContent: described.structuredContent,
+                isError: Boolean(described.isError),
+              });
+            }
+            if (tool === "run_read" && action === "repair_context") {
+              const context = await loadPurchaseRepairContext(ctx.db, run.id);
+              const structuredContent = purchaseRepairContextMcpResult.parse({
+                ...context,
+                initialUrl: null,
+                purchase: context.purchase
+                  ? { ...context.purchase, orderUrl: null }
+                  : null,
+              });
+              return record({
+                content: [
+                  { type: "text", text: JSON.stringify(structuredContent) },
+                ],
+                structuredContent,
+                isError: false,
+              });
+            }
+            if (tool === "run_read" && action === "repair_receipt") {
+              const structuredContent = await readReceipt(
+                run,
+                parseShortcodeFor("email", String(input["emailShortcode"])),
+              );
+              return record({
+                content: [
+                  { type: "text", text: JSON.stringify(structuredContent) },
+                ],
+                structuredContent,
+                isError: false,
+              });
+            }
+            if (tool === "run" && action === "itemize_purchase") {
+              const parsed = itemizePurchaseRequest.safeParse(input);
+              if (!parsed.success) {
+                return record({
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        error: "INVALID_INPUT",
+                        issues: parsed.error.issues,
+                        next: "Call describe with input.actions ['itemize_purchase'] for the full contract, then retry.",
+                      }),
+                    },
+                  ],
+                  isError: true,
+                });
+              }
+              if (parsed.data.emailShortcodes)
+                usedEmailShortcodes = [...parsed.data.emailShortcodes];
+              const res = await itemize(
+                {
+                  ...parsed.data,
+                  pageRef: undefined,
+                },
+                {},
+                { read: liveReader },
+              );
+              if (res.status === "applied") appliedReceiptRef = res.receiptRef;
+              return record({
+                content: [{ type: "text", text: JSON.stringify(res) }],
+                structuredContent: res,
+                isError: false,
+              });
+            }
+            return record({
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    error: `Unsupported ${tool}.${action}`,
+                  }),
+                },
+              ],
+              isError: true,
+            });
+          } catch (error) {
+            return record({
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    error:
+                      error instanceof Error ? error.message : String(error),
+                  }),
+                },
+              ],
+              isError: true,
+            });
+          }
+        }) as unknown as Parameters<typeof cubbyMcpExtension>[1];
+
+        // Sanity-check receipt reading before starting Pi.
+        expect(
+          (await readReceipt(run, confirm.cite.emailShortcode)).emailShortcode,
+        ).toBe(confirm.cite.emailShortcode);
+
+        const investigation = await investigateFixture(
+          "multi-parcel partial-fulfillment mail itemization",
+          [],
+          "Itemize this purchase from its linked order and partial-fulfillment emails.",
+          async () => {
+            const context = await loadPurchaseRepairContext(ctx.db, run.id);
+            return purchaseRepairContextMcpResult.parse({
+              ...context,
+              initialUrl: null,
+              purchase: context.purchase
+                ? { ...context.purchase, orderUrl: null }
+                : null,
+            });
+          },
+          undefined,
+          {
+            saveBrowserRepairProposal: async () => {
+              proposalSaved = true;
+              return { proposalId: "PRO-UNUSED", status: "findings_only" };
+            },
+          },
+          null,
+          {
+            codeMode: false,
+            install: (registry) => {
+              registry.install(
+                cubbyMcpExtension(
+                  purchaseAgentToolCatalog("purchase_repair"),
+                  invoke,
+                  async () => generation,
+                  run.id,
+                  false,
+                ),
+              );
+              registry.install(createToolSearchExtension());
+              registry.install(receiptEndExtension);
+            },
+          },
+        );
+
+        expect(investigation.requests).toEqual([]);
+        expect(usedEmailShortcodes).not.toBeNull();
+        expect(usedEmailShortcodes!.length).toBeGreaterThanOrEqual(2);
+        expect(usedEmailShortcodes).toContain(deliv2.cite.emailShortcode);
+        expect(
+          invokedCalls.some(
+            (c) => c.action === "itemize_purchase" && !c.isError,
+          ),
+        ).toBe(true);
+        expect(appliedReceiptRef).not.toBeNull();
+        expect(proposalSaved).toBe(false);
+        expect(await lines(target.id)).toMatchObject([
+          {
+            name: "Birch Cutting Board, 12x16 in",
+            cost: moneyToMinor(23.5),
+          },
+          { name: "Linen Dish Towels, 4 Pack", cost: moneyToMinor(8.75) },
+          { name: expect.stringMatching(/tax/i), cost: moneyToMinor(2.85) },
+        ]);
+
+        await undo(target.id, appliedReceiptRef!);
+        expect(await stateOf(target.id)).toEqual(before);
+
+        // 1b. Explicit 4-email shipped+delivered overlap check through the real
+        // blind second reader (all 4 messages combined, including overlapping
+        // shipped + delivered notices for parcel 1 and 3 repeated tax totals).
+        const targetFour = await bankPurchase(home, {
+          orderId: "SYN-FOUR-9102",
+          amount: 35.1,
+        });
+        const f1 = await receive(home, targetFour, {
+          mark: "8",
+          subject: "Thanks for your order",
+          receivedAt: new Date(`${DAY}T10:00:00Z`),
+          text: [
+            `Order # SYN-FOUR-9102`,
+            `Order date: ${DAY}`,
+            `Order total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-FOUR-9102"],
+            mailKeysChecksum: "8".repeat(64),
+          },
+        });
+        const f2 = await receive(home, targetFour, {
+          mark: "9",
+          subject: "Part of your order is on the way",
+          receivedAt: new Date(`${DAY}T15:05:00Z`),
+          text: [
+            `Order # SYN-FOUR-9102`,
+            `Carrier: FedEx | Tracking: 771122334455`,
+            `1 item shipped`,
+            `Birch Cutting Board, 12x16 in`,
+            `$23.50/EA | Qty: 1 | $23.50`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-FOUR-9102"],
+            mailKeysChecksum: "9".repeat(64),
+          },
+        });
+        const f3 = await receive(home, targetFour, {
+          mark: "e",
+          subject: "Some of your items were delivered at 3:18 pm",
+          receivedAt: new Date("2026-02-04T23:18:00Z"),
+          text: [
+            `Order # SYN-FOUR-9102`,
+            `Carrier: FedEx | Tracking: 771122334455`,
+            `1 item delivered`,
+            `Birch Cutting Board, 12x16 in`,
+            `$23.50/EA | Qty: 1 | $23.50`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-FOUR-9102"],
+            mailKeysChecksum: "e".repeat(64),
+          },
+        });
+        const f4 = await receive(home, targetFour, {
+          mark: "f",
+          subject: "Some of your items were delivered at 5:42 pm",
+          receivedAt: new Date("2026-02-06T01:42:00Z"),
+          text: [
+            `Order # SYN-FOUR-9102`,
+            `Carrier: UPS | Tracking: 1Z999AA10123456784`,
+            `1 item delivered`,
+            `Linen Dish Towels, 4 Pack`,
+            `$8.75/EA | Qty: 1 | $8.75`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-FOUR-9102"],
+            mailKeysChecksum: "f".repeat(64),
+          },
+        });
+        const fourRun = await repairRun(home, targetFour);
+        const fourReceipt = applied(
+          await fourRun.itemize(
+            {
+              pageRef: undefined,
+              emailShortcodes: [
+                f1.cite.emailShortcode,
+                f2.cite.emailShortcode,
+                f3.cite.emailShortcode,
+                f4.cite.emailShortcode,
+              ],
+              order: {
+                ...claim,
+                orderId: "SYN-FOUR-9102",
+                orderedAt: DAY,
+                total: 35.1,
+                subtotal: 32.25,
+                lines: [
+                  {
+                    title: "Birch Cutting Board, 12x16 in",
+                    quantity: 1,
+                    unit: null,
+                    unitPrice: null,
+                    amount: 23.5,
+                  },
+                  {
+                    title: "Linen Dish Towels, 4 Pack",
+                    quantity: 1,
+                    unit: null,
+                    unitPrice: null,
+                    amount: 8.75,
+                  },
+                ],
+                charges: [{ kind: "tax", label: "Taxes", amount: 2.85 }],
+              },
+            },
+            {},
+            { read: makeLiveReader("four_email_shipped_delivered_overlap") },
+          ),
+        );
+        expect(fourReceipt.status).toBe("applied");
+
+        // 2. Counterexample: even if a caller fabricates a balanced missing item
+        // on a 3-email subset (confirm + ship1 + deliv1, parcel 2 absent),
+        // deterministic `not_printed` refuses it before spending model tokens,
+        // and the real blind second reader also extracts only the 1 printed item
+        // without inventing the missing parcel (`listsEveryItem: "no"`).
+        const targetMissing = await bankPurchase(home, {
+          orderId: "SYN-MISS-7701",
+          amount: 35.1,
+        });
+        const mConfirm = await receive(home, targetMissing, {
+          mark: "5",
+          subject: "Thanks for your order",
+          receivedAt: new Date(`${DAY}T10:00:00Z`),
+          text: [
+            `Order # SYN-MISS-7701`,
+            `Order date: ${DAY}`,
+            `We're on it! We'll let you know when your items ship.`,
+            `Order total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-MISS-7701"],
+            mailKeysChecksum: "5".repeat(64),
+          },
+        });
+        const mShip1 = await receive(home, targetMissing, {
+          mark: "6",
+          subject: "Part of your order is on the way",
+          receivedAt: new Date(`${DAY}T15:05:00Z`),
+          text: [
+            `Order # SYN-MISS-7701`,
+            `Carrier: FedEx | Tracking: 771122334455`,
+            `1 item shipped`,
+            `Birch Cutting Board, 12x16 in`,
+            `$23.50/EA | Qty: 1 | $23.50`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-MISS-7701"],
+            mailKeysChecksum: "6".repeat(64),
+          },
+        });
+        const mDeliv1 = await receive(home, targetMissing, {
+          mark: "7",
+          subject: "Some of your items were delivered at 3:18 pm",
+          receivedAt: new Date("2026-02-04T23:18:00Z"),
+          text: [
+            `Order # SYN-MISS-7701`,
+            `Carrier: FedEx | Tracking: 771122334455`,
+            `1 item delivered`,
+            `Birch Cutting Board, 12x16 in`,
+            `$23.50/EA | Qty: 1 | $23.50`,
+            `Order summary`,
+            `Subtotal: $32.25`,
+            `Free shipping, no order minimum: $7.50 $0.00`,
+            `Taxes: $2.85`,
+            `Total: $35.10`,
+            `Payment method: Card ending in 4242`,
+          ].join("\n"),
+          stored: {
+            orderKeys: ["SYN-MISS-7701"],
+            mailKeysChecksum: "7".repeat(64),
+          },
+        });
+        const missingRun = await repairRun(home, targetMissing);
+        const missingOutcome = await missingRun.itemize(
+          {
+            pageRef: undefined,
+            emailShortcodes: [
+              mConfirm.cite.emailShortcode,
+              mShip1.cite.emailShortcode,
+              mDeliv1.cite.emailShortcode,
+            ],
+            order: {
+              ...claim,
+              orderId: "SYN-MISS-7701",
+              orderedAt: DAY,
+              total: 35.1,
+              subtotal: 32.25,
+              lines: [
+                {
+                  title: "Birch Cutting Board, 12x16 in",
+                  quantity: 1,
+                  unit: null,
+                  unitPrice: null,
+                  amount: 23.5,
+                },
+                {
+                  title: "Fabricated missing parcel item",
+                  quantity: 1,
+                  unit: null,
+                  unitPrice: null,
+                  amount: 8.75,
+                },
+              ],
+              charges: [{ kind: "tax", label: "Taxes", amount: 2.85 }],
+            },
+          },
+          {},
+          { read: makeLiveReader("missing_parcel_no_invention") },
+        );
+        expect(missingOutcome).toMatchObject({
+          status: "refused",
+          reason: "not_printed",
+        });
+        // Also invoke the real blind second reader directly on the 3-email
+        // missing-parcel bundle to prove it extracts only the 1 printed item
+        // without inventing the missing parcel (`listsEveryItem: "no"`).
+        const missingRead = await makeLiveReader("missing_parcel_no_invention")(
+          {
+            pageUrl: "mailto:orders@store.example",
+            title: "3 order emails",
+            mail: true,
+            multiMail: true,
+            questions: true,
+            tables: "",
+            compactText: [
+              `--- Email 1 of 3 (Subject: Thanks for your order | Received: ${DAY}T10:00:00Z) ---`,
+              `Order # SYN-MISS-7701`,
+              `Order date: ${DAY}`,
+              `We're on it! We'll let you know when your items ship.`,
+              `Order total: $35.10`,
+              `Payment method: Card ending in 4242`,
+              ``,
+              `--- Email 2 of 3 (Subject: Part of your order is on the way | Received: ${DAY}T15:05:00Z) ---`,
+              `Order # SYN-MISS-7701`,
+              `Carrier: FedEx | Tracking: 771122334455`,
+              `1 item shipped`,
+              `Birch Cutting Board, 12x16 in`,
+              `$23.50/EA | Qty: 1 | $23.50`,
+              `Order summary`,
+              `Subtotal: $32.25`,
+              `Free shipping, no order minimum: $7.50 $0.00`,
+              `Taxes: $2.85`,
+              `Total: $35.10`,
+              ``,
+              `--- Email 3 of 3 (Subject: Some of your items were delivered at 3:18 pm | Received: 2026-02-04T23:18:00Z) ---`,
+              `Order # SYN-MISS-7701`,
+              `Carrier: FedEx | Tracking: 771122334455`,
+              `1 item delivered`,
+              `Birch Cutting Board, 12x16 in`,
+              `$23.50/EA | Qty: 1 | $23.50`,
+              `Order summary`,
+              `Subtotal: $32.25`,
+              `Free shipping, no order minimum: $7.50 $0.00`,
+              `Taxes: $2.85`,
+              `Total: $35.10`,
+              `Payment method: Card ending in 4242`,
+            ].join("\n"),
+          },
+        );
+        expect(missingRead.order.lines).toHaveLength(1);
+        expect(missingRead.order.answers).toMatchObject({
+          listsEveryItem: "no",
+        });
+
+        // 3. Genuine repeated item across two distinct shipments preserves both lines
+        const targetRepeat = await bankPurchase(home, {
+          orderId: "SYN-REPEAT-4410",
+          date: "2026-09-01",
+          amount: 21.5,
+        });
+        const rConfirm = await receive(home, targetRepeat, {
+          mark: "1",
+          subject: "Thanks for your order",
+          receivedAt: new Date("2026-09-01T10:00:00Z"),
+          text: `Order # SYN-REPEAT-4410\nOrder date: 2026-09-01\nOrder total: $21.50\nPayment method: Card ending in 4242`,
+          stored: {
+            orderKeys: ["SYN-REPEAT-4410"],
+            mailKeysChecksum: "1".repeat(64),
+          },
+        });
+        const rShip1 = await receive(home, targetRepeat, {
+          mark: "2",
+          subject: "Part of your order is on the way",
+          receivedAt: new Date("2026-09-02T09:00:00Z"),
+          text: `Order # SYN-REPEAT-4410\nShipment 1 of 2 | Tracking: 1Z999AA10100000001\nPine Ceramic Mug | Qty: 1 | $10.00\nOrder summary: Subtotal $20.00 | Taxes $1.50 | Total $21.50`,
+          stored: {
+            orderKeys: ["SYN-REPEAT-4410"],
+            mailKeysChecksum: "2".repeat(64),
+          },
+        });
+        const rShip2 = await receive(home, targetRepeat, {
+          mark: "3",
+          subject: "The rest of your order is on the way",
+          receivedAt: new Date("2026-09-03T11:00:00Z"),
+          text: `Order # SYN-REPEAT-4410\nShipment 2 of 2 | Tracking: 1Z999AA10200000002\nPine Ceramic Mug | Qty: 1 | $10.00\nOrder summary: Subtotal $20.00 | Taxes $1.50 | Total $21.50`,
+          stored: {
+            orderKeys: ["SYN-REPEAT-4410"],
+            mailKeysChecksum: "3".repeat(64),
+          },
+        });
+        const repeatRun = await repairRun(home, targetRepeat);
+        const repeatReceipt = applied(
+          await repeatRun.itemize(
+            {
+              pageRef: undefined,
+              emailShortcodes: [
+                rConfirm.cite.emailShortcode,
+                rShip1.cite.emailShortcode,
+                rShip2.cite.emailShortcode,
+              ],
+              order: {
+                ...claim,
+                orderId: "SYN-REPEAT-4410",
+                orderedAt: "2026-09-01",
+                total: 21.5,
+                subtotal: 20,
+                lines: [
+                  {
+                    title: "Pine Ceramic Mug",
+                    quantity: 1,
+                    unit: null,
+                    unitPrice: null,
+                    amount: 10,
+                  },
+                  {
+                    title: "Pine Ceramic Mug",
+                    quantity: 1,
+                    unit: null,
+                    unitPrice: null,
+                    amount: 10,
+                  },
+                ],
+                charges: [{ kind: "tax", label: "Taxes", amount: 1.5 }],
+              },
+            },
+            {},
+            { read: makeLiveReader("genuine_repeated_two_shipments") },
+          ),
+        );
+        expect(repeatReceipt.status).toBe("applied");
+        expect(await lines(targetRepeat.id)).toMatchObject([
+          { name: "Pine Ceramic Mug", cost: moneyToMinor(10) },
+          { name: "Pine Ceramic Mug", cost: moneyToMinor(10) },
+          { name: expect.stringMatching(/tax/i), cost: moneyToMinor(1.5) },
+        ]);
+
+        console.log(
+          JSON.stringify(
+            {
+              kind: "multi-parcel-live-eval-summary",
+              usedEmailShortcodesCount: usedEmailShortcodes!.length,
+              selections: investigation.selections,
+              readerMetrics,
+            },
+            null,
+            2,
+          ),
+        );
+      },
+      240_000,
+    );
   });
 });
