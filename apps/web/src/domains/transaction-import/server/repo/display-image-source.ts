@@ -32,11 +32,15 @@ const sourceDisplaySettlementsSql =
 /** One history scan for all source-record merchants requested by this image batch. */
 const sourceMerchantImagesSql = (): SQL => {
   const merchantKeys = sql`
-    SELECT btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))
+    SELECT DISTINCT btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))
     FROM "SourceTransactionRecord" record
-    JOIN refs ON refs."entityId" = record.id
-      AND refs."entityKind" = ${entitySchema.enum.sourceTransactionRecord}
-    WHERE ${notDeleted("record")} AND record.merchant IS NOT NULL`;
+    WHERE record.id = ANY(ARRAY(
+        SELECT refs."entityId" FROM refs
+        WHERE refs."entityKind" = ${entitySchema.enum.sourceTransactionRecord}
+      ))
+      AND ${notDeleted("record")}
+      AND record.merchant IS NOT NULL
+      AND btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g')) <> ''`;
   return sql`, source_merchant_vendors AS MATERIALIZED (
     ${suggestedMerchantVendorCandidatesSql(merchantKeys)}
   )`;
