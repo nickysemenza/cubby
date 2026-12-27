@@ -4,8 +4,6 @@ import { mailMessageRef } from "./mailbox-research";
 import {
   preparePurchaseImportInput,
   commitPurchaseImportInput,
-  importExtractionAgentInput,
-  importExtractionAgentFields,
   importExtractionOutcome,
   preparedProductResolution,
 } from "./purchase-import";
@@ -60,31 +58,9 @@ function validateOrder(
 
 export const extractedOrderInput = extractedOrder.superRefine(validateOrder);
 
-// Pi's ordinary tool is admitted against one claimed Email.
-export const extractedMailOrderParameters = extractedOrder.extend({
-  source: extractedMailSource,
-  extraction: importExtractionAgentFields,
-  products: extractedOrder.shape.products
-    .optional()
-    .describe(
-      "Supply one decision per line for one-call import. Omission leaves every Product undecided and returns preparation when a decision is required.",
-    ),
-});
-
-export const extractedMailOrderInput = extractedMailOrderParameters
-  .extend({ extraction: importExtractionAgentInput })
-  // Normalize before hashing and admission so durable retries use the same
-  // proposal as explicit nulls. Never repair a partial or misaligned array.
-  .transform((order) => ({
-    ...order,
-    products:
-      order.products ?? order.extraction.candidate?.lines.map(() => null) ?? [],
-  }))
-  .superRefine(validateOrder);
-
 // These field names and order are part of the durable operation digest. Keep
 // existing Email attempts replayable after the wire contract changes.
-export function extractionSourceDigestFields(
+function extractionSourceDigestFields(
   source: z.output<typeof extractedOrderInput>["source"],
 ) {
   if (source.kind !== "mail") return { source };

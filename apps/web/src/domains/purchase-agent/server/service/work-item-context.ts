@@ -1,6 +1,5 @@
 import { BROWSER_READ_BATCH_SIZE } from "@cubby/schemas/browser-repair";
 import type { ImportRunAgentToolName } from "@cubby/schemas/import-run-agent";
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import {
   getCurrentSystemMessage,
   type ImageContent,
@@ -356,20 +355,14 @@ export function hydrateAttachmentImages(
 }
 
 const continuation = z.object({
-  kind: z.enum(["commit_result", "resolve_result"]),
+  kind: z.literal("resolve_result"),
   nextWork: z.object({ kind: z.enum(["email", "none", "stopped"]) }),
 });
-const CONTINUING_TOOLS: readonly string[] = [
-  EXTRACT_ORDER_TOOL,
-  `${CUBBY_MCP_TOOL_PREFIX}purchase_import`,
-];
-// Both writers serialize the continuation with `kind` first, so a prefix test
-// skips parsing every other (often large) result text on each request.
-const CONTINUATION_PREFIXES = continuation.shape.kind.options.map(
-  (kind) => `{"kind":"${kind}"`,
-);
+const MAIL_WRITER = `${CUBBY_MCP_TOOL_PREFIX}purchase_import`;
+// The continuation is serialized with `kind` first, so a prefix test skips
+// parsing every other (often large) result text on each request.
 const isContinuation = (text: string) =>
-  CONTINUATION_PREFIXES.some((prefix) => text.startsWith(prefix)) &&
+  text.startsWith('{"kind":"resolve_result"') &&
   parseJsonAs(continuation, text) !== undefined;
 
 /**
@@ -438,10 +431,7 @@ export function currentWorkItemMessages(
 ): readonly Message[] {
   const continued = new Set(
     messages.flatMap((message) => {
-      if (
-        message.role !== "toolResult" ||
-        !CONTINUING_TOOLS.includes(message.toolName)
-      )
+      if (message.role !== "toolResult" || message.toolName !== MAIL_WRITER)
         return [];
       // An unreadable continuation cannot discard earlier evidence.
       return message.content.some(

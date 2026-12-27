@@ -1,4 +1,8 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import {
+  extractedOrderInput,
+  extractionProposalIdentity,
+} from "@cubby/schemas/extracted-order";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import {
@@ -14,9 +18,14 @@ import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, orderMail, run, runOperation } from "~/server/db/schema";
+import { jsonWire } from "~/server/lib/json-wire";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
-import { recordMailAttempt } from "./mail-attempts";
+import {
+  readMailAttemptBudget,
+  readMailAttemptRecovery,
+  recordMailAttempt,
+} from "./mail-attempts";
 
 const planNodeSchema = z.object({
   "Node Type": z.string(),
@@ -411,5 +420,184 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
         .from(runOperation)
         .where(eq(runOperation.runId, currentRun!.id)),
     ).toHaveLength(2);
+  });
+
+  it("replays an older proposal without the Product decisions it retained", async () => {
+    const db = getDb(ctx.db);
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic replay member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const checksum = "b".repeat(64);
+    const [retained] = await db
+      .insert(orderMail)
+      .values({ ledgerPartyId: party.id, rawChecksum: checksum })
+      .returning({ id: orderMail.id });
+    const mailRun = {
+      ledgerPartyId: party.id,
+      actorLedgerPartyShortcode: party.shortcode,
+      actorName: "Synthetic",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "synthetic@example.test",
+      purpose: "mail_import" as const,
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      trigger: "scheduled" as const,
+      input: {
+        kind: "mail_research" as const,
+        sources: [{ orderMailId: retained!.id, checksum }],
+      },
+    };
+    const [priorRun, currentRun] = await insertEntityFixtures(
+      ctx.db,
+      run,
+      "run",
+      [
+        {
+          ...mailRun,
+          shortcode: generateShortcode("run"),
+          status: "completed",
+        },
+        {
+          ...mailRun,
+          shortcode: generateShortcode("run"),
+          status: "running",
+          dispatchEventId: "gen-current",
+        },
+      ],
+    );
+    const source = {
+      mailboxId: "syn-mailbox",
+      messageId: "syn-replay-msg",
+      checksum,
+      evidenceVersion: "ev-1",
+    };
+    await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: source.mailboxId,
+        messageId: source.messageId,
+        orderMailId: retained!.id,
+        checksum,
+        status: "researching",
+        runId: currentRun!.id,
+      },
+    ]);
+    await insertOperation(db, {
+      runId: currentRun!.id,
+      operationId: "claim-syn-replay",
+      kind: "claim_next_work",
+      inputFingerprint: "claim-replay-fp",
+      state: "completed",
+      result: {
+        evidenceVersion: source.evidenceVersion,
+        email: { mailboxId: source.mailboxId, messageId: source.messageId },
+      },
+    });
+    const order = {
+      vendor: { name: "Synthetic Shop" },
+      extraction: {
+        status: "ready",
+        candidate: {
+          orderId: "SYN-200",
+          orderedAt: null,
+          merchant: "Synthetic Shop",
+          currency: "USD",
+          printedGrandTotal: 12,
+          sourceReferences: {
+            orderId: "Order SYN-200",
+            orderedAt: null,
+            printedGrandTotal: "Total $12.00",
+            lines: ["Synthetic mug $12.00"],
+            payments: [],
+          },
+          lines: [
+            { title: "Synthetic mug", amount: 12, lineKind: "principal" },
+          ],
+          payments: [],
+        },
+      },
+    };
+    const { evidenceVersion: _version, ...mail } = source;
+    const proposal = (products: object, orderId = "SYN-200") =>
+      extractedOrderInput.parse({
+        source: { kind: "mail", ...mail },
+        ...order,
+        extraction: {
+          ...order.extraction,
+          candidate: { ...order.extraction.candidate, orderId },
+        },
+        ...products,
+      });
+    const attempt = async (
+      made: ReturnType<typeof proposal>,
+      invocation: string,
+    ) => ({
+      generation: "gen-current",
+      source,
+      identity: await extractionProposalIdentity(made),
+      invocation,
+      publicationPossible: true,
+      proposal: z.record(z.string(), z.json()).parse(jsonWire(made)),
+      stage: "primary" as const,
+    });
+    const decisions = { products: [{ kind: "new" }], defaultTrade: "crafts" };
+    const older = await attempt(proposal(decisions), "inv-prior");
+    await insertOperation(db, {
+      runId: priorRun!.id,
+      operationId: "mail-attempt:prior-pending",
+      kind: "mail_extraction_attempt",
+      inputFingerprint: "prior-fp",
+      state: "completed",
+      result: {
+        ...older,
+        generation: "gen-prior",
+        action: "admit",
+        charged: true,
+        pending: true,
+        rejected: false,
+      },
+    });
+
+    const recovery = () =>
+      readMailAttemptRecovery(ctx.db, {
+        ledgerPartyId: party.id,
+        orderMailId: retained!.id,
+        runId: currentRun!.id,
+        source,
+      });
+    expect(await recovery()).toEqual({
+      tool: "purchase_import.prepare",
+      arguments: { action: "prepare", input: { orders: [order] } },
+      decisions,
+    });
+
+    const changed = await attempt(
+      proposal({ products: [null] }, "SYN-201"),
+      "inv-changed",
+    );
+    expect(
+      await recordMailAttempt(ctx.db, currentRun!.id, {
+        ...changed,
+        action: "admit",
+      }),
+    ).toEqual({ kind: "pending" });
+
+    const replay = await attempt(proposal({ products: [null] }), "inv-replay");
+    expect(replay.identity).not.toBe(older.identity);
+    for (const action of ["admit", "complete"] as const)
+      expect(
+        await recordMailAttempt(ctx.db, currentRun!.id, { ...replay, action }),
+      ).toEqual({ kind: "admitted" });
+    // The replay settled its predecessor, so nothing waits and it cost one slot.
+    expect(await recovery()).toBeNull();
+    expect(
+      await readMailAttemptBudget(ctx.db, {
+        ledgerPartyId: party.id,
+        ...mail,
+      }),
+    ).toMatchObject({ primaryCharged: 1, hasPendingCommit: false });
   });
 });

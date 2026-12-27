@@ -1,6 +1,5 @@
 import {
   type AgentImportRunPurpose,
-  EXTRACT_ORDER_TOOL,
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
@@ -175,7 +174,8 @@ const callResult = z.object({
     .optional(),
 });
 
-/** A Cubby MCP call result as the agent's tool output. */
+export type McpCallResult = z.infer<typeof callResult>;
+
 /**
  * The MCP client gives up at 60s by default while the server keeps working, so a
  * long mail search reads as a failure and its Email can end unresolved.
@@ -391,6 +391,7 @@ export async function settleMailAttemptLimit(input: {
  * bytes in memory and leaves only a placeholder in the durable result; the
  * coordinator's `beforeRequest` shows the image to the model.
  */
+/** A Cubby MCP call result as the agent's tool output. */
 export function cubbyToolResult(
   raw: unknown,
   structured = false,
@@ -489,7 +490,7 @@ function harnessRejected(result: WriterResult): boolean {
 }
 
 /** Only the MCP adapter emits this prefix; source text cannot supply a verdict. */
-export function hasWriterVerdict(result: WriterResult): boolean {
+function hasWriterVerdict(result: WriterResult): boolean {
   return (
     result.diagnostics?.some((item) => item.code?.startsWith("cubby:")) ?? false
   );
@@ -542,53 +543,18 @@ export function mailWriterOutcome({
   return "invalid";
 }
 
-const extractionToolOutput = z.object({
-  kind: z.string().optional(),
-  stage: z.enum(["prepare", "commit"]).optional(),
-});
-
-function parseExtractionOutput(value: unknown) {
-  if (typeof value === "string") {
-    try {
-      return extractionToolOutput.safeParse(JSON.parse(value)).data;
-    } catch {
-      return undefined;
-    }
-  }
-  return extractionToolOutput.safeParse(value).data;
-}
-
 /**
- * Classify one `import_extracted_order` or `purchase_import.prepare` result for
- * durable attempt accounting. Pre-flight `incomplete` returns (schema parse,
- * stale claim, unreadable extraction, or unverified `sourceReferences`) never
- * reach a writer, so like a harness refusal they release only this invocation's
- * reservation instead of spending a durable extraction attempt.
+ * Classify one `purchase_import.prepare` result for durable attempt accounting.
+ * A call that the harness, or the server's input format, refused never reached
+ * a writer, so it releases only its own reservation.
  */
 export function mailAttemptOutcome(
-  toolName: string,
-  result: Pick<
-    ToolExecutionResult,
-    "isError" | "diagnostics" | "structuredOutput"
-  >,
+  result: WriterResult,
 ): "complete" | "exempt" | "invalid" | "pending" | "refused" {
-  if (harnessRejected(result)) return "refused";
-  // The server refused the format of Pi's own prepare call before it ran.
-  if (
-    toolName !== EXTRACT_ORDER_TOOL &&
+  return harnessRejected(result) ||
     result.diagnostics?.some((item) => item.code === "cubby:INVALID_INPUT")
-  )
-    return "refused";
-  const structured =
-    toolName === EXTRACT_ORDER_TOOL
-      ? parseExtractionOutput(result.structuredOutput)
-      : undefined;
-  if (structured?.kind === "incomplete") return "refused";
-  const stage =
-    toolName === EXTRACT_ORDER_TOOL
-      ? (structured?.stage ?? "commit")
-      : "prepare";
-  return mailWriterOutcome({ result, stage });
+    ? "refused"
+    : mailWriterOutcome({ result, stage: "prepare" });
 }
 
 // A single Mail preparation already fixes the order. Keep the canonical
@@ -603,9 +569,19 @@ const lineDecisions = z.strictObject({
         .partial({ stableOrderId: true })
         .strict(),
     )
-    .min(1)
     .max(500),
 });
+
+/** One stamped commit, as its attempt fences and replays it. */
+const mailCommit = z.object({
+  input: z.looseObject({ prepareOperationId: z.string() }),
+  _runExecution: z.object({ operationId: z.string(), generation: z.string() }),
+});
+export type MailCommit = z.infer<typeof mailCommit>;
+type PublishMail = (
+  commit: MailCommit,
+  write: () => Promise<McpCallResult>,
+) => Promise<McpCallResult>;
 
 // Discover the same source identity and writable fields checkPreparedSource
 // accepts. The full member schema can exceed the harness result limit.
@@ -618,12 +594,8 @@ function mailPrepareSchema() {
     .partial({ sourceReferences: true })
     .extend({ shipments: z.array(shipmentEvidence).max(50).optional() });
   const fields = z.strictObject({
-    stableOrderId: order.stableOrderId,
-    itemOperationId: order.itemOperationId,
-    extractionRevision: order.extractionRevision,
     source: order.source.extend({ kind: z.literal("mail_message") }).optional(),
     evidenceChecksum: order.evidenceChecksum.optional(),
-    lineIds: order.lineIds,
     vendorId: order.vendorId,
     vendor: order.vendor.unwrap().pick({ name: true }).optional(),
     targetPurchaseId: order.targetPurchaseId,
@@ -650,7 +622,35 @@ function mailPrepareSchema() {
   );
 }
 
-/** Mail preparation also takes the inline quotes `import_extracted_order` takes. */
+/**
+ * Cubby names a preparation's orders and lines from its operation. An identical
+ * call replays its receipt, and a new operation id prepares the order afresh.
+ */
+async function assignOrderIds(args: JsonObject): Promise<JsonObject> {
+  const { input, _runExecution: run } = args;
+  if (!isJsonObject(input) || !Array.isArray(input.orders)) return args;
+  if (!isJsonObject(run)) return args;
+  const operation = await sha256Hex(String(run.operationId));
+  const orders = input.orders.map((order, index) => {
+    if (!isJsonObject(order)) return order;
+    const candidate =
+      isJsonObject(order.extraction) && order.extraction.candidate;
+    const lines = isJsonObject(candidate) ? candidate.lines : undefined;
+    const id = `mail:${operation}:${index + 1}`;
+    return {
+      stableOrderId: id,
+      itemOperationId: id,
+      extractionRevision: "mail-extraction@2",
+      lineIds: Array.isArray(lines)
+        ? lines.map((_, line) => `line-${line + 1}`)
+        : [],
+      ...order,
+    };
+  });
+  return { ...args, input: { ...input, orders } };
+}
+
+/** Mail preparation takes each quote beside its row; the writer stores them apart. */
 function storeMailQuotes(tool: string, args: JsonObject): JsonObject {
   const { input } = args;
   if (tool !== "purchase_import" || args.action !== "prepare") return args;
@@ -678,33 +678,42 @@ function mailCommitSchema() {
   });
 }
 
-// MCP describes member writers. These forms are only for delegated Mail.
-function describeMailWriters(response: z.infer<typeof callResult>) {
+/** The forms of delegated Mail; MCP describes the member writers. */
+const mailWriterForms = () => ({
+  prepare: {
+    description:
+      "Prepare all orders from the claimed Email together. Cubby supplies the source, checksum, Run and every ID. Use the sender-proven Vendor only. Put a verbatim quote on every line (including tax and fees) and payment; only orderId, orderedAt and printedGrandTotal go in sourceReferences. Each quote is one contiguous Email excerpt: never add punctuation, skip lines or join sections. Returns each line's Product candidates, so look up no Products first.",
+    inputSchema: mailPrepareSchema(),
+  },
+  commit: {
+    description:
+      "For one prepared Mail order, supply the preparation's operationId, a default trade for principal lines and one resolution for each line with requiresProductResolution, or resolutions [] when there is none. Cubby binds the order and Run, and claims the next Email after success. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a prepared candidate only when its mailCommitAccepts is true and the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
+    inputSchema: mailCommitSchema(),
+  },
+});
+
+/** The Mail writer forms as instructions, so no Email spends a turn on them. */
+export const mailWriterInstructions = () =>
+  [
+    "## Writer input",
+    `Call \`${CUBBY_MCP_TOOL_PREFIX}purchase_import\` with \`action\` and \`input\`. These are the complete import forms, so do not \`describe\` them.`,
+    ...Object.entries(mailWriterForms()).map(
+      ([action, form]) =>
+        `### ${action}\n\n${form.description}\n\n\`\`\`json\n${JSON.stringify(form.inputSchema)}\n\`\`\``,
+    ),
+  ].join("\n\n");
+
+function describeMailWriters(response: McpCallResult) {
   const data = response.structuredContent;
   if (response.isError || !isJsonObject(data) || !Array.isArray(data.actions))
     return response;
-  let changed = false;
+  const forms = mailWriterForms();
   const actions = data.actions.map((action) => {
     if (!isJsonObject(action)) return action;
-    if (action.action === "prepare") {
-      changed = true;
-      return {
-        ...action,
-        description:
-          "Prepare all orders from the claimed Email together. Use a unique stableOrderId and itemOperationId per order, extractionRevision mail-extraction@2, and one unique lineId per line in order. Omit source and evidenceChecksum: Cubby supplies them from the claim. Use the sender-proven Vendor only. Put a verbatim quote on every line and payment. Cubby supplies the Run and returns each line's Product candidates, so look up no Products first. Commit with purchase_import.commit.",
-        inputSchema: mailPrepareSchema(),
-      };
-    }
-    if (action.action !== "commit") return action;
-    changed = true;
-    return {
-      ...action,
-      description:
-        "For one prepared Mail order, supply the preparation operation ID, a default trade for principal lines and one resolution for each required stableLineId. Cubby binds the order and Run. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a prepared candidate only when its mailCommitAccepts is true and the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
-      inputSchema: mailCommitSchema(),
-    };
+    if (action.action !== "prepare" && action.action !== "commit")
+      return action;
+    return { ...action, ...forms[action.action] };
   });
-  if (!changed) return response;
   // Rebuild both views so the model and the structured result agree.
   return { ...response, content: [], structuredContent: { ...data, actions } };
 }
@@ -720,7 +729,7 @@ const receiptKeys = z.object({
   result: z.object({
     runId: prepared.runId,
     operationId: prepared.operationId,
-    orders: z.tuple([
+    orders: z.array(
       z.object({
         stableOrderId: preparedOrder.stableOrderId,
         source: z.object({
@@ -735,7 +744,7 @@ const receiptKeys = z.object({
           }),
         ),
       }),
-    ]),
+    ),
   }),
 });
 
@@ -802,7 +811,11 @@ async function bindLineDecisions(
     keys.data.result.operationId !== prepareOperationId
   )
     throw Error("Use one completed prepared Mail order from the current Run.");
-  const [order] = keys.data.result.orders;
+  const [order, ...others] = keys.data.result.orders;
+  // Without a decision to bind, several orders need no order ID.
+  if (others.length && !resolutions.length) return { args: stamped };
+  if (!order || others.length)
+    throw Error("Use one completed prepared Mail order from the current Run.");
   if (
     order.source.externalKey !==
       `${claimed.provider ?? "gmail"}:${claimed.mailboxId}:${claimed.messageId}` ||
@@ -822,9 +835,11 @@ async function bindLineDecisions(
       "Supply exactly one decision per required prepared line. Use the full commit form with stableOrderId for other lines.",
     );
   return {
-    runId: keys.data.runId,
-    orderId: order.stableOrderId,
-    operationId: execution.operationId,
+    order: {
+      runId: keys.data.runId,
+      orderId: order.stableOrderId,
+      operationId: execution.operationId,
+    },
     args: {
       ...stamped,
       input: {
@@ -886,6 +901,37 @@ async function continueMail(
   };
 }
 
+/** Fence a well-formed commit. The writer refuses any other by its input. */
+function publishCommit(
+  publish: PublishMail,
+  stamped: JsonObject,
+  write: () => Promise<McpCallResult>,
+) {
+  const commit = mailCommit.safeParse(stamped).data;
+  return commit ? publish(commit, write) : write();
+}
+
+/** A stale preparation replays under its own ID, so its repeat needs another. */
+function withFreshPreparation(
+  result: ToolExecutionResult,
+  prepareOperationId: string,
+): ToolExecutionResult {
+  if (
+    !result.diagnostics?.some(
+      ({ code }) => code === "cubby:PURCHASE_IMPORT_PREPARATION_STALE",
+    )
+  )
+    return result;
+  const again = JSON.stringify({
+    operationId: `again:${prepareOperationId}`.slice(0, 200),
+  });
+  const text = `Nothing was written. Send the same prepare call again with "_runExecution":${again}, then commit the new preparation. This spends no extraction attempt.`;
+  return {
+    ...result,
+    output: [...(result.output ?? []), { type: "text", text }],
+  };
+}
+
 async function commitMailLines(
   api: ToolExecutionApi,
   context: Context,
@@ -893,6 +939,7 @@ async function commitMailLines(
   stamped: JsonObject,
   decisions: z.infer<typeof lineDecisions>,
   currentMail: () => MailAttemptEvidence | undefined,
+  publish: PublishMail,
 ) {
   // Claiming the next Email changes the current source before this parent
   // task completes. Resume its confirmed result without rebinding against
@@ -909,14 +956,16 @@ async function commitMailLines(
     context.abortSignal,
   );
   if (bound.refused) return bound.refused;
-  const response = await invoke(
-    "purchase_import",
-    bound.args,
-    context.abortSignal,
+  const response = await publishCommit(publish, stamped, () =>
+    invoke("purchase_import", bound.args, context.abortSignal),
   );
   const result = cubbyToolResult(response, true);
-  if (result.isError || !confirmedPurchase(bound, response.structuredContent))
-    return result;
+  if (
+    result.isError ||
+    !bound.order ||
+    !confirmedPurchase(bound.order, response.structuredContent)
+  )
+    return withFreshPreparation(result, decisions.prepareOperationId);
   const confirmed = await api.memo(
     key,
     {
@@ -965,6 +1014,24 @@ async function recordRepairRead(
   }
 }
 
+function toolArguments(name: string, raw: unknown) {
+  // pi validated `raw` against the object schema above.
+  if (!isJsonObject(raw))
+    throw new Error(`${name} arguments must be an object`);
+  // Only the initial inspection hook consumes the command receipt.
+  // Scripts and model calls get saved facts without the host preload.
+  if (
+    name === PURCHASE_REPAIR_READ_TOOL &&
+    raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
+    isJsonObject(raw.input) &&
+    (raw.input.includeInitialPage === true || raw.input.scriptPage === true)
+  )
+    throw new Error(
+      "Initial tab preload and script page sizing are reserved for the Run host.",
+    );
+  return raw;
+}
+
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
  * import writers and `purchase_import.mail_resolve` carry the run's
@@ -991,8 +1058,10 @@ export function cubbyMcpExtension(
   /** Where attachment media waits for the next request, outside durable results. */
   images?: Pick<AttachmentImages, "hold">,
   currentMail?: () => MailAttemptEvidence | undefined,
+  /** Runs one Mail commit behind its attempt's fence (`mail-attempts.ts`). */
+  publish: PublishMail = (_commit, write) => write(),
 ): Extension {
-  // import_extracted_order needs its writer receipt even without a Worker Loader.
+  // Mail reads its writer receipts even without a Worker Loader.
   const structured = (name: string) =>
     structuredResults || name === "purchase_import";
   // The private repair catalog is one read tool and one write tool. Their
@@ -1029,22 +1098,8 @@ export function cubbyMcpExtension(
           : tool.name === PURCHASE_REPAIR_READ_TOOL && privateRepair
             ? { outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES } }
             : {}),
-        execute: async (raw, api, context) => {
-          // pi validated `raw` against the object schema above.
-          if (!isJsonObject(raw))
-            throw new Error(`${tool.name} arguments must be an object`);
-          // Only the initial inspection hook consumes the command receipt.
-          // Scripts and model calls get saved facts without the host preload.
-          if (
-            tool.name === PURCHASE_REPAIR_READ_TOOL &&
-            raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
-            isJsonObject(raw.input) &&
-            (raw.input.includeInitialPage === true ||
-              raw.input.scriptPage === true)
-          )
-            throw new Error(
-              "Initial tab preload and script page sizing are reserved for the Run host.",
-            );
+        execute: async (inputArgs, api, context) => {
+          const raw = toolArguments(tool.name, inputArgs);
           let args = raw;
           const task = await api.getTask(api.taskId, context);
           const script = task?.owner
@@ -1108,11 +1163,15 @@ export function cubbyMcpExtension(
           const mail = currentMail && !script;
           if (mail) args = storeMailQuotes(tool.name, args);
           const compact = mail ? compactCommit(tool.name, args) : undefined;
-          const stamped = await stampGeneration(
+          const bound = await stampGeneration(
             compact?.args ?? args,
             () => generationFor?.(api, context),
             runId,
           );
+          const mailWrite =
+            mail && tool.name === "purchase_import" ? args.action : undefined;
+          const stamped =
+            mailWrite === "prepare" ? await assignOrderIds(bound) : bound;
           const mcpStartMs = Date.now();
           if (compact && currentMail && runId)
             return commitMailLines(
@@ -1122,19 +1181,15 @@ export function cubbyMcpExtension(
               stamped,
               compact.input,
               currentMail,
+              publish,
             );
-          const response = await invoke(
-            tool.name,
-            stamped,
-            context.abortSignal,
-          );
+          const write = () => invoke(tool.name, stamped, context.abortSignal);
+          const response = await (mailWrite === "commit"
+            ? publishCommit(publish, stamped, write)
+            : write());
           const mcpEndMs = Date.now();
           const result = cubbyToolResult(
-            mail &&
-              tool.name === "purchase_import" &&
-              args.action === "describe"
-              ? describeMailWriters(response)
-              : response,
+            mailWrite === "describe" ? describeMailWriters(response) : response,
             structured(tool.name),
             script ? false : (images ?? true),
           );
@@ -1172,8 +1227,8 @@ export function cubbyMcpExtension(
             );
           }
           if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
-          // A settled Mail source continues with the next durable claim, as
-          // `import_extracted_order` does, instead of a claim-only model turn.
+          // A settled Mail source continues with the next durable claim, as a
+          // commit does, instead of a claim-only model turn.
           if (!runId || result.isError || tool.name !== "purchase_import")
             return result;
           if (args.action !== "mail_resolve") return result;

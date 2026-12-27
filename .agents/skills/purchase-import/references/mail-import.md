@@ -26,7 +26,8 @@ own what may be linked and written.
 
 - In a claim, `read` is the Email, `known` is what Cubby established and
   `importTool` names the writer. Follow `orderImportHold` when present. With
-  `recovery`, replay its arguments unchanged before any other extraction.
+  `recovery`, send its `arguments` unchanged to `purchase_import` before any
+  other extraction. Then commit, with the `decisions` that its candidates allow.
 - Use `mail_read` only for the Email's missing pages, an attachment that holds the
   order details, or a relevant `known.siblings[].mailRead`. Before you report a
   receipt missing, check the likely confirmations once. If the last page is still
@@ -55,7 +56,8 @@ In `known`:
 
 Import a confirmed order: one that was accepted, paid or fulfilled.
 
-- Prepare all orders of one Email together. If only an attachment proves the
+- `purchase_import.prepare` takes every order of the Email together and writes no
+  money. Then `purchase_import.commit` books it. If only an attachment proves the
   order, leave the Email unresolved.
 - Set `targetPurchaseId` when an `order_id` match with `imported: false` is this
   order. Otherwise send no target, also when a `statement_lump` has the same
@@ -66,9 +68,8 @@ Import a confirmed order: one that was accepted, paid or fulfilled.
   tax, fee, discount or payment to balance them.
 - Named items without prices import now as `unpriced_itemization`. A USD order
   confirmation that prints its order number and item prices, with a final total
-  above their sum, is `needs_review` with reason `open_total`, without
-  `products`. A total below the items, an estimate or a total still open to
-  change waits for the final receipt.
+  above their sum, is `needs_review` with reason `open_total`. A total below the
+  items, an estimate or a total still open to change waits for the final receipt.
 - A zero total that a printed promo code or discount explains is real: import the
   whole order. A zero because a gift card or points paid is not what the order
   cost: wait for the order.
@@ -95,12 +96,13 @@ a match. If a candidate could be the item but is not proven, leave the line
 
 ### Refusals
 
-- `needs_resolution`: commit that preparation. Do not extract again.
-- A refused or incomplete call: correct what the diagnostic names, once. Each
-  original has two extraction submissions.
-- An unknown outcome or `operation_error`: replay the identical input. If it
-  stays unknown, read `purchase_import_read.operation_status`. Never send changed
-  facts before you know the result.
+- A refused `prepare`: correct what the diagnostic names, once. Each original has
+  two extraction submissions.
+- A refused `commit` keeps its preparation. Correct the decision and commit
+  again. Do not extract again.
+- An unknown outcome: replay the identical input. If it stays unknown, read
+  `purchase_import_read.operation_status`. Never send changed facts before you
+  know the result.
 - `MAIL_SOURCE_HELD_BY_RUN`: another Run holds that original. Link the notice if
   its Purchase is proven, otherwise leave it unresolved.
 - `PURCHASER_EVIDENCE_REQUIRED`: with `absent=household_forward` wait for the

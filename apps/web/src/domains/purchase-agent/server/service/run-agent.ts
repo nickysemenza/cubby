@@ -8,17 +8,11 @@ import {
   type ContextBreakdown,
 } from "@cubby/schemas/context-breakdown";
 import {
-  extractedMailOrderInput,
-  extractionProposalIdentity,
-} from "@cubby/schemas/extracted-order";
-import {
   agentImportRunPurpose,
   ESCALATE_TOOL,
-  EXTRACT_ORDER_TOOL,
   importRunAgentIdentity,
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
-import { preparePurchaseImportInput } from "@cubby/schemas/purchase-import";
 import {
   runProgressStamp,
   type RunProgressStamp,
@@ -30,7 +24,6 @@ import {
   storedChatModelSchema,
   type SupportedChatModel,
 } from "@cubby/schemas/values/ai/models";
-import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   BACKGROUND_CONTEXT,
   type Context,
@@ -92,7 +85,6 @@ import {
 import {
   cubbyMcpExtension,
   loadPurchaseRepairMcpContext,
-  mailAttemptOutcome,
   settleMailAttemptLimit,
   runMcpClient,
 } from "./cubby-mcp";
@@ -109,10 +101,6 @@ import {
   type CoordinatorEscalation,
   type EscalationRequest,
 } from "./escalation";
-import {
-  importExtractedOrderTool,
-  repairedExtraction,
-} from "./import-order-tool";
 import { workflowForRun } from "./import-run-workflows";
 import { initialMailEvidence, withInitialMail } from "./initial-mail";
 import {
@@ -121,8 +109,7 @@ import {
   type MailAttemptEvidence,
   mailAttempts,
   mailClaimTools,
-  OTHER_MAIL,
-  withClaimedMail,
+  mailExtraction,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
@@ -983,8 +970,7 @@ export class PurchaseImportRunAgent
       generation: string,
     ) => {
       const key = mailRequestKey(source);
-      // Malformed-call accounting and tool admission can flag the same source.
-      // Reuse a confirmed settlement when the next request consumes that flag.
+      // The attempt and request limits can both reach the same source.
       const settlement =
         this.readState(key) === "settled"
           ? { kind: "settled" as const }
@@ -1033,14 +1019,15 @@ export class PurchaseImportRunAgent
           generation,
         ),
     });
+    const recordAttempt: RunServices["mailAttempt"] = (attempt) =>
+      this.services().mailAttempt(attempt);
     const reserveExtraction = async (
-      made: Pick<
+      call: Pick<
         import("@earendil-works/pi-ai").ToolCall,
         "id" | "name" | "arguments"
       >,
       api: Pick<ToolExecutionApi, "taskId">,
       context: Context,
-      accountingOnly = false,
     ) => {
       if (!attempts) return;
       const source = attempts.source();
@@ -1049,40 +1036,25 @@ export class PurchaseImportRunAgent
         return {
           block: "Claim current trusted Email evidence before extracting.",
         };
-      // A route handoff is not a failed extraction. Apply this before both
-      // malformed-call accounting and writer admission so exception repair keeps its budget.
-      const extractionBlock = attempts.extractionBlock(made.name);
+      const extractionBlock = attempts.extractionBlock(call);
       if (extractionBlock) return { block: extractionBlock };
-      const call = withClaimedMail(repairedExtraction(made), source);
-      if (!call) return { block: OTHER_MAIL };
-      this.writeState(`mail-attempt-source:${call.id}`, JSON.stringify(source));
-      const stage = escalation.escalated() ? "escalation" : "primary";
-      const identity = await extractionIdentity(call);
-      const proposal =
-        call.name === EXTRACT_ORDER_TOOL
-          ? extractedMailOrderInput.safeParse(call.arguments)
-          : undefined;
-      const proposalJson = proposal?.success
-        ? JSON.stringify(proposal.data)
-        : undefined;
-      const admitted = await this.services().mailAttempt({
+      const attempt = {
         source: { ...source, evidenceVersion: source.evidenceVersion },
         generation,
-        identity,
+        ...(await mailExtraction(call, source)),
         invocation: call.id,
-        publicationPossible: validExtraction(call),
-        proposal:
-          proposalJson === undefined
-            ? undefined
-            : z.record(z.string(), z.json()).parse(JSON.parse(proposalJson)),
-        stage,
-        action: "admit",
-      });
+        stage: escalation.escalated()
+          ? ("escalation" as const)
+          : ("primary" as const),
+        action: "admit" as const,
+      };
+      attempts.reserve(call, attempt);
+      const admitted = await recordAttempt(attempt);
       if (admitted.kind === "admitted") return;
       if (admitted.kind === "pending")
         return {
           block:
-            "An earlier write outcome is pending. Claim the Email to recover its retained proposal, then replay its exact tool and arguments before changing extraction.",
+            "An earlier write outcome is pending. Claim the Email to recover its retained proposal, then replay its exact arguments before changing extraction.",
         };
       // A Luna coordinator settled exhausted Emails without ever asking its
       // escalation question (2026-11-11). Offer that question once per Email
@@ -1090,7 +1062,6 @@ export class PurchaseImportRunAgent
       if (escalation.active && !escalation.escalated()) {
         const offered = `mail-attempt-escalation-offered:${source.mailboxId}:${source.messageId}:${source.checksum}`;
         if (!this.readState(offered)) {
-          if (accountingOnly) return;
           this.writeState(offered, "1");
           return {
             block:
@@ -1098,11 +1069,6 @@ export class PurchaseImportRunAgent
           };
         }
       }
-      if (accountingOnly) {
-        this.writeState("mail-attempt-limit-pending", JSON.stringify(source));
-        return;
-      }
-
       const settlement = await settleMailSource(source, generation);
       if (settlement.kind === "refused")
         return {
@@ -1120,30 +1086,25 @@ export class PurchaseImportRunAgent
       defineExtension({
         name: "cubby.run",
         ...(purpose === "photo_inventory" ? { tasks: [EndPhotoRun] } : {}),
-        tools: [
-          ...runAgentTools(
-            () => this.services(),
-            (api, context) => this.toolProgressStamp(api, context),
-            purpose,
-            (error) => this.report(error),
-            async (request, api, context) =>
-              escalation.escalate(
-                request,
-                String(api.taskId),
-                await this.toolGeneration(api, context),
-              ),
-            async (request, api, context) =>
-              webResearch.research(
-                request,
-                String(api.taskId),
-                await this.toolGeneration(api, context),
-              ),
-            attempts ? () => attempts.source() : undefined,
-          ),
-          ...(attempts
-            ? [importExtractedOrderTool(runId, attempts.ordinaryEvidence)]
-            : []),
-        ].filter(
+        tools: runAgentTools(
+          () => this.services(),
+          (api, context) => this.toolProgressStamp(api, context),
+          purpose,
+          (error) => this.report(error),
+          async (request, api, context) =>
+            escalation.escalate(
+              request,
+              String(api.taskId),
+              await this.toolGeneration(api, context),
+            ),
+          async (request, api, context) =>
+            webResearch.research(
+              request,
+              String(api.taskId),
+              await this.toolGeneration(api, context),
+            ),
+          attempts ? () => attempts.source() : undefined,
+        ).filter(
           (tool) =>
             agentTools.has(tool.name) &&
             (tool.name !== ESCALATE_TOOL || escalation.active),
@@ -1189,44 +1150,17 @@ export class PurchaseImportRunAgent
                       !call.parent &&
                       isMailExtractionCall(call)
                     ) {
-                      const savedSource = this.readState(
-                        `mail-attempt-source:${call.id}`,
-                      );
-                      const source = savedSource
-                        ? z
-                            .object({
-                              provider: z.string().optional(),
-                              mailboxId: z.string(),
-                              messageId: z.string(),
-                              checksum: z.string(),
-                              evidenceVersion: z.string(),
-                            })
-                            .parse(JSON.parse(savedSource))
-                        : undefined;
                       const generation = await this.toolGeneration(
                         api,
                         context,
                       );
-                      if (source?.evidenceVersion && generation) {
-                        const action = mailAttemptOutcome(call.name, result);
-                        const claimedCall =
-                          withClaimedMail(repairedExtraction(call), source) ??
-                          call;
-                        await this.services().mailAttempt({
-                          source: {
-                            ...source,
-                            evidenceVersion: source.evidenceVersion,
-                          },
+                      if (generation)
+                        await attempts.settlePreparation(
+                          call,
+                          result,
                           generation,
-                          identity: await extractionIdentity(claimedCall),
-                          invocation: call.id,
-                          publicationPossible: validExtraction(claimedCall),
-                          stage: escalation.escalated()
-                            ? "escalation"
-                            : "primary",
-                          action,
-                        });
-                      }
+                          recordAttempt,
+                        );
                     }
                     if (attempts && call.name === CLAIM_IMPORT_WORK_TOOL) {
                       const text = result.output?.find(
@@ -1266,20 +1200,16 @@ export class PurchaseImportRunAgent
                             .filter((tool) => tool.deferred)
                             .map((tool) => tool.name),
                         );
-                        const ordinary =
-                          attempts.ordinaryEvidence() !== undefined;
                         await conversation.commit(async (tx) => {
                           const state = await tx.doc(
                             AgentDoc,
                             api.conversationId,
                           );
-                          // Pi validates arguments before the writer guard. Only
-                          // advertise the ordinary writer for a complete claim.
-                          state.modelTools = mailClaimTools(
-                            state.modelTools,
-                            loaded,
-                            ordinary,
-                          );
+                          if (state.modelTools)
+                            state.modelTools = mailClaimTools(
+                              state.modelTools,
+                              loaded,
+                            );
                         }, context);
                       }
                     }
@@ -1390,26 +1320,9 @@ export class PurchaseImportRunAgent
                     })
                   : undefined;
               let settlementRefusal: string | undefined;
-              let attemptLimitSettled = false;
-              const exhausted = this.readState("mail-attempt-limit-pending");
-              if (attempts && exhausted) {
-                const source = z
-                  .object({
-                    mailboxId: z.string(),
-                    messageId: z.string(),
-                    checksum: z.string(),
-                    evidenceVersion: z.string().optional(),
-                  })
-                  .parse(JSON.parse(exhausted));
-                const settlement = await settleMailSource(source, generation);
-                if (settlement.kind === "refused")
-                  settlementRefusal = settlement.diagnostic;
-                else attemptLimitSettled = true;
-                this.writeState("mail-attempt-limit-pending", "");
-              }
               let requestLimitSettled = false;
               const current = attempts?.source();
-              if (current && !settlementRefusal) {
+              if (current) {
                 // Attempt budgets only count writer submissions; a model that
                 // keeps re-claiming or retrying blocked calls never spends one.
                 const key = mailRequestKey(current);
@@ -1453,10 +1366,6 @@ export class PurchaseImportRunAgent
                 });
               this.attachmentImages.retain(messages);
               const settlementNotices: string[] = [];
-              if (attemptLimitSettled)
-                settlementNotices.push(
-                  "This Email reached its durable extraction attempt limit and was settled unresolved for review. Claim the next Email; do not work on this source again.",
-                );
               if (settlementRefusal)
                 settlementNotices.push(
                   `Automatic exhaustion settlement was refused: ${settlementRefusal}. Re-claim the current evidence and resolve the supported gap through mail_resolve; do not retry extraction for this unchanged source.`,
@@ -1482,26 +1391,13 @@ export class PurchaseImportRunAgent
                 };
               return { messages };
             },
-            afterResponse: async (message, api, context) => {
+            afterResponse: async (message) => {
               checkpoint("model.response", { parts: message.content.length });
               await this.afterResponse(message, checkpoint);
               checkpoint("model.recorded");
-              // ToolTask validates before beforeTool. Count malformed model
-              // submissions here too, but not transient failed generations.
-              if (attempts && message.stopReason === "toolUse") {
-                for (const part of message.content) {
+              if (attempts && message.stopReason === "toolUse")
+                for (const part of message.content)
                   if (part.type === "toolCall") attempts.bindCall(part);
-                  if (part.type === "toolCall" && isMailExtractionCall(part)) {
-                    try {
-                      await reserveExtraction(part, api, context, true);
-                    } catch (error) {
-                      // ToolTask repeats admission before any writer. Accounting
-                      // failure cannot authorize a write or strand the generation.
-                      this.report(error);
-                    }
-                  }
-                }
-              }
             },
             onYield: (_answer, api, context) =>
               purpose === "mail_import"
@@ -1586,6 +1482,8 @@ export class PurchaseImportRunAgent
           : undefined,
         this.attachmentImages,
         attempts?.source,
+        attempts &&
+          ((commit, write) => attempts.publish(commit, write, recordAttempt)),
       ),
     );
     this.registry.install(createToolSearchExtension());
@@ -2162,55 +2060,3 @@ const eventStream = (body: ReadableStream<Uint8Array>) =>
       "cache-control": "no-store",
     },
   });
-
-// The writer owns envelope and cross-order validation. Identity only needs the
-// extraction facts; Zod cannot omit fields from the refined writer schema.
-const preparationFacts = z.object({
-  orders: preparePurchaseImportInput.shape.orders,
-});
-
-function validExtraction(
-  call: Pick<import("@earendil-works/pi-ai").ToolCall, "name" | "arguments">,
-) {
-  return call.name === EXTRACT_ORDER_TOOL
-    ? extractedMailOrderInput.safeParse(call.arguments).success
-    : preparationFacts.safeParse(call.arguments.input).success;
-}
-
-// A free-text explanation does not change what a write publishes. Hashing it
-// made every reworded replay a changed extraction, which a pending attempt
-// blocks forever (2026-11-11).
-type ExtractionOutcome = z.output<
-  typeof preparePurchaseImportInput.shape.orders.element.shape.extraction
->;
-const extractionFacts = (extraction: ExtractionOutcome) =>
-  Object.fromEntries(
-    Object.entries(extraction).filter(([key]) => key !== "detail"),
-  );
-
-async function extractionIdentity(
-  call: Pick<
-    import("@earendil-works/pi-ai").ToolCall,
-    "id" | "name" | "arguments"
-  >,
-) {
-  const parsed = extractedMailOrderInput.safeParse(call.arguments);
-  if (parsed.success) return extractionProposalIdentity(parsed.data);
-  const prepared = preparationFacts.safeParse(call.arguments.input);
-  if (prepared.success)
-    return sha256Hex(
-      JSON.stringify(
-        prepared.data.orders.map((order) => ({
-          source: order.source,
-          evidenceChecksum: order.evidenceChecksum,
-          vendorId: order.vendorId,
-          vendor: order.vendor,
-          targetPurchaseId: order.targetPurchaseId,
-          distinctFromPurchases: order.distinctFromPurchases,
-          extraction: extractionFacts(order.extraction),
-        })),
-      ),
-    );
-  // Repeated malformed submissions consume distinct slots.
-  return call.id;
-}

@@ -176,8 +176,6 @@ describe("agent tool catalog", () => {
       "purchaser",
       "unpriced_itemization",
       "open_total",
-      "needs_resolution",
-      "operation_error",
       "MAIL_SOURCE_HELD_BY_RUN",
       "PURCHASER_EVIDENCE_REQUIRED",
     ])

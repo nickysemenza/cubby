@@ -1,4 +1,3 @@
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 /** Failure: the cap measurement skips an original attachment's descriptor
  * while the adapter re-emits it as text, so a long filename pushes the
@@ -242,34 +241,19 @@ describe("cubbyToolResult Email reads", () => {
     }
   });
 
-  it("releases pre-flight incomplete import_extracted_order returns without spending an attempt", () => {
-    expect(
-      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-        isError: false,
-        structuredOutput: {
-          kind: "incomplete",
-          reason: "Source references must quote the current retained Email.",
-        },
-      }),
-    ).toBe("refused");
-    expect(
-      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-        isError: false,
-        structuredOutput: JSON.stringify({
-          kind: "incomplete",
-          reason: "Serialized incomplete result",
+  it("releases a preparation the harness refused without spending an attempt", () => {
+    for (const code of ["blocked", "invalid_arguments", "tool_unavailable"])
+      expect(
+        mailAttemptOutcome({
+          isError: true,
+          diagnostics: [
+            { severity: "error", code, message: "Synthetic harness refusal" },
+          ],
         }),
-      }),
-    ).toBe("refused");
+      ).toBe("refused");
     expect(
-      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+      mailAttemptOutcome({
         isError: true,
-        structuredOutput: {
-          kind: "operation_error",
-          stage: "prepare",
-          operationId: "op-1",
-          diagnostic: "Synthetic AI Gateway outage",
-        },
         diagnostics: [
           {
             severity: "error",
@@ -279,22 +263,7 @@ describe("cubbyToolResult Email reads", () => {
         ],
       }),
     ).toBe("exempt");
-    expect(
-      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-        isError: false,
-        structuredOutput: {
-          kind: "commit_result",
-        },
-      }),
-    ).toBe("complete");
-    expect(
-      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-        isError: false,
-        structuredOutput: {
-          kind: "needs_resolution",
-        },
-      }),
-    ).toBe("complete");
+    expect(mailAttemptOutcome({ isError: false })).toBe("complete");
   });
 
   it("releases a prepare call the server refuses for its input format", () => {
@@ -306,26 +275,15 @@ describe("cubbyToolResult Email reads", () => {
           _meta: { "cubby/error": { message: "Synthetic refusal", reason } },
         }),
       });
-    const prepare = "mcp__cubby__purchase_import";
-    expect(mailAttemptOutcome(prepare, refused("INVALID_INPUT"))).toBe(
-      "refused",
-    );
+    expect(mailAttemptOutcome(refused("INVALID_INPUT"))).toBe("refused");
     for (const reason of [
       "CONSTRAINT_VIOLATION",
       "MACHINERY_DECISION_NOT_OFFERED",
       "UNKNOWN_ERROR",
     ])
-      expect(mailAttemptOutcome(prepare, refused(reason))).toBe("invalid");
+      expect(mailAttemptOutcome(refused(reason))).toBe("invalid");
     // The Email's text cannot release an attempt.
-    expect(mailAttemptOutcome(prepare, refused())).toBe("exempt");
-    // This tool writes the nested prepare itself, so its format is not Pi's.
-    for (const stage of ["prepare", "commit"])
-      expect(
-        mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-          ...refused("INVALID_INPUT"),
-          structuredOutput: { kind: "writer_refusal", stage },
-        }),
-      ).toBe("invalid");
+    expect(mailAttemptOutcome(refused())).toBe("exempt");
   });
 
   it("keeps an attachment read's agent text under the cap", () => {
@@ -478,6 +436,13 @@ describe("Mail decisions on one prepared order", () => {
     outcome = "updated",
     resultRun = "RUN-2222",
     readError = false,
+    {
+      refusal,
+      publish,
+    }: {
+      refusal?: string;
+      publish?: Parameters<typeof cubbyMcpExtension>[8];
+    } = {},
   ) {
     const calls: unknown[] = [];
     const next = vi.fn(async () =>
@@ -515,6 +480,14 @@ describe("Mail decisions on one prepared order", () => {
                 message: "Temporary receipt failure",
                 code: "SERVICE_UNAVAILABLE",
               },
+            },
+          };
+        if (refusal && name === "purchase_import")
+          return {
+            content: [{ type: "text", text: "Synthetic refusal" }],
+            isError: true,
+            _meta: {
+              "cubby/error": { message: "Synthetic refusal", reason: refusal },
             },
           };
         const runId = "RUN-2222";
@@ -559,6 +532,7 @@ describe("Mail decisions on one prepared order", () => {
         messageId,
         checksum: "a".repeat(64),
       }),
+      publish,
     );
     const tool = extension.tools?.[0];
     if (!tool) throw Error("Missing purchase_import");
@@ -629,12 +603,8 @@ describe("Mail decisions on one prepared order", () => {
       action.inputSchema,
     );
     const first = {
-      stableOrderId: "garden",
-      itemOperationId: "item-1",
-      extractionRevision: "mail-extraction@2",
       source: order.source,
       evidenceChecksum: order.source.checksum,
-      lineIds: [],
       extraction: {
         status: "needs_review",
         reason: "missing_total",
@@ -650,14 +620,11 @@ describe("Mail decisions on one prepared order", () => {
         },
       },
     };
-    expect(
-      validate({
-        orders: [
-          first,
-          { ...first, stableOrderId: "pond", itemOperationId: "item-2" },
-        ],
-      }),
-    ).toBe(true);
+    expect(validate({ orders: [first, first] })).toBe(true);
+    // Cubby assigns every ID, so the form does not ask Pi for one.
+    expect(validate({ orders: [{ ...first, lineIds: [] }] })).toBe(false);
+    for (const id of ["stableOrderId", "itemOperationId", "lineIds"])
+      expect(text).not.toContain(id);
     expect(
       validate({
         orders: [
@@ -704,6 +671,77 @@ describe("Mail decisions on one prepared order", () => {
       validate({ orders: [quoted({ ...line, quote: "Clay pot $4.00" })] }),
     ).toBe(true);
     expect(validate({ orders: [quoted(line)] })).toBe(false);
+  });
+
+  it("assigns order and line IDs that replay with the call and change with a new operation", async () => {
+    const sent = async (
+      orders: object[],
+      operationId?: string,
+      mail = true,
+    ) => {
+      const invoke = vi.fn(async (_name: string, _args: unknown) => ({
+        content: [],
+        structuredContent: {},
+      }));
+      const tool = cubbyMcpExtension(
+        [
+          {
+            name: "purchase_import",
+            description: "Synthetic order",
+            inputSchema: { type: "object" },
+          },
+        ],
+        invoke,
+        async () => "generation",
+        "current-run",
+        true,
+        undefined,
+        undefined,
+        mail ? () => undefined : undefined,
+      ).tools![0]!;
+      await tool.execute(
+        z.record(z.string(), z.json()).parse({
+          action: "prepare",
+          input: { orders },
+          ...(operationId && { _runExecution: { operationId } }),
+        }),
+        fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+        BACKGROUND_CONTEXT,
+      );
+      return z
+        .object({
+          input: z.object({ orders: z.array(z.record(z.string(), z.json())) }),
+        })
+        .parse(invoke.mock.calls[0]?.[1]).input.orders;
+    };
+    const pot = { title: "Clay pot", amount: 4 };
+    const two = { extraction: { candidate: { lines: [pot, pot] } } };
+    const orders = [two, { extraction: { status: "unreadable" } }];
+    const first = await sent(orders);
+    expect(first).toEqual([
+      {
+        ...two,
+        stableOrderId: expect.stringMatching(/^mail:[a-f0-9]{64}:1$/),
+        itemOperationId: first[0]?.stableOrderId,
+        extractionRevision: "mail-extraction@2",
+        lineIds: ["line-1", "line-2"],
+      },
+      {
+        ...orders[1],
+        stableOrderId: expect.stringMatching(/^mail:[a-f0-9]{64}:2$/),
+        itemOperationId: first[1]?.stableOrderId,
+        extractionRevision: "mail-extraction@2",
+        lineIds: [],
+      },
+    ]);
+    expect(await sent(orders)).toEqual(first);
+    // A stale preparation is made again under another operation ID.
+    const again = await sent(orders, "again:prepare-1");
+    expect(again.map((row) => row.lineIds)).toEqual(
+      first.map((row) => row.lineIds),
+    );
+    expect(again[0]?.stableOrderId).not.toBe(first[0]?.stableOrderId);
+    expect(await sent(orders, undefined, false)).toEqual(orders);
   });
 
   it("sends inline quotes to the preparation writer in the stored form", async () => {
@@ -1009,6 +1047,85 @@ describe("Mail decisions on one prepared order", () => {
       expect(calls).toHaveLength(1);
       expect(next).not.toHaveBeenCalled();
     }
+  });
+  it("commits one order without decisions and claims the next Email", async () => {
+    const lines = order.lines.map((line) => ({
+      ...line,
+      requiresProductResolution: false,
+    }));
+    const { calls, next, commit } = peer([{ ...order, lines }]);
+    const empty = { ...input, resolutions: [] };
+    expect((await commit(empty)).control).toMatchObject({ terminate: true });
+    expect(calls[1]).toMatchObject({
+      name: "purchase_import",
+      args: { action: "commit", input: empty },
+    });
+    expect(next).toHaveBeenCalledOnce();
+    const undecided = peer();
+    await expect(undecided.commit(empty)).rejects.toThrow("prepared");
+    expect(undecided.calls).toHaveLength(1);
+  });
+  it("sends several orders without decisions to the canonical writer", async () => {
+    const { calls, next, commit } = peer([order, order]);
+    const empty = { ...input, resolutions: [] };
+    await commit(empty);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({
+      name: "purchase_import",
+      args: { action: "commit", input: empty },
+    });
+    expect(next).not.toHaveBeenCalled();
+  });
+  it("fences each commit by the arguments the model can replay", async () => {
+    const fenced: unknown[] = [];
+    const publish: NonNullable<
+      Parameters<typeof cubbyMcpExtension>[8]
+    > = async (commit, write) => {
+      fenced.push(commit);
+      return write();
+    };
+    const options = { publish };
+    const bound = peer([order], "updated", "RUN-2222", false, options);
+    await bound.commit();
+    const explicit = {
+      ...input,
+      resolutions: input.resolutions.map((row) => ({
+        ...row,
+        stableOrderId: order.stableOrderId,
+      })),
+    };
+    await bound.commit(explicit);
+    expect(fenced).toMatchObject([
+      { input, _runExecution: { generation: "current-generation" } },
+      { input: explicit, _runExecution: { generation: "current-generation" } },
+    ]);
+    // A receipt that cannot be read never reached the writer.
+    const unread = peer([order], "updated", "RUN-2222", true, options);
+    await unread.commit();
+    expect(fenced).toHaveLength(2);
+    // A fence that refuses keeps the writer and the next claim untouched.
+    const held = peer([order], "updated", "RUN-2222", false, {
+      publish: async () => {
+        throw Error("Synthetic unknown outcome");
+      },
+    });
+    await expect(held.commit()).rejects.toThrow("Synthetic unknown outcome");
+    expect(held.calls).toHaveLength(1);
+    expect(held.next).not.toHaveBeenCalled();
+  });
+  it("tells the model how to prepare again after a stale commit", async () => {
+    const run = async (refusal: string) => {
+      const { commit, next } = peer([order], "updated", "RUN-2222", false, {
+        refusal,
+      });
+      const result = await commit();
+      expect(result.isError).toBe(true);
+      expect(next).not.toHaveBeenCalled();
+      return JSON.stringify(result.output);
+    };
+    const stale = await run("PURCHASE_IMPORT_PREPARATION_STALE");
+    expect(stale).toContain("again:prepare-1");
+    expect(await run("CONSTRAINT_VIOLATION")).not.toContain("again:");
   });
 });
 

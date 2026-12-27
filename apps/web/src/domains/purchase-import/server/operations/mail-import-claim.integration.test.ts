@@ -1,10 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
-import {
-  coordinatorModelFor,
-  EXTRACT_ORDER_TOOL,
-} from "@cubby/schemas/import-run-agent";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
   importExtractionOutcome,
@@ -2078,9 +2075,17 @@ describe("Mail import claim", () => {
         identity: "changed",
       }),
     ).toEqual({ kind: "pending" });
+    const recovery = {
+      tool: "purchase_import.prepare",
+      arguments: {
+        action: "prepare",
+        input: { orders: [{ extraction: request.proposal.extraction }] },
+      },
+      decisions: { products: request.proposal.products },
+    };
     // The live owner's claim carries its own pending proposal for exact replay.
     expect(await claimMailImportWork(ctx.db, first.owner.id)).toMatchObject({
-      recovery: { tool: "import_extracted_order", arguments: request.proposal },
+      recovery,
     });
     await recordMailAttempt(ctx.db, first.owner.id, {
       ...request,
@@ -2132,10 +2137,7 @@ describe("Mail import claim", () => {
       .where(eq(run.id, first.owner.id));
     expect(await claimMailImportWork(ctx.db, successor.owner.id)).toMatchObject(
       {
-        recovery: {
-          tool: "import_extracted_order",
-          arguments: request.proposal,
-        },
+        recovery,
       },
     );
     expect(
@@ -2421,12 +2423,15 @@ describe("Mail import claim", () => {
     expect(await recordMailAttempt(ctx.db, owner.id, badRefsCall)).toEqual({
       kind: "admitted",
     });
-    const incompleteAction = mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-      isError: false,
-      structuredOutput: {
-        kind: "incomplete",
-        reason: "Source references must quote the current retained Email.",
-      },
+    const incompleteAction = mailAttemptOutcome({
+      isError: true,
+      diagnostics: [
+        {
+          severity: "error",
+          code: "cubby:INVALID_INPUT",
+          message: "Source references must quote the current retained Email.",
+        },
+      ],
     });
     expect(incompleteAction).toBe("refused");
     await recordMailAttempt(ctx.db, owner.id, {
@@ -2476,10 +2481,7 @@ describe("Mail import claim", () => {
       content: [],
       _meta: { "cubby/error": describeToolError(gatewayFailure) },
     });
-    const outageAction = mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
-      ...outageResult,
-      structuredOutput: { kind: "operation_error", stage: "prepare" },
-    });
+    const outageAction = mailAttemptOutcome(outageResult);
     expect(outageAction).toBe("exempt");
     await recordMailAttempt(ctx.db, owner.id, {
       ...outageCall,

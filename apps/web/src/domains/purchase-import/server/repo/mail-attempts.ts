@@ -3,14 +3,22 @@ import {
   extractionProposalIdentity,
 } from "@cubby/schemas/extracted-order";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import {
   mailAttemptInput,
   mailAttemptResult,
 } from "@cubby/schemas/purchase-agent-services";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { RETAINED_MAIL_PROVIDERS } from "~/domains/mail/server/repo/retained-mail";
@@ -109,10 +117,14 @@ export async function recordMailAttempt(
     const hasCanonicalProposal =
       proposal.success &&
       (await extractionProposalIdentity(proposal.data)) === input.identity;
+    // Product decisions belong to the commit. A proposal retained with them is
+    // the same extraction.
+    const facts = (value: SQL) =>
+      sql`((${value}) #- '{extraction,detail}' #- '{products}' #- '{defaultTrade}' #- '{defaultProjectId}' #- '{defaultOutingId}')`;
     const matchesAttempt = hasCanonicalProposal
       ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
-          ((${runOperation.result}->'proposal') #- '{extraction,detail}') =
-          (${JSON.stringify(input.proposal)}::jsonb #- '{extraction,detail}'))`
+          ${facts(sql`${runOperation.result}->'proposal'`)} =
+          ${facts(sql`${JSON.stringify(input.proposal)}::jsonb`)})`
       : sql`${runOperation.result}->>'identity' = ${input.identity}`;
     if (input.action !== "admit") {
       const aliases = await tx
@@ -190,6 +202,7 @@ export async function recordMailAttempt(
       const receipt = attemptReceipt.parse(row.result);
       return {
         ...receipt,
+        recordedIdentity: receipt.identity,
         identity: row.sameAttempt ? input.identity : receipt.identity,
         operationId: row.operationId,
         ownerRunId: row.runId,
@@ -256,6 +269,15 @@ export async function recordMailAttempt(
     );
     if (!replay && charged.size >= STAGE_SLOTS[input.stage])
       return mailAttemptResult.parse({ kind: "exhausted" });
+    // A replay keeps the identity its predecessor recorded, so its outcome also
+    // settles the predecessor's pending receipt wherever receipts are compared.
+    const admitted = {
+      ...input,
+      identity: replay?.recordedIdentity ?? input.identity,
+      charged: true,
+      pending: input.publicationPossible,
+      ...(replay ? { replayedFromRunId: replay.ownerRunId } : {}),
+    };
     const prior = saved.find(
       (row) =>
         row.identity === input.identity &&
@@ -266,12 +288,7 @@ export async function recordMailAttempt(
       await setOperationResult(
         tx,
         { runId, operationId: prior.operationId },
-        {
-          ...input,
-          charged: true,
-          pending: input.publicationPossible,
-          ...(replay ? { replayedFromRunId: replay.ownerRunId } : {}),
-        },
+        admitted,
       );
       return mailAttemptResult.parse({ kind: "admitted" });
     }
@@ -281,22 +298,18 @@ export async function recordMailAttempt(
       kind: "mail_extraction_attempt",
       inputFingerprint: await sha256Hex(JSON.stringify(input)),
       state: "completed",
-      result: {
-        ...input,
-        charged: true,
-        pending: input.publicationPossible,
-        ...(replay ? { replayedFromRunId: replay.ownerRunId } : {}),
-      },
+      result: admitted,
     });
     return mailAttemptResult.parse({ kind: "admitted" });
   });
 }
 
 /**
- * The exact proposal a claim returns for receipt recovery: a fenced owner's, or
- * the claiming Run's own. Its own pending attempt blocks every changed
- * extraction, and the coordinator's trimmed context no longer holds the
- * arguments, so withholding it re-claimed one Email in a loop (2026-11-11).
+ * The exact proposal a claim returns for receipt recovery, as the prepare call
+ * that replays it: a fenced owner's, or the claiming Run's own. Its own pending
+ * attempt blocks every changed extraction, and the coordinator's trimmed context
+ * no longer holds the arguments, so withholding it re-claimed one Email in a
+ * loop (2026-11-11). `decisions` are the ones an older proposal retained.
  */
 export async function readMailAttemptRecovery(
   db: Database,
@@ -306,10 +319,7 @@ export async function readMailAttemptRecovery(
     runId: RunId;
     source: z.infer<typeof mailAttemptInput.shape.source>;
   },
-): Promise<{
-  tool: typeof EXTRACT_ORDER_TOOL;
-  arguments: NonNullable<z.infer<typeof mailAttemptInput.shape.proposal>>;
-} | null> {
+) {
   const messageHash = sql`md5(${input.source.messageId}::text)`;
   const [attempt] = await getDb(db)
     .select({ result: runOperation.result })
@@ -350,7 +360,21 @@ export async function readMailAttemptRecovery(
     z.object({ proposal: z.unknown() }).safeParse(attempt?.result).data
       ?.proposal,
   ).data;
-  return proposal ? { tool: EXTRACT_ORDER_TOOL, arguments: proposal } : null;
+  if (!proposal) return null;
+  // The host supplies the source of every prepare call from the claim.
+  const {
+    source: _source,
+    products,
+    defaultTrade,
+    defaultProjectId: _project,
+    defaultOutingId,
+    ...order
+  } = proposal;
+  return {
+    tool: "purchase_import.prepare" as const,
+    arguments: { action: "prepare", input: { orders: [order] } },
+    decisions: { products, defaultTrade, defaultOutingId },
+  };
 }
 
 /**

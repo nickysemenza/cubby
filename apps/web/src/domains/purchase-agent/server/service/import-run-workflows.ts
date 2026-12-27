@@ -24,6 +24,8 @@ import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
 import mailImportWorkflow from "cubby/agent-skills/purchase-import/references/mail-import.md?raw";
 
+import { mailWriterInstructions } from "./cubby-mcp";
+
 /**
  * Said only to a primary that can escalate (`escalation.ts`), so a Run
  * without an escalation model keeps its instructions and prompt cache.
@@ -303,6 +305,7 @@ export function workflowForRun(
     instructions: [
       mailImportWorkflow,
       extractionRules,
+      mailWriterInstructions(),
       ...(options.escalation ? [ESCALATION_INSTRUCTIONS] : []),
     ].join("\n\n"),
   };

@@ -193,8 +193,8 @@ function scriptedModel(calls,routing,turns,retry){
       const body=JSON.parse(req.request.body)
       const tools=[...(body.tools??[]),...(body.input??[]).flatMap(item=>item.tools??[])]
       const names=new Set(tools.map(tool=>tool.name))
-      if(!names.has('mcp__cubby__purchase_import')||names.has('import_extracted_order')!==(i>=3))
-        throw Error('Incorrect import tools after synthetic Email claim '+(i-1))
+      if(!names.has('mcp__cubby__purchase_import'))
+        throw Error('Missing import tool after synthetic Email claim '+(i-1))
     }
     const refusal=retry&&i%8>=3&&i%8<=5
     if(retry&&i%8>=4&&i%8<=6){
