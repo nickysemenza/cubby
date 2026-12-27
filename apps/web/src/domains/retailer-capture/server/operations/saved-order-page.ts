@@ -220,13 +220,85 @@ export async function savedOrderPage(
 }
 
 /**
+ * The item text of each photo that Chrome gave an exact end. An offset alone
+ * does not say where its item stops, so a place without an end, or one that is
+ * cut, shared or printed in a table as well, names no item.
+ */
+function photoRows({
+  kind,
+  incomplete,
+  text,
+  images,
+  tables,
+  positions = [],
+  challenge,
+  truncated,
+}: BrowserCommandObservation) {
+  if (
+    kind !== "order" ||
+    incomplete ||
+    truncated ||
+    challenge.detected ||
+    !positions.some(({ end }) => end !== undefined)
+  )
+    return [];
+  const imageRefs = new Set(images.map(({ ref }) => ref));
+  const inTables = new Set(
+    tables.flatMap(({ rowAssets = [] }) =>
+      rowAssets.flatMap(({ imageRef }) => imageRef ?? []),
+    ),
+  );
+  const tableRows = new Set(
+    tables.flatMap(({ rows }) =>
+      rows.map((cells) => wordsOf(cells.join("\n"))),
+    ),
+  );
+  const photos = positions.filter(({ ref }) => imageRefs.has(ref));
+  return photos.flatMap((photo) => {
+    const { ref, offset, end } = photo;
+    if (
+      end === undefined ||
+      !Number.isInteger(offset) ||
+      !Number.isInteger(end) ||
+      offset < 0 ||
+      end <= offset ||
+      end > text.length ||
+      inTables.has(ref)
+    )
+      return [];
+    // A photo ahead of its item's first word can sit on the break before it.
+    const startsLine =
+      offset === 0 || text[offset - 1] === "\n" || text[offset] === "\n";
+    const endsLine = end === text.length || text[end] === "\n";
+    const isShared = photos.some(
+      (other) =>
+        other !== photo &&
+        (other.ref === ref ||
+          (other.offset < end &&
+            Math.max(other.end ?? 0, other.offset + 1) > offset)),
+    );
+    if (!startsLine || !endsLine || isShared) return [];
+    const words = text.slice(offset, end).trim();
+    return !words ||
+      words.length > 600 ||
+      words.split("\n").some((line) => line.trim() === BREAK) ||
+      tableRows.has(wordsOf(words))
+      ? []
+      : [{ ref, words }];
+  });
+}
+
+/**
  * The stored page's rows with their links and photos, as a reader cites them:
  * the inverse of {@link savedOrderPage}, for the second reading and for binding
  * what it cites. Older observations give only the start of each row. Never
  * extend a block into the next row or beyond its own printed text.
  */
 export function savedOrderEvidence(
-  {
+  page: BrowserCommandObservation,
+  exactRowsOnly = false,
+): BrowserEvidenceDocument | undefined {
+  const {
     text,
     links,
     images,
@@ -234,9 +306,7 @@ export function savedOrderEvidence(
     positions = [],
     collapsedItems = [],
     collapsedRefs = [],
-  }: BrowserCommandObservation,
-  tablesOnly = false,
-): BrowserEvidenceDocument | undefined {
+  } = page;
   const parse = (ref: string) => {
     const [id = ref, groupId] = ref.split(".");
     return { id, ...(groupId && { groupId }) };
@@ -258,9 +328,9 @@ export function savedOrderEvidence(
       imageIds: ids(false),
     });
   };
-  // An investigation gives exact table rows. Its loose text offsets do
-  // not establish where an item ends, so never use those to bind assets.
-  if (tablesOnly || (!positions.length && !collapsedRefs.length)) {
+  // An investigation gives exact table rows and photo items. Its loose text
+  // offsets do not establish where an item ends, so never bind assets by those.
+  if (exactRowsOnly || (!positions.length && !collapsedRefs.length)) {
     // Investigation refs are page-local and ungrouped. Reject collisions
     // before the shared resolver indexes them by ID.
     const imageRefs = new Set(images.map(({ ref }) => ref));
@@ -294,6 +364,9 @@ export function savedOrderEvidence(
         add(assets, words);
       }
     }
+    if (exactRowsOnly)
+      for (const { ref, words } of photoRows(page))
+        if (blocks.length < 160) add([ref], words);
     if (!blocks.length) return undefined;
   } else {
     starts.forEach((start, index) => {

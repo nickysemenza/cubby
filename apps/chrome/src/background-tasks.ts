@@ -1435,6 +1435,11 @@ function observationContent(
   );
   // Resolve by the exact selected URL, before stripping image variant queries.
   const imageRefs = new Map(rawImages.map((url, i) => [url, "i" + (i + 1)]));
+  const hasEnds =
+    kind === "order" &&
+    bundle.readiness?.ready === true &&
+    !bundle.textCut &&
+    text.length === bundle.compactText.length;
   const positions =
     kind === "order" || kind === "order_list" || kind === "page"
       ? bundle.positions?.flatMap((point) => {
@@ -1448,7 +1453,8 @@ function observationContent(
             "link" in point
               ? linkRefs.get(point.link)
               : imageRefs.get(bundle.candidateImageUrls[point.image] ?? "");
-          return ref ? [{ offset, ref }] : [];
+          const end = hasEnds ? point.end : undefined;
+          return ref ? [{ offset, end, ref }] : [];
         })
       : undefined;
   return {

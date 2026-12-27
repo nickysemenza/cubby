@@ -2,7 +2,10 @@ import type {
   BrowserClipInput,
   BrowserEvidenceDocument,
 } from "@cubby/schemas/browser-companion";
-import { browserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  browserCommandObservation,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import { describe, expect, it } from "vite-plus/test";
@@ -256,6 +259,143 @@ describe("an order clip as a stored page", () => {
     );
     expect(lineLinks.get(0)).toEqual({ productUrl: href, sku: "BOX-101" });
     expect(lineLinks.has(1)).toBe(false);
+  });
+
+  describe("photos with an exact item end on an explicit repair", () => {
+    const text = "Order\nRed mug\n$10.00\nBlue mug\n$10.00\n---\nTotal $20.00";
+    const blue = text.indexOf("Blue mug");
+    const end = text.indexOf("\n---");
+    const RED_ROW = { ref: "i1", offset: 6, end: blue - 1 };
+    const BLUE_ROW = { ref: "i2", offset: blue, end };
+    const photo = (ref: string) => ({
+      ref,
+      src: `https://cdn.example.test/${ref}.jpg`,
+      alt: "Red mug",
+      width: 200,
+      height: 200,
+    });
+    const pageOf = async (over: Partial<BrowserCommandObservation> = {}) =>
+      browserCommandObservation.parse({
+        ...(await savedOrderPage(clip())),
+        text,
+        tables: [],
+        links: [
+          { ref: "l1", label: "Red mug", href: `${PAGE}&red`, kind: "product" },
+        ],
+        images: [photo("i1"), photo("i2")],
+        collapsedItems: undefined,
+        collapsedRefs: undefined,
+        positions: [{ ref: "l1", offset: 6 }, RED_ROW, BLUE_ROW],
+        ...over,
+      });
+
+    it("binds a photo to its own item alone, and no link beside it", async () => {
+      const doc = savedOrderEvidence(await pageOf(), true)!;
+      expect(doc.blocks).toEqual([
+        { id: "b1", text: "Red mug\n$10.00", linkIds: [], imageIds: ["i1"] },
+        { id: "b2", text: "Blue mug\n$10.00", linkIds: [], imageIds: ["i2"] },
+      ]);
+      const bind = (title: string, block: string, image: string) =>
+        resolveEvidenceBindings(
+          {
+            ...order,
+            // Every line of the order is read, so a row can name another's.
+            lines: [title, title === "Red mug" ? "Blue mug" : "Red mug"].map(
+              (name, index) => ({
+                ...line(index ? [] : [block], "l1", image),
+                title: name,
+              }),
+            ),
+          },
+          doc,
+          HOST,
+        ).lineLinks.get(0);
+      expect(bind("Red mug", "b1", "i1")).toEqual({
+        imageUrl: "https://cdn.example.test/i1.jpg",
+      });
+      // Another item's photo, and another item's row with its photo.
+      expect(bind("Red mug", "b1", "i2")).toBeUndefined();
+      expect(bind("Red mug", "b2", "i2")).toBeUndefined();
+    });
+
+    it("takes a start on the line break before the item", async () => {
+      const page = await pageOf({
+        positions: [RED_ROW, { ...BLUE_ROW, offset: blue - 1 }],
+      });
+      expect(
+        savedOrderEvidence(page, true)?.blocks.map((block) => block.text),
+      ).toEqual(["Red mug\n$10.00", "Blue mug\n$10.00"]);
+    });
+
+    const long = "x".repeat(601);
+    it.each<[string, Partial<BrowserCommandObservation>]>([
+      ["has no end", { positions: [{ ref: "i1", offset: 6 }] }],
+      ["ends before it starts", { positions: [{ ...RED_ROW, end: 5 }] }],
+      ["ends past the text", { positions: [{ ...RED_ROW, end: 900 }] }],
+      ["starts inside a line", { positions: [{ ...RED_ROW, offset: 8 }] }],
+      ["ends inside a line", { positions: [{ ...RED_ROW, end: blue - 3 }] }],
+      [
+        "holds no words",
+        {
+          text: "Order\n\nTotal",
+          positions: [{ ref: "i1", offset: 5, end: 6 }],
+        },
+      ],
+      ["crosses a section", { positions: [{ ...BLUE_ROW, end: text.length }] }],
+      [
+        "is too long",
+        { text: long, positions: [{ ref: "i1", offset: 0, end: 601 }] },
+      ],
+      ["overlaps another", { positions: [{ ...RED_ROW, end }, BLUE_ROW] }],
+      [
+        "holds a second photo with no end",
+        { positions: [RED_ROW, { ref: "i2", offset: 14 }] },
+      ],
+      ["is shown twice", { positions: [RED_ROW, { ref: "i1", offset: blue }] }],
+      ["is not on the page", { positions: [{ ...RED_ROW, ref: "i9" }] }],
+      ["shares its reference", { images: [photo("i1"), photo("i1")] }],
+      ["is on an order list", { kind: "order_list" }],
+      [
+        "is on an incomplete page",
+        {
+          incomplete: {
+            reason: "Loading",
+            textChars: 0,
+            linkCount: 0,
+            retryable: true,
+          },
+        },
+      ],
+      ["is on a cut page", { truncated: true }],
+      ["is on a sign-in page", { challenge: { detected: true } }],
+    ])("binds nothing where a photo %s", async (_, over) => {
+      expect(savedOrderEvidence(await pageOf(over), true)).toBeUndefined();
+    });
+
+    it("rejects a fractional end", async () => {
+      const page = await pageOf();
+      expect(
+        savedOrderEvidence(
+          { ...page, positions: [{ ...RED_ROW, end: blue - 0.5 }] },
+          true,
+        ),
+      ).toBeUndefined();
+    });
+
+    it.each<[string, string[], string | undefined]>([
+      ["its photo", ["Red mug", "1", "$10.00"], "i1"],
+      ["its text", ["Red mug", "$10.00"], undefined],
+    ])("leaves an item to the table that has %s", async (_, row, imageRef) => {
+      const page = await pageOf({
+        positions: [RED_ROW],
+        tables: [
+          { rows: [row], rowAssets: [{ row: 0, linkRefs: ["l1"], imageRef }] },
+        ],
+      });
+      expect(savedOrderEvidence(page, true)?.blocks).toMatchObject([
+        { linkIds: ["l1"], imageIds: imageRef ? [imageRef] : [] },
+      ]);
+    });
   });
 
   it("gives a reader rows whose citations bind to their own link and photo", async () => {

@@ -25,7 +25,9 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
+  image,
   orderMailEvent,
+  product,
   purchase,
   run,
   sourceOrderObservation,
@@ -118,6 +120,59 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect((await stateOf(target.id)).purchases).toMatchObject([
       { orderId: null },
     ]);
+  });
+
+  it("keeps the cited photo of an exact list item on an explicit repair, and undoes it", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const before = await stateOf(target.id);
+    const media = async () => ({
+      images: await q().$count(image),
+      products: await q().$count(product),
+    });
+    const mediaBefore = await media();
+    const src = "https://cdn.example.test/mug.jpg";
+    const text = pageText();
+    const { itemize, reads } = await repairRun(home, target, {
+      page: {
+        images: [{ ref: "i1", src, alt: "", width: 200, height: 200 }],
+        positions: [
+          {
+            ref: "i1",
+            offset: text.indexOf("Pine mug"),
+            end: text.indexOf("\nOak tray"),
+          },
+        ],
+      },
+      // The reader gives both items the one photo. Only one prints it.
+      reading: {
+        lines: readingOf().order.lines.map((line) => ({
+          ...line,
+          sourceBlockIds: ["b1"],
+          imageId: "i1",
+        })),
+      },
+    });
+    const result = applied(await itemize());
+    expect(reads[0]?.evidence).toContain("[b1] [i1] Pine mug");
+    const [kept] = await q()
+      .select({ extraction: sourceOrderObservation.extraction })
+      .from(sourceOrderObservation);
+    expect(kept?.extraction).toMatchObject({
+      candidate: {
+        lines: [{ title: "Pine mug", imageUrl: src }, { title: "Oak tray" }],
+      },
+    });
+    expect(kept?.extraction).not.toHaveProperty("candidate.lines.1.imageUrl");
+    expect(await media()).toEqual(mediaBefore);
+    await undoWrite(home, target.id, result.receiptRef);
+    expect((await stateOf(target.id)).purchases).toMatchObject([
+      { orderId: null },
+    ]);
+    expect((await stateOf(target.id)).expenses).toHaveLength(
+      before.expenses.length,
+    );
+    expect(await media()).toEqual(mediaBefore);
   });
 
   describe("saving the order page", () => {
