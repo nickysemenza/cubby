@@ -324,12 +324,13 @@ export async function startMockCubby(): Promise<MockCubby> {
     ).size;
     const evidenceLinks = input.evidenceDoc?.links ?? [];
     const evidenceImages = input.evidenceDoc?.images ?? [];
+    const override = state.clipAnswers.shift();
     const deduped =
       order &&
       input.trigger === "passive" &&
       input.receiptFingerprint !== undefined &&
       state.fingerprints.has(input.receiptFingerprint);
-    if (input.receiptFingerprint)
+    if (input.receiptFingerprint && !override?.runShortcode)
       state.fingerprints.add(input.receiptFingerprint);
     const shortcode =
       kind === "purchase"
@@ -338,7 +339,7 @@ export async function startMockCubby(): Promise<MockCubby> {
         : kind
           ? `${ENTITY_PREFIX[kind]}-SYN22`
           : null;
-    if (order && input.orderId && !deduped)
+    if (order && input.orderId && !deduped && !override?.runShortcode)
       state.orders.set(orderKey(input.orderId), {
         status: "complete",
         purchaseShortcode: shortcode!,
@@ -372,7 +373,7 @@ export async function startMockCubby(): Promise<MockCubby> {
                 queuedEnrichmentCount: 0,
               }
             : null,
-        ...state.clipAnswers.shift(),
+        ...override,
       },
       send,
     );
@@ -477,23 +478,44 @@ export async function startMockCubby(): Promise<MockCubby> {
       issued.delete(issuedCommand.id);
     }
   }
+  const startRun = (stage: string) => {
+    const n = ++state.runCount;
+    const runShortcode =
+      `RUN-SYN${SHORTCODE_CHARS[n % SHORTCODE_CHARS.length]}${SHORTCODE_CHARS[(n + 3) % SHORTCODE_CHARS.length]}` as BrowserRunStatusOut["runShortcode"];
+    const runUrl = `/runs/${runShortcode}`;
+    state.runStatuses.set(runShortcode, {
+      runShortcode,
+      status: "running",
+      stage,
+      summary: null,
+      steps: [],
+      pendingIntervention: null,
+      runUrl,
+    });
+    return { n, runShortcode, runUrl };
+  };
   const answerQuickAction = (path: string, body: unknown, send: Send) => {
     const action = accept(path, browserQuickActionInput, body, send);
     if (!action) return;
-    const stopped = action.action === "fill_charges" && action.stopped;
-    const isHistory =
-      action.action === "fill_charges" && action.hasNext && !stopped;
-    const page = isHistory ? (action.after?.page ?? 1) : Infinity;
+    if (action.action !== "fill_charges")
+      return reply(
+        path,
+        browserQuickActionOut,
+        { ok: true, summary: "Saved this page.", entityUrl: "/PRJ-SYN23" },
+        send,
+      );
+    const { stopped, hasNext, after } = action;
+    const page = after?.page ?? 1;
+    const asksOn = hasNext && !stopped && page <= state.pagesAsked;
     return reply(
       path,
       browserQuickActionOut,
       {
         ok: true,
-        summary: stopped ? `Stopped: ${stopped}.` : "Saved this page.",
-        entityUrl: "/PRJ-SYN23",
-        ...(page <= state.pagesAsked && {
-          next: { page: page + 1, filled: [] },
-        }),
+        summary: stopped ? `Stopped: ${stopped}.` : "Reading 2 charges.",
+        ...(asksOn
+          ? { next: { page: page + 1 } }
+          : { runShortcode: startRun("Reading saved page").runShortcode }),
       },
       send,
     );
@@ -585,19 +607,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       const input = accept(path, browserInvestigateInput, body, send);
       if (!input) return;
       state.investigations.push(input);
-      const n = ++state.runCount;
-      const runShortcode = `RUN-SYN${SHORTCODE_CHARS[n % SHORTCODE_CHARS.length]}${SHORTCODE_CHARS[(n + 3) % SHORTCODE_CHARS.length]}`;
-      const runUrl = `/runs/${runShortcode}`;
-      const status: BrowserRunStatusOut = {
-        runShortcode: runShortcode as BrowserRunStatusOut["runShortcode"],
-        status: "running",
-        stage: "Reading store page",
-        summary: null,
-        steps: [],
-        pendingIntervention: null,
-        runUrl,
-      };
-      state.runStatuses.set(runShortcode, status);
+      const { n, runShortcode, runUrl } = startRun("Reading store page");
       return reply(
         path,
         browserInvestigateOut,

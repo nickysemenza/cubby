@@ -55,7 +55,6 @@ const RUN_AGENT_TOOLS = [
 ] as const;
 /** Mounted only while a purpose's escalation model differs from its primary. */
 export const ESCALATE_TOOL = "escalate_import_work";
-export const EXTRACT_ORDER_TOOL = "import_extracted_order";
 export const PURCHASE_REPAIR_READ_TOOL = "run_read";
 export const PURCHASE_REPAIR_CONTEXT_ACTION = "repair_context";
 export const PURCHASE_REPAIR_PRODUCTS_ACTION = "repair_products";
@@ -84,7 +83,6 @@ const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
   | (typeof RUN_AGENT_TOOLS)[number]
   | typeof ESCALATE_TOOL
-  | typeof EXTRACT_ORDER_TOOL
   | typeof RESEARCH_WEB_TOOL;
 
 export type ImportRunAgentConfig = {
@@ -126,12 +124,7 @@ export const importRunAgentManifest = {
     escalationModel: STANDARD_MODEL,
     effort: "medium",
     readCode: true,
-    agentTools: [
-      ...RUN_AGENT_TOOLS,
-      ESCALATE_TOOL,
-      EXTRACT_ORDER_TOOL,
-      RESEARCH_WEB_TOOL,
-    ],
+    agentTools: [...RUN_AGENT_TOOLS, ESCALATE_TOOL, RESEARCH_WEB_TOOL],
     workItemContext: "current",
   },
   purchase_repair: {

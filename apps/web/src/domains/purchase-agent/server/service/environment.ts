@@ -127,6 +127,8 @@ export interface RunServices {
     includedOnly?: boolean;
     /** Nobody asked for this repair, so nobody can answer it. */
     unattended?: boolean;
+    /** This repair works from one saved page and opens none. */
+    savedPage?: boolean;
   }>;
   canDispatchCoordinator(eventId: string): Promise<boolean>;
   acknowledgeCoordinator(eventId: string): Promise<boolean>;

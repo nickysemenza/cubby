@@ -1,5 +1,9 @@
-import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
-import { and, sql, type SQL } from "drizzle-orm";
+import type {
+  AccountReconciliationRequest,
+  PurchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
@@ -59,6 +63,16 @@ export const ownedByReceipt = (
       sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`,
     )})))`;
 
+/** A Run on saved orders. Only such a Run reads their mails and Shop orders. */
+export type OrderRepairInput = Exclude<
+  PurchaseRepairRunInput,
+  { targetKind: "product" | "saved_page" }
+>;
+export const isOrderRepair = (
+  input: PurchaseRepairRunInput,
+): input is OrderRepairInput =>
+  input.targetKind !== "product" && input.targetKind !== "saved_page";
+
 /** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */
 export const purchaseOrderKey = normalizedOrderIdSql(purchase.orderId);
 
@@ -67,6 +81,42 @@ export function purchaseWindow(request?: AccountReconciliationRequest) {
     request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
     request?.to ? sql`${purchase.date} <= ${request.to}::date` : undefined,
   );
+}
+
+/**
+ * The one Purchase this Run may change under that shortcode, or null. A
+ * Vendor Account Run reaches each Purchase of that account in its window,
+ * and only for a write that says so.
+ */
+export function targetPurchase(
+  input: PurchaseRepairRunInput,
+  purchaseShortcode: string,
+  ofAccount: boolean,
+): SQL | null {
+  if (input.targetKind === "product") return null;
+  if (input.targetKind === "saved_page") {
+    const own = input.targets.find(
+      (target) => target.purchaseShortcode === purchaseShortcode,
+    );
+    return own
+      ? eq(purchase.id, parseEntityId("purchase", own.purchaseId))
+      : null;
+  }
+  if (input.targetKind === "vendor_account")
+    return ofAccount
+      ? and(
+          eq(purchase.shortcode, purchaseShortcode),
+          eq(
+            purchase.vendorAccountId,
+            parseEntityId("vendorAccount", input.vendorAccountId),
+          ),
+          eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+          purchaseWindow(input.reconciliation),
+        )!
+      : null;
+  return input.purchaseShortcode === purchaseShortcode
+    ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
+    : null;
 }
 
 // Run inputs describe the requested target. They cannot carry ownership
@@ -85,6 +135,12 @@ export function currentRepairTarget() {
    WHEN ${"product"} THEN EXISTS (
      SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
        AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   WHEN ${"saved_page"} THEN EXISTS (
+     SELECT FROM ${vendor} WHERE ${vendor.id}::text=${input}->>'vendorId' AND ${notDeleted("Vendor")})
+     AND (${input}->>'vendorAccountId' IS NULL OR EXISTS (
+       SELECT FROM ${vendorAccount} WHERE ${vendorAccount.id}::text=${input}->>'vendorAccountId'
+         AND ${vendorAccount.vendorId}::text=${input}->>'vendorId'
+         AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId} AND ${notDeleted("VendorAccount")}))
    ELSE EXISTS (
      SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
        AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}

@@ -1,16 +1,17 @@
 import {
   browserPageReference,
   type BrowserCommandObservation,
+  type SavedPageRunInput,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  parseEntityId,
   parseShortcodeFor,
+  type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, eq, inArray, ne, or, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
@@ -37,11 +38,12 @@ import {
   textPrintsNumber,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
+import { billingFillNeverUndone } from "../repo/open-charges";
 import { orderMemoryKey } from "../repo/order-memory";
 import {
   memberOwnsPurchase,
   ownedByReceipt,
-  purchaseWindow,
+  targetPurchase,
 } from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
 import { askMember } from "../repo/repair-question";
@@ -163,33 +165,12 @@ type RepairInput = NonNullable<
   Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
 >["input"];
 
-/**
- * The one Purchase this Run may change under that shortcode, or null. A
- * Vendor Account Run reaches each Purchase of that account in its window,
- * and only for a write that says so.
- */
-function targetPurchase(
-  input: RepairInput,
-  purchaseShortcode: string,
-  ofAccount: boolean,
-): SQL | null {
-  if (input.targetKind === "product") return null;
-  if (input.targetKind === "vendor_account")
-    return ofAccount
-      ? and(
-          eq(purchase.shortcode, purchaseShortcode),
-          eq(
-            purchase.vendorAccountId,
-            parseEntityId("vendorAccount", input.vendorAccountId),
-          ),
-          eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
-          purchaseWindow(input.reconciliation),
-        )!
-      : null;
-  return input.purchaseShortcode === purchaseShortcode
-    ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
-    : null;
-}
+/** The one write a saved page can prove. Everything else needs a page the Run
+ * would have to open. */
+const SAVED_PAGE_WRITE = {
+  order: "itemize_purchase",
+  billing: "fill_from_billing",
+} as const satisfies Record<SavedPageRunInput["page"], RunCapability>;
 
 /** The confirmation mail a Run started on, before any payment. */
 export const admittedByMail = ({
@@ -197,24 +178,23 @@ export const admittedByMail = ({
 }: Pick<RepairScope["loaded"], "input">) =>
   "admission" in input ? input.admission?.confirmation : undefined;
 
-/** The live repair Run, its member and the target Purchase, under lock. */
-export async function lockRepairTarget(
+/** A saved order page whose member named no Purchase, so settlement finds it. */
+export const namesNoPurchase = (
+  input: RepairInput,
+): input is SavedPageRunInput =>
+  input.targetKind === "saved_page" &&
+  input.page === "order" &&
+  !input.targets.length;
+
+/** The live repair Run and its member, under lock. */
+export async function lockRepairRun(
   tx: Database,
   actor: ActorContext,
   { runId, generation, confirmed, shared = false }: RepairDispatch,
-  purchaseShortcode: string,
   {
     capability,
-    verb,
-    ofAccount = false,
     byReceipt = false,
-  }: {
-    capability: RunCapability;
-    verb: string;
-    ofAccount?: boolean;
-    /** The change cites a mail, which can say whose purchase it is. */
-    byReceipt?: boolean;
-  },
+  }: { capability: RunCapability; byReceipt?: boolean },
 ) {
   const q = repositoryQueries(tx);
   await q
@@ -238,7 +218,50 @@ export async function lockRepairTarget(
     throw repairUnauthorized(
       "This Run may only investigate. It cannot change a purchase.",
     );
-  const scope = targetPurchase(loaded.input, purchaseShortcode, ofAccount);
+  const saved = loaded.input.targetKind === "saved_page" ? loaded.input : null;
+  // Nor may it cite a mail, which `byReceipt` says.
+  if (
+    saved &&
+    (byReceipt ||
+      SAVED_PAGE_WRITE[saved.page] !== capability ||
+      (saved.enrichOnly && saved.targets.length > 0))
+  )
+    throw repairUnauthorized("A saved page does not allow this change.");
+  return { loaded, generation, confirmed, shared };
+}
+
+/** {@link lockRepairRun} with the target Purchase, also under lock. */
+export async function lockRepairTarget(
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  purchaseShortcode: string,
+  {
+    capability,
+    verb,
+    ofAccount = false,
+    byReceipt = false,
+    matched,
+  }: {
+    capability: RunCapability;
+    verb: string;
+    ofAccount?: boolean;
+    /** The change cites a mail, which can say whose purchase it is. */
+    byReceipt?: boolean;
+    /** What settlement found for a page that names no Purchase. */
+    matched?: PurchaseId | undefined;
+  },
+) {
+  const q = repositoryQueries(tx);
+  const run = await lockRepairRun(tx, actor, dispatch, {
+    capability,
+    byReceipt,
+  });
+  const { loaded, generation, confirmed } = run;
+  const isMatched = matched !== undefined && namesNoPurchase(loaded.input);
+  const scope = isMatched
+    ? eq(purchase.id, matched)
+    : targetPurchase(loaded.input, purchaseShortcode, ofAccount);
   if (!scope)
     throw repairUnauthorized(
       `Only this Run's own target purchase can be ${verb}.`,
@@ -250,7 +273,21 @@ export async function lockRepairTarget(
       and(
         scope,
         notDeleted(purchase),
-        (byReceipt ? ownedByReceipt : memberOwnsPurchase)(loaded.member),
+        or(
+          (byReceipt ? ownedByReceipt : memberOwnsPurchase)(loaded.member),
+          // The bank's import can leave open whose charge it booked.
+          isMatched
+            ? and(
+                isNull(purchase.purchaserOverrideId),
+                isNull(purchase.vendorAccountId),
+              )
+            : undefined,
+        ),
+        // A member's undo of a filled charge sticks, whoever saves the page.
+        loaded.input.targetKind === "saved_page" &&
+          loaded.input.page === "billing"
+          ? billingFillNeverUndone
+          : undefined,
       ),
     )
     .for("no key update");
@@ -266,7 +303,7 @@ export async function lockRepairTarget(
       purchase,
       and(
         eq(purchase.id, target.id),
-        itemizedByRun(purchase.id, runId, generation),
+        itemizedByRun(purchase.id, dispatch.runId, generation),
         itemizationNeverUndone(purchase.id),
       ),
     ))
@@ -274,13 +311,7 @@ export async function lockRepairTarget(
     throw repairUnauthorized(
       "Itemize this purchase first. Until then nothing shows whose login the browser has.",
     );
-  return {
-    loaded,
-    generation,
-    target,
-    confirmed,
-    shared,
-  };
+  return { ...run, target };
 }
 
 export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
@@ -289,7 +320,7 @@ export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;
  * page the Run read, also before a restart, which may contradict it. */
 export async function readRunPage(
   tx: Database,
-  { loaded, generation, confirmed }: RepairScope,
+  { loaded, generation, confirmed }: Omit<RepairScope, "target">,
   pageRef: string,
 ) {
   const rows = await completedRunPages(tx, loaded.run.id, null);

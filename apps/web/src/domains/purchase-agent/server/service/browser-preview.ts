@@ -133,11 +133,14 @@ export function summarizeObservationForModel(
     text: obs.text,
     truncated: obs.truncated,
   };
-  // Only expose offsets that still describe the complete scoped observation.
+  // Only expose offsets that still describe the scoped observation.
+  // Order lists require every ref because compact flow drops the full lists.
   function renderedOrder() {
     const { positions } = obs;
     if (
-      obs.kind !== "order_list" ||
+      (obs.kind !== "order_list" &&
+        obs.kind !== "order" &&
+        obs.kind !== "page") ||
       obs.challenge.detected ||
       obs.incomplete ||
       !positions?.length
@@ -148,7 +151,8 @@ export function summarizeObservationForModel(
     for (const image of obs.images) labels.set(image.ref, image.alt);
     if (
       labels.size !== obs.links.length + obs.images.length ||
-      new Set(positions.map((p) => p.ref)).size !== labels.size
+      (obs.kind === "order_list" &&
+        new Set(positions.map((p) => p.ref)).size !== labels.size)
     )
       return;
     let previous = 0;
@@ -166,6 +170,7 @@ export function summarizeObservationForModel(
     return { positions, labels };
   }
   const order = renderedOrder();
+  const listOrder = obs.kind === "order_list" ? order : undefined;
   const original = order ? { ...full, positions: order.positions } : full;
 
   function withRows<T extends object>(page: T, limit: number) {
@@ -191,7 +196,9 @@ export function summarizeObservationForModel(
 
   // Separate lists lose repeated photos when reading order is available.
   const fits = bytes(full) <= PAGE_PREVIEW_BYTES;
-  if (fits && !order) return full;
+  if (order && !listOrder && bytes(original) <= PAGE_PREVIEW_BYTES)
+    return original;
+  if (fits && !listOrder) return full;
   const stagedImages = full.images.filter((image) => image.stagedMediaKey);
   const preview = {
     pageRef,
@@ -261,8 +268,8 @@ export function summarizeObservationForModel(
     )
       return result;
   }
-  if (order) {
-    const ordered = orderedPreview(order);
+  if (listOrder) {
+    const ordered = orderedPreview(listOrder);
     if (ordered && fits) {
       const complete = { ...full, flow: ordered.flow };
       if (bytes(complete) <= PAGE_PREVIEW_BYTES) return complete;

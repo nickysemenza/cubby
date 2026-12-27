@@ -62,6 +62,7 @@ import {
   memberOwnsPurchase,
   ownedByReceipt,
   purchaseWindow,
+  type OrderRepairInput,
 } from "./purchase-scope";
 
 const noReceiptExclusion = sql`
@@ -318,7 +319,7 @@ export async function retainedOrderMailPdfs(
 export async function repairReceiptSource(
   db: Database,
   member: CaptureMember,
-  target: Exclude<PurchaseRepairRunInput, { targetKind: "product" }>,
+  target: OrderRepairInput,
   request: z.output<typeof repairReceiptRequest>,
   runId: RunId,
   generation: string,

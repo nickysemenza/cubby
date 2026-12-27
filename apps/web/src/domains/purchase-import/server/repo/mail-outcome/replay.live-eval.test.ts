@@ -7,7 +7,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   importRunAgentManifest,
-  EXTRACT_ORDER_TOOL,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
 import { mailAttributionHeaders } from "@cubby/schemas/mailbox-research";
@@ -27,6 +26,7 @@ import {
   mcp,
   mcpRead,
   type ScriptStep,
+  type ScriptValue,
 } from "tooling/e2e/purchase-agent-script";
 import {
   type ReplayTurnMeasurement,
@@ -585,7 +585,6 @@ async function verifyHostedReceipt(
 ) {
   const selected = peer.selections().flat();
   expect(selected).not.toContain("research_web");
-  expect(selected).not.toContain("import_extracted_order");
 
   expect(await db.select({ id: purchase.id }).from(purchase)).toEqual([]);
   const operations = await db
@@ -1508,18 +1507,14 @@ describe("isolated Mail coordinator replay", () => {
           let observedOutcome: z.infer<typeof mailImportOutcome> | null = null;
           if (scripted) {
             const handoff = sample.subject === handoffOrder.subject;
-            const deferProducts =
-              handoff || sample.subject === deferredOrder.subject;
+            const refuseFirst = sample.subject === deferredOrder.subject;
             const decide = (id: string, lines: string[]): ScriptStep => ({
               call: id,
               tool: "mcp__cubby__purchase_import",
               args: {
                 action: "commit",
                 input: {
-                  prepareOperationId: from(
-                    "extract",
-                    "preparation.operationId",
-                  ),
+                  prepareOperationId: from("extract", "operationId"),
                   resolutions: lines.map((stableLineId) => ({
                     stableLineId,
                     resolution: { kind: "new" },
@@ -1527,21 +1522,50 @@ describe("isolated Mail coordinator replay", () => {
                 },
               },
             });
-            const afterExtraction: ScriptStep[] = deferProducts
-              ? [
-                  { check: "extract", includes: '"needs_resolution"' },
-                  ...(handoff ? [] : [decide("incomplete", ["line-1"])]),
-                  decide("decide", ["line-1", "line-2"]),
-                  ...(handoff
-                    ? []
-                    : [
-                        {
-                          check: "decide",
-                          includes: '"nextWork":{"kind":"none"}',
-                        },
-                      ]),
-                ]
-              : [{ check: "extract", includes: '"nextWork":{"kind":"none"}' }];
+            // Cubby supplies the source and every ID of a preparation.
+            const prepareOrder = (
+              id: string,
+              order: Record<string, ScriptValue>,
+            ) =>
+              mcp(id, "purchase_import", undefined, {
+                action: "prepare",
+                orders: [order],
+              });
+            // The writer refuses a target the Email does not prove.
+            const refusedPreparation = (n: number) =>
+              prepareOrder(`invalid-extract-${n}`, {
+                targetPurchaseId: "PUR-2222",
+                extraction: {
+                  status: "ready",
+                  candidate: {
+                    orderId: null,
+                    orderedAt: null,
+                    merchant: null,
+                    currency: "USD",
+                    printedGrandTotal: null,
+                    sourceReferences: {
+                      orderId: null,
+                      orderedAt: null,
+                      printedGrandTotal: null,
+                    },
+                    lines: [],
+                    payments: [],
+                  },
+                },
+              });
+            const afterExtraction: ScriptStep[] = [
+              {
+                check: "extract",
+                includes: '"requiresProductResolution":true',
+              },
+              ...(refuseFirst ? [decide("incomplete", ["line-1"])] : []),
+              decide("decide", ["line-1", "line-2"]),
+              ...(handoff
+                ? []
+                : [
+                    { check: "decide", includes: '"nextWork":{"kind":"none"}' },
+                  ]),
+            ];
             const scenario = await startScenarioHarness(
               ctx.databaseUrl,
               {
@@ -1550,22 +1574,14 @@ describe("isolated Mail coordinator replay", () => {
                     ? [
                         call("claim", "claim_next_import_work"),
                         ...scriptedReads,
-                        call("invalid-extract-1", EXTRACT_ORDER_TOOL),
-                        call("invalid-extract-2", EXTRACT_ORDER_TOOL),
-                        call("invalid-extract-3", EXTRACT_ORDER_TOOL),
+                        ...[1, 2, 3].map(refusedPreparation),
                         call("done", "claim_next_import_work"),
                       ]
                     : sample.baseline.kind === "imported"
                       ? [
                           call("claim", "claim_next_import_work"),
                           ...scriptedReads,
-                          call("extract", EXTRACT_ORDER_TOOL, {
-                            source: {
-                              kind: "mail",
-                              mailboxId,
-                              messageId: from("claim", "email.messageId"),
-                              checksum: from("claim", "read.checksum"),
-                            },
+                          prepareOrder("extract", {
                             ...(sample.subject === citedOrder.subject
                               ? {
                                   vendorId: from(
@@ -1619,15 +1635,6 @@ describe("isolated Mail coordinator replay", () => {
                                 payments: [],
                               },
                             },
-                            ...(deferProducts
-                              ? {}
-                              : {
-                                  products: [
-                                    { kind: "new" },
-                                    { kind: "new" },
-                                    null,
-                                  ],
-                                }),
                           }),
                           ...afterExtraction,
                         ]
@@ -1833,27 +1840,6 @@ describe("isolated Mail coordinator replay", () => {
                             ...(!inputUrl &&
                             part.toolName === "mcp__cubby__purchase_import"
                               ? { commitShape: commitShape(part.input) }
-                              : {}),
-                            ...(!inputUrl &&
-                            part.toolName === EXTRACT_ORDER_TOOL
-                              ? {
-                                  verdict: z
-                                    .object({
-                                      kind: z.string(),
-                                      reason: z.string().optional(),
-                                    })
-                                    .safeParse(part.output).data,
-                                  decisions: z
-                                    .object({
-                                      products: z.array(
-                                        z
-                                          .object({ kind: z.string() })
-                                          .nullable(),
-                                      ),
-                                    })
-                                    .safeParse(part.input)
-                                    .data?.products.map((p) => p?.kind),
-                                }
                               : {}),
                             ...(!inputUrl && part.state === "output-error"
                               ? {

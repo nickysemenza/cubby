@@ -24,6 +24,7 @@ import {
   type BrowserRepairUndoRecord,
   type BrowserUndoDecisionInput,
   type PurchaseRepairRunInput,
+  type SavedPageRunInput,
   type OrderSearch,
   type RepairAdmission,
   type StartPurchaseRepairInput,
@@ -67,6 +68,7 @@ import {
 import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import {
@@ -78,6 +80,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  notInArray,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -101,6 +104,7 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { readRunItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -113,6 +117,7 @@ import {
   findRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { encodeBase64 } from "~/lib/base64";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { EMBEDDED_IMAGE_MAX_BYTES } from "~/server/ai/policy/decision-choice";
@@ -141,6 +146,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import {
   repositoryAcquireExclusiveMoneyLock,
   repositoryQueries,
@@ -153,6 +159,7 @@ import {
   product,
   purchase,
   run as runTable,
+  runOperation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -189,20 +196,34 @@ import {
   titleEvidenceTokenSet,
   tokenSetCorroboratesTitle,
 } from "../policy/repair-title-proof";
+import { keptSavedPage } from "../policy/saved-page";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
-import { reviewedProposal } from "../repo/browser-repair-state";
+import {
+  readRunReport,
+  reviewedProposal,
+  RUN_REPORT,
+  type RunReport,
+  runReportId,
+} from "../repo/browser-repair-state";
 import { stageListingReview } from "../repo/captured-label";
 import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import { provenLeads, searchInput } from "../repo/history-walk";
+import {
+  BILLING_READING,
+  billingFillNeverUndone,
+  coveredBillingTargets,
+} from "../repo/open-charges";
 import { offeredMails } from "../repo/order-mail";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
+import { ORDER_READING } from "../repo/printed-counts";
 import { repairProductSources } from "../repo/product-evidence";
 import {
   currentRepairTarget,
+  isOrderRepair,
   memberOwnsPurchase,
   ownedByReceipt,
   purchaseWindow,
@@ -219,6 +240,7 @@ import {
   receiptStart,
 } from "../repo/repair-receipt";
 import { repairLeftWork, repairSummary } from "../repo/repair-writes";
+import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   unassignedOrders,
   unassignedBookings,
@@ -235,6 +257,7 @@ import {
   deliverableObservation,
   isOriginAllowedForRun,
   browserWaiters,
+  carrySavedPage,
   deliverPurchaseRepairSignal,
   hasConnectedBrowserGrant,
   loadActivePurchaseRepairRun,
@@ -271,8 +294,15 @@ async function requireRepairRun(db: Database, runId: RunId) {
   );
 }
 
-/** What a Run was opened on, in the columns its report is filed under. */
-function reportTarget(input: PurchaseRepairRunInput) {
+/** What a Run was opened on, in the columns its report is filed under. Null for
+ * a saved page that names neither one Purchase nor an account: that report is
+ * filed under the Run itself. */
+function reportTarget(
+  input: PurchaseRepairRunInput,
+): Pick<
+  typeof browserRepairProposal.$inferInsert,
+  "purchaseId" | "vendorAccountId" | "productId"
+> | null {
   const none = { purchaseId: null, vendorAccountId: null, productId: null };
   if (input.targetKind === "vendor_account")
     return {
@@ -281,6 +311,17 @@ function reportTarget(input: PurchaseRepairRunInput) {
     };
   if (input.targetKind === "product")
     return { ...none, productId: parseEntityId("product", input.productId) };
+  if (input.targetKind === "saved_page") {
+    const named = input.page === "order" ? input.targets[0] : undefined;
+    if (!named && !input.vendorAccountId) return null;
+    return {
+      ...none,
+      purchaseId: named ? parseEntityId("purchase", named.purchaseId) : null,
+      vendorAccountId: input.vendorAccountId
+        ? parseEntityId("vendorAccount", input.vendorAccountId)
+        : null,
+    };
+  }
   return { ...none, purchaseId: parseEntityId("purchase", input.purchaseId) };
 }
 
@@ -367,13 +408,13 @@ export async function maybeInsertSeedObservationInTx(args: {
   input: PurchaseRepairRunInput;
 }) {
   const { seeded, input } = args;
-  if (!seeded || seeded.challenge.detected || seeded.incomplete) return;
+  if (!seeded || seeded.challenge.detected || seeded.incomplete) return false;
   const seedUrl = parseVerifiedBrowserUrl(seeded.finalUrl);
   if (
     !seedUrl ||
     !isOriginAllowedForRun(seedUrl.hostname, input.allowedOrigins)
   ) {
-    return;
+    return false;
   }
   const now = new Date();
   await args.tx.insert(browserAgentCommand).values({
@@ -401,6 +442,74 @@ export async function maybeInsertSeedObservationInTx(args: {
     updatedAt: now,
     completedAt: now,
   });
+  return true;
+}
+
+/** Create a repair Run with its first page and queue it, all or nothing. */
+async function insertRepairRun(
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  {
+    actor,
+    party,
+    seeded,
+    ...row
+  }: {
+    actor: { userId: UserId; name: string | null; email: string | null };
+    party: CurrentParty;
+    vendorId: VendorId | null;
+    vendorAccountId: VendorAccountId | null;
+    trigger: "scheduled" | "manual";
+    cause: "scheduled" | "member_request" | "source_discovered";
+    clientKey: string | null;
+    notes: string;
+    input: PurchaseRepairRunInput;
+    seeded: BrowserCommandObservation | undefined;
+  },
+) {
+  const id = runEntityId.parse(crypto.randomUUID());
+  const eventId = crypto.randomUUID();
+  const run = await insertWithShortcode(tx, "run", {
+    id,
+    ledgerPartyId: party.id,
+    actorUserId: actor.userId,
+    actorName: actor.name ?? party.name,
+    actorEmail: actor.email ?? "",
+    actorLedgerPartyShortcode: party.shortcode,
+    actorLedgerPartyName: party.name,
+    actorLedgerPartyKind: "person",
+    purpose: runPurpose.enum.purchase_repair,
+    coordinatorModel: coordinatorModelFor("purchase_repair"),
+    status: "running",
+    dispatchEventId: eventId,
+    agentSessionId: importRunAgentIdentity(id, "purchase_repair"),
+    ...row,
+  });
+  await scheduleCoordinatorExecution(databaseForTransaction(tx), {
+    runId: run.id,
+    purpose: runPurpose.enum.purchase_repair,
+    eventId,
+    trigger: row.trigger,
+    memberRequested: row.trigger !== runTrigger.enum.scheduled,
+    isNewRun: true,
+  });
+  // Persist a validated fresh tab observation as completed seed command
+  // evidence so Pi's first read_page returns instantly without reopening
+  // the active tab, while preserving follow_link provenance and limits.
+  const hasPage = await maybeInsertSeedObservationInTx({
+    tx,
+    seeded,
+    runId: run.id,
+    ledgerPartyId: party.id,
+    userId: actor.userId,
+    generation: eventId,
+    targetGrantId: row.input.targetGrantId,
+    input: row.input,
+  });
+  return {
+    runId: run.id,
+    runShortcode: parseShortcodeFor("run", run.shortcode),
+    hasPage,
+  };
 }
 
 async function resolveVendorAccountFocusTargets(
@@ -879,8 +988,6 @@ export async function startPurchaseRepairRun(
     if (options?.beforeWrite) {
       await options.beforeWrite(databaseForTransaction(tx));
     }
-    const id = runEntityId.parse(crypto.randomUUID());
-    const eventId = crypto.randomUUID();
     const persistedRunInput: PurchaseRepairRunInput = {
       ...runInput,
       ...(options?.targetGrantId && { targetGrantId: options.targetGrantId }),
@@ -923,57 +1030,234 @@ export async function startPurchaseRepairRun(
           "Another Run is active on this account. Finish or stop it before changing the scope.",
         );
     }
-    const row = await insertWithShortcode(tx, "run", {
-      id,
-      ledgerPartyId: party.id,
-      actorUserId: actor.userId,
-      actorName: actor.name ?? party.name,
-      actorEmail: actor.email ?? "",
-      actorLedgerPartyShortcode: party.shortcode,
-      actorLedgerPartyName: party.name,
-      actorLedgerPartyKind: "person",
+    const { runId, runShortcode } = await insertRepairRun(tx, {
+      actor,
+      party,
       vendorId: runVendorId,
       vendorAccountId: runVendorAccountId,
-      purpose: runPurpose.enum.purchase_repair,
-      coordinatorModel: coordinatorModelFor("purchase_repair"),
       trigger,
       cause: scheduled ? "scheduled" : "member_request",
       clientKey: scheduled?.clientKey ?? null,
-      status: "running",
-      dispatchEventId: eventId,
-      agentSessionId: importRunAgentIdentity(id, "purchase_repair"),
       notes: runNotes,
       input: persistedRunInput,
-    });
-    await scheduleCoordinatorExecution(databaseForTransaction(tx), {
-      runId: row.id,
-      purpose: runPurpose.enum.purchase_repair,
-      eventId,
-      trigger,
-      memberRequested: !scheduled,
-      isNewRun: true,
-    });
-    // Persist a validated fresh tab observation as completed seed command
-    // evidence so Pi's first read_page returns instantly without reopening
-    // the active tab, while preserving follow_link provenance and limits.
-    await maybeInsertSeedObservationInTx({
-      tx,
       seeded: options?.initialObservation,
-      runId: row.id,
-      ledgerPartyId: party.id,
-      userId: actor.userId,
-      generation: eventId,
-      targetGrantId: options?.targetGrantId,
-      input: persistedRunInput,
     });
-    return {
-      runId: row.id,
-      runShortcode: parseShortcodeFor("run", row.shortcode),
-      created: true,
-    };
+    return { runId, runShortcode, created: true };
   });
 
   return created;
+}
+
+/** The page with only those photos this browser still holds for its member. */
+async function withHeldPhotos(
+  db: Database,
+  { member, grantId }: ActiveGrant,
+  page: BrowserCommandObservation,
+): Promise<BrowserCommandObservation> {
+  const keys = page.images.flatMap(
+    ({ stagedMediaKey }) => stagedMediaKey ?? [],
+  );
+  if (!keys.length) return page;
+  const images = await resolveLiveShortcodes(db, keys, "image");
+  const held = await repositoryQueries(db)
+    .select({ id: browserMediaReservation.imageId })
+    .from(browserMediaReservation)
+    .where(
+      and(
+        inArray(browserMediaReservation.imageId, [...images.values()]),
+        eq(browserMediaReservation.userId, member.userId),
+        eq(browserMediaReservation.ledgerPartyId, member.ledgerPartyId),
+        eq(browserMediaReservation.grantId, grantId),
+        isNull(browserMediaReservation.consumedAt),
+      ),
+    );
+  const ids = new Set<string>(held.map(({ id }) => id));
+  return {
+    ...page,
+    images: page.images.map((image) => ({
+      ...image,
+      stagedMediaKey:
+        image.stagedMediaKey && ids.has(images.get(image.stagedMediaKey) ?? "")
+          ? image.stagedMediaKey
+          : null,
+    })),
+  };
+}
+
+/**
+ * Start a Run on one page the member's browser saved, or join the Run that got
+ * this very page before. It opens nothing and asks nobody. The caller names the
+ * Purchases the Run may change: the server found them, never a model.
+ *
+ * Throws before there is a Run when the page cannot serve. The Run then owns the
+ * `photos` it returns and lets go of them when it ends, so the caller releases
+ * only its other uploads.
+ */
+export async function startSavedPageRun(
+  db: Database,
+  grant: ActiveGrant,
+  saved: Pick<
+    SavedPageRunInput,
+    "page" | "authority" | "fingerprint" | "enrichOnly"
+  > & {
+    observation: BrowserCommandObservation;
+    purchaseShortcodes: readonly PurchaseShortcode[];
+  },
+): Promise<StartPurchaseRepairOut & { photos: ImageShortcode[] }> {
+  const { member, grantId } = grant;
+  const { page, authority, fingerprint } = saved;
+  const url = parseVerifiedBrowserUrl(saved.observation.finalUrl);
+  if (!url) throw refused("Cubby can't use this page's address.");
+  const kept = keptSavedPage(saved.observation, url.href, saved);
+  if (!kept.page) throw refused(kept.errorMessage);
+  const observation = kept.page;
+
+  return withTransaction(db, async (tx) => {
+    const inTx = databaseForTransaction(tx);
+    // Holds the browser's row, so two deliveries of one page take turns.
+    await fenceGrant(inTx, grant);
+    const party = await resolveGrantParty(inTx, grant);
+    const store = await resolveStoreVendor(inTx, member, url.hostname);
+    if (store.kind !== "resolved")
+      throw refused("Cubby doesn't know which store this page belongs to.");
+    const asked = new Set(saved.purchaseShortcodes);
+    const purchases = asked.size
+      ? await tx
+          .select({ id: purchase.id, shortcode: purchase.shortcode })
+          .from(purchase)
+          .where(
+            and(
+              inArray(purchase.shortcode, [...asked]),
+              inArray(purchase.vendorId, store.vendor.vendorIds),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+              page === "billing" ? billingFillNeverUndone : undefined,
+            ),
+          )
+      : [];
+    const input = purchaseRepairRunInput.safeParse({
+      kind: "purchase_repair",
+      targetKind: "saved_page",
+      mode: "repair",
+      page,
+      authority,
+      fingerprint,
+      vendorId: store.vendor.vendorId,
+      vendorName: store.vendor.vendorName,
+      vendorAccountId: store.account?.vendorAccountId ?? null,
+      targets: purchases.map(({ id, shortcode }) => ({
+        purchaseId: id,
+        purchaseShortcode: parseShortcodeFor("purchase", shortcode),
+      })),
+      initialUrl: url.href,
+      allowedOrigins: [normalizeBrowserDomain(url.hostname) ?? url.hostname],
+      ...(saved.enrichOnly && { enrichOnly: true as const }),
+      targetGrantId: grantId,
+    } satisfies SavedPageRunInput);
+    if (
+      purchases.length !== asked.size ||
+      !input.success ||
+      input.data.targetKind !== "saved_page"
+    )
+      throw refused("These purchases can't be changed from this page.");
+
+    // One page joins the Run of the same authority and the same Purchases while
+    // that Run works and once it finished. A Run that did not finish holds back
+    // nobody: Capture offers its page again.
+    const isMember = authority === "member";
+    const { targets } = input.data;
+    const sameTargets = sql`${JSON.stringify(targets)}::jsonb`;
+    const [prior] = await tx
+      .select({
+        id: runTable.id,
+        shortcode: runTable.shortcode,
+        status: runTable.status,
+      })
+      .from(runTable)
+      .where(
+        and(
+          eq(runTable.purpose, runPurpose.enum.purchase_repair),
+          eq(runTable.actorUserId, member.userId),
+          eq(runTable.ledgerPartyId, member.ledgerPartyId),
+          runIsLive,
+          sql`${runTable.input} @> ${JSON.stringify({
+            targetKind: "saved_page",
+            page,
+            authority,
+            fingerprint,
+            vendorId: input.data.vendorId,
+            vendorAccountId: input.data.vendorAccountId,
+            targetGrantId: grantId,
+          })}::jsonb`,
+          sql`(${runTable.input} ? 'enrichOnly') = ${!!saved.enrichOnly}`,
+          // Containment one way would let no targets match any.
+          sql`${runTable.input}->'targets' @> ${sameTargets}`,
+          page === "billing"
+            ? coveredBillingTargets(sameTargets)
+            : sql`${runTable.input}->'targets' <@ ${sameTargets}`,
+          notInArray(runTable.status, [
+            "failed",
+            "cancelled",
+            "dispatch_failed",
+          ]),
+          // `stoppedEarly`, which Capture reads as failed.
+          sql`NOT (${runTable.status} = ${"completed"} AND coalesce(${runTable.dispatchError}, '') <> '')`,
+        ),
+      )
+      .orderBy(desc(runTable.startedAt))
+      .limit(1);
+    // A member who took the items back since and asks again means it. Capture
+    // never does, and an undone billing fill was refused above.
+    const takenBack =
+      isMember &&
+      page === "order" &&
+      prior?.status === "completed" &&
+      (await readRunItemizations(inTx, prior.id)).some((write) => write.undone);
+    // Pi can finish with a report after the independent reader failed.
+    // A member can retry that failure, never a completed disagreement.
+    const retryReading =
+      isMember &&
+      prior?.status === "completed" &&
+      (await tx.$count(
+        runOperation,
+        and(
+          eq(runOperation.runId, prior.id),
+          eq(
+            runOperation.kind,
+            page === "billing" ? BILLING_READING : ORDER_READING,
+          ),
+          eq(runOperation.state, "failed"),
+        ),
+      )) > 0;
+    if (prior && !takenBack && !retryReading)
+      return {
+        runId: prior.id,
+        runShortcode: parseShortcodeFor("run", prior.shortcode),
+        created: false,
+        photos: [...(await runStagedMedia(inTx, prior.id))],
+      };
+
+    const { runId, runShortcode, hasPage } = await insertRepairRun(tx, {
+      actor: { userId: member.userId, name: grant.memberName, email: null },
+      party,
+      vendorId: store.vendor.vendorId,
+      // No claim on the account: other Runs may work on it meanwhile.
+      vendorAccountId: null,
+      trigger: "manual",
+      cause: isMember ? "member_request" : "source_discovered",
+      clientKey: null,
+      notes: `Read the ${page === "order" ? "order" : "billing history"} saved from ${store.vendor.vendorName}`,
+      input: input.data,
+      seeded: await withHeldPhotos(inTx, grant, observation),
+    });
+    if (!hasPage) throw refused("Cubby can't use this page.");
+    return {
+      runId,
+      runShortcode,
+      created: true,
+      photos: [...(await runStagedMedia(inTx, runId))],
+    };
+  });
 }
 
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
@@ -1230,6 +1514,8 @@ export async function searchRepairProductCandidates(
 ): Promise<z.infer<typeof searchRepairProductCandidatesResult>> {
   const input = searchRepairProductCandidatesInput.parse(rawInput);
   const loaded = await requireRepairRun(db, runId);
+  if (loaded.input.targetKind === "saved_page")
+    throw refused("A Run on a saved page links no Products.");
   let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;
   if (
@@ -1734,6 +2020,43 @@ async function loadAccountRepairContextBranch(
   };
 }
 
+/** The Purchases a saved page may change that are still the member's. */
+async function savedPagePurchases(
+  db: Database,
+  member: CaptureMember,
+  { targets }: SavedPageRunInput,
+) {
+  if (!targets.length) return [];
+  const rows = await repositoryQueries(db)
+    .select({
+      shortcode: purchase.shortcode,
+      date: purchase.date,
+      amount:
+        sql`coalesce(${purchase.statedTotal}, (SELECT sum(line."costMinor")
+        FROM "Expense" line WHERE line."purchaseId" = ${outer(purchase.id)}
+          AND ${notDeleted("line")}))`.mapWith(purchase.statedTotal),
+    })
+    .from(purchase)
+    .where(
+      and(
+        inArray(
+          purchase.id,
+          targets.map(({ purchaseId }) =>
+            parseEntityId("purchase", purchaseId),
+          ),
+        ),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      ),
+    )
+    .orderBy(desc(purchase.date), asc(purchase.id));
+  return rows.map(({ shortcode, date, amount }) => ({
+    purchaseShortcode: parseShortcodeFor("purchase", shortcode),
+    date,
+    amount: amount === null ? null : minorToMoney(amount),
+  }));
+}
+
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
@@ -1762,6 +2085,25 @@ export async function loadPurchaseRepairContext(
       hasConnectedBrowser,
     );
   }
+
+  if (input.targetKind === "saved_page")
+    return {
+      targetKind: "saved_page",
+      orderEvidence: null,
+      mode: input.mode,
+      purchase: null,
+      vendorAccount: null,
+      product: null,
+      savedPage: {
+        page: input.page,
+        ...(input.enrichOnly && { enrichOnly: true as const }),
+        vendorName: input.vendorName,
+        purchases: await savedPagePurchases(db, member, input),
+      },
+      allowedOrigins: input.allowedOrigins,
+      initialUrl: verifiedInitialUrl,
+      hasConnectedBrowser,
+    };
 
   const walk = searchInput(input);
   if (walk)
@@ -2293,9 +2635,14 @@ export async function saveBrowserRepairProposal(
     throw refused("Run generation is stale.");
   }
 
+  const target = reportTarget(loaded.input);
   // A replay returns the saved report without checking its pages again.
-  const proposalStatus = (q: Database) =>
-    repositoryQueries(q)
+  const proposalStatus = async (q: Database) => {
+    if (!target)
+      return (await readRunReport(q, runId, { proposalId: input.proposalId }))
+        ? [{ status: "findings_only" as const }]
+        : [];
+    return repositoryQueries(q)
       .select({ status: browserRepairProposal.status })
       .from(browserRepairProposal)
       .where(
@@ -2305,6 +2652,7 @@ export async function saveBrowserRepairProposal(
         ),
       )
       .limit(1);
+  };
   const [saved] = await proposalStatus(db);
   if (saved) return { proposalId: input.proposalId, status: saved.status };
 
@@ -2423,20 +2771,34 @@ export async function saveBrowserRepairProposal(
     if (listing)
       await stageListingReview(txDb, listing.shortcode, listing.label);
     const now = new Date();
-    await tx.insert(browserRepairProposal).values({
-      id: input.proposalId,
-      runId,
-      ...reportTarget(loaded.input),
-      ledgerPartyId: loaded.member.ledgerPartyId,
-      userId: loaded.member.userId,
-      generation: input.generation,
-      piTaskId: input.piTaskId,
-      status: "findings_only",
-      proposal,
-      proposalHash,
-      createdAt: now,
-      updatedAt: now,
-    });
+    if (target)
+      await tx.insert(browserRepairProposal).values({
+        id: input.proposalId,
+        runId,
+        ...target,
+        ledgerPartyId: loaded.member.ledgerPartyId,
+        userId: loaded.member.userId,
+        generation: input.generation,
+        piTaskId: input.piTaskId,
+        status: "findings_only",
+        proposal,
+        proposalHash,
+        createdAt: now,
+        updatedAt: now,
+      });
+    else
+      await insertOperation(tx, {
+        runId,
+        operationId: runReportId(input.proposalId),
+        kind: RUN_REPORT,
+        inputFingerprint: proposalHash,
+        state: "completed",
+        result: {
+          generation: input.generation,
+          piTaskId: input.piTaskId,
+          proposal,
+        } satisfies RunReport,
+      });
     await releaseUnusedRunStagedMedia(txDb, runId, loaded.member, now);
     return { proposalId: input.proposalId, status: "findings_only" as const };
   });
@@ -2552,7 +2914,8 @@ export async function respondBrowserIntervention(
       if (
         !parsed.success ||
         !locked.generation ||
-        parsed.data.kind !== "purchase_repair"
+        parsed.data.kind !== "purchase_repair" ||
+        parsed.data.targetKind === "saved_page"
       )
         throw refused("This Run no longer has an active browser scope.");
       // An existing parent domain already covers its subdomains. Never
@@ -2725,9 +3088,9 @@ async function validateMissingOrderFindings(
   if (missingFindings.length === 0) return;
 
   const runInput = loaded.input;
-  if (runInput.targetKind === "product") {
+  if (!isOrderRepair(runInput)) {
     throw unsupported(
-      "missingOrder findings are not supported on a Product investigation.",
+      "missingOrder findings need a Purchase or Vendor Account target.",
     );
   }
 
@@ -2954,7 +3317,8 @@ export async function bindCoverPhoto(
   member: CaptureMember,
   coverKey: ImageShortcode,
   evidenceRef: string,
-  expectedSha256: string,
+  /** Of the photo a model looked at, where one did. */
+  expectedSha256?: string,
 ): Promise<BoundCover | null> {
   const stagedId = await resolveLiveShortcode(db, coverKey, "image");
   if (!stagedId) return null;
@@ -2968,7 +3332,7 @@ export async function bindCoverPhoto(
       folder: "browser-companion",
       contentType: reservation.contentType,
       expectedBytes: reservation.byteLength,
-      expectedSha256,
+      ...(expectedSha256 !== undefined && { expectedSha256 }),
       browserKey: {
         userId: member.userId,
         ledgerPartyId: member.ledgerPartyId,
@@ -3536,10 +3900,13 @@ export async function undoBrowserRepairProposal(
   });
 }
 
-async function restoreOrderLocatorInTx(
+export async function restoreOrderLocatorInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
   ledgerPartyId: LedgerPartyId,
-  undo: BrowserRepairUndoRecord,
+  undo: Pick<
+    BrowserRepairUndoRecord,
+    "vendorId" | "orderKey" | "before" | "after"
+  >,
 ) {
   if (!undo.vendorId || !undo.orderKey) return;
   const where = and(
@@ -3664,7 +4031,8 @@ export async function repairRunFinished(
     )
     .limit(1);
   return (
-    Boolean(row) || (!stopped && (await repairLeftWork(db, runId, generation)))
+    Boolean(row ?? (await readRunReport(db, runId, { generation }))) ||
+    (!stopped && (await repairLeftWork(db, runId, generation)))
   );
 }
 
@@ -3855,19 +4223,21 @@ export async function readBrowserRunStatusForGrant(
         desc(browserRepairProposal.id),
       )
       .limit(1)
-      .then(async ([saved]) =>
-        saved
-          ? {
-              ...saved,
-              proposal: await reviewedProposal(
-                db,
-                row.id,
-                saved.generation,
-                saved.proposal,
-              ),
-            }
-          : null,
-      ),
+      .then(async ([saved]) => {
+        if (saved)
+          return {
+            ...saved,
+            proposal: await reviewedProposal(
+              db,
+              row.id,
+              saved.generation,
+              saved.proposal,
+            ),
+          };
+        if (parsedInput.data?.targetKind !== "saved_page") return null;
+        const report = await readRunReport(db, row.id);
+        return report && { ...report, status: "findings_only" as const };
+      }),
     q
       .select({
         id: browserAgentCommand.id,
@@ -3957,6 +4327,7 @@ export async function respondBrowserInterventionForGrant(
 export const purchaseRepairLifecycle: RunPurposeLifecycle = {
   targets: async () => [],
   handOff: async () => {},
+  beforeCoordinatorAdmission: carrySavedPage,
   cancelled: (tx, { runId }) => closeOpenRepairWork(tx, runId),
   failed: (tx, { runId }) => closeOpenRepairWork(tx, runId),
   dispatchFailed: closeOpenRepairWork,

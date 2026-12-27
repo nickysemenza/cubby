@@ -115,8 +115,32 @@ export function enrichmentSummary(outcome: EnrichmentOutcome | null) {
     .join(" · ");
 }
 
+/**
+ * Whether Cubby accepted an order clip's evidence for Pi to finish
+ * asynchronously (`stage: "captured"`, nullable `entity`, no saved Purchase
+ * promised yet).
+ */
+export function isPendingOrderClip(
+  response: ClipResponse,
+): response is ClipResponse & {
+  destination: "order";
+  stage: "captured";
+  runShortcode: NonNullable<ClipResponse["runShortcode"]>;
+} {
+  return (
+    response.destination === "order" &&
+    response.stage === "captured" &&
+    Boolean(response.runShortcode)
+  );
+}
+
 /** The line the popup and activity list show for a saved clip. */
 export function clipSummary(response: ClipResponse) {
+  if (isPendingOrderClip(response))
+    return (
+      response.preview.summary ||
+      "Evidence saved; Cubby is working on this order."
+    );
   const enriched = enrichmentSummary(response.enrichment);
   if (response.deduped) return "Already in Cubby; nothing changed.";
   return enriched || response.preview.summary || "Saved to Cubby.";

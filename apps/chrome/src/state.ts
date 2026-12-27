@@ -458,7 +458,7 @@ export type RunnerTab = {
   startedAt: number;
 };
 
-/** An active Pi investigation Run launched from the popup or Side Panel. */
+/** An active Pi investigation or order-clip Run tracked in this browser session. */
 export type ActiveRun = {
   runShortcode: string;
   runUrl: string;
@@ -466,6 +466,10 @@ export type ActiveRun = {
   targetKind?: "purchase" | "vendor_account" | "product";
   targetShortcode?: string;
   seedScope?: string;
+  /** Hashed order/page scope so a pending order clip matches its open page without storing URLs or order numbers. */
+  clipScope?: string;
+  /** Receipt fingerprint of an order clip; recorded in `passiveSent` only after the Run completes. */
+  passiveFingerprint?: string;
   startedAt: number;
   /** Not started here: this browser was handed one of its pages. */
   claimed?: boolean;
@@ -539,7 +543,17 @@ export function upsertActiveRun(
     const same = (r: ActiveRun) => r.runShortcode === run.runShortcode;
     if (run.claimed && session.activeRuns.some((r) => same(r) && !r.terminal))
       return;
-    const next = [run, ...session.activeRuns.filter((r) => !same(r))];
+    const existing = session.activeRuns.find(same);
+    const merged: ActiveRun = existing
+      ? {
+          ...(existing.clipScope ? { clipScope: existing.clipScope } : {}),
+          ...(existing.passiveFingerprint
+            ? { passiveFingerprint: existing.passiveFingerprint }
+            : {}),
+          ...run,
+        }
+      : run;
+    const next = [merged, ...session.activeRuns.filter((r) => !same(r))];
     // Drops a Run the member started here and still waits for last.
     if (next.length > MAX_ACTIVE_RUNS)
       next.splice(

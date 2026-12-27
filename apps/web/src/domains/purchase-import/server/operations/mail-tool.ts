@@ -150,6 +150,7 @@ import {
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   convergeDeliveredOrderMail,
+  joinStartedOrderPackages,
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
 import {
@@ -1813,11 +1814,7 @@ export async function settleMail(
         );
       const emailId = settledEmails[0]!.id;
       const now = new Date();
-      const awaited = await withAwaitedOrder(
-        tx,
-        originalEmail,
-        settledMailJudgment(input),
-      );
+      const awaited = mailImportOutcome.parse(settledMailJudgment(input));
       const judgment = assertNamedWait(
         input.importRunId
           ? await withAnswerableQuestion(
@@ -1874,7 +1871,7 @@ export async function settleMail(
       input.status === "unsettled" &&
       input.judgment?.kind === "unresolved"
         ? assertNamedWait(
-            await withAwaitedOrder(tx, originalEmail, input.judgment),
+            mailImportOutcome.parse(input.judgment),
             input.namedWait,
           )
         : null;
@@ -1946,52 +1943,9 @@ function assertNamedWait(
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or another Email. This Email prints no single order to infer and cannot wait for itself; name one, or resolve the gap under another category.",
+      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or another Email. This Email cannot wait for itself; name one, or resolve the gap under another category.",
     );
   return judgment;
-}
-
-/**
- * A held source, an Evidence wait or an unproven identity names what it waits
- * on, so its evidence can reopen it. Unless the resolution named it, it waits on the one order number the Email prints, at
- * its sender's Vendor; an Email printing none or several waits on nothing it
- * can name.
- */
-async function withAwaitedOrder(
-  tx: DrizzleTransaction,
-  message: Pick<
-    typeof emailTable.$inferSelect,
-    "orderKeys" | "mailKeysChecksum" | "checksum" | "orderMailId"
-  >,
-  judgment: z.input<typeof mailImportOutcome>,
-): Promise<z.infer<typeof mailImportOutcome>> {
-  const parsed = mailImportOutcome.parse(judgment);
-  if (
-    parsed.kind !== "unresolved" ||
-    !(
-      parsed.category === "source_held" ||
-      parsed.category === "missing_evidence" ||
-      (parsed.category === "identity_ambiguity" && !parsed.question)
-    ) ||
-    parsed.waitingOn
-  )
-    return parsed;
-  const keys =
-    message.mailKeysChecksum === message.checksum
-      ? (message.orderKeys ?? [])
-      : [];
-  const [orderId] = keys;
-  if (keys.length !== 1 || !orderId) return parsed;
-  const [original] = message.orderMailId
-    ? await tx
-        .select({ vendorId: orderMail.vendorId })
-        .from(orderMail)
-        .where(eq(orderMail.id, message.orderMailId))
-    : [];
-  return {
-    ...parsed,
-    waitingOn: { kind: "order", orderId, vendorId: original?.vendorId ?? null },
-  };
 }
 
 /** A Mail import asks only what a member can answer: about the charges it
@@ -2394,25 +2348,14 @@ function shipmentSettlementId(input: MailResolveInput, automatic: boolean) {
 }
 
 /**
- * Submitted packets must land. A deterministic rule needs every printed package
- * recorded; any resolution refuses when the packets recorded no Shipment or no
- * observation because intake held them for review, so the Email is never
- * completed while its delivery evidence silently went nowhere.
+ * Submitted packets must land. A resolution refuses when they recorded no
+ * Shipment or no observation because intake held them for review, so the Email
+ * is never completed while its delivery evidence silently went nowhere.
  */
 function assertShipmentsRecorded(
-  automatic: boolean,
   packets: readonly { observations: readonly unknown[] }[],
   recorded: Awaited<ReturnType<typeof recordShipmentEvidence>>,
 ) {
-  if (
-    automatic &&
-    (recorded.unresolvedPackages?.length ||
-      recorded.shipmentIds.length !== packets.length)
-  )
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "The printed packages need individual Shipment evidence review.",
-    );
   const submitted = packets.reduce(
     (total, packet) => total + packet.observations.length,
     0,
@@ -2595,7 +2538,7 @@ async function resolveFinancialMail(
 }
 
 /** Prepare the Email before a notice creates its Purchase, or before a standalone link. */
-export async function prepareMailLink(
+async function prepareMailLink(
   db: Database,
   input: MailMessageRef & { checksum: string },
   actor: ActorContext,
@@ -2841,11 +2784,11 @@ async function prepareUnpricedOrder(
 }
 
 /**
- * Create the empty Purchase a notice's order number names and link the notice,
- * with any packages it proves, in one transaction, so a refused link leaves no
- * Purchase behind. Null when it creates none.
+ * Create the empty Purchase a notice's order number names, link the notice and
+ * join the packages `shipments.record` retained from it, in one transaction, so
+ * a refused link or package leaves no Purchase behind. Null when it creates none.
  */
-export async function startNoticeOrder(
+async function startNoticeOrder(
   db: Database,
   input: {
     ref: MailMessageRef & { checksum: string };
@@ -2854,14 +2797,9 @@ export async function startNoticeOrder(
     orderKey: string;
     day: string;
     event: "confirmation" | "shipped" | "delivered";
+    trackingNumbers: readonly string[];
     link: Awaited<ReturnType<typeof prepareMailLink>>;
     actor: ActorContext;
-    shipments?: (
-      purchaseId: ShortcodeFor<"purchase">,
-    ) => Extract<
-      MailResolveInput["disposition"],
-      { kind: "linked" }
-    >["shipments"];
   },
 ): Promise<ShortcodeFor<"purchase"> | null> {
   try {
@@ -2881,7 +2819,6 @@ export async function startNoticeOrder(
             kind: "linked",
             purchaseIds: [purchaseId],
             event: input.event,
-            shipments: input.shipments?.(purchaseId),
           },
         },
         input.actor,
@@ -2889,10 +2826,16 @@ export async function startNoticeOrder(
         undefined,
         { revision: MAIL_IMPORT_RULE_REVISION, link: input.link },
       );
+      await joinStartedOrderPackages(database, {
+        emailId: parseEntityId("email", input.link.mail.emailId),
+        checksum,
+        purchaseId: await resolveOrThrow(database, "purchase", purchaseId),
+        trackingNumbers: input.trackingNumbers,
+      });
       return purchaseId;
     });
   } catch (error) {
-    // SILENT: a refused link rolls back the empty Purchase; the Email stays open.
+    // SILENT: a refused link or package rolls back the empty Purchase; the Email stays open.
     if (error instanceof AppError) return null;
     throw error;
   }
@@ -3463,7 +3406,6 @@ export async function resolveMail(
         checksum: input.checksum,
         importRunId,
         receiptRunId: receiptMetadata.receiptRunId ?? null,
-        rule: Boolean(rule),
         discovery,
         actor,
       });
@@ -4088,7 +4030,6 @@ async function applyLinkedMailEffects(
     checksum: string;
     importRunId: RunId | null;
     receiptRunId: RunId | null;
-    rule: boolean;
     discovery?: boolean;
     actor: ActorContext;
   },
@@ -4101,7 +4042,6 @@ async function applyLinkedMailEffects(
     checksum,
     importRunId,
     receiptRunId,
-    rule,
     discovery,
     actor,
   } = input;
@@ -4127,7 +4067,7 @@ async function applyLinkedMailEffects(
         actor,
         discovery ? "discovery" : undefined,
       );
-      assertShipmentsRecorded(rule, packet.shipments, recorded);
+      assertShipmentsRecorded(packet.shipments, recorded);
     }
   } else if (disposition.event === "delivered" && targets.length === 1) {
     const [onlyTarget] = targets;

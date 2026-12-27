@@ -93,12 +93,18 @@ function importOrder(
             status: "ready",
             candidate: {
               orderId: source.orderId,
+              sourceReferences: {
+                orderId: `Order ${source.orderId}`,
+                orderedAt: "Ordered 2026-09-10",
+                printedGrandTotal: "Grand total $5.00 USD",
+              },
               orderedAt: "2026-09-10T15:00:00.000Z",
               merchant: vendor.name,
               currency: "USD",
               printedGrandTotal: 5,
               lines: [
                 {
+                  quote: `${itemTitle}, SKU HERB-1, qty 1, $5.00`,
                   title: itemTitle,
                   amount: 5,
                   lineKind: "principal",
@@ -107,7 +113,6 @@ function importOrder(
                 },
               ],
               payments: [],
-              allShipmentsDelivered: false,
             },
           },
           lineIds: [`${prefix}-order:line-1`],
@@ -252,8 +257,10 @@ test("imports saved order mail from its Email page and follows the live Run to t
       ...finished("mail"),
     ],
   });
-  // The Vendor's Emails section leads to the Email, which owns its import. Its
-  // rows load once the section is in view, so arrive through its anchor.
+  // The Vendor's Emails section opens the Email inspector; open the Email's
+  // own page from it, which owns its import and survives the stale-checksum
+  // reload below. Its rows load once the section is in view, so arrive through
+  // its anchor.
   await gotoAuthenticatedPage(
     page,
     `/vendors/${seed.vendor.shortcode}#emails`,
@@ -265,6 +272,13 @@ test("imports saved order mail from its Email page and follows the live Run to t
     .locator("#emails")
     .getByRole("link", { name: "Synthetic itemized confirmation", exact: true })
     .click();
+  await page
+    .getByRole("complementary", { name: "Email inspector" })
+    .getByRole("button", { name: "Open full email details", exact: true })
+    .click();
+  await expect(page).toHaveURL(
+    new RegExp(`/emails/${seed.events[0]!.emailId}$`, "u"),
+  );
   const importEmail = page.getByRole("button", {
     name: "Import this Email",
     exact: true,

@@ -63,6 +63,8 @@ const repairWrite = z.object({
   commandId: z.string(),
   model: z.string().nullable(),
   purchaseId: z.string(),
+  /** The itemization that brought it, whose undo takes it back as well. */
+  booking: z.string().optional(),
   /** What the write replaced and what it left, for undo to compare. */
   undo: browserRepairUndoRecord,
   /** The line a link changed, its own decisions before that, and which
@@ -132,7 +134,12 @@ export const findRepairWrites = (
   }: { runId?: RunId } & Partial<
     Pick<
       RepairWrite,
-      "kind" | "requestKey" | "purchaseId" | "receiptRef" | "generation"
+      | "kind"
+      | "requestKey"
+      | "purchaseId"
+      | "receiptRef"
+      | "generation"
+      | "booking"
     >
   > & { undo?: Partial<RepairWrite["undo"]> },
 ) =>

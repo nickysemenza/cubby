@@ -36,6 +36,10 @@ import {
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { pageRouteOf } from "~/domains/retailer-capture/server/policy/browser-policy";
+import {
+  BILLING_READING,
+  BILLING_READING_PREFIX,
+} from "~/domains/retailer-capture/server/repo/open-charges";
 import { readRepairWriteHistory } from "~/domains/retailer-capture/server/repo/repair-writes";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -165,6 +169,7 @@ const receiptMetaRowSchema = z.object({
   mailShortcode: text,
   actorName: text,
   undoActorName: text,
+  hasBillingReading: z.boolean(),
 });
 
 const rootRowSchema = z.object({
@@ -642,6 +647,7 @@ async function readReceiptEvents(
     ...itemizations.map((entry) => ({
       ...entry,
       isBillingFill: false,
+      purchaseShortcode: null,
       label: "Added items",
       undoLabel: "Itemization undone",
       receiptRef: entry.receipt.receiptRef,
@@ -656,6 +662,7 @@ async function readReceiptEvents(
     ...repairs.map((entry) => ({
       ...entry,
       isBillingFill: entry.receipt.kind === "fill_from_billing",
+      purchaseShortcode: entry.receipt.undo.purchaseShortcode ?? null,
       label: REPAIR_VERB[entry.receipt.kind],
       undoLabel: "Repair undone",
       receiptRef: entry.receipt.receiptRef,
@@ -683,7 +690,10 @@ async function readReceiptEvents(
         r.input->'admission'->>'confirmationEmailId' AS "admissionEmailId",
         CASE WHEN adm.id IS NOT NULL AND ${notDeleted("adm")} AND ${partyMatchesSql(sql`adm."ledgerPartyId"`, member)}
           THEN adm.shortcode END AS "admissionEmailShortcode",
-        c."piTaskId", em.shortcode AS "mailShortcode", au.name AS "actorName", uu.name AS "undoActorName"
+        c."piTaskId", em.shortcode AS "mailShortcode", au.name AS "actorName", uu.name AS "undoActorName",
+        EXISTS (SELECT 1 FROM "RunOperation" reading
+          WHERE reading."runId" = x."runId" AND reading.kind = ${BILLING_READING}
+            AND reading."operationId" = ${BILLING_READING_PREFIX} || x."purchaseShortcode") AS "hasBillingReading"
       FROM jsonb_to_recordset(${JSON.stringify(
         receipts.map((item) => ({
           receiptRef: item.receiptRef,
@@ -693,9 +703,10 @@ async function readReceiptEvents(
           observationId: item.runId === null ? item.observationId : null,
           actorId: item.actorId,
           undoActorId: item.undoneBy,
+          purchaseShortcode: item.purchaseShortcode,
         })),
       )}::jsonb) AS x("receiptRef" text, "runId" uuid, "commandId" uuid,
-        "mailEmailId" uuid, "observationId" uuid, "actorId" text, "undoActorId" text)
+        "mailEmailId" uuid, "observationId" uuid, "actorId" text, "undoActorId" text, "purchaseShortcode" text)
       LEFT JOIN "Run" r ON r.id = x."runId"
       LEFT JOIN "BrowserAgentCommand" c ON c.id = x."commandId"
       LEFT JOIN "Email" em ON em.id = x."mailEmailId"
@@ -712,11 +723,15 @@ async function readReceiptEvents(
     const isSession = meta?.runPurpose === runPurpose.enum.member_session;
     const pageRoute = pageRouteOf(meta?.piTaskId ?? null);
     const readByPi = pageRoute === "pi_browser_read";
-    // Cubby fills a charge from billing history itself, whoever had it read.
-    const route = item.isBillingFill && readByPi ? null : pageRoute;
-    const byPi = item.commandId
-      ? readByPi && !item.isBillingFill
-      : Boolean(item.model);
+    // Pi cites the row, and a second reading of it is on file. Before there was
+    // one, Cubby found the row itself, whoever had the page read.
+    const isCited = item.isBillingFill && meta?.hasBillingReading === true;
+    const route = item.isBillingFill && !isCited && readByPi ? null : pageRoute;
+    // The member can supply the page while Pi writes the items.
+    const writtenByPi = item.actorId?.startsWith(`pi:${item.runId}:`) === true;
+    const byPi = item.isBillingFill
+      ? isCited && writtenByPi
+      : writtenByPi || (item.commandId ? readByPi : Boolean(item.model));
     const visible = meta?.visible ?? false;
     const mailRecord = makeRef("email", item.mailEmailId, meta?.mailShortcode);
     const admissionRecord = !item.isBillingFill

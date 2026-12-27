@@ -154,7 +154,7 @@ function unusable(page: BrowserCommandObservation, address: string) {
 }
 
 /** What a kept page says of itself. Everything else is added on purpose. */
-const bare = (page: BrowserCommandObservation, address: string) => ({
+export const bare = (page: BrowserCommandObservation, address: string) => ({
   url: address,
   finalUrl: address,
   origin: new URL(address).origin,

@@ -1,3 +1,7 @@
+import {
+  browserHostMatchesDomain,
+  normalizeBrowserDomain,
+} from "@cubby/schemas/browser-companion";
 import type {
   LedgerPartyId,
   ProductId,
@@ -6,6 +10,7 @@ import type {
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
+import { siblingRetailerDomains } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -14,6 +19,7 @@ import { entityExternalId } from "~/server/db/schema";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import type { CaptureMember } from "./grants";
+import type { StoreVendor } from "./store-resolver";
 
 /**
  * Record a Product listing URL the member's browser read literally from an
@@ -51,6 +57,50 @@ export async function recordProductEvidence(
     })
     .returning({ id: browserProductEvidence.id });
   return rows.length > 0;
+}
+
+/**
+ * Whose listing this address is, whichever store it is saved under. One that
+ * nobody has is `free`, unless the Product has another listing at this store.
+ */
+export async function listingHeldBy(
+  db: Database,
+  member: Pick<CaptureMember, "ledgerPartyId">,
+  vendor: Pick<
+    StoreVendor,
+    "website" | "browserDomains" | "domains" | "vendorIds"
+  >,
+  productId: string,
+  url: string,
+): Promise<"own" | "free" | "other_product" | "other_listing"> {
+  const { rows } = await repositoryQueries(db).execute<{
+    productId: string;
+    url: string;
+    vendorId: VendorId | null;
+  }>(sql`
+    SELECT held.* FROM (
+      SELECT x."entityId" AS "productId", x.url, source."vendorId"
+      FROM "EntityExternalId" x
+      LEFT JOIN "ExternalSource" source ON source.slug = x.source
+      WHERE ${notDeleted("x")} AND x.url IS NOT NULL
+      UNION ALL
+      SELECT "productId", url, "vendorId" FROM "BrowserProductEvidence"
+      WHERE "ledgerPartyId" = ${member.ledgerPartyId}
+    ) held JOIN "Product" item ON item.id = held."productId"
+    WHERE ${notDeleted("item")}`);
+  const holders = rows.filter((row) => verifiedPageUrl(row.url) === url);
+  if (holders.some((row) => row.productId !== productId))
+    return "other_product";
+  if (holders.length) return "own";
+  const domains = [...vendor.domains, ...siblingRetailerDomains(vendor)];
+  const isHere = (row: (typeof rows)[number]) =>
+    (row.vendorId && vendor.vendorIds.includes(row.vendorId)) ||
+    domains.some((domain) =>
+      browserHostMatchesDomain(normalizeBrowserDomain(row.url) ?? "", domain),
+    );
+  return rows.some((row) => row.productId === productId && isHere(row))
+    ? "other_listing"
+    : "free";
 }
 
 /** Only SKU evidence for this listing can contradict a submitted listing SKU. */

@@ -1,4 +1,7 @@
-import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
+import {
+  browserRepairUndoRecord,
+  type RunRepairWrite,
+} from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { emailImportOutcome } from "@cubby/schemas/email-fields";
 import {
@@ -30,6 +33,7 @@ import {
   eq,
   getColumnTable,
   getTableColumns,
+  gte,
   inArray,
   notInArray,
   sql,
@@ -48,12 +52,16 @@ import {
   type ExpenseAllocationRow,
 } from "~/domains/household-contribution/server/repo/allocation";
 import {
+  dismissNeedsYouForRecord,
   reopenNeedsYouQuestion,
   watchNeedsYouQuestions,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
-import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
+import {
+  softDeletePurchasesWithOrderIdentity,
+  updatePurchaseRowWithOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import {
   closedImportReview,
@@ -83,15 +91,22 @@ import {
   purchase,
   run,
   sourceOrderObservation,
+  vendor,
+  vendorAccount,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { constraintViolation } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { normalizeOrderKey } from "../policy/order-identity";
+import { isMoreSpecificSiblingVendor } from "../policy/sibling-retailers";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
+  hasUnsupportedDonorDependencies,
   joinOrderParts,
   loadProtectedExpenseIds,
   planOrderParts,
@@ -100,6 +115,7 @@ import {
   syncObservationFactKeys,
   type ReconcilePurchaseOrderOptions,
 } from "./reconcile-purchase-order";
+import { loadVendorDomains } from "./sibling-vendors";
 
 /**
  * The receipt and dependency-tested inverse of one itemization: the kernel
@@ -337,6 +353,8 @@ const receiptSchema = z.object({
   requestDigest: z.string(),
   expenseShortcodes: z.array(z.string()),
   purchaseBefore,
+  /** The sibling store the Purchase was at, when this moved it. */
+  movedFromVendorId: z.string().optional(),
   retiredExpenseIds: z.array(z.string()),
   retiredAttributionIds: z.array(z.string()),
   createdExpenseIds: z.array(z.string()),
@@ -372,6 +390,28 @@ const receiptSchema = z.object({
   generation: z.string(),
   observationId: z.string(),
   observationWasLinked: z.boolean(),
+  /** The Purchase was made for this order, so an undo removes it again. */
+  createdPurchase: z.literal(true).optional(),
+  /** A free charge attached by this booking, before the itemization. */
+  addedAllocationId: z.string().optional(),
+  /** How it changed the order's saved link. `undoRepairWrite` puts it back. */
+  orderLink: browserRepairUndoRecord
+    .pick({ vendorId: true, orderKey: true, before: true, after: true })
+    .optional(),
+  /** The Products it made for the page's items, as it left them.
+   * `undoRepairWrite` removes those that nobody edited or uses. The links and
+   * photos they get later have repair receipts of their own. */
+  madeProducts: z
+    .array(
+      z.object({
+        id: z.string(),
+        shortcode: z.string(),
+        rows: z.array(
+          z.object({ id: z.string(), row: z.record(z.string(), z.json()) }),
+        ),
+      }),
+    )
+    .optional(),
   /** The order's held copies this write settled, as they stood before it. */
   heldCopies: z
     .array(
@@ -417,10 +457,11 @@ const receiptSchema = z.object({
     .nullable()
     .default(null),
 });
-type ItemizationReceipt = z.output<typeof receiptSchema>;
+export type ItemizationReceipt = z.output<typeof receiptSchema>;
 
 const FIELD = "itemization";
-const subjectOf = (purchaseId: string) => `purchaseItemization:${purchaseId}`;
+const SUBJECT = "purchaseItemization";
+const subjectOf = (purchaseId: string) => `${SUBJECT}:${purchaseId}`;
 
 /** Whether the items of this Purchase were taken back at that time or later. */
 export const undoneSinceSql = (
@@ -533,29 +574,49 @@ export async function readItemizations(
   });
 }
 
-/** Every itemization a repair Run, or one dispatch of it, booked on its
- * target, newest first. */
-export async function readRunItemizations(
-  db: Database,
-  runId: RunId,
-  generation?: string,
-): Promise<RunRepairWrite[]> {
-  const [target] = await repositoryQueries(db)
+/** Every itemization a repair Run booked, newest first. The receipts name the
+ * Run: its input may name no Purchase, or several. */
+export async function runItemizations(db: Database, runId: RunId) {
+  // Only receipts since the Run began are opened.
+  const booked = await repositoryQueries(db)
     .select({ id: purchase.id, shortcode: purchase.shortcode })
     .from(run)
     .innerJoin(
-      purchase,
-      sql`${purchase.id}::text = ${run.input}->>'purchaseId'`,
+      decisionCurrentState,
+      and(
+        eq(decisionCurrentState.subjectType, SUBJECT),
+        eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
+        eq(decisionCurrentState.slot, FIELD),
+        gte(decisionCurrentState.at, run.createdAt),
+      ),
     )
-    .where(eq(run.id, runId));
-  if (!target) return [];
-  return (await readItemizations(db, target.id)).flatMap((entry) =>
-    entry.receipt.runId === runId &&
-    (!generation || entry.receipt.generation === generation)
-      ? [itemizationWrite(target.shortcode, entry)]
-      : [],
+    .innerJoin(
+      purchase,
+      sql`${purchase.id} = ${decisionCurrentState.subjectKey}::uuid`,
+    )
+    .where(and(eq(run.id, runId), itemizedByRun(purchase.id, runId)));
+  const entries = await Promise.all(
+    booked.map(async ({ id, shortcode }) =>
+      (await readItemizations(db, id)).map((entry) => ({ shortcode, entry })),
+    ),
   );
+  return entries
+    .flat()
+    .filter(({ entry }) => entry.receipt.runId === runId)
+    .toSorted((a, b) => b.entry.at.getTime() - a.entry.at.getTime());
 }
+
+/** {@link runItemizations}, or one dispatch's, as the member sees them. */
+export const readRunItemizations = async (
+  db: Database,
+  runId: RunId,
+  generation?: string,
+): Promise<RunRepairWrite[]> =>
+  (await runItemizations(db, runId))
+    .filter(
+      ({ entry }) => !generation || entry.receipt.generation === generation,
+    )
+    .map(({ shortcode, entry }) => itemizationWrite(shortcode, entry));
 
 /** An itemization as its member sees it. */
 export const itemizationWrite = (
@@ -794,6 +855,33 @@ async function settleUndoneReadings(
 }
 
 /**
+ * The Vendor this write moved the Purchase from, when all it did was take the
+ * same numbered order to the sibling store that sold it, and to the member's
+ * own account there.
+ */
+async function siblingMovedFrom(
+  tx: Database,
+  { purchase: before }: ItemizationGraph,
+  { purchase: after }: ItemizationGraph,
+  store: { vendorId: string; vendorAccountId: string },
+): Promise<string | undefined> {
+  const from = z.string().parse(before.vendorId);
+  if (
+    after.vendorId === from ||
+    after.vendorId !== store.vendorId ||
+    after.vendorAccountId !== store.vendorAccountId ||
+    !before.orderId ||
+    after.orderId !== before.orderId
+  )
+    return undefined;
+  const vendors = await loadVendorDomains(tx, [from, store.vendorId]);
+  const [sold, booked] = [vendors.get(store.vendorId), vendors.get(from)];
+  return sold && booked && isMoreSpecificSiblingVendor(sold, booked)
+    ? from
+    : undefined;
+}
+
+/**
  * Record the receipt, or return null when the write touched anything its undo
  * could not put back: the caller then rolls the whole write back.
  */
@@ -819,8 +907,20 @@ export async function recordItemization(
     | "closedReviews"
     | "joined"
   > &
-    Partial<Pick<ItemizationReceipt, "closedQuestions">> & {
+    Partial<
+      Pick<
+        ItemizationReceipt,
+        | "closedQuestions"
+        | "createdPurchase"
+        | "orderLink"
+        | "addedAllocationId"
+        | "madeProducts"
+      >
+    > & {
       purchaseId: PurchaseId;
+      /** The store and account of a saved page that settlement matched. Only
+       * such a page may move its order there from a sibling store. */
+      matchedStore?: { vendorId: string; vendorAccountId: string } | undefined;
       heldCopies: readonly {
         copy: Observation;
         question: ItemizationReceipt["heldCopies"][number]["question"];
@@ -830,11 +930,19 @@ export async function recordItemization(
       after: ItemizationGraph;
     },
 ): Promise<ItemizationReceipt | null> {
-  const { purchaseId, before: prior, after, ...identity } = input;
+  const { purchaseId, before: prior, after, matchedStore, ...identity } = input;
   const heldCopies = [
     ...input.heldCopies,
     ...(await settleUndoneReadings(tx, purchaseId, input.observationId)),
   ];
+  if (
+    input.addedAllocationId &&
+    (input.joined ||
+      prior.expenses.length ||
+      prior.allocations.length !== 1 ||
+      prior.allocations[0]?.id !== input.addedAllocationId)
+  )
+    return null;
   const before = withParts(prior);
   const created = new Set(input.createdExpenseIds);
   const kept = new Set(after.expenses.map((line) => line.id));
@@ -849,8 +957,13 @@ export async function recordItemization(
     input.observationId,
     ...heldCopies.map(({ copy }) => copy.id),
   ]);
+  const movedFromVendorId =
+    matchedStore && (await siblingMovedFrom(tx, before, after, matchedStore));
   const fixed = (graph: ItemizationGraph) =>
-    Object.entries(graph.purchase).filter(([key]) => !ENRICHED_FIELDS.has(key));
+    Object.entries(graph.purchase).filter(
+      ([key]) =>
+        !ENRICHED_FIELDS.has(key) && !(movedFromVendorId && key === "vendorId"),
+    );
   if (
     !same(fixed(before), fixed(after)) ||
     !same(
@@ -890,6 +1003,7 @@ export async function recordItemization(
       created.has(line.id) ? [z.string().parse(line.shortcode)] : [],
     ),
     purchaseBefore: purchaseBefore.parse(before.purchase),
+    movedFromVendorId,
     retiredExpenseIds: [...retired],
     retiredAttributionIds: before.attributions.flatMap((entry) =>
       retired.has(entry.expenseId) ? [entry.id] : [],
@@ -919,7 +1033,10 @@ export async function recordItemization(
             },
           ];
     }),
-    beforeDigest: restorableDigest(prior, retired),
+    beforeDigest: restorableDigest(
+      input.addedAllocationId ? unpaid(prior) : prior,
+      retired,
+    ),
     afterDigest: digestValue(after),
   };
   await repositoryQueries(tx)
@@ -937,7 +1054,12 @@ export async function recordItemization(
     entityKind: "purchase",
     entityId: purchaseId,
     action: "update",
-    changes: { itemized: { from: null, to: receipt.receiptRef } },
+    changes: {
+      itemized: { from: null, to: receipt.receiptRef },
+      ...(receipt.addedAllocationId && {
+        allocationAdded: { from: null, to: receipt.addedAllocationId },
+      }),
+    },
   });
   return receipt;
 }
@@ -1039,6 +1161,11 @@ const undoneHoldAliases = (extraction: ImportExtractionOutcome) => {
   return key ? [`order:${key}`] : [];
 };
 
+const UNDONE_HOLD = "Held because its itemization was undone.";
+/** Whether this hold is an undo's alone, which only its member lifts. */
+export const isUndoHold = ({ browserReviewHold }: ImportExtractionOutcome) =>
+  browserReviewHold?.detail === UNDONE_HOLD;
+
 /** Hold the undone order's evidence, unless something else already does. */
 async function holdUndoneEvidence(
   tx: Database,
@@ -1047,7 +1174,7 @@ async function holdUndoneEvidence(
   const { extraction } = observation;
   if (isBrowserReviewHeld(extraction)) return { observation, holdDigest: null };
   const held = holdForReview(extraction, {
-    detail: "Held because its itemization was undone.",
+    detail: UNDONE_HOLD,
     aliases: undoneHoldAliases(extraction),
   });
   const [updated] = await repositoryQueries(tx)
@@ -1153,6 +1280,45 @@ export async function ownUndoneHolds(
   });
 }
 
+/** The store an undo takes the order back to, with its account there. Either
+ * may have been deleted or merged away since. */
+async function lockFormerStore(
+  tx: Database,
+  { movedFromVendorId, purchaseBefore: was, observationId }: ItemizationReceipt,
+): Promise<VendorId | null> {
+  if (!movedFromVendorId) return null;
+  const q = repositoryQueries(tx);
+  const id = parseEntityId("vendor", movedFromVendorId);
+  const stores = await q
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(and(eq(vendor.id, id), notDeleted(vendor)))
+    .for("share");
+  const accounts = was.vendorAccountId
+    ? await q
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(
+              vendorAccount.id,
+              parseEntityId("vendorAccount", was.vendorAccountId),
+            ),
+            eq(vendorAccount.vendorId, id),
+            sql`${vendorAccount.ledgerPartyId} = (SELECT ${sourceOrderObservation.ledgerPartyId}
+               FROM ${sourceOrderObservation} WHERE ${sourceOrderObservation.id} = ${observationId}::uuid)`,
+            notDeleted(vendorAccount),
+          ),
+        )
+        .for("share")
+    : [];
+  if (!stores.length || (was.vendorAccountId && !accounts.length))
+    return constraintViolation(
+      "The store or account this order was at before is gone. Undo is refused.",
+    );
+  return id;
+}
+
 /** Whether one charge of the exact total is all that was ever paid. */
 function isPaidByOneCharge(graph: ItemizationGraph) {
   const { purchase: bought, allocations, transactions } = graph;
@@ -1175,7 +1341,9 @@ const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
  * hangs off the Purchase changed since, but for the charge that then paid
  * exactly what was itemized: it changed none of that, and stays. Afterwards the order itself is marked
  * undone for this member and store, its evidence held and the placeholder
- * protected: no replay, release or new evidence books it again by itself.
+ * protected: no replay, release or new evidence books it again by itself. A
+ * Purchase made for the order goes with it, unless a payment has joined it or
+ * another record names it.
  */
 export async function undoPurchaseItemization(
   db: Database,
@@ -1205,6 +1373,7 @@ export async function undoPurchaseItemization(
     const isAsLeft = (graph: ItemizationGraph) =>
       digestValue(graph) === receipt.afterDigest;
     const paidSince =
+      !receipt.createdPurchase &&
       !isAsLeft(current) &&
       isPaidByOneCharge(current) &&
       isAsLeft(unpaid(current));
@@ -1246,6 +1415,12 @@ export async function undoPurchaseItemization(
       }));
       await restoreSettlementAllocations(tx, { updates }, actor);
     }
+    if (receipt.addedAllocationId)
+      await restoreSettlementAllocations(
+        tx,
+        { removeAllocationIds: [receipt.addedAllocationId] },
+        actor,
+      );
     if (receipt.retiredAttributionIds.length)
       await q
         .update(expenseAttribution)
@@ -1260,7 +1435,9 @@ export async function undoPurchaseItemization(
         .where(inArray(entityExternalId.id, receipt.createdAliasIds));
 
     const was = receipt.purchaseBefore;
+    const formerVendorId = await lockFormerStore(tx, receipt);
     await updatePurchaseRowWithOrderIdentity(tx, purchaseId, {
+      ...(formerVendorId && { vendorId: formerVendorId }),
       orderId: was.orderId,
       statedTotal:
         was.statedTotalMinor === null ? null : BigInt(was.statedTotalMinor),
@@ -1384,6 +1561,16 @@ export async function undoPurchaseItemization(
         current.decisions,
       );
 
+    if (receipt.createdPurchase) {
+      // The graph above covers what hangs on its lines, but not all of these.
+      if (await hasUnsupportedDonorDependencies(tx, [purchaseId], []))
+        return constraintViolation(
+          "A utility bill, shipment, stock, or another record is linked to this purchase. Unlink it first, then undo.",
+        );
+      await dismissNeedsYouForRecord(tx, "purchase", purchaseId);
+      await softDeletePurchasesWithOrderIdentity(tx, [purchaseId], now);
+      await softDeleteEntityRows(tx, "purchase", [purchaseId], now);
+    }
     await withTransaction(tx, (inner) =>
       refreshPurchaseReadSnapshots(inner, [purchaseId, ...partIds]),
     );
@@ -1392,7 +1579,19 @@ export async function undoPurchaseItemization(
       entityId: purchaseId,
       action: "update",
       changes: {
+        ...(receipt.addedAllocationId && {
+          allocationAdded: { from: receipt.addedAllocationId, to: null },
+        }),
         itemizationUndone: { from: receipt.receiptRef, to: null },
+        ...(formerVendorId && {
+          vendorId: {
+            from: z.string().parse(current.purchase.vendorId),
+            to: formerVendorId,
+          },
+        }),
+        ...(receipt.createdPurchase && {
+          deletedAt: { from: null, to: now.toISOString() },
+        }),
       },
     });
     return { replayed: false };

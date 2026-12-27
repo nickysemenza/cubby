@@ -1018,8 +1018,22 @@ for (const [name, title, table] of [
 
       const button = options.getByRole("button", { name: charges.button });
       await button.click();
+      // The Run is under way. Nothing says saved before it completes.
+      await expect(options.locator("#answer-title")).toHaveText(
+        "Cubby is working on this",
+      );
+      await expect(options.locator("#answer")).toContainText(
+        "Reading 2 charges.",
+      );
+      await expect(options.locator("#answer")).not.toContainText(/saved/iu);
+      const [runShortcode, status] = [...mock.runStatuses][0]!;
+      mock.runStatuses.set(runShortcode, {
+        ...status,
+        status: "completed",
+        summary: "Named 2 charges.",
+      });
       await expect(options.locator("#answer-note")).toContainText(
-        "Saved this page.",
+        "Named 2 charges.",
       );
       const sent = {
         action: "fill_charges",
@@ -1198,10 +1212,11 @@ for (const [name, html, asks, sent, presses, stopped] of [
         await expect(options.locator("#progress")).toContainText(
           "Reading page 2",
         );
-      await expect(options.locator("#answer-note")).toContainText(
-        stopped ? `Stopped: ${stopped}.` : "Saved this page.",
+      await expect(options.locator("#answer")).toContainText(
+        stopped ? `Stopped: ${stopped}.` : "Reading 2 charges.",
         { timeout: 25_000 },
       );
+      expect(mock.runStatuses.size).toBe(1);
       await expect(options.locator("#progress")).toBeHidden();
       // Every request has the rows of all pages so far, and what Cubby gave.
       const pages = sent.map((page) => `Page ${page}`);
@@ -1209,7 +1224,7 @@ for (const [name, html, asks, sent, presses, stopped] of [
       if (stopped)
         expect(calls.pop()!.body).toEqual({
           ...(calls.at(-1)!.body as object),
-          after: { page: 2, filled: [] },
+          after: { page: 2 },
           stopped,
         });
       expect(
@@ -2752,6 +2767,11 @@ test("investigation and evidence retain all collapsed details order lines on pro
           .join("")}
         <details><summary>Account</summary>
           <div aria-hidden="true"><a href="/products/private">Private item</a> $85.00</div>
+          <div style="display:none"><a href="/products/private-display">Private display item</a> $86.00</div>
+          <div style="visibility:hidden"><a href="/products/private-vis">Private visibility item</a> $87.00</div>
+          <div style="opacity:0"><a href="/products/private-opacity">Private opacity item</a> $88.00</div>
+          <section inert><div><a href="/products/private-inert">Private inert item</a> $89.00</div></section>
+          <form><label>Private label</label><div><a href="/products/private-form">Private form item</a> $90.00</div></form>
         </details>
         <h2>Recommended for you</h2>
         <details><summary>Suggestions</summary>
@@ -2789,6 +2809,8 @@ test("investigation and evidence retain all collapsed details order lines on pro
   expect(evidence.evidenceDoc?.links.map((l) => l.href)).toEqual(
     items.map((n) => `https://store.example/products/cup${n}`),
   );
+  expect(JSON.stringify(evidence)).not.toMatch(/Private /u);
+  expect(JSON.stringify(investigation)).not.toMatch(/Private /u);
 
   await page
     .locator("details")
@@ -2797,6 +2819,22 @@ test("investigation and evidence retain all collapsed details order lines on pro
   const expanded = await read("investigation");
   expect(expanded.compactText).toContain("Cup 1");
   expect(expanded.collapsedItems).toEqual(cards.slice(1));
+
+  // With only hidden privacy traps left in disclosures, probe and evidence see zero items.
+  await page.evaluate(() => {
+    for (const details of [...document.querySelectorAll("details")].slice(0, 4))
+      details.remove();
+  });
+  const trapsOnlyProbe = await page.evaluate(compactPageBundle, {
+    text: 0,
+    recipeHtml: 0,
+    mode: "probe" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(trapsOnlyProbe.hasItemRow).toBe(false);
+  const trapsOnlyEvidence = await read("evidence");
+  expect(trapsOnlyEvidence.hasItemRow).toBe(false);
+  expect(JSON.stringify(trapsOnlyEvidence)).not.toMatch(/Private /u);
 });
 
 test("investigation backfills missing image alt from exact visible matches without changing rank", async ({
@@ -3346,7 +3384,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
   }
 });
 
-test("investigations keep a prominent narrow 2x photo matching the page title", async ({
+test("investigations keep prominent narrow 2x photos without title-token filtering", async ({
   page,
 }) => {
   const png = await page.evaluate(() => {
@@ -3392,6 +3430,7 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
 
   expect(bundle.candidateImageUrls).toEqual([
     "https://fixture.test/img/cedar-lamp-2x.png",
+    "https://fixture.test/img/other-2x.png",
   ]);
   expect(bundle.candidateImageMetadata).toEqual([
     {
@@ -3400,7 +3439,311 @@ test("investigations keep a prominent narrow 2x photo matching the page title", 
       height: 397,
       source: "dom",
     },
+    {
+      alt: "Woven wool blanket",
+      width: 99,
+      height: 397,
+      source: "dom",
+    },
   ]);
+});
+
+test("investigation reads structural disclosures and order-detail proximity on unfamiliar layouts and currencies", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/SYN-9201";
+    const { PNG } = await import("./mock-cubby.ts");
+    await harness.context.route(
+      "https://cdn.shop.example/assets/**",
+      async (route) => {
+        await route.fulfill({
+          contentType: "image/png",
+          body: PNG,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      },
+    );
+    await harness.serve(
+      url,
+      `<!doctype html><html><head>
+        <meta charset="utf-8">
+        <title>Order #SYN-9201</title>
+        <meta property="og:image" content="https://cdn.shop.example/assets/og-banner.png">
+      </head><body><main>
+        <h1>Order #SYN-9201</h1>
+        <div class="receipt-grid">
+          <div class="row">
+            <img width="64" height="64" alt="" src="https://cdn.shop.example/assets/kettle.png">
+            <span>Glass Kettle — ¥3,200</span>
+          </div>
+          <div class="row">
+            <a href="/catalog/tea-42"><img width="48" height="48" alt="Oolong Tea" src="https://cdn.shop.example/assets/tea.png"></a>
+            <a href="/catalog/tea-42">Oolong Tea</a>
+            <span>CHF 18.50</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Shared Pack" src="https://cdn.shop.example/assets/shared.png">
+            <span>Filter Pack A — kr 199</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Shared Pack" src="https://cdn.shop.example/assets/shared.png">
+            <span>Filter Pack B — Free gift</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Red Cup" src="https://cdn.shop.example/assets/cup.png?color=red">
+            <span>Red Cup — 12,50 €</span>
+          </div>
+          <div class="row">
+            <img width="64" height="64" alt="Blue Cup" src="https://cdn.shop.example/assets/cup.png?color=blue">
+            <span>Blue Cup — 12,50 €</span>
+          </div>
+          <img width="18" height="18" alt="Tiny badge" src="https://cdn.shop.example/assets/badge.png">
+          <img style="display:none" width="120" height="120" alt="Hidden photo" src="https://cdn.shop.example/assets/hidden.png">
+        </div>
+        <details>
+          <summary>Packed separately</summary>
+          <div class="folded-card">
+            <img width="80" height="80" alt="Matcha Bowl" src="https://cdn.shop.example/assets/bowl.png">
+            <img style="visibility:hidden" width="80" height="80" alt="Private card photo" src="https://cdn.shop.example/assets/private-card.png">
+            <div><a href="/catalog/bowl-1">Matcha Bowl</a> · ¥2,400<span style="display:none">PRIVATE_DETAILS_INLINE_DISPLAY</span></div>
+            <aside><span>PRIVATE_CARD_CHROME_SECRET</span></aside>
+          </div>
+          <div class="folded-card">
+            <img width="80" height="80" alt="Whisk A" src="https://cdn.shop.example/assets/whisk-a.png">
+            <img width="80" height="80" alt="Whisk B" src="https://cdn.shop.example/assets/whisk-b.png">
+            <div>Bamboo Whisk · Included</div>
+          </div>
+          <div style="display:none">
+            <img width="80" height="80" alt="Private display photo" src="https://cdn.shop.example/assets/private-display.png">
+            <span>PRIVATE_DETAILS_DISPLAY_SECRET</span>
+          </div>
+          <div style="visibility:hidden">
+            <img width="80" height="80" alt="Private visibility photo" src="https://cdn.shop.example/assets/private-visibility.png">
+            <span>PRIVATE_DETAILS_VISIBILITY_SECRET</span>
+          </div>
+          <section inert>
+            <img width="80" height="80" alt="Private inert photo" src="https://cdn.shop.example/assets/private-inert.png">
+            <div>PRIVATE_DETAILS_INERT_SECRET</div>
+          </section>
+          <div aria-hidden="true">
+            <img width="80" height="80" alt="Private photo" src="https://cdn.shop.example/assets/private.png">
+            <span>PRIVATE_ARIA_SECRET</span>
+          </div>
+          <span hidden>PRIVATE_HIDDEN_SECRET</span>
+          <label for="note-in">PRIVATE_LABEL_SECRET</label>
+          <input id="note-in" value="PRIVATE_INPUT_SECRET">
+          <form><p>PRIVATE_FORM_SECRET</p></form>
+          <aside><span>PRIVATE_CHROME_SECRET</span></aside>
+        </details>
+        <button aria-expanded="false" aria-controls="more-panel">More details</button>
+        <div id="more-panel" style="display:none">
+          <ul>
+            <li>
+              <img width="80" height="80" alt="Wooden Tray" src="https://cdn.shop.example/assets/tray.png">
+              <img style="display:none" width="80" height="80" alt="Panel display photo" src="https://cdn.shop.example/assets/panel-display.png">
+              Wooden Tray · CHF 9.00<span style="display:none">PRIVATE_PANEL_INLINE_DISPLAY</span>
+            </li>
+            <li>
+              <img style="visibility:hidden" width="80" height="80" alt="Panel visibility photo" src="https://cdn.shop.example/assets/panel-visibility.png">
+              Linen Cloth · Free<span style="visibility:hidden">PRIVATE_PANEL_INLINE_VISIBILITY</span>
+            </li>
+            <li style="display:none">
+              <img width="80" height="80" alt="Panel row display photo" src="https://cdn.shop.example/assets/panel-row-display.png">
+              PRIVATE_PANEL_DISPLAY_SECRET
+            </li>
+            <li style="visibility:hidden">
+              <img width="80" height="80" alt="Panel row visibility photo" src="https://cdn.shop.example/assets/panel-row-visibility.png">
+              PRIVATE_PANEL_VISIBILITY_SECRET
+            </li>
+          </ul>
+          <section inert>
+            <img width="80" height="80" alt="Panel inert photo" src="https://cdn.shop.example/assets/panel-inert.png">
+            <ul><li>PRIVATE_PANEL_INERT_SECRET</li></ul>
+          </section>
+          <form><label>PRIVATE_PANEL_LABEL_SECRET</label><p>PRIVATE_PANEL_FORM_SECRET</p></form>
+          <footer><span>PRIVATE_PANEL_CHROME_SECRET</span></footer>
+        </div>
+        <div id="uncontrolled-secret" style="display:none">PRIVATE_UNCONTROLLED_SECRET</div>
+        <aside>
+          <img width="200" height="200" alt="Aside promo" src="https://cdn.shop.example/assets/promo.png">
+        </aside>
+        <p>Order total ¥5,600</p>
+      </main></body></html>`,
+    );
+    queueRead(mock, url, "store.example");
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing receipt");
+    const obs = result.observation;
+    expect(obs.kind).toBe("order");
+    expect(obs.collapsedItems).toEqual([
+      "Matcha Bowl · ¥2,400",
+      "Bamboo Whisk · Included",
+      "Wooden Tray · CHF 9.00",
+      "Linen Cloth · Free",
+    ]);
+    // Privacy: arbitrary hidden/private nodes and inputs never enter text, disclosures, links or images.
+    const serialized = JSON.stringify(obs);
+    for (const secret of [
+      "PRIVATE_ARIA_SECRET",
+      "PRIVATE_HIDDEN_SECRET",
+      "PRIVATE_INPUT_SECRET",
+      "PRIVATE_UNCONTROLLED_SECRET",
+      "PRIVATE_DETAILS_INLINE_DISPLAY",
+      "PRIVATE_DETAILS_DISPLAY_SECRET",
+      "PRIVATE_DETAILS_VISIBILITY_SECRET",
+      "PRIVATE_DETAILS_INERT_SECRET",
+      "PRIVATE_LABEL_SECRET",
+      "PRIVATE_FORM_SECRET",
+      "PRIVATE_CHROME_SECRET",
+      "PRIVATE_CARD_CHROME_SECRET",
+      "PRIVATE_PANEL_INLINE_DISPLAY",
+      "PRIVATE_PANEL_INLINE_VISIBILITY",
+      "PRIVATE_PANEL_DISPLAY_SECRET",
+      "PRIVATE_PANEL_VISIBILITY_SECRET",
+      "PRIVATE_PANEL_INERT_SECRET",
+      "PRIVATE_PANEL_LABEL_SECRET",
+      "PRIVATE_PANEL_FORM_SECRET",
+      "PRIVATE_PANEL_CHROME_SECRET",
+      "private.png",
+      "private-card.png",
+      "private-display.png",
+      "private-visibility.png",
+      "private-inert.png",
+      "panel-display.png",
+      "panel-visibility.png",
+      "panel-row-display.png",
+      "panel-row-visibility.png",
+      "panel-inert.png",
+      "hidden.png",
+      "badge.png",
+      "promo.png",
+      "whisk-a.png",
+      "whisk-b.png",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    // Hidden disclosure links never grant navigation.
+    expect(obs.links.map((l) => l.href)).toEqual([
+      "https://store.example/catalog/tea-42",
+    ]);
+    // Visible unlinked/linked compact thumbnails, query variants, and single folded photos are retained.
+    expect(obs.images.map(({ src, alt }) => [src, alt])).toEqual([
+      ["https://cdn.shop.example/assets/og-banner.png", ""],
+      ["https://cdn.shop.example/assets/kettle.png", ""],
+      ["https://cdn.shop.example/assets/tea.png", "Oolong Tea"],
+      ["https://cdn.shop.example/assets/shared.png", "Shared Pack"],
+      ["https://cdn.shop.example/assets/cup.png", "Red Cup"],
+      ["https://cdn.shop.example/assets/cup.png", "Blue Cup"],
+      ["https://cdn.shop.example/assets/bowl.png", "Matcha Bowl"],
+      ["https://cdn.shop.example/assets/tray.png", "Wooden Tray"],
+    ]);
+    expect(obs.images.every((img) => Boolean(img.stagedMediaKey))).toBe(true);
+    // Duplicate shared photo is uploaded once, while both query variants stay distinct.
+    expect(
+      obs.images.filter((img) => img.src.endsWith("/shared.png")),
+    ).toHaveLength(1);
+    expect(
+      obs.images.filter((img) => img.src.endsWith("/cup.png")),
+    ).toHaveLength(2);
+    // Order-detail positions retain visible DOM photo/link proximity in monotonic text order.
+    const positions = obs.positions ?? [];
+    expect(positions.length).toBeGreaterThan(0);
+    for (const [i, { offset }] of positions.entries()) {
+      expect(offset).toBeGreaterThanOrEqual(positions[i - 1]?.offset ?? 0);
+      expect(offset).toBeLessThanOrEqual(obs.text.length);
+    }
+    const kettleRef = obs.images.find((i) =>
+      i.src.endsWith("/kettle.png"),
+    )!.ref;
+    const teaLinkRef = obs.links[0]!.ref;
+    const sharedRef = obs.images.find((i) =>
+      i.src.endsWith("/shared.png"),
+    )!.ref;
+    const [redRef, blueRef] = obs.images
+      .filter((i) => i.src.endsWith("/cup.png"))
+      .map((i) => i.ref);
+    expect(positions.some((p) => p.ref === kettleRef)).toBe(true);
+    expect(positions.some((p) => p.ref === teaLinkRef)).toBe(true);
+    expect(positions.filter((p) => p.ref === sharedRef)).toHaveLength(2);
+    expect(positions.filter((p) => p.ref === redRef)).toHaveLength(1);
+    expect(positions.filter((p) => p.ref === blueRef)).toHaveLength(1);
+    // Non-DOM og:image and collapsed photos stay out of visible text positions.
+    const ogRef = obs.images[0]!.ref;
+    const bowlRef = obs.images.find((i) => i.src.endsWith("/bowl.png"))!.ref;
+    const trayRef = obs.images.find((i) => i.src.endsWith("/tray.png"))!.ref;
+    expect(
+      positions.some(
+        (p) => p.ref === ogRef || p.ref === bowlRef || p.ref === trayRef,
+      ),
+    ).toBe(false);
+
+    // Evidence mode enforces the same disclosure privacy boundary on this layout.
+    const tab = harness.context.pages().find((p) => p.url() === url)!;
+    const evidenceBundle = await tab.evaluate(compactPageBundle, {
+      text: 24_000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    const serializedEvidence = JSON.stringify(evidenceBundle);
+    for (const secret of [
+      "PRIVATE_ARIA_SECRET",
+      "PRIVATE_HIDDEN_SECRET",
+      "PRIVATE_INPUT_SECRET",
+      "PRIVATE_UNCONTROLLED_SECRET",
+      "PRIVATE_DETAILS_INLINE_DISPLAY",
+      "PRIVATE_DETAILS_DISPLAY_SECRET",
+      "PRIVATE_DETAILS_VISIBILITY_SECRET",
+      "PRIVATE_DETAILS_INERT_SECRET",
+      "PRIVATE_LABEL_SECRET",
+      "PRIVATE_FORM_SECRET",
+      "PRIVATE_CHROME_SECRET",
+      "PRIVATE_CARD_CHROME_SECRET",
+      "PRIVATE_PANEL_INLINE_DISPLAY",
+      "PRIVATE_PANEL_INLINE_VISIBILITY",
+      "PRIVATE_PANEL_DISPLAY_SECRET",
+      "PRIVATE_PANEL_VISIBILITY_SECRET",
+      "PRIVATE_PANEL_INERT_SECRET",
+      "PRIVATE_PANEL_LABEL_SECRET",
+      "PRIVATE_PANEL_FORM_SECRET",
+      "PRIVATE_PANEL_CHROME_SECRET",
+      "private.png",
+      "private-card.png",
+      "private-display.png",
+      "private-visibility.png",
+      "private-inert.png",
+      "panel-display.png",
+      "panel-visibility.png",
+      "panel-row-display.png",
+      "panel-row-visibility.png",
+      "panel-inert.png",
+      "hidden.png",
+      "promo.png",
+    ]) {
+      expect(serializedEvidence, secret).not.toContain(secret);
+    }
+    expect(
+      evidenceBundle.evidenceDoc?.blocks.some(
+        (b) => b.text.includes("Matcha Bowl") && b.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(
+      evidenceBundle.evidenceDoc?.blocks.some(
+        (b) => b.text.includes("Wooden Tray") && b.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(evidenceBundle.evidenceDoc?.images.map((i) => i.url)).toContain(
+      "https://cdn.shop.example/assets/tray.png",
+    );
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 test("product fields survive unrelated metadata without forwarding the tag collection", async ({

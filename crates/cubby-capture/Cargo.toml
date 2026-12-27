@@ -8,9 +8,8 @@ publish.workspace = true
 # Pure post-DOM capture logic shared by the Chrome companion's service worker
 # (`packages/wasm/capture-web`, `--target web`) and the Cubby server
 # (`packages/wasm/capture`, `--target bundler`): redaction, strict URL
-# sanitizing, order-number ranking, settlement cues, JSON-LD
-# scrubbing and the receipt fingerprint. No DOM, no I/O, no async, so the same
-# bytes give the same answer in both runtimes. Live DOM traversal stays in the
+# sanitizing, order-number ranking and JSON-LD scrubbing. No DOM, no I/O, no
+# async, so the same bytes give the same answer in both runtimes. Live DOM traversal stays in the
 # extension's page-world JavaScript (`apps/chrome/src/compact-bundle.ts`).
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -27,7 +26,6 @@ serde.workspace = true
 # `preserve_order` keeps JSON-LD keys in page order, as
 # `Object.entries` reads them in the extension.
 serde_json = { version = "1.0", features = ["preserve_order"] }
-sha2 = "0.11"
 url = "2"
 
 # The JavaScript boundary, all behind `wasm`.

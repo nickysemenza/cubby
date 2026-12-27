@@ -1,3 +1,4 @@
+import type { BrowserClipInput } from "@cubby/schemas/browser-companion";
 import type {
   VendorAccountShortcode,
   VendorShortcode,
@@ -10,19 +11,17 @@ import {
 } from "@cubby/schemas/retailer-capture";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
   BrowserExtractedOrder,
   BrowserExtractedProduct,
 } from "~/server/ai/policy/prompts/browser-clip";
-import { captureWasm } from "~/server/wasm-capture";
 
 /**
- * The Browser Companion's receipt gates. An extracted order (tier 1 from the
- * page's own schema.org JSON-LD, tier 2 from the AI) is only a proposal: it
- * settles only when every gate below passes, and otherwise waits for review
- * before any ledger money moves.
+ * The Browser Companion's receipt gates. An extracted order is only a
+ * proposal: it settles only when every gate below passes, and otherwise waits
+ * for review before any ledger money moves. A page's own schema.org JSON-LD is
+ * never such an order. It can only route, preview or contradict one.
  */
 
 type JsonObject = Record<string, unknown>;
@@ -48,7 +47,7 @@ const typeIs = (node: JsonObject, type: string) =>
  * `Invoice.referencesOrder` or `partOfOrder`), with a cycle guard and depth
  * cap so nested `Order` nodes are never missed.
  */
-export function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
+function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
   const out: JsonObject[] = [];
   const seen = new WeakSet<object>();
   const visit = (value: unknown, depth: number) => {
@@ -122,31 +121,19 @@ const CLEAN_PAYMENT_METHODS = new Set([
 const PAYMENT_METHOD_VOCABULARY =
   /^(?:https?:\/\/schema\.org\/|https?:\/\/purl\.org\/goodrelations\/v1#)/iu;
 
-/** Every `paymentMethod` name spelled on a JSON-LD value, normalized. */
-const paymentMethodNames = (method: unknown): string[] => {
-  const rawValues = texts(method);
-  return rawValues
-    .map((raw) => {
-      const cleaned = raw
-        .replace(PAYMENT_METHOD_VOCABULARY, "")
-        .trim()
-        .toLowerCase();
-      if (!cleaned) return null;
-      if (!/^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(cleaned)) return cleaned;
-      return cleaned.replace(/[\s-]+/gu, "");
-    })
-    .filter((name): name is string => name !== null);
-};
-
 /**
- * Whether one `paymentMethod` names a clean single tender, on an exact match
- * of the allowlist: "Visa gift card", "GiftCard" or a contradictory object
- * (`{"@id": ".../Visa", "name": "GiftCard"}`) never passes as Visa.
+ * Whether one printed payment method names a clean single tender, on an exact
+ * match of the allowlist: "Visa gift card" never passes as Visa.
  */
-export const isCleanPaymentMethod = (method: unknown): boolean => {
-  const names = paymentMethodNames(method);
+export const isCleanPaymentMethod = (method: string): boolean => {
+  const name = method
+    .trim()
+    .replace(PAYMENT_METHOD_VOCABULARY, "")
+    .trim()
+    .toLowerCase();
   return (
-    names.length > 0 && names.every((name) => CLEAN_PAYMENT_METHODS.has(name))
+    /^[a-z]+(?:[\s-]+[a-z]+)*$/u.test(name) &&
+    CLEAN_PAYMENT_METHODS.has(name.replace(/[\s-]+/gu, ""))
   );
 };
 
@@ -156,7 +143,7 @@ export const isCleanPaymentMethod = (method: unknown): boolean => {
  * status fields (`orderNumber`, `confirmationNumber`, `orderStatus`) so an
  * untyped `Invoice.referencesOrder` carrying `OrderCancelled` is never missed.
  */
-export const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
+const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
   const nodes = jsonLdNodes(documents);
   const out = new Set<JsonObject>();
   for (const node of nodes) {
@@ -211,133 +198,54 @@ export function jsonLdOrderIds(documents: readonly unknown[]): string[] {
   ];
 }
 
-/** Tier 1: a schema.org `Order` the page itself publishes. */
+/** What a page's own `Order` markup states of its order. It never says what was
+ * paid or whether the order stands, so it is never a receipt to book. */
+export type MarkupOrder = Pick<
+  BrowserExtractedOrder,
+  "orderId" | "orderedAt" | "merchantName" | "currency" | "total"
+> & {
+  lines: Pick<
+    BrowserExtractedOrder["lines"][number],
+    "title" | "quantity" | "amount"
+  >[];
+};
+
+/** The schema.org `Order` the page itself publishes. */
 export function orderFromJsonLd(
   documents: readonly unknown[],
-): BrowserExtractedOrder | null {
+): MarkupOrder | null {
   const orders = jsonLdOrders(documents);
   // Prefer an explicit schema.org Order (e.g. nested under Invoice.referencesOrder)
   // over a bare enclosing Invoice that only carries orderNumber.
   const order = orders.find((node) => typeIs(node, "Order")) ?? orders[0];
   if (!order) return null;
-  const items = [
-    ...asArray(order.acceptedOffer),
-    ...asArray(order.orderedItem),
-  ].filter(isObject);
-  const lines = items.map((item) => {
-    const offered = isObject(item.itemOffered)
-      ? item.itemOffered
-      : isObject(item.orderedItem)
-        ? item.orderedItem
-        : item;
-    const quantity = dollars(item.orderQuantity ?? item.eligibleQuantity) ?? 1;
-    const unit = dollars(item.price ?? item.priceSpecification);
-    return {
-      title: text(offered.name) ?? text(item.name) ?? "Item",
-      quantity,
-      unit: null,
-      unitPrice: unit,
-      amount: unit === null ? null : Math.round(unit * quantity * 100) / 100,
-      sku: text(offered.sku ?? offered.gtin ?? offered.mpn),
-      sourceBlockIds: [],
-      productLinkId: null,
-      imageId: null,
-    };
-  });
-  const total = dollars(
-    order.totalPaymentDue ?? order.price ?? order.priceSpecification,
-  );
+  const due = order.totalPaymentDue;
   const currency =
-    text(
-      isObject(order.totalPaymentDue)
-        ? (order.totalPaymentDue.priceCurrency ??
-            order.totalPaymentDue.currency)
-        : null,
-    ) ??
-    text(order.priceCurrency ?? order.currency) ??
-    null;
-  const orderId =
-    texts(order.orderNumber)[0] ?? texts(order.confirmationNumber)[0] ?? null;
-  const orderedAt = isoDay(order.orderDate);
-  // The page's own markup names its tender only through `paymentMethod`,
-  // which never states an amount: it is a note for review, never a payment.
-  // Nothing here manufactures a payment of the total from a method's name,
-  // so a Tier 1 read is never tender-clean on its own.
-  const paymentMethods = orders
-    .flatMap((node) => asArray(node.paymentMethod))
-    .filter(
-      (method) => method !== null && method !== undefined && method !== "",
-    );
-  // Every Order node's lifecycle counts, and every status each one prints.
-  const lifecycleWarnings = lifecycleCues(orders);
-  const identityWarnings =
-    distinctOrderKeys(jsonLdOrderIds(documents)) > 1
-      ? ["order_identity_conflict"]
-      : [];
-  const warnings = [...lifecycleWarnings, ...identityWarnings];
-  const complete =
-    !!orderId &&
-    !!orderedAt &&
-    total !== null &&
-    lines.length > 0 &&
-    lines.every((line) => line.amount !== null);
+    text(isObject(due) ? (due.priceCurrency ?? due.currency) : null) ??
+    text(order.priceCurrency ?? order.currency);
   return {
-    orderId,
-    orderedAt,
+    orderId:
+      texts(order.orderNumber)[0] ?? texts(order.confirmationNumber)[0] ?? null,
+    orderedAt: isoDay(order.orderDate),
     merchantName: text(order.seller ?? order.merchant),
-    // Never assumed: a page that does not state its currency is held.
+    // Never assumed: a page may not state its currency.
     currency: currency?.toUpperCase() ?? null,
-    total,
-    subtotal: null,
-    lines,
-    charges: [],
-    // No printed payment amount: a `paymentMethod` alone (even "Visa") is
-    // not evidence that it paid the whole total, and "Cash" is never a card.
-    payments: [],
-    refunds: [],
-    tenderNotes: paymentMethods.flatMap((method) => texts(method)).slice(0, 5),
-    tender:
-      paymentMethods.length > 1 ||
-      paymentMethods.some((method) => !isCleanPaymentMethod(method))
-        ? "split_or_stored_value"
-        : "not_printed",
-    // A cancelled, returned, refunded or problem order, or markup naming two
-    // orders, is never read as a clean receipt: it is no longer high
-    // confidence and carries a warning.
-    confidence: complete && !warnings.length ? "high" : "medium",
-    warnings,
+    total: dollars(due ?? order.price ?? order.priceSpecification),
+    lines: [...asArray(order.acceptedOffer), ...asArray(order.orderedItem)]
+      .filter(isObject)
+      .map((item) => {
+        const offered = [item.itemOffered, item.orderedItem].find(isObject);
+        const quantity =
+          dollars(item.orderQuantity ?? item.eligibleQuantity) ?? 1;
+        const price = dollars(item.price ?? item.priceSpecification);
+        return {
+          title: text(offered?.name) ?? text(item.name) ?? "Item",
+          quantity,
+          amount:
+            price === null ? null : Math.round(price * quantity * 100) / 100,
+        };
+      }),
   };
-}
-
-/** Where a page's complete order markup contradicts a reading of its text. */
-export function jsonLdConflicts(
-  markup: BrowserExtractedOrder,
-  read: BrowserExtractedOrder,
-): string[] {
-  if (markup.confidence !== "high") return [];
-  const differ = <T>(
-    left: T | null,
-    right: T | null,
-    key: (value: T) => unknown,
-  ) => left !== null && right !== null && key(left) !== key(right);
-  return [
-    ...(differ(markup.currency || null, read.currency || null, (code) =>
-      code.toUpperCase(),
-    )
-      ? ["jsonld_currency_conflict"]
-      : []),
-    ...(differ(markup.total, read.total, cents)
-      ? ["jsonld_total_conflict"]
-      : []),
-    ...(differ(markup.orderId || null, read.orderId || null, normalizeOrderKey)
-      ? ["jsonld_order_id_conflict"]
-      : []),
-    ...(markup.lines.length > 0 &&
-    read.lines.length > 0 &&
-    markup.lines.length !== read.lines.length
-      ? ["jsonld_line_count_conflict"]
-      : []),
-  ];
 }
 
 /**
@@ -347,21 +255,6 @@ export function jsonLdConflicts(
  */
 const distinctOrderKeys = (ids: readonly string[]) =>
   new Set(ids.map(browserOrderKey).filter(Boolean)).size;
-
-/** The lifecycle cue of every unsettled status any Order node prints. */
-function lifecycleCues(orders: readonly JsonObject[]): string[] {
-  return [
-    ...new Set(
-      orders.flatMap((node) =>
-        orderStatusNames(node.orderStatus).flatMap((status) =>
-          SETTLED_ORDER_STATUSES.has(status)
-            ? []
-            : [`order_status_${status.toLowerCase()}`],
-        ),
-      ),
-    ),
-  ];
-}
 
 /**
  * schema.org `OrderStatus` values of an order that went through as placed.
@@ -407,103 +300,70 @@ function orderStatusNames(value: unknown, depth = 0): string[] {
   return [name || "Unknown"];
 }
 
-type CuePage = {
-  title?: string | undefined;
-  compactText?: string | undefined;
-  tables?:
-    | readonly {
-        caption?: string | undefined;
-        rows: readonly (readonly string[])[];
-      }[]
-    | undefined;
-  evidenceDoc?:
-    | { blocks: readonly { text: string; collapsed?: boolean | undefined }[] }
-    | undefined;
-  jsonLd?: readonly unknown[] | undefined;
-};
-
-function settlementCues(bundle: CuePage) {
-  const tableText = (bundle.tables ?? [])
-    .map((table) =>
-      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
-        "\n",
-      ),
-    )
-    .join("\n");
-  const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
-    .map((block) => block.text)
-    .join("\n");
-  return captureWasm.detect_settlement_cues(
-    [
-      bundle.title ?? "",
-      bundle.compactText ?? "",
-      tableText,
-      evidenceText,
-    ].join("\n"),
-    [...(bundle.jsonLd ?? [])],
-  );
-}
-
-/** Whether a page's conflict cue is a refund, or has one beside it. */
-export const printsRefund = (bundle: CuePage) =>
-  settlementCues(bundle).cues.includes("refund");
+/** What an item's or invoice's own status says when it does not stand. */
+const UNDONE_STATUS = /cancell?ed|refunded|returned|void/iu;
 
 /**
- * The deterministic conflicts of a page bundle, read straight from it before
- * and independently of any model read: every unsettled lifecycle status any
- * JSON-LD Order prints, markup naming two orders, several printed payment
- * methods, or a cancellation, refund, void, stored-value, split tender or
- * extra charge cue anywhere in the compact bundle (text, tables or JSON-LD).
- * No extraction, Tier 1 or Tier 2, ever clears one. Empty when nothing on
- * the page contradicts a clean receipt.
+ * Whether the visible page says "refund", but for a store's refund policy. Only
+ * for a page of a receipt already held: that visit is answered before any
+ * reader, so nothing else would keep a later release from missing the refund.
  */
-export function pageConflictCues(bundle: CuePage): string[] {
-  const orders = jsonLdOrders(bundle.jsonLd ?? []);
-  const cues: string[] = lifecycleCues(orders);
-  if (distinctOrderKeys(jsonLdOrderIds(bundle.jsonLd ?? [])) > 1)
+export const printsRefund = ({
+  title,
+  compactText,
+  tables = [],
+  evidenceDoc,
+}: Pick<
+  BrowserClipInput,
+  "title" | "compactText" | "tables" | "evidenceDoc"
+>) =>
+  /\brefund(?:ed|s)?\b(?! polic)/iu.test(
+    [
+      title,
+      compactText,
+      ...tables.flatMap(({ caption, rows }) => [caption, ...rows.flat()]),
+      ...(evidenceDoc?.blocks ?? []).map((block) => block.text),
+    ].join("\n"),
+  );
+
+/**
+ * What a page's own markup says against one paid order: an unsettled status of
+ * an order, item or invoice, two order numbers, several payment methods, or one
+ * that is stored value. The second reader never sees markup, so no reading
+ * clears these. What the page's words mean, both readers answer.
+ */
+export function pageConflictCues({
+  jsonLd = [],
+}: {
+  jsonLd?: readonly unknown[] | undefined;
+}): string[] {
+  const orders = jsonLdOrders(jsonLd);
+  // Every Order node's lifecycle counts, and every status each one prints.
+  const cues = orders
+    .flatMap(({ orderStatus }) => orderStatusNames(orderStatus))
+    .filter((status) => !SETTLED_ORDER_STATUSES.has(status))
+    .map((status) => `order_status_${status.toLowerCase()}`);
+  for (const { orderItemStatus, paymentStatus } of jsonLdNodes(jsonLd))
+    for (const status of orderStatusNames([orderItemStatus, paymentStatus]))
+      if (UNDONE_STATUS.test(status))
+        cues.push(`order_status_${status.toLowerCase()}`);
+  if (distinctOrderKeys(jsonLdOrderIds(jsonLd)) > 1)
     cues.push("order_identity_conflict");
   const paymentMethods = orders
     .flatMap((node) => asArray(node.paymentMethod))
     .flatMap((method) => texts(method));
   if (new Set(paymentMethods.map((method) => method.toLowerCase())).size > 1)
     cues.push("split_payment_method");
-  // The lifecycle, refund and tender words a clean receipt never carries are
-  // `cubby-capture`'s settlement cues, the same ones the extension reads.
-  if (settlementCues(bundle).conflict) cues.push("page_conflict_cue");
-  return [...new Set(cues)];
-}
-
-const REFUND_BOILERPLATE_DISAMBIGUABLE_CUES = new Set([
-  "refund",
-  "return",
-  "cancel",
-  "status",
-]);
-
-/**
- * True ONLY when a bundle's `page_conflict_cue` came solely from refund,
- * return, or cancellation wording in page text — never when gift cards, split
- * payments, voids, chargebacks, store credit, points, adjustments, or JSON-LD
- * order fields also triggered a conflict. Used to gate Jev boilerplate
- * disambiguation so unrelated financial holds can never be cleared.
- */
-export function hasOnlyRefundReturnCancelConflictCues(
-  bundle: CuePage,
-): boolean {
-  const jsonLd = [...(bundle.jsonLd ?? [])];
+  // A card can be named after its rewards.
   if (
-    jsonLd.length > 0 &&
-    captureWasm.detect_settlement_cues("", jsonLd).conflict
-  ) {
-    return false;
-  }
-  const settlement = settlementCues(bundle);
-  if (!settlement.conflict) return false;
-  const nonStatus = settlement.cues.filter((cue) => cue !== "status");
-  if (nonStatus.length === 0) return false;
-  return nonStatus.every((cue) =>
-    REFUND_BOILERPLATE_DISAMBIGUABLE_CUES.has(cue),
-  );
+    paymentMethods.some(
+      (method) =>
+        TENDER_PATTERN.test(method) &&
+        !isCleanPaymentMethod(method.replace(CARD_NAME_WORDS, " ")),
+    )
+  )
+    cues.push("page_conflict_cue");
+  return [...new Set(cues)];
 }
 
 /** Tier 1: a schema.org `Product` the page publishes. */
@@ -841,6 +701,24 @@ const PART_PAID =
 const NON_CARD_LABEL =
   /\b(cash|cheque|check|money ?order|cod|cash on delivery|pay on delivery)\b/iu;
 
+const CARD_NAME_WORDS = /\b(?:rewards?|checks?)\b/giu;
+/** What a payment's label can say against its tender. Cards are named after
+ * rewards and checking accounts, so beside a card number those words say
+ * nothing: both readings of a page must give it, and the page must print it.
+ * Without one they can be all that shows points or a paper check. A gift card
+ * has a number too, so its name, cash and a refund always count. */
+const tenderWords = ({
+  label,
+  cardLastFour,
+  tender,
+}: BrowserExtractedOrder["payments"][number]) =>
+  tender === "card" &&
+  cardLastFour &&
+  label.includes(cardLastFour) &&
+  label.split(/\s+/u).some(isCleanPaymentMethod)
+    ? label.replace(CARD_NAME_WORDS, " ")
+    : label;
+
 /**
  * Single plain tender, on positive evidence only: the page prints exactly one
  * card, wallet or bank payment whose printed amount is the whole total, and
@@ -861,10 +739,10 @@ export function tenderClean(
     order.payments.length !== 1 ||
     !only ||
     !CLEAN_TENDERS.has(only.tender) ||
-    TENDER_PATTERN.test(only.label) ||
+    TENDER_PATTERN.test(tenderWords(only)) ||
     // A card or wallet payment labelled cash, a check or a money order is
     // not the card it claims to be.
-    (only.tender !== "bank" && NON_CARD_LABEL.test(only.label)) ||
+    (only.tender !== "bank" && NON_CARD_LABEL.test(tenderWords(only))) ||
     only.amount === null ||
     !wholeCents(only.amount) ||
     cents(only.amount) !== cents(order.total)
@@ -889,43 +767,47 @@ export function tenderClean(
   );
 }
 
-export type AutoSettleFacts = {
-  conservation: ConservationRefusal | null;
-  vendor: "resolved" | "unknown" | "ambiguous";
-  tenderClean: boolean;
-  /**
-   * An independent existing record of this member's order at this vendor: an
-   * order Email, or exactly one posted or pending spending charge.
-   */
-  corroboratedByLedger: boolean;
-  confidence: BrowserExtractedOrder["confidence"];
-  warnings: readonly string[];
-  /** The page prints a refund or return for this order. */
-  refundPresent: boolean;
-};
-
 /**
- * Whether an extracted order may settle directly, and every reason it may
- * not. The page alone never vouches for itself: a printed order number or
- * the page's own JSON-LD is not corroboration, only an independent record is.
+ * Every reason an extracted order may not settle, none when it may. The page
+ * alone never vouches for itself: a printed order number or the page's own
+ * JSON-LD is not corroboration, only an independent record is.
  */
-export function autoSettleDecision(facts: AutoSettleFacts): {
-  settle: boolean;
-  reasons: string[];
-} {
-  const reasons: string[] = [];
-  if (facts.conservation) reasons.push(facts.conservation);
-  if (facts.vendor !== "resolved") reasons.push(`vendor_${facts.vendor}`);
-  if (!facts.tenderClean) reasons.push("ambiguous_tender");
-  if (facts.confidence !== "high") reasons.push("low_confidence");
-  if (facts.warnings.length) reasons.push("extraction_warnings");
-  if (facts.refundPresent) reasons.push("refund_present");
-  if (!facts.corroboratedByLedger) reasons.push("uncorroborated");
-  return { settle: reasons.length === 0, reasons };
+export function settlementDoubts(
+  order: BrowserExtractedOrder,
+  facts: {
+    conservation: ConservationRefusal | null;
+    /**
+     * An independent existing record of this member's order at this vendor: an
+     * order Email, exactly one posted or pending spending charge, or the
+     * Purchase that is asked for.
+     */
+    corroborated: boolean;
+    /** Whether one final charge is known to be all that was paid. */
+    paidInFull?: boolean;
+    /** Whether the bank answers for a payment that the order does not give. */
+    mayLackPayment?: boolean;
+  },
+): string[] {
+  const isTenderClean =
+    facts.mayLackPayment && !order.payments.length
+      ? lacksOnlyPaidAmount(order)
+      : tenderClean(order, facts.paidInFull);
+  return [
+    ...(facts.conservation ? [facts.conservation] : []),
+    ...(isTenderClean ? [] : ["ambiguous_tender"]),
+    ...(order.confidence === "high" ? [] : ["low_confidence"]),
+    ...(order.warnings.length ? ["extraction_warnings"] : []),
+    ...(order.refunds.length ? ["refund_present"] : []),
+    ...(facts.corroborated ? [] : ["uncorroborated"]),
+  ];
 }
 
-/** Literal per-line links the browser read from the same order row. */
-export type LineLinks = { productUrl?: string; imageUrl?: string };
+/** What the browser read of a line from its own order row, all of it literal. */
+export type LineLinks = {
+  productUrl?: string;
+  imageUrl?: string;
+  sku?: string;
+};
 
 const STORED_VALUE_TENDERS = new Set(["gift_card", "store_credit", "points"]);
 
@@ -959,7 +841,8 @@ export function bookedLineTitle(line: {
  * order with lines and a stated currency (see {@link conservationRefusal}).
  * Printed payments (gift cards as stored value) and stored-value refunds with
  * a printed reference are kept on the observation for settlement and review;
- * Product links come only from `lineLinks`, literal browser evidence.
+ * Product links and SKUs come only from `lineLinks`, literal browser evidence.
+ * A SKU that a reader gives a line without it is dropped, as it is unproven.
  */
 export function captureInputFromExtraction(
   order: BrowserExtractedOrder,
@@ -1027,14 +910,13 @@ export function captureInputFromExtraction(
           ...order.lines.map((line, index) => {
             const links = target.lineLinks?.get(index);
             const title = bookedLineTitle(line);
-            const sku = line.sku?.trim().slice(0, 200) || undefined;
             return {
               title,
               amount: line.amount,
               lineKind: "principal" as const,
               quantity:
                 line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
-              ...(sku ? { sku } : {}),
+              ...(links?.sku ? { sku: links.sku } : {}),
               ...(links?.productUrl ? { productUrl: links.productUrl } : {}),
               ...(links?.imageUrl ? { imageUrl: links.imageUrl } : {}),
             };
@@ -1133,7 +1015,7 @@ export const paidOtherwise = ({ tender, payments }: BrowserExtractedOrder) =>
   payments.some(
     (payment) =>
       STORED_VALUE_TENDERS.has(payment.tender) ||
-      TENDER_PATTERN.test(payment.label),
+      TENDER_PATTERN.test(tenderWords(payment)),
   );
 
 /** Whether at most what its one card paid is unclear about the tender: the page

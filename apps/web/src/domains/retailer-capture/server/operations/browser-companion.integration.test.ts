@@ -31,10 +31,9 @@ import {
 } from "../repo/grants";
 import {
   BROWSER_INSTANCE_HEADER,
-  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
-import { captureDepsForDatabase } from "./capture-routes";
+import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const ORIGIN = "https://cubby.example.test";
@@ -78,19 +77,15 @@ describe("Browser Companion", () => {
     if (resolved.kind !== "active") throw new Error("Failed to register grant");
     const grant = resolved.grant;
     const printed = new Map<string, Record<string, unknown>>();
-    const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(
-        db,
-        {
-          extractOrder: printedReceiptReader(printed),
-        },
-        {
-          authenticateSession: async (req) =>
-            req.headers.get("cookie") === `session=${actor.userId}`
-              ? { userId: actor.userId }
-              : null,
-        },
-      ),
+    const endpoint = bookingCaptureHandlers(
+      db,
+      { read: printedReceiptReader(printed) },
+      {
+        authenticateSession: async (req) =>
+          req.headers.get("cookie") === `session=${actor.userId}`
+            ? { userId: actor.userId }
+            : null,
+      },
     );
     const headers = {
       cookie: `session=${actor.userId}`,
@@ -308,8 +303,19 @@ describe("Browser Companion", () => {
     ).toEqual([{ vendorId: t.shop.id }]);
 
     const unbalanced = await t.clip("SYN-1002", "99.00");
-    const held = (await unbalanced.json()) as BrowserClipOut;
-    expect(held).toMatchObject({ stage: "needs_review", entity: null });
+    const refused = (await unbalanced.json()) as BrowserClipOut;
+    // The Run's claim has to add up before any reader is asked, so the Run keeps
+    // nothing. The matcher itself holds such an order.
+    expect(refused).toMatchObject({
+      stage: "needs_review",
+      entity: null,
+      reviewReasons: ["does_not_add_up"],
+    });
+    const read = await printedReceiptReader(t.printed)({
+      pageUrl: "https://shop.example.test/orders/SYN-1002",
+    });
+    const held = await t.endpoint.match(refused.runShortcode, read!);
+    expect(held).toMatchObject({ kind: "held", purchaseId: null });
     expect(held.reviewReasons).toContain("sum_mismatch");
     expect(
       await repositoryQueries(t.db)

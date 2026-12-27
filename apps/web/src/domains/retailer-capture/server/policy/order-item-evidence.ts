@@ -12,6 +12,21 @@ export const foldTitle = (text: string) =>
 const names = (text: string, title: string) =>
   title !== "" && ` ${text} `.includes(` ${title} `);
 
+/** The items a text names, by their folded titles. "Pine mug rack" does not
+ * name a "Pine mug" as well, unless the text prints both. */
+export function itemsNamed(text: string, titles: Iterable<string>) {
+  let rest = ` ${foldTitle(text)} `;
+  return [...new Set(titles)]
+    .sort((one, other) => other.length - one.length)
+    .filter((title) => {
+      if (!title || !rest.includes(` ${title} `)) return false;
+      // One at a time, as two in a row share the space between them.
+      while (rest.includes(` ${title} `))
+        rest = rest.replace(` ${title} `, " | ");
+      return true;
+    });
+}
+
 const BARCODES = ["upc", "ean", "gtin", "barcode"];
 const CODE_LABEL =
   /\b(?:sku|asin|upc|ean|gtin|barcode)\b|\b(?:item|style|model|part|product|article|catalog)\s*(?:#|(?:no|number|code|id)\b)/giu;
@@ -120,7 +135,7 @@ export function orderItemEvidence(
 ) {
   const title = foldTitle(name);
   const others = new Set(otherNames.map(foldTitle));
-  const titles = [...new Set([title, ...others])];
+  const titles = new Set([title, ...others]);
   const destination = ({ href }: { href: string }) =>
     verifiedPageUrl(href) ?? href;
   const destinations = new Set(
@@ -143,14 +158,7 @@ export function orderItemEvidence(
     ),
   );
 
-  // The items a line names. "Pine mug" is not named by "Pine mug rack".
-  const named = (line: string) => {
-    const text = foldTitle(line);
-    const found = titles.filter((other) => names(text, other));
-    return found.filter(
-      (one) => !found.some((other) => other !== one && names(other, one)),
-    );
-  };
+  const named = (line: string) => itemsNamed(line, titles);
   /** The item's own lines, and those with the lines below each. */
   const own = [name];
   const lines = [name];
@@ -171,7 +179,7 @@ export function orderItemEvidence(
     const isNamed = sections.flat().some(({ items }) => items.includes(title));
     for (const rows of sections) {
       if (isCited && (!isNamed || rows.every(({ items }) => !items.length)))
-        (titles.length > 1 ? shared : mine).push(
+        (titles.size > 1 ? shared : mine).push(
           rows.map(({ line }) => line).join("\n"),
         );
       let above: string[] = [];

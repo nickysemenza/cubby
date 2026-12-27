@@ -3,14 +3,20 @@ import type { ItemizedOrderClaim } from "@cubby/schemas/purchase-itemization";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
+import {
+  type BrowserExtractedOrder,
+  browserOrderExtractionRequest,
+} from "~/server/ai/policy/prompts/browser-clip";
 
+import { YES } from "../operations/itemize-purchase.fixtures";
 import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   checkSameItems,
   checkReadingsAgree,
   checkStoredPage,
+  claimedDayIsInferred,
+  pagesForReader,
   provenCard,
   readingsGiveCard,
   statesTotal,
@@ -199,13 +205,14 @@ Example Visaending in 4242
 You're saving $9.95`;
   const BAG = { kind: "fee" as const, label: "Bag Fee", amount: 0.5 };
   const TIP = { kind: "tip" as const, label: "Driver tip", amount: 5 };
+  const unclear = expect.objectContaining({ reason: "order_unclear" });
   function check(
     text: string,
     charges: ItemizedOrderClaim["charges"] = [],
-    links: { label: string; href: string }[] = [],
     pages: BrowserCommandObservation[] = [],
     line: Partial<ItemizedOrderClaim["lines"][number]> = {},
-    paidWhole = false,
+    answers: ItemizedOrderClaim["answers"] = YES,
+    markup?: object,
   ) {
     const order: ItemizedOrderClaim = {
       orderId: "TEST-1001",
@@ -237,6 +244,7 @@ You're saving $9.95`;
       tender: "single_payment",
       confidence: "high",
       warnings: [],
+      answers,
     };
     const page = fromPartial<BrowserCommandObservation>({
       title: "Order details",
@@ -245,12 +253,12 @@ You're saving $9.95`;
       headings: [],
       text,
       tables: [],
-      links,
       challenge: { detected: false },
       truncated: false,
       observedAt: "2026-03-08T12:00:00.000Z",
+      ...(markup && { jsonLdSummary: JSON.stringify([markup]) }),
     });
-    const facts = checkStoredPage(page, order, [page, ...pages], paidWhole);
+    const facts = checkStoredPage(page, order, [page, ...pages]);
     const reading = claimAsExtraction(order);
     checkReadingsAgree(reading, reading, facts);
     return facts.cardEndings;
@@ -258,6 +266,16 @@ You're saving $9.95`;
 
   it("reads the card, and charges what is not struck", () => {
     expect(check(TEXT)).toEqual(["4242"]);
+  });
+
+  it("distinguishes a repeated row from two entries for the same card and amount", () => {
+    const paid = "Visa ending in 4242 $20.00";
+    expect(check([TEXT, paid, paid].join("\n"))).toEqual(["4242"]);
+    expect(() =>
+      check([TEXT, paid, "返金 $20.00 Visa ending in 4242"].join("\n")),
+    ).toThrow(
+      expect.objectContaining({ reason: "order_unclear", field: "payments" }),
+    );
   });
 
   it("refuses a card both readers give and the page does not print", () => {
@@ -308,198 +326,71 @@ You're saving $9.95`;
   });
 
   const MENU = "Store Credit & Refunds";
-  const ACTIVITY = "https://shop.example/account/activity";
-  const unclear = expect.objectContaining({ reason: "order_unclear" });
-  /** The page with one more line, which is also the label of links. */
-  const see = (line: string, ...hrefs: string[]) =>
-    check(
-      `${line}\n${TEXT}`,
-      [],
-      hrefs.map((href) => ({ label: line.split("\n")[0]!, href })),
-    );
-  it.each([MENU, "Returns & Orders", "Orders, returns and gift cards"])(
-    "looks past a menu's %s",
-    (line) => {
-      expect(see(line, ACTIVITY)).toEqual(["4242"]);
-    },
-  );
-  it.each([
-    [MENU],
-    [`${MENU}: $5.00`, ACTIVITY],
-    [`${MENU}\n\n-$5.00`, ACTIVITY],
-    [`${MENU}\nYour refund was issued`, ACTIVITY],
-    [MENU, ACTIVITY, `${ACTIVITY}?orderId=TEST-1001`],
-    [MENU, "https://shop.example/refunds/1001"],
-    ["View refund status", ACTIVITY],
-    ["Gift card & store credit", ACTIVITY],
-    ["Refunded", ACTIVITY],
-    ["Refund issued", ACTIVITY],
-    ["Refunded $5.00", ACTIVITY],
-    ["Order cancelled", ACTIVITY],
-    ["Gift card applied $5.00", ACTIVITY],
-    ["Split payment with store credit", ACTIVITY],
-  ])("does not look past %j", (line, ...hrefs) => {
-    expect(() => see(line, ...hrefs)).toThrow(unclear);
-  });
+  const DETAILS = "https://shop.example/details";
+  const otherPage = (page: object) =>
+    fromPartial<BrowserCommandObservation>({
+      title: "Order details",
+      kind: "order",
+      finalUrl: "https://shop.example/orders/test-1001",
+      headings: [],
+      text: "",
+      tables: [],
+      ...page,
+    });
+  /** What the second reader is shown of the order beside its own page. */
+  const shown = (own: object, other?: object) => {
+    const page = otherPage(own);
+    const pages = [page, ...(other ? [otherPage(other)] : [])];
+    return pagesForReader(page, pages, "TEST-1001");
+  };
 
+  // Only a reader can tell what these say from a menu, a button or the store's
+  // terms. So each has to reach the blind one, from any page of the order.
   it.each([
-    "Rewards Points:\n-$20.00\nGrand total $0.00",
+    "Refund issued",
+    "Order cancelled",
+    "Gift card applied $5.00",
+    "Split payment with store credit",
     "Rewards Points:\n-$5.00\nGrand total $15.00",
-    "Points (500 pts) \u2212$5.00",
     "500 points used",
-  ])("refuses points that paid, on any page of the order: %j", (line) => {
-    expect(() => check(`${TEXT}\n${line}`)).toThrow(unclear);
-    expect(() => ends(`${TEXT}\n${line}`)).toThrow(unclear);
-  });
-  it.each([
-    "Earn 3% rewards on this order",
-    "You will earn 40 points",
-    "Points earned: 40",
-    "Rewards Points: -$0.00",
-    "Reward Savings -$4.00",
-  ])("takes a paid order that prints %j", (line) => {
-    expect(check(`${TEXT}\n${line}`)).toEqual(["4242"]);
-    expect(ends(`${TEXT}\n${line}`)).toEqual(["4242"]);
-  });
-
-  const HELP = "Need help with this order?";
-  it.each(["Request item refund", "Request a refund", "Request refund"])(
-    "looks past a help button on any page of the order: %s",
-    (button) => {
-      const text = `${HELP}\n${button}\nContact support\n${TEXT}`;
-      expect(check(text)).toEqual(["4242"]);
-      expect(ends(text)).toEqual(["4242"]);
-      expect(ends(`${TEXT}\n${button}`)).toEqual(["4242"]);
-    },
-  );
-  it.each([
-    "Request item refund\n$5.00",
     "Request item refund\nApproved",
-    "Request item refund\nIn progress",
-    "Request item refund: approved",
-    "Request item refund $5.00",
-    "Request item refund - completed",
-    "Item refund requested",
-    "Request item refund\nContact support\nRefund issued",
-    "Request item refund\nContact support\nGift card applied $5.00",
-    "Request item refund\nContact support\nSplit payment",
-  ])("does not look past %j beside the help", (lines) => {
-    const text = `${HELP}\n${lines}\n${TEXT}`;
-    expect(() => check(text)).toThrow(unclear);
-    expect(() => ends(text)).toThrow(unclear);
-  });
-
-  it.each([
-    "Your plan renews each month until you cancel by the day before.",
-    "You may contact support for a full refund within 9 days of a renewal.",
-    "Partial refunds are available where local rules require them.",
-    "Refunds are only available if you cancel before the plan renews.",
-    "Cancellations may be accepted if the parcel has not left.",
-  ])("looks past how to cancel or get a refund later: %s", (line) => {
-    expect(check(`${TEXT}\n${line}`)).toEqual(["4242"]);
-  });
-  it.each([
-    "Your refunds are available where you paid.",
-    "Refunds are available in your account.",
-    "Refunds are available if needed: order cancelled",
-    "Refunds are available if needed, and the partial refund was sent.",
-    "Refunds are available where shown: $5.00",
     "Refunds are available if you ask. Refund issued",
-    "Refunds are available if you ask.\nOrder cancelled",
-    "Refunds are available if you paid with a gift card.",
-    "Refunds are available if you ask, less the promo credit.",
-  ])("does not look past %j as store terms", (line) => {
-    expect(() => check(`${TEXT}\n${line}`)).toThrow(unclear);
-  });
-
-  // Capture drops a link whose address speaks of refunds.
-  const ACCOUNT = `${TEXT}\nMy Account\nMy Orders\nAddress Book\n${MENU}`;
-  const ends = (text: string, page: object = {}, href?: string) =>
-    check(TEXT, [], href ? [{ label: MENU, href }] : [], [
-      fromPartial<BrowserCommandObservation>({
-        title: "Order details",
-        kind: "order",
-        finalUrl: "https://shop.example/orders/invoice",
-        headings: [],
-        text,
-        tables: [],
-        links: href ? [{ label: MENU, href }] : [],
-        truncated: false,
-        ...page,
-      }),
+    MENU,
+  ])("shows the second reader %j on any page of the order", (line) => {
+    const text = `${TEXT}\n${line}`;
+    expect(shown({ text }).own.compactText).toContain(line);
+    expect(shown({ text: TEXT }, { text }).others).toEqual([
+      expect.objectContaining({ compactText: text }),
     ]);
-  it.each(["", "\n---", "\n---\nContact us"])(
-    "looks past an unlinked menu entry with nothing under it: %j",
-    (rest) => {
-      expect(check(ACCOUNT + rest)).toEqual(["4242"]);
-      expect(ends(ACCOUNT + rest)).toEqual(["4242"]);
-    },
-  );
-  it.each([
-    "\nRefund issued",
-    "\n$5.00",
-    "\nGift card",
-    "\nMarch 9, 2026",
-    "\n---\n$5.00",
-    "\n---\nRefund issued",
-  ])("does not look past one followed by %j", (rest) => {
-    expect(() => check(ACCOUNT + rest)).toThrow(unclear);
-  });
-  it.each<[string, object, string?]>([
-    ["a table shows a refund", { tables: [{ rows: [["Refund", "$5.00"]] }] }],
-    [
-      "a table shows a return",
-      { tables: [{ rows: [["Item returned", "March 9"]] }] },
-    ],
-    ["a table is named so", { tables: [{ caption: MENU, rows: [["$5.00"]] }] }],
-    ["a folded row shows credit", { collapsedItems: ["Store credit $5.00"] }],
-    ["it is a heading of the page", { headings: [MENU] }],
-    ["the text was cut", { truncated: true }],
-    ["its link has a number", {}, "https://shop.example/refunds/1001"],
-    ["its link has a query", {}, `${ACTIVITY}?orderId=TEST-1001`],
-  ])("does not look past one when %s", (_why, page, href) => {
-    expect(() => ends(ACCOUNT, page, href)).toThrow(unclear);
   });
 
-  it("reads what the Run's other pages of the order say", () => {
-    const other = (page: object) =>
-      check(
-        TEXT,
-        [],
-        [],
-        [
-          fromPartial<BrowserCommandObservation>({
-            title: "Order details",
-            kind: "order",
-            finalUrl: "https://shop.example/orders/test-1001",
-            headings: [],
-            text: "Order cancelled",
-            tables: [],
-            links: [],
-            ...page,
-          }),
-        ],
-      );
-    const details = "https://shop.example/details";
-    const jsonLd = (orderNumber: string) =>
-      JSON.stringify([{ "@type": "Order", orderNumber }]);
-    const list = { kind: "order_list", finalUrl: details };
+  it.each<[string, object, string]>([
+    ["a table", { tables: [{ rows: [["Refund", "$5.00"]] }] }, "Refund"],
+    ["a folded row", { collapsedItems: ["Store credit $5.00"] }, "credit"],
+    ["a heading", { headings: ["Order returned"] }, "Order returned"],
+    ["the title", { title: "Order cancelled" }, "Order cancelled"],
+  ])("shows the second reader %s", (_what, page, says) => {
+    const text = TEXT;
+    expect(JSON.stringify(shown({ text, ...page }).own)).toContain(says);
+    const { others } = shown({ text }, { text, ...page });
+    expect(JSON.stringify(others)).toContain(says);
+  });
+
+  it("shows what the Run's other pages say of this order alone", () => {
+    const list = { kind: "order_list", finalUrl: DETAILS };
     for (const page of [
-      {},
-      { finalUrl: details, text: "Order #: TEST-1001\nRefunded $5.00" },
-      { finalUrl: details, jsonLdSummary: jsonLd("TEST-1001") },
+      { text: "Order cancelled" },
+      { finalUrl: DETAILS, text: "Order #: TEST-1001\nRefunded $5.00" },
       { ...list, text: "Order #TEST-1001 \u2014 Refunded $5.00" },
       { ...list, text: "Order #TEST-1001\nCancelled\nOrder #TEST-1002" },
       { ...list, text: "", tables: [{ rows: [["TEST-1001", "Cancelled"]] }] },
     ])
-      expect(() => other(page)).toThrow(unclear);
+      expect(JSON.stringify(shown({ text: TEXT }, page).others)).toMatch(
+        /cancelled|refunded/iu,
+      );
     for (const page of [
-      { text: MENU, links: [{ label: MENU, href: ACTIVITY }] },
-      { finalUrl: "https://shop.example/orders/test-1002" },
-      { finalUrl: "https://shop.example/orders/test-1001-2" },
-      { finalUrl: details, text: "Order #: TEST-1001-2\nOrder cancelled" },
-      { finalUrl: details, jsonLdSummary: jsonLd("TEST-1001-2") },
-      { finalUrl: details, jsonLdSummary: '[{"@type":"Pro' },
+      { finalUrl: "https://shop.example/orders/test-1002", text: "Cancelled" },
+      { finalUrl: DETAILS, text: "Order #: TEST-1001-2\nOrder cancelled" },
       { ...list, text: "Order #TEST-1001-2 \u2014 Refunded $5.00" },
       { ...list, text: "Order #TEST-1001\nOrder #TEST-1002\nCancelled" },
       {
@@ -508,44 +399,75 @@ You're saving $9.95`;
         tables: [{ rows: [["TEST-1001"], ["TEST-1002", "Cancelled"]] }],
       },
     ])
-      expect(other(page)).toEqual(["4242"]);
+      expect(JSON.stringify(shown({ text: TEXT }, page).others)).not.toMatch(
+        /cancelled|refunded/iu,
+      );
+    // The same page read again says nothing new.
+    expect(shown({ text: TEXT }, { text: TEXT }).others).toEqual([]);
   });
 
-  it("lets one whole charge outweigh words, but no order markup", () => {
-    const beside = (page: object, paidWhole: boolean) =>
-      check(
-        `${TEXT}\nPaid by gift card? See the Refund Policy`,
-        [],
-        [],
-        [
-          fromPartial<BrowserCommandObservation>({
-            title: "Order details",
-            kind: "order",
-            finalUrl: "https://shop.example/orders/test-1001",
-            headings: [],
-            text: "Order cancelled",
-            tables: [],
-            links: [],
-            ...page,
-          }),
-        ],
-        {},
-        paidWhole,
-      );
-    const status = (orderStatus: string) => ({
-      jsonLdSummary: JSON.stringify([
-        { "@type": "Order", orderNumber: "TEST-1001", orderStatus },
-      ]),
+  it("refuses an order that the markup of any of its pages calls off", () => {
+    const beside = (page: object) => check(TEXT, [], [otherPage(page)]);
+    const markup = (orderNumber: string, orderStatus?: string) =>
+      JSON.stringify([{ "@type": "Order", orderNumber, orderStatus }]);
+    const cancelled = markup("TEST-1001", "OrderCancelled");
+    expect(() => beside({ jsonLdSummary: cancelled })).toThrow(unclear);
+    expect(() =>
+      beside({ finalUrl: DETAILS, jsonLdSummary: cancelled }),
+    ).toThrow(unclear);
+    for (const page of [
+      { jsonLdSummary: markup("TEST-1001") },
+      {
+        finalUrl: DETAILS,
+        jsonLdSummary: markup("TEST-1001-2", "OrderCancelled"),
+      },
+      { finalUrl: DETAILS, jsonLdSummary: '[{"@type":"Pro' },
+    ])
+      expect(beside(page)).toEqual(["4242"]);
+  });
+
+  const checkMarkup = (patch: object) =>
+    check(TEXT, [], [], {}, YES, {
+      "@type": "Order",
+      orderNumber: "TEST-1001",
+      orderDate: "2026-03-06",
+      priceCurrency: "USD",
+      price: "26.50",
+      orderedItem: [{ name: "Pine mug", price: "21.00" }],
+      ...patch,
     });
-    expect(beside({}, true)).toEqual(["4242"]);
-    expect(() => beside({}, false)).toThrow(unclear);
-    expect(() => beside(status("OrderCancelled"), true)).toThrow(unclear);
-    for (const title of ["Refund of $26.50", "Order cancelled", "Your return"])
-      expect(() => beside({ title }, true)).toThrow(unclear);
+  const LAMP = { name: "Oak lamp", price: "4.00" };
+  it.each([
+    ["another currency", { priceCurrency: "EUR" }],
+    ["another total", { price: "30.00" }],
+    ["another item", { acceptedOffer: [LAMP] }],
+    ["another order number", { orderNumber: "TEST-2002" }],
+    ["another order number alone", { orderNumber: "TEST-2002", price: null }],
+  ])("refuses a claim when the page's markup states %s", (_, patch) => {
+    expect(() => checkMarkup(patch)).toThrow(unclear);
+  });
+
+  it.each([
+    ["agrees", {}],
+    ["states no currency", { priceCurrency: undefined }],
+    ["lacks its day", { orderDate: undefined, price: "30.00" }],
+    ["lacks its number", { orderNumber: undefined, price: "30.00" }],
+    ["lacks its total", { price: undefined, acceptedOffer: [LAMP] }],
+    ["lacks its items", { orderedItem: undefined, price: "30.00" }],
+    ["lacks a price", { orderedItem: [{ name: "Mug" }], price: "30.00" }],
+  ])("lets the page's text decide when its markup %s", (_, patch) => {
+    expect(checkMarkup(patch)).toEqual(["4242"]);
+  });
+
+  it.each(["no", "unsure"] as const)("refuses a claim that says %s", (says) => {
+    for (const question of Object.keys(YES))
+      expect(() =>
+        check(TEXT, [], [], {}, { ...YES, [question]: says }),
+      ).toThrow(unclear);
   });
 
   const weigh = (row: string, quantity: number, unit: string | null = "lb") =>
-    check(TEXT.replace("Pine mug $21.00", `2\nPine mug\n${row}`), [], [], [], {
+    check(TEXT.replace("Pine mug $21.00", `2\nPine mug\n${row}`), [], [], {
       quantity,
       unit,
     });
@@ -624,6 +546,47 @@ You're saving $9.95`;
     const tax = { kind: "tax" as const, label: "Tax", amount: 1.25 };
     const promo = { ...off("Promo"), amount: -1.25 };
     expect(check(text, [tax, promo])).toEqual(["4242"]);
+  });
+});
+
+describe("the day an order was placed", () => {
+  const isInferred = (text: string) =>
+    claimedDayIsInferred(
+      fromPartial<BrowserCommandObservation>({
+        title: "Order details",
+        headings: [],
+        text: `Order SYN-1001\n${text}`,
+        tables: [],
+        observedAt: "2026-03-20T12:00:00.000Z",
+      }),
+      { orderedAt: "2026-03-06" },
+    );
+
+  it.each([
+    "Shipped March 6, 2026",
+    "Shipped 1 item on March 6, 2026",
+    "Charged March 6, 2026",
+    "Shipped\nMarch 6, 2026",
+    "Order shipped on 2026-03-06",
+    "Order placed March 2, 2026\nDelivered March 6, 2026",
+    "Order placed March 2\nShipped March 6, 2026",
+  ])("is not another event's: %j", (text) => {
+    expect(() => isInferred(text)).toThrow(
+      expect.objectContaining({ reason: "not_printed", field: "orderedAt" }),
+    );
+  });
+
+  it.each([
+    ["Order placed March 6, 2026\nShipped March 9, 2026", false],
+    ["Shipped March 6, 2026\nOrder placed March 6, 2026", false],
+    ["Purchase date\nMarch 6, 2026", false],
+    ["Shipping $5.00 | Order placed March 6, 2026", false],
+    ["Shipping $5.00 | Order placed March 6", true],
+    ["March 6, 2026", false],
+    ["Order placed March 6", true],
+    ["Order placed March 6\nShipped March 6, 2026", true],
+  ])("stands in %j", (text, inferred) => {
+    expect(isInferred(text)).toBe(inferred);
   });
 });
 
@@ -758,6 +721,64 @@ describe("a title that one reading gives longer", () => {
     ["the other item's words", BOWL, "Side of Beans"],
   ])("refuses %s", (_what, claimed, read) => {
     expect(() => agree(reading(claimed), reading(read))).toThrow(refused);
+  });
+});
+
+it("asks the questions of a booking, with its other pages, and none of a clip", () => {
+  const page = { pageUrl: "", title: "", compactText: "Pine mug", tables: "" };
+  const other = { ...page, compactText: "Refund issued" };
+  const asked = (more: object) =>
+    JSON.stringify(browserOrderExtractionRequest({ ...page, ...more }));
+  expect(asked({})).not.toMatch(/`answers`|otherPages/u);
+  expect(asked({ questions: true })).toMatch(/`answers` from this page/u);
+  expect(asked({ mail: true })).toMatch(/`answers` from this mail/u);
+  expect(asked({ questions: true, otherPages: [other] })).toMatch(
+    /only to answer `stands`.*Refund issued/su,
+  );
+});
+
+describe("a charge that one reading names longer", () => {
+  const reading = (label: string, title = "Pine mug") =>
+    fromPartial<BrowserExtractedOrder>({
+      orderId: "TEST-1001",
+      orderedAt: "2026-03-06",
+      currency: "USD",
+      total: 20,
+      subtotal: null,
+      lines: [{ title, quantity: 1, unit: null, amount: 12 }],
+      charges: [{ kind: "shipping", label, amount: 8 }],
+      payments: [],
+    });
+  const agree = (...[own, other]: BrowserExtractedOrder[]) =>
+    checkReadingsAgree(own!, other!, {
+      lines: [],
+      cardEndings: [],
+      yearInferred: false,
+    });
+  it.each([
+    ["Shipping", "Shipping & handling"],
+    ["Versand", "Versand (Express)"],
+    ["CA sales tax", "Sales tax"],
+  ])("takes %j for %j", (one, other) => {
+    expect(() => agree(reading(one), reading(other))).not.toThrow();
+    expect(() => agree(reading(other), reading(one))).not.toThrow();
+  });
+  it.each([
+    ["Bag fee", "Service fee"],
+    ["Delivery", "Shipping"],
+    ["Shipping", "Shipping boxes"],
+  ])("tells %j from %j at one price", (one, other) => {
+    const refused = expect.objectContaining({
+      reason: "readings_disagree",
+      field: "charges",
+    });
+    const item = "Shipping boxes";
+    expect(() => agree(reading(one, item), reading(other, item))).toThrow(
+      refused,
+    );
+    expect(() => agree(reading(other, item), reading(one, item))).toThrow(
+      refused,
+    );
   });
 });
 

@@ -768,7 +768,7 @@ describe("recordTrace hops and fieldHops", () => {
     const sharedRun = await insertRun({
       purpose: "purchase_repair",
       trigger: "scheduled",
-      actorName: "Pi",
+      actorName: "Member",
       actorUserId: ctx.actor.userId,
       actorEmail: "sample@example.test",
       party,
@@ -804,7 +804,10 @@ describe("recordTrace hops and fieldHops", () => {
         after: { orderId: "ORD-TWO" },
       },
     });
-    await recordRepairWrite(ctx.db, ctx.actor, {
+    // Pi asked for this fill before a second reading was kept, so Cubby had
+    // found the row.
+    const pi = { ...ctx.actor, agentId: "pi:synthetic" };
+    await recordRepairWrite(ctx.db, pi, {
       kind: "fill_from_billing",
       runId: sharedRun.id,
       requestKey: "r2",
@@ -844,7 +847,11 @@ describe("recordTrace hops and fieldHops", () => {
       (h) => h.kind === "update" && h.fields.includes("notes"),
     );
     expect(orderPageHop?.fields).toEqual(["orderId"]);
-    expect(billingHop?.fields).toEqual([]);
+    expect(billingHop).toMatchObject({
+      fields: [],
+      route: null,
+      actor: "Member",
+    });
     expect(auditHop).toBeDefined();
     expect(auditHop?.key).not.toBe(orderPageHop?.key);
     expect(auditHop?.link).toBe("recorded");

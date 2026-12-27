@@ -55,54 +55,21 @@ pub struct QueryOrderId {
     pub shown: bool,
 }
 
-/// One block from `PageBundle.evidenceDoc`, used for collapsed cues and item facts.
+/// One block from `PageBundle.evidenceDoc`, used to find priced item rows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]
 pub struct BundleEvidenceBlock {
     pub text: String,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub group_id: Option<String>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub link_ids: Vec<String>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub image_ids: Vec<String>,
-    pub collapsed: bool,
     pub priced: bool,
 }
 
-/// One indexed link in `PageBundle.evidenceDoc`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(default, rename_all = "camelCase")]
-pub struct BundleEvidenceLink {
-    pub id: String,
-    pub href: String,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub group_id: Option<String>,
-}
-
-/// One indexed image in `PageBundle.evidenceDoc`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(default, rename_all = "camelCase")]
-pub struct BundleEvidenceImage {
-    pub id: String,
-    pub url: String,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub group_id: Option<String>,
-}
-
-/// View of `PageBundle.evidenceDoc` needed for client classification and fingerprinting.
+/// View of `PageBundle.evidenceDoc` needed for client classification.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(default, rename_all = "camelCase")]
 pub struct BundleEvidenceDoc {
     pub blocks: Vec<BundleEvidenceBlock>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub links: Vec<BundleEvidenceLink>,
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub images: Vec<BundleEvidenceImage>,
 }
 
 /// Structural provenance measured by the DOM reader so passive receipt
@@ -191,18 +158,6 @@ pub struct ProductIdentifier {
     pub value: String,
 }
 
-/// Normalized facts of one priced item group for client receipt fingerprinting.
-/// Never carries positional IDs (`b#`, `g#`, `L#`, `I#`) so unrelated DOM shifts
-/// or banners cannot invalidate the fingerprint.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(default, rename_all = "camelCase")]
-pub struct ItemGroupFact {
-    pub text: String,
-    pub links: Vec<String>,
-    pub images: Vec<String>,
-}
-
 /// What a page is and what it can tell Cubby.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
@@ -225,8 +180,6 @@ pub struct PageInspection {
     pub identifiers: Vec<ProductIdentifier>,
     /// Whether the page contains at least one priced order-item row.
     pub has_item_row: bool,
-    /// Normalized priced-group facts (order pages only) for receipt fingerprinting.
-    pub item_facts: Vec<ItemGroupFact>,
     /// Same-row order numbers and detail links of an order list.
     pub visible_orders: Vec<BundleOrderRow>,
     /// The order's printed total.
@@ -235,11 +188,6 @@ pub struct PageInspection {
     /// The page's store host, without a leading `www.`.
     #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
     pub store_host: Option<String>,
-    /// Refund, return, cancellation, adjustment and status lines, normalized.
-    pub status_cues: Vec<String>,
-    /// Every JSON-LD Order's and Invoice's facts.
-    #[cfg_attr(feature = "wasm", tsify(type = "unknown[]"))]
-    pub order_facts: Vec<Value>,
     /// The page reads as a finished receipt: lines, an Order, or a total.
     pub receipt_signals: bool,
     /// Deterministic passive-browsing action (`capture`, `suggest`, or `ignore`).
@@ -247,76 +195,6 @@ pub struct PageInspection {
     pub challenge: bool,
     pub checkout_form: bool,
 }
-
-/// The settlement and lifecycle cues a page's text and JSON-LD carry.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(rename_all = "camelCase")]
-pub struct SettlementCues {
-    /// Cue kinds in a fixed order: refund, return, cancel, void, chargeback,
-    /// split_tender, gift_card, store_credit, points, adjustment, status.
-    pub cues: Vec<String>,
-    /// A lifecycle, refund or tender word a clean receipt never carries
-    /// (Cubby's page-conflict cue); `status` alone never sets it.
-    pub conflict: bool,
-}
-
-/// A line about what happened to the order after it was placed.
-pub(crate) const STATUS_CUE_SOURCE: &str = r"(?i)(?-u:\b)(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?|void(?:ed)?|charge ?back|gift ?cards?|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|points (?:applied|redeemed)|balance (?:applied|used)|additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|credit(?:ed)?|replace(?:d|ment)|status|shipped|delivered|partially)(?-u:\b)";
-lazy_regex!(STATUS_CUE, STATUS_CUE_SOURCE);
-
-/// Boilerplate store policy phrases that appear on normal receipts and are not
-/// active settlement conflicts on the order. Never strips `"order cancellation"`
-/// globally (so `"Order cancellation confirmed"` still holds); site navigation
-/// and footers are excluded at the DOM reader instead.
-pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|return|cancellation)s?[ \t]+polic(?:y|ies)|no[ \t]+(?:refunds?|returns?(?:[ \t]+or[ \t]+exchanges?)?(?:[ \t]+(?:accepted|allowed|permitted))?)|non-?refundable|(?:will|shall|may)[ \t]+not[ \t]+be[ \t]+refunded|(?:eligible|qualify|qualifies)[ \t]+for[ \t]+a[ \t]+(?:full[ \t]+)?refund|full[ \t]+refund[ \t]+(?:if|when|within)|money-?back[ \t]+guarantee|buyer[ \t]+protection|request[ \t]+a[ \t]+return)(?-u:\b)";
-lazy_regex!(BOILERPLATE_CONFLICT, BOILERPLATE_CONFLICT_SOURCE);
-
-/// Points that paid: "points used", or their own row with money taken off,
-/// "Rewards Points: -$5.00". Points earned, a row of zero and a discount for
-/// members ("Reward Savings -$4.00") do not match.
-macro_rules! points_paid {
-    () => {
-        r"(?:points|pts|rewards) (?:applied|used|redeemed)|(?:rewards?|points|pts)(?:[ \t]+(?:points|pts|credits?|payment|redemption))*(?:[ \t]*\([^)\n]{0,30}\))?[ \t]*:?[ \t\n\u{a0}]*(?:[-−–(][ \t]*(?:US|CA|AU)?[$€£]|(?:US|CA|AU)?[$€£][ \t]*[-−–])[ \t]*[0-9,.]*[1-9][0-9]*"
-    };
-}
-
-/// Lifecycle, refund and tender words a receipt page should not carry clean.
-/// Matches singular `gift card` as well as plural `gift cards` when followed
-/// by a payment/redemption verb or a monetary amount (`Gift Cards: -$5.00`),
-/// while letting bare plural site-nav links like `"Gift Cards"` pass clean.
-pub(crate) const PAGE_CONFLICT_SOURCE: &str = concat!(
-    r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards(?:[ \t]+(?:applied|used|redeemed|balance|payment|credit)|[ \t]*:?[ \t]*-?[ \t]*(?:(?:[$€£]|(?:US|CA|AU)\$)[ \t]*[0-9]+|[0-9][0-9,]*\.[0-9]{2}))|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|",
-    points_paid!(),
-    r"|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)"
-);
-lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
-
-/// Each cue kind and the words that print it.
-static CUE_KINDS: LazyLock<Vec<(&'static str, crate::StaticRegex)>> = LazyLock::new(|| {
-    [
-        ("refund", r"refund(?:ed|s)?"),
-        ("return", r"return(?:ed|s)?"),
-        ("cancel", r"cancel(?:l?ed|lations?)?"),
-        ("void", r"void(?:ed)?"),
-        ("chargeback", r"charge ?back"),
-        ("split_tender", r"split (?:payment|tender)"),
-        ("gift_card", r"gift ?cards?|e-?gift"),
-        ("store_credit", r"store ?credit|promo(?:tional)? credit|credit(?:ed)?"),
-        (
-            "points",
-            concat!(r"reward points|", points_paid!(), r"|balance (?:applied|used)"),
-        ),
-        (
-            "adjustment",
-            r"additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|replace(?:d|ment)",
-        ),
-        ("status", r"status|shipped|delivered|partially"),
-    ]
-    .into_iter()
-    .map(|(kind, words)| (kind, crate::pattern(&format!(r"(?i)(?-u:\b)(?:{words})(?-u:\b)"))))
-    .collect()
-});
 
 /// A printed `Total` line: sign and amount.
 pub(crate) static TOTAL_LINE_SOURCE: LazyLock<String> = LazyLock::new(|| {
@@ -361,49 +239,9 @@ lazy_regex!(
     r"(?i)(?-u:\b)(?:inbox|webmail|messages?|unread|threads?|search results|transactions?|activity|statements?)(?-u:\b)"
 );
 lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
-lazy_regex!(SCHEMA_PREFIX, r"^https?://(?:www\.)?schema\.org/");
 
 /// JSON-LD fields followed into nested nodes.
 const NESTED: [&str; 4] = ["@graph", "mainEntity", "partOfInvoice", "referencesOrder"];
-
-/// Fields of a JSON-LD order that say what was bought, paid and changed.
-const ORDER_FACT_FIELDS: [&str; 35] = [
-    "@type",
-    "@id",
-    "@value",
-    "orderNumber",
-    "confirmationNumber",
-    "orderDate",
-    "orderStatus",
-    "orderItemStatus",
-    "orderItemNumber",
-    "orderQuantity",
-    "orderedItem",
-    "itemOffered",
-    "acceptedOffer",
-    "paymentMethod",
-    "paymentStatus",
-    "paymentDueDate",
-    "price",
-    "totalPrice",
-    "priceCurrency",
-    "currency",
-    "value",
-    "totalPaymentDue",
-    "priceSpecification",
-    "discount",
-    "discountCurrency",
-    "orderDelivery",
-    "deliveryStatus",
-    "name",
-    "alternateName",
-    "url",
-    "sku",
-    "seller",
-    "merchant",
-    "partOfInvoice",
-    "referencesOrder",
-];
 
 /// Every `orderNumber` / `confirmationNumber` of a node tree, plausible only.
 fn json_ld_order_numbers(node: &Value, found: &mut Vec<String>, depth: usize) {
@@ -456,47 +294,6 @@ fn order_numbers_of(json_ld: &[Value]) -> Vec<String> {
     found
 }
 
-/// A JSON-LD value reduced to its order facts: objects become sorted
-/// `[key, value]` pairs of the fact fields, strings are lower-cased without
-/// the schema.org prefix.
-fn order_facts(node: &Value, depth: usize) -> Value {
-    if depth > 8 {
-        return Value::Null;
-    }
-    match node {
-        Value::Null => Value::Null,
-        Value::String(text) => {
-            let lower = js::trim(text).to_lowercase();
-            Value::String(SCHEMA_PREFIX.replace(&lower, "").into_owned())
-        }
-        Value::Number(_) | Value::Bool(_) => node.clone(),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .take(100)
-                .map(|item| order_facts(item, depth + 1))
-                .collect(),
-        ),
-        Value::Object(record) => {
-            let mut keys: Vec<&String> = record
-                .keys()
-                .filter(|key| ORDER_FACT_FIELDS.contains(&key.as_str()))
-                .collect();
-            keys.sort();
-            Value::Array(
-                keys.into_iter()
-                    .map(|key| {
-                        let value = record
-                            .get(key)
-                            .map_or(Value::Null, |v| order_facts(v, depth + 1));
-                        Value::Array(vec![Value::String(key.clone()), value])
-                    })
-                    .collect(),
-            )
-        }
-    }
-}
-
 /// The lower-cased local names of a node's `@type`.
 fn type_names(record: &Map<String, Value>) -> Vec<String> {
     let types: Vec<&Value> = match record.get("@type") {
@@ -517,31 +314,6 @@ fn is_order_node(record: &Map<String, Value>) -> bool {
         || type_names(record)
             .iter()
             .any(|name| name == "order" || name == "invoice")
-}
-
-/// The facts of every JSON-LD Order and Invoice, at most 20.
-fn json_ld_order_facts(node: &Value, found: &mut Vec<Value>, depth: usize) {
-    if depth > 8 || found.len() >= 20 {
-        return;
-    }
-    match node {
-        Value::Array(items) => {
-            for item in items {
-                json_ld_order_facts(item, found, depth + 1);
-            }
-        }
-        Value::Object(record) => {
-            if is_order_node(record) {
-                found.push(order_facts(node, 0));
-            }
-            for key in NESTED {
-                if let Some(child) = record.get(key) {
-                    json_ld_order_facts(child, found, depth + 1);
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Whether a JSON-LD `Order` or `Invoice` node carries meaningful transaction
@@ -908,88 +680,6 @@ pub fn bare_url(value: Option<&str>) -> Option<String> {
     ))
 }
 
-pub(crate) const RELATIVE_TIME_SOURCE: &str = r"(?i)(?-u:\b)(?:[0-9]+[ \t]+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)[ \t]+ago|just[ \t]+now|today|yesterday|tomorrow)(?-u:\b)";
-lazy_regex!(RELATIVE_TIME, RELATIVE_TIME_SOURCE);
-
-/// Normalized facts for each priced item group in page order (never hashing
-/// positional `b#`, `g#`, `L#` or `I#` IDs).
-fn item_facts_from_evidence(doc: Option<&BundleEvidenceDoc>) -> Vec<ItemGroupFact> {
-    use std::collections::HashMap;
-
-    let Some(doc) = doc else {
-        return Vec::new();
-    };
-    let links_by_id: HashMap<&str, &str> = doc
-        .links
-        .iter()
-        .filter(|l| bare_url(Some(&l.href)).is_some())
-        .map(|l| (l.id.as_str(), l.href.as_str()))
-        .collect();
-    let images_by_id: HashMap<&str, String> = doc
-        .images
-        .iter()
-        .filter_map(|i| bare_url(Some(&i.url)).map(|bare| (i.id.as_str(), bare)))
-        .collect();
-    let push_unique = |vec: &mut Vec<String>, val: String| {
-        if !vec.iter().any(|existing| existing == &val) {
-            vec.push(val);
-        }
-    };
-
-    let mut order: Vec<String> = Vec::new();
-    let mut facts: HashMap<String, ItemGroupFact> = HashMap::new();
-    for block in doc.blocks.iter().filter(|b| b.priced) {
-        let key = block
-            .group_id
-            .clone()
-            .unwrap_or_else(|| format!("__u{}", order.len()));
-        if !facts.contains_key(&key) {
-            order.push(key.clone());
-        }
-        let fact = facts.entry(key).or_default();
-        let norm = js::collapse(&RELATIVE_TIME.replace_all(&block.text, " ").to_lowercase());
-        if !norm.is_empty() {
-            if !fact.text.is_empty() {
-                fact.text.push(' ');
-            }
-            fact.text.push_str(&norm);
-        }
-        for id in &block.link_ids {
-            if let Some(&href) = links_by_id.get(id.as_str()) {
-                push_unique(&mut fact.links, href.to_owned());
-            }
-        }
-        for id in &block.image_ids {
-            if let Some(url) = images_by_id.get(id.as_str()) {
-                push_unique(&mut fact.images, url.clone());
-            }
-        }
-    }
-    for link in &doc.links {
-        if let Some(fact) = link.group_id.as_deref().and_then(|g| facts.get_mut(g))
-            && bare_url(Some(&link.href)).is_some()
-        {
-            push_unique(&mut fact.links, link.href.clone());
-        }
-    }
-    for img in &doc.images {
-        if let Some(fact) = img.group_id.as_deref().and_then(|g| facts.get_mut(g))
-            && let Some(bare) = bare_url(Some(&img.url))
-        {
-            push_unique(&mut fact.images, bare);
-        }
-    }
-    order
-        .into_iter()
-        .take(100)
-        .filter_map(|key| {
-            facts
-                .remove(&key)
-                .filter(|f| !f.text.is_empty() || !f.links.is_empty() || !f.images.is_empty())
-        })
-        .collect()
-}
-
 fn path_of(url: &Url) -> String {
     let trimmed = url.path().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -1063,61 +753,6 @@ fn is_order_list(rows: &[BundleOrderRow], page: Option<&Url>, strong_count: usiz
     strong_count != 1 || links_elsewhere
 }
 
-/// The page's refund, return, cancellation, adjustment and status lines,
-/// lower-cased and collapsed, distinct, at most 40. Conflict cues (refunds,
-/// cancellations, voids, gift cards, store credit, etc.) are prioritized ahead
-/// of routine delivery/status cues so 40+ benign lines can never evict a refund
-/// from the client fingerprint.
-fn status_cues<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut conflicts: Vec<String> = Vec::new();
-    let mut routine: Vec<String> = Vec::new();
-    for line in lines {
-        if STATUS_CUE.is_match(line) {
-            let cue = js::collapse(&line.to_lowercase());
-            let scrubbed = BOILERPLATE_CONFLICT.replace_all(line, " ");
-            let is_conflict = PAGE_CONFLICT.is_match(&scrubbed);
-            if is_conflict {
-                if !conflicts.contains(&cue) {
-                    conflicts.push(cue);
-                }
-            } else if !routine.contains(&cue) && !conflicts.contains(&cue) {
-                routine.push(cue);
-            }
-        }
-    }
-    conflicts.truncate(40);
-    for cue in routine {
-        if conflicts.len() >= 40 {
-            break;
-        }
-        if !conflicts.contains(&cue) {
-            conflicts.push(cue);
-        }
-    }
-    conflicts
-}
-
-/// The settlement cues `text` and `json_ld` print: which kinds, and whether
-/// any is a page conflict (a cancellation, refund, void, stored-value, split
-/// tender or extra charge) that keeps a receipt from reading clean.
-pub fn detect_settlement_cues(text: &str, json_ld: &[Value]) -> SettlementCues {
-    let json_text = if json_ld.is_empty() {
-        String::new()
-    } else {
-        js::stringify(&Value::Array(json_ld.to_vec()))
-    };
-    let sources = [text, json_text.as_str()];
-    let cues = CUE_KINDS
-        .iter()
-        .filter(|(_, words)| sources.iter().any(|source| words.is_match(source)))
-        .map(|(kind, _)| (*kind).to_owned())
-        .collect();
-    let scrubbed_text = BOILERPLATE_CONFLICT.replace_all(text, " ");
-    let conflict = PAGE_CONFLICT.is_match(&scrubbed_text)
-        || (!json_text.is_empty() && PAGE_CONFLICT.is_match(&json_text));
-    SettlementCues { cues, conflict }
-}
-
 /// Ranks a page bundle's evidence into one generic inspection.
 pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     let ld_numbers = order_numbers_of(&bundle.json_ld);
@@ -1186,8 +821,12 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
 
     let total = order_total(bundle);
     let has_order_ld = !ld_numbers.is_empty();
-    let item_facts = item_facts_from_evidence(bundle.evidence_doc.as_ref());
-    let has_item_row = bundle.has_item_row || !item_facts.is_empty();
+    let has_item_row = bundle.has_item_row
+        || bundle.evidence_doc.as_ref().is_some_and(|doc| {
+            doc.blocks
+                .iter()
+                .any(|block| block.priced && !js::trim(&block.text).is_empty())
+        });
     let receipt_signals =
         has_order_ld || (!strong_ids.is_empty() && (has_item_row || total.is_some()));
 
@@ -1224,31 +863,6 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         host.strip_prefix("www.").map(str::to_owned).unwrap_or(host)
     });
 
-    let collapsed_evidence = bundle
-        .evidence_doc
-        .as_ref()
-        .map_or_default(|doc| doc.blocks.as_slice())
-        .iter()
-        .filter(|block| block.collapsed && !block.text.is_empty())
-        .map(|block| block.text.as_str());
-
-    let cue_sources = std::iter::once(bundle.title.as_str())
-        .filter(|title| !title.is_empty())
-        .chain(
-            bundle
-                .tables
-                .iter()
-                .filter_map(|table| table.caption.as_deref())
-                .filter(|caption| !caption.is_empty()),
-        )
-        .chain(bundle.lines.iter().map(String::as_str))
-        .chain(collapsed_evidence);
-
-    let mut order_facts = Vec::new();
-    for item in &bundle.json_ld {
-        json_ld_order_facts(item, &mut order_facts, 1);
-    }
-
     let is_order = kind == "order";
     let passive_decision = compute_passive_decision(PassiveDecisionInput {
         bundle,
@@ -1271,7 +885,6 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         order_locator_url,
         identifiers: product_identifiers(bundle),
         has_item_row: is_order && has_item_row,
-        item_facts: if is_order { item_facts } else { Vec::new() },
         visible_orders: if kind == "order_list" {
             navigable_orders(&bundle.order_rows)
         } else {
@@ -1279,8 +892,6 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         },
         total,
         store_host,
-        status_cues: status_cues(cue_sources),
-        order_facts,
         receipt_signals: is_order && receipt_signals,
         passive_decision,
         challenge: bundle.challenge,
@@ -1332,11 +943,6 @@ mod tests {
             inspection.order_locator_url.as_deref(),
             Some("https://www.shop.example/orders/9000001234567")
         );
-        assert_eq!(inspection.item_facts.len(), 1);
-        let item = &inspection.item_facts[0];
-        assert_eq!(item.text, "widget deluxe qty 2 $21.25");
-        assert_eq!(item.links, ["https://shop.example/p/widget"]);
-        assert_eq!(item.images, ["https://cdn.shop.example/w.jpg"]);
         assert_eq!(
             inspection.identifiers,
             [
@@ -1381,18 +987,6 @@ mod tests {
         assert_eq!(inspection.order_id.as_deref(), Some("A-77"));
         assert_eq!(inspection.total, Some(19.99));
         assert_eq!(inspection.kind, "order");
-        assert_eq!(
-            inspection.order_facts,
-            [json!([
-                ["@type", "order"],
-                ["orderNumber", "#a-77"],
-                ["orderStatus", "ordercancelled"],
-                [
-                    "totalPaymentDue",
-                    [["@type", "monetaryamount"], ["value", "19.99"]]
-                ],
-            ])]
-        );
     }
 
     #[test]
@@ -1448,7 +1042,6 @@ mod tests {
         assert_eq!(inspection.kind, "order_list");
         assert!(inspection.strong_order_ids.is_empty());
         assert_eq!(inspection.visible_orders.len(), 2);
-        assert!(inspection.item_facts.is_empty());
         assert!(!inspection.has_item_row);
     }
 
@@ -1518,133 +1111,6 @@ mod tests {
                 "compactText": "Subtotal:\n$18.00\nOrder Total:\n$19.44\n"
             }))),
             Some(19.44)
-        );
-    }
-
-    #[test]
-    fn status_cues_are_normalized_and_distinct() {
-        let inspection = inspect_page_bundle(&bundle(json!({
-            "pageUrl": "https://shop.example/o/1",
-            "title": "Refunded order",
-            "tables": [{"caption": "Gift Card applied", "rows": []}],
-            "lines": ["Item   Returned", "item returned", "Order #ABC123"],
-        })));
-        assert_eq!(
-            inspection.status_cues,
-            ["refunded order", "gift card applied", "item returned"]
-        );
-    }
-
-    #[test]
-    fn settlement_cues_kinds_and_conflict() {
-        let cues = detect_settlement_cues("Your order shipped. Gift card applied.", &[]);
-        assert_eq!(cues.cues, ["gift_card", "status"]);
-        assert!(cues.conflict);
-        let clean = detect_settlement_cues("Your order shipped.", &[]);
-        assert_eq!(clean.cues, ["status"]);
-        assert!(!clean.conflict);
-        let ld = detect_settlement_cues(
-            "",
-            &[
-                json!({"@type": "Order", "orderStatus": "OrderRefunded", "paymentMethod": "store credit"}),
-            ],
-        );
-        assert_eq!(ld.cues, ["store_credit"]);
-        assert!(ld.conflict);
-        // Word boundaries: no cue inside another word.
-        assert!(
-            detect_settlement_cues("unrefundable avoidance", &[])
-                .cues
-                .is_empty()
-        );
-        // Site chrome and store policy boilerplate are not order conflicts.
-        assert!(
-            !detect_settlement_cues(
-                "Gift Cards | Refund Policy | Return Policy | Cancellation Policy | No returns or exchanges accepted | No refunds",
-                &[]
-            )
-            .conflict
-        );
-        // Real cancellations, gift-card tenders, and refunds still conflict.
-        assert!(detect_settlement_cues("Order cancellation confirmed", &[]).conflict);
-        assert!(detect_settlement_cues("Gift card -$5.00", &[]).conflict);
-        assert!(detect_settlement_cues("Gift cards applied -$10.00", &[]).conflict);
-        assert!(detect_settlement_cues("Gift Cards: -$5.00", &[]).conflict);
-        assert!(detect_settlement_cues("Gift Cards -$5.00", &[]).conflict);
-        assert!(detect_settlement_cues("Refund issued $12.00", &[]).conflict);
-    }
-
-    #[test]
-    fn points_that_paid_conflict() {
-        for paid in [
-            "Rewards Points:\n-$5.00",
-            "Rewards Points: -$20.00",
-            "Points (500 pts): \u{2212}$0.50",
-            "Rewards ($5.00)",
-            "Reward credit $-5.00",
-            "500 points used",
-            "Rewards redeemed",
-        ] {
-            let found = detect_settlement_cues(paid, &[]);
-            assert!(found.conflict, "{paid}");
-            assert!(found.cues.contains(&"points".to_owned()), "{paid}");
-        }
-        for plain in [
-            "Earn 3% rewards on this order - $20.00 minimum",
-            "You will earn 40 points\n$20.00",
-            "Points earned: 40\nRewards Hub",
-            "Rewards Points: $0.00",
-            "Rewards Points: -$0.00\n5 items",
-            "Reward Savings -$4.00",
-            "Rewards Promotion\n-$3.00",
-            "Points Tray\n-$2.00",
-            "6 points\n(2377)",
-            "29 pts\n-38%\n$12.00",
-        ] {
-            assert!(!detect_settlement_cues(plain, &[]).conflict, "{plain}");
-        }
-    }
-
-    #[test]
-    fn collapsed_evidence_refund_updates_status_cues() {
-        let base = inspect_page_bundle(&bundle(json!({
-            "pageUrl": "https://shop.example/orders/SYN-9001",
-            "title": "Order SYN-9001",
-            "lines": ["Order #SYN-9001", "Order Total: $25.00"]
-        })));
-        let with_collapsed_refund = inspect_page_bundle(&bundle(json!({
-            "pageUrl": "https://shop.example/orders/SYN-9001",
-            "title": "Order SYN-9001",
-            "lines": ["Order #SYN-9001", "Order Total: $25.00"],
-            "evidenceDoc": {
-                "blocks": [
-                    { "text": "Refund issued $10.00", "collapsed": true }
-                ]
-            }
-        })));
-        assert!(base.status_cues.is_empty());
-        assert_eq!(with_collapsed_refund.status_cues, ["refund issued $10.00"]);
-
-        // 45 routine delivery cues cannot evict a collapsed refund cue.
-        let mut noisy_lines: Vec<String> = vec!["Order #SYN-9001".to_owned()];
-        for i in 1..=45 {
-            noisy_lines.push(format!("Delivered shipment #{i}"));
-        }
-        let crowded = inspect_page_bundle(&bundle(json!({
-            "pageUrl": "https://shop.example/orders/SYN-9001",
-            "title": "Order SYN-9001",
-            "lines": noisy_lines,
-            "evidenceDoc": {
-                "blocks": [
-                    { "text": "Refund issued $10.00", "collapsed": true }
-                ]
-            }
-        })));
-        assert_eq!(crowded.status_cues.len(), 40);
-        assert!(
-            crowded
-                .status_cues
-                .contains(&"refund issued $10.00".to_owned())
         );
     }
 

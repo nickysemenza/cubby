@@ -415,38 +415,20 @@ export async function classifyIsolatedGmail(
   original: GmailNormalizedMessage,
   ref: MessageRef,
   classify: (message: PreparedMessageRef) => Promise<UncertainMailDecision>,
-): Promise<{
-  decision: MailboxClassificationDecision;
-  literalOrderIds: string[];
-}> {
+): Promise<MailboxClassificationDecision> {
   const complete = gmailOriginalComplete(raw, original);
   const rule = mailRelevanceRule(
     original.mail,
     complete && !original.attachments.length,
   );
-  if (rule)
-    return {
-      decision: { ...rule, stage: "rule" },
-      literalOrderIds: [],
-    };
+  if (rule) return { ...rule, stage: "rule" };
   const evidence = uncertainMailEvidence(raw, original);
-  const body = evidence?.text;
   const result = evidence ? await classify({ ...ref, evidence }) : null;
-  if (body && result?.disposition === "classified")
+  if (evidence?.text && result?.disposition === "classified")
     return {
-      decision: {
-        classification: result.relevance,
-        stage: "model",
-        reason: `Isolated classification: ${result.kind}`,
-      },
-      literalOrderIds:
-        result.relevance === "related"
-          ? result.evidence.flatMap((span) =>
-              span.kind === "order_id" && span.end <= body.length
-                ? [body.slice(span.start, span.end)]
-                : [],
-            )
-          : [],
+      classification: result.relevance,
+      stage: "model",
+      reason: `Isolated classification: ${result.kind}`,
     };
   const reason = {
     invalid_evidence: isolatedClassificationException(
@@ -461,17 +443,14 @@ export async function classifyIsolatedGmail(
     ),
   };
   return {
-    decision: {
-      classification: "uncertain",
-      stage: "model",
-      reason:
-        result?.disposition === "exception"
-          ? reason[result.reason]
-          : isolatedClassificationException(
-              "Complete readable evidence is unavailable.",
-            ),
-    },
-    literalOrderIds: [],
+    classification: "uncertain",
+    stage: "model",
+    reason:
+      result?.disposition === "exception"
+        ? reason[result.reason]
+        : isolatedClassificationException(
+            "Complete readable evidence is unavailable.",
+          ),
   };
 }
 

@@ -1,4 +1,7 @@
-import { PURCHASE_REPAIR_WRITES } from "@cubby/schemas/import-run-agent";
+import {
+  PURCHASE_REPAIR_READ_ACTIONS,
+  PURCHASE_REPAIR_WRITES,
+} from "@cubby/schemas/import-run-agent";
 import {
   CUBBY_MCP_MUTATION_ACTIONS,
   CUBBY_MCP_SCRIPT_READS,
@@ -81,36 +84,24 @@ describe("agent tool catalog", () => {
     }
   });
 
-  it("separates refresh coverage from Product link eligibility", () => {
+  it("names every write and read a repair Run is offered", () => {
     const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
-    expect(instructions).toMatch(
-      /refresh_all, read every linked receipt with receiptAvailable=true/,
-    );
-    expect(instructions).toContain("Link only when `productExpected` is true");
-    expect(instructions).toContain("compact settlementStatus coverage");
-    expect(instructions).toContain(
-      "grouped by verdict for distinct in-scope Purchases reviewed",
-    );
-    expect(instructions).toContain("Count each Purchase once across pages");
-    expect(instructions).toContain("include every verdict present");
-    expect(instructions).toContain(
-      '(including match, not only exceptions or "reconciled")',
-    );
-    expect(instructions).toContain(
-      "Treat unknown or omitted settlementStatus as unknown, not unpaid",
-    );
-    expect(instructions).toContain("Never infer who paid");
-    expect(instructions).toContain("Report unmatched orders separately");
-    expect(instructions).toContain(
-      "Only call something saved when its result said `applied`",
-    );
-    expect(instructions).not.toContain("apply automatically");
+    for (const name of [
+      ...PURCHASE_REPAIR_WRITES,
+      ...PURCHASE_REPAIR_READ_ACTIONS,
+      "mcp__cubby__run",
+      "mcp__cubby__run_read",
+      "inspect_target_purchase",
+      "browser_reread",
+      "ask_member",
+      "propose_purchase_repair",
+    ])
+      expect(instructions).toContain(`\`${name}\``);
   });
 
   it("requires verified covers only in private repair", () => {
     const { instructions } = workflowForRun("purchase_repair", "RUN-TEST");
     expect(instructions).not.toContain("verify_staged_image");
-    expect(instructions).toContain("Do not open a listing to link an item");
     // What Pi saves itself is not offered as a proposal beside it.
     expect(instructions).not.toMatch(
       /link_expense_product|createProduct|update_purchase_metadata/,
@@ -122,11 +113,29 @@ describe("agent tool catalog", () => {
     ).not.toMatch(/verify_staged_image|attach_product_cover/);
   });
 
-  it("has a search read the whole history, as only Cubby knows how far is enough", () => {
-    const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
-      unattended: true,
-    });
-    expect(instructions).toContain(
+  const repairGuide = (options: Parameters<typeof workflowForRun>[2]) =>
+    workflowForRun("purchase_repair", "RUN-TEST", {
+      readCode: true,
+      ...options,
+    }).instructions.replaceAll(/\s+/gu, " ");
+
+  it("limits saved-page guidance to evidence already in the Run", () => {
+    const saved = repairGuide({ savedPage: true });
+    for (const action of [
+      "itemize_purchase",
+      "fill_from_billing",
+      "propose_purchase_repair",
+    ])
+      expect(saved).toContain(action);
+    expect(saved).not.toMatch(
+      /browser_read|browser_reread|ask_member|codemode|save_order_page|link_products/u,
+    );
+  });
+
+  it("has an unattended search read the whole history within its limit", () => {
+    const guide = repairGuide({ unattended: true });
+    expect(guide).not.toMatch(/ask_member|fill_from_billing|refresh_all/u);
+    expect(guide).toContain(
       "until it links to no further page or you have read 5",
     );
   });
@@ -151,6 +160,26 @@ describe("agent tool catalog", () => {
       },
     ]);
     expect(mail).toContain("retained attachments");
+    // Every outcome and refusal a mail Run has to settle itself.
+    for (const name of [
+      "linked",
+      "shipment",
+      "financial",
+      "unresolved",
+      "dismissed_non_actionable",
+      "missing_evidence",
+      "source_held",
+      "identity_ambiguity",
+      "member_decision",
+      "invalid_extraction",
+      "purchase_link",
+      "purchaser",
+      "unpriced_itemization",
+      "open_total",
+      "MAIL_SOURCE_HELD_BY_RUN",
+      "PURCHASER_EVIDENCE_REQUIRED",
+    ])
+      expect(mail).toMatch(new RegExp(`[\`"]${name}[\`"]`));
     expect(mail).not.toContain("escalate_import_work");
     expect(
       workflowForRun("mail_import", "RUN-TEST", { escalation: true })

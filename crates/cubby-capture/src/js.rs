@@ -196,59 +196,6 @@ pub fn string_to_number(text: &str) -> f64 {
     text.parse::<f64>().unwrap_or(f64::NAN)
 }
 
-/// `JSON.stringify(value)`: compact, JavaScript number format, object keys in
-/// their stored order.
-pub fn stringify(value: &Value) -> String {
-    let mut out = String::new();
-    write_json(value, &mut out);
-    out
-}
-
-fn write_json(value: &Value, out: &mut String) {
-    match value {
-        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(number)
-            if let Some(float) = number.as_f64()
-                && float.is_finite() =>
-        {
-            out.push_str(&number_string(float));
-        }
-        Value::Null | Value::Number(_) => out.push_str("null"),
-        Value::String(text) => write_string(text, out),
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_json(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            out.push('{');
-            for (index, (key, item)) in map.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_string(key, out);
-                out.push(':');
-                write_json(item, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-/// A JSON string as `JSON.stringify` escapes it (serde_json's escaping is the
-/// same set: `"`, `\`, and C0 controls with lowercase `\u00xx`).
-pub fn write_string(text: &str, out: &mut String) {
-    match serde_json::to_string(text) {
-        Ok(quoted) => out.push_str(&quoted),
-        Err(_) => out.push_str("\"\""),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,11 +237,5 @@ mod tests {
         assert_eq!(len16("a😀"), 3);
         assert_eq!(slice16("ab😀c", 3), "ab");
         assert_eq!(slice16("abc", 10), "abc");
-    }
-
-    #[test]
-    fn stringify_matches_json_stringify() {
-        let value = json!({"b": [1.0, 2.5, null, "x\"\n"], "a": true});
-        assert_eq!(stringify(&value), r#"{"b":[1,2.5,null,"x\"\n"],"a":true}"#);
     }
 }

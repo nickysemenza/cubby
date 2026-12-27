@@ -18,6 +18,7 @@ import {
   bareUrl,
   cubby,
   isHttpsUrl,
+  isPendingOrderClip,
   type ClipDestination,
   type ClipIntent,
   type InvestigateRequest,
@@ -50,6 +51,7 @@ import { BROWSER_TARGET, UPDATER_ENABLED } from "./capture-origins.ts";
 import {
   clipBundle,
   clipDirectMedia,
+  clipRunScope,
   clipTab,
   readBundle,
   usableConnection,
@@ -372,6 +374,52 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   })().catch(() => {});
 });
 
+async function applyClipTabBadge(
+  tabId: number,
+  outcome: ClipResult,
+  alreadyKnown = false,
+) {
+  if (!outcome.ok) {
+    await applyTabBadge(tabId, "problem");
+  } else if (isPendingOrderClip(outcome.response)) {
+    if (!alreadyKnown)
+      await applyTabBadge(tabId, "clear", "Cubby is working on this order");
+  } else {
+    await applyTabBadge(tabId, "known");
+  }
+}
+
+async function passiveRunBlocksRetry(
+  connection: Connection,
+  grantId: string,
+  fingerprint: string,
+): Promise<boolean> {
+  const existingRun = (await readSession()).activeRuns.find(
+    (run) => !run.terminal && run.passiveFingerprint === fingerprint,
+  );
+  if (!existingRun) return false;
+  const statusRes = await readRun(
+    connection,
+    existingRun.runShortcode,
+    grantId,
+  );
+  if (!statusRes) return true;
+  if (statusRes.ok) {
+    if (statusRes.body.status === "running") return true;
+    await finishActiveRun(
+      existingRun.runShortcode,
+      statusRes.body.status,
+      grantId,
+    );
+    return statusRes.body.status === "completed";
+  }
+  if (statusRes.status === 404) {
+    await markActiveRunTerminal(existingRun.runShortcode, grantId);
+    return false;
+  }
+  return true;
+}
+
 chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
@@ -400,7 +448,7 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
         read,
       });
     else return;
-    await applyTabBadge(tabId, outcome.ok ? "known" : "problem");
+    await applyClipTabBadge(tabId, outcome);
   }).catch(() => {});
 });
 
@@ -660,10 +708,12 @@ async function onPageSettled(
     return null;
   }
 
-  const fingerprint = await receiptFingerprint(inspection);
+  const fingerprint = await receiptFingerprint(bundle, inspection);
   if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
   const orderId = inspection.orderId;
   try {
+    if (await passiveRunBlocksRetry(connection, binding.grantId, fingerprint))
+      return null;
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (now?.url !== url) return null;
     const result = await clipBundle(connection, tabId, bundle, {
@@ -676,8 +726,9 @@ async function onPageSettled(
       expectedOrderId: orderId,
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
-    if (result.ok) await recordFingerprint(fingerprint, binding.grantId);
-    await applyTabBadge(tabId, result.ok ? "known" : "problem");
+    if (result.ok && !isPendingOrderClip(result.response))
+      await recordFingerprint(fingerprint, binding.grantId);
+    await applyClipTabBadge(tabId, result, isKnown);
   } finally {
     passiveInFlight.delete(fingerprint);
   }
@@ -1197,7 +1248,8 @@ async function popupPost<T>(
     : { ok: false, message: res.body.message ?? failure };
 }
 
-/** Sends the page in view, and the one after it for as long as Cubby asks. */
+/** Sends the page in view, and the one after it for as long as Cubby asks. The
+ * last answer names the Run that reads them all. */
 async function fillFromPages(
   read: PageRead,
   tabId: number,
@@ -1218,15 +1270,14 @@ async function fillFromPages(
       "Couldn’t save this. Try again.",
       read,
     );
-  let last: PopupResult<QuickActionResponse> = {
-    ok: false,
-    message: "The page changed. Open Capture again.",
-  };
-  /** Cubby words the answer. Failing that, its last one says what is unread. */
-  const stop = async (stopped: BillingStop) => {
-    const done = last.ok ? await send({ hasNext: true, stopped }) : last;
-    return done.ok ? done : last;
-  };
+  /** Cubby then works from the pages before, if there are any. */
+  const stop = (stopped: BillingStop) =>
+    action.after
+      ? send({ hasNext: true, stopped })
+      : {
+          ok: false as const,
+          message: "The page changed. Open Capture again.",
+        };
   tellStep(tabId, "read");
   // Safari unloads a worker that gets no event for 30 seconds, even while the
   // popup waits for its answer, and the popup would then wait forever.
@@ -1241,13 +1292,9 @@ async function fillFromPages(
         return await stop(bundle ? "address" : "lost");
       action.tables.push(...(bundle?.tables ?? []));
       const done = await send({ hasNext: (await turn(false)) === "found" });
-      // Earlier pages are saved, and the last answer says what is unread.
-      if (read.stopped && !done.ok) return last.ok ? last : done;
-      if (!done.ok && last.ok)
-        return { ok: false, message: `${last.result.summary} ${done.message}` };
-      last = done;
-      if (!last.ok || !last.result.next || read.stopped) return last;
-      action.after = last.result.next;
+      if (!done.ok || !done.result.next) return done;
+      if (read.stopped) return { ok: false, message: READ_STOPPED };
+      action.after = done.result.next;
       tellStep(tabId, "read", action.after.page);
       const turned = await turn(true);
       if (turned !== "turned")
@@ -1344,6 +1391,21 @@ async function startPopupInvestigate(
   return res;
 }
 
+async function finishActiveRun(
+  runShortcode: string,
+  status: Exclude<RunStatusResponse["status"], "running">,
+  expectedGrantId: string,
+) {
+  const run = (await readSession()).activeRuns.find(
+    (entry) => entry.runShortcode === runShortcode,
+  );
+  if (status === "completed" && run?.passiveFingerprint) {
+    await recordFingerprint(run.passiveFingerprint, expectedGrantId);
+  }
+  await releaseFinishedRun(runShortcode, expectedGrantId);
+  await markActiveRunTerminal(runShortcode, expectedGrantId);
+}
+
 async function readPopupRunStatus(
   runShortcode: string,
   expectedGrantId: string,
@@ -1357,8 +1419,7 @@ async function readPopupRunStatus(
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    await releaseFinishedRun(runShortcode, expectedGrantId);
-    await markActiveRunTerminal(runShortcode, expectedGrantId);
+    await finishActiveRun(runShortcode, res.body.status, expectedGrantId);
   }
   return res.body;
 }
@@ -1427,10 +1488,24 @@ async function handle(
       );
     case "quick-action": {
       const { action } = request;
-      if (action.action === "fill_charges")
-        return manualRead(request.tabId, (read) =>
-          fillFromPages(read, request.tabId, action, request.expectedGrantId),
+      if (action.action === "fill_charges") {
+        const { expectedGrantId } = request;
+        const res = await manualRead(request.tabId, (read) =>
+          fillFromPages(read, request.tabId, action, expectedGrantId),
         );
+        if (res.ok && res.result.runShortcode && expectedGrantId)
+          await upsertActiveRun(
+            {
+              runShortcode: res.result.runShortcode,
+              runUrl: `/runs/${res.result.runShortcode}`,
+              targetLabel: res.result.summary,
+              clipScope: await clipRunScope(expectedGrantId, action.url),
+              startedAt: Date.now(),
+            },
+            expectedGrantId,
+          );
+        return res;
+      }
       return popupPost<QuickActionResponse>(
         "quick-action",
         action,

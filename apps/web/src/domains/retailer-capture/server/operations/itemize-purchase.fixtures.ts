@@ -67,7 +67,6 @@ import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import type { checkSameItems } from "../policy/printed-order";
 import { resolveBrowserInstance } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
-import { fillFromBilling } from "./fill-from-billing";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import { linkProducts } from "./link-products";
 import { saveOrderPage, undoRepairWrite } from "./save-order-page";
@@ -110,6 +109,12 @@ export type ItemPairs = Awaited<
 >;
 export type BankStatus = typeof financialTransaction.$inferInsert.status;
 export type Claim = ItemizePurchaseRequest["order"];
+/** What an honest reader answers about one whole paid order. */
+export const YES = {
+  isReceipt: "yes",
+  stands: "yes",
+  listsEveryItem: "yes",
+} as const;
 export const claim: Claim = {
   orderId: ORDER,
   orderedAt: DAY,
@@ -140,6 +145,7 @@ export const claim: Claim = {
   tender: "single_payment",
   confidence: "high",
   warnings: [],
+  answers: YES,
 };
 
 /** The clip extraction of an honest reader, which may leave fields null. */
@@ -150,13 +156,6 @@ export const readingOf = (change: Reading = {}) => ({
   order: { ...claimAsExtraction(claim), ...change },
   model: "synthetic-reader",
 });
-
-/** What an honest reader answers about a whole receipt mail. */
-export const YES = {
-  isReceipt: "yes",
-  stands: "yes",
-  listsEveryItem: "yes",
-} as const;
 
 type TestContext = ReturnType<typeof withTestDb>;
 
@@ -456,19 +455,11 @@ export function itemizePurchaseFixture(ctx: TestContext) {
         {
           ...request,
           ...change,
-          order: {
-            ...(change.emailShortcode && { answers: YES }),
-            ...(change.order ?? request.order),
-          },
         },
         {
           read: async (page) => {
             reads.push(page);
-            const { order, model } = readingOf(options.reading);
-            return {
-              order: { ...(page.mail && { answers: YES }), ...order },
-              model,
-            };
+            return readingOf(options.reading);
           },
           pair: async (claimed, read) => {
             askedPairs.push([claimed, read]);
@@ -518,21 +509,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
           lines,
         },
       );
-    const fill = (requestKey = "fill") =>
-      fillFromBilling(
-        ctx.db,
-        { ...ctx.actor, writeSource: "pi_repair" },
-        (db, work) =>
-          withTransactionDatabase(db, (tx) =>
-            work(tx, { runId: active.id, generation }),
-          ),
-        {
-          requestKey,
-          purchaseShortcode: request.purchaseShortcode,
-          pageRef: request.pageRef,
-        },
-      );
-    return { run: active, itemize, reads, askedPairs, savePage, link, fill };
+    return { run: active, itemize, reads, askedPairs, savePage, link };
   }
 
   /** Everything the write may touch, without bookkeeping timestamps. */

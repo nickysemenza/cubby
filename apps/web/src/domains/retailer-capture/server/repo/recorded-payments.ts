@@ -35,6 +35,7 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
       status: financialTransaction.status,
       account: financialAccount,
       amountMinor: financialTransactionAllocation.amountMinor,
+      confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
       chargeMinor: financialTransaction.amount,
     })
     .from(financialTransactionAllocation)
@@ -74,6 +75,7 @@ const soleChargeOf = ([payment, ...more]: Payments) =>
   payment.amountMinor === payment.transaction.amount
     ? {
         transactionId: payment.transaction.id,
+        confirmsMerchant: payment.confirmsMerchant,
         amountMinor: payment.amountMinor,
         paidAt: payment.paidAt,
       }
@@ -150,8 +152,9 @@ export async function soleCharge(
 
 /**
  * Every card the page or either reading gives must be one of the paying
- * account's. Without a recorded order number the card is part of the match,
- * so an account whose cards Cubby does not know cannot settle it.
+ * account's. Without an order number that Cubby knew before this page, the card
+ * is part of the match, so an account whose cards Cubby does not know cannot
+ * settle it.
  *
  * What the page leaves out, the recorded payment must supply on its own: the
  * whole total for a payment printed without its amount or a total labelled
@@ -174,6 +177,7 @@ export async function checkRecordedPayment(
     cardEndings,
     yearInferred,
     mailedOn,
+    isNumberKnown = target.orderId !== null,
     isTied = false,
     byWallet = false,
     otherMasks = [],
@@ -189,7 +193,10 @@ export async function checkRecordedPayment(
      * is its total. A card on it is one the account had by then, also one it gave
      * up before. */
     mailedOn?: string | undefined;
-    /** Whether that mail is the purchase's own. A recorded order number then says
+    /** Whether the purchase had its order number before this evidence. One made
+     * for the claim has only the claim's, which proves nothing. */
+    isNumberKnown?: boolean | undefined;
+    /** Whether that mail is the purchase's own. A known order number then says
      * the rest, and without one only another account's card speaks against it. */
     isTied?: boolean | undefined;
     /** Whether both readings of it say that a wallet paid. */
@@ -222,7 +229,7 @@ export async function checkRecordedPayment(
     isTied || isDevice ? await knownCards(tx, cardEndings) : cardEndings;
   if (
     named.length &&
-    !(isTied && target.orderId !== null) &&
+    !(isTied && isNumberKnown) &&
     payments.some(({ known, account, paidAt }) => {
       const cards = mailedOn
         ? cardLastFoursOn(
@@ -235,7 +242,7 @@ export async function checkRecordedPayment(
             cards,
             named.filter((ending) => !otherMasks.includes(ending)),
           )
-        : target.orderId === null;
+        : !isNumberKnown;
     })
   )
     refuse(
@@ -329,7 +336,7 @@ export async function checkRecordedPayment(
     );
   if (
     proof &&
-    target.orderId === null &&
+    !isNumberKnown &&
     (await onAnothersCard(tx, payments, proof.ledgerPartyId))
   )
     refuse(

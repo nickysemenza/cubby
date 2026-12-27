@@ -140,6 +140,7 @@ test("the overlay changes nothing Cubby reads and nothing on the page", async ()
         return {
           bundles,
           fingerprint: await receiptFingerprint(
+            bundles[2]!,
             await inspectBundle(bundles[2]!),
           ),
         };
@@ -604,8 +605,8 @@ document.querySelector("#next").onclick = () => {
     await pressStop(page);
     answers.release();
     expect(await first).toMatchObject({
-      ok: true,
-      result: { summary: "Saved this page." },
+      ok: false,
+      message: "You stopped this. Nothing was saved.",
     });
     expect(await presses()).toBe(0);
     expect(answers.asked()).toBe(1);
@@ -617,12 +618,13 @@ document.querySelector("#next").onclick = () => {
     await expect.poll(presses).toBe(1);
     await pressStop(page);
     expect(await second).toMatchObject({
-      ok: true,
-      result: { summary: "Saved this page." },
+      ok: false,
+      message: "You stopped this. Nothing was saved.",
     });
     await page.waitForTimeout(1_000);
     expect(await presses()).toBe(1);
     expect(answers.asked()).toBe(2);
+    expect(harness.mock.runStatuses.size).toBe(0);
   } finally {
     await harness.cleanup();
   }

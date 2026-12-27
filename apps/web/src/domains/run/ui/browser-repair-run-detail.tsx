@@ -4,6 +4,7 @@ import type {
   BrowserRepairActionOutcome,
 } from "@cubby/schemas/browser-repair";
 import { repairWritesLabel } from "@cubby/schemas/browser-repair";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -927,6 +928,7 @@ const orderCaptureReply = z.union([
       "updated",
       "needs_review",
     ]),
+    runShortcode: runShortcode.optional(),
     reviewReasons: z.array(z.string().trim().min(1)).default([]),
     summary: z.string().trim().optional(),
   }),
@@ -972,6 +974,12 @@ async function importBoundOrderViaChrome(
     toast.warning(
       `Order #${orderId} needs review in Cubby Capture.${detail ? " " + detail : ""}`,
     );
+    return false;
+  }
+  if (data.stage === "captured" && data.runShortcode) {
+    toast.info(`Cubby is working on order #${orderId}.`, {
+      description: <EntityRefLink entity="run" id={data.runShortcode} />,
+    });
     return false;
   }
   toast.success(`Imported order #${orderId} via Chrome.`);

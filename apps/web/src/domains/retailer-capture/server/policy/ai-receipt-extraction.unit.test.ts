@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
+
 import {
   captureInputFromExtraction,
   conservationRefusal,
@@ -7,6 +9,7 @@ import {
   normalizeCountedLineAmounts,
   orderFromJsonLd,
   outingFromJsonLd,
+  pageConflictCues,
   previewOnlyReasons,
   tenderClean,
 } from "./ai-receipt-extraction";
@@ -28,11 +31,38 @@ const order = (paymentMethod?: unknown) => ({
   ],
 });
 
-const tenderOf = (paymentMethod?: unknown) => {
-  const extracted = orderFromJsonLd([order(paymentMethod)]);
-  if (!extracted) throw new Error("expected an order");
-  return { clean: tenderClean(extracted), tender: extracted.tender };
+/** A reader's order of the same page, which prints no payment. */
+const read: BrowserExtractedOrder = {
+  orderId: "SYN-5001",
+  orderedAt: "2026-02-01",
+  merchantName: null,
+  currency: "USD",
+  total: 10,
+  subtotal: null,
+  lines: [
+    {
+      title: "Synthetic gadget",
+      quantity: 1,
+      unit: null,
+      unitPrice: 10,
+      amount: 10,
+      sku: null,
+      sourceBlockIds: [],
+      productLinkId: null,
+      imageId: null,
+    },
+  ],
+  charges: [],
+  payments: [],
+  refunds: [],
+  tenderNotes: [],
+  tender: "not_printed",
+  confidence: "high",
+  warnings: [],
 };
+
+const tenderCues = (paymentMethod?: unknown) =>
+  pageConflictCues({ jsonLd: [order(paymentMethod)] });
 
 describe("JSON-LD tender", () => {
   it.each([
@@ -43,29 +73,37 @@ describe("JSON-LD tender", () => {
     "American Express",
     "Apple Pay",
     "Cash",
+  ])("knows the one plain tender %j", (method) => {
+    expect(isCleanPaymentMethod(method)).toBe(true);
+    expect(tenderCues(method)).toEqual([]);
+  });
+
+  it.each([
+    undefined,
     { "@id": "http://purl.org/goodrelations/v1#VISA" },
     { "@type": "PaymentMethod", name: "Debit card" },
-  ])(
-    "never manufactures a payment from one plain tender %j alone",
-    (method) => {
-      // `paymentMethod` names a method, never an amount paid: no payment is
-      // made up for the total, so the order is never tender-clean on it.
-      expect(isCleanPaymentMethod(method)).toBe(true);
-      expect(tenderOf(method)).toEqual({ clean: false, tender: "not_printed" });
-      expect(orderFromJsonLd([order(method)])!.payments).toEqual([]);
-    },
-  );
+  ])("sees no conflict in %j", (method) => {
+    expect(tenderCues(method)).toEqual([]);
+  });
 
-  it("never turns cash into a card payment", () => {
-    const extracted = orderFromJsonLd([order("Cash")])!;
-    expect(extracted.payments).toEqual([]);
-    expect(extracted.tenderNotes).toEqual(["Cash"]);
-    // A model read claiming a card paid in cash is not clean either.
+  it("states what the order markup prints, and never a payment", () => {
+    // `paymentMethod` names a method, never an amount paid.
+    expect(orderFromJsonLd([order("Visa")])).toEqual({
+      orderId: "SYN-5001",
+      orderedAt: "2026-02-01",
+      merchantName: null,
+      currency: "USD",
+      total: 10,
+      lines: [{ title: "Synthetic gadget", quantity: 1, amount: 10 }],
+    });
+  });
+
+  it("is never clean without a printed payment, nor for a card paid in cash", () => {
+    expect(tenderClean(read)).toBe(false);
     expect(
       tenderClean({
-        ...extracted,
+        ...read,
         tender: "single_payment",
-        tenderNotes: [],
         payments: [
           { tender: "card", label: "Cash", amount: 10, cardLastFour: null },
         ],
@@ -73,9 +111,8 @@ describe("JSON-LD tender", () => {
     ).toBe(false);
     expect(
       tenderClean({
-        ...extracted,
+        ...read,
         tender: "single_payment",
-        tenderNotes: [],
         payments: [
           {
             tender: "card",
@@ -92,7 +129,7 @@ describe("JSON-LD tender", () => {
     "never takes %j for a discount",
     (label) => {
       const paid = {
-        ...orderFromJsonLd([order()])!,
+        ...read,
         tender: "single_payment" as const,
         payments: [
           {
@@ -120,39 +157,37 @@ describe("JSON-LD tender", () => {
     "Visa gift card",
     "Voucher",
     "Rewards points",
-    "Account balance",
     "Split payment",
     "Partial payment",
     "Pending",
-    "PayLaterPlus",
-    "Visa 50%",
-    "Visa / Gift",
-  ])("never passes stored value or an unrecognized method %j", (method) => {
+  ])("holds stored value or a part payment %j", (method) => {
     expect(isCleanPaymentMethod(method)).toBe(false);
-    expect(tenderOf(method)).toEqual({
-      clean: false,
-      tender: "split_or_stored_value",
-    });
+    expect(tenderCues(method)).toEqual(["page_conflict_cue"]);
   });
 
-  it("holds several methods as a split and none as not printed", () => {
-    expect(tenderOf(["Visa", "Mastercard"])).toEqual({
-      clean: false,
-      tender: "split_or_stored_value",
-    });
-    expect(
-      tenderOf(["Visa", { "@type": "PaymentMethod", name: "GiftCard" }]),
-    ).toEqual({
-      clean: false,
-      tender: "split_or_stored_value",
-    });
-    expect(
-      tenderOf(["Visa", { "@type": "PaymentMethod", name: ["GiftCard"] }]),
-    ).toEqual({
-      clean: false,
-      tender: "split_or_stored_value",
-    });
-    expect(tenderOf()).toEqual({ clean: false, tender: "not_printed" });
+  it.each(["Account balance", "PayLaterPlus", "Visa 50%", "Visa / Gift", ""])(
+    "never passes the unrecognized method %j as clean",
+    (method) => {
+      expect(isCleanPaymentMethod(method)).toBe(false);
+    },
+  );
+
+  it.each<[unknown, string[]]>([
+    [["Visa", "Mastercard"], ["split_payment_method"]],
+    [
+      ["Visa", { "@type": "PaymentMethod", name: "GiftCard" }],
+      ["split_payment_method", "page_conflict_cue"],
+    ],
+    [
+      ["Visa", { "@type": "PaymentMethod", name: ["GiftCard"] }],
+      ["split_payment_method", "page_conflict_cue"],
+    ],
+    [
+      { "@id": "https://schema.org/Visa", name: "GiftCard" },
+      ["split_payment_method", "page_conflict_cue"],
+    ],
+  ])("holds several methods as a split: %j", (methods, cues) => {
+    expect(tenderCues(methods)).toEqual(cues);
   });
 
   it("reads MonetaryAmount value and currency on totalPaymentDue", () => {
@@ -173,22 +208,20 @@ describe("JSON-LD tender", () => {
 
 describe("preview-only orders", () => {
   it("names every missing part, total and currency together", () => {
-    const extracted = orderFromJsonLd([order("Visa")])!;
-    expect(previewOnlyReasons(extracted)).toEqual([]);
+    expect(previewOnlyReasons(read)).toEqual([]);
     expect(
-      previewOnlyReasons({ ...extracted, total: null, currency: null }),
+      previewOnlyReasons({ ...read, total: null, currency: null }),
     ).toEqual(["missing_total", "missing_currency"]);
     expect(
-      previewOnlyReasons({ ...extracted, lines: [], currency: "dollars" }),
+      previewOnlyReasons({ ...read, lines: [], currency: "dollars" }),
     ).toEqual(["no_lines", "missing_currency"]);
   });
 });
 
 describe("date normalization for capture ingestion", () => {
   it("produces valid ingest input from printed human dates", () => {
-    const extracted = orderFromJsonLd([order("Visa")])!;
     const out = captureInputFromExtraction(
-      { ...extracted, orderedAt: "April 5, 2026", merchantName: "  " },
+      { ...read, orderedAt: "April 5, 2026", merchantName: "  " },
       {
         vendorShortcode: "VEN-2222" as never,
         vendorName: "Synthetic Shop",
@@ -201,11 +234,30 @@ describe("date normalization for capture ingestion", () => {
   });
 });
 
+describe("a line's SKU in the captured receipt", () => {
+  it.each([
+    ["the one its row proved", "SYN-ROW", "SYN-ROW"],
+    ["none on the reader's word alone", undefined, undefined],
+  ])("is %s", (_, proven, kept) => {
+    const [line] = read.lines;
+    const { orders } = captureInputFromExtraction(
+      { ...read, lines: [{ ...line!, sku: "SYN-READER" }] },
+      {
+        vendorShortcode: "VEN-2222" as never,
+        vendorName: "Synthetic Shop",
+        vendorAccountShortcode: undefined,
+        externalKey: "clip:shop.example:SYN-5001",
+        lineLinks: new Map(proven ? [[0, { sku: proven }]] : []),
+      },
+    );
+    expect(orders[0]?.lines[0]?.sku).toBe(kept);
+  });
+});
+
 describe("counted line amount normalization", () => {
   it("computes integer-cent line totals when only integer count and whole-cent unitPrice are printed", () => {
-    const base = orderFromJsonLd([order("Visa")])!;
     const raw = {
-      ...base,
+      ...read,
       total: 22.65,
       subtotal: 21.15,
       charges: [{ kind: "tax" as const, label: "Tax", amount: 1.5 }],
@@ -253,10 +305,9 @@ describe("counted line amount normalization", () => {
     ["the price of one when neither reading adds up", 25, [24, 8]],
     ["the price of one without a subtotal", null, [24, 8]],
   ])("reads a price beside a count as %s", (_what, subtotal, amounts) => {
-    const base = orderFromJsonLd([order("Visa")])!;
-    const [line] = base.lines;
+    const [line] = read.lines;
     const { lines } = normalizeCountedLineAmounts({
-      ...base,
+      ...read,
       subtotal,
       lines: [
         { ...line!, quantity: 2, unitPrice: 12, amount: null },
@@ -274,10 +325,9 @@ describe("counted line amount normalization", () => {
   ])(
     "reads the prices beside counts as %s",
     (_what, subtotal, total, amounts) => {
-      const base = orderFromJsonLd([order("Visa")])!;
-      const [line] = base.lines;
+      const [line] = read.lines;
       const { lines } = normalizeCountedLineAmounts({
-        ...base,
+        ...read,
         subtotal,
         total,
         charges: [{ kind: "tax", label: "Tax", amount: 2 }],
@@ -293,9 +343,8 @@ describe("counted line amount normalization", () => {
   );
 
   it("never overwrites printed amounts or infers weighed/fractional-cent lines", () => {
-    const base = orderFromJsonLd([order("Visa")])!;
     const raw = {
-      ...base,
+      ...read,
       lines: [
         {
           title: "Printed Amount Item",

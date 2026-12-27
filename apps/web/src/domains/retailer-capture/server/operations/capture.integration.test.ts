@@ -16,10 +16,9 @@ import {
 } from "../repo/grants";
 import {
   BROWSER_INSTANCE_HEADER,
-  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
-import { captureDepsForDatabase } from "./capture-routes";
+import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const SHOP_HOST = "shop.example.test";
@@ -63,19 +62,15 @@ describe("Member-bound capture", () => {
     // Each page prints its receipt, card payment amount included, as text;
     // the synthetic model reads it (a `paymentMethod` alone never pays).
     const printed = new Map<string, Record<string, unknown>>();
-    const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(
-        db,
-        {
-          extractOrder: printedReceiptReader(printed),
-        },
-        {
-          authenticateSession: async (req) =>
-            req.headers.get("cookie") === `session=${actor.userId}`
-              ? { userId: actor.userId }
-              : null,
-        },
-      ),
+    const endpoint = bookingCaptureHandlers(
+      db,
+      { read: printedReceiptReader(printed) },
+      {
+        authenticateSession: async (req) =>
+          req.headers.get("cookie") === `session=${actor.userId}`
+            ? { userId: actor.userId }
+            : null,
+      },
     );
     const clip = (
       orderId: string,
@@ -142,10 +137,13 @@ describe("Member-bound capture", () => {
       merchant: "Synthetic shop",
     });
 
-    // The key names a member, never an account: the clip opens the member's
-    // own account at the store and files the order under it.
+    // The key names a member, never an account: the clip's Run opens the
+    // member's own account at the store and files the order under it.
     const first = (await (await clip("SYN-0001")).json()) as BrowserClipOut;
-    expect(first).toMatchObject({ entity: { kind: "purchase" } });
+    expect(first).toMatchObject({
+      entity: { kind: "purchase" },
+      reviewReasons: [],
+    });
     const history = await repositoryQueries(db)
       .select({
         source: auditLog.writeSource,
@@ -154,10 +152,10 @@ describe("Member-bound capture", () => {
         user: auditLog.userId,
       })
       .from(auditLog)
-      .where(eq(auditLog.writeSource, "chrome_capture"));
+      .where(eq(auditLog.writeSource, "pi_repair"));
     expect(history).toContainEqual({
-      source: "chrome_capture",
-      channel: "api",
+      source: "pi_repair",
+      channel: "mcp",
       entity: "vendorAccount",
       user: actor.userId,
     });

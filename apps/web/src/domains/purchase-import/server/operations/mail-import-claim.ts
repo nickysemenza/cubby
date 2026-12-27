@@ -1,10 +1,12 @@
 /**
  * Pi's next admitted Email (`claim_next_import_work`), with its compact read.
  * Each Email stays the current item until `purchase_import.mail_resolve` or a mail-sourced
- * commit settles its target. Leading Emails a Mail import rule decides,
- * including exact carrier notices whose package it records first,
- * (`service/mail-import-rule.ts`) are settled first, through `purchase_import.mail_resolve`'s
- * own writer, so the coordinator never spends a turn on them.
+ * commit settles its target. Leading Emails a Mail import rule decides
+ * (`service/mail-import-rule.ts`: confident unrelated Emails, and exact carrier
+ * notices whose package it records first) are settled first, through
+ * `purchase_import.mail_resolve`'s own writer, so the coordinator never spends a
+ * turn on them. Every merchant Email reaches the coordinator with what `known`
+ * established; no rule here reads its lifecycle or links it.
  *
  * Rules run inside the claim, not at admission or in the coordinator: the
  * claim is a leased Run operation whose replay returns its recorded result,
@@ -22,10 +24,8 @@ import {
   parseEntityId,
   parseShortcodeFor,
   runEntityId,
-  type ShortcodeFor,
   type LedgerPartyId,
   type RunId,
-  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   mailboxClassification,
@@ -36,7 +36,7 @@ import {
   mailReadOut,
 } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
@@ -75,17 +75,12 @@ import {
   readOrderReviewCandidates,
   type OrderReviewCandidate,
 } from "~/domains/purchase-money/server/repo/order-purchase-review";
-import { type MailRuleCandidate } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import {
   mailProofVendor,
-  senderProofVendor,
   senderWebsiteVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
-import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
-import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { shipmentIdentityCandidatesSql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress, senderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -96,16 +91,12 @@ import {
   purchase as purchaseTable,
   run as runTable,
   shipment as shipmentTable,
-  shipmentObservation,
-  shipmentSourceCapture,
-  vendorAccount,
 } from "~/server/db/schema";
 import { AppError } from "~/server/errors/app-error";
 
 import { mailReadContent } from "../repo/gmail/read-content";
 import {
   countRetainedMailAttachments,
-  hasUnrecognisedTracking,
   readEmailMailKeys,
   readMailProductCandidates,
   retainedLinks,
@@ -116,8 +107,6 @@ import {
   carrierNoticePacket,
   carrierNotices,
   decideMailByRule,
-  mailHasReversal,
-  mailLifecycleEvent,
   MAIL_IMPORT_RULE_REVISION,
   type CarrierNotice,
 } from "../service/mail-import-rule";
@@ -282,495 +271,6 @@ async function settleCarrierNotices(
   return true;
 }
 
-const OBSERVED_KIND = {
-  confirmation: "unknown",
-  shipped: "vendor_shipped",
-  delivered: "delivered",
-} as const;
-
-/**
- * Model-free exact linking of a lifecycle notice to the one Purchase its
- * evidence names: (a) a Shipment this Email already sourced, (b) a tracking
- * key equal to exactly one Shipment, (c) the sender-proven Vendor's order key
- * equal to exactly one live Purchase. Every rule that applies must name the
- * same Purchase, on the Email owner's own account; anything else is the
- * coordinator's, including any candidate on another account. Association
- * alone cannot establish that package evidence was extracted (#3013), so
- * (b)/(c) record the Email's one recognised package through the linked
- * disposition's shipment evidence; a shipping or delivery notice without
- * recognised tracking, with several packages or with any unrecognised
- * tracking reference goes to the coordinator. A confirmation links only to a
- * Purchase an import already sourced, so no lines are lost. A shipping or
- * delivery notice whose sender-proven Vendor prints one order number that no
- * live Purchase holds creates that order's empty Purchase and links to it in
- * one transaction (`bookUnconfirmedOrder`); the confirmation later itemizes it.
- */
-/**
- * A lifecycle notice already linked by review to exactly one live Purchase
- * settles as that link without a coordinator, which would only repeat it.
- * Accepted import sources are excluded: their accepted bytes may differ from
- * the current evidence, which needs extraction and reconciliation. Package
- * references still need the coordinator's extraction.
- */
-async function settleExistingLink(
-  db: Database,
-  input: {
-    source: MailRunSource;
-    ref: { mailboxId: string; messageId: string; checksum: string };
-    subject: string | null;
-    text: string;
-    tracked: boolean;
-    actor: ActorContext;
-    mail?: RetainedMail;
-  },
-): Promise<{
-  settled: boolean;
-  associations?: Awaited<ReturnType<typeof readEmailPurchaseAssociations>>;
-}> {
-  if (input.tracked) return { settled: false };
-  const event = mailLifecycleEvent(input.subject, input.text);
-  if (!event) return { settled: false };
-  const associations = await readEmailPurchaseAssociations(
-    db,
-    parseEntityId("email", input.source.email.id),
-  );
-  const live = associations.filter(
-    (association) => !association.purchaseDeleted,
-  );
-  const [only] = live;
-  if (!only || live.length > 1 || only.kind !== "linked")
-    return { settled: false, associations };
-  try {
-    const { resolveMail } = await loadMailTool();
-    await resolveMail(
-      db,
-      {
-        ...input.ref,
-        disposition: {
-          kind: "linked",
-          purchaseIds: [parseShortcodeFor("purchase", only.shortcode)],
-          event,
-        },
-      },
-      input.actor,
-      undefined,
-      undefined,
-      { revision: MAIL_IMPORT_RULE_REVISION, mail: input.mail },
-    );
-  } catch (error) {
-    // SILENT: a refusal the coordinator would also get hands it the Email instead.
-    if (error instanceof AppError) return { settled: false, associations };
-    throw error;
-  }
-  return { settled: true, associations };
-}
-
-function resolveExactLinkEvent(input: {
-  subject: string | null;
-  text: string;
-  signals?: EmailStructuredSignals;
-  memberSelected?: boolean;
-}) {
-  if (input.memberSelected) return null;
-  const event =
-    mailLifecycleEvent(input.subject, input.text) ??
-    structuredLifecycleEvent(input);
-  return event ?? null;
-}
-
-async function linkByExactEvidence(
-  db: Database,
-  input: {
-    source: Pick<MailRunSource, "email" | "orderMailId" | "checksum">;
-    ref: { mailboxId: string; messageId: string; checksum: string };
-    subject: string | null;
-    text: string;
-    receivedAt: Date | null;
-    links: readonly string[];
-    keys: MailKeys;
-    signals?: EmailStructuredSignals;
-    senderVendorId: VendorId | null;
-    candidates: readonly MailRuleCandidate[];
-    actor: ActorContext;
-    discovery?: true;
-    memberSelected?: boolean;
-    mail?: RetainedMail;
-  },
-) {
-  const event = resolveExactLinkEvent(input);
-  if (!event) return false;
-  // The link records package evidence only for references Cubby recognised.
-  // An unknown carrier or an unrecognised tracking reference needs the
-  // coordinator's extraction.
-  const tracking = input.keys.trackingKeys;
-  if (
-    tracking.length > 50 ||
-    tracking.some((key) => key.carrier === null) ||
-    hasUnrecognisedTracking({
-      text: `${input.subject ?? ""}\n${input.text}`,
-      links: input.links,
-      keys: tracking,
-    })
-  )
-    return false;
-  const { email } = input.source;
-  const ownPurchase = and(
-    notDeleted(purchaseTable),
-    eq(vendorAccount.vendorId, purchaseTable.vendorId),
-    sql`(${purchaseTable.purchaserOverrideId} IS NULL OR ${purchaseTable.purchaserOverrideId} = ${email.ledgerPartyId})`,
-    eq(vendorAccount.ledgerPartyId, email.ledgerPartyId),
-    notDeleted(vendorAccount),
-  );
-  const shipmentPurchase = {
-    shipmentId: shipmentTable.id,
-    purchaseId: purchaseTable.shortcode,
-    vendorId: purchaseTable.vendorId,
-    own: sql<boolean>`${vendorAccount.id} IS NOT NULL`,
-  };
-  const numbers = input.keys.trackingKeys.map((key) => key.number);
-  const day = input.receivedAt ? householdLocalDate(input.receivedAt) : null;
-  const [sourced, tracked] = await Promise.all([
-    getDb(db)
-      .selectDistinct(shipmentPurchase)
-      .from(shipmentObservation)
-      .innerJoin(
-        shipmentSourceCapture,
-        eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
-      )
-      .innerJoin(
-        shipmentTable,
-        eq(shipmentTable.id, shipmentObservation.shipmentId),
-      )
-      .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
-      .leftJoin(
-        vendorAccount,
-        and(eq(vendorAccount.id, purchaseTable.vendorAccountId), ownPurchase),
-      )
-      .where(
-        and(
-          eq(shipmentSourceCapture.emailId, email.id),
-          eq(shipmentSourceCapture.checksum, input.ref.checksum),
-          isNull(shipmentObservation.supersededById),
-          notDeleted(shipmentTable),
-        ),
-      ),
-    numbers.length
-      ? getDb(db)
-          .selectDistinct({
-            ...shipmentPurchase,
-            reference: sql<string>`ref.number`,
-          })
-          .from(
-            sql`jsonb_array_elements_text(${JSON.stringify(numbers)}::jsonb) AS ref(number)`,
-          )
-          .innerJoin(
-            sql`LATERAL ${shipmentIdentityCandidatesSql(
-              sql`jsonb_build_array(jsonb_build_object('trackingNumber', ref.number))`,
-              sql`${day}::date`,
-              sql`${day}::date`,
-            )} candidate`,
-            sql`true`,
-          )
-          .innerJoin(shipmentTable, sql`${shipmentTable.id} = candidate.id`)
-          .leftJoin(
-            purchaseTable,
-            eq(purchaseTable.id, shipmentTable.purchaseId),
-          )
-          .leftJoin(
-            vendorAccount,
-            and(
-              eq(vendorAccount.id, purchaseTable.vendorAccountId),
-              ownPurchase,
-            ),
-          )
-      : Promise.resolve([]),
-  ]);
-  const proposals: {
-    purchaseId: string | null;
-    vendorId: VendorId | null;
-    rule: "sourced" | "tracked" | "ordered";
-  }[] = [];
-  // A Shipment held by another member's or a deleted Purchase contradicts any
-  // link; a Shipment no Purchase holds yet names nothing.
-  if (
-    [...sourced, ...tracked].some((row) => row.purchaseId !== null && !row.own)
-  )
-    return false;
-  // (a) names one Purchase; (b) names one Shipment.
-  const sourcedPurchases = [
-    ...new Map(
-      sourced.flatMap((row) =>
-        row.purchaseId ? [[row.purchaseId, row] as const] : [],
-      ),
-    ).values(),
-  ];
-  if (sourcedPurchases.length > 1) return false;
-  if (sourcedPurchases[0])
-    proposals.push({ ...sourcedPurchases[0], rule: "sourced" });
-  const trackedHeld = tracked.filter((row) => row.purchaseId !== null);
-  // Count owners per printed reference; two boxes are not competing identities.
-  if (new Set(tracked.map((row) => row.reference)).size !== tracked.length)
-    return false;
-  // Several packages are safe only if the seller's order identifies the
-  // Purchase and each number already names a different unheld Shipment.
-  if (
-    numbers.length > 1 &&
-    (trackedHeld.length ||
-      tracked.length !== numbers.length ||
-      new Set(tracked.map((row) => row.shipmentId)).size !== tracked.length ||
-      input.candidates.length !== 1)
-  )
-    return false;
-  if (trackedHeld[0]) proposals.push({ ...trackedHeld[0], rule: "tracked" });
-  // (c) Every Purchase the order key names counts, on any account: another
-  // member's equal order is a contradiction, never a filtered-out candidate.
-  if (input.candidates.length) {
-    const [only, ...others] = input.candidates;
-    if (
-      !only ||
-      others.length ||
-      !only.ownAccount ||
-      only.vendorId !== input.senderVendorId ||
-      (event === "confirmation" && !only.importedSource)
-    )
-      return false;
-    proposals.push({
-      purchaseId: only.purchaseId,
-      vendorId: only.vendorId,
-      rule: "ordered",
-    });
-  }
-  const [orderKey] = input.keys.orderKeys;
-  if (
-    !input.discovery &&
-    !proposals.length &&
-    !input.candidates.length &&
-    event !== "confirmation" &&
-    input.senderVendorId &&
-    orderKey &&
-    numbers.length === 1 &&
-    day
-  )
-    return linkNoticePurchase(db, {
-      ...input,
-      event,
-      senderVendorId: input.senderVendorId,
-      orderKey,
-      day,
-    });
-  const purchaseIds = new Set(proposals.map((item) => item.purchaseId));
-  const [purchaseCode] = purchaseIds;
-  if (purchaseIds.size !== 1 || !purchaseCode) return false;
-  // A sender proven to be another Vendor contradicts the Shipment's Purchase.
-  if (
-    input.senderVendorId &&
-    proposals.some((item) => item.vendorId !== input.senderVendorId)
-  )
-    return false;
-  const sourcedOnly = proposals.every((item) => item.rule === "sourced");
-  if (!sourcedOnly && event !== "confirmation" && !numbers.length) return false;
-  if (!sourcedOnly && numbers.length && !day) return false;
-  const purchaseId = parseShortcodeFor("purchase", purchaseCode);
-  const shipments =
-    !sourcedOnly && numbers.length && day
-      ? noticeShipments({ ...input, event, purchaseId, day })
-      : undefined;
-  try {
-    const { resolveMail } = await loadMailTool();
-    await resolveMail(
-      db,
-      {
-        ...input.ref,
-        disposition: {
-          kind: "linked",
-          purchaseIds: [purchaseId],
-          event,
-          ...(shipments ? { shipments } : {}),
-        },
-      },
-      input.actor,
-      undefined,
-      undefined,
-      {
-        revision: MAIL_IMPORT_RULE_REVISION,
-        discovery: input.discovery,
-        mail: input.mail,
-      },
-    );
-  } catch (error) {
-    // SILENT: a refusal (a member's dismissal, a controlled Vendor, changed evidence) leaves the Email to the coordinator.
-    if (error instanceof AppError) return false;
-    throw error;
-  }
-  return true;
-}
-
-/**
- * The lifecycle event a notice's schema.org markup states when its subject
- * names none: every marked-up parcel delivered, or every one moving. A
- * reversal anywhere, or an Order carrying line items, states none.
- */
-function structuredLifecycleEvent(input: {
-  subject: string | null;
-  text: string;
-  signals?: EmailStructuredSignals;
-}): "shipped" | "delivered" | null {
-  const parcels =
-    input.signals?.parcels.filter(
-      (parcel) => parcel.source !== "carrier_email",
-    ) ?? [];
-  if (
-    !parcels.length ||
-    mailHasReversal(input.subject, input.text) ||
-    input.signals?.orders.some(
-      (order) => order.kind === "invoice" || (order.lineItemCount ?? 0) > 0,
-    )
-  )
-    return null;
-  if (parcels.every((parcel) => parcel.status === "delivered"))
-    return "delivered";
-  return parcels.every(
-    (parcel) =>
-      parcel.status &&
-      [
-        "label_created",
-        "carrier_possession",
-        "in_transit",
-        "out_for_delivery",
-      ].includes(parcel.status),
-  )
-    ? "shipped"
-    : null;
-}
-
-/** The notice's recognised packages, recorded through its linked disposition. */
-function noticeShipments(input: {
-  purchaseId: ShortcodeFor<"purchase">;
-  keys: MailKeys;
-  signals?: EmailStructuredSignals;
-  event: keyof typeof OBSERVED_KIND;
-  subject: string | null;
-  day: string;
-}) {
-  const single = input.keys.trackingKeys.length === 1;
-  return [
-    {
-      purchaseId: input.purchaseId,
-      shipments: input.keys.trackingKeys.map((key) => {
-        // Markup for this exact number states its own status, day and ETA.
-        const parcel = input.signals?.parcels.find(
-          (candidate) =>
-            candidate.trackingNumber &&
-            trackingIdentityNumber(candidate.trackingNumber) ===
-              trackingIdentityNumber(key.number),
-        );
-        const stated =
-          parcel?.status &&
-          parcel.status !== "unknown" &&
-          parcel.eventDay &&
-          parcel.eventDay <= input.day
-            ? { kind: parcel.status, day: parcel.eventDay }
-            : null;
-        const expected =
-          parcel?.status !== "delivered"
-            ? datedDeliveryEstimate(
-                parcel?.expectedArrivalFrom ?? null,
-                parcel?.expectedArrivalUntil ?? null,
-              )
-            : null;
-        const common = {
-          location: null,
-          carrierId: null,
-          carrierName: key.carrier,
-          trackingNumber: key.number,
-        };
-        return {
-          shipmentId: null,
-          sourceShipmentKey: null,
-          distinctPackageEvidence: null,
-          carrierId: null,
-          carrierName: key.carrier,
-          trackingNumber: key.number,
-          extraTrackingNumbers: [],
-          purpose: "unknown" as const,
-          observations: [
-            stated
-              ? {
-                  ...common,
-                  sourceEventKey: null,
-                  kind: stated.kind,
-                  time: { kind: "date" as const, value: stated.day },
-                  timeBasis: "stated_event" as const,
-                  rawStatus: parcel?.rawStatus ?? input.subject ?? input.event,
-                }
-              : {
-                  ...common,
-                  sourceEventKey: null,
-                  kind: single
-                    ? OBSERVED_KIND[input.event]
-                    : ("unknown" as const),
-                  time: { kind: "date" as const, value: input.day },
-                  timeBasis: "notification_received" as const,
-                  rawStatus: input.subject ?? input.event,
-                },
-            ...(expected && expected.time.value >= input.day
-              ? [
-                  {
-                    ...common,
-                    ...expected,
-                    rawStatus:
-                      parcel?.rawStatus ?? input.subject ?? input.event,
-                  },
-                ]
-              : []),
-          ],
-        };
-      }),
-    },
-  ];
-}
-
-/**
- * A shipping or delivery notice that arrives before its order: create the
- * empty Purchase its order number names and link the notice and its package
- * to it in one transaction, so a refused link leaves no Purchase behind.
- */
-async function linkNoticePurchase(
-  db: Database,
-  input: {
-    source: Pick<MailRunSource, "email" | "orderMailId" | "checksum">;
-    ref: { mailboxId: string; messageId: string; checksum: string };
-    subject: string | null;
-    keys: MailKeys;
-    senderVendorId: VendorId;
-    orderKey: string;
-    day: string;
-    event: Exclude<keyof typeof OBSERVED_KIND, "confirmation">;
-    actor: ActorContext;
-    mail?: RetainedMail;
-  },
-) {
-  const { prepareMailLink, startNoticeOrder } = await loadMailTool();
-  try {
-    return Boolean(
-      await startNoticeOrder(db, {
-        ...input,
-        ledgerPartyId: input.source.email.ledgerPartyId,
-        vendorId: input.senderVendorId,
-        link: await prepareMailLink(db, input.ref, input.actor, {
-          rule: true,
-          preloadedMail: input.mail,
-        }),
-        shipments: (purchaseId) => noticeShipments({ ...input, purchaseId }),
-      }),
-    );
-  } catch (error) {
-    // SILENT: a refused preparation leaves the Email to the coordinator.
-    if (error instanceof AppError) return false;
-    throw error;
-  }
-}
-
 type DiscoveryMailInput = {
   runId: RunId;
   ledgerPartyId: LedgerPartyId;
@@ -846,57 +346,13 @@ async function discoveryMail(db: Database, input: DiscoveryMailInput) {
   };
 }
 
-/** Settle a fresh discovery notice only through the existing exact link proof. */
-export async function settleClassifiedMailLink(
-  db: Database,
-  input: DiscoveryMailInput & { literalOrderIds: readonly string[] },
-): Promise<boolean> {
-  const requested = [...new Set(input.literalOrderIds.map(normalizeOrderKey))];
-  const [orderKey] = requested;
-  if (!orderKey || requested.length !== 1) return false;
-  const found = await discoveryMail(db, input);
-  if (!found) return false;
-  const { email, mail, content } = found;
-  const cachedKeys = cachedEmailMailKeys(email, mail.rawChecksum);
-  const [keys, proof] = await Promise.all([
-    cachedKeys ? Promise.resolve(cachedKeys) : readEmailMailKeys(db, mail),
-    senderProofVendor(db, mail.sender),
-  ]);
-  if (keys.orderKeys.length !== 1 || keys.orderKeys[0] !== orderKey)
-    return false;
-  if (!proof) return false;
-  const candidates = await readKeyedOrderTargets(db, {
-    ledgerPartyId: input.ledgerPartyId,
-    vendorId: proof.vendor.id,
-    orderKeys: keys.orderKeys,
-  });
-  if (candidates.length !== 1 || !candidates[0]?.importedSource) return false;
-  return linkByExactEvidence(db, {
-    source: { email, orderMailId: input.orderMailId, checksum: input.checksum },
-    ref: found.ref,
-    subject: mail.subject,
-    text: found.text,
-    receivedAt: mail.receivedAt,
-    links: content.links.map((link) => link.href),
-    keys,
-    signals: keys.structuredSignals,
-    senderVendorId: proof.vendor.id,
-    candidates,
-    actor: found.actor,
-    discovery: true,
-    mail,
-  });
-}
-
 /**
- * The deterministic fast path for a fresh discovery Email no order id
- * settles: a carrier-direct notice of its packages, or a notice whose
- * tracking (printed or in its ParcelDelivery markup) names a Shipment an own
- * Purchase already holds. Either records the observation through evidence
- * intake and completes the Email without a Mail import Run. False leaves it
- * to the coordinator.
+ * The deterministic path for a fresh discovery Email from a carrier's own feed:
+ * records its packages through evidence intake and completes the Email without
+ * a Mail import Run. False leaves it, and every merchant Email, to the
+ * coordinator.
  */
-export async function settleDiscoveredMailFastPath(
+export async function settleDiscoveredCarrierNotice(
   db: Database,
   input: DiscoveryMailInput,
 ): Promise<boolean> {
@@ -907,18 +363,13 @@ export async function settleDiscoveredMailFastPath(
     cachedEmailMailKeys(email, mail.rawChecksum) ??
     (await readEmailMailKeys(db, mail));
   if (new Set(keys.orderKeys).size > 1) return false;
-  const signals = keys.structuredSignals;
   // New line items belong to an import, never to a rule.
   if (
-    signals.orders.some(
+    keys.structuredSignals.orders.some(
       (order) => order.kind === "invoice" || (order.lineItemCount ?? 0) > 0,
     )
   )
     return false;
-  const links = content.links.map((link) => link.href);
-  const notificationDay = mail.receivedAt
-    ? householdLocalDate(mail.receivedAt)
-    : null;
   const decision = decideMailByRule({
     subject: mail.subject,
     text,
@@ -935,51 +386,23 @@ export async function settleDiscoveredMailFastPath(
       sender: mail.sender,
       subject: mail.subject,
       text,
-      links,
-      notificationDay,
+      links: content.links.map((link) => link.href),
+      notificationDay: mail.receivedAt
+        ? householdLocalDate(mail.receivedAt)
+        : null,
     }),
   });
+  if (decision.kind !== "package_notice") return false;
   try {
-    if (decision.kind === "package_notice")
-      return await settleCarrierNotices(
-        db,
-        { email },
-        ref,
-        decision.notices,
-        actor,
-        true,
-        mail,
-      );
-    if (decision.kind !== "coordinator" || !signals.parcels.length)
-      return false;
-    const proof = await senderProofVendor(db, mail.sender);
-    const candidates =
-      proof && keys.orderKeys.length
-        ? await readKeyedOrderTargets(db, {
-            ledgerPartyId: input.ledgerPartyId,
-            vendorId: proof.vendor.id,
-            orderKeys: keys.orderKeys,
-          })
-        : [];
-    return await linkByExactEvidence(db, {
-      source: {
-        email,
-        orderMailId: input.orderMailId,
-        checksum: input.checksum,
-      },
+    return await settleCarrierNotices(
+      db,
+      { email },
       ref,
-      subject: mail.subject,
-      text,
-      receivedAt: mail.receivedAt,
-      links,
-      keys,
-      signals,
-      senderVendorId: proof?.vendor.id ?? null,
-      candidates,
+      decision.notices,
       actor,
-      discovery: true,
+      true,
       mail,
-    });
+    );
   } catch (error) {
     // SILENT: a refused rule write leaves the Email to the coordinator.
     if (error instanceof AppError) return false;
@@ -1224,9 +647,6 @@ async function settleByRule(
       ),
     ...existingOrders.map((candidate) => [candidate.basis, candidate.id]),
   ]);
-  let cachedAssociations:
-    | Awaited<ReturnType<typeof readEmailPurchaseAssociations>>
-    | undefined;
   const knownForCoordinator = async (): Promise<KnownForEmail> => {
     const [context, products, associations] = await Promise.all([
       // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
@@ -1248,9 +668,7 @@ async function settleByRule(
         purchaseIds,
         links: content.links,
       }),
-      cachedAssociations !== undefined
-        ? Promise.resolve(cachedAssociations)
-        : readEmailPurchaseAssociations(db, emailEntityId),
+      readEmailPurchaseAssociations(db, emailEntityId),
     ]);
     const evidence = { ...known, ...context, products };
     const linked = associations
@@ -1269,8 +687,8 @@ async function settleByRule(
     mail,
     content,
   });
-  // A later page or omitted evidence may reverse an apparent lifecycle notice.
-  // The coordinator can page the read; a deterministic link cannot assume it.
+  // A later page or omitted evidence may change what a notice says. The
+  // coordinator can page the read; a rule cannot assume it.
   // An Email printing more than one recognised order is the coordinator's
   // too: a rule settling the one order Cubby holds would complete the Email
   // and drop the others.
@@ -1308,48 +726,7 @@ async function settleByRule(
         : null,
     }),
   });
-  if (decision.kind === "coordinator") {
-    if (!memberSelected && retainedAttachments === 0) {
-      const existing = await settleExistingLink(db, {
-        source,
-        ref,
-        subject: mail.subject,
-        text,
-        tracked: keys.trackingKeys.length > 0,
-        actor,
-        mail,
-      });
-      if (existing.associations !== undefined)
-        cachedAssociations = existing.associations;
-      if (existing.settled) return "settled";
-    }
-    // Before spending a coordinator, an exact and unambiguous link settles a
-    // lifecycle notice of a Purchase Cubby already holds. What an Email's own
-    // text proves is for the coordinator alone.
-    const exact = proof && !("byText" in proof) ? proof : null;
-    if (
-      !memberSelected &&
-      retainedAttachments === 0 &&
-      source.email.classification === "related" &&
-      (await linkByExactEvidence(db, {
-        source,
-        ref,
-        subject: mail.subject,
-        text,
-        receivedAt: mail.receivedAt,
-        links: content.links.map((link) => link.href),
-        keys,
-        signals: keys.structuredSignals,
-        senderVendorId: exact?.vendor.id ?? null,
-        candidates: exact ? candidates : [],
-        actor,
-        memberSelected,
-        mail,
-      }))
-    )
-      return "settled";
-    return deferToCoordinator();
-  }
+  if (decision.kind === "coordinator") return deferToCoordinator();
   try {
     if (decision.kind === "package_notice")
       return (await settleCarrierNotices(
@@ -1513,7 +890,6 @@ export async function claimMailImportWork(db: Database, runId: string) {
       ruled.loadKnown ? ruled.loadKnown() : Promise.resolve(null),
       readMailAttemptRecovery(db, {
         ledgerPartyId: email.ledgerPartyId,
-        orderMailId: source.orderMailId,
         runId: id,
         source: { ...ref, checksum: email.checksum, evidenceVersion },
       }),

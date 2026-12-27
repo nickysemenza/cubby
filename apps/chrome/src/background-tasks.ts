@@ -761,6 +761,7 @@ export type DirectCaptureResult =
       ok: true;
       opened?: true;
       shortcode?: string | null;
+      runShortcode?: string;
       stage?: string;
       summary?: string;
       reviewReasons?: string[];
@@ -1273,6 +1274,9 @@ export async function captureUrlInBackground(options: {
         return {
           ok: true,
           shortcode: clip.response.entity?.shortcode ?? null,
+          ...(clip.response.runShortcode && {
+            runShortcode: clip.response.runShortcode,
+          }),
           stage: clip.response.stage,
           summary: clip.response.preview.summary,
           ...(clip.response.reviewReasons.length
@@ -1321,11 +1325,6 @@ async function reportAgentCommandResult(
 const AGENT_UNSAFE_LINK_LABEL =
   /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy\s+again|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay\s+now|save\s+changes)\b/iu;
 
-function sanitizeObservedUrl(rawUrl: string | undefined): string | undefined {
-  if (!rawUrl) return undefined;
-  return bareUrl(rawUrl) ?? undefined;
-}
-
 /** The isolated reader drops tracking parameters and rejects lossy links.
  * Apply both the local grant boundary and the server's exact URL policy. */
 function canonicalAgentHref(
@@ -1342,7 +1341,8 @@ function agentLinksFromBundle(bundle: PageBundle) {
   // Document citations may include collapsed content. Only the visible
   // navigation reader checks interactivity and can grant a follow reference.
   const links: BrowserCommandLink[] = [];
-  for (const link of bundle.links ?? []) {
+  const linkRefs = new Map<number, string>();
+  for (const [index, link] of (bundle.links ?? []).entries()) {
     if (links.length >= BROWSER_COMMAND_NAVIGATION_LINKS && !link.photo)
       continue;
     const cleanHref = canonicalAgentHref(
@@ -1357,18 +1357,20 @@ function agentLinksFromBundle(bundle: PageBundle) {
     const parsed = new URL(cleanHref);
     const label = (link.text || parsed.pathname).slice(0, 240);
     if (AGENT_UNSAFE_LINK_LABEL.test(label)) continue;
+    const ref = `l${links.length + 1}`;
     // Keep the reader's landmark order. Pi interprets the label. The
     // repair writer still distinguishes product links for URL evidence.
     links.push({
-      ref: `l${links.length + 1}`,
+      ref,
       label,
       ...(link.textOffset !== undefined && { textOffset: link.textOffset }),
       href: cleanHref,
       kind: link.product ? "product" : "other",
     });
+    linkRefs.set(index, ref);
     if (links.length === BROWSER_COMMAND_MAX_LINKS) break;
   }
-  return links;
+  return { links, linkRefs };
 }
 
 async function agentBindingStillValid(
@@ -1419,44 +1421,53 @@ function observationContent(
   rawImages: readonly string[],
 ) {
   const kind = reviewKind(inspection);
-  const fullText = bundle.compactText ?? "";
+  const text = (bundle.compactText ?? "").slice(
+    0,
+    BROWSER_COMMAND_MAX_TEXT_CHARS,
+  );
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
-  const { links, visibleOrders } = observationNavigation(
-    bundle,
+  const { links, linkRefs } = agentLinksFromBundle(bundle);
+  const visibleOrders = pairVisibleOrderLinks(
     inspection,
+    links,
     postState,
     safeUrl,
   );
   // Resolve by the exact selected URL, before stripping image variant queries.
   const imageRefs = new Map(rawImages.map((url, i) => [url, "i" + (i + 1)]));
-  const positions = bundle.positions?.flatMap((point) => {
-    const { offset } = point;
-    if (offset > fullText.length || offset > BROWSER_COMMAND_MAX_TEXT_CHARS)
-      return [];
-    const ref =
-      "link" in point
-        ? links.find((link) => link.href === bundle.links[point.link]?.href)
-            ?.ref
-        : imageRefs.get(bundle.candidateImageUrls[point.image] ?? "");
-    return ref ? [{ offset, ref }] : [];
-  });
+  const positions =
+    kind === "order" || kind === "order_list" || kind === "page"
+      ? bundle.positions?.flatMap((point) => {
+          const { offset } = point;
+          if (
+            offset > text.length ||
+            /[\uDC00-\uDFFF]/u.test(text.charAt(offset))
+          )
+            return [];
+          const ref =
+            "link" in point
+              ? linkRefs.get(point.link)
+              : imageRefs.get(bundle.candidateImageUrls[point.image] ?? "");
+          return ref ? [{ offset, ref }] : [];
+        })
+      : undefined;
   return {
     kind,
-    ...(positions?.length && kind === "order_list" ? { positions } : {}),
+    ...(positions?.length ? { positions } : {}),
     headings: (bundle.headings ?? []).slice(0, 30),
-    text: fullText.slice(0, BROWSER_COMMAND_MAX_TEXT_CHARS),
+    text,
     tables: (bundle.tables ?? []).slice(0, 12).map((table, index) => {
       const rowAssets = (bundle.tableAssets ?? []).flatMap((asset) => {
         if (asset.table !== index) return [];
-        const linkRefs = links
+        const assetLinkRefs = links
           .filter((link) => asset.hrefs.includes(link.href))
           .map((link) => link.ref);
         const i = asset.imageSrc ? rawImages.indexOf(asset.imageSrc) : -1;
-        if (!linkRefs.length && i < 0) return [];
+        if (!assetLinkRefs.length && i < 0) return [];
         return [
           {
             row: asset.row,
-            linkRefs,
+            linkRefs: assetLinkRefs,
             ...(i >= 0 ? { imageRef: "i" + (i + 1) } : {}),
           },
         ];
@@ -1477,25 +1488,9 @@ function observationContent(
   };
 }
 
-function observationNavigation(
-  bundle: PageBundle,
-  inspection: Awaited<ReturnType<typeof inspectBundle>>,
-  postState: ExtensionState,
-  safeUrl: string,
-) {
-  const links = agentLinksFromBundle(bundle);
-  const visibleOrders = pairVisibleOrderLinks(
-    inspection,
-    links,
-    postState,
-    safeUrl,
-  );
-  return { links, visibleOrders };
-}
-
 function pairVisibleOrderLinks(
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
-  links: ReturnType<typeof agentLinksFromBundle>,
+  links: BrowserCommandLink[],
   postState: Awaited<ReturnType<typeof readState>>,
   pageUrl: string,
 ): { orderId: string; linkRef: string }[] {
@@ -1567,32 +1562,31 @@ function buildObservedImages(
   rawImages: readonly string[],
   stagedKeys: readonly (string | null | undefined)[],
 ) {
-  return rawImages
-    .map((rawSrc, idx) => {
-      const cleanSrc = bareUrl(rawSrc);
-      if (!cleanSrc) return null;
-      const index = bundle.candidateImageUrls.indexOf(rawSrc);
-      const dims = bundle.candidateImageMetadata?.[index];
-      const asset = bundle.tableAssets?.find(
-        (item) => item.imageSrc === rawSrc,
-      );
-      return {
+  return rawImages.flatMap((rawSrc, idx) => {
+    const src = bareUrl(rawSrc);
+    if (!src) return [];
+    const index = bundle.candidateImageUrls.indexOf(rawSrc);
+    const dims = bundle.candidateImageMetadata?.[index];
+    const asset = bundle.tableAssets?.find((item) => item.imageSrc === rawSrc);
+    const alt =
+      asset?.alt ||
+      dims?.alt ||
+      (!asset &&
+        index < 0 &&
+        bundle.collapsedPhotos?.find((photo) => photo.imageSrc === rawSrc)
+          ?.alt) ||
+      "";
+    return [
+      {
         ref: `i${idx + 1}`,
-        src: cleanSrc,
-        alt:
-          asset?.alt ||
-          dims?.alt ||
-          (!asset &&
-            index < 0 &&
-            bundle.collapsedPhotos?.find((photo) => photo.imageSrc === rawSrc)
-              ?.alt) ||
-          "",
+        src,
+        alt,
         width: dims?.width ?? 0,
         height: dims?.height ?? 0,
         ...(stagedKeys[idx] ? { stagedMediaKey: stagedKeys[idx] } : {}),
-      };
-    })
-    .filter((img): img is NonNullable<typeof img> => img !== null);
+      },
+    ];
+  });
 }
 
 type AgentErrorCode = Extract<
@@ -1608,7 +1602,7 @@ function reportAgentFailure(
   errorMessage: string,
   url?: string,
 ) {
-  const observedUrl = sanitizeObservedUrl(url);
+  const observedUrl = url ? (bareUrl(url) ?? undefined) : undefined;
   return reportAgentCommandResult(
     connection,
     id,
@@ -1965,10 +1959,10 @@ export async function buildSeedObservationForTab(
   ).catch(() => null);
   if (!bundle || bundle.challenge) return null;
   if (bundle.readiness && !bundle.readiness.ready) return null;
-  const safeUrl = sanitizeObservedUrl(bundle.pageUrl);
+  const safeUrl = bareUrl(bundle.pageUrl) ?? undefined;
   if (!safeUrl) return null;
   if (expectedUrl) {
-    const safeExpected = sanitizeObservedUrl(expectedUrl);
+    const safeExpected = bareUrl(expectedUrl) ?? undefined;
     if (safeExpected && safeExpected !== safeUrl) return null;
   }
   const postTab = await chrome.tabs.get(tabId).catch(() => null);

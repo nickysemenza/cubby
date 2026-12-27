@@ -40,10 +40,7 @@ import { z } from "zod";
 import { recordDiscoveryEmailReceipt } from "~/domains/email/server/repo/discovery-email-audit";
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import { launchQueuedControlledMailImport } from "~/domains/purchase-import/server/operations/gmail/controlled-import";
-import {
-  settleClassifiedMailLink,
-  settleDiscoveredMailFastPath,
-} from "~/domains/purchase-import/server/operations/mail-import-claim";
+import { settleDiscoveredCarrierNotice } from "~/domains/purchase-import/server/operations/mail-import-claim";
 import {
   findControlledMailImport,
   controlledDeferredMailIds,
@@ -1241,8 +1238,7 @@ export async function saveMailDiscoveryBatch(
       historyAcquisition: page.broad,
       triage: ports.triage,
       relevance: ports.relevance,
-      settleClassifiedLink: settleClassifiedMailLink,
-      settleFastPath: settleDiscoveredMailFastPath,
+      settleCarrierNotice: settleDiscoveredCarrierNotice,
       // A history page can include recent mail. Registration checks each original's age.
       registerTrackingLinks: registerDiscoveredTrackingLinks,
       storage: ports.storage,

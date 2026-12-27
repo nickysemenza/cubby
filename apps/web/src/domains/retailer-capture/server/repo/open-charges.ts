@@ -21,7 +21,12 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, expense, purchase } from "~/server/db/schema";
+import {
+  decisionCurrentState,
+  expense,
+  purchase,
+  run,
+} from "~/server/db/schema";
 
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
@@ -34,15 +39,30 @@ const billingFillDecisions = (kind: "set" | "none") =>
       AND fill.value->>'kind' = 'fill_from_billing'`;
 
 /** A Purchase's receipts of a fill from a billing history. */
-const fillsOf = (kind: "set" | "none") =>
+const fillsOf = (kind: "set" | "none", id = sql`${outer(purchase.id)}::text`) =>
   sql`${billingFillDecisions(kind)}
-      AND fill.value->>'purchaseId' = ${outer(purchase.id)}::text`;
+      AND fill.value->>'purchaseId' = ${id}`;
+
+/** Charges disappear from the button as this Run fills them. Only its own
+ * current receipts explain a smaller set on the next press. */
+export const coveredBillingTargets = (requested: SQL) =>
+  sql`NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(${run.input}->'targets') AS saved(target)
+    WHERE NOT (${requested} @> jsonb_build_array(saved.target))
+      AND NOT EXISTS (SELECT 1 ${fillsOf("set", sql`saved.target->>'purchaseId'`)}
+        AND fill."subjectKey" = ${outer(run.id)}::text)
+  )`;
+
+export const BILLING_READING = "browser.billing_reading";
+export const BILLING_READING_PREFIX = "billing-reading:";
 
 /** Purchase ids whose billing-history fill a member undid. Read once as a set
  * instead of scanning `repairWrite` decisions per Purchase. */
 export const undoneBillingFillPurchaseIdsSql = sql`SELECT DISTINCT fill.value->>'purchaseId' AS "purchaseId"
   ${billingFillDecisions("none")}
   AND fill.value->>'purchaseId' IS NOT NULL`;
+
+export const billingFillNeverUndone = sql`${outer(purchase.id)}::text NOT IN (${undoneBillingFillPurchaseIdsSql})`;
 
 /** The lines of Purchases that are one charge in US dollars, paid at once and
  * without an order, of which Cubby does not yet know what it was for. */
@@ -128,7 +148,7 @@ export const chargeLabel = (charge: { date: string; amountMinor: bigint }) =>
   `${formatPlainDate(charge.date)}, ${formatCurrency(minorToMoney(charge.amountMinor), 2, { fixedCents: true })}`;
 
 /** Which of the member's charges at a store got their details in the last day. */
-export const filledLately = (
+const filledLately = (
   db: Database,
   member: CaptureMember,
   vendorIds: VendorId[],
@@ -179,7 +199,7 @@ export async function chargesNotice(
       open.length === 1
         ? "1 charge here needs details"
         : `${open.length} charges here need details`,
-    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in, and keep Capture open until it is done.`,
+    detail: `${recent}${open.length > 3 ? "" : `${open.map(chargeLabel).join("; ")}. `}Open this store’s billing history to fill them in, and keep Capture open while it reads the pages.`,
     button: "Fill in from this page",
   };
 }

@@ -586,7 +586,12 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       {},
     ],
   ])("answers %s for a mail that %s", async (reason, _what, shape, order) => {
-    const { result } = await send(shape, order, readAs(order));
+    const read: OrderReader = async ({ title }) =>
+      readingOf({
+        ...readAs(order),
+        answers: { ...YES, stands: title.includes("cancelled") ? "no" : "yes" },
+      });
+    const { result } = await send(shape, order, {}, { read });
     expect(outcome(result)[0]).toBe(reason);
   });
 

@@ -37,11 +37,29 @@ export const saveOrderPageInput = saveOrderPageRequest.extend({
   runId: runShortcode.optional(),
 });
 
+const billingColumn = z.int().min(0).max(19);
+/** The cells of a billing history's row that say one charge, by column. */
+export const billingCells = z.strictObject({
+  date: billingColumn,
+  description: billingColumn.describe("Says what the charge was for."),
+  amount: billingColumn,
+  status: billingColumn.describe("Says the charge was paid."),
+});
+export type BillingCells = z.output<typeof billingCells>;
+const billingRow = billingCells.extend({
+  table: z.int().min(0).max(11),
+  row: z.int().min(0).max(59),
+});
+export type BillingRow = z.output<typeof billingRow>;
+
 export const fillFromBillingRequest = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
   pageRef: browserPageRef.describe(
     "The completed page this Run read that is the store's billing history.",
+  ),
+  row: billingRow.describe(
+    "Where the page's `tables` print this charge. Every number counts from 0, and row 0 is the table's first, a header too.",
   ),
 });
 export type FillFromBillingRequest = z.output<typeof fillFromBillingRequest>;

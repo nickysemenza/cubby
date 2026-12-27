@@ -1,10 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { externalIdKind } from "@cubby/schemas/external-id";
-import { productShortcode } from "@cubby/schemas/identifier-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import type {
   LinkProductsRequest,
@@ -12,7 +12,6 @@ import type {
 } from "@cubby/schemas/repair-writes";
 import { untrackedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
-import { z } from "zod";
 
 import {
   memberClearedProductLink,
@@ -20,6 +19,7 @@ import {
   repairLinkTakenBack,
 } from "~/domains/expense/server/repo/product-link-hold";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { originalProductReferencesSql } from "~/domains/product/server/repo/original-product-references";
 import {
   compareNetQuantities,
   compareVariantQualifiers,
@@ -27,10 +27,12 @@ import {
   extractVariantQualifiers,
 } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
+import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadItemizationGraph,
   partyCents,
+  type ItemizationReceipt,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   needsProductBrandReview,
@@ -43,7 +45,14 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, expense, product } from "~/server/db/schema";
+import {
+  auditLog,
+  decisionCurrentState,
+  entityAttachment,
+  expense,
+  image,
+  product,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -97,6 +106,7 @@ import {
   type RepairDispatch,
   type RepairScope,
 } from "./repair-target";
+import { kernelCreate } from "./staged-media";
 
 type Line = LinkProductsRequest["lines"][number];
 type LineResult = LinkProductsResult["lines"][number];
@@ -308,29 +318,60 @@ async function linkLine(
     );
   }
 
+  // The member's choice teaches the listing, so the next purchase links.
+  return saveLink(
+    tx,
+    actor,
+    scope,
+    { ...identity, commandId: cited.commandId },
+    item,
+    "create" in choice
+      ? () =>
+          createProduct(
+            tx,
+            actor,
+            evidence.own.join("\n"),
+            item.name,
+            choice.create.brand,
+          )
+      : choice.existing,
+    listing
+      ? { vendorId: cited.vendor.vendorId, url: listing, sku: null }
+      : null,
+  );
+}
+
+/**
+ * Give an open line this Product, or only give the Product it has a listing it
+ * lacks, and keep the receipt that takes back exactly that. Refused when it
+ * would change anything else about the purchase.
+ */
+export async function saveLink(
+  tx: Database,
+  actor: ActorContext,
+  { target, loaded: { member } }: Pick<RepairScope, "target" | "loaded">,
+  identity: Omit<RepairWrite, "receiptRef" | "kind" | "undo" | "line">,
+  item: Awaited<ReturnType<typeof openLine>>,
+  /** The Product, or how to make it. */
+  choice: string | (() => Promise<string>),
+  listing: { vendorId: VendorId; url: string; sku: string | null } | null,
+): Promise<RepairWrite> {
+  const { shortcode: expenseShortcode } = item;
   const decisionsBefore = await lineDecisions(tx, item.id);
   const before = await booksWithout(tx, target.id, item.id);
-  const kernel = { ...buildCrudServices(tx), db: tx, actorContext: actor };
-  const created =
-    "create" in choice
-      ? await createProduct(
-          tx,
-          kernel,
-          member,
-          cited,
-          { listing, own: evidence.own.join("\n") },
-          item.name,
-          choice.create.brand,
-        )
-      : null;
-  const productShortcode = "create" in choice ? created! : choice.existing;
-  // The member's choice teaches the listing, so the next purchase links.
-  const taught =
-    !created &&
+  const isNew = typeof choice !== "string";
+  const productShortcode = isNew ? await choice() : choice;
+  const isTaught =
     listing !== null &&
-    (await saveListing(tx, member, cited, productShortcode, listing));
+    (await recordProductEvidence(tx, member, {
+      ...listing,
+      productId: parseEntityId(
+        "product",
+        await resolveOrThrow(tx, "product", productShortcode),
+      ),
+    }));
   const rows =
-    created || taught ? await productRows(tx, [productShortcode]) : [];
+    isNew || isTaught ? await productRows(tx, [productShortcode]) : [];
   if (!item.linked) {
     const isDecided = decisionsBefore.some(
       ({ slot, kind }) =>
@@ -340,7 +381,7 @@ async function linkLine(
       ? undefined
       : (await printedCounts(tx, [item.id])).get(item.id);
     await executeEntity(
-      kernel,
+      { ...buildCrudServices(tx), db: tx, actorContext: actor },
       entityBrowserMutationCommandSchema.parse({
         action: "update",
         entity: "expense",
@@ -369,14 +410,14 @@ async function linkLine(
     );
   return recordRepairWrite(tx, actor, {
     ...identity,
-    commandId: cited.commandId,
+    kind: "link_products",
     undo: {
       reversible: true,
       kind: "link_expense_product",
       purchaseShortcode: target.shortcode,
       expenseShortcode,
       productShortcode,
-      ...(created && { createdProductShortcode: productShortcode }),
+      ...(isNew && { createdProductShortcode: productShortcode }),
       before: {
         productId: item.productId,
         productShortcode: item.linked,
@@ -388,11 +429,12 @@ async function linkLine(
       expenseId: item.id,
       decisionsBefore,
       decisionsAfter: await decisionRevisions(tx, item.id),
-      createdRows: created
+      createdRows: isNew
         ? rows
         : rows.filter(
             ({ row }) =>
-              row.url === listing && row.ledgerPartyId === member.ledgerPartyId,
+              row.url === listing?.url &&
+              row.ledgerPartyId === member.ledgerPartyId,
           ),
     },
   });
@@ -440,13 +482,12 @@ async function offeredChoices(
   return { choices: offers, products: await productRows(tx, offeredCodes) };
 }
 
-/** Create the item under its own title, with the one listing it links. */
+/** Create the item under its own title. */
 async function createProduct(
   tx: Database,
-  kernel: Parameters<typeof executeEntity>[0],
-  member: CaptureMember,
-  cited: Cited,
-  { listing, own }: { listing: string | null; own: string },
+  actor: ActorContext,
+  /** The lines that print it. */
+  own: string,
   name: string,
   brand: string | undefined,
 ) {
@@ -457,41 +498,20 @@ async function createProduct(
     !(await needsProductBrandReview(tx, brand))
       ? await resolveProductBrandName(tx, brand, { existingOnly: true })
       : null;
-  const { item } = z.object({ item: z.object({ id: productShortcode }) }).parse(
-    await executeEntity(
-      kernel,
-      entityBrowserMutationCommandSchema.parse({
-        action: "create",
-        entity: "product",
-        data: { name, ...(brandId && { brandId }) },
-      }),
-    ),
-  );
-  if (listing) await saveListing(tx, member, cited, item.id, listing);
-  return item.id;
-}
-
-/** Keep the page's listing on its Product. */
-const saveListing = async (
-  tx: Database,
-  member: CaptureMember,
-  { vendor: { vendorId } }: Cited,
-  shortcode: string,
-  url: string,
-) =>
-  recordProductEvidence(tx, member, {
-    vendorId,
-    productId: parseEntityId(
-      "product",
-      await resolveOrThrow(tx, "product", shortcode),
-    ),
-    url,
-    sku: null,
+  return kernelCreate(tx, actor, "product", {
+    name,
+    ...(brandId && { brandId }),
   });
+}
 
 /** Products with their codes and listings, all locked, without the times that
  * linking another purchase to one touches. */
-async function productRows(tx: Database, shortcodes: string[]) {
+async function productRows(
+  tx: Database,
+  shortcodes: string[],
+  /** With the pack sizes read from a new Product's title. */
+  withSizes = false,
+) {
   const { rows } = await repositoryQueries(tx).execute<{
     id: string;
     row: NonNullable<RepairWrite["line"]>["createdRows"][number]["row"];
@@ -509,17 +529,112 @@ async function productRows(tx: Database, shortcodes: string[]) {
     SELECT id, to_jsonb(code) - '{createdAt,updatedAt}'::text[] FROM code
     UNION ALL
     SELECT id, to_jsonb(seen) - 'observedAt' FROM seen
+    UNION ALL
+    SELECT id, to_jsonb(size) - '{createdAt,updatedAt}'::text[]
+    FROM "ProductUnitMapping" size
+    WHERE ${withSizes}::boolean AND ${notDeleted("size")}
+      AND "productId" IN (SELECT id FROM item)
     ORDER BY id`);
   return rows;
 }
 
+type MadeProducts = NonNullable<ItemizationReceipt["madeProducts"]>;
+
+/** The Products that the writes behind these audit entries created, as they
+ * left them. */
+export async function readMadeProducts(
+  tx: Database,
+  auditIds: string[],
+): Promise<MadeProducts> {
+  if (!auditIds.length) return [];
+  const made = await repositoryQueries(tx)
+    .select({ id: product.id, shortcode: product.shortcode })
+    .from(auditLog)
+    .innerJoin(product, eq(product.id, auditLog.entityId))
+    .where(
+      and(
+        inArray(auditLog.id, auditIds),
+        eq(auditLog.entityKind, "product"),
+        eq(auditLog.action, "create"),
+        notDeleted(product),
+      ),
+    )
+    .orderBy(product.id);
+  const products: MadeProducts = [];
+  for (const { id, shortcode } of made)
+    products.push({
+      id,
+      shortcode,
+      rows: await productRows(tx, [shortcode], true),
+    });
+  return products;
+}
+
+/**
+ * Remove the Products an itemization made, once its items and what its page
+ * added are gone. One that was edited, is used elsewhere, or has a photo or
+ * listing since stays.
+ */
+export async function removeMadeProducts(
+  tx: Database,
+  actor: ActorContext,
+  products: MadeProducts,
+) {
+  const q = repositoryQueries(tx);
+  for (const { shortcode, rows, ...made } of products) {
+    const id = parseEntityId("product", made.id);
+    const now = new Set(
+      (await productRows(tx, [shortcode], true)).map(digestValue),
+    );
+    if (!rows.every((row) => now.has(digestValue(row)))) continue;
+    const [photo] = await q
+      .select({ id: entityAttachment.id })
+      .from(entityAttachment)
+      .innerJoin(image, eq(image.id, entityAttachment.imageId))
+      .where(
+        and(
+          eq(entityAttachment.entityId, id),
+          notDeleted(entityAttachment),
+          notDeleted(image),
+        ),
+      )
+      .limit(1);
+    const { rows: named } = await q.execute<{ named: number }>(sql`
+      SELECT 1 AS named FROM ${originalProductReferencesSql} original
+      WHERE original."productId" = ${id} LIMIT 1`);
+    if (
+      photo ||
+      named.length ||
+      (await hasRepairProductDependencies(
+        tx,
+        id,
+        rows.map((row) => row.id),
+      ))
+    )
+      continue;
+    await executeEntity(
+      { ...buildCrudServices(tx), db: tx, actorContext: actor },
+      entityBrowserMutationCommandSchema.parse({
+        action: "delete",
+        entity: "product",
+        ids: [shortcode],
+      }),
+    );
+  }
+}
+
 /** The line, locked, when it still waits for a Product, and why a member has
  * to choose that one. */
-async function openLine(tx: Database, purchaseId: PurchaseId, line: Line) {
+export async function openLine(
+  tx: Database,
+  purchaseId: PurchaseId,
+  line: Line,
+) {
   const q = repositoryQueries(tx);
   const [row] = await q
     .select({
       id: expense.id,
+      shortcode: expense.shortcode,
       name: expense.name,
       row: sql<object>`to_jsonb(${expense}) - '{createdAt,updatedAt}'::text[]`,
       productId: expense.productId,

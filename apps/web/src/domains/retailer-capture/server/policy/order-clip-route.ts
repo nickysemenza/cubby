@@ -1,18 +1,122 @@
-import type {
-  BrowserClipIntent,
-  BrowserClipTrigger,
-} from "@cubby/schemas/browser-companion";
+import { isEqual, pickBy } from "es-toolkit";
 
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import type { PurchaseState } from "../repo/purchase-state";
-import { tenderClean } from "./ai-receipt-extraction";
+import {
+  bookedLineTitle,
+  type ConservationRefusal,
+  isAnsweredByRecord,
+  lacksOnlyPaidAmount,
+  settlementDoubts,
+  tenderClean,
+} from "./ai-receipt-extraction";
+import { foldTitle } from "./order-item-evidence";
 
-export type PreReadOrderRoute =
-  | { kind: "dedupe"; held: boolean }
-  | { kind: "hold"; reasons: string[]; useTier1Preview: boolean }
-  | { kind: "read_to_enrich" }
-  | { kind: "read_order" };
+/** Whether two printed order numbers name one order. */
+export const sameOrder = (left: string, right: string) =>
+  normalizeOrderKey(left) !== "" &&
+  normalizeOrderKey(left) === normalizeOrderKey(right);
+
+/**
+ * Every reason a verified order has to wait for its member, none when it may
+ * settle. `open` is what its page or its verification left in doubt. Without a
+ * number, a second copy of the order could not be told from it.
+ */
+export function savedOrderDoubts(
+  order: BrowserExtractedOrder,
+  facts: {
+    conservation: ConservationRefusal | null;
+    corroborated: boolean;
+    open: readonly string[];
+  },
+): string[] {
+  return [
+    ...new Set([
+      ...settlementDoubts(order, facts),
+      ...facts.open,
+      ...(order.orderId ? [] : ["missing_order_number"]),
+    ]),
+  ];
+}
+
+type RecordedOrder = {
+  orderId: string | null;
+  totalMinor?: bigint | null;
+  state: PurchaseState;
+};
+
+/** Whether the page leaves open only what an itemized Purchase of the same
+ * order and total may answer, so there may be nothing to review. A page seen
+ * before may since print other lines: {@link printsSameLines} still decides. */
+export const addsNothingTo = <T extends RecordedOrder>(
+  existing: T | null,
+  order: BrowserExtractedOrder,
+  doubts: readonly string[],
+  previouslySeen = false,
+): existing is T =>
+  !!existing?.orderId &&
+  !!order.orderId &&
+  order.total !== null &&
+  sameOrder(existing.orderId, order.orderId) &&
+  existing.state.itemized &&
+  !existing.state.hasHeldEvidence &&
+  existing.state.stage !== "needs_review" &&
+  existing.totalMinor === BigInt(centsOf(order.total)) &&
+  (isAnsweredByRecord(doubts) || (previouslySeen && !doubts.length)) &&
+  lacksOnlyPaidAmount(order);
+
+type RecordedLine = {
+  title: string;
+  amount: number | null;
+  lineKind: string;
+  quantity?: number | null | undefined;
+};
+
+/** What each kind of charge comes to, however it is worded or split. */
+function chargeTotals(charges: readonly { kind: string; amount: number }[]) {
+  const totals: Record<string, number> = {};
+  for (const { kind, amount } of charges)
+    totals[kind] = (totals[kind] ?? 0) + centsOf(amount);
+  return pickBy(totals, (total) => total !== 0);
+}
+
+/**
+ * Whether the page prints the lines of a recorded receipt: the same items by
+ * whole title, count and amount, and the same charges by kind. A revision can
+ * change any of these and keep the total. A count nobody recorded agrees.
+ */
+export function printsSameLines(
+  order: Pick<BrowserExtractedOrder, "lines" | "charges">,
+  recorded: readonly RecordedLine[],
+): boolean {
+  const isItem = ({ lineKind }: RecordedLine) =>
+    lineKind === "principal" || lineKind === "unclassified";
+  const items = recorded.filter(isItem);
+  const charges = recorded
+    .filter((line) => !isItem(line))
+    .map(({ lineKind, amount }) => ({ kind: lineKind, amount: amount ?? 0 }));
+  return (
+    isEqual(chargeTotals(order.charges), chargeTotals(charges)) &&
+    order.lines.length === items.length &&
+    order.lines.every((line) => {
+      const { title, amount } = line;
+      const count = line.quantity || 1;
+      // A measure is booked in the title only if both readings gave its unit.
+      const titles = [title, bookedLineTitle(line)].map(foldTitle);
+      const at = items.findIndex(
+        (item) =>
+          titles.includes(foldTitle(item.title)) &&
+          amount !== null &&
+          item.amount !== null &&
+          centsOf(amount) === centsOf(item.amount) &&
+          (item.quantity ?? count) === count,
+      );
+      return at >= 0 && items.splice(at, 1).length === 1;
+    })
+  );
+}
 
 const needsEnrichment = (state: PurchaseState) =>
   state.itemized &&
@@ -24,97 +128,22 @@ const isCurrentFingerprint = (value: string | null): value is string =>
 const centsOf = (value: number) => Math.round(value * 100);
 
 /**
- * Pure pre-read routing decision for an order clip.
- *
- * Evaluated in strict safety order before any AI model read:
- * 1. An unreleased hold always wins (deduped only on an unchanged passive visit).
- * 2. Read-to-enrich runs when there are zero conflict cues and either the
- *    member explicitly requested `intent: "enrich"` or a `save` revisits an
- *    itemized order missing covers with a staged evidence image and matching
- *    v3 receipt fingerprint.
- * 3. An unchanged passive revisit of an existing Purchase dedupes cleanly.
- * 4. A passive visit to an unknown/ambiguous store stops without paying for AI.
- * 5. Otherwise proceed to read the receipt.
- */
-export function decidePreReadOrderRoute(input: {
-  intent: BrowserClipIntent;
-  trigger: BrowserClipTrigger;
-  held: boolean;
-  cues: readonly string[];
-  fingerprint: string | null;
-  recordedFingerprint: string | null;
-  hasExistingPurchase: boolean;
-  existingState: PurchaseState | null;
-  hasStagedEvidenceImage: boolean;
-  vendorResolved: boolean;
-  storeKind: "resolved" | "unknown" | "ambiguous";
-}): PreReadOrderRoute {
-  const passive = input.trigger === "passive";
-  // Legacy unprefixed (pre-v3) fingerprints are treated as absent so revisiting
-  // an order settled under v2 gets first-visit handling rather than looking changed.
-  const effectiveRecorded = isCurrentFingerprint(input.recordedFingerprint)
-    ? input.recordedFingerprint
-    : null;
-  const unchanged =
-    input.fingerprint !== null && effectiveRecorded === input.fingerprint;
-
-  if (input.held) {
-    return passive && unchanged
-      ? { kind: "dedupe", held: true }
-      : {
-          kind: "hold",
-          reasons: ["existing_browser_hold"],
-          useTier1Preview: false,
-        };
-  }
-
-  const wantsEnrichment =
-    input.intent === "enrich" ||
-    (input.intent === "save" &&
-      input.existingState !== null &&
-      needsEnrichment(input.existingState) &&
-      input.existingState.missingCoverCount > 0 &&
-      input.hasStagedEvidenceImage &&
-      unchanged);
-
-  if (input.cues.length === 0 && wantsEnrichment) {
-    return { kind: "read_to_enrich" };
-  }
-
-  if (passive && unchanged && input.hasExistingPurchase) {
-    return { kind: "dedupe", held: false };
-  }
-
-  if (!input.vendorResolved && passive) {
-    return {
-      kind: "hold",
-      reasons: [`vendor_${input.storeKind}`],
-      useTier1Preview: true,
-    };
-  }
-
-  return { kind: "read_order" };
-}
-
-/**
  * Whether a first passive visit (no v3 `recordedFingerprint`) to an already
- * itemized Purchase needing enrichment may enrich directly after a clean AI
- * read without running money-lock ingestion/settlement.
+ * itemized Purchase needing enrichment may enrich directly after a verified
+ * reading, without ingesting or settling it again. The page must also print the
+ * recorded lines and charges, which {@link printsSameLines} decides.
  *
- * Every financial-equivalence and conflict check must pass: matching grand
- * total in minor units, zero conflict cues, zero refunds, zero warnings, clean
+ * Every other financial and conflict check must pass here: matching grand
+ * total in minor units, zero open doubts, zero refunds, zero warnings, clean
  * conservation, non-split tender, and at least one verified enrichment asset.
  */
 export function canFirstVisitEnrich(input: {
-  trigger: BrowserClipTrigger;
-  intent: BrowserClipIntent;
+  authority: "member" | "passive";
   recordedFingerprint: string | null;
-  existing: {
-    state: PurchaseState;
-    totalMinor: bigint | null;
-  } | null;
+  existing: RecordedOrder | null;
   extracted: BrowserExtractedOrder;
-  cues: readonly string[];
+  /** What the page or its verification left open. */
+  doubts: readonly string[];
   conservation: string | null;
   hasEnrichmentData: boolean;
 }): boolean {
@@ -122,8 +151,7 @@ export function canFirstVisitEnrich(input: {
     ? input.recordedFingerprint
     : null;
   if (
-    input.trigger !== "passive" ||
-    input.intent !== "save" ||
+    input.authority !== "passive" ||
     effectiveRecorded !== null ||
     !input.existing ||
     input.existing.state.hasHeldEvidence ||
@@ -137,7 +165,7 @@ export function canFirstVisitEnrich(input: {
       input.extracted.tenderNotes.length === 0) ||
     tenderClean(input.extracted);
   if (
-    input.cues.length > 0 ||
+    input.doubts.length > 0 ||
     input.conservation !== null ||
     input.extracted.refunds.length > 0 ||
     input.extracted.warnings.length > 0 ||

@@ -87,7 +87,6 @@ import {
 } from "~/server/testing/entity-kernel";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
-import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 import {
   fenceGrant,
   GrantFenceError,
@@ -106,13 +105,14 @@ import { readPurchaseStates } from "../repo/purchase-state";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   BROWSER_INSTANCE_HEADER,
-  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
+import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
+import { printedReceipt } from "./printed-receipt.fixtures";
 import { addRecipeCover } from "./recipe-cover";
 
 const ORIGIN = "https://cubby.example.test";
@@ -178,17 +178,15 @@ describe("Browser Companion guards", () => {
       name: "Synthetic shop",
       browserDomains: [SHOP_HOST],
     });
-    const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(
-        db,
-        { extractOrder: printedReceiptReader },
-        {
-          authenticateSession: async (req) => {
-            const m = /^session=(.+)$/u.exec(req.headers.get("cookie") ?? "");
-            return m?.[1] ? { userId: m[1] as UserId } : null;
-          },
+    const endpoint = bookingCaptureHandlers(
+      db,
+      { read: printedReceiptReader },
+      {
+        authenticateSession: async (req) => {
+          const m = /^session=(.+)$/u.exec(req.headers.get("cookie") ?? "");
+          return m?.[1] ? { userId: m[1] as UserId } : null;
         },
-      ),
+      },
     );
 
     /** One member with a login, a shop account, a card and a browser instance. */
@@ -434,22 +432,9 @@ describe("Browser Companion guards", () => {
     const override = extractedOverrides.get(bundle.pageUrl);
     if (override) return override;
     const order = printedReceipts.get(bundle.pageUrl);
-    if (!order) return null;
-    const read = orderFromJsonLd([jsonLdOrder(order)]);
-    if (!read || order.paid === false || read.total === null) return read;
-    return {
-      ...read,
-      tender: "single_payment" as const,
-      tenderNotes: [],
-      payments: [
-        {
-          tender: "card" as const,
-          label: "https://schema.org/CreditCard",
-          amount: read.total,
-          cardLastFour: null,
-        },
-      ],
-    };
+    return order
+      ? printedReceipt(jsonLdOrder(order), order.paid !== false)
+      : null;
   }
 
   /** Clip an order page that prints its receipt as text, read by the model. */
@@ -506,7 +491,11 @@ describe("Browser Companion guards", () => {
     await a.charge(10, "2026-02-01", "Synthetic shop");
     expect(
       await clipOrder(t.endpoint, a, { orderId: "SYN-1101", total: "10.00" }),
-    ).toMatchObject({ stage: expect.any(String), reviewReasons: [] });
+    ).toMatchObject({
+      stage: "itemized",
+      entity: { kind: "purchase" },
+      reviewReasons: [],
+    });
     expect(await purchasesFor(db, ["SYN-1101"])).toHaveLength(1);
 
     // SYN-1102 arrives before its bank charge (held as uncorroborated);
@@ -544,19 +533,32 @@ describe("Browser Companion guards", () => {
     for (const out of [uncorroborated, tender, unpriced, foreign])
       expect(out).toMatchObject({ stage: "needs_review", entity: null });
 
-    // No currency stated, or no lines: a preview only, nothing ingested.
+    // No currency stated, or no lines: no claim can be made of either, and
+    // nothing would be ingested if one was.
+    const unclaimed = async (out: BrowserClipOut, orderId: string) => {
+      expect(out.reviewReasons).toEqual(["invalid_claim"]);
+      const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
+      const read = await printedReceiptReader({ pageUrl });
+      return t.endpoint.match(out.runShortcode, read!);
+    };
     const unstated = await clipOrder(t.endpoint, a, {
       orderId: "SYN-1106",
       total: "15.00",
       currency: "",
     });
-    expect(unstated.reviewReasons).toEqual(["missing_currency"]);
+    expect(await unclaimed(unstated, "SYN-1106")).toMatchObject({
+      kind: "unrecorded",
+      reviewReasons: ["missing_currency"],
+    });
     const empty = await clipOrder(t.endpoint, a, {
       orderId: "SYN-1107",
       total: "16.00",
       lines: false,
     });
-    expect(empty.reviewReasons).toEqual(["no_lines"]);
+    expect(await unclaimed(empty, "SYN-1107")).toMatchObject({
+      kind: "unrecorded",
+      reviewReasons: ["no_lines"],
+    });
     expect(await observationFor(db, "SYN-1106")).toBeNull();
     expect(await observationFor(db, "SYN-1107")).toBeNull();
 
@@ -654,6 +656,7 @@ describe("Browser Companion guards", () => {
     const { db, shop, first: a, second: b } = t;
     const ask = (total: number, orderedAt = "2026-03-01") =>
       ledgerCorroborates(db, a.key, {
+        printedCards: [],
         vendorId: shop.id,
         orderId: "SYN-2001",
         orderedAt,
@@ -1123,6 +1126,8 @@ describe("Browser Companion guards", () => {
         "another card",
         "SYN-1313",
         {
+          // The card is all that Cubby can tell apart, so the doubt is another.
+          warnings: ["Synthetic doubt"],
           payments: [
             {
               tender: "card",
@@ -1172,7 +1177,9 @@ describe("Browser Companion guards", () => {
       const { out } = await saveAgain(...again);
       expect(out).toMatchObject({
         stage: "needs_review",
-        reviewReasons: ["ambiguous_tender"],
+        reviewReasons: [
+          again[1]?.warnings ? "extraction_warnings" : "ambiguous_tender",
+        ],
       });
       expect(out.deduped).not.toBe(true);
     });
@@ -1625,13 +1632,14 @@ describe("Browser Companion guards", () => {
     expect(await observationsFor(db, order.orderId)).toHaveLength(1);
   });
 
-  it("adds a refund a known page prints, and no other conflict as one", async () => {
+  it("adds a refund a known page prints, and keeps it on a later visit", async () => {
     const { db, endpoint, first: a } = await setup();
     const orderId = "SYN-1204";
     await clipOrder(endpoint, a, { orderId, total: "21.00" });
     for (const [compactText, reasons] of [
-      ["Gift card", "page_conflict_cue"],
-      ["Refund issued $5.00 to gift card", "page_conflict_cue, refund_present"],
+      ["Gift card", ""],
+      ["Refund issued $5.00 to gift card", ", refund_present"],
+      ["Order total $21.00", ", refund_present"],
     ]) {
       await a.post(endpoint.clip, "/api/capture/clip", {
         destination: "order",
@@ -1643,7 +1651,7 @@ describe("Browser Companion guards", () => {
       expect(
         (await observationFor(db, orderId))!.extraction.browserReviewHold!
           .detail,
-      ).toBe(`Held by the Browser Companion: uncorroborated, ${reasons}.`);
+      ).toBe(`Held by the Browser Companion: uncorroborated${reasons}.`);
     }
   });
 
@@ -1892,6 +1900,7 @@ describe("Browser Companion guards", () => {
     const replayClip = await clipOrder(t.endpoint, a, order);
     expect(replayClip).toMatchObject({
       stage: firstClip.stage,
+      deduped: true,
       reviewReasons: [],
       entity: { kind: "purchase", shortcode: initialPurchase.shortcode },
     });
@@ -2771,6 +2780,7 @@ describe("Browser Companion guards", () => {
         const { db, shop, first: a } = t;
         const ask = (orderId: string) =>
           ledgerCorroborates(db, a.key, {
+            printedCards: [],
             vendorId: shop.id,
             orderId,
             orderedAt: "2026-03-10",
@@ -3013,7 +3023,7 @@ describe("Browser Companion guards", () => {
       const pageUrl = `https://${SHOP_HOST}/orders/view?id=5551777`;
       const canonicalUrl = `https://${SHOP_HOST}/orders/receipt-5551777`;
       // The page names no order number: the read has none either.
-      printedReceipts.set(canonicalUrl, { orderId: "", total: "17.00" });
+      printedReceipts.set(pageUrl, { orderId: "", total: "17.00" });
       const numberless = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         pageUrl,
@@ -3022,7 +3032,11 @@ describe("Browser Companion guards", () => {
         compactText: "Your order Synthetic gadget Total $17.00",
       });
       expect(numberless.status).toBe(200);
-      expect(numberless.body).toMatchObject({ stage: "needs_review" });
+      expect(numberless.body).toMatchObject({
+        stage: "needs_review",
+        entity: null,
+        reviewReasons: expect.arrayContaining(["missing_order_number"]),
+      });
       const [held] = await repositoryQueries(db)
         .select({ extraction: sourceOrderObservation.extraction })
         .from(sourceOrderObservation)
@@ -3065,12 +3079,12 @@ describe("Browser Companion guards", () => {
       ).toBeNull();
     });
 
-    it("holds an order with no number until the member books it", async () => {
+    it("holds an order with no number, which releasing it never books", async () => {
       const t = await setup();
       const { db, first: a } = t;
       await a.charge(18, "2026-02-01", "Synthetic shop");
       const pageUrl = `https://${SHOP_HOST}/account/orders/latest`;
-      extractedOverrides.set(pageUrl, {
+      const read: BrowserExtractedOrder = {
         ...mockOrder("", [
           {
             title: "Synthetic gadget",
@@ -3090,7 +3104,8 @@ describe("Browser Companion guards", () => {
         payments: [
           { tender: "card", label: "Card", amount: 18, cardLastFour: null },
         ],
-      });
+      };
+      extractedOverrides.set(pageUrl, read);
       const clip = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         pageUrl,
@@ -3100,17 +3115,16 @@ describe("Browser Companion guards", () => {
       expect(clip.body).toMatchObject({
         stage: "needs_review",
         entity: null,
-        reviewReasons: ["missing_order_number"],
+        reviewReasons: ["not_printed", "missing_order_number"],
       });
       const [held] = await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation);
-      await releaseHeldReceipt(db, ctx.actor, a.key, held!.id);
-      expect(
-        await repositoryQueries(db)
-          .select({ purchaseId: sourceOrderObservation.purchaseId })
-          .from(sourceOrderObservation),
-      ).toEqual([{ purchaseId: expect.any(String) }]);
+      expect(await releaseHeldReceipt(db, ctx.actor, a.key, held!.id)).toEqual({
+        released: true,
+        purchaseId: null,
+      });
+      expect(await repositoryQueries(db).$count(purchase)).toBe(0);
     });
 
     it("says so when a saved order's items were removed since", async () => {
@@ -3170,7 +3184,7 @@ describe("Browser Companion guards", () => {
           { id: "b1", text: "Synthetic gadget $12.00", groupId: "g1" },
           {
             id: "b2",
-            text: "Synthetic sku item $4.00 SKU-7201",
+            text: "Synthetic sku item $4.00 ITEM7201",
             groupId: "g2",
           },
           {
@@ -3210,7 +3224,7 @@ describe("Browser Companion guards", () => {
             unit: null,
             unitPrice: null,
             amount: 4,
-            sku: "SKU-7201",
+            sku: "ITEM7201",
             sourceBlockIds: ["b2"],
             productLinkId: null,
             imageId: null,
@@ -3257,6 +3271,7 @@ describe("Browser Companion guards", () => {
           lineKind: "principal",
           name,
           cost: 1200n,
+          trade: "other",
           date: "2026-04-02",
           costType: scenario === "service" ? "services" : "materials",
           purchaseId: order.id,
@@ -3381,6 +3396,7 @@ describe("Browser Companion guards", () => {
           lineKind: "principal",
           name: title,
           cost: 1200n,
+          trade: "other",
           date: "2026-04-02",
           costType: "materials",
           purchaseId: order.id,
@@ -3457,6 +3473,7 @@ describe("Browser Companion guards", () => {
           lineKind: "principal",
           name,
           cost,
+          trade: "other",
           date: "2026-04-02",
           costType: "materials",
           purchaseId: order.id,

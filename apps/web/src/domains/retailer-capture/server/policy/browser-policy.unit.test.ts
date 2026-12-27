@@ -7,14 +7,14 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 
 import { purchaseStateOf } from "../repo/purchase-state";
 import {
-  autoSettleDecision,
   conservationRefusal,
   orderFromJsonLd,
   pageConflictCues,
+  paidOtherwise,
+  settlementDoubts,
   tenderClean,
   isOnlyEstimated,
   withWholePayment,
-  type AutoSettleFacts,
 } from "./ai-receipt-extraction";
 import { etagMatches } from "./browser-policy";
 import {
@@ -281,41 +281,46 @@ describe("AI receipt gates", () => {
     );
   });
 
-  const clean: AutoSettleFacts = {
-    conservation: null,
-    refundPresent: false,
-    vendor: "resolved",
-    tenderClean: true,
-    corroboratedByLedger: true,
-    confidence: "high",
-    warnings: [],
-  };
+  const clean = { conservation: null, corroborated: true };
 
   it("settles only when every gate passes", () => {
-    expect(autoSettleDecision(clean)).toEqual({ settle: true, reasons: [] });
+    expect(settlementDoubts(order(), clean)).toEqual([]);
     expect(
-      autoSettleDecision({
+      settlementDoubts(order({ tender: "split_or_stored_value" }), {
         ...clean,
         conservation: "sum_mismatch",
-        vendor: "ambiguous",
-        tenderClean: false,
-      }).reasons,
-    ).toEqual(["sum_mismatch", "vendor_ambiguous", "ambiguous_tender"]);
+      }),
+    ).toEqual(["sum_mismatch", "ambiguous_tender"]);
+  });
+
+  it("lets the bank stand only for a payment that is not given at all", () => {
+    const paidBy = (patch: Partial<BrowserExtractedOrder>) =>
+      settlementDoubts(order(patch), { ...clean, mayLackPayment: true });
+    expect(paidBy({ payments: [] })).toEqual([]);
+    expect(settlementDoubts(order({ payments: [] }), clean)).toEqual([
+      "ambiguous_tender",
+    ]);
+    expect(paidBy({ payments: [], tender: "split_or_stored_value" })).toEqual([
+      "ambiguous_tender",
+    ]);
+    expect(paidBy({ payments: [unpriced({ label: "Gift card" })] })).toEqual([
+      "ambiguous_tender",
+    ]);
   });
 
   it("needs independent ledger corroboration, never a printed id alone", () => {
     expect(
-      autoSettleDecision({ ...clean, corroboratedByLedger: false }).reasons,
+      settlementDoubts(order(), { ...clean, corroborated: false }),
     ).toEqual(["uncorroborated"]);
+    expect(settlementDoubts(order({ confidence: "medium" }), clean)).toEqual([
+      "low_confidence",
+    ]);
     expect(
-      autoSettleDecision({ ...clean, confidence: "medium" }).reasons,
-    ).toEqual(["low_confidence"]);
-    expect(
-      autoSettleDecision({ ...clean, warnings: ["blurry total"] }).reasons,
+      settlementDoubts(order({ warnings: ["blurry total"] }), clean),
     ).toEqual(["extraction_warnings"]);
   });
 
-  it("reads a schema.org Order before any model call", () => {
+  it("reads what a schema.org Order states", () => {
     const tier1 = orderFromJsonLd([
       {
         "@context": "https://schema.org",
@@ -342,63 +347,86 @@ describe("AI receipt gates", () => {
         ],
       },
     ]);
-    expect(tier1).toMatchObject({
+    expect(tier1).toEqual({
       orderId: "SYN-2002",
       orderedAt: "2026-02-01",
+      merchantName: "Synthetic shop",
       total: 20,
       currency: "USD",
-      // No paymentMethod printed: the markup never proves one plain tender.
-      tender: "not_printed",
-      confidence: "high",
-      lines: [
-        { title: "Synthetic gadget", quantity: 2, amount: 20, sku: "G-1" },
-      ],
+      lines: [{ title: "Synthetic gadget", quantity: 2, amount: 20 }],
     });
     expect(orderFromJsonLd([{ "@type": "Product", name: "x" }])).toBeNull();
-    const unstated = orderFromJsonLd([
-      {
-        "@type": "Order",
-        orderNumber: "SYN-2003",
-        paymentMethod: "https://schema.org/CreditCard",
-        totalPaymentDue: { price: "10.00" },
-        acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
-      },
-    ]);
-    expect(unstated).toMatchObject({
+    // A currency or day the markup does not state is never assumed.
+    expect(
+      orderFromJsonLd([
+        {
+          "@type": "Order",
+          orderNumber: "SYN-2003",
+          paymentMethod: "https://schema.org/CreditCard",
+          totalPaymentDue: { price: "10.00" },
+          acceptedOffer: [{ itemOffered: { name: "x" } }],
+        },
+      ]),
+    ).toEqual({
+      orderId: "SYN-2003",
+      orderedAt: null,
+      merchantName: null,
       currency: null,
-      // A named method is a note, never a payment of the total.
-      tender: "not_printed",
-      payments: [],
+      total: 10,
+      lines: [{ title: "x", quantity: 1, amount: null }],
     });
-    expect(conservationRefusal(unstated!)).toBe("missing_currency");
   });
 });
 
-describe("Tier 1 lifecycle and bundle cues", () => {
-  it("never trusts a cancelled, returned or problem Order as high confidence", () => {
-    for (const status of [
-      "https://schema.org/OrderCancelled",
-      "OrderReturned",
-      { "@id": "https://schema.org/OrderProblem" },
-    ]) {
-      const tier1 = orderFromJsonLd([
-        {
-          "@type": "Order",
-          orderNumber: "SYN-3003",
-          orderDate: "2026-02-01",
-          orderStatus: status,
-          totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-          acceptedOffer: [{ price: "10.00", itemOffered: { name: "x" } }],
+describe("Tier 1 lifecycle and markup cues", () => {
+  it.each<[string, object, string[]]>([
+    ["a gift card", { paymentMethod: "GiftCard" }, ["page_conflict_cue"]],
+    [
+      "store credit",
+      { paymentMethod: { name: "Store credit" } },
+      ["page_conflict_cue"],
+    ],
+    ["a card named after rewards", { paymentMethod: "Visa Rewards" }, []],
+    ["rewards alone", { paymentMethod: "Rewards" }, ["page_conflict_cue"]],
+    [
+      "a cancelled item",
+      { orderedItem: { orderItemStatus: "https://schema.org/OrderCancelled" } },
+      ["order_status_ordercancelled"],
+    ],
+    [
+      "a refunded invoice",
+      { partOfInvoice: { paymentStatus: "Refunded" } },
+      ["order_status_refunded"],
+    ],
+    [
+      "a paid invoice of a shipped gift card",
+      {
+        orderedItem: {
+          name: "Synthetic gift card",
+          orderItemStatus: "Shipped",
         },
-      ])!;
-      expect(tier1.confidence).toBe("medium");
-      expect(tier1.warnings).toHaveLength(1);
-    }
+        partOfInvoice: { paymentStatus: "PaymentComplete" },
+      },
+      [],
+    ],
+  ])("reads %s in the markup", (_, order, cues) => {
     expect(
-      pageConflictCues({
-        jsonLd: [{ "@type": "Order", orderStatus: "OrderCancelled" }],
-      }),
-    ).toEqual(["order_status_ordercancelled"]);
+      pageConflictCues({ jsonLd: [{ "@type": "Order", ...order }] }),
+    ).toEqual(cues);
+  });
+
+  it("holds a cancelled, returned or problem Order, or two of them", () => {
+    for (const [orderStatus, cue] of [
+      ["https://schema.org/OrderCancelled", "order_status_ordercancelled"],
+      ["OrderReturned", "order_status_orderreturned"],
+      [
+        { "@id": "https://schema.org/OrderProblem" },
+        "order_status_orderproblem",
+      ],
+    ])
+      expect(
+        pageConflictCues({ jsonLd: [{ "@type": "Order", orderStatus }] }),
+      ).toEqual([cue]);
     // Order matching drops a printed label; counting a page's orders must not.
     expect(
       pageConflictCues({
@@ -410,13 +438,6 @@ describe("Tier 1 lifecycle and bundle cues", () => {
     ).toEqual(["order_identity_conflict"]);
     expect(
       pageConflictCues({
-        compactText: "Order total $10.00",
-        tables: [{ rows: [["Gift card", "-$5.00"]] }],
-      }),
-    ).toEqual(["page_conflict_cue"]);
-    expect(
-      pageConflictCues({
-        compactText: "Order total $10.00",
         jsonLd: [{ "@type": "Order", orderStatus: "OrderDelivered" }],
       }),
     ).toEqual([]);
@@ -877,16 +898,54 @@ describe("payment and refund gates", () => {
 
   it("holds an order that carries a refund", () => {
     expect(
-      autoSettleDecision({
-        conservation: null,
-        vendor: "resolved",
-        tenderClean: true,
-        corroboratedByLedger: true,
-        confidence: "high",
-        warnings: [],
-        refundPresent: true,
-      }).reasons,
+      settlementDoubts(
+        order({
+          refunds: [
+            {
+              label: "Refund",
+              amount: 2,
+              toStoredValue: false,
+              reference: null,
+              creditedAt: null,
+            },
+          ],
+        }),
+        { conservation: null, corroborated: true, paidInFull: true },
+      ),
     ).toContain("refund_present");
+  });
+
+  // Both readings call each of these one card payment of the whole total.
+  const labelled = (label: string, cardLastFour: string | null = "4242") =>
+    order({
+      payments: [{ tender: "card", label, amount: 12.5, cardLastFour }],
+    });
+  it.each<[string, string | null, boolean]>([
+    ["Rewards Visa ending in 4242", "4242", true],
+    ["Visa Check Card ending in 4242", "4242", true],
+    // Without a card number, the words are all that shows other money.
+    ["Rewards", null, false],
+    ["Rewards ending in 4242", "4242", false],
+    ["Rewards Visa ending in 1234", "4242", false],
+    ["Check", null, false],
+    ["Gift card ending in 4242", "4242", false],
+    ["Rewards gift card ending in 4242", "4242", false],
+    ["Cash", "4242", false],
+    ["Points ending in 4242", "4242", false],
+    ["Store credit ending in 4242", "4242", false],
+    ["Split payment, Visa ending in 4242", "4242", false],
+    ["Refund to Rewards Visa ending in 4242", "4242", false],
+  ])("reads the label %j with the card %j as one card: %j", (...given) => {
+    const [label, ending, isCard] = given;
+    // Not even a final charge of the whole total clears another tender.
+    for (const paidInFull of [false, true])
+      expect(tenderClean(labelled(label, ending), paidInFull)).toBe(isCard);
+  });
+
+  it("asks of a linked mail's card label what a page's is asked", () => {
+    expect(paidOtherwise(labelled("Rewards Visa ending in 4242"))).toBe(false);
+    expect(paidOtherwise(labelled("Rewards", null))).toBe(true);
+    expect(paidOtherwise(labelled("Gift card ending in 4242"))).toBe(true);
   });
 });
 

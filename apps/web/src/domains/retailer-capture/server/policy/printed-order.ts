@@ -7,7 +7,7 @@ import {
   type ItemizedOrderClaim,
   type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
-import { escapeRegExp, groupBy } from "es-toolkit";
+import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -22,8 +22,8 @@ import {
   claimAsExtraction,
   conservationRefusal,
   includedDiscount,
-  jsonLdConflicts,
   jsonLdOrderIds,
+  type MarkupOrder,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
@@ -406,28 +406,7 @@ export function provenCard(
 /** Words just before a date that make it the order's day, or another day. */
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
-  /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
-/** A labelled size, color or option printed under an item's name. */
-const VARIANT_LINE =
-  /^(?:size|colou?r|style|variant|option|material|pack)\s*:/u;
-/** The words store charges are named with. An item's name has others. */
-const CHARGE_WORDS = new Set(
-  "shipping handling delivery standard express ground free sales tax taxes estimated state local county city fee fees service discount discounts savings promo promotion coupon tip gratuity and".split(
-    " ",
-  ),
-);
-
-const REFUND_POLICY =
-  /\bif\b[^.]*\bfor a (?:full |partial )?refund\b|\b(?:must|can|may|should) (?:not )?be (?:returned|refunded|cancell?ed)\b|^\s*(?:(?:full|partial) )?(?:refunds|cancellations) (?:are|may be) (?:only )?(?:available|accepted|offered) (?:where|if)\b(?!.*(?:refund|cancell?(?:ed|ation)|return|credit))/iu;
-const REFUND_EVENT =
-  /\b(?:was|were|has|have|had|been|being|is|are|will be|we)\s+(?:\w+\s+){0,2}(?:refunded|cancell?ed|returned)\b|\b(?:your|the|this|partial)\s+refund\b|\brefund(?:ed)?\s*(?:total|issued|processed|amount|date|of|on|:|\$)|[$]\s?\d/iu;
-/** Drop a sentence of store terms, unless it says something was refunded. */
-const withoutRefundPolicy = (text: string) =>
-  text.replace(/[^.!?\n]+[.!?]?/gu, (sentence) =>
-    REFUND_POLICY.test(sentence) && !REFUND_EVENT.test(sentence)
-      ? " "
-      : sentence,
-  );
+  /\b(?:charged\b|deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
 
 /** The page's order markup, empty when it has none. */
 function documents(summary: string | undefined): unknown[] {
@@ -491,70 +470,22 @@ export const timesPrinted = (page: BrowserCommandObservation, total: number) =>
     ),
   );
 
-/** Plain nouns and nothing else, as in "Store Credit & Refunds". */
-const MENU_ENTRY =
-  /^(?=.*\b(?:refunds|returns|orders)\b)(?:(?:^|,? (?:&|and) |, )(?:store credits?|gift cards?|refunds|returns|rewards|orders)){2,}$/u;
-/** A button to ask for a refund. An amount or a progress word on the next line
- * means that someone did ask. */
-const REFUND_BUTTON = /^request (?:an? )?(?:item )?refund$/u;
-const REFUND_STATE =
-  /\d|\b(?:requested|submitted|received|pending|processing|progress|review|approved|accepted|denied|declined|sent|completed?|done)\b/u;
 /** What a mail or page about an order taken back, or paid otherwise, is named. */
 const UNDONE_TITLE =
   /\b(?:cancel|refund|return)|\bcredit (?:memo|issued)\b|store\s?credit|gift\s?card/iu;
-/** Refuse a page that says more than a plain paid order, menu entries aside:
- * a link, or a line with nothing under it. Capture drops some links. Once one
- * final charge paid the whole order, only its title and markup count: a mail
- * about a refund can print that same total. `tenderClean` still refuses what
- * either reading takes for a refund or for other money. */
-function refuseCues(page: BrowserCommandObservation, paidWhole: boolean) {
-  const jsonLd = documents(page.jsonLdSummary);
-  const { title } = page;
-  const isUndone = paidWhole && UNDONE_TITLE.test(title);
-  if (paidWhole && !isUndone && !pageConflictCues({ title, jsonLd }).length)
-    return;
-  const isMenu = (line: string, next?: string, afterNext = "") => {
-    const own = page.links.filter(({ label }) => words(label) === words(line));
-    const isLast = next === undefined ? !page.truncated : next.trim() === "---";
-    return (
-      MENU_ENTRY.test(words(line)) &&
-      (own.length > 0 || (isLast && !printedAmounts(afterNext).size)) &&
-      own.every(({ href }) => /^\w+:\/\/[^/]+[^?\d]*$/u.test(href)) &&
-      !printedAmounts(next ?? "").size
-    );
-  };
-  const body = page.text.split("\n").filter((line) => line.trim());
-  const isButton = (line: string, next = "") =>
-    REFUND_BUTTON.test(words(line)) && !REFUND_STATE.test(words(next));
-  const text = body
-    .filter(
-      (line, at) =>
-        !isMenu(line, body[at + 1], body[at + 2]) &&
-        !isButton(line, body[at + 1]),
-    )
-    .join("\n");
-  const printed = [
-    ...printedLines({ ...page, text }),
-    ...(page.collapsedItems ?? []),
-  ].join("\n");
-  const cues = pageConflictCues({
-    compactText: withoutRefundPolicy(printed),
-    tables: page.tables,
-    jsonLd,
-  });
-  // The shared cues need a word's end. A page can glue the card's code to it.
-  if (
-    isUndone ||
-    cues.length ||
-    /\bgift\s?card(?!s)|\bstore\s?credit/iu.test(printed)
-  )
+/** Refuse an order that a page's own markup calls cancelled, returned, one of
+ * several or paid in parts. What a page's words mean, both readers answer. */
+function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
+  const jsonLd = documents(jsonLdSummary);
+  if (pageConflictCues({ jsonLd }).length)
     refuse(
       "order_unclear",
-      "A page of this order mentions a refund, cancellation, stored value or split payment.",
+      "The markup of a page of this order says that it does not stand as one paid order.",
     );
+  return jsonLd;
 }
 
-export const orderIdsIn = (text: string) =>
+const orderIdsIn = (text: string) =>
   [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
     /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
   );
@@ -594,6 +525,38 @@ function partAbout(page: BrowserCommandObservation, key: string) {
     jsonLdSummary: undefined,
   };
 }
+
+/** All that a page says. Its headings and folded rows can be missing from its
+ * text. */
+const wholeText = ({
+  text,
+  headings,
+  collapsedItems = [],
+}: BrowserCommandObservation) => {
+  const own = new Set(text.split("\n").map(words));
+  const rest = [...headings, ...collapsedItems];
+  return [text, ...rest.filter((line) => !own.has(words(line)))].join("\n");
+};
+const forReader = (page: BrowserCommandObservation) => ({
+  title: page.title,
+  compactText: wholeText(page),
+  tables: page.tables,
+});
+/** What the second reader is shown: the cited page, and what each other page
+ * the Run read says of the same order. */
+export const pagesForReader = (
+  page: BrowserCommandObservation,
+  pages: readonly BrowserCommandObservation[],
+  orderId: string,
+) => {
+  const parts = pages.flatMap(
+    (other) => partAbout(other, normalizeOrderKey(orderId)) ?? [],
+  );
+  const [own, ...others] = uniqBy([page, ...parts].map(forReader), (part) =>
+    JSON.stringify(part),
+  );
+  return { own: own!, others };
+};
 
 /** A weight beside its price per weight. */
 const WEIGHED =
@@ -792,8 +755,6 @@ export function checkStoredPage(
   order: ItemizedOrderClaim,
   /** Every page the Run read. One of this order can say what this one omits. */
   pages: readonly BrowserCommandObservation[] = [],
-  /** Whether one final charge is all that was paid, and is this total. */
-  paidWhole = false,
 ): PageFacts {
   if (
     page.challenge.detected ||
@@ -805,13 +766,46 @@ export function checkStoredPage(
       "page_unusable",
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
-  const jsonLd = documents(page.jsonLdSummary);
-  const orderId = order.orderId ?? missing("orderId", "an order number");
-  const key = normalizeOrderKey(orderId);
-  refuseCues(page, paidWhole);
+  checkAnswers(order.answers, "The claim");
+  if (order.orderId === null) missing("orderId", "an order number");
+  return checkPrintedOrder(page, order, pages);
+}
+
+/** Whether a page's complete order markup states another currency, total or
+ * count of items than a claim. Markup that leaves any part out proves nothing
+ * here. Its order numbers and statuses are refused before, complete or not. */
+function contradictsMarkup(
+  markup: MarkupOrder | null,
+  { currency, total, lines }: BrowserExtractedOrder,
+) {
+  if (
+    !markup?.orderId ||
+    !markup.orderedAt ||
+    markup.total === null ||
+    !markup.lines.length ||
+    markup.lines.some(({ amount }) => amount === null)
+  )
+    return false;
+  return (
+    (!!markup.currency && !!currency && markup.currency !== currency) ||
+    (total !== null && toCents(markup.total) !== toCents(total)) ||
+    (lines.length > 0 && markup.lines.length !== lines.length)
+  );
+}
+
+/** A refused claim can be kept for review only if the page prints it. One
+ * without an order number can be only if the page names no order either. */
+export function checkPrintedOrder(
+  page: BrowserCommandObservation,
+  order: ItemizedOrderClaim,
+  pages: readonly BrowserCommandObservation[] = [],
+): PageFacts {
+  const { orderId } = order;
+  const key = normalizeOrderKey(orderId ?? "");
+  const jsonLd = refuseMarkup(page);
   for (const other of pages) {
     const part = partAbout(other, key);
-    if (part) refuseCues(part, paidWhole);
+    if (part) refuseMarkup(part);
   }
   const lines = printedLines(page);
   const text = lines.join(" ");
@@ -824,16 +818,29 @@ export function checkStoredPage(
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");
-  const markup = orderFromJsonLd(jsonLd);
-  if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
+  if (contradictsMarkup(orderFromJsonLd(jsonLd), claimAsExtraction(order)))
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!printsNumber(text, orderId)) missing("orderId", "this order number");
+  if (orderId !== null && !printsNumber(text, orderId))
+    missing("orderId", "this order number");
   checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
   needsAmounts(amounts, "total", order.total);
   needsAmounts(amounts, "subtotal", order.subtotal);
   needsAmounts(amounts, "payments", ...order.payments.map((one) => one.amount));
+  // A charge and its reversal can print the very same amount and card.
+  // Count distinct rows before the sets of amounts and card endings lose that.
+  const cardRows = new Set(
+    lines.filter(
+      (line) => amountsIn(line).length && cardEndingsIn(line).length,
+    ),
+  );
+  if (cardRows.size > Math.max(1, order.payments.length))
+    refuse(
+      "order_unclear",
+      "The page shows additional card amounts.",
+      "payments",
+    );
   // Titles and, after each, what the page prints up to the next one.
   const rows = lines
     .join("\n")
@@ -893,7 +900,7 @@ export function checkStoredPage(
 }
 
 const QUESTIONS = {
-  isReceipt: "whether the mail shows one whole purchase",
+  isReceipt: "whether this shows one whole purchase and the day it was made",
   stands: "whether nothing was cancelled, refunded or paid otherwise",
   listsEveryItem: "whether it lists every item with a price of its own",
 } satisfies Record<keyof ReceiptAnswers, string>;
@@ -901,17 +908,13 @@ const QUESTIONS = {
 export const isAllYes = (answers: ReceiptAnswers | undefined) =>
   !!answers && Object.values(answers).every((answer) => answer === "yes");
 
-/** Refuse unless this reader of a mail says yes to every question. */
+/** Refuse unless this reader says yes to every question. */
 export function checkAnswers(
   answers: ReceiptAnswers | undefined,
   reader: string,
 ) {
   if (!answers)
-    return refuse(
-      "not_printed",
-      "The claim of a receipt mail needs its `answers`.",
-      "answers",
-    );
+    return refuse("not_printed", `${reader} gives no \`answers\`.`, "answers");
   for (const key of receiptAnswers.keyof().options)
     if (answers[key] !== "yes")
       refuse(
@@ -938,7 +941,6 @@ export function checkReceiptMail(
   if (page.truncated)
     refuse("page_unusable", "The stored mail is empty or cut short.");
   checkAnswers(order.answers, "The claim");
-  refuseCues(page, true);
   const lines = printedLines(page);
   const text = lines.join(" ");
   if (order.orderId !== null && !printsNumber(text, order.orderId))
@@ -968,6 +970,10 @@ export function checkReceiptMail(
 }
 
 /**
+ * Refuse a day that the page prints only as another event's, such as a shipment.
+ * No charge can settle that, as it proves an amount and not when an order was
+ * placed. What a day without such a label means, both readers answer.
+ *
  * True when the page prints the claimed day as the order's, without a year.
  * The claim is then the latest such day before the page was read, and needs
  * the bank's support. A printed order year always wins.
@@ -981,23 +987,28 @@ export function claimedDayIsInferred(
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
     [...plain.matchAll(pattern)].map((match) => {
-      // The nearest line that names a day, so a heading above says nothing.
+      // A preceding amount or quantity may belong to the same label.
+      // A new labelled field starts its own event, even on a flattened row.
       const label =
         plain
           .slice(Math.max(0, match.index - 40), match.index)
-          .split(/\d/u)
+          .split(FULL_DATE)
           .at(-1)!
-          .split("\n")
+          .split(MONTH_DAY)
+          .at(-1)!
+          .split(/[\n|]|(?=\border (?:placed|date)\b)/u)
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
       const day = normalizeExtractedDate(`${match[0]}${year}`) ?? "";
       return {
         day,
         isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+        isOtherDay: OTHER_DAY.test(label),
       };
     });
   const dated = days(FULL_DATE);
-  if (dated.some(({ day }) => day === orderedAt)) return false;
+  if (dated.some(({ day, isOtherDay }) => day === orderedAt && !isOtherDay))
+    return false;
   const yearless = days(MONTH_DAY, " 2000");
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
@@ -1005,7 +1016,8 @@ export function claimedDayIsInferred(
   if (
     dated.some(
       ({ day, isOrderDay }) =>
-        isOrderDay || day?.slice(5) === monthDay.join("-"),
+        isOrderDay ||
+        (day !== orderedAt && day?.slice(5) === monthDay.join("-")),
     ) ||
     !yearless.some(
       ({ day, isOrderDay }) =>
@@ -1014,7 +1026,7 @@ export function claimedDayIsInferred(
     orderedAt > readOn ||
     `${Number(year) + 1}-${monthDay.join("-")}` <= readOn
   )
-    missing("orderedAt", "this order date");
+    missing("orderedAt", "this day as the one the order was placed");
   return true;
 }
 
@@ -1034,48 +1046,24 @@ function sameEntries<T>(
   );
 }
 
-/**
- * One reading may add the variant the page prints on the line under the item's
- * name. That line must label the variant: "Color: Navy" may follow the shirt,
- * but "Mug" above "Warmer / Coaster" is not the "Mug Warmer / Coaster".
- */
-function sameTitle(lines: readonly string[], left: string, right: string) {
-  const [short, long] = [tokens(left), tokens(right)].toSorted(
-    (a, b) => a.length - b.length,
-  );
-  if (!short) return false;
-  return (
-    short === long ||
-    lines.some(
-      (line, index) =>
-        tokens(line) === short &&
-        VARIANT_LINE.test(lines[index + 1] ?? "") &&
-        tokens(`${line} ${lines[index + 1]}`) === long,
-    )
-  );
-}
-
 /** Whether a line only repeats the opening words of another. */
 const opens = (line: string, first: string) =>
   `${first} `.startsWith(`${line} `);
-/**
- * Both labels name one charge. They may differ only in the words of a charge:
- * "Shipping" is "Shipping & handling", and is not "Shipping boxes".
- */
-const sameCharge = (left: string, right: string) => {
+/** Both labels name one charge when one has every word of the other, as
+ * "Shipping" and "Shipping & handling". An item's name is no charge's. */
+const sameCharge = (
+  left: string,
+  right: string,
+  items: readonly { title: string }[],
+) => {
   const [a, b] = [tokens(left), tokens(right)];
   if (a === b) return a !== "";
-  const [named, others] = [a.split(" "), b.split(" ")];
-  return (
-    // A state's code is a charge's word too: "CA sales tax".
-    [...named, ...others].every(
-      (word) => CHARGE_WORDS.has(word) || /^[a-z]{2}$/u.test(word),
-    ) &&
-    named.some(
-      (word) =>
-        word !== "and" && CHARGE_WORDS.has(word) && others.includes(word),
-    )
+  if (!a || !b || items.some(({ title }) => [a, b].includes(tokens(title))))
+    return false;
+  const [few, many] = [a.split(" "), b.split(" ")].toSorted(
+    (one, other) => one.length - other.length,
   );
+  return few!.every((word) => many!.includes(word));
 };
 
 type Line = BrowserExtractedOrder["lines"][number];
@@ -1280,7 +1268,7 @@ export function checkSameMoney(
 export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
-  { lines, cardEndings }: PageFacts,
+  { cardEndings }: PageFacts,
 ): boolean {
   agree("orderId", sameOrderId(claimed.orderId, read.orderId));
   const day = normalizeExtractedDate(read.orderedAt)?.slice(0, 10);
@@ -1294,7 +1282,7 @@ export function checkReadingsAgree(
       sameCents(claimed.subtotal, read.subtotal),
   );
   const isSame = (left: Line, right: Line) =>
-    sameTitle(lines, left.title, right.title);
+    tokens(left.title) !== "" && tokens(left.title) === tokens(right.title);
   const unpaired = (own: readonly Line[], others: readonly Line[]) =>
     own.filter((line) => !others.some((other) => isSame(line, other)));
   const ownTitles = unpaired(claimed.lines, read.lines);
@@ -1355,7 +1343,10 @@ export function checkReadingsAgree(
       charged(read),
       (left, right) =>
         left.kind === right.kind &&
-        sameCharge(left.label, right.label) &&
+        sameCharge(left.label, right.label, [
+          ...claimed.lines,
+          ...read.lines,
+        ]) &&
         sameCents(left.amount, right.amount),
     ),
   );

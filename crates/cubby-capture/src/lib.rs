@@ -7,17 +7,14 @@
 //!
 //! - [`redact`]: strict percent-decoding and URL sanitizing;
 //! - [`order_id`]: order-number keys and labeled order-number extraction;
-//! - [`classify`]: page inspection (kind, ranked order ids, lines, total) and
-//!   settlement cues;
-//! - [`fingerprint`]: the deterministic receipt fingerprint;
+//! - [`classify`]: page inspection (kind, ranked order ids, lines, total);
 //! - [`jsonld`]: the JSON-LD allowlist.
 //!
 //! The semantics follow the extension's JavaScript exactly, including
 //! JavaScript's ASCII `\d`/`\w`/`\b`, its whitespace set, its UTF-16 string
-//! lengths and its `JSON.stringify` number format (see [`js`]).
+//! lengths and its number format (see [`js`]).
 
 pub mod classify;
-pub mod fingerprint;
 pub mod js;
 pub mod jsonld;
 pub mod order_id;
@@ -27,10 +24,9 @@ pub mod redact;
 mod wasm;
 
 pub use classify::{
-    BundleOrderRow, BundlePassiveContext, BundleTable, ItemGroupFact, PageBundle, PageInspection,
-    PassiveDecision, QueryOrderId, SettlementCues, detect_settlement_cues, inspect_page_bundle,
+    BundleOrderRow, BundlePassiveContext, BundleTable, PageBundle, PageInspection, PassiveDecision,
+    QueryOrderId, inspect_page_bundle,
 };
-pub use fingerprint::{FingerprintInput, receipt_fingerprint};
 pub use jsonld::{JsonLdSchema, json_ld_schema, scrub_json_ld};
 pub use order_id::{extract_order_numbers, normalize_order_key, plausible_order_id};
 pub use redact::{decode_strict, sanitize_url, secret_value};
@@ -72,17 +68,6 @@ impl StaticRegex {
             None => std::borrow::Cow::Borrowed(haystack),
         }
     }
-
-    pub(crate) fn replace_all<'h>(
-        &self,
-        haystack: &'h str,
-        rep: &str,
-    ) -> std::borrow::Cow<'h, str> {
-        match &self.0 {
-            Some(re) => re.replace_all(haystack, rep),
-            None => std::borrow::Cow::Borrowed(haystack),
-        }
-    }
 }
 
 /// Compiles a constant pattern into a non-panicking [`StaticRegex`].
@@ -106,13 +91,9 @@ mod pattern_tests {
     fn all_patterns_compile() {
         for source in [
             crate::order_id::ORDER_LABEL_SOURCE.as_str(),
-            crate::classify::STATUS_CUE_SOURCE,
-            crate::classify::BOILERPLATE_CONFLICT_SOURCE,
-            crate::classify::PAGE_CONFLICT_SOURCE,
             crate::classify::TOTAL_LINE_SOURCE.as_str(),
             crate::classify::TOTAL_LABEL_ONLY_SOURCE,
             crate::classify::MONEY_ONLY_SOURCE,
-            crate::classify::RELATIVE_TIME_SOURCE,
         ] {
             assert!(regex::Regex::new(source).is_ok(), "{source}");
         }

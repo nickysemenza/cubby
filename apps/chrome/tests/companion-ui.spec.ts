@@ -1,4 +1,8 @@
 import {
+  browserClipOut,
+  type BrowserRunStatusOut,
+} from "@cubby/schemas/browser-companion";
+import {
   knownIndexHash,
   normalizeKnownUrl,
 } from "@cubby/schemas/values/browser-domains";
@@ -12,6 +16,7 @@ import {
   ORDER_URL,
   popupFor,
   quiet,
+  storedActivity,
   visit,
   type Harness,
 } from "./harness.ts";
@@ -703,6 +708,219 @@ test("a disabled browser opens no address", async () => {
         OTHER_URL,
       ),
     ).toBe(false);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("browserClipOut accepts optional runShortcode and validates it with the run shortcode schema", () => {
+  const base = {
+    destination: "order" as const,
+    intent: "save" as const,
+    stage: "captured" as const,
+    entity: null,
+    preview: { summary: "Evidence accepted for Pi." },
+    attachedMedia: [],
+    reviewReasons: [],
+    deduped: false,
+    enrichment: null,
+  };
+  expect(browserClipOut.safeParse(base).success).toBe(true);
+  expect(
+    browserClipOut.safeParse({ ...base, runShortcode: "RUN-SYN55" }).success,
+  ).toBe(true);
+  expect(
+    browserClipOut.safeParse({ ...base, runShortcode: "not-a-run" }).success,
+  ).toBe(false);
+});
+
+test("a pending Pi order clip tracks Run status on its page without claiming saved and refreshes when done", async () => {
+  const harness = await launch("consented");
+  try {
+    const manualOrderUrl = "https://shop.example/orders/9012";
+    await harness.serve(
+      manualOrderUrl,
+      "<title>Order #SYN-9012 - Example Shop</title><h1>Order #SYN-9012</h1><p>Total $40.10</p>",
+    );
+    await harness.serve(
+      OTHER_URL,
+      "<title>Synthetic reading list</title><h1>Reading list</h1>",
+    );
+    const popup = await connect(harness);
+    const panel = await panelFor(harness);
+    const order = await visit(harness, manualOrderUrl);
+    await popupFor(popup, order);
+    await expect(popup.locator("#answer-title")).toHaveText("Not in Cubby yet");
+
+    const runShortcode = "RUN-SYN55" as BrowserRunStatusOut["runShortcode"];
+    const runStatus: BrowserRunStatusOut = {
+      runShortcode,
+      status: "running",
+      stage: "Reading order evidence",
+      summary: "Reading saved order evidence.",
+      steps: [],
+      pendingIntervention: null,
+      runUrl: `/runs/${runShortcode}`,
+    };
+    harness.mock.runStatuses.set(runShortcode, runStatus);
+    harness.mock.clipAnswers.push({
+      stage: "captured",
+      entity: null,
+      runShortcode,
+      preview: { summary: "Evidence saved; Pi is reading this order." },
+    });
+
+    await popup.getByRole("button", { name: "Save order" }).click();
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
+    );
+    await expect(popup.locator("#answer-facts")).toContainText(
+      "Reading saved order evidence.",
+    );
+    await expect(popup.locator("#answer-link")).toHaveAttribute(
+      "href",
+      `${harness.mock.origin}/runs/${runShortcode}`,
+    );
+    await expect(popup.locator("#answer")).not.toContainText("Itemized");
+    await expect(popup.locator("#answer")).not.toContainText("Saved to Cubby");
+    expect(await storedActivity(harness)).toHaveLength(0);
+
+    // Session storage keeps no raw order URL or order number.
+    const activeRuns = await harness.worker.evaluate(
+      async () =>
+        ((await chrome.storage.session.get("activeRuns")).activeRuns ??
+          []) as Record<string, unknown>[],
+    );
+    expect(activeRuns).toHaveLength(1);
+    expect(activeRuns[0]).toMatchObject({
+      runShortcode,
+      runUrl: `/runs/${runShortcode}`,
+    });
+    expect(activeRuns[0]).not.toHaveProperty("passiveFingerprint");
+    expect(JSON.stringify(activeRuns[0])).not.toContain(manualOrderUrl);
+    expect(JSON.stringify(activeRuns[0]?.["clipScope"])).not.toContain(
+      "SYN-9012",
+    );
+
+    // An unrelated unmatched page never matches a pending clip Run whose entity is null.
+    await popupFor(popup, await visit(harness, OTHER_URL));
+    await expect(popup.locator("#answer-title")).toHaveText("Not in Cubby yet");
+    await expect(popup.locator("#latest-activity")).toContainText(
+      "Last: Working",
+    );
+
+    // Returning to the order page shows the active Run again and refreshes on completion.
+    await popupFor(popup, order);
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
+    );
+    await expect(panel.locator("#captures")).toContainText("Working");
+    harness.mock.contexts.set(manualOrderUrl, {
+      purchase: {
+        ...purchase,
+        stage: "settled",
+        openGapCount: 0,
+        unlinkedItemCount: 0,
+        recommendedAction: "view",
+      },
+    });
+    runStatus.status = "completed";
+    runStatus.stage = "completed";
+    runStatus.summary = "Saved 2 items.";
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "This order is complete",
+    );
+    await expect(popup.locator("#answer-note")).toContainText("Saved 2 items.");
+    await expect(popup.locator("#answer-note a")).toHaveAttribute(
+      "href",
+      `${harness.mock.origin}/runs/${runShortcode}`,
+    );
+    const pollsAtCompletion = harness.mock.callsTo(
+      `runs/${runShortcode}`,
+    ).length;
+    await quiet(3_000);
+    expect(harness.mock.callsTo(`runs/${runShortcode}`).length).toBe(
+      pollsAtCompletion,
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a cancelled pending Pi order clip restores retry without marking saved", async () => {
+  const harness = await launch("consented");
+  try {
+    const manualOrderUrl = "https://shop.example/orders/9013";
+    await harness.serve(
+      manualOrderUrl,
+      "<title>Order #SYN-9013 - Example Shop</title><h1>Order #SYN-9013</h1><p>Total $28.50</p>",
+    );
+    const popup = await connect(harness);
+    const order = await visit(harness, manualOrderUrl);
+    await popupFor(popup, order);
+
+    const firstRun = "RUN-SYN56" as BrowserRunStatusOut["runShortcode"];
+    const firstStatus: BrowserRunStatusOut = {
+      runShortcode: firstRun,
+      status: "running",
+      stage: "Reading order evidence",
+      summary: null,
+      steps: [],
+      pendingIntervention: null,
+      runUrl: `/runs/${firstRun}`,
+    };
+    harness.mock.runStatuses.set(firstRun, firstStatus);
+    harness.mock.clipAnswers.push({
+      stage: "captured",
+      entity: null,
+      runShortcode: firstRun,
+      preview: { summary: "Evidence accepted." },
+    });
+
+    await popup.getByRole("button", { name: "Save order" }).click();
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
+    );
+
+    firstStatus.status = "cancelled";
+    firstStatus.stage = "cancelled";
+    firstStatus.summary = "Stopped before saving.";
+
+    await expect(popup.locator("#answer-title")).toHaveText("Not in Cubby yet");
+    await expect(popup.locator("#answer-note")).toContainText(
+      "Cubby couldn’t finish this. Stopped before saving.",
+    );
+    await expect(
+      popup.getByRole("button", { name: "Save order" }),
+    ).toBeVisible();
+    expect(await storedActivity(harness)).toHaveLength(0);
+
+    // Retrying enqueues a fresh Run and switches back to working state.
+    const secondRun = "RUN-SYN57" as BrowserRunStatusOut["runShortcode"];
+    harness.mock.runStatuses.set(secondRun, {
+      runShortcode: secondRun,
+      status: "running",
+      stage: "Reading order evidence",
+      summary: "Retrying order evidence.",
+      steps: [],
+      pendingIntervention: null,
+      runUrl: `/runs/${secondRun}`,
+    });
+    harness.mock.clipAnswers.push({
+      stage: "captured",
+      entity: null,
+      runShortcode: secondRun,
+      preview: { summary: "Evidence accepted." },
+    });
+    await popup.getByRole("button", { name: "Save order" }).click();
+    await expect(popup.locator("#answer-title")).toHaveText(
+      "Cubby is working on this",
+    );
+    await expect(popup.locator("#answer-link")).toHaveAttribute(
+      "href",
+      `${harness.mock.origin}/runs/${secondRun}`,
+    );
+    expect(harness.mock.clips).toHaveLength(2);
   } finally {
     await harness.cleanup();
   }

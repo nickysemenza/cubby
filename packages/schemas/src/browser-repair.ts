@@ -40,6 +40,8 @@ export const ACCOUNT_RECONCILIATION_PAGE_LIMIT = 64;
 export const ORDER_SEARCH_PAGE_LIMIT = 5;
 /** Listings a Run Cubby started by itself may open for a photo. */
 export const UNATTENDED_LISTING_LIMIT = 3;
+/** Charges one saved billing page may name. */
+export const SAVED_PAGE_TARGET_LIMIT = 30;
 /** The bank may record an order some days late, and never early. */
 export const PROOF_LAG_DAYS = 7;
 export const browserPageLimit = (scope: {
@@ -155,6 +157,11 @@ export const browserCommandObservation = z.object({
   jsonLdSummary: z.string().max(8_000).optional(),
   /** Untrusted mounted item cards. Separate from visible text and links. */
   collapsedItems: z.array(z.string().min(1).max(600)).max(100).optional(),
+  /** Per collapsedItems row. These refs have no visible text offset. */
+  collapsedRefs: z
+    .array(z.array(z.string().min(1).max(32)).max(24))
+    .max(100)
+    .optional(),
   links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
   images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),
   /** Rendered order in text, including repeated photos. Never grants navigation. */
@@ -162,6 +169,8 @@ export const browserCommandObservation = z.object({
     .array(
       z.object({
         offset: z.int().min(0).max(BROWSER_COMMAND_MAX_TEXT_CHARS),
+        /** Exclusive end of the original DOM block on saved order pages. */
+        end: z.int().positive().max(BROWSER_COMMAND_MAX_TEXT_CHARS).optional(),
         ref: z.string().min(1).max(32),
       }),
     )
@@ -705,6 +714,45 @@ export const orderSearch = z.object({
 });
 export type OrderSearch = z.infer<typeof orderSearch>;
 
+/**
+ * One page a member's browser already saved, and all a Run may do with it: the
+ * Run opens no page and asks nobody. Only the server writes this input.
+ * `startPurchaseRepairInput` has no such target, so neither a member nor a
+ * model can name an authority or a target here.
+ */
+const savedPageRunInput = z
+  .object({
+    kind: z.literal("purchase_repair"),
+    targetKind: z.literal("saved_page"),
+    mode: z.literal("repair"),
+    page: z.enum(["order", "billing"]),
+    /** `passive`: Capture saved the page by itself. It never overrides an undo
+     * or a hold, and is no unattended Run either: nothing was navigated. */
+    authority: z.enum(["member", "passive"]),
+    /** Only links and photos of an already itemized order may change. */
+    enrichOnly: z.literal(true).optional(),
+    /** What was saved. A second delivery of it joins the same Run. */
+    fingerprint: z.hash("sha256"),
+    vendorId: z.uuid(),
+    vendorName: z.string().trim().min(1).max(240),
+    /** Null while the member has no account at the store, or several. */
+    vendorAccountId: z.uuid().nullable(),
+    /** The only Purchases it may change: a billing page's charges, or the one
+     * Purchase a member saved an order page for. */
+    targets: z
+      .array(z.object({ purchaseId: z.uuid(), purchaseShortcode }))
+      .max(SAVED_PAGE_TARGET_LIMIT),
+    initialUrl: z.url().max(2_048),
+    allowedOrigins: z.array(z.string().min(1).max(255)).length(1),
+    targetGrantId: z.uuid(),
+  })
+  .refine(({ page, authority, targets, enrichOnly }) =>
+    page === "billing"
+      ? !enrichOnly && targets.length > 0
+      : targets.length <= (authority === "member" ? 1 : 0),
+  );
+export type SavedPageRunInput = z.infer<typeof savedPageRunInput>;
+
 export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
@@ -762,6 +810,7 @@ export const purchaseRepairRunInput = z.union([
           input.allowedOrigins.length === 0
         : !input.publicResearch,
     ),
+  savedPageRunInput,
 ]);
 export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;
 

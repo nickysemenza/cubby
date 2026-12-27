@@ -126,7 +126,7 @@ const claimed = {
     subject: "Synthetic order shipped",
   },
   read: { content: { bodyText: "Synthetic body\nline two" } },
-  importTool: "import_extracted_order",
+  importTool: "purchase_import.prepare",
 };
 
 describe("work-item handoffs", () => {

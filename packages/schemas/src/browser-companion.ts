@@ -333,8 +333,8 @@ export const browserClipInput = z
      */
     orderLocatorUrl: httpsUrl.optional(),
     /**
-     * Optional client fingerprint of the receipt facts; the server computes its
-     * own and uses this only as a hint for passive revisits.
+     * The extension's own `receiptDigest`, which it uses to send a receipt
+     * once. Cubby computes its own from the clip and never reads this one.
      */
     receiptFingerprint: z
       .string()
@@ -507,6 +507,12 @@ export const browserClipOut = z.object({
   deduped: z.boolean(),
   /** Set for an order clip that enriched an existing Purchase. */
   enrichment: browserEnrichmentOutcome.nullable(),
+  /**
+   * Set for an order clip (`stage: "captured"`) whose evidence Cubby accepted
+   * for Pi to process asynchronously; `entity` is nullable with no promise of
+   * a saved Purchase yet.
+   */
+  runShortcode: runShortcode.optional(),
 });
 export type BrowserClipOut = z.infer<typeof browserClipOut>;
 
@@ -821,10 +827,7 @@ export type BrowserSearchOut = z.infer<typeof browserSearchOut>;
 export const BILLING_PAGES = 8;
 /** What Cubby hands Capture to send back with the next page of a history. It
  * only words the answer and ends the reading. */
-const nextPage = z.strictObject({
-  page: z.int().min(2).max(BILLING_PAGES),
-  filled: z.array(purchaseShortcode).max(320),
-});
+const nextPage = z.strictObject({ page: z.int().min(2).max(BILLING_PAGES) });
 
 /** Why Capture could not turn to the page Cubby asked for. */
 const billingStop = z.enum([
@@ -871,7 +874,7 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
     /** Whether Capture can turn to the next page. */
     hasNext: z.boolean().default(false),
     after: nextPage.optional(),
-    /** The page of `after` was not read: only word the answer. */
+    /** Why the page of `after` was not read. These are all there are. */
     stopped: billingStop.optional(),
   }),
 ]);
@@ -882,6 +885,8 @@ export const browserQuickActionOut = z.object({
   summary: z.string(),
   /** Missing when nothing was saved. */
   entityUrl: z.string().optional(),
+  /** Nothing is saved yet: this Run reads what was sent. */
+  runShortcode: runShortcode.optional(),
   /** Turn to the next page and send the action again with this. */
   next: nextPage.optional(),
 });

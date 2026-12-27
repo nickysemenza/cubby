@@ -10,10 +10,7 @@ import {
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import {
-  SHIPMENT_TRACKING_GRAMMAR,
-  USPS_ROUTING_PREFIX_PATTERN,
-} from "@cubby/schemas/shipment-fields";
+import { SHIPMENT_TRACKING_GRAMMAR } from "@cubby/schemas/shipment-fields";
 import { and, asc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -160,123 +157,6 @@ function trackingKeys(text: string, links: readonly string[]) {
       }
   }
   return [...found].map(([number, carrier]) => ({ carrier, number }));
-}
-
-const PACKAGE_LABEL = /\b(?:track(?:ing)?|package|parcel|shipment)s?\b/giu;
-/** How far past a label (across line breaks) a reference may follow it. */
-const PACKAGE_LABEL_WINDOW = 80;
-const MIN_REFERENCE = 6;
-/** The routing-prefix match from the shared carrier grammar. */
-const USPS_ROUTING_PREFIX = USPS_ROUTING_PREFIX_PATTERN;
-
-/** A run right after one of these words is an order reference, not a package. */
-const ORDER_WORD = /^(?:order|invoice|receipt|confirmation)$/iu;
-
-/**
- * The references following each package label, up to the next label or
- * `PACKAGE_LABEL_WINDOW` characters, across line breaks and never cutting a
- * token in half. A token is letters and digits with hyphens removed
- * (`AB-1234567` reads `AB1234567`); consecutive tokens holding a digit join
- * (`9400 1000 …`), and a run of 6 or more characters with a digit is a
- * reference. A word without a digit ends a run.
- */
-function labelledReferences(text: string) {
-  const labels = [...text.matchAll(PACKAGE_LABEL)];
-  return labels.map((match, index) => {
-    const start = match.index + match[0].length;
-    let end = Math.min(
-      labels[index + 1]?.index ?? text.length,
-      start + PACKAGE_LABEL_WINDOW,
-    );
-    while (end < text.length && /[A-Za-z0-9-]/u.test(text[end]!)) end += 1;
-    const references: string[] = [];
-    let run: string[] = [];
-    let runAfter = "";
-    let previousWord = "";
-    const flush = () => {
-      // Only the first number after an order word is the order reference; a
-      // package reference that follows it in the same run still counts.
-      const tokens = ORDER_WORD.test(runAfter) ? run.slice(1) : run;
-      const reference = tokens.join("").toUpperCase();
-      if (reference.length >= MIN_REFERENCE && /\d/u.test(reference))
-        references.push(reference);
-      run = [];
-    };
-    // Digit-bearing tokens join across any separator, so fragmented references
-    // (`9400 1000 …`, `AB\t1234\t5678`) still reach the minimum length.
-    for (const raw of text.slice(start, end).split(/[^A-Za-z0-9-]+/u)) {
-      const token = raw.replaceAll("-", "");
-      if (!token) continue;
-      if (/\d/u.test(token)) {
-        if (!run.length) {
-          runAfter = previousWord;
-          previousWord = "";
-        }
-        run.push(token);
-      } else {
-        flush();
-        previousWord = token;
-      }
-    }
-    flush();
-    return references;
-  });
-}
-
-/** Tracking-shaped query values in tracking links, separators removed. */
-function linkedReferences(links: readonly string[]) {
-  const references: string[] = [];
-  for (const href of links) {
-    if (!/track/iu.test(href)) continue;
-    let params: URLSearchParams;
-    try {
-      params = new URL(href).searchParams;
-    } catch {
-      // SILENT: an unparseable link carries no reference.
-      continue;
-    }
-    for (const [, value] of params)
-      for (const part of value.split(/[,\s]+/u)) {
-        const reference = part.replaceAll("-", "").toUpperCase();
-        if (TRACKING_TOKEN.test(reference) && /\d/u.test(reference))
-          references.push(reference);
-      }
-  }
-  return references;
-}
-
-/**
- * Whether the Email may name a package a rule cannot record, deliberately
- * erring toward the coordinator: more labels followed by a reference than
- * recognised tracking keys, or any labelled or linked reference that is not
- * covered by a recognised key (a remainder of 6 or more characters other than a
- * USPS routing prefix). Order keys are not subtracted: `purchase_cues` also
- * reads tracking-introduced identifiers as order keys.
- */
-export function hasUnrecognisedTracking(input: {
-  text: string;
-  links: readonly string[];
-  keys: EmailTrackingKeys;
-}) {
-  const labelled = labelledReferences(input.text);
-  if (
-    labelled.filter((references) => references.length).length >
-    input.keys.length
-  )
-    return true;
-  const known = input.keys
-    .map((key) => key.number)
-    .sort((a, b) => b.length - a.length);
-  return [...labelled.flat(), ...linkedReferences(input.links)].some(
-    (reference) => {
-      let remainder = reference;
-      for (const value of known) remainder = remainder.replaceAll(value, "");
-      return (
-        remainder.length >= MIN_REFERENCE &&
-        !USPS_ROUTING_PREFIX.test(remainder)
-      );
-    },
-  );
 }
 
 /**

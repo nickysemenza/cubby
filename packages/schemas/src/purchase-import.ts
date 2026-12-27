@@ -513,16 +513,6 @@ export const citedOrderCandidate = extractedOrderCandidate.extend({
   lines: z.array(extractedPurchaseLine.extend({ quote })).max(500),
   payments: z.array(extractedPaymentEvidence.extend({ quote })).max(100),
 });
-const citedCandidate = citedOrderCandidate.transform((candidate) => ({
-  ...candidate,
-  sourceReferences: {
-    ...candidate.sourceReferences,
-    lines: candidate.lines.map((line) => line.quote),
-    payments: candidate.payments.map((payment) => payment.quote),
-  },
-  lines: candidate.lines.map(({ quote: _quote, ...line }) => line),
-  payments: candidate.payments.map(({ quote: _quote, ...payment }) => payment),
-}));
 
 const quotedRows = z.array(z.looseObject({ quote: z.string() }));
 const quotedCandidate = z.looseObject({
@@ -554,55 +544,6 @@ export function withStoredQuotes(candidate: unknown) {
     payments: quoted.payments.map(unquoted),
   });
 }
-
-// A queued turn may predate inline quotes. Never discard one of two
-// competing representations by letting an object parser strip it.
-const retainedCandidate = extractedOrderCandidate.extend({
-  sourceReferences: orderSourceReferences,
-  lines: z
-    .array(extractedPurchaseLine.extend({ quote: z.never().optional() }))
-    .max(500),
-  payments: z
-    .array(extractedPaymentEvidence.extend({ quote: z.never().optional() }))
-    .max(100),
-});
-
-/**
- * The agent-facing spelling of `importExtractionOutcome`: one candidate beside
- * status, reason and detail, so the candidate schema is advertised once instead
- * of once per union branch. It parses into the union, so stored shapes and the
- * union's refinements are unchanged. It avoids `$ref` because the Anthropic
- * adapter copies only root properties.
- */
-export const importExtractionAgentFields = z.object({
-  status: z.enum(["ready", "needs_review", "unreadable"]),
-  candidate: citedCandidate
-    .optional()
-    .describe("Required unless status is unreadable and nothing was read."),
-  reason: importExtractionReviewReason
-    .optional()
-    .describe("Required when status is needs_review."),
-  detail: z
-    .string()
-    .trim()
-    .min(1)
-    .max(2_000)
-    .optional()
-    .describe("Required when status is needs_review or unreadable."),
-});
-
-export const importExtractionAgentInput = importExtractionAgentFields
-  .extend({
-    candidate: z.union([citedCandidate, retainedCandidate]).optional(),
-  })
-  .transform(
-    (value) =>
-      // SAFETY: the union parse piped next validates every branch's fields.
-      Object.fromEntries<unknown>(
-        Object.entries(value).filter(([, field]) => field !== undefined),
-      ) as z.input<typeof importExtractionOutcome>,
-  )
-  .pipe(importExtractionOutcome);
 
 /** Accepted ordered-item identity remains independent of later catalog or ledger edits. */
 export const acceptedSourceOrder = z.object({

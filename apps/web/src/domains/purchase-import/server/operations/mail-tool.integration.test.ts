@@ -1558,6 +1558,11 @@ describe("public mail tool", () => {
           disposition: {
             kind: "unresolved",
             category: "identity_ambiguity",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-LINK-41",
+              vendorId: null,
+            },
             reason:
               "A same-total statement Purchase may be this order or another subscription.",
           },

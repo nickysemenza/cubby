@@ -19,6 +19,7 @@ export type ChromeCaptureUrlResult = {
   ok: true;
   opened?: true;
   shortcode?: string | null;
+  runShortcode?: string;
   stage?: string;
   summary?: string;
   reviewReasons?: string[];

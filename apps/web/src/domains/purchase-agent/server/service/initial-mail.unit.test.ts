@@ -96,7 +96,7 @@ it("keeps the first complete claim on follow-up requests without adding a model 
     work,
   );
   const projected = withInitialMail(next, first);
-  expect(projected[1]?.content).toContain("import_extracted_order");
+  expect(projected[1]?.content).toContain("purchase_import.prepare");
   expect(projected.at(-1)).toEqual(next[1]);
   expect(args.services.claimNextWork).toHaveBeenCalledOnce();
   args.save("");
@@ -187,8 +187,12 @@ it("keeps an unproved seller out of both writers without losing the first Email"
   });
   expect(attempts.source()?.messageId).toBe("first");
   expect(attempts.ordinaryEvidence()).toBeUndefined();
-  for (const tool of ["import_extracted_order", "mcp__cubby__purchase_import"])
-    expect(attempts.extractionBlock(tool)).toBe(orderImportHold);
+  expect(
+    attempts.extractionBlock({
+      name: "mcp__cubby__purchase_import",
+      arguments: { action: "prepare", input: { orders: [] } },
+    }),
+  ).toBe(orderImportHold);
   attempts.observeClaim({
     ...work,
     email: { ...work.email, messageId: "next" },

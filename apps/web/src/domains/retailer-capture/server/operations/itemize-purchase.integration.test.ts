@@ -98,6 +98,7 @@ import {
   readBrowserCommand,
 } from "./browser-command-lifecycle";
 import { replayAliases } from "./clip-handler";
+import type { OrderReader } from "./itemize-purchase";
 import {
   type BankStatus,
   claim,
@@ -110,6 +111,7 @@ import {
   pageText,
   type Reading,
   readingOf,
+  YES,
 } from "./itemize-purchase.fixtures";
 
 // Every member, store, order, item and amount here is synthetic.
@@ -1836,36 +1838,41 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(await refusal(() => itemize())).toBe("needs_member");
   });
 
-  // One final charge of the whole total shows that all of it was bought.
   it.each([
-    ["applied", "one final charge", {}],
-    ["order_unclear", "a pending charge", { status: "pending" as const }],
+    ["one final charge", {}],
+    ["a pending charge", { status: "pending" as const }],
   ])(
-    "answers %s for an invoice beside a cancelled page and %s",
-    async (answer, _what, bank) => {
+    "books no invoice beside a cancelled page that its reader sees, with %s",
+    async (_what, bank) => {
       const home = await household();
       const target = await bankPurchase(home, bank);
       const { itemize, run } = await repairRun(home, target);
-      const [read] = await q()
+      const [own] = await q()
         .select()
         .from(browserAgentCommand)
         .where(eq(browserAgentCommand.runId, run.id));
       await q()
         .insert(browserAgentCommand)
         .values({
-          ...read!,
+          ...own!,
           id: crypto.randomUUID(),
           piTaskId: "details",
           observation: {
-            ...read!.observation!,
+            ...own!.observation!,
             text: `${pageText()}\nOrder cancelled`,
           },
         });
-      const result = await itemize();
-      expect("reason" in result ? result.reason : result.status).toBe(answer);
-      expect(await lines(target.id)).toMatchObject(
-        answer === "applied" ? ITEMS : [{}],
-      );
+      const read = async ({ otherPages = [] }: Parameters<OrderReader>[0]) => {
+        const isOff = otherPages.some(({ compactText }) =>
+          compactText.includes("cancelled"),
+        );
+        return readingOf({ answers: { ...YES, stands: isOff ? "no" : "yes" } });
+      };
+      expect(await itemize({}, {}, { read })).toMatchObject({
+        reason: "order_unclear",
+        field: "answers",
+      });
+      expect(await lines(target.id)).toHaveLength(1);
     },
   );
 
@@ -2181,7 +2188,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: "2026-02-01" },
       wrong: ONE_MUG,
-      refused: disagree("orderedAt"),
+      refused: { reason: "not_printed", field: "orderedAt" },
       honest: { ...ONE_MUG, orderedAt: "2026-02-01" },
     },
     "a confirmed delivery as the order date": {
@@ -2190,7 +2197,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: null },
       wrong: ONE_MUG,
-      refused: disagree("orderedAt"),
+      refused: { reason: "not_printed", field: "orderedAt" },
+    },
+    "a shipping day that both readers and the charge give": {
+      page: receipt("Pine mug\n$20.00", {
+        date: "Shipped\nFebruary 3, 2026",
+        sums: "Estimated total $20.00",
+      }),
+      reading: { lines: [read("Pine mug", 20)] },
+      wrong: ONE_MUG,
+      refused: { reason: "not_printed", field: "orderedAt" },
     },
     "the subtotal as the total": {
       page: receipt("Pine mug\n$20.00", {
@@ -2391,6 +2407,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         compactText: pageText(),
         tables: "",
         readOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u),
+        questions: true,
       },
     ]);
     // A replay needs no model.
@@ -2927,6 +2944,123 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
     ).toBe("readings_disagree");
     expect(reads).toHaveLength(1);
+  });
+
+  describe("the questions about a page", () => {
+    /** The Run also reads another page of the order. */
+    async function alsoRead(runId: string, text: string) {
+      const [{ id: _, ...copy }] = (await q()
+        .select()
+        .from(browserAgentCommand)
+        .where(sql`${browserAgentCommand.runId} = ${runId}`)) as [
+        typeof browserAgentCommand.$inferSelect,
+      ];
+      await q()
+        .insert(browserAgentCommand)
+        .values({ ...copy, observation: { ...copy.observation!, text } });
+    }
+    const refunded = `Order # ${ORDER}\nYour return is complete\n$8.00`;
+
+    it.each(
+      Object.keys(YES).flatMap((question) =>
+        (["no", "unsure"] as const).flatMap((answer) =>
+          (["claim", "reading"] as const).map(
+            (reader) => [reader, answer, question] as const,
+          ),
+        ),
+      ),
+    )("book nothing when the %s answers %s to %s", async (...given) => {
+      const [reader, answer, question] = given;
+      const answers = { ...YES, [question]: answer };
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { itemize, reads } = await repairRun(home, target, {
+        ...(reader === "reading" && { reading: { answers } }),
+      });
+      const before = await evidence();
+      const order = reader === "claim" ? { ...claim, answers } : claim;
+      expect(await itemize({ order })).toMatchObject({
+        reason: "order_unclear",
+        field: "answers",
+      });
+      expect(reads).toHaveLength(reader === "claim" ? 0 : 1);
+      expect(await evidence()).toEqual(before);
+    });
+
+    it("book nothing when the second reader leaves them out", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { itemize } = await repairRun(home, target, {
+        reading: { answers: undefined },
+      });
+      expect(await refusal(() => itemize())).toBe("not_printed");
+    });
+
+    it("can be answered in a correction of the claim", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { itemize, reads } = await repairRun(home, target);
+      const bare = { ...claim, answers: undefined };
+      expect(await itemize({ order: bare })).toMatchObject({
+        reason: "not_printed",
+        field: "answers",
+      });
+      expect(reads).toEqual([]);
+      applied(await itemize({ requestKey: "second" }));
+    });
+
+    it("are asked with every page of the order in view", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { run: active, itemize, reads } = await repairRun(home, target);
+      await alsoRead(active.id, refunded);
+      await itemize();
+      expect(reads).toEqual([
+        expect.objectContaining({
+          compactText: pageText(),
+          otherPages: [
+            expect.objectContaining({
+              compactText: expect.stringContaining(refunded),
+            }),
+          ],
+        }),
+      ]);
+    });
+
+    it("are not asked again once the Run reads more of the order", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const {
+        run: active,
+        itemize,
+        reads,
+      } = await repairRun(home, target, {
+        reading: { answers: { ...YES, stands: "unsure" } },
+      });
+      expect(await refusal(() => itemize())).toBe("order_unclear");
+      await alsoRead(active.id, refunded);
+      const read = async () => readingOf();
+      expect(await itemize({}, {}, { read })).toMatchObject({
+        reason: "already_answered",
+      });
+      expect(reads).toHaveLength(1);
+      expect(await lines(target.id)).toHaveLength(1);
+    });
+
+    it("are asked again after a reader that failed", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { run: active, itemize } = await repairRun(home, target);
+      const read = async () => {
+        throw new Error("unavailable");
+      };
+      expect(await itemize({}, {}, { read })).toMatchObject({
+        reason: "reader_unavailable",
+      });
+      expect(await lines(target.id)).toHaveLength(1);
+      await alsoRead(active.id, `${pageText()}\nReturns & Orders`);
+      applied(await itemize());
+    });
   });
 
   describe("when a claim is wrong", () => {

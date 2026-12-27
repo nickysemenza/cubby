@@ -9,12 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { bookedLineTitle } from "../policy/ai-receipt-extraction";
-import {
-  canFirstVisitEnrich,
-  decidePreReadOrderRoute,
-} from "../policy/order-clip-route";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
-import type { AccountRow } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import {
   ClipRefusal,
@@ -32,20 +27,6 @@ import {
 } from "./clip-handler";
 
 // Every merchant, order, amount and shortcode here is synthetic.
-const account: AccountRow = {
-  vendorAccountId: "00000000-0000-4000-8000-000000000003",
-  vendorAccountShortcode: "VACCT-AAAA",
-  ledgerPartyId: "00000000-0000-4000-8000-000000000001",
-  vendorId: "00000000-0000-4000-8000-000000000002",
-  vendorShortcode: "VEN-AAAA",
-  vendorName: "Synthetic shop",
-  website: "https://shop.example.test",
-  browserDomains: [],
-  orderUrlTemplate: null,
-  historyBookmark: null,
-  memberName: "Synthetic member",
-};
-
 const extracted: BrowserExtractedOrder = {
   orderId: "SYN-1001",
   orderedAt: "2026-01-15",
@@ -83,20 +64,21 @@ const extracted: BrowserExtractedOrder = {
 };
 
 const PURCHASE = parseShortcodeFor("purchase", "PUR-AAAA");
+const RUN = parseShortcodeFor("run", "RUN-AAAA");
+const VENDOR = parseEntityId("vendor", "00000000-0000-4000-8000-000000000002");
 
 const store: ClipStoreVendor = {
-  vendorId: parseEntityId("vendor", account.vendorId),
-  vendorShortcode: account.vendorShortcode,
-  vendorName: account.vendorName,
+  vendorId: VENDOR,
+  vendorShortcode: "VEN-AAAA",
+  vendorName: "Synthetic shop",
   domains: ["shop.example.test"],
-  vendorIds: [parseEntityId("vendor", account.vendorId)],
+  vendorIds: [VENDOR],
 };
 
 const NO_MEMORY: ClipOrderMemory = {
   locatedOrderId: null,
   purchase: null,
   ambiguous: false,
-  held: false,
   fingerprint: null,
 };
 
@@ -117,49 +99,21 @@ const booked = (patch: Partial<PurchaseState> = {}): ClipPurchase => ({
   id: "00000000-0000-4000-8000-0000000000cc",
   shortcode: PURCHASE,
   orderId: "SYN-1001",
-  vendorId: account.vendorId,
+  vendorId: VENDOR,
   state: state(patch),
 });
 
 function ports(overrides: Partial<ClipPorts> = {}) {
   return {
-    extractOrder: vi.fn(async () => extracted),
     extractProduct: vi.fn(async () => null),
     resolveStore: vi.fn(async () => ({
       kind: "resolved" as const,
       vendor: store,
     })),
-    ensureAccount: vi.fn(async () => ({
-      kind: "resolved" as const,
-      account,
-      vendor: store,
-    })),
-    ledgerCorroborates: vi.fn(async () => true),
     orderMemory: vi.fn(async (): Promise<ClipOrderMemory> => NO_MEMORY),
     findHold: vi.fn(async () => false),
-    rememberOrder: vi.fn(async () => undefined),
+    startOrderRun: vi.fn<ClipPorts["startOrderRun"]>(async () => RUN),
     readPurchase: vi.fn(async (): Promise<ClipPurchase | null> => null),
-    isRecordedInFull: vi.fn(async () => true),
-    enrichOrder: vi.fn(async () => ({
-      matchedLineCount: 1,
-      ambiguousLineCount: 0,
-      unmatchedLineCount: 0,
-      enrichedProductsCount: 1,
-      linkedProductsCount: 0,
-      attachedCoversCount: 1,
-      queuedEnrichmentCount: 1,
-      attachedMedia: [parseShortcodeFor("image", "IMG-CCCC")],
-    })),
-    ingestOrder: vi.fn(async ({ gateReasons }: { gateReasons: string[] }) => {
-      const held = gateReasons.length > 0;
-      return {
-        kind: "ingested" as const,
-        purchaseId: held ? null : "00000000-0000-4000-8000-0000000000cc",
-        purchaseShortcode: held ? null : PURCHASE,
-        stage: held ? ("needs_review" as const) : ("settled" as const),
-        reviewReasons: gateReasons,
-      };
-    }),
     findProduct: vi.fn(async () => null),
     createProduct: vi.fn(async () => ({ shortcode: "PRD-AAAA", name: "x" })),
     recordProductEvidence: vi.fn(async () => true),
@@ -182,338 +136,401 @@ const run = (clip: BrowserClipInput, p: ClipPorts) =>
   handleClip({ ports: p }, clip);
 
 describe("order clips", () => {
-  it("settles a conserved, single-tender order the ledger corroborates", async () => {
-    const p = ports();
-    const out = await run(input(), p);
-    expect(out).toMatchObject({
-      destination: "order",
+  const STAGED = parseShortcodeFor("image", "IMG-BBBB");
+  const known = (patch: Partial<ClipOrderMemory> = {}) => ({
+    orderMemory: vi.fn(async () => ({
+      ...NO_MEMORY,
+      purchase: booked(),
+      ...patch,
+    })),
+  });
+  const visited = async (clip: BrowserClipInput) => ({
+    fingerprint: await receiptFingerprint(clip, "SYN-1001", ""),
+  });
+
+  it.each([
+    ["passive", "passive"],
+    ["manual", "member"],
+    [undefined, "member"],
+  ] as const)(
+    "hands a new order from a %s visit to a Run as %s, asking no model",
+    async (trigger, authority) => {
+      const p = ports();
+      const clip = input({ trigger, orderId: "SYN-1001" });
+      expect(await run(clip, p)).toMatchObject({
+        destination: "order",
+        stage: "captured",
+        entity: null,
+        reviewReasons: [],
+        attachedMedia: [],
+        runShortcode: RUN,
+      });
+      expect(p.startOrderRun).toHaveBeenCalledExactlyOnceWith({
+        clip: expect.objectContaining({ pageUrl: clip.pageUrl }),
+        authority,
+        // The Run and order memory name one visit alike.
+        fingerprint: (await receiptFingerprint(clip, "SYN-1001", "")).slice(3),
+        purchaseShortcodes: [],
+      });
+      expect(p.extractProduct).not.toHaveBeenCalled();
+    },
+  );
+
+  it("names a known Purchase it found, but lets the Run change only a picked one", async () => {
+    const found = ports(known());
+    expect(await run(input({ orderId: "SYN-1001" }), found)).toMatchObject({
+      stage: "captured",
+      entity: { kind: "purchase", shortcode: PURCHASE },
+    });
+    expect(found.startOrderRun).toHaveBeenCalledWith(
+      expect.objectContaining({ purchaseShortcodes: [] }),
+    );
+
+    const picked = ports({ readPurchase: vi.fn(async () => booked()) });
+    const clip = input({
+      targetPurchaseId: PURCHASE,
+      stagedMediaKeys: [STAGED],
+    });
+    for (const [trigger, purchaseShortcodes, attachedMedia] of [
+      ["manual", [PURCHASE], [STAGED]],
+      ["passive", [], []],
+    ] as const) {
+      const out = await run({ ...clip, trigger }, picked);
+      expect(out).toMatchObject({ runShortcode: RUN, attachedMedia });
+      expect(picked.startOrderRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({ purchaseShortcodes }),
+      );
+    }
+    expect(picked.attachStaged).toHaveBeenCalledOnce();
+  });
+
+  it("attaches nothing to a picked Purchase when no Run could start", async () => {
+    const p = ports({
+      readPurchase: vi.fn(async () => booked()),
+      startOrderRun: vi.fn(async () => {
+        throw new ClipRefusal("conflict", "Cubby can't use this page.");
+      }),
+    });
+    await expect(
+      run(input({ targetPurchaseId: PURCHASE, stagedMediaKeys: [STAGED] }), p),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(p.attachStaged).not.toHaveBeenCalled();
+  });
+
+  it("answers an unchanged passive visit without a Run, also when covers are missing", async () => {
+    const clip = input({ trigger: "passive", orderId: "SYN-1001" });
+    const p = ports(known(await visited(clip)));
+    expect(await run(clip, p)).toMatchObject({
+      deduped: true,
       stage: "settled",
       entity: { kind: "purchase", shortcode: PURCHASE },
-      reviewReasons: [],
     });
-    expect(p.ingestOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        externalKey: "clip:shop.example.test:SYN-1001",
-        gateReasons: [],
-      }),
+    expect(p.startOrderRun).not.toHaveBeenCalled();
+
+    // The browser's own hash is never what decides.
+    const hash = "a".repeat(64);
+    expect(await run({ ...clip, receiptFingerprint: hash }, p)).toMatchObject({
+      deduped: true,
+    });
+
+    // The member asked again, or the page says something new.
+    await run({ ...clip, trigger: "manual" }, p);
+    await run(
+      { ...clip, compactText: `${clip.compactText} Refund issued $10.00` },
+      p,
     );
+    expect(p.startOrderRun).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["Earn 3% rewards on this order", "You will earn 40 points"])(
-    "settles a paid order that prints %j",
-    async (line) => {
-      const clip = input({ compactText: `${input().compactText}\n${line}` });
-      expect(await run(clip, ports())).toMatchObject({
-        stage: "settled",
-        reviewReasons: [],
-      });
-    },
-  );
-
-  it("never settles on a printed order id alone", async () => {
-    const p = ports({ ledgerCorroborates: vi.fn(async () => false) });
-    const out = await run(input(), p);
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      entity: null,
-      reviewReasons: ["uncorroborated"],
-    });
-    expect(out.preview.summary).toMatch(
-      /\. Cubby couldn't confirm how this order was paid\. .*ask an agent\.$/u,
-    );
-  });
-
-  it.each([
-    ["not_printed" as const, [], "ambiguous_tender"],
-    ["split_or_stored_value" as const, [], "ambiguous_tender"],
-    ["single_payment" as const, ["Gift card applied"], "ambiguous_tender"],
-  ])(
-    "holds tender %s with notes %j as %s",
-    async (tender, tenderNotes, reason) => {
-      const p = ports({
-        extractOrder: vi.fn(async () => ({
-          ...extracted,
-          tender,
-          tenderNotes,
-        })),
-      });
-      const out = await run(input(), p);
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain(reason);
-    },
-  );
-
-  // The page of a known order prints no payment. Cubby has its lines and charge.
-  const known = {
-    ...NO_MEMORY,
-    purchase: { ...booked(), totalMinor: 1250n },
-  };
-  const unpaid = { ...extracted, payments: [], tender: "not_printed" as const };
-
-  it.each([
-    ["no payment", unpaid],
-    ["a doubt", { ...extracted, warnings: ["Synthetic doubt"] }],
-    ["no payment and a doubt", { ...unpaid, warnings: ["Synthetic doubt"] }],
-  ])(
-    "answers a complete order's page with %s, saving nothing",
-    async (_, read) => {
-      const p = ports({
-        orderMemory: vi.fn(async () => known),
-        extractOrder: vi.fn(async () => read),
-      });
-      expect(await run(input(), p)).toMatchObject({
-        stage: "settled",
-        deduped: true,
-        entity: { kind: "purchase", shortcode: PURCHASE },
-        reviewReasons: [],
-      });
-      expect(p.ingestOrder).not.toHaveBeenCalled();
-      expect(p.enrichOrder).not.toHaveBeenCalled();
-      expect(p.rememberOrder).toHaveBeenCalledWith(
-        expect.objectContaining({ purchaseId: known.purchase.id }),
-      );
-    },
-  );
-
-  it.each<
-    [string, Partial<ClipOrderMemory>, Partial<typeof extracted>?, string?]
-  >([
-    ["a new order", { purchase: null }],
-    ["two purchases for the order", { ambiguous: true }],
-    [
-      "another recorded total",
-      { purchase: { ...known.purchase, totalMinor: 1300n } },
-    ],
-    [
-      "no recorded total",
-      { purchase: { ...known.purchase, totalMinor: null } },
-    ],
-    [
-      "a purchase without items",
-      { purchase: { ...known.purchase, state: state({ itemized: false }) } },
-    ],
-    [
-      "a purchase waiting for review",
-      {
-        purchase: {
-          ...known.purchase,
-          state: state({ hasHeldEvidence: true }),
-        },
-      },
-    ],
-    [
-      "a purchase whose last reading needs review",
-      {
-        purchase: {
-          ...known.purchase,
-          state: state({ stage: "needs_review" }),
-        },
-      },
-    ],
-    [
-      "a doubt about how it was paid",
-      {},
-      { warnings: ["Paid in part by gift card"] },
-    ],
-    [
-      "a paid amount other than its total",
-      {},
-      {
-        tender: "single_payment",
-        payments: [{ ...extracted.payments[0]!, amount: 12 }],
-      },
-    ],
-    ["a doubtful reading", {}, { confidence: "medium" }],
-    ["a page conflict", {}, {}, "Refund issued $5.00"],
-  ])("still holds a page with %s", async (_, memory, read = {}, text = "") => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({ ...known, ...memory })),
-      extractOrder: vi.fn(async () => ({ ...unpaid, ...read })),
-    });
-    const page = input();
+  it("reads again when only a legacy fingerprint was recorded", async () => {
+    const p = ports(known({ fingerprint: "0".repeat(64) }));
     const out = await run(
-      { ...page, compactText: `${page.compactText} ${text}` },
+      input({ trigger: "passive", orderId: "SYN-1001" }),
       p,
     );
-    expect(out.stage).toBe("needs_review");
-    expect(out.deduped).not.toBe(true);
-    expect(p.ingestOrder).toHaveBeenCalled();
+    expect(out.deduped).toBe(false);
+    expect(p.startOrderRun).toHaveBeenCalledOnce();
   });
 
-  it("holds a foreign-currency read and never assumes USD", async () => {
-    const foreign = ports({
-      extractOrder: vi.fn(async () => ({ ...extracted, currency: "EUR" })),
-    });
-    expect((await run(input(), foreign)).reviewReasons).toContain(
-      "foreign_currency",
-    );
-    expect(foreign.ledgerCorroborates).not.toHaveBeenCalled();
-
-    const unstated = ports({
-      extractOrder: vi.fn(async () => ({ ...extracted, currency: null })),
-    });
-    expect(await run(input(), unstated)).toMatchObject({
-      stage: "needs_review",
-      entity: null,
-      reviewReasons: ["missing_currency"],
-    });
-    expect(unstated.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("returns a held preview for an order missing both its total and currency", async () => {
-    const p = ports({
-      extractOrder: vi.fn(async () => ({
-        ...extracted,
-        total: null,
-        currency: null,
-      })),
-    });
-    const out = await run(input(), p);
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      entity: null,
-      reviewReasons: ["missing_total", "missing_currency"],
-      preview: { total: null },
-    });
-    expect(p.ensureAccount).not.toHaveBeenCalled();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("returns a held preview without ingesting an order with no lines", async () => {
-    const p = ports({
-      extractOrder: vi.fn(async () => ({ ...extracted, lines: [] })),
-    });
-    const out = await run(input(), p);
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      entity: null,
-      reviewReasons: ["no_lines"],
-      preview: { total: 12.5, lines: [] },
-    });
-    expect(p.ensureAccount).not.toHaveBeenCalled();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("holds an unpriced line with its own reason", async () => {
-    const p = ports({
-      extractOrder: vi.fn(async () => ({
-        ...extracted,
-        lines: [{ ...extracted.lines[0]!, amount: null }],
-      })),
-    });
-    const out = await run(input(), p);
-    expect(out.reviewReasons).toContain("unpriced_line");
-    expect(p.ingestOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        gateReasons: expect.arrayContaining(["unpriced_line"]),
-      }),
-    );
-  });
-
-  it("holds for review, writing no Purchase, when a gate fails", async () => {
-    const p = ports({
-      extractOrder: vi.fn(async () => ({ ...extracted, total: 13 })),
-    });
-    const out = await run(input(), p);
-    expect(out.stage).toBe("needs_review");
-    expect(out.entity).toBeNull();
-    expect(out.reviewReasons).toContain("sum_mismatch");
-    expect(p.ingestOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        gateReasons: expect.arrayContaining(["sum_mismatch"]),
-      }),
-    );
-    expect(p.ledgerCorroborates).not.toHaveBeenCalled();
-  });
-
-  it("holds when the save finds a reason under lock", async () => {
-    const p = ports({
-      ingestOrder: vi.fn(async () => ({
-        kind: "ingested" as const,
-        purchaseId: null,
-        purchaseShortcode: null,
-        stage: "needs_review" as const,
-        reviewReasons: ["uncorroborated"],
-      })),
-    });
-    expect(await run(input(), p)).toMatchObject({
-      stage: "needs_review",
-      entity: null,
-      reviewReasons: ["uncorroborated"],
-    });
-  });
-
-  it("refuses when the grant was revoked mid-clip", async () => {
-    const p = ports({
-      ingestOrder: vi.fn(async () => ({
-        kind: "refused" as const,
-        reason: "grant_revoked" as const,
-      })),
-    });
-    await expect(run(input(), p)).rejects.toMatchObject({
-      code: "grant_revoked",
-    });
-  });
-
-  it("holds an order whose page prints no number, even one a charge matches", async () => {
-    const p = ports({
-      extractOrder: vi.fn(async () => ({ ...extracted, orderId: null })),
-      ledgerCorroborates: vi.fn(async () => true),
-    });
-    expect(await run(input(), p)).toMatchObject({
-      stage: "needs_review",
-      entity: null,
-      reviewReasons: ["missing_order_number"],
-    });
-  });
-
-  it("does not ingest when the vendor is unknown or ambiguous", async () => {
-    const p = ports({
-      resolveStore: vi.fn(async () => ({ kind: "ambiguous" as const })),
-    });
-    const out = await run(input(), p);
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["vendor_ambiguous"],
-    });
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("uses JSON-LD alone when no visible text exists, and supplements payment when receipt text is present", async () => {
+  it("tells two numberless pages with the same facts apart by address", async () => {
     const p = ports();
-    const jsonLdOrder = {
-      "@type": "Order",
-      orderNumber: "SYN-1001",
-      orderDate: "2026-01-15",
-      totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-      acceptedOffer: [
-        { price: "10.00", itemOffered: { name: "Synthetic widget" } },
-      ],
+    const visit = async (path: string) => {
+      await run(
+        input({
+          pageUrl: `https://shop.example.test/view/${path}`,
+          compactText: "Synthetic widget Total $12.50",
+        }),
+        p,
+      );
+      return vi.mocked(p.startOrderRun).mock.lastCall![0].fingerprint;
     };
-    await run(
+    const first = await visit("a");
+    expect(first).toMatch(/^[a-f0-9]{64}$/u);
+    expect(await visit("a")).toBe(first);
+    expect(await visit("b")).not.toBe(first);
+  });
+
+  it.each(["passive", "manual"] as const)(
+    "holds a %s visit to an unknown or ambiguous store without a Run",
+    async (trigger) => {
+      for (const kind of ["unknown", "ambiguous"] as const) {
+        const p = ports({ resolveStore: vi.fn(async () => ({ kind })) });
+        expect(await run(input({ trigger }), p)).toMatchObject({
+          stage: "needs_review",
+          entity: null,
+          reviewReasons: [`vendor_${kind}`],
+        });
+        expect(p.orderMemory).not.toHaveBeenCalled();
+        expect(p.startOrderRun).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    ["the browser's number", { orderId: "SYN-9999" }],
+    ["a second Order node", {}],
+    ["a node inside @graph", { graph: true }],
+  ])(
+    "holds a page naming two orders by %s",
+    async (_, { orderId, graph }: { orderId?: string; graph?: boolean }) => {
+      const nodes: NonNullable<BrowserClipInput["jsonLd"]> = [
+        { "@type": "Order", orderNumber: "SYN-1001" },
+        ...(orderId
+          ? []
+          : [{ "@type": "Order", confirmationNumber: "SYN-4004" }]),
+      ];
+      const p = ports();
+      const out = await run(
+        input({ orderId, jsonLd: graph ? [{ "@graph": nodes }] : nodes }),
+        p,
+      );
+      expect(out.stage).toBe("needs_review");
+      expect(out.reviewReasons).toEqual([
+        "identity_mismatch",
+        ...(orderId ? [] : ["order_identity_conflict"]),
+      ]);
+      expect(p.orderMemory).not.toHaveBeenCalled();
+      expect(p.startOrderRun).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shows what the markup of a held order prints", async () => {
+    const p = ports({ findHold: vi.fn(async () => true) });
+    const out = await run(
       input({
         destination: "auto",
-        compactText: undefined,
-        jsonLd: [jsonLdOrder],
+        jsonLd: [
+          {
+            "@type": "Order",
+            orderNumber: "SYN-1001",
+            orderDate: "2026-02-01T10:00:00Z",
+            seller: { name: "Synthetic shop" },
+            totalPaymentDue: { price: "12.50", priceCurrency: "USD" },
+            acceptedOffer: [
+              {
+                price: "5.00",
+                eligibleQuantity: 2,
+                itemOffered: { name: "x" },
+              },
+              { itemOffered: { name: "Unpriced" } },
+            ],
+          },
+        ],
       }),
       p,
     );
-    expect(p.extractOrder).not.toHaveBeenCalled();
-    expect(p.ingestOrder).toHaveBeenCalledOnce();
-
-    // JSON-LD never carries printed payment amounts, so when visible receipt
-    // text is present, the model supplements payment details while keeping
-    // any JSON-LD conflict signals.
-    const withText = ports();
-    await run(
-      input({
-        destination: "auto",
-        compactText: "Order #SYN-1001 Visa ending 0000 $12.50",
-        jsonLd: [jsonLdOrder],
-      }),
-      withText,
+    expect(p.findHold).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: "SYN-1001", orderedAt: "2026-02-01" }),
     );
-    expect(withText.extractOrder).toHaveBeenCalledOnce();
+    expect(out).toMatchObject({
+      destination: "order",
+      reviewReasons: ["existing_browser_hold"],
+      preview: {
+        summary: expect.stringMatching(
+          /^Synthetic shop #SYN-1001 · \$12\.50\. /u,
+        ),
+        lines: [
+          { title: "x", quantity: 2, amount: 10 },
+          { title: "Unpriced", quantity: 1, amount: null },
+        ],
+        total: 12.5,
+      },
+    });
+  });
+
+  it("holds a recorded address that now shows another order", async () => {
+    const p = ports(known({ locatedOrderId: "SYN-2002" }));
+    expect(await run(input({ orderId: "SYN-1001" }), p)).toMatchObject({
+      reviewReasons: ["identity_mismatch"],
+    });
+    expect(p.startOrderRun).not.toHaveBeenCalled();
+  });
+
+  it("finds an order by its opaque address and accepts its own Purchase as target", async () => {
+    const locator = "https://shop.example.test/account/orders/5550001234567";
+    const p = ports({
+      ...known({ purchase: null, locatedOrderId: "#501234" }),
+      readPurchase: vi.fn(async () => ({ ...booked(), orderId: "501234" })),
+    });
+    const clip = input({
+      pageUrl: locator,
+      orderLocatorUrl: locator,
+      targetPurchaseId: PURCHASE,
+    });
+    expect(await run(clip, p)).toMatchObject({ runShortcode: RUN });
+    expect(p.orderMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ urls: expect.arrayContaining([locator]) }),
+    );
+  });
+
+  it.each<[string, string, ClipPurchase | null]>([
+    ["is not the member's", "not_found", null],
+    [
+      "belongs to another store",
+      "conflict",
+      { ...booked(), vendorId: "00000000-0000-4000-8000-0000000000ff" },
+    ],
+    ["is of another order", "conflict", { ...booked(), orderId: "SYN-2002" }],
+  ])("refuses a target that %s before a Run", async (_, code, target) => {
+    const p = ports({ readPurchase: vi.fn(async () => target) });
+    await expect(
+      run(input({ orderId: "SYN-1001", targetPurchaseId: PURCHASE }), p),
+    ).rejects.toMatchObject({ code });
+    expect(p.startOrderRun).not.toHaveBeenCalled();
+  });
+
+  describe("a held receipt", () => {
+    it("answers every visit by its aliases, before a Run or an enrichment", async () => {
+      const canonicalUrl = "https://shop.example.test/orders/canonical";
+      const orderLocatorUrl = "https://shop.example.test/orders/5550001";
+      const findHold = vi.fn(async () => true);
+      const p = ports({ ...known(), findHold });
+      for (const intent of ["save", "enrich"] as const)
+        expect(
+          await run(
+            input({
+              intent,
+              orderId: "SYN-1001",
+              canonicalUrl,
+              orderLocatorUrl,
+            }),
+            p,
+          ),
+        ).toMatchObject({
+          stage: "needs_review",
+          entity: null,
+          reviewReasons: ["existing_browser_hold"],
+        });
+      expect(findHold).toHaveBeenCalledWith({
+        vendorIds: store.vendorIds,
+        orderId: "SYN-1001",
+        orderedAt: null,
+        aliases: await replayAliases(
+          [input().pageUrl, canonicalUrl, orderLocatorUrl],
+          ["SYN-1001"],
+        ),
+        reasons: [],
+      });
+      expect(p.startOrderRun).not.toHaveBeenCalled();
+    });
+
+    it("dedupes an unchanged passive visit to a held receipt, and manual revisits stay held", async () => {
+      const clip = input({ trigger: "passive", orderId: "SYN-1001" });
+      const findHold = vi.fn(async () => true);
+      const visit = await visited(clip);
+      const p = ports({
+        ...known({ purchase: null, ...visit }),
+        findHold,
+      });
+      expect(await run(clip, p)).toMatchObject({
+        stage: "needs_review",
+        entity: null,
+        deduped: true,
+        reviewReasons: ["existing_browser_hold"],
+      });
+      expect(await run({ ...clip, trigger: "manual" }, p)).toMatchObject({
+        stage: "needs_review",
+        entity: null,
+        deduped: false,
+        reviewReasons: ["existing_browser_hold"],
+      });
+      const withPurchase = ports({ ...known(visit), findHold });
+      expect(await run(clip, withPurchase)).toMatchObject({
+        stage: "needs_review",
+        entity: { kind: "purchase", shortcode: PURCHASE },
+        deduped: true,
+        reviewReasons: ["existing_browser_hold"],
+      });
+      expect(findHold).toHaveBeenCalledTimes(3);
+      expect(p.startOrderRun).not.toHaveBeenCalled();
+      expect(withPurchase.startOrderRun).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["Refund issued $5.00", ["refund_present"]],
+      ["Refund policy: 30 days", []],
+      ["Gift card applied", []],
+    ])("gains only a refund the page prints: %s", async (line, reasons) => {
+      const findHold = vi.fn(async () => true);
+      await run(
+        input({
+          orderId: "SYN-1001",
+          compactText: `${input().compactText} ${line}`,
+        }),
+        ports({ findHold }),
+      );
+      expect(findHold).toHaveBeenCalledWith(
+        expect.objectContaining({ reasons }),
+      );
+    });
+  });
+
+  describe("enrichment", () => {
+    it("starts a Run for an itemized order alone", async () => {
+      const p = ports(known());
+      const clip = input({ intent: "enrich", orderId: "SYN-1001" });
+      expect(await run(clip, p)).toMatchObject({
+        intent: "enrich",
+        stage: "captured",
+        entity: { shortcode: PURCHASE },
+        runShortcode: RUN,
+      });
+      for (const over of [
+        ports(),
+        ports(known({ purchase: booked({ itemized: false }) })),
+        ports({
+          ...known(),
+          resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        }),
+      ]) {
+        await expect(run(clip, over)).rejects.toMatchObject({
+          code: "not_found",
+        });
+        expect(over.startOrderRun).not.toHaveBeenCalled();
+      }
+    });
+
+    it("attaches a picked file to its picked Purchase at once, also at an unknown store", async () => {
+      const p = ports({
+        readPurchase: vi.fn(async () => booked()),
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+      });
+      const out = await run(
+        input({
+          intent: "enrich",
+          trigger: "manual",
+          targetPurchaseId: PURCHASE,
+          stagedMediaKeys: [STAGED],
+        }),
+        p,
+      );
+      expect(out).toMatchObject({
+        stage: "attached",
+        attachedMedia: [STAGED],
+        entity: { shortcode: PURCHASE },
+      });
+      expect(p.startOrderRun).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -542,390 +559,6 @@ describe("safeImageUrl", () => {
   it("keeps a picture on any public host", () => {
     const url = "https://cdn.other.test/a.jpg";
     expect(safeImageUrl(url)).toBe(url);
-  });
-});
-
-describe("generic order memory", () => {
-  it("answers a passive revisit of an unchanged order with zero AI calls", async () => {
-    const first = ports();
-    await run(input({ trigger: "passive", orderId: "SYN-1001" }), first);
-    const remembered = vi.mocked(first.rememberOrder).mock.calls[0]![0];
-    expect(remembered).toMatchObject({
-      orderKey: "order:SYN-1001",
-      orderId: "SYN-1001",
-    });
-    expect(remembered.fingerprint).toMatch(/^v3:[a-f0-9]{64}$/u);
-
-    const again = ports({
-      orderMemory: vi.fn(async () => ({
-        ...NO_MEMORY,
-        purchase: booked({ missingCoverCount: 0 }),
-        fingerprint: remembered.fingerprint,
-      })),
-    });
-    const out = await run(
-      input({ trigger: "passive", orderId: "SYN-1001" }),
-      again,
-    );
-    expect(out).toMatchObject({
-      deduped: true,
-      stage: "settled",
-      entity: { kind: "purchase", shortcode: PURCHASE },
-    });
-    expect(again.extractOrder).not.toHaveBeenCalled();
-    expect(again.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("reads again when the receipt changed since the last visit", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({
-        ...NO_MEMORY,
-        purchase: booked(),
-        fingerprint: "0".repeat(64),
-      })),
-    });
-    const out = await run(
-      input({ trigger: "passive", orderId: "SYN-1001" }),
-      p,
-    );
-    expect(out.deduped).toBe(false);
-    expect(p.extractOrder).toHaveBeenCalledOnce();
-  });
-
-  it("holds a passive order at an unknown store without reading it", async () => {
-    const p = ports({
-      resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
-    });
-    const out = await run(input({ trigger: "passive" }), p);
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["vendor_unknown"],
-    });
-    expect(p.extractOrder).not.toHaveBeenCalled();
-    expect(p.orderMemory).not.toHaveBeenCalled();
-  });
-
-  it("matches an opaque locator page to its printed order number", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({
-        ...NO_MEMORY,
-        locatedOrderId: "#501234",
-      })),
-      extractOrder: vi.fn(async () => ({ ...extracted, orderId: "#501234" })),
-    });
-    await run(
-      input({
-        pageUrl: "https://shop.example.test/account/orders/5550001234567",
-        orderLocatorUrl:
-          "https://shop.example.test/account/orders/5550001234567",
-        targetPurchaseId: PURCHASE,
-      }),
-      {
-        ...p,
-        readPurchase: vi.fn(async () => ({
-          ...booked({ itemized: false }),
-          orderId: "501234",
-        })),
-      },
-    );
-    expect(p.orderMemory).toHaveBeenCalledWith(
-      expect.objectContaining({
-        urls: expect.arrayContaining([
-          "https://shop.example.test/account/orders/5550001234567",
-        ]),
-      }),
-    );
-    expect(p.rememberOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderKey: "order:501234",
-        detailUrl: "https://shop.example.test/account/orders/5550001234567",
-      }),
-    );
-  });
-});
-
-describe("enrich clips", () => {
-  const STAGED_COVER = parseShortcodeFor("image", "IMG-BBBB");
-  const enrichDoc: BrowserEvidenceDocument = {
-    blocks: [
-      {
-        id: "b1",
-        text: "Synthetic widget $10.00",
-        groupId: "g1",
-        linkIds: ["L1"],
-        imageIds: ["I1"],
-      },
-    ],
-    links: [
-      {
-        id: "L1",
-        href: "https://shop.example.test/products/synthetic-widget",
-        text: "Synthetic widget",
-        groupId: "g1",
-      },
-    ],
-    images: [
-      {
-        id: "I1",
-        url: "https://cdn.example.test/widget.jpg",
-        alt: "Synthetic widget",
-        groupId: "g1",
-        stagedMediaKey: STAGED_COVER,
-      },
-    ],
-  };
-  const extractedBound: BrowserExtractedOrder = {
-    ...extracted,
-    lines: [
-      {
-        ...extracted.lines[0]!,
-        sourceBlockIds: ["b1"],
-        productLinkId: "L1",
-        imageId: "I1",
-      },
-    ],
-  };
-
-  it("links lines and covers on an itemized order via read_to_enrich without any money write or fingerprint", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      extractOrder: vi.fn(async () => extractedBound),
-    });
-    const out = await run(
-      input({ intent: "enrich", orderId: "SYN-1001", evidenceDoc: enrichDoc }),
-      p,
-    );
-    expect(out).toMatchObject({
-      intent: "enrich",
-      stage: "updated",
-      entity: { kind: "purchase", shortcode: PURCHASE },
-      enrichment: { matchedLineCount: 1, attachedCoversCount: 1 },
-    });
-    expect(p.extractOrder).toHaveBeenCalledOnce();
-    expect(p.enrichOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        linkUnlinkedProducts: false,
-        lines: [
-          expect.objectContaining({
-            title: "Synthetic widget",
-            productUrl: "https://shop.example.test/products/synthetic-widget",
-            imageUrl: "https://cdn.example.test/widget.jpg",
-            stagedMediaKey: STAGED_COVER,
-          }),
-        ],
-      }),
-    );
-    expect(p.rememberOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderId: "SYN-1001",
-        fingerprint: null,
-      }),
-    );
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-    expect(p.ledgerCorroborates).not.toHaveBeenCalled();
-    expect(p.ensureAccount).not.toHaveBeenCalled();
-  });
-
-  it("routes an unchanged cover-missing save with a staged evidence image through read_to_enrich without ingesting", async () => {
-    const clip = input({ orderId: "SYN-1001", evidenceDoc: enrichDoc });
-    const p = ports({
-      orderMemory: vi.fn(async () => ({
-        ...NO_MEMORY,
-        purchase: booked({ missingCoverCount: 1 }),
-        fingerprint: await receiptFingerprint(clip, "SYN-1001"),
-      })),
-      extractOrder: vi.fn(async () => extractedBound),
-    });
-    const out = await run(clip, p);
-    expect(out.enrichment).not.toBeNull();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-    expect(p.ensureAccount).not.toHaveBeenCalled();
-    expect(p.rememberOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ fingerprint: null }),
-    );
-  });
-
-  it("never swallows a changed receipt (a new refund) as an enrichment", async () => {
-    const before = input({ orderId: "SYN-1001", evidenceDoc: enrichDoc });
-    const recorded = await receiptFingerprint(before, "SYN-1001");
-    const refunded = input({
-      orderId: "SYN-1001",
-      evidenceDoc: enrichDoc,
-      compactText: `${before.compactText} Refund issued $10.00`,
-    });
-    for (const trigger of ["manual", "passive"] as const) {
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          ...NO_MEMORY,
-          purchase: booked(),
-          fingerprint: recorded,
-        })),
-        extractOrder: vi.fn(async () => ({
-          ...extractedBound,
-          refunds: [
-            {
-              label: "Refund",
-              amount: 10,
-              toStoredValue: false,
-              reference: null,
-              creditedAt: null,
-            },
-          ],
-        })),
-      });
-      const out = await run({ ...refunded, trigger }, p);
-      expect(p.enrichOrder).not.toHaveBeenCalled();
-      expect(p.extractOrder).toHaveBeenCalledOnce();
-      expect(p.ingestOrder).toHaveBeenCalledOnce();
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain("refund_present");
-    }
-  });
-
-  it("reads and ingests a save when no fingerprint was recorded to compare", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      extractOrder: vi.fn(async () => extractedBound),
-    });
-    await run(input({ orderId: "SYN-1001", evidenceDoc: enrichDoc }), p);
-    expect(p.ingestOrder).toHaveBeenCalledOnce();
-  });
-
-  it("refuses to enrich an order Cubby has not itemized before paying for AI", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({
-        ...NO_MEMORY,
-        purchase: booked({ itemized: false }),
-      })),
-    });
-    await expect(
-      run(
-        input({
-          intent: "enrich",
-          orderId: "SYN-1001",
-          evidenceDoc: enrichDoc,
-        }),
-        p,
-      ),
-    ).rejects.toMatchObject({ code: "not_found" });
-    expect(p.extractOrder).not.toHaveBeenCalled();
-    expect(p.enrichOrder).not.toHaveBeenCalled();
-  });
-
-  it("supports explicit manual enrich with bare title+amount rows (no link, image or SKU)", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      extractOrder: vi.fn(async () => extracted),
-    });
-    const out = await run(
-      input({ intent: "enrich", trigger: "manual", orderId: "SYN-1001" }),
-      p,
-    );
-    expect(out.stage).toBe("updated");
-    expect(p.enrichOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        linkUnlinkedProducts: true,
-        lines: [{ title: "Synthetic widget", quantity: 1, amount: 10 }],
-      }),
-    );
-    expect(p.rememberOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ fingerprint: null }),
-    );
-    expect(p.ensureAccount).not.toHaveBeenCalled();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("throws a retryable refusal on failed read_to_enrich read, and falls back to attach-only for manual target uploads", async () => {
-    const pFail = ports({
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      extractOrder: vi.fn(async () => null),
-    });
-    await expect(
-      run(
-        input({ intent: "enrich", trigger: "manual", orderId: "SYN-1001" }),
-        pFail,
-      ),
-    ).rejects.toBeInstanceOf(ClipRefusal);
-    expect(pFail.enrichOrder).not.toHaveBeenCalled();
-    expect(pFail.ensureAccount).not.toHaveBeenCalled();
-    expect(pFail.ingestOrder).not.toHaveBeenCalled();
-    expect(pFail.rememberOrder).not.toHaveBeenCalled();
-
-    const pAttach = ports({
-      readPurchase: vi.fn(async () => booked()),
-      extractOrder: vi.fn(async () => null),
-    });
-    const attached = await run(
-      input({
-        intent: "enrich",
-        trigger: "manual",
-        orderId: "SYN-1001",
-        targetPurchaseId: PURCHASE,
-        stagedMediaKeys: [STAGED_COVER],
-      }),
-      pAttach,
-    );
-    expect(attached.stage).toBe("attached");
-    expect(attached.attachedMedia).toEqual([STAGED_COVER]);
-    expect(pAttach.enrichOrder).not.toHaveBeenCalled();
-    expect(pAttach.ensureAccount).not.toHaveBeenCalled();
-    expect(pAttach.ingestOrder).not.toHaveBeenCalled();
-    expect(pAttach.rememberOrder).not.toHaveBeenCalled();
-  });
-
-  it("holds read_to_enrich on order id mismatch or mid-read hold without enriching, ingesting or recording a fingerprint", async () => {
-    const pMismatch = ports({
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      extractOrder: vi.fn(async () => ({
-        ...extractedBound,
-        orderId: "SYN-9999",
-      })),
-    });
-    const mismatchOut = await run(
-      input({
-        intent: "enrich",
-        trigger: "manual",
-        orderId: "SYN-1001",
-        evidenceDoc: enrichDoc,
-      }),
-      pMismatch,
-    );
-    expect(mismatchOut).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["identity_mismatch"],
-    });
-    expect(pMismatch.enrichOrder).not.toHaveBeenCalled();
-    expect(pMismatch.ensureAccount).not.toHaveBeenCalled();
-    expect(pMismatch.ingestOrder).not.toHaveBeenCalled();
-    expect(pMismatch.rememberOrder).not.toHaveBeenCalled();
-
-    let holdChecks = 0;
-    const pMidReadHold = ports({
-      findHold: vi.fn(async () => {
-        holdChecks += 1;
-        return holdChecks > 1;
-      }),
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      extractOrder: vi.fn(async () => extractedBound),
-    });
-    const heldOut = await run(
-      input({
-        intent: "enrich",
-        trigger: "manual",
-        orderId: "SYN-1001",
-        evidenceDoc: enrichDoc,
-      }),
-      pMidReadHold,
-    );
-    expect(heldOut).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["existing_browser_hold"],
-    });
-    expect(holdChecks).toBe(2);
-    expect(pMidReadHold.enrichOrder).not.toHaveBeenCalled();
-    expect(pMidReadHold.ensureAccount).not.toHaveBeenCalled();
-    expect(pMidReadHold.ingestOrder).not.toHaveBeenCalled();
-    expect(pMidReadHold.rememberOrder).not.toHaveBeenCalled();
   });
 });
 
@@ -1013,88 +646,6 @@ describe("line links", () => {
     });
     expect(lineLinks.has(1)).toBe(false);
   });
-});
-
-describe("review blockers", () => {
-  it("holds a page whose displayed order number differs from the read", async () => {
-    const p = ports();
-    const out = await run(input({ orderId: "SYN-9999" }), p);
-    expect(out).toMatchObject({
-      stage: "needs_review",
-      reviewReasons: ["identity_mismatch"],
-    });
-    expect(p.ledgerCorroborates).not.toHaveBeenCalled();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-    expect(p.rememberOrder).not.toHaveBeenCalled();
-  });
-
-  it("holds a page whose printed number and Order markup disagree", async () => {
-    const p = ports();
-    const out = await run(
-      input({
-        orderId: "SYN-1001",
-        jsonLd: [{ "@type": "Order", orderNumber: "SYN-2002" }],
-      }),
-      p,
-    );
-    expect(out.reviewReasons).toEqual(["identity_mismatch"]);
-    expect(p.orderMemory).not.toHaveBeenCalled();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("never reads or ingests an order with an unreleased hold", async () => {
-    const p = ports({
-      orderMemory: vi.fn(async () => ({ ...NO_MEMORY, held: true })),
-    });
-    const out = await run(input({ orderId: "#syn-1001" }), p);
-    expect(out.reviewReasons).toEqual(["existing_browser_hold"]);
-    expect(p.extractOrder).not.toHaveBeenCalled();
-    expect(p.ingestOrder).not.toHaveBeenCalled();
-  });
-
-  it("never trusts cancelled Order markup as a clean Tier 1 read", async () => {
-    const cancelled = {
-      "@type": "Order",
-      orderNumber: "SYN-1001",
-      orderDate: "2026-01-15",
-      orderStatus: "https://schema.org/OrderCancelled",
-      paymentMethod: "https://schema.org/CreditCard",
-      totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-      acceptedOffer: [
-        { price: "10.00", itemOffered: { name: "Synthetic widget" } },
-      ],
-    };
-    // No model read available: the markup's own read is held.
-    const p = ports({ extractOrder: vi.fn(async () => null) });
-    const out = await run(input({ jsonLd: [cancelled] }), p);
-    expect(p.extractOrder).toHaveBeenCalledOnce();
-    expect(out.stage).toBe("needs_review");
-    expect(out.reviewReasons).toEqual(
-      expect.arrayContaining(["order_status_ordercancelled"]),
-    );
-  });
-
-  it("sends clean markup to the model when the page prints a refund", async () => {
-    const p = ports();
-    await run(
-      input({
-        compactText: "Order SYN-1001 Total $10.00 Refunded $10.00",
-        jsonLd: [
-          {
-            "@type": "Order",
-            orderNumber: "SYN-1001",
-            orderDate: "2026-01-15",
-            totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-            acceptedOffer: [
-              { price: "10.00", itemOffered: { name: "Synthetic widget" } },
-            ],
-          },
-        ],
-      }),
-      p,
-    );
-    expect(p.extractOrder).toHaveBeenCalledOnce();
-  });
 
   it("keeps public CDN image links, drops off-store product links", () => {
     const { lineLinks: links } = resolveEvidenceBindings(
@@ -1145,34 +696,6 @@ describe("review blockers", () => {
 
 describe("round 2 containment", () => {
   const STAGED = parseShortcodeFor("image", "IMG-DDDD");
-  const evidenceDoc: BrowserEvidenceDocument = {
-    blocks: [
-      {
-        id: "b1",
-        text: "Synthetic widget $10.00",
-        groupId: "g1",
-        linkIds: ["L1"],
-        imageIds: ["I1"],
-      },
-    ],
-    links: [
-      {
-        id: "L1",
-        href: "https://shop.example.test/products/synthetic-widget",
-        text: "Synthetic widget",
-        groupId: "g1",
-      },
-    ],
-    images: [
-      {
-        id: "I1",
-        url: "https://shop.example.test/img/widget.jpg",
-        groupId: "g1",
-        stagedMediaKey: STAGED,
-      },
-    ],
-  };
-
   describe("durable sibling-wide holds", () => {
     it("names one receipt by the same aliases from any spelling of its URLs", async () => {
       const held = await replayAliases(
@@ -1188,308 +711,6 @@ describe("round 2 containment", () => {
       );
       expect(held.filter((alias) => later.includes(alias))).toHaveLength(1);
       expect(later).toContain("order:SYN-1001");
-    });
-
-    it("checks a hold by alias before enrichment and never enriches a held order", async () => {
-      const findHold = vi.fn(async () => true);
-      const p = ports({
-        findHold,
-        orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-      });
-      const out = await run(
-        input({
-          intent: "enrich",
-          orderId: "SYN-1001",
-          canonicalUrl: "https://shop.example.test/orders/canonical",
-          orderLocatorUrl: "https://shop.example.test/orders/5550001",
-          evidenceDoc,
-        }),
-        p,
-      );
-      expect(out).toMatchObject({
-        stage: "needs_review",
-        reviewReasons: ["existing_browser_hold"],
-      });
-      const aliases = await replayAliases(
-        [
-          "https://shop.example.test/orders/canonical",
-          "https://shop.example.test/orders/5550001",
-        ],
-        ["SYN-1001"],
-      );
-      expect(findHold).toHaveBeenCalledWith({
-        vendorIds: store.vendorIds,
-        orderId: "SYN-1001",
-        orderedAt: null,
-        aliases: expect.arrayContaining(aliases),
-        reasons: [],
-      });
-      expect(p.enrichOrder).not.toHaveBeenCalled();
-      expect(p.extractOrder).not.toHaveBeenCalled();
-      expect(p.ingestOrder).not.toHaveBeenCalled();
-    });
-
-    it("persists every page, canonical, locator and order alias on ingest", async () => {
-      const p = ports();
-      await run(
-        input({
-          canonicalUrl: "https://shop.example.test/orders/canonical",
-          orderLocatorUrl: "https://shop.example.test/orders/5550001",
-        }),
-        p,
-      );
-      const expected = await replayAliases(
-        [
-          "https://shop.example.test/orders/SYN-1001",
-          "https://shop.example.test/orders/canonical",
-          "https://shop.example.test/orders/5550001",
-        ],
-        ["SYN-1001"],
-      );
-      expect(p.ingestOrder).toHaveBeenCalledWith(
-        expect.objectContaining({ replayAliases: expected }),
-      );
-    });
-  });
-
-  describe("order identity across every Order node", () => {
-    it("holds markup naming two orders, even in @graph with no displayed number", async () => {
-      const p = ports();
-      const out = await run(
-        input({
-          jsonLd: [
-            {
-              "@graph": [
-                { "@type": "Order", orderNumber: "SYN-1001" },
-                { "@type": "Order", orderNumber: ["SYN-3003"] },
-              ],
-            },
-          ],
-        }),
-        p,
-      );
-      expect(out.reviewReasons).toEqual([
-        "identity_mismatch",
-        "order_identity_conflict",
-      ]);
-      expect(p.ingestOrder).not.toHaveBeenCalled();
-      expect(p.extractOrder).not.toHaveBeenCalled();
-    });
-
-    it("holds when a second Order node disagrees with the order read", async () => {
-      const p = ports();
-      const out = await run(
-        input({
-          jsonLd: [
-            { "@type": "Order", orderNumber: "SYN-1001" },
-            { "@type": "Order", confirmationNumber: "SYN-4004" },
-          ],
-        }),
-        p,
-      );
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain("identity_mismatch");
-      expect(p.ingestOrder).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("deterministic conflicts survive every extraction path", () => {
-    it.each([
-      ["array orderStatus", ["OrderCancelled"]],
-      ["schema.org URL", "https://schema.org/OrderReturned"],
-      ["nested value", { value: "OrderProblem" }],
-    ])(
-      "holds a %s even when the model reads a clean order",
-      async (_label, orderStatus) => {
-        const p = ports();
-        const out = await run(
-          input({
-            jsonLd: [
-              { "@type": "Order", orderNumber: "SYN-1001", orderStatus },
-            ],
-          }),
-          p,
-        );
-        expect(p.extractOrder).toHaveBeenCalledOnce();
-        expect(out.stage).toBe("needs_review");
-        expect(
-          out.reviewReasons.some((reason) =>
-            reason.startsWith("order_status_"),
-          ),
-        ).toBe(true);
-      },
-    );
-
-    it("holds an array-valued cancelled status with the model unavailable", async () => {
-      const p = ports({ extractOrder: vi.fn(async () => null) });
-      const out = await run(
-        input({
-          jsonLd: [
-            {
-              "@type": "Order",
-              orderNumber: "SYN-1001",
-              orderDate: "2026-01-15",
-              orderStatus: ["OrderCancelled"],
-              totalPaymentDue: { price: "10.00", priceCurrency: "USD" },
-              acceptedOffer: [
-                { price: "10.00", itemOffered: { name: "Synthetic widget" } },
-              ],
-            },
-          ],
-        }),
-        p,
-      );
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain("order_status_ordercancelled");
-    });
-
-    it.each([
-      "Cancellation requested",
-      "Refunds issued",
-      "Payment voided",
-      "Split payment",
-      "Store credit applied",
-      "Rewards Points: -$12.50 Grand total $0.00",
-      "Rewards Points:\n-$5.00\nGrand total $7.50",
-    ])("never lets a clean model read clear the cue %j", async (cue) => {
-      const p = ports();
-      const out = await run(
-        input({ compactText: `${input().compactText} ${cue}` }),
-        p,
-      );
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain("page_conflict_cue");
-    });
-  });
-
-  describe("fingerprint and order before enrichment", () => {
-    it("computes a v3: fingerprint that changes on cancellation, same-price swaps, and price reallocations, but not ID renumbering", async () => {
-      const before = input({ orderId: "SYN-1001", evidenceDoc });
-      const beforeFp = await receiptFingerprint(before, "SYN-1001");
-      expect(beforeFp).toMatch(/^v3:[a-f0-9]{64}$/u);
-
-      const after = input({
-        orderId: "SYN-1001",
-        evidenceDoc,
-        compactText: `${before.compactText} Cancellation`,
-      });
-      expect(await receiptFingerprint(after, "SYN-1001")).not.toBe(beforeFp);
-
-      const status = (orderStatus: string) =>
-        receiptFingerprint(
-          input({
-            jsonLd: [
-              { "@type": "Order", orderNumber: "SYN-1001", orderStatus },
-            ],
-          }),
-          "SYN-1001",
-        );
-      expect(await status("OrderCancelled")).not.toBe(
-        await status("OrderDelivered"),
-      );
-
-      const renumberedDoc: BrowserEvidenceDocument = {
-        blocks: [
-          {
-            id: "b99",
-            text: "Order header banner",
-          },
-          {
-            id: "b42",
-            text: "Synthetic widget $10.00",
-            groupId: "g77",
-            linkIds: ["L55"],
-            imageIds: ["I88"],
-          },
-        ],
-        links: [
-          {
-            id: "L55",
-            href: "https://shop.example.test/products/different-rule-url",
-            text: "Synthetic widget",
-            groupId: "g77",
-          },
-        ],
-        images: [
-          {
-            id: "I88",
-            url: "https://shop.example.test/img/widget-v2.jpg",
-            groupId: "g77",
-          },
-        ],
-      };
-      expect(
-        await receiptFingerprint(
-          input({ orderId: "SYN-1001", evidenceDoc: renumberedDoc }),
-          "SYN-1001",
-        ),
-      ).toBe(beforeFp);
-
-      const swappedDoc: BrowserEvidenceDocument = {
-        ...evidenceDoc,
-        blocks: [
-          {
-            ...evidenceDoc.blocks[0]!,
-            text: "Synthetic sprocket $10.00",
-          },
-        ],
-      };
-      expect(
-        await receiptFingerprint(
-          input({ orderId: "SYN-1001", evidenceDoc: swappedDoc }),
-          "SYN-1001",
-        ),
-      ).not.toBe(beforeFp);
-
-      const reallocatedDoc = (
-        a: string,
-        b: string,
-      ): BrowserEvidenceDocument => ({
-        blocks: [
-          { id: "b1", text: `Synthetic alpha ${a}`, groupId: "g1" },
-          { id: "b2", text: `Synthetic beta ${b}`, groupId: "g2" },
-        ],
-        links: [],
-        images: [],
-      });
-      expect(
-        await receiptFingerprint(
-          input({
-            orderId: "SYN-1001",
-            compactText: "Order SYN-1001 Total $30.00",
-            evidenceDoc: reallocatedDoc("$15.00", "$15.00"),
-          }),
-          "SYN-1001",
-        ),
-      ).not.toBe(
-        await receiptFingerprint(
-          input({
-            orderId: "SYN-1001",
-            compactText: "Order SYN-1001 Total $30.00",
-            evidenceDoc: reallocatedDoc("$10.00", "$20.00"),
-          }),
-          "SYN-1001",
-        ),
-      );
-    });
-
-    it("never routes a page with a conflict cue to enrichment, even unchanged", async () => {
-      const clip = input({
-        orderId: "SYN-1001",
-        evidenceDoc,
-        compactText: `${input().compactText} Refunds`,
-      });
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          ...NO_MEMORY,
-          purchase: booked(),
-          fingerprint: await receiptFingerprint(clip, "SYN-1001"),
-        })),
-      });
-      const out = await run({ ...clip, intent: "enrich" }, p);
-      expect(p.enrichOrder).not.toHaveBeenCalled();
-      expect(p.ingestOrder).toHaveBeenCalledOnce();
-      expect(out.stage).toBe("needs_review");
     });
   });
 
@@ -1621,7 +842,7 @@ describe("round 2 containment", () => {
           lines: [
             baseLine("Synthetic widget", "b1", "L1", "I1", "SKU-1"),
             baseLine("Synthetic gadget", "b2", "L2", "I2"),
-            baseLine("Synthetic network", "b3", null, "I3"),
+            baseLine("Synthetic denied", "b3", null, "I3"),
             baseLine("Synthetic loopback", "b4", null, "I4"),
             baseLine("Synthetic local", "b5", null, "I5"),
             baseLine("Synthetic internal", "b6", null, "I6"),
@@ -1644,82 +865,12 @@ describe("round 2 containment", () => {
           imageUrl: "https://cdn.vendor.example.test/gadget.jpg",
           stagedMediaKey: parseShortcodeFor("image", "IMG-DDDE"),
         },
-        { title: "Synthetic network" },
+        { title: "Synthetic denied" },
         { title: "Synthetic loopback" },
         { title: "Synthetic local" },
         { title: "Synthetic internal" },
         { title: "Synthetic sublocalhost" },
       ]);
-    });
-
-    it("enables product linking only when trigger is explicitly manual", async () => {
-      const localDoc: BrowserEvidenceDocument = {
-        blocks: [
-          {
-            id: "b1",
-            text: "Synthetic widget",
-            groupId: "g1",
-            imageIds: ["I1"],
-          },
-        ],
-        links: [],
-        images: [
-          {
-            id: "I1",
-            url: "https://images.internal/pixel.jpg",
-            groupId: "g1",
-            stagedMediaKey: STAGED,
-          },
-        ],
-      };
-      const p = ports({
-        orderMemory: vi.fn(async () => ({ ...NO_MEMORY, purchase: booked() })),
-        extractOrder: vi.fn(async () => ({
-          ...extracted,
-          lines: [
-            {
-              ...extracted.lines[0]!,
-              quantity: null,
-              amount: null,
-              sourceBlockIds: ["b1"],
-              imageId: "I1",
-            },
-          ],
-        })),
-      });
-      await run(
-        input({
-          intent: "enrich",
-          trigger: "passive",
-          orderId: "SYN-1001",
-          evidenceDoc: localDoc,
-        }),
-        p,
-      );
-      expect(p.enrichOrder).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          lines: [{ title: "Synthetic widget" }],
-          linkUnlinkedProducts: false,
-        }),
-      );
-      await run(
-        input({
-          intent: "enrich",
-          trigger: "manual",
-          orderId: "SYN-1001",
-          evidenceDoc: {
-            blocks: [{ id: "b1", text: "Synthetic widget", groupId: "g1" }],
-            links: [],
-            images: [],
-          },
-        }),
-        p,
-      );
-      expect(p.enrichOrder).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          linkUnlinkedProducts: true,
-        }),
-      );
     });
   });
 
@@ -1838,7 +989,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Cross-group hijack",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1"],
             productLinkId: "L2",
@@ -1846,7 +997,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Off-store link rejected",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1"],
             productLinkId: "L3",
@@ -1862,7 +1013,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Duplicate staged key claimed once",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1"],
             productLinkId: "L1",
@@ -1870,7 +1021,7 @@ describe("round 2 containment", () => {
           },
           {
             ...extracted.lines[0]!,
-            title: "Multi-group citation rejected",
+            title: "Synthetic widget",
             amount: 10,
             sourceBlockIds: ["b1", "b2"],
             productLinkId: "L1",
@@ -1913,6 +1064,130 @@ describe("round 2 containment", () => {
       });
     });
 
+    describe("a row's own item", () => {
+      const KETTLE = "Synthetic kettle";
+      const LAMP = "Synthetic lamp";
+      const row = (at: number, text: string, groupId = `g${at}`) => ({
+        id: `b${at}`,
+        text,
+        groupId,
+        linkIds: [`L${at}`],
+        imageIds: [`I${at}`],
+      });
+      const page = (
+        blocks: BrowserEvidenceDocument["blocks"],
+      ): BrowserEvidenceDocument => ({
+        blocks,
+        links: [1, 2].map((at) => ({
+          id: `L${at}`,
+          href: `https://shop.example.test/products/${at}`,
+        })),
+        images: [IMG1, IMG2].map((stagedMediaKey, at) => ({
+          id: `I${at + 1}`,
+          url: `https://cdn.example.test/${at + 1}.jpg`,
+          stagedMediaKey,
+        })),
+      });
+      const item = (title: string, at: number, amount: number | null = 10) => ({
+        ...extracted.lines[0]!,
+        title,
+        amount,
+        sku: `SKU-${at}`,
+        sourceBlockIds: [`b${at}`],
+        productLinkId: `L${at}`,
+        imageId: `I${at}`,
+      });
+      const bind = (
+        blocks: BrowserEvidenceDocument["blocks"],
+        lines: BrowserExtractedOrder["lines"],
+      ) =>
+        resolveEvidenceBindings(
+          { ...extracted, lines },
+          page(blocks),
+          "shop.example.test",
+        );
+      /** Which row's link, photo, staged photo and SKU each line got. */
+      const boundRows = (...args: Parameters<typeof bind>) =>
+        bind(...args).boundLines.map(
+          ({ productUrl, imageUrl, stagedMediaKey, sku }) => [
+            productUrl?.at(-1),
+            imageUrl?.at(-5),
+            stagedMediaKey && String([IMG1, IMG2].indexOf(stagedMediaKey) + 1),
+            sku?.at(-1),
+          ],
+        );
+      const all = (at: string) => [at, at, at, at];
+      const none = [undefined, undefined, undefined, undefined];
+      const rows = [
+        row(1, `${KETTLE} $10.00 SKU-1`),
+        row(2, `${LAMP} $10.00 SKU-2`),
+      ];
+
+      it("binds everything of the row that prints the line", () => {
+        expect(boundRows(rows, [item(KETTLE, 1), item(LAMP, 2)])).toEqual([
+          all("1"),
+          all("2"),
+        ]);
+      });
+
+      it("binds nothing when a reader swaps two rows of one price", () => {
+        const swapped = [item(KETTLE, 2), item(LAMP, 1)];
+        expect(boundRows(rows, swapped)).toEqual([none, none]);
+        expect(bind(rows, swapped).lineLinks.size).toBe(0);
+      });
+
+      it("binds no link of one item to another in the same group", () => {
+        const grouped = rows.map((one) => ({ ...one, groupId: "g1" }));
+        const swapped = [
+          { ...item(KETTLE, 1), productLinkId: "L2", imageId: "I2" },
+          item(LAMP, 2),
+        ];
+        expect(boundRows(grouped, swapped)).toEqual([
+          [undefined, undefined, undefined, "1"],
+          all("2"),
+        ]);
+      });
+
+      it("tells an item from one whose title only starts the same", () => {
+        const blocks = [
+          row(1, "Pine mug $10.00 SKU-1"),
+          row(2, "Pine mug rack Pine mug rack $10.00 SKU-2"),
+        ];
+        expect(
+          boundRows(blocks, [item("Pine mug", 1), item("Pine mug rack", 2)]),
+        ).toEqual([all("1"), all("2")]);
+        expect(
+          boundRows(blocks, [item("Pine mug", 2), item("Pine mug rack", 1)]),
+        ).toEqual([none, none]);
+      });
+
+      it("binds nothing of a row that prints two items", () => {
+        expect(
+          boundRows(
+            [row(1, `${KETTLE} $10.00\n${LAMP} $10.00`)],
+            [item(KETTLE, 1), item(LAMP, 1)],
+          ),
+        ).toEqual([none, none]);
+      });
+
+      it("tells two lines of one title by their prices", () => {
+        const blocks = [
+          row(1, "Synthetic mug Red $10.00 SKU-1"),
+          row(2, "Synthetic mug Blue $1,012.00 SKU-2"),
+        ];
+        const mug = (at: number, amount: number) =>
+          item("Synthetic mug", at, amount);
+        expect(boundRows(blocks, [mug(1, 10), mug(2, 1012)])).toEqual([
+          all("1"),
+          all("2"),
+        ]);
+        expect(boundRows(blocks, [mug(2, 10), mug(1, 1012)])).toEqual([
+          none,
+          none,
+        ]);
+      });
+    });
+
     it("drops unverified or hallucinated SKUs while keeping literally cited SKUs", () => {
       const skuDoc: BrowserEvidenceDocument = {
         blocks: [
@@ -1922,7 +1197,7 @@ describe("round 2 containment", () => {
         links: [],
         images: [],
       };
-      const { boundLines } = resolveEvidenceBindings(
+      const { lineLinks, boundLines } = resolveEvidenceBindings(
         {
           ...extracted,
           lines: [
@@ -1945,6 +1220,48 @@ describe("round 2 containment", () => {
       );
       expect(boundLines[0]?.sku).toBe("AB-123");
       expect(boundLines[1]?.sku).toBeUndefined();
+      // The receipt keeps what was bound, and never the reader's own word.
+      expect([...lineLinks]).toEqual([[0, { sku: "AB-123" }]]);
+    });
+
+    it.each([
+      ["its count", "2", undefined],
+      ["its price", "1012", undefined],
+      ["its price as printed", "$1,012.00", undefined],
+      ["a part of its price", "50", undefined],
+      ["its own number", "204518", "204518"],
+      ["a short code", "407", "407"],
+    ])("binds a bare number that is %s as SKU %s: %s", (_, sku, bound) => {
+      const { lineLinks, boundLines } = resolveEvidenceBindings(
+        {
+          ...extracted,
+          lines: [
+            {
+              ...extracted.lines[0]!,
+              title: "Synthetic mug",
+              quantity: 2,
+              unitPrice: 5.5,
+              amount: 1012,
+              sku,
+              sourceBlockIds: ["b1"],
+            },
+          ],
+        },
+        {
+          blocks: [
+            {
+              id: "b1",
+              text: "Synthetic mug 204518 407 Qty: 2 $5.50 $1012.00 or $1,012.00",
+              groupId: "g1",
+            },
+          ],
+          links: [],
+          images: [],
+        },
+        "shop.example.test",
+      );
+      expect(boundLines[0]?.sku).toBe(bound);
+      expect(lineLinks.get(0)?.sku).toBe(bound);
     });
 
     it("uses bookedLineTitle so weighed short titles match booked Expenses", () => {
@@ -2040,318 +1357,6 @@ describe("round 2 containment", () => {
       const collected = collectSubmittedStagedMediaKeys(parsed.data);
       expect(collected).toEqual(
         expect.arrayContaining([TOP_KEY, EVIDENCE_KEY]),
-      );
-    });
-
-    it("enriches a financially equivalent itemized Purchase on first passive visit and records its fingerprint", async () => {
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          ...NO_MEMORY,
-          purchase: { ...booked({ missingCoverCount: 1 }), totalMinor: 1250n },
-        })),
-        extractOrder: vi.fn(async () => ({
-          ...extracted,
-          lines: [
-            {
-              ...extracted.lines[0]!,
-              sourceBlockIds: ["b1"],
-              productLinkId: "L1",
-              imageId: "I1",
-            },
-          ],
-        })),
-      });
-      const out = await run(
-        input({
-          trigger: "passive",
-          orderId: "SYN-1001",
-          compactText: "Order #SYN-1001 Total $12.50",
-          evidenceDoc: doc,
-        }),
-        p,
-      );
-      expect(out.stage).toBe("updated");
-      expect(p.ingestOrder).not.toHaveBeenCalled();
-      expect(p.enrichOrder).toHaveBeenCalledWith(
-        expect.objectContaining({
-          linkUnlinkedProducts: false,
-          lines: [
-            expect.objectContaining({
-              title: "Synthetic widget",
-              productUrl:
-                "https://shop.example.test/products/widget?variant=red",
-              imageUrl: "https://cdn.example.test/red.jpg",
-              stagedMediaKey: IMG1,
-            }),
-          ],
-        }),
-      );
-      expect(p.rememberOrder).toHaveBeenCalledWith(
-        expect.objectContaining({
-          orderId: "SYN-1001",
-          fingerprint: expect.any(String),
-        }),
-      );
-    });
-
-    it("falls back to full ingestion when the booked total differs on first passive visit", async () => {
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          ...NO_MEMORY,
-          purchase: { ...booked({ missingCoverCount: 1 }), totalMinor: 9999n },
-        })),
-        extractOrder: vi.fn(async () => ({
-          ...extracted,
-          lines: [
-            {
-              ...extracted.lines[0]!,
-              sourceBlockIds: ["b1"],
-              productLinkId: "L1",
-              imageId: "I1",
-            },
-          ],
-        })),
-      });
-      await run(
-        input({
-          trigger: "passive",
-          orderId: "SYN-1001",
-          compactText: "Order #SYN-1001 Total $12.50",
-          evidenceDoc: doc,
-        }),
-        p,
-      );
-      expect(p.ingestOrder).toHaveBeenCalledOnce();
-    });
-
-    it("pure routing helper enforces hold priority and first-visit equivalence checks", () => {
-      const state: PurchaseState = {
-        stage: "settled",
-        itemized: true,
-        unlinkedItemCount: 0,
-        missingCoverCount: 1,
-        hasHeldEvidence: false,
-        completenessScore: 0.8,
-        openGapCount: 0,
-        repairableGapCount: 0,
-        openGaps: [],
-      };
-      expect(
-        decidePreReadOrderRoute({
-          intent: "enrich",
-          trigger: "manual",
-          held: true,
-          cues: [],
-          fingerprint: "v3:fp1",
-          recordedFingerprint: "v3:fp1",
-          hasExistingPurchase: true,
-          existingState: state,
-          hasStagedEvidenceImage: true,
-          vendorResolved: true,
-          storeKind: "resolved",
-        }),
-      ).toEqual({
-        kind: "hold",
-        reasons: ["existing_browser_hold"],
-        useTier1Preview: false,
-      });
-      expect(
-        decidePreReadOrderRoute({
-          intent: "save",
-          trigger: "passive",
-          held: false,
-          cues: [],
-          fingerprint: "v3:fp1",
-          recordedFingerprint: "v3:fp1",
-          hasExistingPurchase: true,
-          existingState: state,
-          hasStagedEvidenceImage: true,
-          vendorResolved: true,
-          storeKind: "resolved",
-        }),
-      ).toEqual({ kind: "read_to_enrich" });
-      // Legacy unprefixed fingerprints are treated as absent so first-visit
-      // handling applies instead of looking like a changed receipt.
-      expect(
-        decidePreReadOrderRoute({
-          intent: "save",
-          trigger: "passive",
-          held: false,
-          cues: [],
-          fingerprint: "v3:fp1",
-          recordedFingerprint: "legacy-unprefixed-v2-hash",
-          hasExistingPurchase: true,
-          existingState: state,
-          hasStagedEvidenceImage: true,
-          vendorResolved: true,
-          storeKind: "resolved",
-        }),
-      ).toEqual({ kind: "read_order" });
-      expect(
-        canFirstVisitEnrich({
-          trigger: "passive",
-          intent: "save",
-          recordedFingerprint: "legacy-unprefixed-v2-hash",
-          existing: { state, totalMinor: 1250n },
-          extracted,
-          cues: [],
-          conservation: null,
-          hasEnrichmentData: true,
-        }),
-      ).toBe(true);
-      expect(
-        canFirstVisitEnrich({
-          trigger: "passive",
-          intent: "save",
-          recordedFingerprint: null,
-          existing: { state, totalMinor: 1250n },
-          extracted,
-          cues: [],
-          conservation: null,
-          hasEnrichmentData: true,
-        }),
-      ).toBe(true);
-      expect(
-        canFirstVisitEnrich({
-          trigger: "passive",
-          intent: "save",
-          recordedFingerprint: null,
-          existing: { state, totalMinor: 1250n },
-          extracted: {
-            ...extracted,
-            tender: "single_payment",
-            payments: [
-              {
-                tender: "card",
-                label: "Card 1",
-                amount: 6,
-                cardLastFour: "1111",
-              },
-              {
-                tender: "card",
-                label: "Card 2",
-                amount: 6.5,
-                cardLastFour: "2222",
-              },
-            ],
-          },
-          cues: [],
-          conservation: null,
-          hasEnrichmentData: true,
-        }),
-      ).toBe(false);
-    });
-
-    it("holds when high-confidence JSON-LD financial facts disagree with the payment-supplement model read", async () => {
-      const p = ports({
-        ledgerCorroborates: vi.fn(async () => true),
-        extractOrder: vi.fn(async () => ({
-          ...extracted,
-          currency: "USD",
-          total: 10,
-          lines: [{ ...extracted.lines[0]!, amount: 10 }],
-          charges: [],
-          payments: [
-            {
-              tender: "card" as const,
-              label: "Visa ending 0000",
-              amount: 10,
-              cardLastFour: "0000",
-            },
-          ],
-        })),
-      });
-      const out = await run(
-        input({
-          orderId: "SYN-1001",
-          compactText: "Order #SYN-1001 paid Visa ending 0000 $10.00",
-          jsonLd: [
-            {
-              "@type": "Order",
-              orderNumber: "SYN-1001",
-              orderDate: "2026-01-15",
-              price: 15,
-              priceCurrency: "CAD",
-              acceptedOffer: [
-                {
-                  "@type": "Offer",
-                  itemOffered: { "@type": "Product", name: "Synthetic widget" },
-                  price: 15,
-                  orderQuantity: 1,
-                },
-              ],
-            },
-          ],
-        }),
-        p,
-      );
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain("extraction_warnings");
-    });
-
-    it("keeps bare rows for uncited lines alongside cited evidenceDoc lines", async () => {
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          ...NO_MEMORY,
-          purchase: { ...booked({ missingCoverCount: 2 }), totalMinor: 2000n },
-        })),
-        extractOrder: vi.fn(async () => ({
-          ...extracted,
-          total: 20,
-          subtotal: 20,
-          charges: [],
-          payments: [
-            {
-              tender: "card" as const,
-              label: "Visa ending 0000",
-              amount: 20,
-              cardLastFour: "0000",
-            },
-          ],
-          lines: [
-            {
-              ...extracted.lines[0]!,
-              title: "Synthetic widget",
-              amount: 10,
-              sourceBlockIds: ["b1"],
-              productLinkId: "L1",
-              imageId: "I1",
-            },
-            {
-              ...extracted.lines[0]!,
-              title: "Synthetic gadget",
-              amount: 10,
-              sourceBlockIds: [],
-              productLinkId: null,
-              imageId: null,
-            },
-          ],
-        })),
-      });
-      const out = await run(
-        input({
-          trigger: "passive",
-          orderId: "SYN-1001",
-          compactText: "Order #SYN-1001 Total $20.00",
-          evidenceDoc: doc,
-        }),
-        p,
-      );
-      expect(out.stage).toBe("updated");
-      expect(p.enrichOrder).toHaveBeenCalledWith(
-        expect.objectContaining({
-          lines: [
-            expect.objectContaining({
-              title: "Synthetic widget",
-              stagedMediaKey: IMG1,
-            }),
-            {
-              title: "Synthetic gadget",
-              quantity: 1,
-              amount: 10,
-            },
-          ],
-        }),
       );
     });
   });
@@ -2604,7 +1609,7 @@ describe("round 2 containment", () => {
         }),
       );
       expect(pForeign.recordProductEvidence).toHaveBeenCalledWith({
-        vendorId: account.vendorId,
+        vendorId: VENDOR,
         productShortcode: "PRD-AAAA",
         url: "https://shop.example.test/dp/1234567890",
         sku: null,
@@ -2764,22 +1769,6 @@ describe("round 2 containment", () => {
       expect(p.attachStaged).not.toHaveBeenCalled();
     });
 
-    it("clears boilerplate policy refund cues when Jev classifies them as boilerplate_policy", async () => {
-      const p = ports({
-        classifyOrderRefund: vi.fn(async () => "boilerplate_policy" as const),
-      });
-      const out = await run(
-        input({
-          compactText:
-            "Order SYN-1001 Synthetic widget $10.00 Tax $2.50 Total $12.50. Buyer Protection Guarantee: orders are refunded in full if not delivered.",
-        }),
-        p,
-      );
-      expect(out.stage).toBe("settled");
-      expect(out.reviewReasons).toEqual([]);
-      expect(p.classifyOrderRefund).toHaveBeenCalledOnce();
-    });
-
     it("attaches only the Clef-flash chosen hero image when multiple staged candidates are sent", async () => {
       const first = parseShortcodeFor("image", "IMG-AAAA");
       const winner = parseShortcodeFor("image", "IMG-BBBB");
@@ -2819,22 +1808,6 @@ describe("round 2 containment", () => {
         expect.objectContaining({ uploadId: winner }),
       );
       expect(out.attachedMedia).toEqual([winner]);
-    });
-
-    it("never lets Jev refund boilerplate clear non-refund conflict cues like gift cards", async () => {
-      const p = ports({
-        classifyOrderRefund: vi.fn(async () => "boilerplate_policy" as const),
-      });
-      const out = await run(
-        input({
-          compactText:
-            "Order SYN-1001 Synthetic widget $10.00 Gift Card -$5.00 Total $12.50. Refund policy footer.",
-        }),
-        p,
-      );
-      expect(out.stage).toBe("needs_review");
-      expect(out.reviewReasons).toContain("page_conflict_cue");
-      expect(p.classifyOrderRefund).not.toHaveBeenCalled();
     });
 
     it("offers a saved product label on a popup clip and skips passive revisits", async () => {
@@ -2966,126 +1939,6 @@ describe("round 2 containment", () => {
         recipeShortcode: "RCP-FUZZ",
         url: "https://blogs.example.test/mirror-sourdough",
       });
-    });
-
-    it("keeps server v3 receiptFingerprint stable across relative-time chrome updates", async () => {
-      const make = (ago: string) =>
-        input({
-          orderId: "SYN-1001",
-          compactText: "Order #SYN-1001 Total $21.25",
-          evidenceDoc: {
-            blocks: [
-              {
-                id: "b1",
-                groupId: "g1",
-                text: `Synthetic Mug $21.25 Delivered ${ago}`,
-              },
-            ],
-            links: [],
-            images: [],
-          },
-        });
-      const first = await receiptFingerprint(make("2 hours ago"), "SYN-1001");
-      const second = await receiptFingerprint(make("5 hours ago"), "SYN-1001");
-      expect(first).toMatch(/^v3:[a-f0-9]{64}$/u);
-      expect(second).toBe(first);
-    });
-
-    it("refuses failed enrich reads even when JSON-LD is present instead of silently succeeding", async () => {
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          locatedOrderId: "SYN-1001",
-          purchase: booked({ missingCoverCount: 1 }),
-          ambiguous: false,
-          held: false,
-          fingerprint: null,
-        })),
-        extractOrder: vi.fn(async () => null),
-      });
-      await expect(
-        run(
-          input({
-            intent: "enrich",
-            orderId: "SYN-1001",
-            compactText: "Order #SYN-1001 Synthetic Widget $12.00 Total $12.00",
-            jsonLd: [
-              {
-                "@type": "Order",
-                orderNumber: "SYN-1001",
-                priceCurrency: "USD",
-                price: "12.00",
-                orderedItem: [
-                  {
-                    "@type": "OrderItem",
-                    orderQuantity: 1,
-                    orderedItem: {
-                      "@type": "Product",
-                      name: "Synthetic Widget",
-                    },
-                    priceSpecification: {
-                      "@type": "UnitPriceSpecification",
-                      price: "12.00",
-                      priceCurrency: "USD",
-                    },
-                  },
-                ],
-              },
-            ],
-            evidenceDoc: {
-              blocks: [
-                { id: "b1", groupId: "g1", text: "Synthetic Widget $12.00" },
-              ],
-              links: [],
-              images: [
-                {
-                  id: "I1",
-                  groupId: "g1",
-                  url: "https://cdn.shop.example.test/w.jpg",
-                  stagedMediaKey: parseShortcodeFor("image", "IMG-EV22"),
-                },
-              ],
-            },
-          }),
-          p,
-        ),
-      ).rejects.toMatchObject({ code: "conflict" });
-      expect(p.enrichOrder).not.toHaveBeenCalled();
-      expect(p.ingestOrder).not.toHaveBeenCalled();
-    });
-
-    it("does not trigger read_to_enrich on passive revisit when only an ungrouped logo image is staged", async () => {
-      const clip = input({
-        trigger: "passive",
-        intent: "save",
-        orderId: "SYN-1001",
-        compactText: "Order #SYN-1001 Synthetic Widget $12.00 Total $12.00",
-        evidenceDoc: {
-          blocks: [
-            { id: "b1", groupId: "g1", text: "Synthetic Widget $12.00" },
-          ],
-          links: [],
-          images: [
-            {
-              id: "I1",
-              url: "https://cdn.shop.example.test/logo.png",
-              stagedMediaKey: parseShortcodeFor("image", "IMG-KG22"),
-            },
-          ],
-        },
-      });
-      const fp = await receiptFingerprint(clip, "SYN-1001");
-      const p = ports({
-        orderMemory: vi.fn(async () => ({
-          locatedOrderId: "SYN-1001",
-          purchase: booked({ missingCoverCount: 1 }),
-          ambiguous: false,
-          held: false,
-          fingerprint: fp,
-        })),
-      });
-      const out = await run(clip, p);
-      expect(out.deduped).toBe(true);
-      expect(p.extractOrder).not.toHaveBeenCalled();
     });
 
     it("enforces token boundaries on SKU verification and keeps ungrouped block text ahead of ungrouped links", () => {
