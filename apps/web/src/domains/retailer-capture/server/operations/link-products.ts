@@ -296,7 +296,19 @@ async function linkLine(
   )
     refuse("already_linked", "This item already has a Product.");
   if (mustAsk(scope, doubts.join(" "))) {
-    const { choices, products } = await offeredChoices(tx, found, line, doubts);
+    const proposed: Line["choices"] = [];
+    for (const one of line.choices)
+      proposed.push(
+        "create" in one && !(await printedBrand(tx, evidence, one.create.brand))
+          ? { create: {} }
+          : one,
+      );
+    const { choices, products } = await offeredChoices(
+      tx,
+      found,
+      proposed,
+      doubts,
+    );
     throw new RepairDoubt(
       scope,
       {
@@ -310,7 +322,7 @@ async function linkLine(
         item: {
           id: item.id,
           shortcode: expenseShortcode,
-          choices: line.choices,
+          choices: proposed,
           listing: evidence.listing,
         },
       },
@@ -326,14 +338,13 @@ async function linkLine(
     { ...identity, commandId: cited.commandId },
     item,
     "create" in choice
-      ? () =>
-          createProduct(
-            tx,
-            actor,
-            evidence.own.join("\n"),
-            item.name,
-            choice.create.brand,
-          )
+      ? async () => {
+          const brandId = await printedBrand(tx, evidence, choice.create.brand);
+          return kernelCreate(tx, actor, "product", {
+            name: item.name,
+            ...(brandId && { brandId }),
+          });
+        }
       : choice.existing,
     listing
       ? { vendorId: cited.vendor.vendorId, url: listing, sku: null }
@@ -448,7 +459,7 @@ const nameOf = (choice: Line["choices"][number]) =>
 async function offeredChoices(
   tx: Database,
   { likely, rows: held, doubtsOf }: Awaited<ReturnType<typeof weighListing>>,
-  { choices }: Line,
+  choices: Line["choices"],
   stated: readonly string[],
 ) {
   const codes = [
@@ -482,27 +493,18 @@ async function offeredChoices(
   return { choices: offers, products: await productRows(tx, offeredCodes) };
 }
 
-/** Create the item under its own title. */
-async function createProduct(
+/** The brand a new Product gets. One that the item's lines do not print, or
+ * that is unknown, is left for later, never made up. */
+const printedBrand = async (
   tx: Database,
-  actor: ActorContext,
-  /** The lines that print it. */
-  own: string,
-  name: string,
+  { own }: OrderItemEvidence,
   brand: string | undefined,
-) {
-  // An unprinted or unknown brand is left for later, never made up.
-  const brandId =
-    brand &&
-    printsName(own, brand) &&
-    !(await needsProductBrandReview(tx, brand))
-      ? await resolveProductBrandName(tx, brand, { existingOnly: true })
-      : null;
-  return kernelCreate(tx, actor, "product", {
-    name,
-    ...(brandId && { brandId }),
-  });
-}
+) =>
+  brand &&
+  printsName(own.join("\n"), brand) &&
+  !(await needsProductBrandReview(tx, brand))
+    ? resolveProductBrandName(tx, brand, { existingOnly: true })
+    : null;
 
 /** Products with their codes and listings, all locked, without the times that
  * linking another purchase to one touches. */
