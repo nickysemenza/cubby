@@ -591,6 +591,8 @@ export const photoGroupProposalList = z.object({
   proposals: z.array(photoGroupProposal),
   /** Pending run images no `proposed` group mentions yet. */
   unassignedImageIds: z.array(imageShortcode),
+  /** Present on paginated reads. Null means the page reached the end. */
+  nextCursor: z.number().int().nonnegative().nullable().optional(),
 });
 export type PhotoGroupProposalList = z.infer<typeof photoGroupProposalList>;
 
@@ -600,10 +602,24 @@ export const proposePhotoGroupsOutput = photoGroupProposalList.extend({
 });
 export type ProposePhotoGroupsOutput = z.infer<typeof proposePhotoGroupsOutput>;
 
-export const listPhotoGroupProposalsInput = z.object({
-  resultDetail: z.enum(["compact", "full"]).optional(),
-  runId: runShortcode,
-});
+export const listPhotoGroupProposalsInput = z
+  .object({
+    resultDetail: z.enum(["compact", "full"]).optional(),
+    runId: runShortcode,
+    groupKeys: z
+      .array(z.string().trim().min(1).max(200))
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Read just these groups, in the supplied order."),
+    cursor: z.number().int().nonnegative().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .refine(
+    ({ groupKeys, cursor, limit }) =>
+      !groupKeys || (cursor === undefined && limit === undefined),
+    "Choose groupKeys or pagination for this read",
+  );
 
 const photoGroupRevision = z.object({
   groupKey: z.string().min(1),
@@ -643,7 +659,7 @@ export const reviewPhotoGroupsAction = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("approve"),
-    /** Omit to approve every `proposed` group. */
+    /** Omit to select every currently proposed group for this request. */
     groupKeys: z.array(z.string().trim().min(1).max(200)).max(200).optional(),
     expectedRevisions: photoGroupRevisions.optional(),
   }),
@@ -657,15 +673,35 @@ export type ReviewPhotoGroupsAction = z.infer<typeof reviewPhotoGroupsAction>;
 
 const photoGroupApprovalResult = z.object({
   groupKey: z.string(),
-  outcome: z.enum(["committed", "replayed", "conflict", "failed"]),
+  outcome: z.enum([
+    "committed",
+    "replayed",
+    "conflict",
+    "failed",
+    "stale",
+    "missing",
+    "deferred",
+  ]),
   error: z.string().optional(),
+  /** The revision to reuse for a deferred group selected without revisions. */
+  expectedRevision: z.iso.datetime().optional(),
 });
 export type PhotoGroupApprovalResult = z.infer<typeof photoGroupApprovalResult>;
+
+const photoGroupSaveConflict = z.object({
+  groupKey: z.string(),
+  outcome: z.enum(["stale", "missing", "settled"]),
+  expectedRevision: z.iso.datetime().nullable(),
+  currentRevision: z.iso.datetime().nullable(),
+});
+export type PhotoGroupSaveConflict = z.infer<typeof photoGroupSaveConflict>;
 
 export const reviewPhotoGroupsOutput = photoGroupProposalList.extend({
   results: z.array(photoGroupApprovalResult),
   /** From a `save`: groupKeys already committed or discarded, left untouched. */
   frozenGroupKeys: z.array(z.string()),
+  /** Revision conflicts rejected the entire save. No edits were applied. */
+  saveConflicts: z.array(photoGroupSaveConflict).min(1).optional(),
 });
 export type ReviewPhotoGroupsOutput = z.infer<typeof reviewPhotoGroupsOutput>;
 

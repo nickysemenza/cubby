@@ -1,7 +1,10 @@
-import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import type {
+  PhotoGroupApprovalResult,
+  PhotoGroupProposal,
+} from "@cubby/schemas/photo-import-run";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 
 import { ShelfGrid } from "~/entity/table/shelf";
 import { Image } from "~/ui/domain/image";
@@ -12,6 +15,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { StatusText } from "~/ui/primitives/status-text";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -431,6 +435,90 @@ export function PhotoReviewDetailNav({
   );
 }
 
+export function PhotoApprovalStatus({
+  remaining,
+  results,
+  names,
+  paused,
+  pauseReason,
+  stopped,
+  onResume,
+  onStop,
+}: {
+  remaining: number;
+  results: readonly PhotoGroupApprovalResult[];
+  names: ReadonlyMap<string, string>;
+  paused: boolean;
+  pauseReason: string | null;
+  stopped: boolean;
+  onResume: () => void;
+  onStop: () => void;
+}) {
+  const problems = results.filter(
+    ({ outcome }) => outcome !== "committed" && outcome !== "replayed",
+  );
+  const total = results.length + remaining;
+  const approved = results.length - problems.length;
+  return (
+    <div className="min-w-0 space-y-1 text-xs">
+      <output className="block font-medium text-foreground tabular-nums">
+        {approved} of {total} approved
+        {problems.length > 0
+          ? ` · ${problems.length} ${problems.length === 1 ? "needs" : "need"} review`
+          : null}
+        {remaining > 0
+          ? ` · ${remaining} ${stopped ? "left unapproved" : "remaining"}`
+          : null}
+      </output>
+      {problems.length > 0 ? (
+        <Disclosure
+          keepFolded
+          summary="See items that need review"
+          className="min-w-0 text-muted-foreground"
+        >
+          <ul className="max-h-36 list-disc space-y-1 overflow-auto ps-4 [overflow-wrap:anywhere]">
+            {problems.map(({ groupKey, outcome, error }) => (
+              <li key={groupKey}>
+                <span className="font-medium text-foreground">
+                  {names.get(groupKey) ?? groupKey}
+                </span>
+                {" · "}
+                {outcome === "conflict"
+                  ? "Review the matching Product."
+                  : (error ?? "Open the group to review the approval error.")}
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
+      ) : null}
+      {paused ? (
+        <div className="space-y-1">
+          <output className="block [overflow-wrap:anywhere] text-warning-ink">
+            Approval paused. {pauseReason}
+          </output>
+          <Row gap="xs" wrap>
+            <Button
+              size="sm"
+              className="min-h-11 sm:min-h-0"
+              onClick={onResume}
+            >
+              Resume approval
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-h-11 sm:min-h-0"
+              onClick={onStop}
+            >
+              Stop this batch
+            </Button>
+          </Row>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function PhotoReviewActionBar({
   readyCount,
   heldCount,
@@ -440,6 +528,8 @@ export function PhotoReviewActionBar({
   applyingBatch,
   selectableReadyCount,
   approvingCount,
+  approvalStatus,
+  approvalPaused,
   busy,
   defaultsPending,
   actionPendingNonSave,
@@ -457,6 +547,8 @@ export function PhotoReviewActionBar({
   applyingBatch: readonly PhotoGroupProposal[];
   selectableReadyCount: number;
   approvingCount: number | null;
+  approvalStatus: ReactNode;
+  approvalPaused: boolean;
   busy: boolean;
   defaultsPending: boolean;
   actionPendingNonSave: boolean;
@@ -563,25 +655,28 @@ export function PhotoReviewActionBar({
               Clear selection
             </Button>
           ) : null}
-          <Button
-            size="sm"
-            onMouseDown={(event) => event.preventDefault()}
-            disabled={
-              applyingBatch.length === 0 ||
-              Boolean(bulkNotice?.blocked) ||
-              defaultsPending ||
-              actionPendingNonSave ||
-              approving
-            }
-            onClick={onApproveBatch}
-          >
-            <CheckIcon />
-            {approving
-              ? `Approving ${countLabel(approvingCount, "item")}…`
-              : `Approve ${countLabel(applyingBatch.length, selecting ? "selected item" : "ready item")}`}
-          </Button>
+          {!approvalPaused ? (
+            <Button
+              size="sm"
+              onMouseDown={(event) => event.preventDefault()}
+              disabled={
+                applyingBatch.length === 0 ||
+                Boolean(bulkNotice?.blocked) ||
+                defaultsPending ||
+                actionPendingNonSave ||
+                approving
+              }
+              onClick={onApproveBatch}
+            >
+              <CheckIcon />
+              {approving
+                ? `Approving ${countLabel(approvingCount, "item")}…`
+                : `Approve ${countLabel(applyingBatch.length, selecting ? "selected item" : "ready item")}`}
+            </Button>
+          ) : null}
         </Row>
       </div>
+      {approvalStatus ? <div className="mt-2">{approvalStatus}</div> : null}
     </div>
   );
 }
