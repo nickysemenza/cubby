@@ -64,12 +64,8 @@ struct MealStockBreakdown: View {
                     label: "Check off the shopping list")
             }
         }
-        .onChange(of: appModel.entityMutationRevision) {
-            if !appModel.entityMutationKeys.isDisjoint(with: [
-                .meal, .recipe, .inventory, .product, .ingredient,
-            ]) {
-                refresh += 1
-            }
+        .reloadsForEntityChanges(of: [.meal, .recipe, .inventory, .product, .ingredient]) {
+            refresh += 1
         }
         .task(id: refresh) {
             guard let input = ShoppingListInput.throughMealDay(day) else {

@@ -48,7 +48,13 @@ package final class AppModel {
     package static let localBaseURL = URL(string: "http://localhost:3000")!
     package static let defaultBaseURL = productionBaseURL
 
-    package private(set) var phase: Phase = .restoring
+    package private(set) var phase: Phase = .restoring {
+        didSet { updateImageFeed() }
+    }
+    /// Whether someone can see the app; the image subscription runs only then.
+    @ObservationIgnored package var isVisible = false {
+        didSet { updateImageFeed() }
+    }
     package private(set) var credential: CubbyCredential?
     /// The server's id for the signed-in account. Nil until a session read has named it, which on
     /// an upgraded install can be after the session opened.
@@ -277,17 +283,20 @@ package final class AppModel {
         activeError = nil
         return Task { await retry() }
     }
-    /// Bumped by every write the app makes to an entity; a list or detail showing one of
-    /// `entityMutationKeys` refreshes on the next revision (`.task(id:)` on the views).
+    /// Bumped by every write the app makes to an entity, for screens that follow all of them. A
+    /// screen that shows certain kinds of record uses `reloadsForEntityChanges(of:)` instead.
     package private(set) var entityMutationRevision = 0
     package private(set) var entityMutationKeys: Set<EntityKey> = []
-    private var entityRevisions: [EntityKey: Int] = [:]
+    @ObservationIgnored private let entityRevisions = EntityRevisions()
     /// Moves only when one of `keys` is written, so back-to-back writes cannot hide each other the
     /// way the single `entityMutationKeys` can.
     package func entityRevision(of keys: Set<EntityKey>) -> Int {
-        keys.reduce(0) { $0 + (entityRevisions[$1] ?? 0) }
+        entityRevisions.revision(of: keys)
     }
-    @ObservationIgnored private var imageWorkRefresh: Task<Void, Never>?
+    /// Images changed by background work anywhere; screens listen with `reloadsForImageChanges`.
+    package let imageChanges = ImageChangeLog()
+    @ObservationIgnored private var imageFeed: HouseholdImageFeed?
+    @ObservationIgnored private var imageFeedTask: Task<Void, Never>?
 
     /// Locally captured photos currently uploading, keyed for optimistic tile rendering.
     package private(set) var pendingLocalPhotos: [PendingLocalPhoto] = []
@@ -836,7 +845,7 @@ package final class AppModel {
     ) {
         entityMutationKeys = keys
         entityMutationRevision += 1
-        for key in keys { entityRevisions[key, default: 0] += 1 }
+        entityRevisions.record(keys)
         nativeWorkspaces.entitiesChanged(keys, from: origin)
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }
@@ -931,6 +940,7 @@ package final class AppModel {
             storedLibraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
         }
         applyParticipationToGates()
+        updateImageFeed()
         if phase == .signedIn && participation.automaticWork {
             Task { await startAutomaticPhotoMatching() }
         }
@@ -1013,14 +1023,7 @@ package final class AppModel {
                 activityObserver: { [weak self] activity in
                     Task { @MainActor [weak self] in
                         guard let self, self.companionImageWorkerGeneration == generation else { return }
-                        let previous = self.companionImageActivity
                         self.companionImageActivity = activity
-                        let finishedWork =
-                            (previous.phase == .processing && activity.phase != .processing)
-                            || (previous.processingCount > activity.processingCount)
-                        // Image work changes Images and the display image of the records they
-                        // attach to; every other screen stays put.
-                        if finishedWork { self.scheduleImageWorkRefresh() }
                     }
                 })
         } catch {
@@ -1033,21 +1036,29 @@ package final class AppModel {
         if let previous { Task { await previous.stop() } }
     }
 
-    /// One refresh for every image job finished in the window, so a busy queue does not reload the
-    /// open screens after each job.
-    private func scheduleImageWorkRefresh() {
-        guard imageWorkRefresh == nil else { return }
-        imageWorkRefresh = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            guard let self else { return }
-            self.imageWorkRefresh = nil
-            self.recordEntityMutation(keys: Self.imageWorkKeys)
+    /// Follows the server's image announcements while someone can see the app. Safe to call again:
+    /// it restarts only for a new login or server.
+    private func updateImageFeed() {
+        let wanted = isVisible && phase == .signedIn
+        if wanted, imageFeedTask != nil, imageFeed?.credentials === credentials { return }
+        imageFeedTask?.cancel()
+        imageFeedTask = nil
+        guard wanted else { return }
+        // The same login keeps its feed, which remembers where it stopped listening.
+        let feed: HouseholdImageFeed
+        if let imageFeed, imageFeed.credentials === credentials {
+            feed = imageFeed
+        } else {
+            feed = HouseholdImageFeed(baseURL: baseURL, credentials: credentials, identity: Self.identity)
+            imageFeed = feed
+        }
+        let changes = imageChanges
+        imageFeedTask = Task {
+            await feed.run(
+                onFailure: { Diagnostics.report($0, context: "imageChanges.subscription") },
+                onChange: { changes.append($0) })
         }
     }
-
-    /// What finished image work can change: Image rows and every record that shows one.
-    package static let imageWorkKeys: Set<EntityKey> = Set(EntityKey.allCases.filter(\.acceptsImageAttach))
-        .union([.image])
 
     /// Starts the one cheap dashboard-count request without delaying authentication UI.
     private func warmBrowseCounts() {

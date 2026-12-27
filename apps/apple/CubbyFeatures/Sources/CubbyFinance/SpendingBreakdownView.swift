@@ -50,11 +50,8 @@ package struct SpendingBreakdownView: View {
         .task(id: months) { await load() }
         .onChange(of: display) { selection.release() }
         // Linking a bank transaction can change the excluded total without editing an Expense.
-        .task(id: appModel.entityMutationRevision) {
-            guard frame != nil, appModel.entityMutationRevision > 0,
-                !appModel.entityMutationKeys.isDisjoint(with: [.expense, .purchase, .financialTransaction])
-            else { return }
-            await load()
+        .reloadsForEntityChanges(of: [.expense, .purchase, .financialTransaction]) {
+            if frame != nil { await load() }
         }
     }
 

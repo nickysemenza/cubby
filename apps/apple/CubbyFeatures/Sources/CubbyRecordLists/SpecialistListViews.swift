@@ -227,7 +227,6 @@ struct LocationGalleryListView: View {
     @Environment(AppModel.self) private var appModel
     @State private var load = RetainedLoad<[Line]>(context: "Load specialist view")
     @State private var loadedKey: LoadKey?
-    @State private var seenRevision = 0
     @State private var type = "all"
     @ScaledMetric(relativeTo: .subheadline) private var indent: CGFloat = 16
 
@@ -261,15 +260,17 @@ struct LocationGalleryListView: View {
         .task(id: key) {
             if loadedKey == key, load.value != nil, load.failure == nil { return }
             loadedKey = key
-            seenRevision = appModel.entityMutationRevision
             await reload()
         }
-        .task(id: appModel.entityMutationRevision) {
-            let revision = appModel.entityMutationRevision
-            guard revision > seenRevision else { return }
-            seenRevision = revision
-            guard loadedKey == key, appModel.entityMutationKeys.contains(.location) else { return }
+        .reloadsForEntityChanges(of: [.location]) {
+            guard loadedKey == key else { return }
             if load.failure == nil { await refresh() } else { await reload() }
+        }
+        .reloadsForImageChanges { change in
+            load.isLoading
+                || load.value?.contains { change.showsChangedPicture($0.node.fields.displayImages) } == true
+        } reload: {
+            await refresh()
         }
         .refreshControl { if load.failure == nil { await refresh() } else { await reload() } }
     }

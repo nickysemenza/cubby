@@ -87,11 +87,7 @@ struct DeviceInstallsDetailSlot: View {
             }
         }
         .task(id: row.id) { await load() }
-        .task(id: model.entityMutationRevision) {
-            guard model.entityMutationRevision > 0,
-                model.entityMutationKeys.contains(.device)
-                    || model.entityMutationKeys.contains(.deviceInstall)
-            else { return }
+        .reloadsForEntityChanges(of: [.device, .deviceInstall]) {
             await load()
         }
     }

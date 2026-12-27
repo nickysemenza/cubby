@@ -128,7 +128,9 @@ public final class GenericEntityListModel {
         didSet { sectionsRevision &+= 1 }
     }
     public private(set) var phase: Phase = .idle
-    public private(set) var activity: Activity = .idle
+    public private(set) var activity: Activity = .idle {
+        didSet { baseChanges.settle() }
+    }
     public private(set) var page = 1
     public private(set) var initialError: String?
     public private(set) var refreshError: String?
@@ -179,11 +181,15 @@ public final class GenericEntityListModel {
         (revision: Int, searching: Bool, sections: [EntityListSection]?)?
     /// Expanded record and batch nodes, kept across refreshes while they still exist.
     public internal(set) var expandedNodes: Set<String> = []
-    var branches: [String: EntityTreeBranch] = [:]
+    var branches: [String: EntityTreeBranch] = [:] {
+        didSet { baseChanges.settle() }
+    }
     var treeGeneration = 0
     /// Expanded folded Product group leaders (by leader shortcode) and their lazy-loaded members.
     public private(set) var expandedFoldedGroupIDs: Set<String> = []
-    public private(set) var foldedGroupMembers: [String: FoldedMembersLoad] = [:]
+    public private(set) var foldedGroupMembers: [String: FoldedMembersLoad] = [:] {
+        didSet { baseChanges.settle() }
+    }
     private var foldedGroupGeneration = 0
     public private(set) var timeline: EntityTimelineOut?
     public private(set) var timelineError: String?
@@ -220,15 +226,24 @@ public final class GenericEntityListModel {
     /// Whether the declared list reads the tree scope now: a `list.tree` entity, nested, on its
     /// own declared route, outside search and the timeline.
     public var nests: Bool {
-        source == nil && descriptor.presentation.listTree != nil && nested && !isSearching
-            && view != .timeline
+        listNests && !isSearching
+    }
+
+    /// The same without the search: the list's own reads go on behind one, and must not come back
+    /// flat for when it is cleared.
+    private var listNests: Bool {
+        source == nil && descriptor.presentation.listTree != nil && nested && view != .timeline
+    }
+
+    private var listFoldsProductGroups: Bool {
+        source == nil && descriptor.key == .product && view == .table
+            && groupDimensions.isEmpty
     }
 
     /// Whether this list opts into server-side Product group folding. Injected sources (pickers,
     /// photo destination lanes, relation lists), search, non-table views, and grouped lists stay flat.
     public var foldsProductGroups: Bool {
-        source == nil && descriptor.key == .product && !isSearching && view == .table
-            && groupDimensions.isEmpty
+        listFoldsProductGroups && !isSearching
     }
 
     /// Expands or collapses a folded Product group header row, lazily loading its members under
@@ -322,7 +337,7 @@ public final class GenericEntityListModel {
         }
     }
 
-    private func reloadExpandedFoldedGroups(generation: Int) async {
+    private func reloadExpandedFoldedGroups() async {
         let leaders = Array(expandedFoldedGroupIDs)
         guard !leaders.isEmpty else { return }
         for leaderID in leaders {
@@ -349,7 +364,7 @@ public final class GenericEntityListModel {
                 }
             }
             for await (leaderID, outcome) in group {
-                guard generation == requestGeneration, foldGen == foldedGroupGeneration else { continue }
+                guard foldGen == foldedGroupGeneration else { continue }
                 switch outcome {
                 case .success(let items):
                     foldedGroupMembers[leaderID] = .loaded(items)
@@ -375,7 +390,7 @@ public final class GenericEntityListModel {
     /// ungrouped or grouped by phase or by the batch's own `by` field.
     var foldsBatches: Bool {
         guard let batchBy = descriptor.presentation.listTree?.batchBy else { return false }
-        guard groupByUnavailableReason == nil, let dimension = groupDimensions.first else { return true }
+        guard view != .timeline, let dimension = groupDimensions.first else { return true }
         return groupDimensions.count == 1
             && (dimension.key == Self.phaseGroupingKey || dimension.key == batchBy)
     }
@@ -507,6 +522,12 @@ public final class GenericEntityListModel {
     /// Owns both the load and response application, so joiners resume only after rows and page
     /// state have advanced. A caller's cancellation never cancels a still-wanted page.
     private var requestTask: Task<Void, Never>?
+    @ObservationIgnored private let baseChanges = RowChangeRereader()
+    /// Rereads of expanded branches and groups after new roots. Old rows stay up meanwhile, so
+    /// their load state alone does not show that a read is in flight.
+    @ObservationIgnored private var expansionRereads = 0 {
+        didSet { baseChanges.settle() }
+    }
     private var hasLoaded = false
     private var timelineGeneration = 0
 
@@ -553,6 +574,7 @@ public final class GenericEntityListModel {
                         descriptor: descriptor, client: client, filters: filters,
                         pageSize: pageSize, sort: sort, resultMembership: resultMembership))
             }
+        bindChanges()
     }
 
     /// A list whose pages come from `source`; see `EntityListPageSource` for the contract. The
@@ -576,6 +598,36 @@ public final class GenericEntityListModel {
         self.source = source
         self.searchModel = source.searchPage.map {
             EntityListSearchModel(debounceNanoseconds: searchDebounceNanoseconds, loader: $0)
+        }
+        bindChanges()
+    }
+
+    private var isBaseReadyForChanges: Bool {
+        hasLoaded && activity == .idle && expansionRereads == 0 && !isSearching
+            && !branches.values.contains { $0.loading || $0.rereading }
+            && !foldedGroupMembers.values.contains(.loading)
+    }
+
+    /// Collapsed branches and groups count: they show these rows again without a new read.
+    private var baseRowsForChanges: [EntityRow] {
+        rows + branches.values.flatMap(\.rows)
+            + foldedGroupMembers.values.flatMap { load in
+                if case .loaded(let members) = load { members } else { [EntityRow]() }
+            }
+    }
+
+    private func bindChanges() {
+        baseChanges.bind(
+            isReady: { [weak self] in self?.isBaseReadyForChanges ?? false },
+            rows: { [weak self] in self?.baseRowsForChanges ?? [] },
+            reload: { [weak self] in await self?.refresh() }
+        )
+        bindSearchClear()
+    }
+
+    private func bindSearchClear() {
+        searchModel?.onSearchCleared = { [weak self] in
+            self?.baseChanges.settle()
         }
     }
 
@@ -604,6 +656,7 @@ public final class GenericEntityListModel {
             searchModel = newSource.searchPage.map {
                 EntityListSearchModel(debounceNanoseconds: searchDebounceNanoseconds, loader: $0)
             }
+            bindSearchClear()
             searchModel?.setQuery(query)
         }
         await loadFirstPage(as: .loadingInitial)
@@ -620,6 +673,37 @@ public final class GenericEntityListModel {
         guard !hasLoaded else { return }
         await loadFirstPage(as: .loadingInitial)
         if view == .timeline { await loadTimeline() }
+    }
+
+    /// Kept with the rows, which can outlive the screen that shows them.
+    @ObservationIgnored public let catchUp = ScreenCatchUp()
+
+    /// Evaluates a row change independently for the base side (rows, branches, folded groups) and
+    /// for search. Changes arriving during a read or while base is hidden behind search wait until
+    /// that unit is ready.
+    public func receiveChange(_ change: RowChange) {
+        if hasLoaded || activity != .idle { baseChanges.receive(change) }
+        searchModel?.receiveChange(change)
+    }
+
+    /// Refreshes whichever projection is on screen. While searching, the hidden list waits
+    /// until the search is cleared.
+    public func refreshVisible() async {
+        if isSearching {
+            if hasLoaded || activity != .idle { baseChanges.receive(.all) }
+            await searchModel?.refresh()
+        } else {
+            await refresh()
+        }
+    }
+
+    var hasActiveRereads: Bool { baseChanges.isRunning || searchModel?.hasActiveReread == true }
+
+    func rereadsSettled() async {
+        while !Task.isCancelled, hasActiveRereads {
+            await baseChanges.settled()
+            await searchModel?.settled()
+        }
     }
 
     /// Replaces the accumulated result with a fresh first page. Existing rows remain visible
@@ -841,6 +925,7 @@ public final class GenericEntityListModel {
     }
 
     private func refreshQuery() async {
+        baseChanges.reset()
         resetFoldedGroups()
         meta = nil
         coreRows = rows
@@ -944,7 +1029,10 @@ public final class GenericEntityListModel {
         refreshError = nil
         nextPageError = nil
         activity = requestedActivity
-        if requestedActivity == .loadingInitial { phase = .loading }
+        if requestedActivity == .loadingInitial {
+            baseChanges.reset()
+            phase = .loading
+        }
         coreRows = rows
         await beginRequest(page: 1, as: requestedActivity).value
     }
@@ -977,7 +1065,7 @@ public final class GenericEntityListModel {
                 if replacing {
                     memberships = []
                     rootBatches = first.meta.batches ?? []
-                    if foldsProductGroups {
+                    if listFoldsProductGroups {
                         foldedGroupGeneration += 1
                         let currentFoldedIDs = Set(coreRows.filter { $0.groupFold != nil }.map(\.id))
                         expandedFoldedGroupIDs.formIntersection(currentFoldedIDs)
@@ -1009,17 +1097,21 @@ public final class GenericEntityListModel {
                     phase = .loaded
                 }
             }
+            let rereadsExpansions =
+                requestedActivity != .loadingNextPage && generation == requestGeneration
+            if rereadsExpansions { expansionRereads += 1 }
+            defer { if rereadsExpansions { expansionRereads -= 1 } }
             finishRequest(generation)
-            if requestedActivity != .loadingNextPage, generation == requestGeneration {
-                if nests, !expandedNodes.isEmpty {
+            if rereadsExpansions {
+                if listNests, !expandedNodes.isEmpty {
                     if !sameQuery { branches = [:] }
                     await reloadExpandedBranches()
                 } else {
                     treeGeneration += 1
                     branches = [:]
                 }
-                if foldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
-                    await reloadExpandedFoldedGroups(generation: generation)
+                if listFoldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
+                    await reloadExpandedFoldedGroups()
                 }
             }
         }
@@ -1035,9 +1127,9 @@ public final class GenericEntityListModel {
         let sort = sort
         let filters = filters
         let resultMembership = resultMembership
-        let dimensions = groupByUnavailableReason == nil ? groupDimensions : []
-        let nesting: ListNestingRequest? = nests ? .roots(batches: foldsBatches) : nil
-        let foldGroups = foldsProductGroups
+        let dimensions = view != .timeline ? groupDimensions : []
+        let nesting: ListNestingRequest? = listNests ? .roots(batches: foldsBatches) : nil
+        let foldGroups = listFoldsProductGroups
         return { page in
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters,
@@ -1066,6 +1158,7 @@ public final class GenericEntityListModel {
     }
 
     private func cancelRequest() {
+        baseChanges.reset()
         requestTask?.cancel()
         requestTask = nil
         requestGeneration += 1

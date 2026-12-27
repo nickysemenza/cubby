@@ -165,10 +165,10 @@ struct EntityListSearchModelTests {
 
         model.setLoader { _, _ in throw TestFailure.failed }
         await model.settled()
-        #expect(model.phase == .failed("failed"))
-
+        #expect(model.phase == .loaded)
+        #expect(model.refreshError == "failed")
         #expect(model.rows.map(\.title) == ["old"])
-        #expect(model.meta == nil)
+        #expect(model.summaryMeta == nil)
     }
 
     private nonisolated static func row(_ title: String) -> EntityRow {

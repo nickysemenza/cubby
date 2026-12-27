@@ -324,24 +324,30 @@ package struct EntityListView: View {
                 // A saved view (else the route's filters, else the declared `initialFilters`) opens
                 // the list in its own query and view mode in one step, so no unscoped first page
                 // is ever requested.
-                model = GenericEntityListModel(
+                let created = GenericEntityListModel(
                     descriptor: descriptor, client: appModel.client,
                     sort: initialSavedView?.sortParameter,
                     filters: descriptor.openingFilters(savedView: initialSavedView, explicit: initialFilters),
                     view: initialSavedView?.listView(in: descriptor) ?? renderableViews.first ?? .table,
                     groupDimensions: initialSavedView?.groupBy)
+                created.catchUp.images = appModel.imageChanges.revision
+                model = created
             }
             await model?.loadInitial()
         }
         .task(id: priceRevision) {
             if priceRevision > 0 { prices.invalidate() }
         }
-        .task(id: appModel.entityRevision(of: [key])) {
-            guard appModel.entityRevision(of: [key]) > 0, model?.phase == .loaded else { return }
-            if let model { await refreshVisible(model) }
+        .reloadsForEntityChanges(of: [key], catchUp: model?.catchUp) { [model] in
+            model?.receiveChange(.all)
+        }
+        .reloadsForImageChanges(catchUp: model?.catchUp) { [model] change in
+            guard let model else { return }
+            // A filtered Images list can gain an image whose processing just moved on.
+            model.receiveChange(change.rowChange(for: key, filtered: !model.filters.isEmpty))
         }
         .refreshControl { [model] in
-            if let model { await refreshVisible(model) }
+            if let model { await model.refreshVisible() }
         }
         .entityRowActionHost(rowActions)
         .entitySelectionHost(selection, descriptor: descriptor)
@@ -370,7 +376,7 @@ package struct EntityListView: View {
         .sheet(isPresented: $creating) {
             EntityEditorSheet(key: key, mode: .create(prefill: [:])) { _ in
                 Task {
-                    if let model { await refreshVisible(model) }
+                    if let model { await model.refreshVisible() }
                 }
             }
             .environment(appModel)
@@ -1051,14 +1057,6 @@ package struct EntityListView: View {
                 .background(.background)
                 .overlay(alignment: .bottom) { Divider() }
             }
-        }
-    }
-
-    private func refreshVisible(_ model: GenericEntityListModel) async {
-        if model.isSearching {
-            await model.searchModel?.refresh()
-        } else {
-            await model.refresh()
         }
     }
 

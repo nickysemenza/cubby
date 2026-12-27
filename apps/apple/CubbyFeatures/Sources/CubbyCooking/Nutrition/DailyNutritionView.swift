@@ -105,9 +105,7 @@ package struct DailyNutritionView: View {
             do { try await Task.sleep(for: .seconds(max(1, delay + 0.5))) } catch { return }
             await diary?.load()
         }
-        .task(id: appModel.entityMutationRevision) {
-            guard appModel.entityMutationRevision > 0, appModel.entityMutationKeys.contains(.meal)
-            else { return }
+        .reloadsForEntityChanges(of: [.meal]) {
             await diary?.load()
         }
         .sheet(item: $activeSheet) { sheet in

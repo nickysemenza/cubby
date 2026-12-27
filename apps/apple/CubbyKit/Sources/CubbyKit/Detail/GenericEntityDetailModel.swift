@@ -63,6 +63,14 @@ public final class GenericEntityDetailModel {
         await request(id: id, retainingContent: loadedID == id && row != nil)
     }
 
+    /// Waits for the read in flight, if any, so a caller judges the row it brings.
+    public func settle() async {
+        while let requestTask {
+            _ = await requestTask.result
+            await Task.yield()
+        }
+    }
+
     /// Compatibility for existing callers. Repeated loads of the same record are refreshes.
     public func load(id: String) async {
         if loadedID == id {

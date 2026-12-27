@@ -322,11 +322,8 @@ private struct GlanceRecordsCell: View {
         .task(id: "\(source.stableKey)|\(viewKey)|\(detailRefreshToken)") { await load() }
         // A1: refetch only for a mutation of the record or the view's target entity, not every
         // write anywhere in the household.
-        .task(id: appModel.entityMutationRevision) {
-            guard page != nil || failure != nil, appModel.entityMutationRevision > 0,
-                !appModel.entityMutationKeys.isDisjoint(with: relevantKeys)
-            else { return }
-            await load()
+        .reloadsForEntityChanges(of: relevantKeys) {
+            if page != nil || failure != nil { await load() }
         }
     }
 
