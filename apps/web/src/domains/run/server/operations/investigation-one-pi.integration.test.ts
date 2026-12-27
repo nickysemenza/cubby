@@ -22,6 +22,9 @@ import {
   mailExtraction,
 } from "~/domains/purchase-agent/server/service/mail-attempts";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { originalChecksum } from "~/domains/purchase-import/server/repo/gmail/checksum";
+import { normalizeMessage } from "~/domains/purchase-import/server/repo/gmail/normalize";
 import * as gmail from "~/domains/purchase-import/server/repo/gmail/provider";
 import { setHouseholdReceiptLookup } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
@@ -47,6 +50,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   email,
+  orderMail,
   vendor,
   entityExternalId,
   expense,
@@ -250,7 +254,7 @@ describe("one Pi receipt investigation", () => {
       seller: {
         ...fixtureShop.seller,
         name: "Synthetic Press",
-        domain: "store.example",
+        domain: "www.store.example",
       },
       line_items: [
         {
@@ -394,6 +398,8 @@ describe("one Pi receipt investigation", () => {
     "book shared",
     "book household receipt",
     "book household receipt into posted charge",
+    "book household receipt from a retained Shopify plain text link",
+    "book household receipt from a retained Shopify HTML link",
     "book household receipt with no number into posted charge",
     "book household receipt through a verified Shopify sender",
     "book household receipt through a linked Shop",
@@ -401,6 +407,7 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a posted Expense",
     "book household receipt with an unconfirmed statement seller",
     "book household receipt from wrong Shopify shop",
+    "book household receipt from a Shopify link on a different domain",
     "cancel during prepare",
     "cancel during commit",
   ] as const)(
@@ -425,6 +432,8 @@ describe("one Pi receipt investigation", () => {
       const share = (enabled: boolean) =>
         setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
       if (shared) await share(true);
+      const retainedShopLink = outcome.includes("from a retained Shopify");
+      const plainShopLink = outcome.includes("plain text link");
       const householdTarget =
         outcome === "book household receipt from a numberless Purchase"
           ? "purchase"
@@ -449,6 +458,7 @@ describe("one Pi receipt investigation", () => {
           attributedSender ||
           keepShopLink ||
           sellerConflict ||
+          retainedShopLink ||
           !!householdTarget,
         numberless,
         attributedSender,
@@ -466,6 +476,9 @@ describe("one Pi receipt investigation", () => {
         outcome !== "book household receipt";
       const wrongShop =
         outcome === "book household receipt from wrong Shopify shop";
+      const wrongDomain =
+        outcome ===
+        "book household receipt from a Shopify link on a different domain";
       const receiptText = householdRepair
         ? text
             .replace("Oak tray\nQty: 1\n$8.00", "Shipping $8.00")
@@ -476,11 +489,21 @@ describe("one Pi receipt investigation", () => {
                 : "Shipping $8.00",
             )
         : text;
+      const testKey = "synthetic-only-key-".repeat(80);
+      const shopId = wrongShop ? "909090" : shopOrderFixture().shopify_shop_id;
+      const shopLink = retainedShopLink
+        ? `https://www.store.example/${shopId}/orders/${"a1".repeat(16)}/authenticate?key=${testKey}#synthetic-fragment`
+        : `https://${wrongDomain ? "unrelated.example" : "store.example"}/${shopId}/orders/synthetic-order`;
+      const linkText = plainShopLink
+        ? `Order details ( ${shopLink} )`
+        : `<a href="${shopLink}">View order</a>`;
       const payload = platformSender
         ? {
             mimeType: "multipart/alternative",
             parts: [
-              plainMailPart(receiptText),
+              plainMailPart(
+                plainShopLink ? `${receiptText}\n${linkText}` : receiptText,
+              ),
               {
                 mimeType: "text/html",
                 body: {
@@ -488,9 +511,7 @@ describe("one Pi receipt investigation", () => {
                     `${receiptText
                       .split("\n")
                       .map((line) => `<p>${line}</p>`)
-                      .join(
-                        "",
-                      )}<p><a href="https://store.example/${wrongShop ? "909090" : shopOrderFixture().shopify_shop_id}/orders/synthetic-order">View order</a></p>`,
+                      .join("")}<p>${linkText}</p>`,
                   ).toString("base64url"),
                 },
               },
@@ -526,6 +547,31 @@ describe("one Pi receipt investigation", () => {
         mailboxEmail,
       );
       vi.spyOn(gmail, "gmailProviderForUser").mockResolvedValue(provider);
+      const seedRetainedCopy = async () => {
+        const normalized = normalizeMessage(mailboxId, original);
+        const checksum = await originalChecksum(normalized);
+        const mail = await fixture.inEnv(() =>
+          retainedMailFixture(ctx.db, {
+            ...mailboxOwner,
+            mailboxId,
+            messageId: original.id,
+            receivedAt: new Date(RECEIPT_TIME),
+            sender: normalized.mail.headers.from,
+            subject: normalized.mail.headers.subject,
+            checksum,
+            content: {
+              ...normalized.mail,
+              labelIds: [...normalized.mail.labelIds],
+            },
+          }),
+        );
+        await q()
+          .update(email)
+          .set({ status: "unsettled" })
+          .where(eq(email.orderMailId, mail.id));
+        return mail;
+      };
+      const priorMail = retainedShopLink ? await seedRetainedCopy() : null;
       const dispatched = () =>
         queued.mock.calls
           .map(([message]) => message)
@@ -689,14 +735,27 @@ describe("one Pi receipt investigation", () => {
         })
         .parse(search.structuredOutput);
       const selection = { candidate: lead!.candidate, importOrder: true };
-      await expect(
-        call("run", "investigation_mail_acquire", selection),
-      ).resolves.toMatchObject({ kind: "sleep" });
-      await classifyReceipt(provider, {
-        ...mailboxOwner,
-        mailboxId,
-        messageId: original.id,
-      });
+      const classifyNewReceipt = async () => {
+        await expect(
+          call("run", "investigation_mail_acquire", selection),
+        ).resolves.toMatchObject({ kind: "sleep" });
+        await classifyReceipt(provider, {
+          ...mailboxOwner,
+          mailboxId,
+          messageId: original.id,
+        });
+      };
+      const verifySearchExcerpt = () => {
+        const data = z
+          .object({ candidates: z.array(z.object({ text: z.string() })) })
+          .parse(search.structuredOutput);
+        const excerpt = data.candidates[0]!.text;
+        expect(excerpt).toContain("Grand total $20.00");
+        expect.soft(excerpt.includes("synthetic-only-key-")).toBe(false);
+        expect.soft(excerpt.includes("synthetic-fragment")).toBe(false);
+      };
+      if (priorMail) verifySearchExcerpt();
+      else await classifyNewReceipt();
       if (outcome === "book shared") {
         const [retained] = await q()
           .select()
@@ -722,7 +781,9 @@ describe("one Pi receipt investigation", () => {
         expect(result.structuredOutput).toMatchObject({
           status: "import_unresolved",
           reason: expect.stringContaining(
-            "sender and merchant order link must name the same Shop",
+            wrongDomain
+              ? "no Shopify order link on the saved seller's domain"
+              : "A merchant order link names a different Shopify ID",
           ),
         });
         expect(await seeded.linked()).toBeNull();
@@ -740,8 +801,10 @@ describe("one Pi receipt investigation", () => {
         expect(await fixture.livePurchases(home.vendor.id)).toHaveLength(1);
       };
       if (sellerConflict) return verifyConflictingSeller();
-      if (wrongShop) return verifyWrongShop();
-      const acquired = await acquire();
+      if (wrongShop || wrongDomain) return verifyWrongShop();
+      const acquired = await (priorMail
+        ? call("run", "investigation_mail_acquire", selection)
+        : acquire());
       expect(acquired).toMatchObject({
         structuredOutput: {
           status: "import_claimed",
@@ -1093,6 +1156,23 @@ describe("one Pi receipt investigation", () => {
         ).toEqual([{ deletedAt: expect.any(Date) }]);
       };
       if (householdTarget) await verifyHouseholdReadback();
+      const verifyRetainedCopy = async () => {
+        const [originalRow] = await q()
+          .select()
+          .from(orderMail)
+          .where(eq(orderMail.id, priorMail!.id));
+        expect(retained).toMatchObject({
+          orderMailId: priorMail!.id,
+          checksum: priorMail!.rawChecksum,
+        });
+        expect(originalRow?.contentObjectKey).toBe(priorMail!.contentObjectKey);
+        expect(
+          JSON.stringify(acquired.structuredOutput).includes(
+            "synthetic-only-key-",
+          ),
+        ).toBe(false);
+      };
+      if (priorMail) await verifyRetainedCopy();
       const verifyRevocation = async () => {
         await share(false);
         await expect(

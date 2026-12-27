@@ -104,6 +104,7 @@ import {
 import { AppError } from "~/server/errors/app-error";
 
 import { mailReadContent } from "../repo/gmail/read-content";
+import { redactShopifyOrderLinks } from "../repo/gmail/shopify-order-links";
 import {
   countRetainedMailAttachments,
   readEmailMailKeys,
@@ -711,7 +712,21 @@ async function settleByRule(
     loadKnown: knownForCoordinator,
     linkOnly: question === "answered" || Boolean(proof && "linkOnly" in proof),
     mail,
-    content,
+    content: repair
+      ? {
+          ...content,
+          snippet: redactShopifyOrderLinks(content.snippet),
+          preheader: redactShopifyOrderLinks(content.preheader),
+          bodyText: redactShopifyOrderLinks(content.bodyText),
+          structuredData: content.structuredData.map(
+            (data) => redactShopifyOrderLinks(data) ?? data,
+          ),
+          links: content.links.map(({ href, text }) => ({
+            href: redactShopifyOrderLinks(href) ?? href,
+            text: redactShopifyOrderLinks(text) ?? text,
+          })),
+        }
+      : content,
   });
   if (repair) return deferToCoordinator();
   // A later page or omitted evidence may change what a notice says. The

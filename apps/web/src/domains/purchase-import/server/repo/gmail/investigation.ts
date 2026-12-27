@@ -39,6 +39,7 @@ import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";
 import { gmailProviderForUser } from "./provider";
 import { mailReadContent } from "./read-content";
+import { redactShopifyOrderLinks } from "./shopify-order-links";
 import { GmailApiError, type GmailProvider } from "./types";
 import {
   eligibleMailSearchQuery,
@@ -407,24 +408,24 @@ function fitPreview(
   candidate: InvestigationGmailCandidate,
   items: readonly string[],
 ): InvestigationGmailCandidate {
+  const text = redactShopifyOrderLinks(candidate.text);
+  const preview = {
+    ...candidate,
+    sender: candidate.sender?.slice(0, 320) ?? null,
+    subject: redactShopifyOrderLinks(candidate.subject)?.slice(0, 240) ?? null,
+  };
   if (candidate.anchor.kind === "receipt") {
     return {
-      ...candidate,
-      sender: candidate.sender?.slice(0, 320) ?? null,
-      subject: candidate.subject?.slice(0, 240) ?? null,
-      text: receiptExcerpt(candidate.text, candidate.anchor.terms, items),
+      ...preview,
+      text: receiptExcerpt(text, candidate.anchor.terms, items),
     };
   }
   const at =
-    candidate.text
-      ?.toLowerCase()
-      .indexOf(candidate.anchor.value.toLowerCase()) ?? -1;
+    text?.toLowerCase().indexOf(candidate.anchor.value.toLowerCase()) ?? -1;
   const start = Math.max(0, at - 450);
   return {
-    ...candidate,
-    sender: candidate.sender?.slice(0, 320) ?? null,
-    subject: candidate.subject?.slice(0, 240) ?? null,
-    text: candidate.text?.slice(start, start + PREVIEW_CHARS) ?? null,
+    ...preview,
+    text: text?.slice(start, start + PREVIEW_CHARS) ?? null,
   };
 }
 
