@@ -1170,32 +1170,58 @@ describe("round 2 containment", () => {
         ).toEqual([none, none]);
       });
 
-      it("rejects the cheaper namesake even when only one tee was bought", () => {
-        const blocks = [
-          row(1, "Crew tee Black $20.00 SKU-1"),
-          row(2, "Crew tee Navy $10.00 SKU-2"),
-        ];
-        const tee = (at: number) => [item("Crew tee", at, 20)];
-        expect(boundRows(blocks, tee(1))).toEqual([all("1")]);
-        expect(bind(blocks, tee(2)).rowTexts.size).toBe(0);
-        expect(boundRows(blocks, tee(2))).toEqual([none]);
-      });
+      it.each([
+        ["$10.00", "$1,012.00"],
+        ["USD 10", "USD 1,012"],
+        ["10 USD", "1,012 USD"],
+      ])(
+        "distinguishes namesakes priced %s and %s even when only one was bought",
+        (cheap, dear) => {
+          const blocks = [
+            row(1, `Synthetic mug Red ${cheap} SKU-1`),
+            row(2, `Synthetic mug Blue ${dear} SKU-2`),
+          ];
+          const mug = (at: number, amount: number) =>
+            item("Synthetic mug", at, amount);
+          expect(boundRows(blocks, [mug(1, 10), mug(2, 1012)])).toEqual([
+            all("1"),
+            all("2"),
+          ]);
+          expect(boundRows(blocks, [mug(2, 10), mug(1, 1012)])).toEqual([
+            none,
+            none,
+          ]);
+          expect(boundRows(blocks, [mug(2, 1012)])).toEqual([all("2")]);
+          expect(bind(blocks, [mug(1, 1012)]).rowTexts.size).toBe(0);
+          expect(boundRows(blocks, [mug(1, 1012)])).toEqual([none]);
+        },
+      );
 
-      it("tells two lines of one title by their prices", () => {
-        const blocks = [
-          row(1, "Synthetic mug Red $10.00 SKU-1"),
-          row(2, "Synthetic mug Blue $1,012.00 SKU-2"),
+      it("never mistakes a count or SKU for a row price", () => {
+        const tee = (at: number) => [item("Crew tee", at, 20)];
+        expect(
+          boundRows([row(1, "Crew tee Black Qty: 2 204518 SKU-1")], tee(1)),
+        ).toEqual([all("1")]);
+        const cheaper = [
+          row(1, "Crew tee Navy USD 10 Qty: 20 SKU 20 SKU-1"),
+          row(2, "Crew tee Navy $10.00 USD 20 SKU-2"),
         ];
-        const mug = (at: number, amount: number) =>
-          item("Synthetic mug", at, amount);
-        expect(boundRows(blocks, [mug(1, 10), mug(2, 1012)])).toEqual([
-          all("1"),
-          all("2"),
-        ]);
-        expect(boundRows(blocks, [mug(2, 10), mug(1, 1012)])).toEqual([
-          none,
-          none,
-        ]);
+        expect(boundRows(cheaper, tee(1))).toEqual([none]);
+        expect(boundRows(cheaper, tee(2))).toEqual([none]);
+        // No column or currency tells a count or a code from a price.
+        for (const [left, right] of [
+          ["Qty: 10", "SKU 20"],
+          ["1 10", "1 20"],
+        ])
+          expect(
+            boundRows(
+              [
+                row(1, "Synthetic mug Red " + left),
+                row(2, "Synthetic mug Blue " + right),
+              ],
+              [item("Synthetic mug", 1, 10), item("Synthetic mug", 2, 20)],
+            ),
+          ).toEqual([none, none]);
       });
     });
 

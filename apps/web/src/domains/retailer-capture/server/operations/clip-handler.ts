@@ -521,7 +521,14 @@ function isRowOf(
   const rivals = lines.filter(
     (one) => one.amount !== line.amount && foldTitle(one.title) === title,
   );
-  const amounts = printedAmounts(text);
+  // Keep a USD suffix with its own price, even before another number.
+  const amounts = printedAmounts(
+    text.replace(
+      /(?<![\p{L}\p{N}.,-])(\$?\d[\d,.]*)[^\S\n]+USD\b|\bUSD[^\S\n]+(?=\d)/giu,
+      (_, price?: string) =>
+        price?.startsWith("$") ? price : "$" + (price ?? ""),
+    ),
+  );
   const prints = (price: number | null) =>
     price !== null && amounts.has(Math.round(price * 100));
   if (!rivals.length)

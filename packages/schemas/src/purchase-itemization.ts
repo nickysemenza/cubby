@@ -40,7 +40,7 @@ export const SUBSCRIPTION_TITLE_RULE =
 
 /** Said to both readers of an order page of an item's `color` and `size`. */
 export const ITEM_OPTION_RULE =
-  "On a page, quote this item's selection exactly. Include its label only for a number that could be the quantity. Keep the title unchanged. Null if absent or in mail.";
+  "Only for a page, never a mail: the selection printed beside this item, without its label. Keep a size label when the size equals the count. Null when absent. Leave the title unchanged.";
 
 /** Leaves the key out when nothing is printed, so that null, an omission and a
  * claim from before this field all have one digest. */
