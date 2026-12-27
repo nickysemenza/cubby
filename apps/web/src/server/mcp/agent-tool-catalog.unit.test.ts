@@ -113,11 +113,29 @@ describe("agent tool catalog", () => {
     ).not.toMatch(/verify_staged_image|attach_product_cover/);
   });
 
-  it("has a search read the whole history, as only Cubby knows how far is enough", () => {
-    const { instructions } = workflowForRun("purchase_repair", "RUN-TEST", {
-      unattended: true,
-    });
-    expect(instructions).toContain(
+  const repairGuide = (options: Parameters<typeof workflowForRun>[2]) =>
+    workflowForRun("purchase_repair", "RUN-TEST", {
+      readCode: true,
+      ...options,
+    }).instructions.replaceAll(/\s+/gu, " ");
+
+  it("limits saved-page guidance to evidence already in the Run", () => {
+    const saved = repairGuide({ savedPage: true });
+    for (const action of [
+      "itemize_purchase",
+      "fill_from_billing",
+      "propose_purchase_repair",
+    ])
+      expect(saved).toContain(action);
+    expect(saved).not.toMatch(
+      /browser_read|browser_reread|ask_member|codemode|save_order_page|link_products/u,
+    );
+  });
+
+  it("has an unattended search read the whole history within its limit", () => {
+    const guide = repairGuide({ unattended: true });
+    expect(guide).not.toMatch(/ask_member|fill_from_billing|refresh_all/u);
+    expect(guide).toContain(
       "until it links to no further page or you have read 5",
     );
   });
