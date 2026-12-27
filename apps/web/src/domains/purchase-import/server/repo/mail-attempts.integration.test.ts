@@ -422,7 +422,8 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
     ).toHaveLength(2);
   });
 
-  it("replays an older proposal without the Product decisions it retained", async () => {
+  /** An ended Run and its successor, which claimed the same Email. */
+  async function successor(messageId: string) {
     const db = getDb(ctx.db);
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic replay member",
@@ -468,7 +469,7 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
     );
     const source = {
       mailboxId: "syn-mailbox",
-      messageId: "syn-replay-msg",
+      messageId,
       checksum,
       evidenceVersion: "ev-1",
     };
@@ -543,10 +544,43 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       proposal: z.record(z.string(), z.json()).parse(jsonWire(made)),
       stage: "primary" as const,
     });
+    const recovery = () =>
+      readMailAttemptRecovery(ctx.db, {
+        ledgerPartyId: party.id,
+        orderMailId: retained!.id,
+        runId: currentRun!.id,
+        source,
+      });
+    const budget = () =>
+      readMailAttemptBudget(ctx.db, { ledgerPartyId: party.id, ...mail });
+    return {
+      db,
+      priorRun: priorRun!,
+      currentRun: currentRun!,
+      source,
+      order,
+      proposal,
+      attempt,
+      recovery,
+      budget,
+    };
+  }
+
+  it("replays an older proposal without the Product decisions it retained", async () => {
+    const {
+      db,
+      priorRun,
+      currentRun,
+      order,
+      proposal,
+      attempt,
+      recovery,
+      budget,
+    } = await successor("syn-replay-msg");
     const decisions = { products: [{ kind: "new" }], defaultTrade: "crafts" };
     const older = await attempt(proposal(decisions), "inv-prior");
     await insertOperation(db, {
-      runId: priorRun!.id,
+      runId: priorRun.id,
       operationId: "mail-attempt:prior-pending",
       kind: "mail_extraction_attempt",
       inputFingerprint: "prior-fp",
@@ -561,13 +595,6 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       },
     });
 
-    const recovery = () =>
-      readMailAttemptRecovery(ctx.db, {
-        ledgerPartyId: party.id,
-        orderMailId: retained!.id,
-        runId: currentRun!.id,
-        source,
-      });
     expect(await recovery()).toEqual({
       tool: "purchase_import.prepare",
       arguments: { action: "prepare", input: { orders: [order] } },
@@ -579,7 +606,7 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       "inv-changed",
     );
     expect(
-      await recordMailAttempt(ctx.db, currentRun!.id, {
+      await recordMailAttempt(ctx.db, currentRun.id, {
         ...changed,
         action: "admit",
       }),
@@ -589,15 +616,155 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
     expect(replay.identity).not.toBe(older.identity);
     for (const action of ["admit", "complete"] as const)
       expect(
-        await recordMailAttempt(ctx.db, currentRun!.id, { ...replay, action }),
+        await recordMailAttempt(ctx.db, currentRun.id, { ...replay, action }),
       ).toEqual({ kind: "admitted" });
     // The replay settled its predecessor, so nothing waits and it cost one slot.
     expect(await recovery()).toBeNull();
-    expect(
-      await readMailAttemptBudget(ctx.db, {
-        ledgerPartyId: party.id,
-        ...mail,
-      }),
-    ).toMatchObject({ primaryCharged: 1, hasPendingCommit: false });
+    expect(await budget()).toMatchObject({
+      primaryCharged: 1,
+      hasPendingCommit: false,
+    });
+  });
+
+  it("keeps an earlier Run's unknown commit until a successor repeats its decisions", async () => {
+    const { db, priorRun, currentRun, source, proposal, attempt, ...read } =
+      await successor("syn-unknown-commit-msg");
+    const facts = await attempt(proposal({ products: [null] }), "inv-prior");
+    const commit = (productId: string, operationId: string) => ({
+      operationId,
+      decisions: {
+        defaults: { defaultTrade: "crafts" },
+        resolutions: [
+          { order: 1, line: 1, resolution: { kind: "existing", productId } },
+        ],
+      },
+    });
+    const chosen = commit("PRD-2222", "commit-prior");
+    // Applying the commit changed what the next claim knows.
+    await insertOperation(db, {
+      runId: priorRun.id,
+      operationId: "mail-attempt:prior-commit",
+      kind: "mail_extraction_attempt",
+      inputFingerprint: "prior-fp",
+      state: "completed",
+      result: {
+        ...facts,
+        source: { ...source, evidenceVersion: "ev-0" },
+        generation: "gen-prior",
+        action: "admit",
+        charged: true,
+        pending: true,
+        rejected: false,
+        commit: {
+          decisions: chosen.decisions,
+          operations: [{ runId: priorRun.id, operationId: "commit-prior" }],
+        },
+      },
+    });
+    const applied = (runId: typeof priorRun.id, operationId: string) =>
+      insertOperation(db, {
+        runId,
+        operationId,
+        kind: "commit_purchase_import",
+        inputFingerprint: operationId,
+        state: "completed",
+        result: {},
+      });
+    await applied(priorRun.id, "commit-prior");
+    const record = (
+      action: Parameters<typeof recordMailAttempt>[2]["action"],
+      extra: Partial<Parameters<typeof recordMailAttempt>[2]> = {},
+    ) =>
+      recordMailAttempt(ctx.db, currentRun.id, { ...facts, ...extra, action });
+    const waits = async () => {
+      expect(await read.recovery()).toMatchObject({
+        decisions: chosen.decisions,
+      });
+      expect(await read.budget()).toMatchObject({ hasPendingCommit: true });
+    };
+
+    await waits();
+    const changed = await attempt(
+      proposal({ products: [null] }, "SYN-201"),
+      "inv-changed",
+    );
+    expect(await record("admit", changed)).toEqual({ kind: "pending" });
+    expect(await record("admit")).toEqual({ kind: "admitted" });
+    // A successful preparation is no verdict on the commit.
+    await record("complete");
+    await waits();
+    const other = { commit: commit("PRD-3333", "commit-other") };
+    expect(await record("pending", other)).toEqual({
+      kind: "pending",
+      decisions: chosen.decisions,
+    });
+    const same = { commit: commit("PRD-2222", "commit-successor") };
+    expect(await record("pending", same)).toEqual({ kind: "admitted" });
+    // A refused repeat does not say whether the original was applied.
+    await record("complete", same);
+    await waits();
+    await record("pending", same);
+    await applied(currentRun.id, "commit-successor");
+    await record("complete", same);
+    expect(await read.recovery()).toBeNull();
+    expect(await read.budget()).toMatchObject({ hasPendingCommit: false });
+    expect(await record("pending", other)).toEqual({ kind: "admitted" });
+  });
+
+  it("returns every order of an interrupted batch and accepts only that batch", async () => {
+    const { db, priorRun, currentRun, source, order, ...read } =
+      await successor("syn-batch-msg");
+    const { evidenceVersion: _version, ...mail } = source;
+    const review = (orderId: string, detail: string) => ({
+      ...order,
+      extraction: {
+        status: "needs_review",
+        reason: "open_total",
+        detail,
+        candidate: { ...order.extraction.candidate, orderId },
+      },
+    });
+    const batch = (orders: object[], identity: string) => ({
+      generation: "gen-current",
+      source,
+      identity,
+      invocation: identity,
+      publicationPossible: true,
+      proposal: z
+        .record(z.string(), z.json())
+        .parse(jsonWire({ source: { kind: "mail", ...mail }, orders })),
+      stage: "primary" as const,
+      action: "admit" as const,
+    });
+    const orders = [review("SYN-200", "First"), review("SYN-201", "Second")];
+    await insertOperation(db, {
+      runId: priorRun.id,
+      operationId: "mail-attempt:prior-batch",
+      kind: "mail_extraction_attempt",
+      inputFingerprint: "prior-fp",
+      state: "completed",
+      result: {
+        ...batch(orders, "batch-prior"),
+        charged: true,
+        pending: true,
+        rejected: false,
+      },
+    });
+    expect(await read.recovery()).toMatchObject({
+      arguments: { action: "prepare", input: { orders } },
+    });
+    const admit = (submitted: object[], identity: string) =>
+      recordMailAttempt(ctx.db, currentRun.id, batch(submitted, identity));
+    expect(await admit(orders.toReversed(), "batch-reversed")).toEqual({
+      kind: "pending",
+    });
+    expect(await admit(orders.slice(0, 1), "batch-partial")).toEqual({
+      kind: "pending",
+    });
+    // Rewording an explanation keeps the facts.
+    const reworded = [review("SYN-200", "Reworded"), orders[1]!];
+    expect(await admit(reworded, "batch-reworded")).toEqual({
+      kind: "admitted",
+    });
   });
 });

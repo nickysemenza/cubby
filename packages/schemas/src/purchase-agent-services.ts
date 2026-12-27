@@ -72,6 +72,23 @@ export const purchaseAgentOperationRef = z.object({
   operationId: z.string().min(1).max(256),
 });
 
+const commitPosition = z.union([z.number().int().positive(), z.string()]);
+/**
+ * What one Mail commit decided. Rows name their order and line by 1-based
+ * position, since another Run prepares the same facts under other IDs. A row
+ * the preparation did not return keeps the ID it named.
+ */
+export const mailCommitDecisions = z.object({
+  defaults: z.record(z.string(), z.json()),
+  resolutions: z.array(
+    z.object({
+      order: commitPosition,
+      line: commitPosition,
+      resolution: z.json(),
+    }),
+  ),
+});
+
 export const mailAttemptInput = z.object({
   generation: z.string().min(1),
   source: z.object({
@@ -83,7 +100,15 @@ export const mailAttemptInput = z.object({
   identity: z.string().min(1).max(256),
   invocation: z.string().min(1).max(256),
   publicationPossible: z.boolean(),
+  /** One extracted order, or `{ source, orders }` for an ordered batch. */
   proposal: z.record(z.string(), z.json()).optional(),
+  /** The commit this action starts or settles; a preparation names none. */
+  commit: z
+    .object({
+      operationId: z.string().min(1),
+      decisions: mailCommitDecisions,
+    })
+    .optional(),
   stage: z.enum(["primary", "escalation"]),
   /**
    * `refused`: the harness refused this invocation before any writer ran. It
@@ -100,6 +125,8 @@ export const mailAttemptInput = z.object({
 });
 export const mailAttemptResult = z.object({
   kind: z.enum(["admitted", "exhausted", "pending"]),
+  /** The unsettled commit's decisions, when they refused a different commit. */
+  decisions: mailCommitDecisions.optional(),
 });
 
 export const purchaseAgentEventRef = z.object({

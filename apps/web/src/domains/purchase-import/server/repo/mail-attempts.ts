@@ -2,10 +2,15 @@ import {
   extractedOrderInput,
   extractionProposalIdentity,
 } from "@cubby/schemas/extracted-order";
-import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
+import {
+  runEntityId,
+  type LedgerPartyId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import {
   mailAttemptInput,
   mailAttemptResult,
+  mailCommitDecisions,
 } from "@cubby/schemas/purchase-agent-services";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -19,6 +24,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
+import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { RETAINED_MAIL_PROVIDERS } from "~/domains/mail/server/repo/retained-mail";
@@ -26,8 +32,9 @@ import {
   insertOperation,
   setOperationResult,
 } from "~/domains/run/server/repo/run-operation";
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { email, run, runOperation } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -36,7 +43,22 @@ const fencedOwnerStatuses = runStatus.extract([
   "failed",
   "needs_review",
 ]).options;
+/** One writer call of a commit, in the Run that made it. */
+const commitOperation = z.object({
+  runId: runEntityId,
+  operationId: z.string(),
+});
 const attemptReceipt = mailAttemptInput.extend({
+  /**
+   * The latest commit of these facts. While `pending`, its outcome is unknown
+   * and `operations` names every call of it, the original Run's first.
+   */
+  commit: z
+    .object({
+      decisions: mailCommitDecisions,
+      operations: z.array(commitOperation).min(1),
+    })
+    .optional(),
   charged: z.boolean(),
   pending: z.boolean(),
   rejected: z.boolean().default(false),
@@ -45,6 +67,68 @@ const attemptReceipt = mailAttemptInput.extend({
 
 /** Charged slots `recordMailAttempt` allows per stage before `exhausted`. */
 const STAGE_SLOTS = { primary: 2, escalation: 1 } as const;
+
+/**
+ * Receipts of this evidence. An unknown commit is matched by message and
+ * checksum alone: applying it changes what the Email's next claim knows, and so
+ * its `evidenceVersion`, which would hide the commit exactly when it was written.
+ */
+function matchesEvidence(source: z.infer<typeof mailAttemptInput>["source"]) {
+  const { evidenceVersion: _version, ...original } = source;
+  const recorded = sql`(${runOperation.result}->'source')`;
+  return sql`(${recorded} = ${JSON.stringify(source)}::jsonb OR (
+    ${runOperation.result}->>'pending' = 'true'
+    AND ${runOperation.result}->'commit' IS NOT NULL
+    AND (${recorded} - 'evidenceVersion'::text) = ${JSON.stringify(original)}::jsonb))`;
+}
+
+/**
+ * Whether a later receipt settled a pending one's facts. A receipt from before
+ * an unknown commit only prepared the same facts, so it settles nothing.
+ */
+function settledBy(
+  receipts: readonly (z.infer<typeof attemptReceipt> & { updatedAt: Date })[],
+) {
+  const settled = receipts.filter((row) => row.charged && !row.pending);
+  return (row: (typeof receipts)[number]) =>
+    settled.some(
+      (other) =>
+        other.identity === row.identity &&
+        (!row.commit || other.updatedAt > row.updatedAt),
+    );
+}
+
+/**
+ * Whether `own`, one of a commit's calls, established what happened to it. A
+ * commit and its operation row are one transaction. When another call applied
+ * it, a refusal of this one says nothing about that write.
+ */
+async function hasCommitVerdict(
+  tx: DrizzleTransaction,
+  own: z.infer<typeof commitOperation>,
+  operations: readonly z.infer<typeof commitOperation>[],
+) {
+  // An erased or retired Run's commit still happened.
+  const calls = requestedRows(
+    operations,
+    { runId: "uuid", operationId: "text" },
+    "calls",
+  );
+  const applied = await tx
+    .select({
+      runId: runOperation.runId,
+      operationId: runOperation.operationId,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.kind, "commit_purchase_import"),
+        eq(runOperation.state, "completed"),
+        sql`EXISTS (SELECT 1 FROM ${calls.from} WHERE ${calls.col("runId")} = ${runOperation.runId} AND ${calls.col("operationId")} = ${runOperation.operationId})`,
+      ),
+    );
+  return !applied.length || applied.some((call) => isEqual(call, own));
+}
 
 /** Evidence-scoped receipts survive coordinator retirement and successor Runs. */
 export async function recordMailAttempt(
@@ -121,11 +205,19 @@ export async function recordMailAttempt(
     // the same extraction.
     const facts = (value: SQL) =>
       sql`((${value}) #- '{extraction,detail}' #- '{products}' #- '{defaultTrade}' #- '{defaultProjectId}' #- '{defaultOutingId}')`;
-    const matchesAttempt = hasCanonicalProposal
+    // An ordered batch has the same rule for each of its orders.
+    const batchFacts = (value: SQL) =>
+      sql`(SELECT jsonb_agg(entry #- '{extraction,detail}' ORDER BY place)
+        FROM jsonb_array_elements((${value})->'orders') WITH ORDINALITY AS batch(entry, place))`;
+    const matchesAttempt = Array.isArray(input.proposal?.orders)
       ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
+          COALESCE(${batchFacts(sql`${runOperation.result}->'proposal'`)} =
+          ${batchFacts(sql`${JSON.stringify(input.proposal)}::jsonb`)}, false))`
+      : hasCanonicalProposal
+        ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
           ${facts(sql`${runOperation.result}->'proposal'`)} =
           ${facts(sql`${JSON.stringify(input.proposal)}::jsonb`)})`
-      : sql`${runOperation.result}->>'identity' = ${input.identity}`;
+        : sql`${runOperation.result}->>'identity' = ${input.identity}`;
     if (input.action !== "admit") {
       const aliases = await tx
         .select({
@@ -137,7 +229,7 @@ export async function recordMailAttempt(
           and(
             eq(runOperation.runId, runId),
             eq(runOperation.kind, "mail_extraction_attempt"),
-            sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
+            matchesEvidence(input.source),
             // A schema change can make a previously malformed proposal parse
             // between reservation and refusal. Its old key was the call id.
             // Never release a pending writer or an already rejected attempt
@@ -158,13 +250,54 @@ export async function recordMailAttempt(
               : undefined,
           ),
         );
-      for (const alias of aliases)
+      const recorded = aliases.map(({ operationId: id, result }) => ({
+        operationId: id,
+        receipt: attemptReceipt.parse(result),
+      }));
+      const unknown = recorded.find(
+        ({ receipt }) => receipt.pending && receipt.commit,
+      )?.receipt.commit;
+      const own = input.commit && {
+        runId,
+        operationId: input.commit.operationId,
+      };
+      if (
+        unknown &&
+        input.action === "pending" &&
+        input.commit &&
+        !isEqual(unknown.decisions, input.commit.decisions)
+      )
+        return mailAttemptResult.parse({
+          kind: "pending",
+          decisions: unknown.decisions,
+        });
+      // Preparing the facts again is no verdict on their unknown commit.
+      if (
+        unknown &&
+        input.action !== "pending" &&
+        !(own && (await hasCommitVerdict(tx, own, unknown.operations)))
+      )
+        return mailAttemptResult.parse({ kind: "admitted" });
+      const started =
+        input.action === "pending" && input.commit && own
+          ? {
+              decisions: input.commit.decisions,
+              operations: [
+                ...(unknown?.operations ?? []).filter(
+                  (call) => !isEqual(call, own),
+                ),
+                own,
+              ],
+            }
+          : undefined;
+      for (const { operationId: id, receipt } of recorded)
         await setOperationResult(
           tx,
-          { runId, operationId: alias.operationId },
+          { runId, operationId: id },
           {
             // Classification preserves the original stage when model recovery moved on.
-            ...attemptReceipt.parse(alias.result),
+            ...receipt,
+            commit: started ?? receipt.commit,
             charged: input.action !== "exempt" && input.action !== "refused",
             pending: input.action === "pending",
             rejected: input.action === "invalid",
@@ -183,6 +316,7 @@ export async function recordMailAttempt(
         sameAttempt: sql<boolean>`${matchesAttempt}`,
         runId: runOperation.runId,
         operationId: runOperation.operationId,
+        updatedAt: runOperation.updatedAt,
         ownerRetiredAt: run.retiredAt,
         ownerStatus: run.status,
       })
@@ -195,10 +329,13 @@ export async function recordMailAttempt(
           // Literal kind matches the partial lookup index on RunOperation.
           sql`${runOperation.kind} = 'mail_extraction_attempt'`,
           sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
-          sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
+          sql`${runOperation.result}->'source'->>'messageId' = ${input.source.messageId}`,
+          sql`${runOperation.result}->'source'->>'mailboxId' = ${input.source.mailboxId}`,
+          sql`${runOperation.result}->'source'->>'checksum' = ${input.source.checksum}`,
         ),
-      );
-    const saved = receipts.map((row) => {
+      )
+      .orderBy(desc(runOperation.updatedAt));
+    const history = receipts.map((row) => {
       const receipt = attemptReceipt.parse(row.result);
       return {
         ...receipt,
@@ -206,8 +343,17 @@ export async function recordMailAttempt(
         identity: row.sameAttempt ? input.identity : receipt.identity,
         operationId: row.operationId,
         ownerRunId: row.runId,
+        updatedAt: row.updatedAt,
       };
     });
+    const isSettled = settledBy(history);
+    // Another evidence version has its own budget, but not its own outcome of
+    // a commit that may already have been written.
+    const saved = history.filter(
+      (row) =>
+        row.source.evidenceVersion === input.source.evidenceVersion ||
+        (row.pending && row.commit && !isSettled(row)),
+    );
     const localReplay = saved.some(
       (row) =>
         row.ownerRunId === runId &&
@@ -216,11 +362,6 @@ export async function recordMailAttempt(
         (!row.rejected || row.invocation === input.invocation),
     );
     if (localReplay) return mailAttemptResult.parse({ kind: "admitted" });
-    const reconciled = new Set(
-      saved
-        .filter((row) => row.charged && !row.pending)
-        .map((row) => row.identity),
-    );
     const fenced = new Set(
       receipts
         .filter(
@@ -230,9 +371,7 @@ export async function recordMailAttempt(
         )
         .map((row) => row.runId),
     );
-    const pending = saved.filter(
-      (row) => row.pending && !reconciled.has(row.identity),
-    );
+    const pending = saved.filter((row) => row.pending && !isSettled(row));
     // A terminal or retired owner fences its writers; this transaction holds the
     // unchanged Email under its successor. Only identical facts can retry
     // through the canonical source writer; a changed extraction must wait.
@@ -256,7 +395,7 @@ export async function recordMailAttempt(
             row.identity === input.identity &&
             row.charged &&
             !row.rejected &&
-            (!row.pending || !reconciled.has(row.identity)),
+            (!row.pending || !isSettled(row)),
         );
     const charged = new Set(
       saved
@@ -276,6 +415,8 @@ export async function recordMailAttempt(
       identity: replay?.recordedIdentity ?? input.identity,
       charged: true,
       pending: input.publicationPossible,
+      // The latest unknown commit stays with the attempt that must settle it.
+      commit: pending.find((row) => row.commit)?.commit,
       ...(replay ? { replayedFromRunId: replay.ownerRunId } : {}),
     };
     const prior = saved.find(
@@ -309,7 +450,8 @@ export async function recordMailAttempt(
  * that replays it: a fenced owner's, or the claiming Run's own. Its own pending
  * attempt blocks every changed extraction, and the coordinator's trimmed context
  * no longer holds the arguments, so withholding it re-claimed one Email in a
- * loop (2026-11-11). `decisions` are the ones an older proposal retained.
+ * loop (2026-11-11). `decisions` are those of its unknown commit, by order and
+ * line position, or the ones an older proposal retained.
  */
 export async function readMailAttemptRecovery(
   db: Database,
@@ -338,7 +480,7 @@ export async function readMailAttemptRecovery(
         // The literal kind lets generic plans use the partial lookup index.
         sql`${runOperation.kind} = 'mail_extraction_attempt'`,
         sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
-        sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
+        matchesEvidence(input.source),
         sql`${runOperation.result}->>${"pending"} = 'true'`,
         sql`${runOperation.result}->>${"charged"} = 'true'`,
         sql`${runOperation.result}->${"proposal"} IS NOT NULL`,
@@ -348,7 +490,13 @@ export async function readMailAttemptRecovery(
         WHERE known_owner."ledgerPartyId" = ${input.ledgerPartyId}
           AND known.kind = 'mail_extraction_attempt'
           AND md5(known.result #>> '{source,messageId}') = ${messageHash}
-          AND known.result->${"source"} = ${runOperation.result}->${"source"}
+          AND CASE WHEN ${runOperation.result}->'commit' IS NULL
+            THEN known.result->'source' = ${runOperation.result}->'source'
+            ELSE known."updatedAt" > ${runOperation.updatedAt}
+              AND known.result->'source'->>'mailboxId' = ${input.source.mailboxId}
+              AND known.result->'source'->>'messageId' = ${input.source.messageId}
+              AND known.result->'source'->>'checksum' = ${input.source.checksum}
+          END
           AND known.result->>${"identity"} = ${runOperation.result}->>${"identity"}
           AND known.result->>${"charged"} = 'true'
           AND known.result->>${"pending"} = 'false')`,
@@ -356,11 +504,10 @@ export async function readMailAttemptRecovery(
     )
     .orderBy(desc(runOperation.updatedAt))
     .limit(1);
-  const proposal = mailAttemptInput.shape.proposal.safeParse(
-    z.object({ proposal: z.unknown() }).safeParse(attempt?.result).data
-      ?.proposal,
-  ).data;
-  if (!proposal) return null;
+  const retained = attemptReceipt
+    .pick({ proposal: true, commit: true })
+    .safeParse(attempt?.result).data;
+  if (!retained?.proposal) return null;
   // The host supplies the source of every prepare call from the claim.
   const {
     source: _source,
@@ -369,11 +516,18 @@ export async function readMailAttemptRecovery(
     defaultProjectId: _project,
     defaultOutingId,
     ...order
-  } = proposal;
+  } = retained.proposal;
   return {
     tool: "purchase_import.prepare" as const,
-    arguments: { action: "prepare", input: { orders: [order] } },
-    decisions: { products, defaultTrade, defaultOutingId },
+    arguments: {
+      action: "prepare",
+      input: { orders: Array.isArray(order.orders) ? order.orders : [order] },
+    },
+    decisions: retained.commit?.decisions ?? {
+      products,
+      defaultTrade,
+      defaultOutingId,
+    },
   };
 }
 
@@ -393,7 +547,11 @@ export async function readMailAttemptBudget(
   },
 ) {
   const rows = await getDb(db)
-    .select({ runId: runOperation.runId, result: runOperation.result })
+    .select({
+      runId: runOperation.runId,
+      result: runOperation.result,
+      updatedAt: runOperation.updatedAt,
+    })
     .from(runOperation)
     // Terminal and erased owners' receipts still count, as in admission.
     .innerJoin(run, eq(run.id, runOperation.runId))
@@ -411,13 +569,11 @@ export async function readMailAttemptBudget(
     );
   const receipts = rows.flatMap((row) => {
     const receipt = attemptReceipt.safeParse(row.result);
-    return receipt.success ? [{ ...receipt.data, ownerRunId: row.runId }] : [];
+    return receipt.success
+      ? [{ ...receipt.data, ownerRunId: row.runId, updatedAt: row.updatedAt }]
+      : [];
   });
-  const reconciled = new Set(
-    receipts
-      .filter((row) => row.charged && !row.pending)
-      .map((row) => row.identity),
-  );
+  const isSettled = settledBy(receipts);
   const charged = (stage: keyof typeof STAGE_SLOTS) =>
     Math.min(
       STAGE_SLOTS[stage],
@@ -436,9 +592,7 @@ export async function readMailAttemptBudget(
     primarySlots: STAGE_SLOTS.primary,
     escalationCharged: charged("escalation"),
     escalationSlots: STAGE_SLOTS.escalation,
-    hasPendingCommit: receipts.some(
-      (row) => row.pending && !reconciled.has(row.identity),
-    ),
+    hasPendingCommit: receipts.some((row) => row.pending && !isSettled(row)),
   };
 }
 
