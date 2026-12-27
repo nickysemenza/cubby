@@ -39,6 +39,7 @@ import {
   ORDER,
   pageText,
 } from "~/domains/retailer-capture/server/operations/itemize-purchase.fixtures";
+import { captureCatalogPolicySql } from "~/domains/retailer-capture/server/repo/product-link-policy";
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { readRunById } from "~/domains/run/server/repo/run";
 import {
@@ -133,6 +134,7 @@ describe("one Pi receipt investigation", () => {
       twoGoods,
       zeroCostGoods,
       untypedBookedGoods,
+      optionalProducts,
     }: {
       householdRepair: boolean;
       reuse: boolean;
@@ -146,6 +148,7 @@ describe("one Pi receipt investigation", () => {
       twoGoods: boolean;
       zeroCostGoods: boolean;
       untypedBookedGoods: boolean;
+      optionalProducts: boolean;
     },
   ) {
     const extraction = receiptCandidate(home.vendor.name);
@@ -278,9 +281,19 @@ describe("one Pi receipt investigation", () => {
         { ...home, party: purchaser, card },
         { date: DAY },
       );
+      const category = optionalProducts
+        ? await insertWithShortcode(ctx.db, "spendingCategory", {
+            name: "Synthetic periodicals",
+            productExpectation: "not_expected",
+          })
+        : null;
       await q()
         .update(purchase)
-        .set({ statedTotal: null, purchaserOverrideId: null })
+        .set({
+          statedTotal: null,
+          purchaserOverrideId: null,
+          ...(category && { spendingCategoryId: category.id }),
+        })
         .where(eq(purchase.id, booking.id));
       const allocations = () =>
         q()
@@ -544,6 +557,16 @@ describe("one Pi receipt investigation", () => {
       productId: null,
       cost: 800n,
     });
+    const optionalProducts = Boolean(order?.spendingCategoryId);
+    const verifyCatalogPolicy = async () =>
+      expect(
+        await q()
+          .select({ policy: captureCatalogPolicySql() })
+          .from(expense)
+          .where(and(eq(expense.purchaseId, linked), isNull(expense.deletedAt)))
+          .orderBy(expense.lineKind),
+      ).toEqual([{ policy: false }, { policy: null }]);
+    if (optionalProducts) await verifyCatalogPolicy();
     if (shared) await shared.share(true);
     const context = await call("run_read", "repair_context", {}, "context");
     expect(context.structuredOutput).toMatchObject({ mode: "repair" });
@@ -601,7 +624,8 @@ describe("one Pi receipt investigation", () => {
       : [{ create: {} }];
     const link = (
       requestKey: string,
-      title = principalTitle,
+      expenseShortcode = exposed.find((line) => line.title === principalTitle)!
+        .expenseShortcode,
       requestedChoices = choices,
     ) =>
       call(
@@ -613,8 +637,7 @@ describe("one Pi receipt investigation", () => {
           requestKey,
           lines: [
             {
-              expenseShortcode: exposed.find((line) => line.title === title)!
-                .expenseShortcode,
+              expenseShortcode,
               choices: requestedChoices,
             },
           ],
@@ -638,8 +661,18 @@ describe("one Pi receipt investigation", () => {
       await shared!.share(true);
     };
     if (shared) await verifyRevoked();
+    const verifyShippingExcluded = async () => {
+      expect(
+        (await link("refuse-shipping-product", shipping!.shortcode))
+          .structuredOutput,
+      ).toMatchObject({
+        lines: [{ status: "refused", reason: "not_expected" }],
+      });
+      expect(await liveItems()).toEqual(before);
+    };
+    if (optionalProducts) await verifyShippingExcluded();
     const verifyReuseOnly = async () => {
-      const result = await link("refuse-untyped-creation", principalTitle, [
+      const result = await link("refuse-untyped-creation", undefined, [
         { create: {} },
       ]);
       expect(
@@ -670,7 +703,8 @@ describe("one Pi receipt investigation", () => {
     expect((await link("product-second")).structuredOutput).toMatchObject({
       lines: [{ status: "refused", reason: "already_linked" }],
     });
-    const [published] = await liveItems();
+    const [published, ...otherItems] = await liveItems();
+    expect(otherItems).toEqual(before.slice(1));
     const createdId = expect.any(String);
     expect(published).toMatchObject({
       ...item,
@@ -696,7 +730,11 @@ describe("one Pi receipt investigation", () => {
       });
     };
     const verifySecondLink = async () => {
-      const second = await link("second-good", SECOND_RECEIPT_TITLE);
+      const second = await link(
+        "second-good",
+        exposed.find((line) => line.title === SECOND_RECEIPT_TITLE)!
+          .expenseShortcode,
+      );
       const secondRef = linkReceipt.parse(second.structuredOutput).lines[0]!
         .receiptRef;
       expect((await liveItems()).map(({ productId }) => productId)).toEqual([
@@ -733,14 +771,22 @@ describe("one Pi receipt investigation", () => {
     expect(await liveItems()).toEqual(before);
     expect(await finances()).toEqual(bookedFacts);
     expect((await link("product-held")).structuredOutput).toMatchObject({
-      lines: [{ status: "refused" }],
+      lines: [{ status: "refused", reason: "needs_choice" }],
     });
     const verifyHeld = async () =>
       expect(
         (await call("run_read", "repair_context", {}, "held-context"))
           .structuredOutput,
       ).not.toHaveProperty("investigation.receiptProductRepair");
-    if (reuseOnly) await verifyHeld();
+    const verifyNewProductUndone = async () =>
+      expect(
+        await q()
+          .select({ deletedAt: product.deletedAt })
+          .from(product)
+          .where(eq(product.id, published!.productId!)),
+      ).toEqual([{ deletedAt: expect.any(Date) }]);
+    if (optionalProducts) await verifyNewProductUndone();
+    if (reuseOnly || optionalProducts) await verifyHeld();
     expect(await seeded.linked()).toBe(linked);
   }
 
@@ -1039,6 +1085,7 @@ describe("one Pi receipt investigation", () => {
       twoGoods,
       zeroCostGoods,
       untypedBookedGoods,
+      optionalProducts: outcome.endsWith("in a Product-optional category"),
       productCase,
       rivalProduct,
       preserveProduct,
@@ -1067,6 +1114,7 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt and an unrelated later edit",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized in a Product-optional category",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized and a changed purchaser",
     "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase on own receipt",
     "book household receipt from a retained Shopify wrapped receipt with Product rival",

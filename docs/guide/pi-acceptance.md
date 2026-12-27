@@ -1901,6 +1901,11 @@ booked untyped principal with a verified SKU, check that repair context
 marks the line for reuse only. Link the proven existing Product, undo the
 link, then undo the booking. The Product should still exist after both undos.
 
+Repeat the linked shared receipt repair with a synthetic spending category
+that makes Products optional. Check the accepted receipt for open goods
+before searching mail. Verify that the repair can create a Product for the
+priced goods, refuses shipping, and can undo the link and then the booking.
+
 The scripted tests do not measure model choices or live Gmail and Chrome
 coverage. Compare coordinator count, latency and cost with the prior flow
 during the installed Pi replay.
