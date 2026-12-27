@@ -15,6 +15,7 @@ import {
   productShortcode,
   purchaseShortcode,
   runShortcode,
+  shortcodeSchema,
   vendorAccountShortcode,
   vendorShortcode,
 } from "./identifier-fields";
@@ -670,6 +671,57 @@ export type BrowserRepairApplySummary = z.infer<
 export const purchaseRepairMode = z.enum(["investigate", "repair"]);
 export type PurchaseRepairMode = z.infer<typeof purchaseRepairMode>;
 
+export const purchaseInvestigationTarget = z.discriminatedUnion("entity", [
+  z.strictObject({ entity: z.literal("purchase"), id: purchaseShortcode }),
+  z.strictObject({
+    entity: z.literal("shipment"),
+    id: shortcodeSchema("shipment"),
+  }),
+  z.strictObject({
+    entity: z.literal("shopOrder"),
+    id: shortcodeSchema("shopOrder"),
+  }),
+  z.strictObject({
+    entity: z.literal("financialTransaction"),
+    id: shortcodeSchema("financialTransaction"),
+  }),
+  z.strictObject({ entity: z.literal("expense"), id: expenseShortcode }),
+  z.strictObject({
+    entity: z.literal("product"),
+    id: productShortcode,
+    purchaseId: purchaseShortcode,
+  }),
+]);
+
+const purchaseInvestigation = z.strictObject({
+  target: purchaseInvestigationTarget,
+  intent: z.enum(["find_receipt", "find_purchase"]),
+});
+export type PurchaseInvestigation = z.infer<typeof purchaseInvestigation>;
+export const startPurchaseInvestigationInput = purchaseInvestigation.extend({
+  mode: purchaseRepairMode.default("investigate"),
+});
+export type StartPurchaseInvestigationInput = z.infer<
+  typeof startPurchaseInvestigationInput
+>;
+
+export const investigationExactAnchor = z.strictObject({
+  kind: z.enum(["order", "tracking"]),
+  value: z.string().trim().min(1).max(128),
+});
+export const investigationAnchor = z.union([
+  investigationExactAnchor,
+  z.strictObject({
+    kind: z.literal("merchant"),
+    value: z.string().trim().min(1).max(128),
+    date: z.iso.date(),
+  }),
+]);
+export const purchaseInvestigationContext = purchaseInvestigation.extend({
+  anchors: z.array(investigationAnchor),
+  purchases: z.array(purchaseShortcode),
+});
+
 export const reconciliationRequest = z.strictObject({
   mode: z.enum(["fill_gaps", "refresh_all"]),
 });
@@ -769,6 +821,7 @@ export const purchaseRepairRunInput = z.union([
     includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
     admission: repairAdmission.optional(),
+    investigation: purchaseInvestigation.optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),
@@ -811,6 +864,15 @@ export const purchaseRepairRunInput = z.union([
         : !input.publicResearch,
     ),
   savedPageRunInput,
+  z.object({
+    kind: z.literal("purchase_repair"),
+    targetKind: z.literal("investigation"),
+    mode: purchaseRepairMode,
+    investigation: purchaseInvestigation,
+    initialUrl: z.null(),
+    allowedOrigins: z.tuple([]),
+    targetGrantId: z.never().optional(),
+  }),
 ]);
 export type PurchaseRepairRunInput = z.infer<typeof purchaseRepairRunInput>;
 

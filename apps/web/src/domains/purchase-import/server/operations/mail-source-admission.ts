@@ -12,6 +12,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { MailMessageRef } from "@cubby/schemas/mailbox-research";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { and, eq } from "drizzle-orm";
 
 import {
@@ -76,11 +77,18 @@ export async function prepareMailSourceAdmissions(
   const [owner] = await database
     .select({
       trigger: runTable.trigger,
+      input: runTable.input,
       ledgerPartyId: runTable.ledgerPartyId,
     })
     .from(runTable)
     .where(and(eq(runTable.id, runId), notDeleted(runTable)));
-  if (!owner?.ledgerPartyId) return [];
+  // A repair admits its one source at handoff. Its writer checks precise
+  // identity and purchaser evidence independently of supporting mail.
+  if (
+    !owner?.ledgerPartyId ||
+    mailResearchRunInput.safeParse(owner.input).data?.receiptRepair
+  )
+    return [];
   const [party] = await database
     .select({ id: ledgerParty.id })
     .from(ledgerParty)

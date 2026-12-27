@@ -14,6 +14,7 @@ export const mailImportSettings = z.strictObject({
   controlledPauses: z
     .array(z.strictObject({ mailboxId, enabledBefore: z.boolean() }))
     .default([]),
+  householdReceiptLookupConnections: z.array(z.string()).default([]),
 });
 export type MailImportSettings = z.infer<typeof mailImportSettings>;
 
@@ -126,6 +127,7 @@ export const mailImportStatus = z.strictObject({
       mailboxId,
       label: z.string(),
       enabled: z.boolean(),
+      householdReceiptLookup: z.boolean(),
       searches: mailSearchProgress,
     }),
   ),

@@ -251,7 +251,11 @@ async function orderBindings(
   { input, member }: BrowserTarget,
   urls: string[],
 ) {
-  if (input.targetKind === "product" || input.targetKind === "saved_page")
+  if (
+    input.targetKind === "product" ||
+    input.targetKind === "saved_page" ||
+    input.targetKind === "investigation"
+  )
     return new Map<string, boolean>();
   // An initial URL can itself be a saved locator. Check its current vendor
   // before letting the Run's original start URL authorize another visit.
@@ -426,6 +430,7 @@ async function authorizedVisitKind(
 ): Promise<BrowserVisit["kind"] | null> {
   if (isUnattended(target.run)) return unattendedVisitKind(db, target, command);
   const { runId, generation, kind, url } = command;
+  if (target.input.targetKind === "investigation") return null;
   // The page the member's browser saved, and no way on from it.
   if (target.input.targetKind === "saved_page")
     return kind === "read" && url === target.input.initialUrl ? kind : null;
@@ -684,7 +689,11 @@ async function collectAuthorizedStartUrls(
     return urls;
   }
 
-  if (loaded.input.targetKind === "saved_page") return urls;
+  if (
+    loaded.input.targetKind === "saved_page" ||
+    loaded.input.targetKind === "investigation"
+  )
+    return urls;
   if (loaded.input.targetKind === "product") {
     const productId = parseEntityId("product", loaded.input.productId);
     const [external, observed] = await repairProductSources(
@@ -1046,6 +1055,11 @@ export async function enqueueBrowserCommand(
       reason: "Run generation has advanced; this command is stale.",
     };
   }
+  if (loaded.input.targetKind === "investigation")
+    return {
+      status: "refused" as const,
+      reason: "No Chrome origin is authorized for this target.",
+    };
   if (loaded.input.targetKind === "saved_page")
     return {
       status: "refused" as const,
@@ -1569,7 +1583,8 @@ const commandLog = createLogger("capture-command");
 /** What a Run works on, named as Capture names it. */
 async function claimTarget(tx: Database, input: PurchaseRepairRunInput) {
   // It opens no page, so no browser ever gets a command of it.
-  if (input.targetKind === "saved_page") return undefined;
+  if (input.targetKind === "saved_page" || input.targetKind === "investigation")
+    return undefined;
   if (input.targetKind === "vendor_account")
     return {
       kind: input.targetKind,

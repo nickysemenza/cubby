@@ -66,12 +66,14 @@ export const ownedByReceipt = (
 /** A Run on saved orders. Only such a Run reads their mails and Shop orders. */
 export type OrderRepairInput = Exclude<
   PurchaseRepairRunInput,
-  { targetKind: "product" | "saved_page" }
+  { targetKind: "product" | "saved_page" | "investigation" }
 >;
 export const isOrderRepair = (
   input: PurchaseRepairRunInput,
 ): input is OrderRepairInput =>
-  input.targetKind !== "product" && input.targetKind !== "saved_page";
+  input.targetKind !== "product" &&
+  input.targetKind !== "saved_page" &&
+  input.targetKind !== "investigation";
 
 /** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */
 export const purchaseOrderKey = normalizedOrderIdSql(purchase.orderId);
@@ -93,7 +95,8 @@ export function targetPurchase(
   purchaseShortcode: string,
   ofAccount: boolean,
 ): SQL | null {
-  if (input.targetKind === "product") return null;
+  if (input.targetKind === "product" || input.targetKind === "investigation")
+    return null;
   if (input.targetKind === "saved_page") {
     const own = input.targets.find(
       (target) => target.purchaseShortcode === purchaseShortcode,
@@ -135,6 +138,7 @@ export function currentRepairTarget() {
    WHEN ${"product"} THEN EXISTS (
      SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
        AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   WHEN ${"investigation"} THEN ${outer(runTable.trigger)} = ${"manual"}
    WHEN ${"saved_page"} THEN EXISTS (
      SELECT FROM ${vendor} WHERE ${vendor.id}::text=${input}->>'vendorId' AND ${notDeleted("Vendor")})
      AND (${input}->>'vendorAccountId' IS NULL OR EXISTS (

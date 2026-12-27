@@ -64,6 +64,18 @@ export function MailImportSettings() {
       );
     },
   });
+  const householdLookupToggle = useActionMutation({
+    mutationFn: () =>
+      purchaseImport.setHouseholdReceiptLookup.mutationOptions(),
+    success: "Household receipt lookup updated",
+    error: "Couldn't update household receipt lookup",
+    onSuccess: (data) => {
+      queryClient.setQueryData(
+        purchaseImport.mailImport.queryOptions({}).queryKey,
+        data,
+      );
+    },
+  });
   const historicalToggle = useActionMutation({
     mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
     success: "Continuous history crawl updated",
@@ -171,6 +183,31 @@ export function MailImportSettings() {
                   disabled={toggle.isPending}
                   onCheckedChange={(enabled) =>
                     toggle.mutate({ mailboxId: mailbox.mailboxId, enabled })
+                  }
+                />
+              </label>
+              <label
+                htmlFor={`${id}-household-lookup`}
+                className="flex min-h-11 items-center justify-between gap-4 text-sm"
+              >
+                <span className="min-w-0">
+                  <span className="block font-medium">
+                    Household receipt lookup
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    Let household members look up a specific receipt during an
+                    investigation, even when daily import is off.
+                  </span>
+                </span>
+                <Switch
+                  id={`${id}-household-lookup`}
+                  checked={mailbox.householdReceiptLookup}
+                  disabled={householdLookupToggle.isPending}
+                  onCheckedChange={(enabled) =>
+                    householdLookupToggle.mutate({
+                      mailboxId: mailbox.mailboxId,
+                      enabled,
+                    })
                   }
                 />
               </label>

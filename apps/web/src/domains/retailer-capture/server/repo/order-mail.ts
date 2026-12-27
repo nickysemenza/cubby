@@ -18,6 +18,7 @@ import {
   and,
   desc,
   eq,
+  getTableColumns,
   gte,
   inArray,
   isNotNull,
@@ -61,6 +62,7 @@ import {
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -77,10 +79,15 @@ import type { RepairScope } from "../operations/repair-target";
 import { senderDoubt } from "../policy/mail-authentication";
 import { isSameReceipt, printsAmount, refuse } from "../policy/printed-order";
 import type { CaptureMember } from "./grants";
-import { memberOwnsPurchase } from "./purchase-scope";
+import {
+  investigationReceiptOriginals,
+  type ReceiptRepairRun,
+} from "./investigation-receipt";
+import { memberOwnsPurchase, ownedByReceipt } from "./purchase-scope";
 import {
   freeReceipt,
   mailReceivedOn,
+  readableReceipt,
   type RepairReceiptPdfTarget,
   repairReceiptSourcesSql,
   retainedOrderMailPdfs,
@@ -93,7 +100,8 @@ import {
 const log = createLogger("order-mail");
 
 type Scope = Pick<RepairScope, "target"> & {
-  loaded: Pick<RepairScope["loaded"], "member">;
+  loaded: ReceiptRepairRun;
+  generation?: string;
 };
 
 /** More mails than this near a purchase are too many to tell apart. */
@@ -101,7 +109,8 @@ const MAX_MAILS = 12;
 
 /**
  * The mails read to tell which is the cited purchase's receipt. An order number
- * settles that alone, so then no other mail is a rival.
+ * settles that alone. Other mails can still record a cancellation or refund
+ * for that number without supplying content for the claim.
  */
 const comparedMails = <T extends { shortcode: string }>(
   mails: readonly T[],
@@ -193,34 +202,45 @@ async function storeMails(
   {
     loaded,
     target,
+    generation,
+    acquiredOnly = false,
   }: {
-    loaded: { member: CaptureMember };
+    loaded: ReceiptRepairRun;
+    generation?: string;
+    acquiredOnly?: boolean;
     target: Pick<
       typeof purchase.$inferSelect,
-      "id" | "date" | "vendorId" | "orderId"
+      "id" | "shortcode" | "date" | "vendorId" | "orderId"
     >;
   },
   cited?: ItemizePurchaseRequest["emailShortcode"],
   senderProofs?: SenderProofCache,
+  writing = false,
 ) {
   const { member } = loaded;
   const day = (days: number) =>
     householdDateTime(shiftPlainDate(target.date!, days));
-  const [siblingIds, named, linkedRows, unsettled] = await Promise.all([
-    loadSiblingVendorIds(tx, target.vendorId),
-    namedOrders(tx, { loaded, target }),
-    repositoryQueries(tx).execute<{
-      emailId: string;
-    }>(
-      sql`SELECT DISTINCT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`,
-    ),
-    // Linked to it too, but their import still works on them.
-    repositoryQueries(tx).execute<Pick<typeof email.$inferSelect, "orderKeys">>(
-      sql`SELECT ${currentOrderKeys} AS "orderKeys" FROM (${purchaseEmailSourcesSql(sql`SELECT ${target.id}::uuid AS id`)}) source
+  const [siblingIds, named, linkedRows, unsettled, acquired] =
+    await Promise.all([
+      loadSiblingVendorIds(tx, target.vendorId),
+      namedOrders(tx, { loaded, target }),
+      repositoryQueries(tx).execute<{
+        emailId: string;
+      }>(
+        sql`SELECT DISTINCT source."emailId" FROM (${repairReceiptSourcesSql(sql`SELECT ${target.id}::uuid AS id`, member, "navigate")}) source`,
+      ),
+      // Linked to it too, but their import still works on them.
+      repositoryQueries(tx).execute<
+        Pick<typeof email.$inferSelect, "orderKeys">
+      >(
+        sql`SELECT ${currentOrderKeys} AS "orderKeys" FROM (${purchaseEmailSourcesSql(sql`SELECT ${target.id}::uuid AS id`)}) source
         JOIN "Email" ON "Email".id = source."emailId" AND ${notDeleted("Email")}
         WHERE "Email".status IN (${emailStatus.enum.pending}, ${emailStatus.enum.researching})`,
-    ),
-  ]);
+      ),
+      !generation || generation === loaded.run?.dispatchEventId
+        ? investigationReceiptOriginals(tx, loaded, target, writing)
+        : [],
+    ]);
   const vendorIds = [target.vendorId, ...siblingIds];
   const { namesStore, couldBeStores } = await storeSenderTest(tx, vendorIds);
   const linkedEmailIds = linkedRows.rows.map(({ emailId }) => emailId);
@@ -229,6 +249,41 @@ async function storeMails(
     eq(email.ledgerPartyId, member.ledgerPartyId),
     notDeleted(email),
   );
+  // The bound original enters the same unlinked-receipt checks as other
+  // candidates. Its mailbox owner and exact retained pointer must still match.
+  const originals = requestedRows(
+    acquired,
+    {
+      emailId: "uuid",
+      ledgerPartyId: "uuid",
+      mailboxId: "text",
+      messageId: "text",
+      shortcode: "text",
+      checksum: "text",
+      orderMailId: "uuid",
+      contentObjectKey: "text",
+    },
+    "original",
+  );
+  const matchingOriginal = acquired.length
+    ? sql`(${readableReceipt}
+        AND ${email.provider} = ${"gmail"}
+        AND ${email.status} IN (${emailStatus.enum.pending}, ${emailStatus.enum.completed}, ${emailStatus.enum.unsettled})
+        AND EXISTS (
+          SELECT FROM ${originals.from}
+          WHERE ${email.id} = ${originals.col("emailId")}
+            AND ${email.ledgerPartyId} = ${originals.col("ledgerPartyId")}
+            AND ${email.mailboxId} = ${originals.col("mailboxId")}
+            AND ${email.messageId} = ${originals.col("messageId")}
+            AND ${email.shortcode} = ${originals.col("shortcode")}
+            AND ${email.checksum} = ${originals.col("checksum")}
+            AND ${email.orderMailId} = ${originals.col("orderMailId")}
+            AND ${orderMail.contentObjectKey} = ${originals.col("contentObjectKey")}
+        ))`
+    : sql`false`;
+  const relatedOriginal = sql`${email.classification} = ${mailboxClassification.enum.related}
+    AND ${orderMail.rawChecksum} = ${email.checksum}`;
+  const selected = and(matchingOriginal, relatedOriginal);
   const near = target.date
     ? and(
         gte(email.receivedAt, day(-ORDER_BANK_MATCH_WINDOW_DAYS)),
@@ -241,8 +296,10 @@ async function storeMails(
   // and without one only a sender the store could own is a candidate.
   const related = sql`${email.classification} IS DISTINCT FROM ${mailboxClassification.enum.unrelated}`;
   const orderKey = target.orderId ? normalizeOrderKey(target.orderId) : null;
-  let unboundCandidateIds: string[] = [];
-  if (near) {
+  const candidateIds = new Set(
+    near ? acquired.map(({ emailId }) => emailId) : [],
+  );
+  if (near && !acquiredOnly) {
     const nearby = repositoryQueries(tx)
       .select({ id: email.id, sender: email.sender, subject: email.subject })
       .from(email);
@@ -259,11 +316,12 @@ async function storeMails(
             ),
           )
         : (await nearby.where(and(own, near, related))).filter(couldBeStores);
-    unboundCandidateIds = candidates
-      .map(({ id }) => id)
-      .filter((id) => !linkedIdSet.has(id));
+    for (const { id } of candidates) candidateIds.add(id);
   }
 
+  const unboundCandidateIds = [...candidateIds].filter(
+    (id) => !linkedIdSet.has(id),
+  );
   const allCandidateIds = [...linkedEmailIds, ...unboundCandidateIds];
   if (allCandidateIds.length === 0) {
     return { vendorIds, mails: [], unread: [] };
@@ -306,16 +364,15 @@ async function storeMails(
       status: email.status,
       linked,
       /** Fit to be cited though nothing links it. Others are only rivals. */
-      offered: sql<
-        boolean | null
-      >`${currentOrderKeys} IS NOT NULL AND ${settledReceipt} AND ${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.rawChecksum} = ${email.checksum}`,
+      offered: sql<boolean | null>`${currentOrderKeys} IS NOT NULL AND
+        (${settledReceipt} OR ${matchingOriginal}) AND ${relatedOriginal}`,
       stored: orderMail,
     })
     .from(email)
     .leftJoin(orderMail, retainedMailJoin)
     .where(
       and(
-        own,
+        or(acquiredOnly ? undefined : own, selected),
         sql`${email.id} = ANY(${uuidArrayParam(allCandidateIds)})`,
         or(and(linked, isNotNull(orderMail.contentObjectKey)), unbound),
       ),
@@ -365,6 +422,12 @@ async function storeMails(
       row.offered &&
       (!recorded || stores.includes(recorded)) &&
       (shared.length > 0 || (isTrusted && !isAnothers));
+    if (
+      row.stored &&
+      row.stored.ledgerPartyId !== member.ledgerPartyId &&
+      !offered
+    )
+      continue;
     sent.push({ ...row, isStores, named: shared, offered });
   }
   return {
@@ -393,24 +456,31 @@ export type LoadedMail = StoreMail & {
  * purchase. */
 export async function offeredMails(
   db: Database,
-  { member }: { member: CaptureMember },
+  loaded: ReceiptRepairRun,
   purchaseId: string,
   senderProofs?: SenderProofCache,
 ) {
-  const [target] = await repositoryQueries(db)
-    .select()
+  const { member } = loaded;
+  const [owned] = await repositoryQueries(db)
+    .select({
+      target: getTableColumns(purchase),
+      // Linked mail establishes ownership for this repair. Any extra source
+      // must be an exact acquisition authorized by its active Run.
+      acquiredOnly: sql<boolean>`${memberOwnsPurchase(member)} IS NOT TRUE`,
+    })
     .from(purchase)
     .where(
       and(
         eq(purchase.id, parseEntityId("purchase", purchaseId)),
-        memberOwnsPurchase(member),
+        ownedByReceipt(member),
         notDeleted(purchase),
       ),
     );
-  if (!target) return [];
+  if (!owned) return [];
+  const { target, acquiredOnly } = owned;
   const { mails } = await storeMails(
     db,
-    { loaded: { member }, target },
+    { loaded, target, acquiredOnly },
     undefined,
     senderProofs,
   );
@@ -689,7 +759,7 @@ export async function citedOrderMail(
     mails: all,
     unread,
     vendorIds,
-  } = await storeMails(tx, scope, emailShortcode);
+  } = await storeMails(tx, scope, emailShortcode, undefined, writing);
   const mails = comparedMails(all, scope, emailShortcode);
   if (mails.length > MAX_MAILS)
     refuse(

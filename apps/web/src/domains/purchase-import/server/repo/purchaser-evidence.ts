@@ -67,7 +67,7 @@ const purchaserAnswer = z.object({
  * never a precedent for another Email. A Member session's or agent's call
  * never counts (ADR 0031).
  */
-async function readPurchaserDecision(
+export async function readPurchaserDecision(
   db: Database,
   email: { emailId: EmailId; checksum: string },
 ): Promise<{ partyId: LedgerPartyId } | null> {
@@ -135,6 +135,7 @@ export async function connectedOrderPurchaserProof(
         eq(shopOrder.financialChecksum, input.checksum),
       ),
     )
+    .for("share")
     .limit(1);
   return source
     ? { partyId: source.partyId, basis: "authenticated_aggregator_account" }

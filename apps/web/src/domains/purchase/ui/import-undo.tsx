@@ -209,9 +209,8 @@ function ReceiptImportUndo({
   receipt,
 }: {
   purchaseId: PurchaseShortcode;
-  receipt: { lineCount: number; totalMinor: string } & Pick<
-    Parameters<typeof run.undoPrepared.call>[0],
-    "runId" | "operationId"
+  receipt: NonNullable<
+    Awaited<ReturnType<typeof run.importUndoPreview.call>>["receiptImport"]
   >;
 }) {
   const navigate = useNavigate();
@@ -231,15 +230,33 @@ function ReceiptImportUndo({
         Undo receipt import
       </Button>
     );
-  const { lineCount, totalMinor, runId, operationId } = receipt;
+  const { lineCount, totalMinor, removesPurchase, runId, operationId } =
+    receipt;
+  const expenses = `${lineCount} ${lineCount === 1 ? "expense" : "expenses"}`;
+  const total = formatCurrency(Number(totalMinor) / 100, 2, {
+    fixedCents: true,
+  });
+  const words = removesPurchase
+    ? {
+        effect: `Remove this purchase and ${expenses} from spending (${total})? Cubby keeps the original evidence and skips this purchase on replay.`,
+        confirm: "Remove purchase",
+        keep: "Keep purchase",
+      }
+    : lineCount === 0
+      ? {
+          effect:
+            "Undo the changes Cubby made when it linked this receipt? The purchase and its expenses stay.",
+          confirm: "Undo receipt link",
+          keep: "Keep receipt link",
+        }
+      : {
+          effect: `Remove ${expenses} added by this receipt (${total})? The purchase stays. Cubby restores any expenses the import replaced.`,
+          confirm: "Remove imported expenses",
+          keep: "Keep imported expenses",
+        };
   return (
     <Stack gap="sm">
-      <p className="text-sm">
-        Remove this purchase and {lineCount}{" "}
-        {lineCount === 1 ? "expense" : "expenses"} from spending (
-        {formatCurrency(Number(totalMinor) / 100, 2, { fixedCents: true })})?
-        Cubby keeps the original evidence and skips this purchase on replay.
-      </p>
+      <p className="text-sm">{words.effect}</p>
       <Row>
         <Button
           size="sm"
@@ -248,12 +265,15 @@ function ReceiptImportUndo({
             undo.mutate(
               { purchaseId, operationId, runId },
               {
-                onSuccess: () => void navigate(entityDetailLink("run", runId)),
+                onSuccess: () => {
+                  if (removesPurchase)
+                    void navigate(entityDetailLink("run", runId));
+                },
               },
             )
           }
         >
-          Remove purchase
+          {words.confirm}
         </Button>
         <Button
           size="sm"
@@ -261,7 +281,7 @@ function ReceiptImportUndo({
           disabled={undo.isPending}
           onClick={() => setConfirm(false)}
         >
-          Keep purchase
+          {words.keep}
         </Button>
       </Row>
     </Stack>

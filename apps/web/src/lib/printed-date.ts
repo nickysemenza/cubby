@@ -93,3 +93,18 @@ export function normalizeExtractedDate(
     return calendarDay(Number(slash[3]), Number(slash[1]), Number(slash[2]));
   return null;
 }
+
+/** The seller's calendar day, or null for a labeled date we can't read. */
+export function printedOrderDate(line: string, next?: string) {
+  const label =
+    /^(?:order date|ordered on|order placed(?: on)?)\s*:?(?:\s+(.+))?$/iu.exec(
+      line.trim(),
+    );
+  if (!label) return;
+  const value = (label[1] ?? next ?? "").trim();
+  const month = /^([a-z]+)\.?\s+\d{1,2},?\s+\d{4}$/iu.exec(value)?.[1];
+  if (month ? !printedMonth(month) : !/^\d{4}-\d{2}-\d{2}$/u.test(value))
+    return null;
+  // A day no calendar has still contradicts another one.
+  return normalizeExtractedDate(value) ?? value;
+}

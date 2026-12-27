@@ -1,11 +1,23 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useState } from "react";
 
+import { ReceiptInvestigationDetailActions } from "~/domains/browser-companion/ui/receipt-investigation";
 import { VerbButton } from "~/entity/actions/action-verb-ui";
+import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { ExpenseDetailActions } from "~/entity/entity-detail/report-slot";
 import type { SectionActionComponent } from "~/entity/entity-detail/section-actions";
 
 import { ReceiveExpenseDialog } from "./receive-expense-dialog";
 import { SplitExpenseDialog } from "./split-expense-dialog";
+
+export const ExpenseHeaderActions: DetailSlotComponent<"expense"> = ({
+  record,
+}) => (
+  <>
+    <ReceiptInvestigationDetailActions entity="expense" record={record} />
+    <ExpenseDetailActions record={record} />
+  </>
+);
 
 /**
  * Splitting files the parts under the expense's purchase; the server leaves the verb

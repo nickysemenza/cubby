@@ -1,19 +1,23 @@
+import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import {
   mailImportSettings,
   type MailImportSettings,
   type SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import { MAIL_IMPORT_SETTINGS_ID } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
+import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
+import { account } from "~/server/db/auth.schema";
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries as getDb,
   repositoryTransactionDatabase as withTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { appSettings, email } from "~/server/db/retained-tables";
+import { appSettings, email, ledgerParty } from "~/server/db/retained-tables";
 import {
   requestDerivedRefresh,
   requestTargetSweep,
@@ -159,5 +163,88 @@ export async function resumeControlledMailImport(
       { mailboxId, enabled: pause.enabledBefore },
       { kind: "resume_controlled" },
     );
+  });
+}
+
+export function receiptLookupConnections(
+  db: RepositoryQueryInput,
+  mailboxId?: string,
+  lock = false,
+) {
+  const query = getDb(db)
+    .select({
+      connectionId: account.id,
+      mailboxId: account.accountId,
+      userId: account.userId,
+      ledgerPartyId: ledgerParty.id,
+      name: ledgerParty.name,
+      scope: account.scope,
+    })
+    .from(account)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.userId, account.userId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(
+      and(
+        eq(account.providerId, "google"),
+        isNotNull(ledgerParty.userId),
+        mailboxId === undefined ? undefined : eq(account.accountId, mailboxId),
+      ),
+    )
+    .orderBy(ledgerParty.name, account.accountId);
+  return lock ? query.for("share", { of: [ledgerParty, account] }) : query;
+}
+
+export function supportsReceiptLookup(connection: { scope: string | null }) {
+  return (
+    connection.scope?.split(/[\s,]+/u).includes(GMAIL_READONLY_SCOPE) ?? false
+  );
+}
+
+export async function setHouseholdReceiptLookup(
+  db: Database,
+  input: SetMailImportInput,
+  owner: { userId: UserId; ledgerPartyId: LedgerPartyId },
+): Promise<void> {
+  await withTransactionDatabase(db, async (tx) => {
+    await getDb(tx)
+      .insert(appSettings)
+      .values({
+        id: MAIL_IMPORT_SETTINGS_ID,
+        metadata: { enabledMailboxes: [] },
+      })
+      .onConflictDoNothing();
+    const current = await readMailImportSettings(tx, true);
+    const [connection, duplicate] = await receiptLookupConnections(
+      tx,
+      input.mailboxId,
+      true,
+    );
+    if (
+      !connection ||
+      duplicate ||
+      connection.userId !== owner.userId ||
+      connection.ledgerPartyId !== owner.ledgerPartyId ||
+      (input.enabled && !supportsReceiptLookup(connection))
+    )
+      throw new Error("This Gmail mailbox is not connected to this member.");
+    const granted = new Set(current.householdReceiptLookupConnections);
+    if (input.enabled) granted.add(connection.connectionId);
+    else granted.delete(connection.connectionId);
+    await getDb(tx)
+      .update(appSettings)
+      .set({
+        metadata: {
+          ...current,
+          householdReceiptLookupConnections: [...granted].sort(),
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
   });
 }

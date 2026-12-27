@@ -2,6 +2,10 @@ import { lazy, Suspense } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { z } from "zod";
 
+import {
+  receiptInvestigationActions,
+  receiptInvestigationHeaderAction,
+} from "~/domains/browser-companion/ui/receipt-investigation";
 import { financialTransactionDetailFields } from "~/domains/finance/ui/detail-field-renderers";
 import type { FinancialTransactionFormValues } from "~/domains/finance/ui/financial-transaction-form";
 import { financialTransactionListRenderers } from "~/domains/finance/ui/list-renderers";
@@ -37,6 +41,8 @@ function FinancialTransactionEditorFields({
 }
 
 export const plugin = defineEntityWebPlugin("financialTransaction")({
+  headerAction: receiptInvestigationHeaderAction("financialTransaction"),
+  entityActions: receiptInvestigationActions("financialTransaction"),
   detailFieldRenderers: {
     "spending-category-summary": implemented(
       financialTransactionDetailFields["spending-category-summary"],

@@ -258,15 +258,7 @@ export async function readEmailOriginalTransient(
     sender: normalized.mail.headers.from ?? null,
     subject: normalized.mail.headers.subject ?? null,
     receivedAt: normalized.mail.internalDate,
-    content: mailReadContent(
-      {
-        snippet: normalized.mail.snippet,
-        bodyText: normalized.mail.bodyText,
-        bodyHtml: normalized.mail.bodyHtml,
-        headers: normalized.mail.headers,
-      },
-      input,
-    ),
+    content: mailReadContent(normalized.mail, input),
     attachments: normalized.attachments
       .filter((part) => part.attachmentId !== null)
       .map((part) => ({

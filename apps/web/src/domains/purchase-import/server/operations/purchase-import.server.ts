@@ -10,6 +10,7 @@ import {
 } from "~/domains/purchase-import/server/operations/import-orders";
 import {
   advanceMemberMailBackfill,
+  changeHouseholdReceiptLookup,
   changeMailImport,
   mailImportStatusFor,
   memberParty,
@@ -151,6 +152,8 @@ export const purchaseImportHandlers = implementOperationDomain(
     mailImport: (context) => mailImportStatusFor(context),
     setMailImport: (context, input) =>
       changeMailImport(context, { kind: "switch", ...input }),
+    setHouseholdReceiptLookup: (context, input) =>
+      changeHouseholdReceiptLookup(context, input),
     setMailHistory: (context, { enabled }) => setMailHistory(context, enabled),
     discoverMail: (context, input) =>
       startMemberMailDiscovery(context, input.mailboxId, { broad: false }),

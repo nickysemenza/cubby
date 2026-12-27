@@ -1,11 +1,19 @@
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
 import {
   type AgentImportRunPurpose,
+  PRIVATE_REPAIR_READ_ACTIONS,
   PURCHASE_REPAIR_READ_TOOL,
-  PURCHASE_REPAIR_READ_ACTIONS,
+  PURCHASE_REPAIR_WRITE_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import { mailDismissalCategory } from "@cubby/schemas/mailbox-research";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
+import {
+  isReceiptImportTool,
+  receiptImportActions,
+  type ReceiptImportTool,
+} from "@cubby/schemas/purchase-agent-services";
+import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
+import { z } from "zod";
 
 import { requiresMemberSession } from "~/contracts/mcp-member-controls";
 import {
@@ -18,8 +26,10 @@ import {
   purchaseRepairReadBinding,
   purchaseRepairWriteBinding,
 } from "./agent-tool-catalog.scope";
+import { safeToJsonSchema } from "./tools/tool-json-schema";
 import {
   compiledMcpTools,
+  type CompiledTool,
   type McpToolBindings,
 } from "./tools/tool-registration";
 
@@ -90,7 +100,7 @@ function delegatedTools(
         !action.spec.openWorld &&
         !(
           name === PURCHASE_REPAIR_READ_TOOL &&
-          PURCHASE_REPAIR_READ_ACTIONS.has(key)
+          PRIVATE_REPAIR_READ_ACTIONS.has(key)
         )
       );
     });
@@ -145,7 +155,7 @@ const NOISE = new Set(
 );
 /** A repair Run uses nearly every write once. Each `describe` is a model turn
  * of about four seconds, so the tool states its inputs itself. */
-const withInputs = (tool: ReturnType<typeof compiledMcpTools>[number]) =>
+const withInputs = (tool: CompiledTool) =>
   [
     tool.description.replace(
       /Use action `describe`[^.]*\./u,
@@ -157,38 +167,73 @@ const withInputs = (tool: ReturnType<typeof compiledMcpTools>[number]) =>
     ),
   ].join("\n");
 
+function catalogEntry(
+  tool: CompiledTool,
+  description = tool.description,
+): AgentCatalogTool {
+  return { name: tool.name, description, inputSchema: tool.inputJsonSchema };
+}
+
 export function compileAgentToolCatalog() {
-  const entries = (compiled: ReturnType<typeof compiledMcpTools>) =>
-    compiled.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputJsonSchema,
-    }));
-  const tools = entries(
-    compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS),
+  const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS).map(
+    (tool) => catalogEntry(tool),
   );
-  const repairBinding = purchaseRepairReadBinding(MCP_TOOL_BINDINGS.run_read);
-  const repairTools = compiledMcpTools(
-    {
-      run_read: repairBinding,
-      run: purchaseRepairWriteBinding(MCP_TOOL_BINDINGS.run),
-    },
-    {
-      ...MCP_TOOL_DECLARATIONS,
-      run: {
-        description:
-          "Save what a page this repair Run read proves about its purchases.",
+  const repairTools = (investigation?: "investigate" | "repair") => {
+    const surface = investigation ? "investigation" : "discovery";
+    const compiled = compiledMcpTools(
+      {
+        [PURCHASE_REPAIR_READ_TOOL]: purchaseRepairReadBinding(
+          MCP_TOOL_BINDINGS[PURCHASE_REPAIR_READ_TOOL],
+          surface,
+        ),
+        ...(investigation !== "investigate" && {
+          [PURCHASE_REPAIR_WRITE_TOOL]: purchaseRepairWriteBinding(
+            MCP_TOOL_BINDINGS[PURCHASE_REPAIR_WRITE_TOOL],
+            surface,
+          ),
+        }),
       },
-    },
-  );
-  const privatePurchaseRepair = entries(repairTools).map((tool, at) =>
-    tool.name === "run"
-      ? { ...tool, description: withInputs(repairTools[at]!) }
-      : tool,
-  );
+      {
+        ...MCP_TOOL_DECLARATIONS,
+        [PURCHASE_REPAIR_WRITE_TOOL]: {
+          description: investigation
+            ? "Save verified evidence and reversible repairs within the current Run."
+            : "Save what a page this repair Run read proves about its purchases.",
+        },
+      },
+    );
+    return compiled.map((tool) =>
+      catalogEntry(
+        tool,
+        tool.name === PURCHASE_REPAIR_WRITE_TOOL ? withInputs(tool) : undefined,
+      ),
+    );
+  };
+  const receiptDescriptions: Record<ReceiptImportTool, string> = {
+    purchase_import:
+      "Prepare and commit the receipt acquired by this repair. Call with {action,input}. For prepare supply one order with its extractionRevision and the quoted evidence, omitting source and evidenceChecksum. For commit supply prepareOperationId and resolutions. Cubby supplies the claim and Run.",
+    purchase_import_read:
+      "Read an earlier preparation or commit in this receipt repair. Supply its exact operationId to operation_status.",
+  };
+  const receiptTools: AgentCatalogTool[] = Object.keys(receiptImportActions)
+    .filter(isReceiptImportTool)
+    .map((name) => ({
+      name,
+      description: receiptDescriptions[name],
+      inputSchema: safeToJsonSchema(
+        z.strictObject({
+          action: z.enum(receiptImportActions[name]),
+          input: z.looseObject({}),
+          _runExecution: purchaseImportRunExecution.optional(),
+        }),
+        "input",
+      ),
+    }));
   return {
     tools,
-    privatePurchaseRepair,
+    privatePurchaseRepair: repairTools(),
+    investigateOrder: repairTools("investigate"),
+    repairOrder: [...repairTools("repair"), ...receiptTools],
     mail_import: delegatedTools("mail_import", tools),
     photo_inventory: delegatedTools("photo_inventory", tools),
   };

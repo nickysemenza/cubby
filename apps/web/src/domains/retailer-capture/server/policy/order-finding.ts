@@ -10,7 +10,7 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
-import { normalizeExtractedDate, printedMonth } from "~/lib/printed-date";
+import { printedOrderDate } from "~/lib/printed-date";
 import { captureWasm } from "~/server/wasm-capture";
 
 const structuredOrder = z.object({
@@ -18,21 +18,6 @@ const structuredOrder = z.object({
   orderNumber: z.string(),
   orderDate: z.string(),
 });
-
-// Preserve the seller's calendar day. Never infer locale from a numeric date.
-function printedOrderDate(line: string, next?: string) {
-  const label =
-    /^\s*(?:order date|ordered on|order placed(?: on)?)\s*:?(?:\s+(.+))?$/iu.exec(
-      line.trim(),
-    );
-  if (!label) return;
-  const value = (label[1] ?? next ?? "").trim();
-  const month = /^([a-z]+)\.?\s+\d{1,2},?\s+\d{4}$/iu.exec(value)?.[1];
-  if (month ? !printedMonth(month) : !/^\d{4}-\d{2}-\d{2}$/u.test(value))
-    return;
-  // A day no calendar has still contradicts another one.
-  return normalizeExtractedDate(value) ?? value;
-}
 
 export function documentOrder(page: BrowserCommandObservation) {
   const summary = page.jsonLdSummary;

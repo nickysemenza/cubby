@@ -230,6 +230,7 @@ import {
   readEmailMailKeysForMails,
 } from "./mail-rule-evidence";
 import { readStandingPurchaserRecheck } from "./purchaser-evidence";
+import { authorizeReceiptRepairSource } from "./receipt-repair-handoff";
 
 /** A member's own stop (`controlRun` cancel or abort), not a Run failure. */
 const MEMBER_STOP_FAILURE_CODES = ["user_cancelled", "dispatch_aborted"];
@@ -353,6 +354,8 @@ type MailImportAdmission = {
   automatic?: boolean;
   /** The parent runs on a member's request, which a Run this starts inherits. */
   memberRequested?: boolean;
+  /** A manual repair delegates precisely one retained original, for one order. */
+  receiptRepair?: z.output<typeof mailResearchRunInput>["receiptRepair"];
   /** A newly verified identity can revisit an untouched automatic unresolved outcome once. */
   senderRecheck?: {
     sender: string;
@@ -643,7 +646,14 @@ async function readMailSourceHolderRun(
     .where(
       and(
         eq(run.id, runEntityId.parse(message.runId)),
-        eq(run.ledgerPartyId, partyId),
+        or(
+          eq(run.ledgerPartyId, partyId),
+          and(
+            eq(run.purpose, "mail_import"),
+            sql`${run.input} ? 'receiptRepair'`,
+            sql`${run.input}->'sources' @> jsonb_build_array(jsonb_build_object('orderMailId', ${message.orderMailId}::text))`,
+          ),
+        ),
         notDeleted(run),
       ),
     )
@@ -1491,8 +1501,13 @@ export async function admitMailImport(
   );
   const memberSelected =
     !input.automatic &&
-    !input.parentRunId &&
+    (!input.parentRunId || input.receiptRepair !== undefined) &&
     input.messageIds.every((id) => selectedSources.has(id));
+  if (
+    input.receiptRepair &&
+    (!memberSelected || !input.parentRunId || input.messageIds.length !== 1)
+  )
+    throw new Error("A receipt repair requires exactly one selected original.");
   const needsEvidenceWrite = Boolean(
     input.senderRecheck ||
     input.sourceRecheck ||
@@ -1525,6 +1540,7 @@ export async function admitMailImport(
         ? await tx
             .select({
               purpose: run.purpose,
+              coordinatorModel: run.coordinatorModel,
               // Admission reads the parent's policy, never its query roster.
               input: sql<unknown>`${run.input} - 'scopedQueries'`,
               vendorId: run.vendorId,
@@ -1573,7 +1589,20 @@ export async function admitMailImport(
             "Classification-only discovery cannot admit Emails to Pi.",
           );
       }
-      const selected = await lockMailSources(tx, input, partyId);
+      const repair =
+        input.receiptRepair && input.parentRunId
+          ? await authorizeReceiptRepairSource(databaseForTransaction(tx), {
+              parentRunId: input.parentRunId,
+              actor: actorId,
+              party: partyId,
+              seal: input.receiptRepair,
+              source: input.expectedChecksums?.find(
+                (source) => source.orderMailId === input.messageIds[0],
+              ),
+            })
+          : null;
+      const sourceParty = repair?.original.ledgerPartyId ?? partyId;
+      const selected = await lockMailSources(tx, input, sourceParty);
       if (
         controlled &&
         (!parent?.vendorId ||
@@ -1631,7 +1660,7 @@ export async function admitMailImport(
       }
       const { owners, fresh, transfers, reopened } = await partitionOwnership(
         tx,
-        partyId,
+        sourceParty,
         sources,
         controlled ? input.parentRunId : undefined,
         senderRevision,
@@ -1642,6 +1671,11 @@ export async function admitMailImport(
         Boolean(input.waitRecheck),
       );
       refuseAutomaticHolders(memberSelected, owners.values());
+      if (input.receiptRepair && owners.size)
+        throw createAppError(
+          "MAIL_SOURCE_HELD_BY_RUN",
+          "Another Mail Run holds this original. Review its result before repairing this order.",
+        );
       const existing = [...owners.values()].map((row) => ({
         created: false,
         row,
@@ -1656,6 +1690,7 @@ export async function admitMailImport(
         ];
         const sourceSet = mailResearchRunInput.parse({
           kind: "mail_research",
+          receiptRepair: input.receiptRepair,
           sources: admittedSources.map((source) => ({
             orderMailId: source.id,
             checksum: source.rawChecksum,
@@ -1666,7 +1701,7 @@ export async function admitMailImport(
         const reopenedKey = reopened.size
           ? `reopened:${[...reopened].sort().join(",")}:`
           : "";
-        const clientKey = `mail-research:${party.id}:${senderRevision ? `sender-proof:${senderRevision}:` : ""}${controlled ? `controlled:${input.parentRunId}:` : ""}${reopenedKey}${await sha256Hex(
+        const clientKey = `mail-research:${party.id}:${senderRevision ? `sender-proof:${senderRevision}:` : ""}${controlled ? `controlled:${input.parentRunId}:` : ""}${input.receiptRepair ? `repair:${input.parentRunId}:` : ""}${reopenedKey}${await sha256Hex(
           JSON.stringify([MAILBOX_RESEARCH_VERSION, sourceSet]),
         )}`;
         const [replayed] = await tx
@@ -1706,7 +1741,10 @@ export async function admitMailImport(
             ? (parent?.vendorAccountId ?? null)
             : null,
           cause: memberSelected ? "member_request" : "source_discovered",
-          coordinatorModel: coordinatorModelFor("mail_import"),
+          coordinatorModel: input.receiptRepair
+            ? (parent?.coordinatorModel ??
+              coordinatorModelFor("purchase_repair"))
+            : coordinatorModelFor("mail_import"),
           skillRevision: MAIL_IMPORT_SKILL_REVISION,
           input: runInput,
           clientKey,
@@ -1800,14 +1838,16 @@ export async function admitMailImport(
             );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
-        await scheduleCoordinatorExecution(databaseForTransaction(tx), {
-          runId: row.id,
-          purpose: row.purpose,
-          eventId: row.dispatchEventId!,
-          trigger: row.trigger,
-          memberRequested: input.memberRequested,
-          isNewRun: true,
-        });
+        // The investigation works this single claim in its own conversation.
+        if (!input.receiptRepair)
+          await scheduleCoordinatorExecution(databaseForTransaction(tx), {
+            runId: row.id,
+            purpose: row.purpose,
+            eventId: row.dispatchEventId!,
+            trigger: row.trigger,
+            memberRequested: input.memberRequested,
+            isNewRun: true,
+          });
         return [{ created: true, row }];
       };
       const admitted = [...existing];

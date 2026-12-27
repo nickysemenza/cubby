@@ -55,6 +55,7 @@ import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-re
 import { usageModelTier } from "~/server/observability/execution-tier";
 
 import { loadRunReportedWork } from "./import-review-gaps";
+import { INVESTIGATION_GMAIL_CANDIDATE } from "./run-operation";
 import { readMailRunGapCategories } from "./run-target";
 import { runTargets } from "./run-targets";
 
@@ -71,6 +72,7 @@ const PRIVATE_OPERATION_KINDS = [
   "research_mail_choice",
   "research_mail_page",
   "research_mail_continuation",
+  INVESTIGATION_GMAIL_CANDIDATE,
 ] as const;
 
 const PUBLIC_OPERATION_COLUMNS = {
@@ -464,6 +466,10 @@ export async function loadRunDetail(
     externalGate,
   });
   const agentPurpose = agentImportRunPurpose.safeParse(header.purpose);
+  // The Mail Run keeps a generation for replay but has no agent to dispatch.
+  const managedByParent =
+    header.purpose === "mail_import" &&
+    !!mailResearchRunInput.safeParse(run.input).data?.receiptRepair;
   return {
     publicId,
     health,
@@ -497,12 +503,14 @@ export async function loadRunDetail(
       .nullable()
       .parse(run.retirementReason),
     dispatch: {
-      eventId: run.dispatchEventId,
-      state: header.coordinatorStartedAt
-        ? "started"
-        : header.dispatchError
-          ? "failed"
-          : "pending",
+      eventId: managedByParent ? null : run.dispatchEventId,
+      state: managedByParent
+        ? "managed_by_parent"
+        : header.coordinatorStartedAt
+          ? "started"
+          : header.dispatchError
+            ? "failed"
+            : "pending",
       error: header.dispatchError
         ? sanitizeRunErrorText(header.dispatchError)
         : null,
@@ -517,7 +525,9 @@ export async function loadRunDetail(
     // What `restart` writes to its successor: this run's settings and targets.
     // An erased Run has nothing left to copy.
     restartInputs:
-      agentPurpose.success && !runInputsErased(run.retirementReason)
+      agentPurpose.success &&
+      !managedByParent &&
+      !runInputsErased(run.retirementReason)
         ? {
             purpose: header.purpose,
             trigger: "manual",

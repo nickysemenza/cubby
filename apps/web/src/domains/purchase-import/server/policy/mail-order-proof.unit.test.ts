@@ -1,3 +1,4 @@
+import { extractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +7,7 @@ import {
   mailLinkTargets,
   printedNumbers,
   printsOrderNumber,
+  receiptCitationError,
 } from "./mail-order-proof";
 const id = "SYN-1001";
 type Citation = [
@@ -63,6 +65,352 @@ it.each<Citation>([
   ],
 ])("takes a number printed as a whole word: %s", (...citation) => {
   expect(cite(citation)).toBe(true);
+});
+
+const visa = "Visa ending in 4242 $40.00";
+const receipt = (item = "Pine mug $40.00", paymentRows = visa) =>
+  `${item}\nGrand total $40.00\n${paymentRows}`;
+
+const repairCandidate = () =>
+  extractedOrderCandidate.parse({
+    orderId: id,
+    merchant: null,
+    currency: "USD",
+    orderedAt: null,
+    printedGrandTotal: 40,
+    lines: [{ title: "Pine mug", amount: 40 }],
+    payments: [{ tender: "card", cardLastFour: "4242", amount: 40 }],
+    sourceReferences: {
+      orderId: `Order ${id}`,
+      orderedAt: null,
+      printedGrandTotal: "Grand total $40.00",
+      lines: ["Pine mug $40.00"],
+      payments: [visa],
+    },
+  });
+
+it("refuses a shipping date as the order date even when the charge matches", () => {
+  const candidate = repairCandidate();
+  const shipping = "Shipped on 2026-04-08";
+  candidate.orderedAt = "2026-04-08";
+  candidate.sourceReferences!.orderedAt = shipping;
+  expect(receiptCitationError(candidate, `${shipping}\n${receipt()}`)).toMatch(
+    /printed order date/u,
+  );
+});
+
+it("refuses an estimated total even when the charge matches", () => {
+  const candidate = repairCandidate();
+  const estimate = "Estimated total $40.00";
+  candidate.sourceReferences!.printedGrandTotal = estimate;
+  expect(
+    receiptCitationError(
+      candidate,
+      receipt().replace("Grand total $40.00", estimate),
+    ),
+  ).toMatch(/final order total/u);
+});
+
+it.each([undefined, "unknown", "stored_value"] as const)(
+  "refuses tender %s for a printed card payment",
+  (tender) => {
+    const candidate = repairCandidate();
+    candidate.payments[0]!.tender = tender;
+    expect(receiptCitationError(candidate, receipt())).toMatch(
+      /printed tender/u,
+    );
+  },
+);
+
+it("requires exactly the card ending printed on the cited row", () => {
+  const candidate = repairCandidate();
+  delete candidate.payments[0]!.cardLastFour;
+  expect(receiptCitationError(candidate, receipt())).toMatch(/printed tender/u);
+  const noEnding = "Paid with Visa $40.00";
+  candidate.sourceReferences!.payments = [noEnding];
+  const body = receipt(undefined, noEnding);
+  expect(receiptCitationError(candidate, body)).toBeNull();
+  candidate.payments[0]!.cardLastFour = "4242";
+  expect(receiptCitationError(candidate, body)).toMatch(/printed tender/u);
+});
+
+it("requires payments to cite rows distinct from items", () => {
+  const candidate = repairCandidate();
+  candidate.lines[0]!.title = "Visa ending in 4242";
+  candidate.sourceReferences!.lines = [visa];
+  expect(receiptCitationError(candidate, receipt(visa, ""))).toMatch(
+    /own printed row/u,
+  );
+});
+
+it.each([
+  ["Birthday card", "Birthday card $40.00"],
+  ["Leather wallet", "Leather wallet\n$40.00"],
+])("accepts %s as fully cited merchandise", (title, item) => {
+  const candidate = repairCandidate();
+  candidate.lines[0]!.title = title;
+  candidate.sourceReferences!.lines = [item];
+  expect(receiptCitationError(candidate, receipt(item))).toBeNull();
+  expect(
+    receiptCitationError(candidate, receipt(item, `${visa}\nGift card $5.00`)),
+  ).toMatch(/every priced tender/u);
+});
+
+it.each(["Card payment", "Charged to card", "Wallet balance applied"])(
+  "refuses %s as the only item when the receipt prints merchandise separately",
+  (title) => {
+    const candidate = repairCandidate();
+    const paymentRow = `${title} $40.00`;
+    candidate.lines = [{ title, amount: 40, lineKind: "principal" }];
+    candidate.payments = [];
+    candidate.sourceReferences!.lines = [paymentRow];
+    candidate.sourceReferences!.payments = [];
+    expect(
+      receiptCitationError(candidate, receipt(undefined, paymentRow)),
+    ).not.toBeNull();
+  },
+);
+
+it.each([
+  "Gift card",
+  "Cash",
+  "Wallet",
+  "Visa ending in 4242",
+  "Card payment",
+  "Charged to card",
+  "Wallet balance applied",
+])("refuses an omitted %s tender claimed as an item", (title) => {
+  const candidate = repairCandidate();
+  const item = `${title} $40.00`;
+  candidate.lines[0]!.title = title;
+  candidate.sourceReferences!.lines = [item];
+  candidate.payments = [];
+  candidate.sourceReferences!.payments = [];
+  expect(receiptCitationError(candidate, receipt(item, ""))).toMatch(
+    /every priced tender/u,
+  );
+});
+
+it.each([
+  "Tender: Card",
+  "Card debited",
+  "Debited from card",
+  "Tender: Shopbux",
+  "Debited from Shopbux",
+])("refuses %s as merchandise before the total", (title) => {
+  const candidate = repairCandidate();
+  const tender = `${title} $40.00`;
+  candidate.lines[0]!.title = title;
+  candidate.sourceReferences!.lines = [tender];
+  candidate.payments = [];
+  candidate.sourceReferences!.payments = [];
+  expect(
+    receiptCitationError(candidate, receipt(`Pine mug $40.00\n${tender}`, "")),
+  ).toEqual(expect.stringMatching(/every priced tender/u));
+});
+
+it("refuses a bare wallet claimed as merchandise with wrapped quantity and price", () => {
+  const candidate = repairCandidate();
+  const item = "Wallet\nQty: 1\n$40.00";
+  candidate.lines = [
+    { title: "Wallet", amount: 40, quantity: 1, lineKind: "principal" },
+  ];
+  candidate.payments = [];
+  candidate.sourceReferences!.lines = [item];
+  candidate.sourceReferences!.payments = [];
+  expect(receiptCitationError(candidate, receipt(item, ""))).toMatch(
+    /every priced tender/u,
+  );
+});
+
+it.each(["Grand total $40.00", "Grand total\n$40.00"])(
+  "keeps %s as the merchandise boundary when a later total is cited",
+  (firstTotal) => {
+    const candidate = repairCandidate();
+    const item = "Leather wallet\n$40.00";
+    const lastTotal = "Order total $40.00";
+    candidate.lines[0]!.title = "Leather wallet";
+    candidate.sourceReferences!.lines = [item];
+    candidate.sourceReferences!.printedGrandTotal = lastTotal;
+    expect(
+      receiptCitationError(
+        candidate,
+        `${item}\n${firstTotal}\n${lastTotal}\n${visa}`,
+      ),
+    ).toBeNull();
+    expect(
+      receiptCitationError(
+        candidate,
+        `${firstTotal}\n${item}\n${lastTotal}\n${visa}`,
+      ),
+    ).toMatch(/printed amount and label/u);
+  },
+);
+
+it.each([
+  "Your order total $40.00",
+  "Your order total\n$40.00",
+  "Your order total\n\u2060\n$40.00",
+  "Order total $40.00",
+])("refuses an adjustment printed after %j", (firstTotal) => {
+  const candidate = repairCandidate();
+  const item = "Pine mug $35.00";
+  const shipping = "Shipping $5.00";
+  candidate.lines[0]!.amount = 35;
+  candidate.lines.push({ title: "Shipping", amount: 5, lineKind: "shipping" });
+  candidate.sourceReferences!.lines = [item, shipping];
+  const lastTotal = `Grand total $40.00\n${visa}`;
+  expect(
+    receiptCitationError(
+      candidate,
+      `${item}\n${shipping}\n${firstTotal}\n${lastTotal}`,
+    ),
+  ).toBeNull();
+  expect(
+    receiptCitationError(
+      candidate,
+      `${item}\n${firstTotal}\n${shipping}\n${lastTotal}`,
+    ),
+  ).toEqual(expect.stringMatching(/printed amount and label/u));
+});
+
+it("requires the final total citation to use a whole label", () => {
+  const candidate = repairCandidate();
+  const broadTotal = "Your order total $40.00";
+  candidate.sourceReferences!.printedGrandTotal = broadTotal;
+  expect(
+    receiptCitationError(candidate, `Pine mug $40.00\n${broadTotal}\n${visa}`),
+  ).toMatch(/labeled final order total/u);
+});
+
+it.each([
+  "Qty: 2\nPine mug $40.00",
+  "Pine mug $40.00\nQty: 2",
+  "Pine mug $40.00\n| Quantity | 2 |",
+])("rejects an uncited standalone quantity in %s", (item) => {
+  expect(receiptCitationError(repairCandidate(), receipt(item))).toMatch(
+    /standalone printed quantity/u,
+  );
+});
+
+it.each([
+  ["Pine mug $40.00", 2, false],
+  ["Pine mug $40.00", 1, true],
+  ["Pine mug $40.00", undefined, true],
+  ["Pine mug Qty: 2 $40.00", undefined, false],
+  ["Pine mug Qty: 2\nQuantity: 2\n$40.00", 2, true],
+  ["Pine mug\nQty:\n2\n$40.00", 2, true],
+  ["Pine mug\n| Quantity | 2 |\n$40.00", 2, true],
+  ["Pine mug Qty: 2\nQuantity: 3\n$40.00", 2, false],
+] as const)(
+  "checks every quantity in %s against %s",
+  (item, quantity, accepted) => {
+    const candidate = repairCandidate();
+    candidate.lines[0]!.quantity = quantity;
+    candidate.sourceReferences!.lines = [item];
+    expect(receiptCitationError(candidate, receipt(item)) === null).toBe(
+      accepted,
+    );
+  },
+);
+
+it.each([
+  `Declined ${visa}`,
+  `Payment failed\n${visa}`,
+  `${visa}\nPayment status: Pending`,
+  `${visa}\nAuthorization was denied`,
+  `Saved ${visa}`,
+  `${visa}\nMastercard ending in 9900`,
+  `${visa}\nMastercard ending in\n9900`,
+  `${visa}\nAuthorization declined\nPaid with Mastercard $40.00`,
+  `Voided ${visa}\nPaid with Mastercard $40.00`,
+])("refuses contradictory payment evidence in %s", (rows) => {
+  const candidate = repairCandidate();
+  candidate.sourceReferences!.payments = [
+    rows.split("\n").find((row) => row.endsWith(visa))!,
+  ];
+  const body = receipt(undefined, rows);
+  expect(receiptCitationError(candidate, body)).toMatch(
+    /unsettled payment|competing card ending|priced tender/u,
+  );
+  candidate.payments = [];
+  candidate.sourceReferences!.payments = [];
+  expect(receiptCitationError(candidate, body)).toMatch(
+    /unsettled payment|competing card ending|priced tender/u,
+  );
+});
+
+it.each([
+  "Visa or cash $40.00",
+  "Gift card or Visa $40.00",
+  "Phone ending in 4242 $40.00",
+])("rejects an ambiguous card tender in %s", (row) => {
+  const candidate = repairCandidate();
+  candidate.sourceReferences!.payments = [row];
+  if (!row.includes("4242")) delete candidate.payments[0]!.cardLastFour;
+  expect(receiptCitationError(candidate, receipt(undefined, row))).toMatch(
+    /printed tender/u,
+  );
+});
+
+it("requires priced payments when printed and accepts a receipt with no tender rows", () => {
+  const candidate = repairCandidate();
+  candidate.payments = [];
+  candidate.sourceReferences!.payments = [];
+  expect(receiptCitationError(candidate, receipt())).toMatch(
+    /every priced tender/u,
+  );
+  expect(
+    receiptCitationError(
+      candidate,
+      receipt(undefined, "Visa $5.00 | Gift card $35.00"),
+    ),
+  ).toMatch(/every priced tender/u);
+  expect(receiptCitationError(candidate, receipt(undefined, ""))).toBeNull();
+});
+
+it("accepts fully cited split tenders and checks their exact sum", () => {
+  const candidate = repairCandidate();
+  const first = "Visa ending in 4242 $15.10";
+  const second = "Mastercard ending in 9900\n$10.20";
+  const third = "Gift card $14.70";
+  candidate.payments = [
+    { tender: "card", cardLastFour: "4242", amount: 15.1 },
+    { tender: "card", cardLastFour: "9900", amount: 10.2 },
+    { tender: "stored_value", amount: 14.7 },
+  ];
+  candidate.sourceReferences!.payments = [first, second, third];
+  expect(
+    receiptCitationError(
+      candidate,
+      receipt(undefined, [first, second, third].join("\n")),
+    ),
+  ).toBeNull();
+  candidate.payments.pop();
+  candidate.sourceReferences!.payments.pop();
+  expect(
+    receiptCitationError(
+      candidate,
+      receipt(undefined, [first, second].join("\n")),
+    ),
+  ).toMatch(/payment amounts must add up/u);
+});
+
+it("rejects unsupported charge times and line sums", () => {
+  const candidate = repairCandidate();
+  candidate.payments[0]!.chargedAt = "2026-01-01T00:00:00Z";
+  expect(receiptCitationError(candidate, receipt())).toMatch(/charge time/u);
+  delete candidate.payments[0]!.chargedAt;
+  const item = "Pine mug $39.99";
+  candidate.lines[0]!.amount = 39.99;
+  candidate.sourceReferences!.lines = [item];
+  expect(receiptCitationError(candidate, receipt(item))).toMatch(
+    /line amounts must add up/u,
+  );
+  candidate.lines[0]!.amount = 39.991;
+  expect(receiptCitationError(candidate, receipt(item))).toMatch(
+    /printed amount and label/u,
+  );
 });
 
 it.each<Citation>([

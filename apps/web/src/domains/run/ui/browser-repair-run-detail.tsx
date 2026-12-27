@@ -1205,7 +1205,7 @@ export function BrowserRepairRunView({
     return (
       <div className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
         <Spinner aria-hidden="true" />
-        <span>Starting browser investigation…</span>
+        <span>Starting investigation…</span>
       </div>
     );
   }

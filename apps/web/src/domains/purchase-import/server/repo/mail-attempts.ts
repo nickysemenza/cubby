@@ -7,7 +7,7 @@ import {
   mailAttemptInput,
   mailAttemptResult,
 } from "@cubby/schemas/purchase-agent-services";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { mailResearchRunInput, runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
@@ -19,10 +19,20 @@ import {
   setOperationResult,
 } from "~/domains/run/server/repo/run-operation";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { email, run, runOperation } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
+
+import {
+  loadReceiptRepairHandoff,
+  matchesReceiptRepairRef,
+  receiptRepairRefused,
+} from "./receipt-repair-handoff";
 
 const fencedOwnerStatuses = runStatus.extract([
   "completed",
@@ -49,9 +59,15 @@ type Message = Pick<
 >;
 
 // Literal kind and indexed hash narrow the search. The full source decides identity.
-function forMessage(source: Message, ledgerPartyId: LedgerPartyId) {
+function forMessage(
+  source: Message,
+  ledgerPartyId: LedgerPartyId,
+  onlyRun?: RunId,
+) {
   return and(
-    eq(run.ledgerPartyId, ledgerPartyId),
+    onlyRun
+      ? eq(runOperation.runId, onlyRun)
+      : eq(run.ledgerPartyId, ledgerPartyId),
     eq(run.purpose, "mail_import"),
     sql`${runOperation.kind} = 'mail_extraction_attempt'`,
     sql`md5(${runOperation.result} #>> '{source,messageId}') = md5(${source.messageId}::text)`,
@@ -92,6 +108,7 @@ async function readReceipts(
   source: Message,
   ledgerPartyId: LedgerPartyId,
   sameAttempt?: SQL,
+  onlyRun?: RunId,
 ) {
   // includes-deleted: terminal and erased owners' receipts still constrain replay.
   // Probe RunOperation through `RunOperation_mail_attempt_message_idx` and
@@ -112,7 +129,7 @@ async function readReceipts(
     })
     .from(runOperation)
     .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(forMessage(source, ledgerPartyId))
+    .where(forMessage(source, ledgerPartyId, onlyRun))
     .orderBy(desc(runOperation.updatedAt));
   return rows.flatMap(
     ({ result, applied, ownerRetiredAt, ownerStatus, ...row }) => {
@@ -181,6 +198,35 @@ async function matchingExtraction(input: z.infer<typeof mailAttemptInput>) {
       : sql`${runOperation.result}->>'identity' = ${input.identity}`;
 }
 
+async function receiptSourceForAttempt(
+  tx: DrizzleTransaction,
+  runId: RunId,
+  runInput: unknown,
+  input: z.infer<typeof mailAttemptInput>,
+) {
+  const roster = mailResearchRunInput.safeParse(runInput).data;
+  if (!roster?.receiptRepair) return null;
+  if (roster.sources.length !== 1)
+    throw receiptRepairRefused(
+      "This Mail Run has no exact receipt to extract.",
+    );
+  if (input.action === "admit") {
+    const repair = await loadReceiptRepairHandoff(
+      databaseForTransaction(tx),
+      runId,
+    );
+    if (
+      !repair ||
+      !matchesReceiptRepairRef(repair, input.source) ||
+      input.source.checksum !== repair.candidate.checksum
+    )
+      throw receiptRepairRefused(
+        "This Mail Run extracts only its selected receipt.",
+      );
+  }
+  return roster.sources[0];
+}
+
 /** Evidence-scoped receipts survive coordinator retirement and successor Runs. */
 export async function recordMailAttempt(
   db: Database,
@@ -206,12 +252,23 @@ export async function recordMailAttempt(
         "RUN_CONTROL_REFUSED",
         "Mail attempt generation is no longer active",
       );
+    const repairSource = await receiptSourceForAttempt(
+      tx,
+      runId,
+      owner.input,
+      input,
+    );
     const [source] = await tx
       .select()
       .from(email)
       .where(
         and(
-          eq(email.ledgerPartyId, owner.ledgerPartyId),
+          repairSource
+            ? and(
+                eq(email.orderMailId, repairSource.orderMailId),
+                eq(email.runId, runId),
+              )
+            : eq(email.ledgerPartyId, owner.ledgerPartyId),
           inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
           eq(email.mailboxId, input.source.mailboxId),
           eq(email.messageId, input.source.messageId),
@@ -250,6 +307,7 @@ export async function recordMailAttempt(
       input.source,
       owner.ledgerPartyId,
       await matchingExtraction(input),
+      repairSource ? runId : undefined,
     );
     const history = receipts.map((receipt) => ({
       ...receipt,
@@ -404,11 +462,18 @@ export async function readMailAttemptRecovery(
   input: {
     ledgerPartyId: LedgerPartyId;
     runId: RunId;
+    receiptRepair?: boolean;
     source: z.infer<typeof mailAttemptInput.shape.source>;
   },
 ) {
   const waiting = unsettled(
-    await readReceipts(getDb(db), input.source, input.ledgerPartyId),
+    await readReceipts(
+      getDb(db),
+      input.source,
+      input.ledgerPartyId,
+      undefined,
+      input.receiptRepair ? input.runId : undefined,
+    ),
   ).filter(
     (row) =>
       row.charged &&

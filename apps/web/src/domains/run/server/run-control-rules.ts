@@ -6,10 +6,10 @@
  * still rechecks ownership and the work a retry or restart would carry.
  */
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
-import { isExecutedRunPurpose } from "@cubby/schemas/run-fields";
-
-/** The row verbs whose availability a Run read reports. */
-type RunRowVerb = "pause" | "resume" | "retry" | "restart";
+import {
+  isExecutedRunPurpose,
+  type RunControlAction,
+} from "@cubby/schemas/run-fields";
 
 type RunControlRow = {
   purpose: string;
@@ -24,6 +24,7 @@ type RunControlRow = {
    */
   unresolvedTargets?: number;
   hasOwnedInputs?: boolean;
+  receiptRepair?: boolean;
 };
 
 /**
@@ -57,9 +58,18 @@ const AGENT_RESUMABLE = new Set(["paused", "paused_auth", "paused_offline"]);
 
 /** Why `run.control` refuses `verb` on this Run, or null when it proceeds. */
 export function runControlRefusal(
-  verb: RunRowVerb,
+  verb: RunControlAction,
   row: RunControlRow,
 ): string | null {
+  if (row.receiptRepair && verb !== "cancel" && verb !== "abort")
+    return "This receipt belongs to its initiating investigation. Control that Run instead.";
+  if (
+    verb !== "pause" &&
+    verb !== "resume" &&
+    verb !== "retry" &&
+    verb !== "restart"
+  )
+    return null;
   if (row.purpose === "mail_search")
     return "Historical vendor-search Runs cannot execute again; start current research instead.";
   // A Workflow executes these Runs; its control acts on the Job.

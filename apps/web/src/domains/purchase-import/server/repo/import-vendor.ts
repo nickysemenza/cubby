@@ -31,6 +31,41 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 
 type Db = Database | DrizzleTransaction;
 
+/** Publish an independently verified new seller inside the booking transaction. */
+export async function createReceiptImportVendor(
+  db: Database,
+  actor: ActorContext,
+  seller: { name: string; domain: string },
+) {
+  const website = `https://${seller.domain}`;
+  const id = await findOrCreateVendor(db, seller.name, { website, actor });
+  const [created] = await unwrapDb(db)
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(
+      and(
+        eq(vendor.id, id),
+        sql`${vendor.createdAt} >= transaction_timestamp()`,
+      ),
+    );
+  if (!created)
+    throw createAppError(
+      "VENDOR_IDENTITY_CHANGED",
+      "The verified seller matches an existing Vendor. Prepare the order again.",
+    );
+  await logAuditEntry(db, actor, {
+    entityKind: "vendor",
+    entityId: id,
+    action: "create",
+    changes: {
+      name: { from: null, to: seller.name },
+      website: { from: null, to: website },
+    },
+  });
+  await recordChange(db, { kind: "source", categories: ["vendor"] });
+  return id;
+}
+
 export type ImportVendorInput = {
   name: string;
   sender: string | null;

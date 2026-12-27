@@ -10,6 +10,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type ProductId,
+  type PurchaseId,
   type RunId,
   type VendorId,
   emailId,
@@ -60,7 +61,10 @@ import {
   type ProductHit,
   type ExternalIdPair,
 } from "~/domains/product/server/repo/find-by-external-ids";
-import { resolveVendorProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
+import {
+  lookupProductIdentifierSources,
+  resolveVendorProductIdentifierSource,
+} from "~/domains/product/server/repo/product-identifier-source";
 import {
   CONVERGENCE_AUTO_MATCH_REASON,
   CONVERGENCE_REVIEW_MATCH_REASON,
@@ -136,6 +140,7 @@ import {
   normalizeOrderKey,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
+  emptyOrderTargetFingerprint,
   reviewOrderTarget,
   type OrderBatch,
 } from "~/domains/purchase-money/server/repo/order-purchase-review";
@@ -197,6 +202,7 @@ import {
   auditedInRun,
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
@@ -205,6 +211,7 @@ import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publ
 
 import {
   assertCreatedVendorIdentity,
+  createReceiptImportVendor,
   importVendorCandidates,
   resolveImportVendor,
 } from "../repo/import-vendor";
@@ -217,6 +224,12 @@ import {
   readPurchaserProof,
   runVendorAccountFor,
 } from "../repo/purchaser-evidence";
+import { receiptRepairRefused } from "../repo/receipt-repair-handoff";
+import {
+  readSharedReceiptPurchaserProof,
+  requireNewReceiptSeller,
+  verifyReceiptShop,
+} from "../repo/receipt-repair-seller";
 import { importUndoReceipt } from "../repo/undo-import";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
@@ -230,6 +243,16 @@ import {
   prepareMailSourceAdmissions,
 } from "./mail-source-admission";
 import { linkImportedMail } from "./mail-tool";
+import {
+  assertNoReceiptReversal,
+  assertReceiptRepairIdentity,
+  assertReceiptRepairOrder,
+  assertReceiptRepairPurchaser,
+  assertReceiptRepairUndo,
+  readReceiptRepairReuse,
+  receiptRepairForImport,
+  recordReceiptRepair,
+} from "./receipt-repair-order";
 
 const operationArgs = (input: {
   prepareOperationId: string;
@@ -279,7 +302,29 @@ async function preparedOrderVendor(
   scope: ImportScope,
   mail: RetainedMail | null | undefined,
   actor: ActorContext,
+  repair: Awaited<ReturnType<typeof receiptRepairForImport>>,
 ) {
+  if (repair) {
+    if (order.vendor)
+      throw receiptRepairRefused(
+        "Use the proven Vendor by ID, or omit it for a verified new Shop seller.",
+      );
+    const vendorId = order.vendorId
+      ? await resolveOrThrow(db, "vendor", order.vendorId)
+      : scope.vendorId;
+    if (!vendorId && (!mail || order.targetPurchaseId))
+      throw receiptRepairRefused(
+        "Only the authenticated receipt of an unbooked order can prove a new seller.",
+      );
+    if (!vendorId && mail)
+      await requireNewReceiptSeller(
+        db,
+        repair,
+        mail,
+        order.extraction.candidate,
+      );
+    return { vendorId, vendorCandidates: [], createdVendor: false };
+  }
   const seller = order.vendor
     ? {
         name: order.vendor.name,
@@ -412,11 +457,12 @@ type CandidateIdentityRow = {
 
 export async function prepareProductCandidates(
   db: Database,
-  vendorId: VendorId,
+  vendorId: VendorId | null,
   lines: readonly ExtractedPurchaseLine[],
+  bindingOnly = false,
 ) {
   const principal = lines.filter((line) => line.lineKind === "principal");
-  if (principal.length === 0)
+  if (!vendorId || principal.length === 0)
     return new Map<
       ExtractedPurchaseLine,
       ReturnType<typeof rankProductCandidates>
@@ -445,12 +491,17 @@ export async function prepareProductCandidates(
     ),
   ].filter(Boolean);
   const database = getDb(db);
-  const sourcePromise = identified.length
-    ? resolveVendorProductIdentifierSource(db, {
-        vendorId,
-        urls: identified.map(({ productUrl }) => productUrl),
-      })
-    : Promise.resolve("");
+  const sourcePromise = bindingOnly
+    ? lookupProductIdentifierSources(
+        db,
+        identified.length ? [{ vendorId }] : [],
+      ).then(([issuer]) => issuer?.source ?? "")
+    : identified.length
+      ? resolveVendorProductIdentifierSource(db, {
+          vendorId,
+          urls: identified.map(({ productUrl }) => productUrl),
+        })
+      : Promise.resolve("");
   const sellerVendorPromise = database
     .select({ id: vendor.id, name: vendor.name, aliases: vendor.aliases })
     .from(vendor)
@@ -1180,9 +1231,19 @@ function claimDistinctSourceOrder(
   seen.add(key);
 }
 
-/** Lock the Run row for this transaction and return its scope columns once. */
-async function lockImportRunRow(db: Database, runId: RunId) {
-  const [row] = await getDb(db)
+/** Lock receipt Runs in cancellation order, inside the money transaction. */
+async function lockImportRunRow(
+  db: Database,
+  { runId, receiptRepairParentId }: ImportScope,
+) {
+  const q = getDb(db);
+  if (receiptRepairParentId)
+    await q
+      .select({ id: runTable.id })
+      .from(runTable)
+      .where(eq(runTable.id, receiptRepairParentId))
+      .for("no key update");
+  const [row] = await q
     .select({
       runId: runTable.id,
       shortcode: runTable.shortcode,
@@ -1264,9 +1325,10 @@ const orderObservation = z.object({
   memberChooses: z.boolean().default(false),
 });
 const ORDER_OBSERVATIONS = "orderObservations";
-const PRIVATE_PREPARATION_KEYS = new Set<string>([
+const PRIVATE_RESULT_KEYS = new Set<string>([
   SOURCE_OWNER_OBSERVATIONS,
   ORDER_OBSERVATIONS,
+  "repairUndo",
 ]);
 const recordedPreparation = preparePurchaseImportOut.extend({
   [SOURCE_OWNER_OBSERVATIONS]: z.array(sourceOwnerObservation).optional(),
@@ -1596,7 +1658,7 @@ async function prepareInRun(
       return withMoneyLock(db, async (transactionDb) => {
         const database = getDb(transactionDb);
         // Lock the Run before the operation: cancellation uses the same order.
-        const lockedRun = await lockImportRunRow(transactionDb, scope.runId);
+        const lockedRun = await lockImportRunRow(transactionDb, scope);
         const replayed = await ledger.replay(
           database,
           preparePurchaseImportOut,
@@ -1604,6 +1666,12 @@ async function prepareInRun(
         if (replayed) return replayed;
         await checkPiWriteScope(transactionDb);
         assertLockedImportScope(lockedRun, actor, scope);
+        const repair = await receiptRepairForImport(
+          transactionDb,
+          scope,
+          actor,
+          input.orders.length,
+        );
         // After replay: a completed prepare returns its recorded result even
         // once its Email is excluded or resolved.
         await applyMailSourceAdmissions(
@@ -1664,10 +1732,22 @@ async function prepareInRun(
               scope,
               retainedMail.get(order),
               actor,
+              repair,
             );
           if (createdVendor) createdVendors.add(order.stableOrderId);
+          // The citations prove the number as extracted, before a stored form
+          // of it can replace it below.
+          if (repair) {
+            assertReceiptRepairOrder(
+              repair,
+              vendorId,
+              order,
+              retainedMail.get(order),
+            );
+            await assertNoReceiptReversal(transactionDb, repair, vendorId);
+          }
           const printed = order.extraction.candidate;
-          if (printed?.orderId && retainedMail.get(order)) {
+          if (vendorId && printed?.orderId && retainedMail.get(order)) {
             const { orderId } = printed;
             const beside = numbers.get(vendorId) ?? [];
             const [held] = await heldOrderKeys(
@@ -1683,7 +1763,7 @@ async function prepareInRun(
                 candidate: { ...printed, orderId: held! },
               };
           }
-          claimDistinctSourceOrder(sourceOrders, order, vendorId);
+          if (vendorId) claimDistinctSourceOrder(sourceOrders, order, vendorId);
           const primaryDocumentImageId = order.primaryDocumentImageId
             ? await resolveOrThrow(
                 transactionDb,
@@ -1727,6 +1807,12 @@ async function prepareInRun(
             "prepare",
             order.distinctFromPurchases,
           );
+          if (repair)
+            assertReceiptRepairIdentity(
+              repair,
+              candidate.orderId,
+              distinctFrom,
+            );
           distinctNamed.set(order.stableOrderId, distinctFrom);
           const {
             targetPurchaseId,
@@ -1734,23 +1820,33 @@ async function prepareInRun(
             targetPurchaseCode,
             targetFingerprint,
             memberChooses,
-          } = await reviewOrderTarget(transactionDb, {
-            phase: "prepare",
-            ledgerPartyId: scope.ledgerPartyId,
-            vendorId,
-            sourceKind: order.source.kind,
-            sourceExternalKey: order.source.externalKey,
-            requestedPurchase: order.targetPurchaseId,
-            memberChooses: !actor.runId,
-            candidate,
-            mail: retainedMail.get(order) ?? null,
-            distinctFrom,
-            fillsBooked: await mailFillsBooked(
-              transactionDb,
-              retainedMail.get(order) ?? null,
-              order.extraction,
-            ),
-          });
+          } = vendorId
+            ? await reviewOrderTarget(transactionDb, {
+                phase: "prepare",
+                ledgerPartyId: scope.ledgerPartyId,
+                vendorId,
+                sourceKind: order.source.kind,
+                sourceExternalKey: order.source.externalKey,
+                requestedPurchase: order.targetPurchaseId,
+                memberChooses: !actor.runId,
+                candidate,
+                mail: retainedMail.get(order) ?? null,
+                distinctFrom,
+                fillsBooked:
+                  !repair &&
+                  (await mailFillsBooked(
+                    transactionDb,
+                    retainedMail.get(order) ?? null,
+                    order.extraction,
+                  )),
+              })
+            : {
+                targetPurchaseId: null,
+                preparedTargetId: null,
+                targetPurchaseCode: null,
+                targetFingerprint: await emptyOrderTargetFingerprint(),
+                memberChooses: false,
+              };
           if (memberChooses) memberChosen.add(order.stableOrderId);
           const evidenceFingerprint = await computeEvidenceFingerprint({
             source: order.source,
@@ -1785,16 +1881,20 @@ async function prepareInRun(
 
           const outputLines = [];
           const preparedLines: (typeof importPreparedLine.$inferInsert)[] = [];
-          const orderKey = sourceOrderKey({
-            vendorId,
-            orderId: candidate.orderId,
-          });
+          const orderKey = vendorId
+            ? sourceOrderKey({
+                vendorId,
+                orderId: candidate.orderId,
+              })
+            : null;
           const [productCandidates, previous] = await Promise.all([
             prepareProductCandidates(
               transactionDb,
               vendorId,
               preparedCandidateLines,
+              Boolean(repair),
             ),
+            orderKey &&
             preparedCandidateLines.some(
               (line) =>
                 stableMerchandiseIdentity(line) ||
@@ -1805,21 +1905,24 @@ async function prepareInRun(
                 ])
               : Promise.resolve([]),
           ]);
-          const sameCapture = previous.some((row) =>
-            matchesOrderCapture(row, {
-              orderKey,
-              vendorId,
-              sourceKind: order.source.kind,
-              sourceExternalKey: order.source.externalKey,
-              checksum: order.source.checksum,
-              extraction: {
-                ...order.extraction,
-                candidate: { ...candidate, lines: preparedCandidateLines },
-              },
-              primaryDocumentImageId,
-              screenshotImageId,
-            }),
-          );
+          const sameCapture =
+            vendorId !== null &&
+            orderKey !== null &&
+            previous.some((row) =>
+              matchesOrderCapture(row, {
+                orderKey,
+                vendorId,
+                sourceKind: order.source.kind,
+                sourceExternalKey: order.source.externalKey,
+                checksum: order.source.checksum,
+                extraction: {
+                  ...order.extraction,
+                  candidate: { ...candidate, lines: preparedCandidateLines },
+                },
+                primaryDocumentImageId,
+                screenshotImageId,
+              }),
+            );
           for (const [position, line] of preparedCandidateLines.entries()) {
             const stableLineId = order.lineIds[position];
             if (!stableLineId) throw new Error("Prepared line id is missing");
@@ -2168,6 +2271,78 @@ export async function commitPurchaseImport(
   return commitInRun(db, input, scope, booker, _decisionPort, hooks);
 }
 
+/** File the Vendor Account this mail proved, and return its audit receipts. */
+async function auditStandingMailPurchaser(
+  db: Database,
+  runId: RunId,
+  purchaseId: PurchaseId,
+  account: string,
+  mail: RetainedMail,
+) {
+  const [applied] = await getDb(db)
+    .select({ accountId: purchase.vendorAccountId })
+    .from(purchase)
+    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)));
+  if (applied?.accountId !== account)
+    throw new Error("The Purchase did not retain its proven Vendor Account");
+  const { auditIds } = await withAuditReceipts(() =>
+    withKernelApply(
+      {
+        scope: { kind: "purchaseEvent", key: purchaseId },
+        version: 0,
+        rule: "standing-vendor-purchaser",
+        inputs: [
+          { kind: "email", id: mail.emailId, checksum: mail.rawChecksum },
+        ],
+      },
+      () =>
+        logAuditEntries(db, actorInRun(systemActor(), runId), [
+          {
+            entityKind: "purchase",
+            entityId: purchaseId,
+            action: "update",
+            changes: { vendorAccountId: { from: null, to: account } },
+          },
+        ]),
+    ),
+  );
+  return auditIds;
+}
+
+async function readUncommittedPreparation(
+  db: Database,
+  scope: ImportScope,
+  prepareOperationId: string,
+) {
+  const [priorCommitRows, recorded] = await Promise.all([
+    scope.purpose === "file_import"
+      ? getDb(db)
+          .select({ id: runTable.id })
+          .from(runTable)
+          .where(
+            and(
+              eq(runTable.id, scope.runId),
+              preparedImportHasCommitSql(sql`${runTable.id}`, {
+                allowFailed: true,
+              }),
+            ),
+          )
+      : Promise.resolve([]),
+    readOperation(getDb(db), {
+      runId: scope.runId,
+      operationId: prepareOperationId,
+    }),
+  ]);
+  if (priorCommitRows[0])
+    throw new Error("This prepared import has already been committed");
+  if (
+    recorded?.kind !== "prepare_purchase_import" ||
+    recorded.state !== "completed"
+  )
+    throw new Error("Prepared import was not completed");
+  return recorded;
+}
+
 async function commitInRun(
   db: Database,
   input: CommitPurchaseImportInput,
@@ -2236,12 +2411,13 @@ async function commitInRun(
         if (mail && !preTxUniqueMails.has(mail.id)) {
           preTxUniqueMails.set(mail.id, mail);
           purchaserHtml.set(mail.id, mailJudgmentEvidence(mail).htmlText);
-          purchaserMailboxes.add(mail.mailboxId);
+          if (mail.ledgerPartyId === scope.ledgerPartyId)
+            purchaserMailboxes.add(mail.mailboxId);
         }
       }
       const uniqueMails = [...preTxUniqueMails.values()];
       const ownerContextPromise: Promise<MailOwnerContext | null> =
-        uniqueMails.length
+        purchaserMailboxes.size
           ? readMailOwnerEvidence(db, {
               ledgerPartyId: scope.ledgerPartyId,
               mailboxIds: [...purchaserMailboxes],
@@ -2309,7 +2485,7 @@ async function commitInRun(
         // orders cannot deadlock and concurrent prepares observe the winner.
         await lockPartySettlement(getDb(database), scope.ledgerPartyId);
         // Cancellation locks the Run before the operation row too.
-        const lockedRun = await lockImportRunRow(database, scope.runId);
+        const lockedRun = await lockImportRunRow(database, scope);
         const replay = await ledger.replay(getDb(database), recordedCommit, {
           forUpdate: true,
         });
@@ -2322,32 +2498,17 @@ async function commitInRun(
           };
         await checkPiWriteScope(database);
         assertLockedImportScope(lockedRun, actor, scope);
-        const [priorCommitRows, recorded] = await Promise.all([
-          scope.purpose === "file_import"
-            ? getDb(database)
-                .select({ id: runTable.id })
-                .from(runTable)
-                .where(
-                  and(
-                    eq(runTable.id, scope.runId),
-                    preparedImportHasCommitSql(sql`${runTable.id}`, {
-                      allowFailed: true,
-                    }),
-                  ),
-                )
-            : Promise.resolve([]),
-          readOperation(getDb(database), {
-            runId: scope.runId,
-            operationId: input.prepareOperationId,
-          }),
-        ]);
-        if (priorCommitRows[0])
-          throw new Error("This prepared import has already been committed");
-        if (
-          recorded?.kind !== "prepare_purchase_import" ||
-          recorded.state !== "completed"
-        )
-          throw new Error("Prepared import was not completed");
+        const repair = await receiptRepairForImport(
+          database,
+          scope,
+          actor,
+          preTxStored.length,
+        );
+        const recorded = await readUncommittedPreparation(
+          database,
+          scope,
+          input.prepareOperationId,
+        );
         const publicPreparation = preparePurchaseImportOut.parse(
           recorded.result,
         );
@@ -2454,15 +2615,58 @@ async function commitInRun(
         async function loadPreparedEvidence() {
           const batchReceipts: OrderBatch[] = [];
           for (const { order, lines } of stored) {
-            const vendorId = order.vendorId ?? scope.vendorId;
-            if (!vendorId)
-              throw new Error("Prepared purchase import order has no Vendor");
             const source = {
               kind: importSourceKind.parse(order.sourceKind),
               externalKey: order.sourceExternalKey,
               checksum: order.sourceChecksum,
             };
             const mail = mailSources.get(order.id) ?? null;
+            const reviewed = observedOrders.find(
+              (row) => row.stableOrderId === order.stableOrderId,
+            );
+            const extraction = importExtractionOutcome.parse(order.extraction);
+            if (!extraction.candidate)
+              throw new Error(
+                "Prepared purchase import order has no candidate",
+              );
+            const preparedVendorId = order.vendorId ?? scope.vendorId;
+            let vendorId = preparedVendorId;
+            let shop: Awaited<ReturnType<typeof verifyReceiptShop>> = null;
+            if (repair && mail) {
+              const { candidate: receipt } = extraction;
+              assertReceiptRepairIdentity(
+                repair,
+                receipt.orderId,
+                reviewed?.distinctFromPurchases,
+              );
+              await assertNoReceiptReversal(database, repair, vendorId);
+              const { targetPurchaseId } = order;
+              shop = await verifyReceiptShop(database, {
+                repair,
+                mail,
+                receipt,
+                targetPurchaseId,
+              });
+              // Downstream writers share this resolved order. The stored
+              // preparation names no Vendor and never acquires one.
+              if (!vendorId) {
+                const seller = await requireNewReceiptSeller(
+                  database,
+                  repair,
+                  mail,
+                  receipt,
+                  shop,
+                );
+                vendorId = await createReceiptImportVendor(
+                  database,
+                  actor,
+                  seller,
+                );
+                order.vendorId = vendorId;
+              }
+            }
+            if (!vendorId)
+              throw new Error("Prepared purchase import order has no Vendor");
             const [[liveVendor], exactReplayResult] = await Promise.all([
               getDb(database)
                 .select({ id: vendor.id })
@@ -2489,9 +2693,6 @@ async function commitInRun(
               throw new Error(
                 "The prepared order's Vendor was deleted or merged; prepare it again.",
               );
-            const reviewed = observedOrders.find(
-              (row) => row.stableOrderId === order.stableOrderId,
-            );
             if (reviewed?.createdVendor)
               await assertCreatedVendorIdentity(
                 database,
@@ -2505,11 +2706,6 @@ async function commitInRun(
             )
               throw new Error(
                 "This Mail import is limited to its selected Vendor.",
-              );
-            const extraction = importExtractionOutcome.parse(order.extraction);
-            if (!extraction.candidate)
-              throw new Error(
-                "Prepared purchase import order has no candidate",
               );
             const evidenceFingerprint = await computeEvidenceFingerprint({
               source,
@@ -2561,7 +2757,8 @@ async function commitInRun(
               targetFingerprint: order.targetFingerprint,
               mail,
               distinctFrom,
-              fillsBooked: await mailFillsBooked(database, mail, extraction),
+              fillsBooked:
+                !repair && (await mailFillsBooked(database, mail, extraction)),
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,
               promoteObservation: async (tx, sourceOrderId) =>
@@ -2587,6 +2784,17 @@ async function commitInRun(
             // when the receipt is the first source and no Email is linked yet.
             const orderId = extraction.candidate.orderId;
             const resolvePurchaserProof = () => {
+              if (
+                repair &&
+                mail &&
+                repair.original.ledgerPartyId !== scope.ledgerPartyId
+              )
+                return readSharedReceiptPurchaserProof(
+                  database,
+                  repair,
+                  shop,
+                  preparedVendorId,
+                );
               const session =
                 reviewed?.authenticated && !actor.runId
                   ? {
@@ -2633,6 +2841,7 @@ async function commitInRun(
                   : null;
             };
             const proof = await resolvePurchaserProof();
+            if (repair) assertReceiptRepairPurchaser(repair, proof);
             const binding = proof
               ? await assertPurchaserBinding(database, {
                   vendorId,
@@ -2839,6 +3048,7 @@ async function commitInRun(
                         return provableMerchandiseLine(line) ? [line] : [];
                       return reviewedKeys.has(key) ? [] : [line];
                     }),
+                    Boolean(repair),
                   )
                 : new Map<
                     ExtractedPurchaseLine,
@@ -2878,6 +3088,7 @@ async function commitInRun(
               {
                 purchaseId: orderTargets.get(storedOrder.order.id) ?? null,
                 capture,
+                bindingOnly: Boolean(repair),
               },
             );
             for (const id of resolved.createdProductIds)
@@ -3101,6 +3312,12 @@ async function commitInRun(
           answered,
           distinctFrom,
         );
+        const reuse = await readReceiptRepairReuse(
+          database,
+          repair,
+          mailOrders[0]?.targetPurchaseId,
+          answered[0],
+        );
         await retainPreparedDecisions();
         const settlement = await commitOrderEvidence(database, actor, {
           observations: answered,
@@ -3137,11 +3354,12 @@ async function commitInRun(
         await reconcileEmailOrderInputs(database, {
           purchaseIds: acceptedPurchaseIds,
         });
-        await convergePhysicalCopyLinksForPurchases(
-          database,
-          acceptedPurchaseIds,
-          actor,
-        );
+        if (!repair)
+          await convergePhysicalCopyLinksForPurchases(
+            database,
+            acceptedPurchaseIds,
+            actor,
+          );
         const emailIds = observations.flatMap((row) =>
           row.emailId ? [row.emailId] : [],
         );
@@ -3362,45 +3580,16 @@ async function commitInRun(
           );
           if (!saved) throw new Error("Imported Purchase is missing");
           const standing = standingPurchasers.get(order.id);
-          if (standing && item.outcome !== "replayed") {
-            const [applied] = await getDb(database)
-              .select({ accountId: purchase.vendorAccountId })
-              .from(purchase)
-              .where(and(eq(purchase.id, saved.id), notDeleted(purchase)));
-            if (applied?.accountId !== standing)
-              throw new Error(
-                "The Purchase did not retain its proven Vendor Account",
-              );
-            await withKernelApply(
-              {
-                scope: { kind: "purchaseEvent", key: saved.id },
-                version: 0,
-                rule: "standing-vendor-purchaser",
-                inputs: [
-                  {
-                    kind: "email",
-                    id: mail.emailId,
-                    checksum: mail.rawChecksum,
-                  },
-                ],
-              },
-              () =>
-                logAuditEntries(
-                  database,
-                  actorInRun(systemActor(), scope.runId),
-                  [
-                    {
-                      entityKind: "purchase",
-                      entityId: saved.id,
-                      action: "update",
-                      changes: {
-                        vendorAccountId: { from: null, to: standing },
-                      },
-                    },
-                  ],
-                ),
+          if (standing && item.outcome !== "replayed")
+            auditIds.push(
+              ...(await auditStandingMailPurchaser(
+                database,
+                scope.runId,
+                saved.id,
+                standing,
+                mail,
+              )),
             );
-          }
           const extraction = importExtractionOutcome.parse(order.extraction);
           const target = {
             event: extraction.candidate?.sourceEvent ?? "confirmation",
@@ -3409,7 +3598,7 @@ async function commitInRun(
           };
           // Thumbnails still attach to the Purchase this order reached.
           const candidateLines = extraction.candidate?.lines ?? [];
-          if (candidateLines.some((line) => line.imageUrl))
+          if (repair === null && candidateLines.some((line) => line.imageUrl))
             thumbnailWork.push({
               purchaseId: saved.id,
               mailContent: mail.content,
@@ -3431,6 +3620,7 @@ async function commitInRun(
               actorUserId: actor.userId,
               runId: scope.runId,
               newBooking,
+              learnSender: !repair,
               attachmentDecisions,
             });
           }
@@ -3445,6 +3635,16 @@ async function commitInRun(
         );
         for (const emailImport of importedMail.values())
           await linkImportedMail(database, emailImport);
+        const repairUndo = await recordReceiptRepair(database, actor, repair, {
+          items,
+          purchases,
+          observations,
+          reuse,
+          createdProductCount: createdProductIds.size,
+          extractionRevision: mailOrders[0]?.extractionRevision,
+          operationId: input._runExecution.operationId,
+          runId: scope.runId,
+        });
         // After the link: the old Run's settlement reads the completed Email.
         await settleReleasedMailRuns(database, released);
         await settleMailOrders(
@@ -3453,6 +3653,7 @@ async function commitInRun(
           settlement.outcomes,
         );
         if (
+          !repair &&
           importedMail.size &&
           items.some(
             (item) => item.outcome === "created" || item.outcome === "updated",
@@ -3485,9 +3686,12 @@ async function commitInRun(
           ...result,
           requiresReview,
           auditIds,
-          ...(memberImport ? await importUndoReceipt(database, result) : {}),
+          ...(memberImport || repairUndo
+            ? await importUndoReceipt(database, result, repairUndo)
+            : {}),
           scopeGapCounts: [...scopeGapCounts],
         });
+        await assertReceiptRepairUndo(database, repair, result);
         await getDb(database)
           .update(runTable)
           .set({
@@ -3532,9 +3736,7 @@ function publicOperationResult(result: unknown) {
   if (!result || typeof result !== "object" || Array.isArray(result))
     return result;
   return Object.fromEntries(
-    Object.entries(result).filter(
-      ([key]) => !PRIVATE_PREPARATION_KEYS.has(key),
-    ),
+    Object.entries(result).filter(([key]) => !PRIVATE_RESULT_KEYS.has(key)),
   );
 }
 

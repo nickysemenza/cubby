@@ -105,12 +105,21 @@ export const FOREIGN_CURRENCY =
   /[\u20AC\u00A3\u00A5\u20B9]|\b(?:cad|aud|nzd|sgd|hkd|mxn|eur|gbp|jpy)\b|(?:\bca|\bau|\bnz|\bhk|\bmx|(?<![\p{L}])[cas])\$/u;
 const OTHER_ORDER =
   /(?<!purchase )\border\s*(?:(?:number|no\.?|num|id)\b\s*[:#]*|[:#]+)\s*([\p{L}\p{N}][-\p{L}\p{N}_/.]{2,})/gu;
+export const CARD_BRANDS = "visa|master ?card|amex|american express|discover";
+export const NON_CARD_PAYMENT_PROVIDERS = "paypal|venmo|klarna|affirm|afterpay";
+const CARD_NAME_OR_TYPE = `${CARD_BRANDS}|debit|credit|card`;
 /** Four digits that the words before them call a card's. */
 const NAMED_ENDINGS = [
   /\b(?:ending|ends|last (?:four|4)(?: digits)?)(?: (?:in|with|are|is))?[\s:#([*x\u2022\u00B7.-]*(\d{4})(?!\d)/gu,
-  /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?: card)?(?: (?:number|no\.?))?[\s:#([*x\u2022\u00B7.-]*(?<!\d)(\d{4})(?!\d|[-/.,]\d)/gu,
+  new RegExp(
+    String.raw`\b(?:${CARD_NAME_OR_TYPE})(?: card)?(?: (?:number|no\.?))?[\s:#([*x\u2022\u00B7.-]*(?<!\d)(\d{4})(?!\d|[-/.,]\d)`,
+    "gu",
+  ),
   // A page can glue the name to the words: "Visaending in 4242".
-  /\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)ending in (\d{4})(?![\p{L}\p{N}]|[-/.,]\d)/gu,
+  new RegExp(
+    String.raw`\b(?:${CARD_NAME_OR_TYPE})ending in (\d{4})(?![\p{L}\p{N}]|[-/.,]\d)`,
+    "gu",
+  ),
 ];
 /** Four digits a payment prints: named so, or after a mask alone. */
 const CARD_ENDINGS = [
@@ -130,29 +139,61 @@ const PAYMENT_LABEL =
 const UNNAMED_CARD =
   /^(?:payment(?: method)?|paid with|billed to)(?: ?: ?|(?: ?:)?\n)(?:- |[*\u2022\u00B7]+ ?|x{2,} ?)(\d{4})$(?!\n\W*\d{4}$)/gmu;
 /** A card's name, a mask, or nothing before the digits but "ending in". */
-const CARD_LINE =
-  /^end|\b(?:visa|master ?card|amex|american express|discover|debit|credit|card)(?:\b|ending in )|[*\u2022\u00B7]{2}|x{3}|\.{3}/u;
+const CARD_LINE = new RegExp(
+  String.raw`^end|\b(?:${CARD_NAME_OR_TYPE})(?:\b|ending in )|[*\u2022\u00B7]{2}|x{3}|\.{3}`,
+  "u",
+);
+const FAILED_PAYMENT = "declined|denied|failed";
 /** Words of a line that is about something else than the card that paid. */
-const NOT_PAID_WITH =
-  /\b(?:phone|mobile|tel|contact|cards|methods|saved|stored|default|on file|address|account|member(?:ship)?|loyalty|gift|add|declined|failed|expired)\b/u;
+const NOT_PAID_WITH = new RegExp(
+  `\\b(?:phone|mobile|tel|contact|cards|methods|saved|stored|default|on file|address|account|member(?:ship)?|loyalty|gift|add|${FAILED_PAYMENT}|expired)\\b`,
+  "u",
+);
 /** A page that also lists cards kept for later does not say which one paid. */
 const KEPT_CARDS =
   /\b(?:saved|stored|other|your)(?: \w+){0,2} (?:cards|payment methods)\b|\b(?:saved|stored)(?: \w+)? (?:card|payment method)\b/u;
 /** What the order cost, whatever else its line says, but no other sum of it. */
-const TOTAL_LABEL =
-  /\b(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)/u;
+const LABELED_TOTAL =
+  "(?:(?:order|grand) total|(?:total|amount) (?:paid|charged))";
+const TOTAL_LABEL = new RegExp(
+  `\\b${LABELED_TOTAL}\\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)`,
+  "u",
+);
+const WHOLE_TOTAL_LABEL = new RegExp(
+  `^(?:${LABELED_TOTAL}|total)(?: usd)?$`,
+  "u",
+);
 
 /** Every total a page labels. The amount can stand on the line after it. */
-const totalsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
+const totalRowsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
   lines.flatMap((line, index) => {
     if (!label.test(tokens(line.replace(MONEY, " ")))) return [];
     const own = printedAmounts(line);
-    return [...(own.size ? own : printedAmounts(lines[index + 1] ?? ""))];
+    let next = index + 1;
+    while (lines[next] === "") next++;
+    const amounts = own.size ? own : printedAmounts(lines[next] ?? "");
+    return [...amounts].map((amount) => ({ index, amount }));
   });
+
+const totalsIn = (lines: readonly string[], label?: RegExp) =>
+  totalRowsIn(lines, label).map(({ amount }) => amount);
+
+/** Locate broadly labeled totals by their label row in the supplied lines. */
+export const printedOrderTotalRows = (lines: readonly string[]) =>
+  totalRowsIn(lines.map(words));
+
+export const printedOrderTotals = (
+  text: string,
+  options?: { wholeLabel?: boolean },
+) =>
+  totalsIn(
+    text.split("\n").map(words),
+    options?.wholeLabel ? WHOLE_TOTAL_LABEL : TOTAL_LABEL,
+  );
 
 /** Whether a text labels the order's total, but never as this one. */
 export function contradictsTotal(text: string, total: number) {
-  const printed = totalsIn(text.split("\n").map(words).filter(Boolean));
+  const printed = printedOrderTotals(text);
   return printed.length > 0 && !printed.includes(toCents(total));
 }
 
@@ -192,8 +233,8 @@ const PAID = /\b(?:paid|charged|billed|amounts?|payments?|charges?)\b/u;
 const PAID_LABEL = /\b(?:paid|charged|billed) ?:?$/u;
 const anyWord = (...words: string[]) =>
   new RegExp(`\\b(?:${words.join("|")})\\b`, "u");
-const PAID_WITH =
-  "visa|master ?card|amex|american express|discover|paypal|venmo|klarna|affirm|afterpay|cards?|end(?:ing|s) in";
+const NAMED_PAYMENT = `${CARD_BRANDS}|${NON_CARD_PAYMENT_PROVIDERS}|end(?:ing|s) in`;
+const PAID_WITH = `${NAMED_PAYMENT}|cards?`;
 /** What one payment was made with. "Total paid" is a sum of them instead. */
 const PAYMENT = anyWord(PAID_WITH);
 /** Any word for a payment or for what it was made with. */
@@ -202,6 +243,55 @@ const TENDER = anyWord(
   "pa(?:y|ys|id|ying|yable|yments?)|charge[sd]?|bill(?:s|ed|ing)?|debited|captured|amounts?|tender(?:s|ed)?|debit|credits?|refunds?|wallet|cash|che(?:ck|que)s?",
   "rewards?|points?|vouchers?|redemptions?|snap|ebt",
 );
+const UNSETTLED_PAYMENT =
+  "unpaid|(?:awaiting|pending) payment|payment (?:is )?pending|temporary (?:hold|charge)";
+const UNSETTLED_PAYMENT_ROW = anyWord(UNSETTLED_PAYMENT);
+const OTHER_PAYMENT_STATUS = anyWord(
+  FAILED_PAYMENT,
+  "pending|saved|default|on file|expired|void(?:ed)?|reversed|unsuccessful",
+);
+const PAYMENT_STATUS = anyWord("authorizations?|transactions?|status");
+const SPECIFIC_TENDER = anyWord(
+  NAMED_PAYMENT,
+  "(?:credit|debit|payment) cards?",
+  "(?:digital|mobile|apple|google|samsung) wallet",
+  "paid (?:by|via|using)|gift ?cards?|(?:store|shop|account|site|merchandise) credits?|(?:gift card|account|reward) balances?|reward points|stored value|cash|che(?:ck|que)|voucher|ebt",
+);
+
+/** Classify the printed label before considering any citation. */
+export function printedTenderLabel(row: string) {
+  const labelText = printedAmountRowLabel(row) ?? row;
+  const label = tokens(labelText);
+  if (
+    PAYMENT_LABEL.test(label) ||
+    SPECIFIC_TENDER.test(label) ||
+    /^(?:tenders?(?:\s*:|$)|tendered\b|debited\b)/u.test(words(labelText)) ||
+    cardEndingsIn(words(row)).length > 0
+  )
+    return "definite";
+  const withoutGenericTender = label.replace(/\b(?:cards?|wallet)\b/gu, " ");
+  if (withoutGenericTender === label) return "neither";
+  return /^(?:cards?|wallet)$/u.test(label) ||
+    TENDER.test(withoutGenericTender) ||
+    SUM_NAME.test(label)
+    ? "definite"
+    : "ambiguous";
+}
+
+/** A receipt row describing an unsettled payment or a card kept for later. */
+export function printedPaymentConflict(row: string) {
+  const label = tokens(row);
+  return (
+    UNSETTLED_PAYMENT_ROW.test(label) ||
+    KEPT_CARDS.test(label) ||
+    (OTHER_PAYMENT_STATUS.test(label) && /^\w+$/u.test(label)) ||
+    (OTHER_PAYMENT_STATUS.test(label) &&
+      (TENDER.test(label) ||
+        PAYMENT_STATUS.test(label) ||
+        printedTenderLabel(row) !== "neither"))
+  );
+}
+
 /** Says that no one charge paid the whole order, with or without a sum. */
 const PART_PAID = anyWord(
   "gift ?(?:cards?|certificates?|vouchers?)",
@@ -212,7 +302,8 @@ const PART_PAID = anyWord(
   "partial(?:ly)?|remaining|remainder|split|pre[- ]?order(?:s|ed)?|back[- ]?order(?:s|ed)?",
   "refunded|separate(?:ly)?|each shipment|(?:shipment|package) [2-9]",
   "charged (?:when|once|later|upon|after|at)|will be (?:charged|billed)|cash on delivery",
-  "unpaid|declined|failed|(?:awaiting|pending) payment|payment (?:is )?pending|temporary (?:hold|charge)",
+  UNSETTLED_PAYMENT,
+  FAILED_PAYMENT,
   "(?:charges?|amounts?|totals?)\\b.*\\bmay (?:vary|change|differ)",
 );
 /** A sum that replaced another one. */
@@ -303,7 +394,9 @@ export function statesTotal(
     sums = sums.flatMap((other) => [other, other + sum]);
   }
   for (const sum of sums) own.add(Math.abs(sum));
-  const others = lines.flatMap(amountsIn).filter((amount) => !own.has(amount));
+  const others = lines
+    .flatMap((line) => amountsIn(line))
+    .filter((amount) => !own.has(amount));
   return (
     !FOREIGN_CURRENCY.test(lines.join("\n")) &&
     (!others.length || lines.some(paysTotal)) &&
@@ -448,15 +541,42 @@ const printedLines = (page: BrowserCommandObservation) =>
     .filter(Boolean);
 
 /** Every amount in the text, in cents. */
-const amountsIn = (text: string) =>
-  [...text.matchAll(MONEY)].map(([, whole, cents, plain, plainCents]) =>
-    toCents(
-      Number(
-        `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
-      ),
-    ),
-  );
-export const printedAmounts = (text: string) => new Set(amountsIn(text));
+const amountsIn = (text: string, signed = false) =>
+  [...text.matchAll(MONEY)].map((match) => {
+    const [literal, whole, cents, plain, plainCents] = match;
+    const before = text.slice(0, match.index).trimEnd().at(-1);
+    const negative =
+      before === "-" ||
+      before === "−" ||
+      (before === "(" &&
+        text
+          .slice(match.index + literal.length)
+          .trimStart()
+          .startsWith(")"));
+    return (
+      (signed && negative ? -1 : 1) *
+      toCents(
+        Number(
+          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
+        ),
+      )
+    );
+  });
+export const printedAmounts = (text: string, options?: { signed?: boolean }) =>
+  new Set(amountsIn(text, options?.signed));
+
+const AMOUNT_CELL = new RegExp(
+  `(?:^|[\\s:|])(?:usd\\s+)?(?:[-−]?\\s*${MONEY.source}|\\(\\s*${MONEY.source}\\s*\\))(?:\\s+usd)?$`,
+  "iu",
+);
+
+/** The label to the left of a final price cell. Empty means the row is only a price. */
+export function printedAmountRowLabel(row: string): string | null {
+  const cell = AMOUNT_CELL.exec(row);
+  if (!cell) return null;
+  const label = row.slice(0, cell.index).replace(/[\s:|]+$/u, "");
+  return printedAmounts(label).size === 0 ? label : null;
+}
 
 /** How often a page prints a total. Its tables can repeat its text. */
 export const timesPrinted = (page: BrowserCommandObservation, total: number) =>

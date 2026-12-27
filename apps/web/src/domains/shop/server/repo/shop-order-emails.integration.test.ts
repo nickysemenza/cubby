@@ -1,9 +1,10 @@
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { emailTrackingRef } from "~/server/db/schema";
+import { email as emailTable, emailTrackingRef } from "~/server/db/schema";
 
 import {
   findPurchaseForShopOrderViaEmails,
@@ -45,6 +46,7 @@ describe("Shop order matching through an Email", () => {
       subject: "Synthetic parcel",
       receivedAt: new Date("2026-06-10T18:00:00Z"),
       orderKeys: [input.emailOrderKey],
+      mailKeysChecksum: "a".repeat(64),
       trackingKeys: [{ number: input.emailNumber, carrier: null }],
     });
     await getDb(ctx.db)
@@ -57,6 +59,40 @@ describe("Shop order matching through an Email", () => {
       });
     return { party, vendor, purchase, email };
   }
+
+  it.each(["tracking", "subject"])(
+    "requires a current order key after matching an Email by %s",
+    async (matchBy) => {
+      const f = await world({
+        emailNumber: USPS,
+        emailOrderKey: "SYN-1001",
+        purchaseOrderId: "SYN-1001",
+      });
+      const indexChecksum = (mailKeysChecksum: string) =>
+        getDb(ctx.db)
+          .update(emailTable)
+          .set({ mailKeysChecksum })
+          .where(eq(emailTable.id, f.email.id));
+      const resolve = () =>
+        findPurchaseForShopOrderViaEmails(ctx.db, {
+          ledgerPartyId: f.party.id,
+          vendorId: f.vendor.id,
+          source: "email",
+          displayName: "Synthetic parcel",
+          sellerName: null,
+          sellerDomain: "seller.example",
+          placedAt: matchBy === "subject" ? f.email.receivedAt : null,
+          rawPayload:
+            matchBy === "tracking"
+              ? { fulfillment: { events: [{ tracking_number: USPS }] } }
+              : {},
+        });
+      await indexChecksum("b".repeat(64));
+      expect(await resolve()).toBeNull();
+      await indexChecksum(f.email.checksum);
+      expect(await resolve()).toBe(f.purchase.id);
+    },
+  );
 
   // The last column is whether the pair already matched before the USPS
   // routing prefix was ignored; every such pair must keep matching.

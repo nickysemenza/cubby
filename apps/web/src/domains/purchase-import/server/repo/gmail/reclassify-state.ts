@@ -1,10 +1,12 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
+import type { RunId, UserId } from "@cubby/schemas/identifiers";
 import {
   mailReclassifyRunInput,
   type MailReclassifyRunInput,
 } from "@cubby/schemas/run-fields";
-import { and, eq, inArray } from "drizzle-orm";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -13,6 +15,8 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, ledgerParty, run } from "~/server/db/schema";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
+
+import { readReclassificationReceiptByKey } from "./reclassification-receipt";
 
 /** Member-owned Gmail Emails and the Runs that hold a member-requested rerun. */
 
@@ -84,6 +88,61 @@ export async function finishReclassifyRun(
       })
       .where(and(eq(run.id, runId), eq(run.status, "running")));
   });
+}
+
+/** A live batch may already have settled this particular Email. */
+export async function hasLiveReclassificationTarget(
+  db: Database,
+  actorUserId: UserId,
+  {
+    id,
+    ledgerPartyId,
+    mailboxId,
+    messageId,
+    checksum,
+  }: Pick<
+    OwnedEmail,
+    "id" | "ledgerPartyId" | "mailboxId" | "messageId" | "checksum"
+  >,
+) {
+  if (!checksum) return false;
+  const target = { emailId: id, checksum };
+  const classifiers = await getDb(db)
+    .select({ id: run.id, input: run.input, progress: run.progress })
+    .from(run)
+    .where(
+      and(
+        eq(run.actorUserId, actorUserId),
+        eq(run.ledgerPartyId, ledgerPartyId),
+        eq(run.purpose, "mail_reclassify"),
+        inArray(run.status, ACTIVE_RUN_STATUSES),
+        notDeleted(run),
+        isNull(run.retiredAt),
+        sql`${run.input}->>'mailboxId' = ${mailboxId}`,
+        sql`${run.input}->'emails' @> ${JSON.stringify([target])}::jsonb`,
+      ),
+    );
+  for (const classifier of classifiers) {
+    const input = mailReclassifyRunInput.safeParse(classifier.input).data;
+    if (input?.mode !== "relevance") continue;
+    const progress = mailReclassificationCheckpoint.safeParse(
+      classifier.progress,
+    ).data;
+    // Prepared Runs start at attempt zero. Launch stamps the first attempt.
+    if (!progress?.attempt || progress.complete) continue;
+    const remaining = input.emails.slice(progress.results.length);
+    if (
+      remaining.some(
+        (item) =>
+          item.emailId === id &&
+          item.checksum === checksum &&
+          (item.messageId === undefined || item.messageId === messageId),
+      ) &&
+      !(await readReclassificationReceiptByKey(db, classifier.id, id, checksum))
+    )
+      return true;
+  }
+  return false;
 }
 
 /**

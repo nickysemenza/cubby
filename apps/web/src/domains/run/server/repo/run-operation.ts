@@ -17,6 +17,8 @@ import { z } from "zod";
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { run, runOperation } from "~/server/db/schema";
 
+export const INVESTIGATION_GMAIL_CANDIDATE = "investigation_gmail_candidate";
+
 type Client = DrizzleClient | DrizzleTransaction;
 
 export type OperationKey = { runId: RunId; operationId: string };

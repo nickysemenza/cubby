@@ -37,6 +37,7 @@ import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
+import { currentOrderKeys } from "~/domains/mail/server/repo/retained-mail";
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersForEmailSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -1073,7 +1074,7 @@ export async function resolveShipmentPurchaseFromSources(
           .select({
             id: email.id,
             ledgerPartyId: email.ledgerPartyId,
-            orderKeys: email.orderKeys,
+            orderKeys: currentOrderKeys,
             orderMailId: email.orderMailId,
             receivedAt: email.receivedAt,
             vendorId: orderMail.vendorId,

@@ -678,6 +678,11 @@ const runRead = {
             actionReasons: runActionReasons({
               ...row,
               hasSuccessor: successor !== null,
+              receiptRepair:
+                row.purpose === "mail_import" &&
+                Boolean(
+                  mailResearchRunInput.safeParse(row.input).data?.receiptRepair,
+                ),
               unresolvedTargets: unresolvedOf.get(row.id),
               hasOwnedInputs:
                 row.purpose === "mail_import"

@@ -17,6 +17,7 @@ import {
   checkStoredPage,
   claimedDayIsInferred,
   pagesForReader,
+  printedPaymentConflict,
   provenCard,
   readingsGiveCard,
   statesTotal,
@@ -35,6 +36,10 @@ const page = (
     tables: [],
   });
 const VISA = "Payment method\nVisa ending in 4242";
+
+it("recognizes a denied authorization as a payment conflict", () => {
+  expect(printedPaymentConflict("Authorization was denied")).toBe(true);
+});
 
 it.each([
   [

@@ -1,48 +1,91 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import {
-  runEntityId,
+  parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
+  type PurchaseId,
   type PurchaseShortcode,
+  type RunId,
 } from "@cubby/schemas/identifiers";
 import { commitPurchaseImportOut } from "@cubby/schemas/purchase-import";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  sql,
+  type AnyColumn,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  askAboutUndoneMail,
+  loadItemizationGraph,
+  readItemizations,
+  undoneMark,
+  undoPurchaseItemization,
+} from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
+import { proposalLinksOn } from "~/domains/retailer-capture/server/repo/order-number-guard";
+import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
+import { findRepairWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
+  email,
+  entityExternalId,
   expense,
   financialTransactionAllocation,
   purchase,
   run,
   runOperation,
+  shipment,
+  shopOrder,
+  sourceOrderObservation,
+  vendor,
+  vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { createAppError } from "~/server/errors/app-error";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { getEntityConnections } from "~/server/generic/entity-links/repo/entity-edge-source";
+import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+
+import { receiptRepairRefused } from "./receipt-repair-handoff";
+import {
+  receiptRepairUndo,
+  type ReceiptRepairUndo,
+} from "./receipt-repair-receipt";
 
 const receipt = commitPurchaseImportOut.extend({
   auditIds: z.array(z.string()),
   undoDigest: z.string(),
+  repairUndo: receiptRepairUndo.optional(),
 });
 const changed = () =>
-  new Error(
+  createAppError(
+    "CONSTRAINT_VIOLATION",
     "This import has changed. Review the purchase and its linked records instead.",
   );
 
-// Only a single, newly created booking is reversible. Fingerprint the original
-// rows, including IDs and revisions, before any subsequent work can touch them.
+// Fingerprint the booking's rows before any subsequent work can touch them.
 async function bookingRows(
   db: Database,
   code: PurchaseShortcode,
@@ -54,7 +97,7 @@ async function bookingRows(
     .from(purchase)
     .where(and(eq(purchase.shortcode, code), isNull(purchase.deletedAt)));
   const [record] = lock ? await target.for("update") : await target;
-  if (!record || !record.runId) return null;
+  if (!record) return null;
   const rows = q
     .select()
     .from(expense)
@@ -79,17 +122,301 @@ async function bookingRows(
 export async function importUndoReceipt(
   db: Database,
   result: z.infer<typeof commitPurchaseImportOut>,
+  repair?: Pick<
+    ReceiptRepairUndo,
+    | "emailId"
+    | "observationId"
+    | "checksum"
+    | "receiptRef"
+    | "reused"
+    | "itemCount"
+    | "before"
+  >,
 ) {
   const [item] = result.items;
+  const rows =
+    result.items.length === 1 &&
+    item?.purchaseId &&
+    (item.outcome === "created" || repair?.reused) &&
+    !item.findingCount
+      ? await bookingRows(db, item.purchaseId, false)
+      : null;
+  if (!repair) return rows ? { undoDigest: rows.digest } : {};
+  if (!rows) throw receiptRepairRefused("The order has no supported undo.");
+  const { record, digest } = rows;
+  const isNew = (createdAt: AnyColumn) =>
+    sql`${createdAt} >= transaction_timestamp()`;
+  const [created] = await getDb(db)
+    .select({
+      createdAccountId: vendorAccount.id,
+      createdVendorId: vendor.id,
+    })
+    .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        isNew(vendorAccount.createdAt),
+      ),
+    )
+    .leftJoin(
+      vendor,
+      and(eq(vendor.id, purchase.vendorId), isNew(vendor.createdAt)),
+    )
+    .where(eq(purchase.id, record.id));
+  const effects = {
+    ...repair,
+    createdAccountId: created?.createdAccountId ?? undefined,
+    createdVendorId: created?.createdVendorId ?? undefined,
+  };
+  const graph = await repairGraph(db, record.id, effects);
+  const { booking } = graph;
   if (
-    result.items.length !== 1 ||
-    item?.outcome !== "created" ||
-    !item.purchaseId ||
-    item.findingCount
+    !repair.reused &&
+    (booking.attachments.length ||
+      booking.observations.some(({ id }) => id !== repair.observationId) ||
+      booking.shipments.some(({ id }) => id !== repair.before.shipment?.id) ||
+      graph.otherAllocations.length ||
+      booking.emailLinks.some(
+        (link) =>
+          !z.object({ emailId: z.literal(repair.emailId) }).safeParse(link)
+            .success,
+      ))
   )
-    return {};
-  const rows = await bookingRows(db, item.purchaseId, false);
-  return rows ? { undoDigest: rows.digest } : {};
+    throw receiptRepairRefused(
+      "Additional effects prevent a safe undo of this receipt.",
+    );
+  return {
+    undoDigest: digest,
+    repairUndo: { ...effects, graphDigest: await repairDigest(graph) },
+  };
+}
+
+/** Everything the repair booked or linked, as it stands now. */
+async function repairGraph(
+  db: Database,
+  purchaseId: PurchaseId,
+  repair: Pick<
+    ReceiptRepairUndo,
+    "emailId" | "createdAccountId" | "createdVendorId"
+  >,
+  lock = false,
+) {
+  const q = getDb(db);
+  const accountRow = q
+    .select()
+    .from(vendorAccount)
+    .where(
+      and(
+        sql`${vendorAccount.id} = ${repair.createdAccountId ?? null}::uuid`,
+        notDeleted(vendorAccount),
+      ),
+    );
+  const vendorRow = q
+    .select()
+    .from(vendor)
+    .where(
+      and(
+        sql`${vendor.id} = ${repair.createdVendorId ?? null}::uuid`,
+        notDeleted(vendor),
+      ),
+    );
+  const [
+    booking,
+    shops,
+    [original],
+    otherAllocations,
+    [createdAccount],
+    [createdVendor],
+    writes,
+  ] = await Promise.all([
+    loadItemizationGraph(db, purchaseId, [`purchase:${purchaseId}`]),
+    q
+      .select()
+      .from(shopOrder)
+      .where(
+        and(eq(shopOrder.linkedPurchaseId, purchaseId), notDeleted(shopOrder)),
+      )
+      .orderBy(shopOrder.id),
+    q
+      .select({
+        checksum: email.checksum,
+        status: email.status,
+        source: email.orderMailId,
+        run: email.runId,
+        outcome: email.latestOutcome,
+        classification: email.classification,
+      })
+      .from(email)
+      .where(
+        and(
+          eq(email.id, parseEntityId("email", repair.emailId)),
+          notDeleted(email),
+        ),
+      ),
+    q
+      .execute<{ id: string }>(sql`
+      SELECT peer.id FROM "FinancialTransactionAllocation" peer
+      JOIN "FinancialTransactionAllocation" own ON own."transactionId"=peer."transactionId"
+      WHERE own."purchaseId"=${purchaseId} AND ${notDeleted("own")}
+        AND peer."purchaseId"<>${purchaseId} AND ${notDeleted("peer")}
+      LIMIT 1`)
+      .then(({ rows }) => rows),
+    lock ? accountRow.for("no key update") : accountRow,
+    lock ? vendorRow.for("update") : vendorRow,
+    findRepairWrites(db, { purchaseId }),
+  ]);
+  const { orderId, vendorId } = z
+    .object({ orderId: z.string().nullable(), vendorId: z.uuid() })
+    .parse(booking.purchase);
+  return {
+    booking,
+    shops,
+    original,
+    otherAllocations,
+    createdAccount,
+    createdVendor,
+    // A later write or saved order link stands on this booking, so its member
+    // undoes that first.
+    orderLinks: orderId
+      ? await proposalLinksOn(db, orderId, {
+          purchaseId,
+          vendorId: parseEntityId("vendor", vendorId),
+        })
+      : [],
+    writes: writes
+      .flatMap(({ undone, receipt: { receiptRef } }) =>
+        undone ? [] : [receiptRef],
+      )
+      .toSorted(),
+  };
+}
+
+const repairDigest = (graph: Awaited<ReturnType<typeof repairGraph>>) =>
+  sha256Hex(canonicalJson(jsonSnapshot.parse(graph)));
+
+type Connection = Awaited<
+  ReturnType<typeof getEntityConnections>
+>["groups"][number];
+
+/** Whether deleting this record would reach any link the import did not make. */
+async function hasForeignLinks(
+  db: Database,
+  id: string,
+  isOwn: (link: Connection) => boolean,
+) {
+  const { groups } = await getEntityConnections(
+    db,
+    { id, operation: "delete", limitPerGroup: 1 },
+    kernelScaffold,
+  );
+  return groups.some((link) => !isOwn(link));
+}
+
+const bookingVendorEdges = new Set([
+  "Purchase.vendorId",
+  "VendorAccount.vendorId",
+  "ShopOrder.vendorId",
+  "SourceOrderObservation.vendorId",
+]);
+
+/** The one booking may be all that names the Vendor. Links its deletion leaves
+ * alone do not count, except another Shop order's. */
+const isOwnVendorLink = ({
+  direction,
+  edgeKey,
+  count,
+  disposition,
+}: Connection) =>
+  direction === "incoming" &&
+  ((disposition === null && edgeKey !== "ShopOrder.vendorId") ||
+    (bookingVendorEdges.has(edgeKey) && count === 1));
+
+const isOwnAccountLink = ({ direction, edgeKey, count }: Connection) =>
+  direction !== "incoming" ||
+  (edgeKey === "Purchase.vendorAccountId" && count === 1);
+
+/** Whether the Purchase is still this member's. An undo holds its account, so
+ * that nobody can transfer it in between. */
+async function stillOwns(
+  db: Database,
+  { id, vendorAccountId }: typeof purchase.$inferSelect,
+  partyId: LedgerPartyId,
+  lock: boolean,
+) {
+  const q = getDb(db);
+  if (lock && vendorAccountId)
+    await q
+      .select({ id: vendorAccount.id })
+      .from(vendorAccount)
+      .where(eq(vendorAccount.id, vendorAccountId))
+      .for("no key update");
+  const [own] = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, id),
+        ownedByReceipt({ ledgerPartyId: sql`${partyId}` }),
+      ),
+    );
+  return own !== undefined;
+}
+
+/** The repair's graph while nothing in it, or on what it created, has changed. */
+async function unchangedRepairGraph(
+  db: Database,
+  purchaseId: PurchaseId,
+  repair: ReceiptRepairUndo,
+  lock: boolean,
+) {
+  const graph = await repairGraph(db, purchaseId, repair, lock);
+  const { createdVendor, createdAccount } = graph;
+  return (await repairDigest(graph)) === repair.graphDigest &&
+    !(
+      createdVendor &&
+      (await hasForeignLinks(db, createdVendor.shortcode, isOwnVendorLink))
+    ) &&
+    !(
+      createdAccount &&
+      (await hasForeignLinks(db, createdAccount.shortcode, isOwnAccountLink))
+    )
+    ? graph
+    : null;
+}
+
+const allocationAudit = z.strictObject({ allocationAdded: z.unknown() });
+
+/** The two updates a repair makes to the Purchase it created: a payment it
+ * settled, and the account its own receipt proved. */
+function isRepairUpdate(
+  row: typeof auditLog.$inferSelect,
+  record: Pick<typeof purchase.$inferSelect, "id" | "vendorAccountId">,
+  repair: ReceiptRepairUndo,
+  runId: RunId,
+) {
+  if (row.entityId !== record.id || row.action !== "update") return false;
+  if (allocationAudit.safeParse(row.changes).success) return true;
+  const standing = z.object({
+    runId: z.literal(runId),
+    changes: z.strictObject({
+      vendorAccountId: z.strictObject({
+        from: z.null(),
+        to: z.literal(record.vendorAccountId),
+      }),
+    }),
+    provenance: z.object({
+      rule: z.literal("standing-vendor-purchaser"),
+      inputs: z.tuple([
+        z.object({
+          kind: z.literal("email"),
+          id: z.literal(repair.emailId),
+          checksum: z.literal(repair.checksum),
+        }),
+      ]),
+    }),
+  });
+  return standing.safeParse(row).success;
 }
 
 async function eligible(
@@ -104,41 +431,61 @@ async function eligible(
   const rows = await bookingRows(db, code, lock);
   if (!rows) return null;
   const { record, lines, digest } = rows;
-  if (!record.runId) return null;
   const commits = await q
     .select({
       result: runOperation.result,
       operationId: runOperation.operationId,
+      id: run.id,
       code: run.shortcode,
     })
     .from(runOperation)
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(
-        eq(run.id, runEntityId.parse(record.runId)),
         eq(run.actorUserId, actor.userId),
         eq(run.ledgerPartyId, partyId),
-        eq(run.purpose, "file_import"),
-        eq(run.status, "completed"),
+        sql`((${run.purpose} = ${runPurpose.enum.file_import} AND ${run.status} = ${runStatus.enum.completed}
+            AND ${run.id} = ${record.runId}::uuid)
+          OR (${run.purpose} = ${runPurpose.enum.mail_import}
+            AND ${run.input} ? 'receiptRepair'
+            AND ${runOperation.result} ? 'repairUndo'
+            AND ${runOperation.result} #>> '{items,0,purchaseId}' = ${code}))`,
         eq(runOperation.kind, "commit_purchase_import"),
         eq(runOperation.state, "completed"),
       ),
     )
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
     .limit(2);
   const [commit] = commits;
-  if (!commit || commits.length !== 1) return null;
-  const parsed = receipt.safeParse(commit.result);
-  if (!parsed.success) return null;
-  const { items, auditIds, undoDigest, runId, operationId } = parsed.data;
+  const parsed = receipt.safeParse(commit?.result);
+  if (!commit || !parsed.success) return null;
+  const { items, auditIds, undoDigest, runId, operationId, repairUndo } =
+    parsed.data;
   if (
+    (!repairUndo && commits.length !== 1) ||
     undoDigest !== digest ||
     runId !== commit.code ||
     operationId !== commit.operationId ||
     items.length !== 1 ||
-    items[0]?.outcome !== "created" ||
-    items[0].purchaseId !== code
+    (items[0]?.outcome !== "created" && !repairUndo?.reused) ||
+    items[0]?.purchaseId !== code
   )
     return null;
+  if (repairUndo && !(await stillOwns(db, record, partyId, lock))) return null;
+  const graph = repairUndo
+    ? await unchangedRepairGraph(db, record.id, repairUndo, lock)
+    : undefined;
+  if (graph === null) return null;
+  const found = { lines, record, operationId, runId, repairUndo, graph };
+  if (repairUndo?.reused) {
+    const itemization = (await readItemizations(db, record.id)).find(
+      ({ receipt: item, undone }) =>
+        !undone && item.receiptRef === repairUndo.receiptRef,
+    );
+    if (!itemization) return null;
+    const created = new Set(itemization.receipt.createdExpenseIds);
+    return { ...found, lines: lines.filter(({ id }) => created.has(id)) };
+  }
   const sources = await q
     .select({ id: acceptedOrders.id, party: acceptedOrders.ledgerPartyId })
     .from(acceptedOrders)
@@ -183,50 +530,165 @@ async function eligible(
     .select()
     .from(auditLog)
     .where(inArray(auditLog.entityId, ids))
-    .limit(ids.length + 1);
+    .limit(ids.length + (repairUndo ? auditIds.length : 0) + 1);
+  const created = audits.filter((row) => row.action === "create");
   if (
-    audits.length !== ids.length ||
-    new Set(audits.map((a) => a.entityId)).size !== ids.length ||
+    created.length !== ids.length ||
+    new Set(created.map((row) => row.entityId)).size !== ids.length ||
     audits.some(
-      (a) =>
-        a.action !== "create" ||
-        !auditIds.includes(a.id) ||
-        !a.provenance?.inputs.some((i) => evidence.safeParse(i).success),
+      (row) =>
+        !auditIds.includes(row.id) ||
+        (row.action !== "create" &&
+          !(repairUndo && isRepairUpdate(row, record, repairUndo, commit.id))),
+    ) ||
+    created.some(
+      (row) =>
+        !row.provenance?.inputs.some(
+          (item) => evidence.safeParse(item).success,
+        ),
     )
   )
     return null;
-  const [allocated] = await q
-    .select({ id: financialTransactionAllocation.id })
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, record.id),
-        isNull(financialTransactionAllocation.deletedAt),
-      ),
-    )
-    .limit(1);
-  if (allocated) return null;
+  if (!repairUndo) {
+    const [allocated] = await q
+      .select({ id: financialTransactionAllocation.id })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, record.id),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (allocated) return null;
+  }
   // The normal removal policy may detach links. This narrower action never should.
-  for (const row of [record, ...lines]) {
-    const { groups } = await getEntityConnections(
-      db,
-      { id: row.shortcode, operation: "delete", limitPerGroup: 1 },
-      kernelScaffold,
-    );
+  const isOwnPurchaseLink = ({ edgeKey, count }: Connection) =>
+    (edgeKey === "Expense.purchaseId" && count === lines.length) ||
+    (repairUndo !== undefined && receiptRepairEdges.has(edgeKey));
+  for (const row of [record, ...lines])
     if (
-      groups.some(
-        (g) =>
-          g.direction === "incoming" &&
-          !(
-            row === record &&
-            g.edgeKey === "Expense.purchaseId" &&
-            g.count === lines.length
-          ),
+      await hasForeignLinks(
+        db,
+        row.shortcode,
+        (link) =>
+          link.direction !== "incoming" ||
+          (row === record && isOwnPurchaseLink(link)),
       )
     )
       return null;
-  }
-  return { lines, operationId, runId };
+  return found;
+}
+
+const receiptRepairEdges = new Set([
+  "SourceOrderObservation.purchaseId",
+  "ImportSourceOrder.purchaseId",
+  "FinancialTransactionAllocation.purchaseId",
+  "Shipment.purchaseId",
+  "ShopOrder.linkedPurchaseId",
+]);
+
+type Undoable = NonNullable<Awaited<ReturnType<typeof eligible>>>;
+
+async function restoreReceiptRepairEdges(
+  db: Database,
+  purchaseId: PurchaseId,
+  { shipment: parcel, shopOrder: shop, ...before }: ReceiptRepairUndo["before"],
+) {
+  const q = getDb(db);
+  if (parcel)
+    await updateShipmentWhere(
+      db,
+      { purchaseId: null, orderId: parcel.orderId, purpose: parcel.purpose },
+      eq(shipment.id, parseEntityId("shipment", parcel.id)),
+    );
+  const updatedAt = new Date();
+  for (const id of before.linkedShopIds)
+    await q
+      .update(shopOrder)
+      .set({
+        linkedPurchaseId: null,
+        ...(shop?.id === id && {
+          vendorId: shop.vendorId
+            ? parseEntityId("vendor", shop.vendorId)
+            : null,
+        }),
+        updatedAt,
+      })
+      .where(eq(shopOrder.id, parseEntityId("shopOrder", id)));
+  if (before.linkedShopIds.length)
+    await recordChange(db, { kind: "source", categories: ["shopOrder"] });
+  if (before.addedAliasIds.length)
+    await q
+      .update(entityExternalId)
+      .set({ deletedAt: updatedAt, updatedAt })
+      .where(
+        and(
+          eq(entityExternalId.entityId, purchaseId),
+          inArray(entityExternalId.id, before.addedAliasIds),
+        ),
+      );
+}
+
+/** Take back a Purchase the import itself created. */
+async function removeCreatedBooking(
+  tx: Database,
+  actor: ActorContext,
+  { record, lines, repairUndo }: Undoable,
+) {
+  const purchaseCode = parseShortcodeFor("purchase", record.shortcode);
+  const codes = lines.map((l) => parseShortcodeFor("expense", l.shortcode));
+  const { result } = await deleteExpensesWithPurchaseEffects(tx, codes, actor);
+  if (
+    result.deleted !== codes.length ||
+    !codes.every((id) => result.deletedIds.includes(id)) ||
+    !result.newlyEmptyPurchaseIds.includes(purchaseCode)
+  )
+    throw changed();
+  const removed = await deletePurchases(tx, [purchaseCode], actor);
+  if (
+    removed.deleted !== 1 ||
+    (!repairUndo && removed.financialTransactionIds.length) ||
+    removed.detachedImageKeys.length
+  )
+    throw changed();
+}
+
+/** Remember the undone order, so that its receipt does not book it again. */
+async function rememberUndoneReceipt(
+  tx: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  { record }: Undoable,
+  { emailId, checksum, observationId, receiptRef }: ReceiptRepairUndo,
+  { booking, createdVendor }: Awaited<ReturnType<typeof repairGraph>>,
+) {
+  const [observation] = await getDb(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, observationId));
+  if (!observation || !record.vendorId) throw changed();
+  const domain = distinctWebsiteDomain(createdVendor?.website ?? null);
+  await recordUndoneOrder(tx, actor, observation.extraction.candidate, {
+    purchaseId: record.id,
+    receiptRef,
+    vendorId: record.vendorId,
+    ledgerPartyId,
+    totalMinor: record.statedTotal === null ? null : Number(record.statedTotal),
+    date: record.date,
+    ...(createdVendor &&
+      domain && { seller: { name: createdVendor.name, domain } }),
+  });
+  await getDb(tx)
+    .insert(decision)
+    .values(undoneMark(actor, record.id, { receiptRef, holdDigest: null }));
+  await askAboutUndoneMail(
+    tx,
+    actor,
+    { emailId, checksum, imported: true },
+    null,
+    booking.decisions,
+  );
 }
 
 export async function previewImportUndo(
@@ -237,10 +699,12 @@ export async function previewImportUndo(
 ) {
   const found = await eligible(db, actor, partyId, code, false);
   if (!found) return null;
-  const { lines, operationId, runId } = found;
+  const { lines, operationId, runId, repairUndo } = found;
   return {
     operationId,
     runId,
+    /** Not when the order joined a Purchase that was there before. */
+    removesPurchase: !repairUndo?.reused,
     lineCount: lines.length,
     totalMinor: String(
       lines.reduce((sum, line) => sum + (line.cost ?? 0n), 0n),
@@ -262,27 +726,41 @@ export async function undoImport(
       found.runId !== input.runId
     )
       throw changed();
-    const codes = found.lines.map((l) =>
-      parseShortcodeFor("expense", l.shortcode),
-    );
-    const { result } = await deleteExpensesWithPurchaseEffects(
-      tx,
-      codes,
-      actor,
-    );
-    if (
-      result.deleted !== codes.length ||
-      !codes.every((id) => result.deletedIds.includes(id)) ||
-      !result.newlyEmptyPurchaseIds.includes(input.purchaseId)
-    )
-      throw changed();
-    const removed = await deletePurchases(tx, [input.purchaseId], actor);
-    if (
-      removed.deleted !== 1 ||
-      removed.financialTransactionIds.length ||
-      removed.detachedImageKeys.length
-    )
-      throw changed();
-    return { removed: codes.length };
+    const { record, repairUndo, graph } = found;
+    if (repairUndo)
+      await restoreReceiptRepairEdges(tx, record.id, repairUndo.before);
+    if (repairUndo?.reused)
+      await undoPurchaseItemization(tx, actor, {
+        purchaseId: record.id,
+        receiptRef: repairUndo.receiptRef,
+      });
+    else {
+      await removeCreatedBooking(tx, actor, found);
+      if (repairUndo && graph)
+        await rememberUndoneReceipt(
+          tx,
+          actor,
+          partyId,
+          found,
+          repairUndo,
+          graph,
+        );
+    }
+    if (graph?.createdAccount)
+      await deleteByPolicy(tx, {
+        entity: "vendorAccount",
+        ids: [graph.createdAccount.id],
+        actor,
+      });
+    if (graph?.createdVendor) {
+      const removed = await deleteByPolicy(tx, {
+        entity: "vendor",
+        ids: [graph.createdVendor.id],
+        actor,
+      });
+      if (removed.deleted !== 1 || removed.detachedImageKeys.length)
+        throw changed();
+    }
+    return { removed: found.lines.length };
   });
 }

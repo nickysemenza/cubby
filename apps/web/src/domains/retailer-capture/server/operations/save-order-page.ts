@@ -12,6 +12,8 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { readReceiptRepairs } from "~/domains/purchase-import/server/repo/receipt-repair-receipt";
+import { undoImport } from "~/domains/purchase-import/server/repo/undo-import";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
   digestOtherPurchases,
@@ -378,6 +380,31 @@ export async function undoRepairWrite(
 ): Promise<{ replayed: boolean }> {
   const { receiptRef } = input;
   return withMoneyLock(db, async (locked) => {
+    const isItemization = itemizationRef.safeParse(receiptRef).success;
+    // A one-off receipt also linked the record it was found for, and may have
+    // made the Purchase. Its own undo takes back all of that or nothing.
+    const [imported] = isItemization
+      ? await readReceiptRepairs(locked, { receiptRef })
+      : [];
+    if (imported) {
+      const { purchaseId, operationId, runId, undone } = imported;
+      if (
+        imported.actorUserId !== actor.userId ||
+        imported.ledgerPartyId !== ledgerPartyId
+      )
+        throw repairUnauthorized(
+          "Only the member who started this receipt's repair can undo it.",
+        );
+      if (purchaseId !== input.purchaseShortcode)
+        constraintViolation("This purchase has no such repair change.");
+      if (!undone)
+        await undoImport(locked, actor, ledgerPartyId, {
+          purchaseId,
+          operationId,
+          runId,
+        });
+      return { replayed: undone };
+    }
     const readTarget = () =>
       repositoryQueries(locked)
         .select({
@@ -390,7 +417,6 @@ export async function undoRepairWrite(
         .where(eq(purchase.shortcode, input.purchaseShortcode))
         .for("no key update");
     const [target] = await readTarget();
-    const isItemization = itemizationRef.safeParse(receiptRef).success;
     const itemization =
       target && isItemization
         ? (await readItemizations(locked, target.id)).find(
@@ -415,6 +441,12 @@ export async function undoRepairWrite(
         "Only the member who owns this purchase can undo its repairs.",
       );
     const purchaseId = target.id;
+    // A one-off receipt whose own undo is not known above also linked records
+    // that this one would leave behind.
+    if (itemization?.receipt.mail?.reuseExistingOrder)
+      constraintViolation(
+        "This receipt can no longer be undone as a whole, so nothing was undone.",
+      );
     if (isItemization) {
       if (itemization) {
         const { purchaseBefore, orderLink } = itemization.receipt;

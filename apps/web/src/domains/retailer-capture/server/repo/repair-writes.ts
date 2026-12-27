@@ -21,6 +21,7 @@ import {
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { readReceiptRepairs } from "~/domains/purchase-import/server/repo/receipt-repair-receipt";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   itemizationWrite,
@@ -229,11 +230,23 @@ export async function readRunRepairWrites(
       .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
     if (!own) return [];
   }
-  const [itemizations, writes] = await Promise.all([
+  const [receipts, itemizations, writes] = await Promise.all([
+    readReceiptRepairs(db, { parentRunId: runId }),
     readRunItemizations(db, runId),
     findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
   ]);
-  return [...itemizations, ...writes.map(shownWrite)];
+  return [
+    // Its Mail Run booked these, but the member started this one.
+    ...receipts.map(({ receiptRef, purchaseId, itemCount, undone }) => ({
+      kind: "itemize_purchase" as const,
+      receiptRef,
+      purchaseShortcode: purchaseId,
+      itemCount,
+      undone,
+    })),
+    ...itemizations,
+    ...writes.map(shownWrite),
+  ];
 }
 
 /** What Capture says of a Run without a report: what it saved, or its task. */
@@ -250,7 +263,8 @@ export async function repairSummary(
 }
 
 /** What a member can still take back on a purchase, newest first. Nothing for
- * anyone `undoRepairWrite` would refuse as not its owner. */
+ * anyone `undoRepairWrite` would refuse as not its owner. A one-off receipt is
+ * left to `previewImportUndo`, which offers it whole. */
 export async function readUndoableWrites(
   db: Database,
   ledgerPartyId: LedgerPartyId,
@@ -273,7 +287,9 @@ export async function readUndoableWrites(
   ]);
   return [
     ...writes.map(shownWrite),
-    ...itemizations.map((entry) => itemizationWrite(code, entry)),
+    ...itemizations
+      .filter(({ receipt }) => !receipt.mail?.reuseExistingOrder)
+      .map((entry) => itemizationWrite(code, entry)),
   ].filter(({ undone }) => !undone);
 }
 

@@ -16,10 +16,18 @@ let snapshot: ReturnType<typeof compileAgentToolCatalog> | undefined;
 
 export function purchaseAgentToolCatalog(
   purpose?: AgentImportRunPurpose,
+  investigation?: "investigate" | "repair",
 ): AgentCatalogTool[] {
   const catalog = (snapshot ??= compileAgentToolCatalog());
   if (!purpose) return [...catalog.tools];
-  if (purpose === "purchase_repair") return [...catalog.privatePurchaseRepair];
+  if (purpose === "purchase_repair")
+    return [
+      ...(investigation === "investigate"
+        ? catalog.investigateOrder
+        : investigation === "repair"
+          ? catalog.repairOrder
+          : catalog.privatePurchaseRepair),
+    ];
   const { names, replacements } = catalog[purpose];
   const indexed = new Map(catalog.tools.map((tool) => [tool.name, tool]));
   for (const tool of replacements) indexed.set(tool.name, tool);

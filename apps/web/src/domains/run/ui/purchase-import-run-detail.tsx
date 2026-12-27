@@ -124,6 +124,7 @@ function runActions(run: RunDetail): RunAction[] {
   if (ACTIVE_STATUSES.has(run.status))
     actions.push({ action: "cancel", label: "Stop run", variant: "outline" });
   const { dispatch } = run;
+  if (dispatch.state === "managed_by_parent") return actions;
   if (!dispatch.coordinatorStartedAt && dispatch.state !== "started")
     actions.push(
       { action: "retry_dispatch", label: "Retry dispatch" },
@@ -819,7 +820,10 @@ function RunGate({
 }
 
 const isActiveRun = (run: RunDetail) => ACTIVE_STATUSES.has(run.status);
-const isStoppedRun = (run: RunDetail) => !isActiveRun(run);
+const hasActiveAgent = (run: RunDetail) =>
+  run.dispatch.state !== "managed_by_parent" && isActiveRun(run);
+const hasAgentHistory = (run: RunDetail) =>
+  run.dispatch.state !== "managed_by_parent" && !isActiveRun(run);
 
 /** Whether the controls slot has anything to offer for this run's state. */
 function hasRunControls(run: RunDetail): boolean {
@@ -867,7 +871,7 @@ export function RunImportControls({ record }: { record: RunOut }) {
 /** Run detail slot: the live agent conversation while the run is live. */
 export function RunImportAgentActive({ record }: { record: RunOut }) {
   return (
-    <ImportRunSlot record={record} visible={isActiveRun}>
+    <ImportRunSlot record={record} visible={hasActiveAgent}>
       {(run) => <ActiveAgentSurface run={run} />}
     </ImportRunSlot>
   );
@@ -876,7 +880,7 @@ export function RunImportAgentActive({ record }: { record: RunOut }) {
 /** Run detail slot: the view-only agent history once the run has stopped. */
 export function RunImportAgentStopped({ record }: { record: RunOut }) {
   return (
-    <ImportRunSlot record={record} visible={isStoppedRun}>
+    <ImportRunSlot record={record} visible={hasAgentHistory}>
       {(run) => <TerminalAgentSurface run={run} />}
     </ImportRunSlot>
   );

@@ -784,6 +784,7 @@ function isExternalSessionWrite(
   return (
     operationId !== "run.sweep" &&
     operationId !== "run.startRepair" &&
+    operationId !== "run.startInvestigation" &&
     (Boolean(optionsExternal) ||
       /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
         operationId,

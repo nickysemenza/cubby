@@ -1,12 +1,20 @@
 import {
+  INVESTIGATION_MAIL_SEARCH,
+  INVESTIGATION_MAIL_ACQUIRE,
+  PRIVATE_REPAIR_READ_ACTIONS,
+  PRIVATE_REPAIR_WRITES,
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
+  PURCHASE_REPAIR_READ_ACTIONS,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
   PURCHASE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
 import {
+  investigationMailAcquireInput,
+  type ReceiptImportTool,
+  receiptImportActions,
   REPAIR_EVIDENCE_GUIDANCE,
   REPAIR_RECEIPT_GUIDANCE,
   repairContextRequest,
@@ -26,28 +34,49 @@ import {
 
 import type { McpToolBindings } from "./tools/tool-registration";
 
+type Binding = McpToolBindings[string];
+type Action = Binding["actions"][string];
+
+const repairReadOverrides: Readonly<
+  Record<string, Partial<Pick<Action["spec"], "input" | "description">>>
+> = {
+  [PURCHASE_REPAIR_CONTEXT_ACTION]: {
+    input: repairContextSelection,
+    description:
+      "Read the current repair Run’s saved evidence. " +
+      REPAIR_EVIDENCE_GUIDANCE,
+  },
+  [PURCHASE_REPAIR_IMAGE_ACTION]: { input: repairImageRequest },
+  [PURCHASE_REPAIR_SHOP_ACTION]: { input: repairShopRequest },
+  [PURCHASE_REPAIR_RECEIPT_ACTION]: {
+    input: repairReceiptRequest,
+    description: REPAIR_RECEIPT_GUIDANCE,
+  },
+  [PURCHASE_REPAIR_PRODUCTS_ACTION]: {
+    input: searchRepairProductCandidatesInput,
+    description:
+      "Match receipt items against existing Products and check SKU collisions using this Run’s vendor.",
+  },
+};
+
 /** Only the host transport accepts a seed request. Keep it out of model discovery. */
 export function purchaseRepairReadBinding(
-  binding: McpToolBindings[string],
-  surface: "discovery" | "transport" = "discovery",
-): McpToolBindings[string] {
-  const actions: Record<string, McpToolBindings[string]["actions"][string]> =
-    {};
-  for (const [name, input] of [
-    [
-      PURCHASE_REPAIR_CONTEXT_ACTION,
-      surface === "transport" ? repairContextRequest : repairContextSelection,
-    ],
-    [PURCHASE_REPAIR_IMAGE_ACTION, repairImageRequest],
-    [PURCHASE_REPAIR_SHOP_ACTION, repairShopRequest],
-    [PURCHASE_REPAIR_RECEIPT_ACTION, repairReceiptRequest],
-    [PURCHASE_REPAIR_PRODUCTS_ACTION, searchRepairProductCandidatesInput],
-  ] as const) {
+  binding: Binding,
+  surface: "discovery" | "investigation" | "transport" = "discovery",
+): Binding {
+  const actions: Record<string, Action> = {};
+  const allowed =
+    surface === "discovery"
+      ? PURCHASE_REPAIR_READ_ACTIONS
+      : PRIVATE_REPAIR_READ_ACTIONS;
+  for (const name of allowed) {
     const action = binding.actions[name];
     if (
       action?.kind !== "query" ||
       action.spec.destructive ||
-      (action.spec.openWorld && name !== PURCHASE_REPAIR_SHOP_ACTION) ||
+      (action.spec.openWorld &&
+        name !== PURCHASE_REPAIR_SHOP_ACTION &&
+        name !== INVESTIGATION_MAIL_SEARCH) ||
       action.spec.modelBacked
     )
       continue;
@@ -55,24 +84,16 @@ export function purchaseRepairReadBinding(
       ...action,
       spec: {
         ...action.spec,
-        input,
-        description:
-          name === PURCHASE_REPAIR_SHOP_ACTION ||
-          name === PURCHASE_REPAIR_IMAGE_ACTION
-            ? action.spec.description
-            : name === PURCHASE_REPAIR_CONTEXT_ACTION
-              ? "Read the current repair Run’s saved evidence. " +
-                REPAIR_EVIDENCE_GUIDANCE
-              : name === PURCHASE_REPAIR_RECEIPT_ACTION
-                ? REPAIR_RECEIPT_GUIDANCE
-                : "Match receipt items against existing Products and check SKU collisions using this Run’s vendor.",
+        ...repairReadOverrides[name],
+        ...(name === PURCHASE_REPAIR_CONTEXT_ACTION &&
+          surface === "transport" && { input: repairContextRequest }),
       },
     };
   }
   return {
     readOnly: true,
     destructive: false,
-    openWorld: Boolean(actions[PURCHASE_REPAIR_SHOP_ACTION]),
+    openWorld: Object.values(actions).some(({ spec }) => spec.openWorld),
     actions,
   };
 }
@@ -83,6 +104,7 @@ const repairWriteRequests = {
   save_order_page: saveOrderPageRequest,
   link_products: linkProductsRequest,
   save_product_cover: saveProductCoverRequest,
+  [INVESTIGATION_MAIL_ACQUIRE]: investigationMailAcquireInput,
 };
 /** What the public descriptions say to members only. */
 const forMembers =
@@ -90,22 +112,48 @@ const forMembers =
 
 /** The writes a private repair Run is offered, without the member's runId. */
 export function purchaseRepairWriteBinding(
-  binding: McpToolBindings[string],
-): McpToolBindings[string] {
-  const actions: Record<string, McpToolBindings[string]["actions"][string]> =
-    {};
-  for (const name of PURCHASE_REPAIR_WRITES) {
+  binding: Binding,
+  surface: "discovery" | "investigation" | "transport" = "discovery",
+): Binding {
+  const actions: Record<string, Action> = {};
+  const allowed =
+    surface === "discovery" ? PURCHASE_REPAIR_WRITES : PRIVATE_REPAIR_WRITES;
+  for (const name of allowed) {
     const action = binding.actions[name];
-    if (action?.kind !== "mutation" || action.spec.openWorld)
+    if (
+      action?.kind !== "mutation" ||
+      (action.spec.openWorld && name !== INVESTIGATION_MAIL_ACQUIRE)
+    )
       throw new Error("A private repair write is missing from Cubby MCP");
     actions[name] = {
       ...action,
       spec: {
         ...action.spec,
-        input: repairWriteRequests[name],
+        ...(name !== INVESTIGATION_MAIL_ACQUIRE || surface !== "transport"
+          ? { input: repairWriteRequests[name] }
+          : {}),
         description: action.spec.description.replaceAll(forMembers, ""),
       },
     };
   }
-  return { readOnly: false, destructive: false, openWorld: false, actions };
+  return {
+    readOnly: false,
+    destructive: false,
+    openWorld: Object.values(actions).some(({ spec }) => spec.openWorld),
+    actions,
+  };
+}
+
+export function receiptImportBinding(
+  name: ReceiptImportTool,
+  binding: Binding,
+): Binding {
+  return {
+    ...binding,
+    actions: Object.fromEntries(
+      Object.entries(binding.actions).filter(([action]) =>
+        receiptImportActions[name].some((allowed) => allowed === action),
+      ),
+    ),
+  };
 }

@@ -195,6 +195,11 @@ export const MAIL_RUN_ROSTER_LIMIT = 150;
  * revision is readmitted once (`importPendingEmails`).
  */
 export const MAIL_IMPORT_SKILL_REVISION = "purchase-import@3";
+const receiptRepairHandoff = z.object({
+  generation: z.uuid(),
+  grantId: z.string(),
+  candidate: z.string().regex(/^mail_[a-f0-9]{32}$/u),
+});
 /** Original retained sources; interpreted order identity remains a research decision. */
 export const mailResearchRunInput = z.object({
   kind: z.literal("mail_research"),
@@ -216,6 +221,7 @@ export const mailResearchRunInput = z.object({
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
+  receiptRepair: receiptRepairHandoff.optional(),
 });
 type MailResearchRunInput = z.infer<typeof mailResearchRunInput>;
 export const productResearchRunInput = z.object({

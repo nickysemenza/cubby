@@ -5,6 +5,7 @@ import {
   browserRepairProposalStatus,
   browserRepairProposalPayload,
   startPurchaseRepairInput,
+  startPurchaseInvestigationInput,
   memberBrowserCommand,
   memberBrowserReceipt,
   memberBrowserPageInput,
@@ -30,6 +31,10 @@ import {
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
 import {
   purchaseRepairContextMcpResult,
+  investigationMailSearchInput,
+  investigationMailSearchResult,
+  investigationMailAcquireInput,
+  investigationMailAcquireResult,
   REPAIR_EVIDENCE_GUIDANCE,
   REPAIR_RECEIPT_GUIDANCE,
   repairContextRequest,
@@ -377,6 +382,15 @@ export const runContract = defineContract(
       output: z.object({ runId: runShortcode, created: z.boolean() }),
       invalidates: ["runOnly"],
     }),
+    startInvestigation: mutation({
+      description:
+        "Start a private Pi investigation of the selected record using authorized evidence. Use find_receipt or find_purchase. Inspect by default. Choose repair only on member request for verified reversible corrections. Product investigations require the selected Purchase. Returns the Run shortcode for work_snapshot.",
+      openWorld: true,
+      nativeModels: { input: "json" },
+      input: startPurchaseInvestigationInput,
+      output: z.object({ runId: runShortcode, created: z.boolean() }),
+      invalidates: ["runOnly"],
+    }),
     browser: mutation({
       description:
         "Direct members only. Request a read-only Chrome visit within your active private repair Run. Reuse requestKey on retry. Read a saved starting URL, follow one verified link from a pageRef, or reread it with an optional heading. Shares Pi’s observation budget. Use run_read.browser_page with the returned pageRef.",
@@ -429,7 +443,7 @@ export const runContract = defineContract(
     }),
     undoRepairWrite: mutation({
       description:
-        "Members only. Undo one change of a repair Run by the receiptRef that itemize_purchase, fill_from_billing, save_order_page, link_products or save_product_cover returned. Refuses when what it changed was changed again since. Undoing an itemization restores the placeholder, the purchase, any purchase it joined and their links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing a fill from a billing history restores the line's name and keeps automatic Product links off it. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
+        "Members only. Undo a repair using the receiptRef from the write or run_read.work_snapshot under repairWrites. For a one-off receipt, this also reverses the links to the initiating record and removes a Purchase created by that import. A preexisting Purchase stays. Refuses if later changes depend on the repair. Undoing an itemization restores the placeholder, the purchase, any purchase it joined and their links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing a fill from a billing history restores the line's name and keeps automatic Product links off it. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
       destructive: true,
       input: undoRepairWriteInput,
       output: undoRepairWriteResult,
@@ -467,6 +481,25 @@ export const runContract = defineContract(
         runId: runShortcode.optional(),
       }),
       output: repairReceiptResult,
+    }),
+    investigationMailSearch: query({
+      description:
+        "Search Gmail in the current investigation. Use an anchor supplied with the target, or give the candidate reference whose message prints your next exact anchor. Results are evidence, and an empty search does not establish absence.",
+      readPolicy: "strong",
+      openWorld: true,
+      cache: { tags: [] },
+      input: investigationMailSearchInput,
+      output: investigationMailSearchResult,
+    }),
+    investigationMailAcquire: mutation({
+      description:
+        "Retain the exact Gmail original from investigation_mail_search. When this repair started with an unlinked target, set importOrder=true on the verified order receipt to delegate that one original to the Mail writer. A pending result is not a recorded repair.",
+      openWorld: true,
+      input: investigationMailAcquireInput.extend({
+        statusOnly: z.literal(true).optional(),
+      }),
+      output: investigationMailAcquireResult,
+      invalidates: ["runOnly"],
     }),
     repairProducts: query({
       description:
@@ -637,12 +670,13 @@ export const runContract = defineContract(
       exposure: "internal",
       input: z.object({ purchaseId: purchaseShortcode }),
       output: z.object({
-        /** The import that made the whole purchase, undone by undoPrepared. */
+        /** The receipt import that created or linked this purchase. */
         receiptImport: z
           .object({
             operationId: z.string(),
             runId: runShortcode,
-            lineCount: z.number().int().positive(),
+            removesPurchase: z.boolean(),
+            lineCount: z.number().int().nonnegative(),
             totalMinor: z.string(),
           })
           .nullable(),
@@ -660,7 +694,7 @@ export const runContract = defineContract(
         runId: runShortcode,
         operationId: z.string().min(1),
       }),
-      output: z.object({ removed: z.number().int().positive() }),
+      output: z.object({ removed: z.number().int().nonnegative() }),
       invalidates: ["runOnly", "purchase", "product"],
     }),
     commitPrepared: mutation({

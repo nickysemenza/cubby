@@ -1,9 +1,14 @@
 import {
-  PURCHASE_REPAIR_READ_ACTIONS,
+  PRIVATE_REPAIR_READ_ACTIONS,
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
-  PURCHASE_REPAIR_WRITES,
+  PRIVATE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
+import {
+  type ReceiptImportTool,
+  isReceiptImportTool,
+  receiptImportActions,
+} from "@cubby/schemas/purchase-agent-services";
 
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
 import type { Principal } from "~/server/http/authenticate";
@@ -12,60 +17,98 @@ import { recordMcpToolCall } from "~/server/observability/analytics-engine";
 import {
   purchaseRepairReadBinding,
   purchaseRepairWriteBinding,
+  receiptImportBinding,
 } from "./agent-tool-catalog.scope";
 import { withMcpPrincipal } from "./principal-context";
 import { mcpToolSource } from "./tool-binding";
 import { observeToolCall } from "./tools/tool-call-telemetry";
 import {
+  type CompiledTool,
   compiledMcpTools,
   invokePrivateRepair,
+  invokeReceiptImport,
 } from "./tools/tool-registration";
 
 const readSource = mcpToolSource(
   PURCHASE_REPAIR_READ_TOOL,
-  PURCHASE_REPAIR_READ_ACTIONS,
+  PRIVATE_REPAIR_READ_ACTIONS,
 );
-const writeActions = new Set<string>(PURCHASE_REPAIR_WRITES);
-const writeSource = mcpToolSource(PURCHASE_REPAIR_WRITE_TOOL, writeActions);
-const [read] = compiledMcpTools(
+const writeSource = mcpToolSource(
+  PURCHASE_REPAIR_WRITE_TOOL,
+  new Set(PRIVATE_REPAIR_WRITES),
+);
+const [read, write] = compiledMcpTools(
   {
     [PURCHASE_REPAIR_READ_TOOL]: {
       ...readSource,
       load: async () =>
         purchaseRepairReadBinding(await readSource.load(), "transport"),
     },
-  },
-  MCP_TOOL_DECLARATIONS,
-);
-const [write] = compiledMcpTools(
-  {
     [PURCHASE_REPAIR_WRITE_TOOL]: {
       ...writeSource,
-      load: async () => purchaseRepairWriteBinding(await writeSource.load()),
+      load: async () =>
+        purchaseRepairWriteBinding(await writeSource.load(), "transport"),
     },
   },
   MCP_TOOL_DECLARATIONS,
 );
 
+const receiptImportTools = compiledMcpTools(
+  Object.fromEntries(
+    Object.keys(receiptImportActions)
+      .filter(isReceiptImportTool)
+      .map((name) => {
+        const source = mcpToolSource(name, new Set(receiptImportActions[name]));
+        return [
+          name,
+          {
+            ...source,
+            load: async () => receiptImportBinding(name, await source.load()),
+          },
+        ];
+      }),
+  ),
+  MCP_TOOL_DECLARATIONS,
+);
+
+export function callReceiptImport(
+  name: ReceiptImportTool,
+  principal: Principal,
+  args: unknown,
+  signal: AbortSignal,
+  authorizeReceipt: Parameters<
+    typeof invokeReceiptImport
+  >[2]["authorizeReceipt"],
+) {
+  return invokeRepair(
+    receiptImportTools.find((tool) => tool.name === name)!,
+    principal,
+    args,
+    signal,
+    (tool, input, caller) =>
+      invokeReceiptImport(tool, input, { ...caller, authorizeReceipt }),
+  );
+}
+
 export const readRepair = (
   principal: Principal,
   args: unknown,
   signal: AbortSignal,
-) => invokeRepair(read!, PURCHASE_REPAIR_READ_ACTIONS, principal, args, signal);
+) => invokeRepair(read!, principal, args, signal);
 
 /** The Run's writes, through the same writer and checks as standard MCP. */
 export const writeRepair = (
   principal: Principal,
   args: unknown,
   signal: AbortSignal,
-) => invokeRepair(write!, writeActions, principal, args, signal);
+) => invokeRepair(write!, principal, args, signal);
 
 function invokeRepair(
-  tool: NonNullable<typeof read>,
-  actions: ReadonlySet<string>,
+  tool: CompiledTool,
   principal: Principal,
   args: unknown,
   signal: AbortSignal,
+  invoke = invokePrivateRepair,
 ) {
   signal.throwIfAborted();
   const { userId, oauthClientId } = principal.context.actorContext;
@@ -78,7 +121,7 @@ function invokeRepair(
       {
         toolName: tool.name,
         callName:
-          typeof action === "string" && actions.has(action)
+          typeof action === "string" && tool.actionNames.includes(action)
             ? `${tool.name}.${action}`
             : tool.name,
         registeredAtCall: true,
@@ -93,7 +136,7 @@ function invokeRepair(
         },
         entities: () => [],
       },
-      () => invokePrivateRepair(tool, args, { principal, signal }),
+      () => invoke(tool, args, { principal, signal }),
     ),
   );
 }

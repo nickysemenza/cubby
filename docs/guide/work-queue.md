@@ -670,7 +670,14 @@ can link it.
 A member can reverse any of these changes on the Purchase page, under its
 payments, or with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
-of a Run's receipts under `repairWrites`. Undoing an order page restores the
+of a Run's receipts under `repairWrites`.
+
+For a one-off receipt, use the reference on the investigation Run. One undo
+reverses the booking and its links to the initiating record together. It removes
+a Purchase created by the import and keeps a Purchase that already existed.
+If later changes depend on the booking, Cubby leaves it intact.
+
+Undoing an order page restores the
 prior number and link. No repair Run can then write that order's number or
 link to the Purchase again, under any address, by itemizing it or through an
 older proposal, until the member changes the order number to it by hand or

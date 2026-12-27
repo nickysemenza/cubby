@@ -38,6 +38,7 @@ import {
   textPrintsNumber,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
+import { readInvestigationTarget } from "../repo/investigation-target";
 import { billingFillNeverUndone } from "../repo/open-charges";
 import { orderMemoryKey } from "../repo/order-memory";
 import {
@@ -258,6 +259,17 @@ export async function lockRepairTarget(
     byReceipt,
   });
   const { loaded, generation, confirmed } = run;
+  if ("investigation" in loaded.input && loaded.input.investigation) {
+    const current = await readInvestigationTarget(
+      tx,
+      loaded.member,
+      loaded.input.investigation.target,
+    );
+    if (current.purchase !== purchaseShortcode)
+      throw repairUnauthorized(
+        "The investigation target no longer proves this Purchase.",
+      );
+  }
   const isMatched = matched !== undefined && namesNoPurchase(loaded.input);
   const scope = isMatched
     ? eq(purchase.id, matched)

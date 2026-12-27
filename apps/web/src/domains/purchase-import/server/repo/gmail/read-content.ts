@@ -212,7 +212,10 @@ const readableChars = (text: string) =>
  * layout tables, so the raw body overflows tool output caps before its totals.
  */
 export function mailReadContent(
-  content: RetainedMailContent,
+  content: Pick<
+    RetainedMailContent,
+    "snippet" | "bodyText" | "bodyHtml" | "headers"
+  >,
   input: Pick<MailReadInput, "includeHtml" | "byteOffset" | "maxBytes">,
 ): MailReadContent {
   const htmlBytes = content.bodyHtml

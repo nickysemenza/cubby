@@ -16,6 +16,7 @@ import type {
   enqueueBrowserCommandInput,
   enqueueBrowserCommandResult,
   markRunFailedInput,
+  investigationReceiptWorkInput,
   purchaseAgentOperationRef,
   readBrowserCommandInput,
   readBrowserCommandResult,
@@ -129,6 +130,7 @@ export interface RunServices {
     unattended?: boolean;
     /** This repair works from one saved page and opens none. */
     savedPage?: boolean;
+    investigation?: "investigate" | "repair";
   }>;
   canDispatchCoordinator(eventId: string): Promise<boolean>;
   acknowledgeCoordinator(eventId: string): Promise<boolean>;
@@ -150,6 +152,11 @@ export interface RunServices {
   /** The private repair Run's writes, listed in `PURCHASE_REPAIR_WRITES`. */
   writeRepair(
     args: unknown,
+    model: string,
+    signal: AbortSignal,
+  ): Promise<unknown>;
+  receiptWork(
+    input: z.input<typeof investigationReceiptWorkInput>,
     model: string,
     signal: AbortSignal,
   ): Promise<unknown>;
@@ -232,7 +239,10 @@ export interface PurchaseAgentEnvironment {
    * derived from the same compiled catalog the MCP server lists and narrowed
    * to the tools a Run of `purpose` can reach (`agent-tool-catalog.ts`).
    */
-  mcpTools(purpose?: AgentImportRunPurpose): Promise<McpToolDefinition[]>;
+  mcpTools(
+    purpose?: AgentImportRunPurpose,
+    investigation?: "investigate" | "repair",
+  ): Promise<McpToolDefinition[]>;
   /** Workerd harness only: the scripted model peer replacing the Gateway. */
   testModel?: { fetch(request: Request): Promise<Response> };
   /** Harness only: select Responses before serialization; never switch funding models. */

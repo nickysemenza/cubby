@@ -98,11 +98,14 @@ export async function executeRunServiceCall(
       }
       case "readRepair":
       case "writeRepair":
-        return services[method.data](
-          input,
-          z.string().parse(model),
-          abort.signal,
-        );
+      case "receiptWork":
+        return (
+          services[method.data] as (
+            input: unknown,
+            model: string,
+            signal: AbortSignal,
+          ) => Promise<unknown>
+        )(input, z.string().parse(model), abort.signal);
       default:
         // SAFETY: each of these services parses its one argument itself.
         return (services[method.data] as (input: unknown) => Promise<unknown>)(

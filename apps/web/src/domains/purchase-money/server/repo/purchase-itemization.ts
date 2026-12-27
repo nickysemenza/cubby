@@ -370,6 +370,10 @@ const receiptSchema = z.object({
       status: emailStatus.optional(),
       /** The mail's own import wrote this, and linked the mail to it. */
       imported: z.literal(true).optional(),
+      /** A one-off receipt repair settled into a preexisting order, which its
+       * mail can still suggest once the link is withdrawn. `undoImport` takes
+       * the repair back whole, never this itemization alone. */
+      reuseExistingOrder: z.literal(true).optional(),
     })
     .nullable()
     .default(null),
@@ -459,6 +463,9 @@ const receiptSchema = z.object({
 });
 export type ItemizationReceipt = z.output<typeof receiptSchema>;
 
+export const newItemizationRef = () =>
+  `itemization_${crypto.randomUUID().replaceAll("-", "")}`;
+
 const FIELD = "itemization";
 const SUBJECT = "purchaseItemization";
 const subjectOf = (purchaseId: string) => `${SUBJECT}:${purchaseId}`;
@@ -477,6 +484,28 @@ const undoneValue = z.object({
   /** The hold this undo put on the order's evidence, null when it put none. */
   holdDigest: z.string().nullable(),
 });
+
+/** The mark every undone receipt leaves on its Purchase, for a replay to find. */
+export const undoneMark = (
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  value: z.output<typeof undoneValue>,
+) => ({
+  channel: "assignment" as const,
+  subject: subjectOf(purchaseId),
+  slot: FIELD,
+  field: FIELD,
+  kind: "none" as const,
+  value,
+  ...decisionActor(actor),
+});
+
+/** Whether this receipt left {@link undoneMark} on the Purchase. */
+export const receiptUndoneSql = (purchaseId: AnyColumn, receiptRef: SQL) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM ${decision}
+    WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
+      AND ${decision.kind} = ${decisionKind.enum.none} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text
+      AND ${decision.value}->>'receiptRef' = ${receiptRef})`;
 
 /** No member ever took this Purchase's items back. */
 export const itemizationNeverUndone = (purchaseId: AnyColumn | SQL) =>
@@ -644,9 +673,20 @@ const without = <T extends { id: string }>(
 const restorableDigest = (
   graph: ItemizationGraph,
   retired: ReadonlySet<string>,
+  suggestedEmailId?: string,
 ) => {
   const restorable = (part: ItemizationGraph): ItemizationGraph => ({
     ...part,
+    emailLinks: part.emailLinks.filter(
+      (link) =>
+        !suggestedEmailId ||
+        !z
+          .object({
+            emailId: z.literal(suggestedEmailId),
+            kind: z.literal("suggested"),
+          })
+          .safeParse(link).success,
+    ),
     decisions: part.decisions.filter(
       (state) =>
         state.kind !== "release" &&
@@ -998,7 +1038,7 @@ export async function recordItemization(
   const receipt: ItemizationReceipt = {
     ...identity,
     closedQuestions: input.closedQuestions ?? [],
-    receiptRef: `itemization_${crypto.randomUUID().replaceAll("-", "")}`,
+    receiptRef: newItemizationRef(),
     expenseShortcodes: after.expenses.flatMap((line) =>
       created.has(line.id) ? [z.string().parse(line.shortcode)] : [],
     ),
@@ -1036,6 +1076,7 @@ export async function recordItemization(
     beforeDigest: restorableDigest(
       input.addedAllocationId ? unpaid(prior) : prior,
       retired,
+      input.mail?.reuseExistingOrder ? input.mail.emailId : undefined,
     ),
     afterDigest: digestValue(after),
   };
@@ -1190,12 +1231,12 @@ async function holdUndoneEvidence(
  * member's to say again. The links end with the undo, so their order event
  * proves nothing. The mail stays closed only if something else settled it.
  */
-async function askAboutUndoneMail(
+export async function askAboutUndoneMail(
   tx: Database,
   actor: ActorContext,
   mail: NonNullable<ItemizationReceipt["mail"]>,
-  purchaseId: PurchaseId,
-  decided: ItemizationGraph["decisions"],
+  purchaseId: PurchaseId | null,
+  decided: readonly Pick<DecisionState, "subject" | "slot" | "kind">[],
 ) {
   const q = repositoryQueries(tx);
   const id = parseEntityId("email", mail.emailId);
@@ -1242,7 +1283,7 @@ async function askAboutUndoneMail(
     .returning({ id: email.id });
   if (!reopened || !owner?.originalId) return;
   if (!mail.imported) await q.insert(decision).values({ ...question, at });
-  await offerPurchases(tx, owner.originalId, [purchaseId]);
+  if (purchaseId) await offerPurchases(tx, owner.originalId, [purchaseId]);
   await reconcileEmail(tx, id);
 }
 
@@ -1521,15 +1562,10 @@ export async function undoPurchaseItemization(
         value: { undoneReceiptRef: receipt.receiptRef },
         ...by,
       })),
-      {
-        channel: "assignment" as const,
-        subject: subjectOf(purchaseId),
-        slot: FIELD,
-        field: FIELD,
-        kind: "none" as const,
-        value: { receiptRef: receipt.receiptRef, holdDigest },
-        ...by,
-      },
+      undoneMark(actor, purchaseId, {
+        receiptRef: receipt.receiptRef,
+        holdDigest,
+      }),
     ]);
     const emailIds = new Set(
       receipt.decisionsBefore.flatMap(({ subject }) =>
@@ -1544,6 +1580,7 @@ export async function undoPurchaseItemization(
       restorableDigest(
         paidSince ? unpaid(restored) : restored,
         new Set(receipt.retiredExpenseIds),
+        receipt.mail?.reuseExistingOrder ? receipt.mail.emailId : undefined,
       ) !== receipt.beforeDigest
     )
       return constraintViolation(

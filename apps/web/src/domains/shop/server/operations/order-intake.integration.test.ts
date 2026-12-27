@@ -62,13 +62,112 @@ import {
   loadEmailsByPurchaseIds,
 } from "../repo/shop-order-emails";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
+import { intakeShopOrder, reintakeUnlinkedShopifyOrders } from "./order-intake";
 import {
-  intakeShopOrder,
-  reintakeUnlinkedShopifyOrders,
+  relinkUnlinkedShopOrder,
   relinkUnlinkedShopOrdersPage,
-} from "./order-intake";
+} from "./order-relink";
 
 const ctx = withTestDb();
+
+it("relinks only the requested Shop order when its resolved Purchase agrees", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const q = getDb(ctx.db);
+  const storeUnpricedOrder = async (
+    id: string,
+    orderNumber: string,
+    shopifyOrderId: string | null,
+  ) => {
+    const mapped = await mapShopOrder({
+      ...shopOrderFixture(),
+      id,
+      shopify_order_id: shopifyOrderId,
+      order_number: orderNumber,
+      line_items: [],
+      totals: [],
+      permalink_url: `https://shop.example/orders/token-${id}`,
+    });
+    await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      mapped,
+      seller.id,
+    );
+    const [row] = await q
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.shopOrderId, id));
+    return row!;
+  };
+  const order = await storeUnpricedOrder("50101", "SYN-50101", "60101");
+  const sibling = await storeUnpricedOrder("50102", "SYN-50102", null);
+  const bookReceipt = (orderId: string) =>
+    insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      purchaserOverrideId: party.id,
+      orderId,
+      date: "2026-09-01",
+    });
+  const receipt = await bookReceipt("SYN-50101");
+  const otherReceipt = await bookReceipt("SYN-50102");
+  const readLink = async (id: typeof order.id) => {
+    const [row] = await q.select().from(shopOrder).where(eq(shopOrder.id, id));
+    return row!.linkedPurchaseId;
+  };
+
+  expect(
+    await relinkUnlinkedShopOrder(ctx.db, order.id, otherReceipt.id),
+  ).toBeNull();
+  expect(await readLink(order.id)).toBeNull();
+  expect(await readLink(sibling.id)).toBeNull();
+  expect(await relinkUnlinkedShopOrder(ctx.db, order.id, receipt.id)).toBe(
+    receipt.id,
+  );
+  expect(await readLink(order.id)).toBe(receipt.id);
+  expect(await readLink(sibling.id)).toBeNull();
+  expect(
+    await relinkUnlinkedShopOrder(ctx.db, order.id, otherReceipt.id),
+  ).toBeNull();
+  expect(await readLink(order.id)).toBe(receipt.id);
+  expect(await q.select().from(purchase)).toHaveLength(2);
+  expect(await q.select().from(expense)).toHaveLength(0);
+
+  await relinkUnlinkedShopOrdersPage(ctx.db, null);
+  expect(await readLink(sibling.id)).toBe(otherReceipt.id);
+  const aliases = await q
+    .select({
+      purchaseId: entityExternalId.entityId,
+      kind: entityExternalId.kind,
+      value: entityExternalId.externalId,
+    })
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityKind, "purchase"),
+        eq(entityExternalId.source, "shopify"),
+        notDeleted(entityExternalId),
+      ),
+    );
+  expect(aliases).toHaveLength(3);
+  expect(aliases).toEqual(
+    expect.arrayContaining([
+      { purchaseId: receipt.id, kind: "platform_order_id", value: "60101" },
+      {
+        purchaseId: receipt.id,
+        kind: "order_status_token",
+        value: "token-50101",
+      },
+      {
+        purchaseId: otherReceipt.id,
+        kind: "order_status_token",
+        value: "token-50102",
+      },
+    ]),
+  );
+});
 
 it("retries a stored Shopify order once its seller can be distinguished from an unused brand", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor, {
