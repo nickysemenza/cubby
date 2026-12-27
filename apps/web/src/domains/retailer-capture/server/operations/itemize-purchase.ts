@@ -1087,6 +1087,7 @@ async function writeSavedOrder(
     {
       id: purchaseId,
       created: booked.created,
+      orderLink: booked.orderLink,
     },
   );
   return { result, links };
@@ -1142,7 +1143,7 @@ async function holdSavedOrder(
 }
 
 /** Give a booked order the links and photos of its page. The receipt stands
- * whatever becomes of them, and a later visit tries again. */
+ * whatever becomes of them, and the member can ask for them again. */
 async function addSavedLinks(
   db: Database,
   actor: ActorContext,
@@ -1370,7 +1371,7 @@ async function writeItemization(
     settle: typeof settleOrderEvidence;
   },
   /** What settlement found for a page that names no Purchase. */
-  matched?: { id: PurchaseId; created: true | undefined },
+  matched?: { id: PurchaseId } & Pick<BookedOrder, "created" | "orderLink">,
 ): Promise<ItemizePurchaseResult> {
   const checked = await checkRequest(
     tx,
@@ -1668,6 +1669,7 @@ async function writeItemization(
     after,
     joined: parts?.joined ?? null,
     createdPurchase: matched?.created,
+    orderLink: matched?.orderLink,
   });
   if (!receipt)
     return refuse(

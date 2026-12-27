@@ -25,6 +25,8 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 
+import * as orderMemory from "../repo/order-memory";
+import { readUndoableWrites } from "../repo/repair-writes";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import {
   claim,
@@ -158,6 +160,43 @@ describe("itemizing a saved order page that names no purchase", () => {
     (await q().select().from(sourceOrderObservation)).flatMap(
       ({ extraction }) => extraction.browserReviewHold?.detail ?? [],
     );
+  const PAGE = `https://${HOST}/orders/${ORDER}`;
+  const links = () =>
+    q()
+      .select({
+        purchaseId: browserOrderLocator.purchaseId,
+        orderId: browserOrderLocator.orderId,
+        detailUrl: browserOrderLocator.detailUrl,
+        fingerprint: browserOrderLocator.receiptFingerprint,
+      })
+      .from(browserOrderLocator);
+  const FINGERPRINT = `v3:${"a".repeat(64)}`;
+  const linkTo = (purchaseId: typeof purchase.$inferSelect.id) => ({
+    purchaseId,
+    orderId: ORDER,
+    detailUrl: PAGE,
+    fingerprint: FINGERPRINT,
+  });
+  /** Only that the page was seen, which ties the order to nothing. */
+  const UNLINKED = {
+    purchaseId: null,
+    orderId: null,
+    detailUrl: null,
+    fingerprint: FINGERPRINT,
+  };
+  /** Undo every change the member is offered on a purchase, in its order. */
+  const undoAll = async (
+    home: Household,
+    { id, shortcode }: Pick<typeof purchase.$inferSelect, "id" | "shortcode">,
+  ) => {
+    const writes = await readUndoableWrites(
+      ctx.db,
+      home.party.id,
+      parseShortcodeFor("purchase", shortcode),
+    );
+    for (const { receiptRef } of writes) await undoWrite(home, id, receiptRef);
+    return writes.map(({ receiptRef }) => receiptRef);
+  };
   const itemNames = async (id: typeof purchase.$inferSelect.id) =>
     (await lines(id)).map(({ name, cost, basis }) => ({ name, cost, basis }));
 
@@ -189,8 +228,10 @@ describe("itemizing a saved order page that names no purchase", () => {
             replayed: true,
           });
           expect(read).toHaveBeenCalledOnce();
+          expect(await links()).toEqual([linkTo(known.id)]);
 
-          await undoWrite(home, known.id, receiptRef);
+          expect(await undoAll(home, known)).toEqual([receiptRef]);
+          expect(await links()).toEqual([UNLINKED]);
           const undone = await stateOf(known.id);
           expect(undone.expenses).toEqual(before.expenses);
           expect(undone.allocations).toEqual(before.allocations);
@@ -211,8 +252,10 @@ describe("itemizing a saved order page that names no purchase", () => {
         });
         expect(await itemNames(row.id)).toEqual(ITEMS);
         expect((await stateOf()).allocations).toEqual([]);
+        expect(await links()).toEqual([linkTo(row.id)]);
 
-        await undoWrite(home, row.id, receiptRef);
+        expect(await undoAll(home, row)).toEqual([receiptRef]);
+        expect(await links()).toEqual([UNLINKED]);
         expect(await livePurchases()).toBe(0);
         expect((await stateOf(row.id)).expenses).toEqual([]);
         expect(await holds()).toEqual([
@@ -240,6 +283,62 @@ describe("itemizing a saved order page that names no purchase", () => {
       });
     },
   );
+
+  it("keeps the page saved for the order before, and undo restores its link", async () => {
+    const home = await household();
+    const known = await bankPurchase(home, { orderId: ORDER });
+    const older = {
+      orderId: ORDER,
+      purchaseId: null,
+      detailUrl: `https://${HOST}/account/${ORDER}`,
+      verifiedAt: new Date("2026-02-04T00:00:00Z"),
+    };
+    await q()
+      .insert(browserOrderLocator)
+      .values({
+        ...older,
+        ledgerPartyId: home.party.id,
+        vendorId: home.vendor.id,
+        orderKey: `order:${ORDER}`,
+      });
+    const { itemize } = await saved(home);
+    await appliedTo(await itemize());
+    const row = () => q().select().from(browserOrderLocator);
+    expect(await row()).toMatchObject([
+      { ...older, purchaseId: known.id, receiptFingerprint: FINGERPRINT },
+    ]);
+    await undoAll(home, known);
+    expect(await row()).toMatchObject([older]);
+  });
+
+  it("undoes nothing once the order's saved page was changed", async () => {
+    const home = await household();
+    const known = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await saved(home);
+    await appliedTo(await itemize());
+    await q()
+      .update(browserOrderLocator)
+      .set({ detailUrl: `${PAGE}/newer` });
+    const before = [await evidence(), await links()];
+    await expect(undoAll(home, known)).rejects.toThrow("URL changed");
+    expect([await evidence(), await links()]).toEqual(before);
+  });
+
+  it("remembers a booked order whose links could not be added", async () => {
+    const home = await household();
+    const known = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await saved(home);
+    const enriching = vi
+      .spyOn(orderMemory, "readMemberPurchaseByShortcode")
+      .mockRejectedValue(new Error("Synthetic failure"));
+    const result = await itemize();
+    expect(enriching).toHaveBeenCalledOnce();
+    enriching.mockRestore();
+    await appliedTo(result);
+    expect(await links()).toEqual([linkTo(known.id)]);
+    await undoAll(home, known);
+    expect(await links()).toEqual([UNLINKED]);
+  });
 
   it("keeps an order whose one charge no purchase has yet", async () => {
     const home = await household();
@@ -432,15 +531,24 @@ describe("itemizing a saved order page that names no purchase", () => {
     const { receiptRef } = await appliedTo(await first.itemize());
     await first.finish();
     const booked = await stateOf(known.id);
-    const second = await saved(home, { fingerprint: "b".repeat(64) });
+    // Another address of the order leaves the saved one, and its undo, alone.
+    const second = await saved(home, {
+      fingerprint: "b".repeat(64),
+      page: { finalUrl: `https://${HOST}/orders/view/${ORDER}` },
+    });
     expect(await second.itemize()).toMatchObject({
       status: "refused",
       reason: "already_itemized",
     });
     expect(await stateOf(known.id)).toEqual(booked);
     await second.finish();
+    const revisited = `v3:${"b".repeat(64)}`;
+    expect(await links()).toEqual([
+      { ...linkTo(known.id), fingerprint: revisited },
+    ]);
 
-    await undoWrite(home, known.id, receiptRef);
+    expect(await undoAll(home, known)).toEqual([receiptRef]);
+    const unlinked = [{ ...UNLINKED, fingerprint: revisited }];
     const undone = await money();
     for (const [authority, mark] of [
       ["passive", "c"],
@@ -455,6 +563,7 @@ describe("itemizing a saved order page that names no purchase", () => {
         { status: "refused" },
       ]);
       expect(await money()).toEqual(undone);
+      expect(await links()).toEqual(unlinked);
       expect(await holds()).toEqual([
         "Held because its itemization was undone.",
       ]);

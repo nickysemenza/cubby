@@ -67,6 +67,7 @@ import {
 } from "../repo/grants";
 import { addToHeldReceipt } from "../repo/held-receipts";
 import {
+  linkBookedOrder,
   orderMemoryKey,
   readMemberPurchaseByShortcode,
   recordOrderMemory,
@@ -141,8 +142,11 @@ export type BookedOrder = {
   reviewReasons: string[];
   vendor: ClipStoreVendor | null;
   lines: BrowserLineEvidence[];
-  /** Remembered only once the lines are enriched, so a failure tries again. */
+  /** Remembered only once the lines are enriched, so a failure tries again. A
+   * `matched` order is remembered with its booking instead. */
   memory: OrderMemory | null;
+  /** How a `matched` order's saved link changed, for its receipt to undo. */
+  orderLink?: Awaited<ReturnType<typeof linkBookedOrder>>;
   /** A `matched` Purchase that was made just now for this order. */
   created?: true;
 };
@@ -556,7 +560,7 @@ export async function bookSavedOrder(
       purchaseId: target.id,
       purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
       stage: "captured",
-      memory: memory(target.id),
+      orderLink: await linkBookedOrder(tx, member, memory(target.id)),
       ...(!settledOn && { created: true }),
     };
   });

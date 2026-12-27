@@ -1,4 +1,7 @@
-import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
+import {
+  browserRepairUndoRecord,
+  type RunRepairWrite,
+} from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { emailImportOutcome } from "@cubby/schemas/email-fields";
 import {
@@ -377,6 +380,10 @@ const receiptSchema = z.object({
   observationWasLinked: z.boolean(),
   /** The Purchase was made for this order, so an undo removes it again. */
   createdPurchase: z.literal(true).optional(),
+  /** How it changed the order's saved link. `undoRepairWrite` puts it back. */
+  orderLink: browserRepairUndoRecord
+    .pick({ vendorId: true, orderKey: true, before: true, after: true })
+    .optional(),
   /** The order's held copies this write settled, as they stood before it. */
   heldCopies: z
     .array(
@@ -845,7 +852,12 @@ export async function recordItemization(
     | "closedReviews"
     | "joined"
   > &
-    Partial<Pick<ItemizationReceipt, "closedQuestions" | "createdPurchase">> & {
+    Partial<
+      Pick<
+        ItemizationReceipt,
+        "closedQuestions" | "createdPurchase" | "orderLink"
+      >
+    > & {
       purchaseId: PurchaseId;
       heldCopies: readonly {
         copy: Observation;

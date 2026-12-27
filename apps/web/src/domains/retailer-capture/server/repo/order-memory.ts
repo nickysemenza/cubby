@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { groupBy } from "es-toolkit";
+import { groupBy, isEqual } from "es-toolkit";
 
 import {
   normalizeOrderKey,
@@ -250,8 +250,9 @@ export async function locatorsByKey(
 /**
  * Remember what the browser verified about one order: its detail URL (only a
  * verified HTTPS page; signed, tokenized, redirect and tracking links are
- * dropped), the Purchase it converged on, and the receipt fingerprint. An
- * existing detail URL or Purchase is never cleared by a later, emptier read.
+ * dropped), the Purchase it converged on, and the receipt fingerprint. A later
+ * read never clears a Purchase, nor replaces a saved detail URL: only a repair
+ * does that, with a receipt to undo it.
  */
 export async function recordOrderMemory(
   db: Database,
@@ -290,12 +291,46 @@ export async function recordOrderMemory(
       set: {
         orderId: sql`coalesce(excluded."orderId", ${browserOrderLocator.orderId})`,
         purchaseId: sql`coalesce(excluded."purchaseId", ${browserOrderLocator.purchaseId})`,
-        detailUrl: sql`coalesce(excluded."detailUrl", ${browserOrderLocator.detailUrl})`,
-        verifiedAt: sql`coalesce(excluded."verifiedAt", ${browserOrderLocator.verifiedAt})`,
+        detailUrl: sql`coalesce(${browserOrderLocator.detailUrl}, excluded."detailUrl")`,
+        verifiedAt: sql`coalesce(${browserOrderLocator.verifiedAt}, excluded."verifiedAt")`,
         receiptFingerprint: sql`coalesce(excluded."receiptFingerprint", ${browserOrderLocator.receiptFingerprint})`,
         updatedAt: now,
       },
     });
+}
+
+const linkFields = (row: OrderLocatorRow | undefined) => ({
+  locatorDetailUrl: row?.detailUrl ?? null,
+  locatorVerifiedAt: row?.verifiedAt?.toISOString() ?? null,
+  locatorPurchaseId: row?.purchaseId ?? null,
+  locatorOrderId: row?.orderId ?? null,
+});
+
+/**
+ * {@link recordOrderMemory} for an order that is being itemized, with what the
+ * itemization's undo has to put back. Nothing when the link already stood. The
+ * caller holds the money lock.
+ */
+export async function linkBookedOrder(
+  tx: Database,
+  member: CaptureMember,
+  input: Parameters<typeof recordOrderMemory>[2],
+) {
+  const { vendorId, orderKey } = input;
+  const read = async () =>
+    (await locatorsByKey(tx, member, [vendorId], [orderKey]))[0];
+  const prior = await read();
+  const before = linkFields(prior);
+  await recordOrderMemory(tx, member, input);
+  const after = linkFields(await read());
+  return isEqual(before, after)
+    ? undefined
+    : {
+        vendorId,
+        orderKey,
+        before: { ...before, locatorExisted: prior !== undefined },
+        after,
+      };
 }
 
 // Check again under the action savepoint. A saved number is evidence

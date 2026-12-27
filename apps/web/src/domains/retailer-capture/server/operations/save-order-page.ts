@@ -54,6 +54,7 @@ import {
   type RepairWrite,
 } from "../repo/repair-writes";
 import {
+  restoreOrderLocatorInTx,
   undoProductCoverInTx,
   undoPurchaseMetadataInTx,
 } from "./browser-repair";
@@ -353,16 +354,27 @@ export async function undoRepairWrite(
       const itemization = (await readItemizations(locked, purchaseId)).find(
         ({ undone, receipt }) => !undone && receipt.receiptRef === receiptRef,
       );
-      if (itemization)
+      if (itemization) {
+        const { purchaseBefore, orderLink } = itemization.receipt;
         await refuseUnderLaterReceipt(
           locked,
           target,
           {
-            before: { orderId: itemization.receipt.purchaseBefore.orderId },
-            after: { orderId: target.orderId },
+            // Without its vendor, which may be a sibling of the purchase's.
+            orderKey: orderLink?.orderKey,
+            before: { orderId: purchaseBefore.orderId },
+            after: {
+              orderId: target.orderId,
+              locatorVerifiedAt: orderLink?.after?.locatorVerifiedAt,
+            },
           },
           receiptRef,
         );
+        if (orderLink)
+          await withTransaction(locked, (tx) =>
+            restoreOrderLocatorInTx(tx, ledgerPartyId, orderLink),
+          );
+      }
       return undoPurchaseItemization(locked, actor, { purchaseId, receiptRef });
     }
     const [found] = await findRepairWrites(locked, { purchaseId, receiptRef });

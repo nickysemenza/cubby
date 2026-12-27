@@ -3897,10 +3897,13 @@ export async function undoBrowserRepairProposal(
   });
 }
 
-async function restoreOrderLocatorInTx(
+export async function restoreOrderLocatorInTx(
   tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
   ledgerPartyId: LedgerPartyId,
-  undo: BrowserRepairUndoRecord,
+  undo: Pick<
+    BrowserRepairUndoRecord,
+    "vendorId" | "orderKey" | "before" | "after"
+  >,
 ) {
   if (!undo.vendorId || !undo.orderKey) return;
   const where = and(
