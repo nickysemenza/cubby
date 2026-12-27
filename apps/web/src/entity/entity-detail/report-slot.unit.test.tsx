@@ -445,6 +445,67 @@ describe("EntityReportSlot records", () => {
     expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
   });
 
+  it("links grouped event references and keeps raw diagnostics verbatim", async () => {
+    const suffix = `${"a".repeat(64)}:0123456789abcdef`;
+    const eventText = `12:21:00 PM · commit:EXP-4K7M:${suffix}\n12:22:00 PM · commit:EXP-4K7N:${suffix}`;
+    const diagnostic = '{\n  "record": "EXP-4K7M"\n}';
+    for (const [id, title] of [
+      ["EXP-4K7M", "Test paint"],
+      ["EXP-4K7N", "Test primer"],
+    ] as const) {
+      harness.queryClient.setQueryData(
+        referenceTitleQueryOptions("expense", id).queryKey,
+        (): ReferenceTitle => ({
+          title,
+          emoji: null,
+          qualifier: null,
+          fact: null,
+        }),
+      );
+    }
+    answer = () => ({
+      blocks: [
+        {
+          kind: "records",
+          presentation: "timeline",
+          empty: "",
+          rows: [
+            {
+              ...row("event", "Commit"),
+              trailing: "×2",
+              detail: { label: "2 events", text: eventText },
+            },
+            {
+              ...row("failure", "Failed commit"),
+              detail: { label: "Diagnostics", text: diagnostic },
+            },
+          ],
+        },
+      ],
+    });
+    const { container } = render(
+      <EntityReportSlot slot="run.import-timeline" id={RUN_ID} />,
+      { wrapper: harness.wrapper },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "2 events" }));
+    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+
+    const paint = await screen.findByRole("link", { name: "Test paint" });
+    const primer = screen.getByRole("link", { name: "Test primer" });
+    expect(paint).toHaveAttribute("href", "/finance/expenses/EXP-4K7M");
+    expect(primer).toHaveAttribute("href", "/finance/expenses/EXP-4K7N");
+    const events = paint.closest("pre");
+    expect(events).toHaveAttribute("title", eventText);
+    expect(events?.textContent).toBe(
+      `12:21:00 PM · commit:Test paint:${suffix}\n12:22:00 PM · commit:Test primer:${suffix}`,
+    );
+    const raw = [...container.querySelectorAll("pre")].find(
+      (block) => block.textContent === diagnostic,
+    );
+    expect(raw).toBeVisible();
+    expect(raw?.querySelector("a")).toBeNull();
+  });
+
   it("draws a table with column headings, row links and a truncation notice", async () => {
     answer = () => ({
       blocks: [
