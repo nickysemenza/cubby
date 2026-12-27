@@ -3,7 +3,7 @@ import type {
   ProjectReportPhase,
 } from "@cubby/schemas/project-report";
 
-import { formatCount } from "~/lib/number-format";
+import { formatUnits } from "~/lib/number-format";
 
 import { designBuildPrice, withoutPlanning } from "./report-figures";
 import { money, roundedMoney, roundedRange } from "./report-parts";
@@ -89,7 +89,7 @@ function hiredPhases(phases: readonly PricedPhase[]) {
 function hourly(report: ProjectReportOut, saved: number) {
   const labor = report.outline?.content.labor;
   if (!labor || labor.hoursLow <= 0 || saved <= 0) return null;
-  return `You worked an estimated ${formatCount(labor.hoursLow)} to ${formatCount(labor.hoursHigh)} hours. The difference works out to about ${roundedMoney(saved / labor.hoursHigh)} to ${roundedMoney(saved / labor.hoursLow)} for each hour.`;
+  return `You worked an estimated ${formatUnits(labor.hoursLow)} to ${formatUnits(labor.hoursHigh)} hours. The difference works out to about ${roundedMoney(saved / labor.hoursHigh)} to ${roundedMoney(saved / labor.hoursLow)} for each hour.`;
 }
 
 /**

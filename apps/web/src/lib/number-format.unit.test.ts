@@ -4,6 +4,7 @@ import {
   formatCompactCount,
   formatCompactCurrency,
   formatCount,
+  formatUnits,
   formatCurrency,
   formatCurrencyRange,
   formatDecimal,
@@ -74,6 +75,18 @@ describe("formatCurrency", () => {
       const quantum = Number(`1e-${digits}`);
       expect(formatCurrency(quantum, digits)).not.toContain("<");
     }
+  });
+});
+
+describe("formatUnits", () => {
+  it("keeps part of a unit and prints whole ones plainly", () => {
+    expect([1.5, 0.9, 2, 1234].map(formatUnits)).toEqual([
+      "1.5",
+      "0.9",
+      "2",
+      "1,234",
+    ]);
+    expect(formatUnits(0.1 + 0.2)).toBe("0.3");
   });
 });
 

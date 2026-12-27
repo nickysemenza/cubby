@@ -160,7 +160,11 @@ struct ReceiveExpenseSheet: View {
     private func arrivalSection(_ snapshot: ReceivingSnapshot) -> some View {
         Section {
             LabeledContent(snapshot.productName) {
-                Text(snapshot.stock.isEmpty ? "Not stocked" : "\(ValueFormat.count(model.ownUnits)) on hand")
+                Text(
+                    snapshot.stock.isEmpty
+                        ? "Not stocked"
+                        : "\(ValueFormat.count(model.ownUnits, maxFractionDigits: 3)) on hand"
+                )
             }
             ForEach(snapshot.stock) { stock in
                 LabeledContent(

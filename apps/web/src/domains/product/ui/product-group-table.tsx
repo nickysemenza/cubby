@@ -33,7 +33,7 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency, formatUnits } from "~/lib/number-format";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   StaticTable,
@@ -432,7 +432,7 @@ export function ProductGroupSection({
         cellClassName: "py-2 text-sm whitespace-nowrap",
         cell: (member) =>
           member.onHandUnits !== null ? (
-            formatCount(member.onHandUnits)
+            formatUnits(member.onHandUnits)
           ) : (
             <NoneValue />
           ),
@@ -587,7 +587,7 @@ export function ProductGroupSection({
                     On hand:{" "}
                     <span className="font-mono text-foreground">
                       {member.onHandUnits !== null
-                        ? formatCount(member.onHandUnits)
+                        ? formatUnits(member.onHandUnits)
                         : "—"}
                     </span>
                   </span>

@@ -14,7 +14,7 @@ import { OrderScopePicker } from "~/entity/components/order-scope-picker";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatUnits } from "~/lib/number-format";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { EmailIcon } from "~/ui/icons/email.gen";
@@ -176,7 +176,7 @@ function ArrivalDetails({
       ? arrival.items
           .map((item) =>
             item.quantity && item.quantity > 1
-              ? `${item.name} ×${formatCount(item.quantity)}`
+              ? `${item.name} ×${formatUnits(item.quantity)}`
               : item.name,
           )
           .join(", ")

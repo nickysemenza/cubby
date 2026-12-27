@@ -228,6 +228,9 @@ export function formatCount(value: number, decimals = 0): string {
   return frac ? `${sign}${grouped}.${frac}` : `${sign}${grouped}`;
 }
 
+/** Units of something, which may be part used: "1.5" spools, never "2". */
+export const formatUnits = (value: number): string => formatCount(value, 3);
+
 /** Keep small serving sizes legible without exposing USDA float noise. */
 export function formatServingSize(
   value: number,
