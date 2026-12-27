@@ -6,6 +6,10 @@ import {
   type DetailSummarySlot,
 } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
+import type {
+  EntityReportOut,
+  ReportRecordRow,
+} from "@cubby/schemas/entity-report";
 import {
   type QueryClient,
   useQuery,
@@ -26,6 +30,7 @@ import {
   useRecordNeedsYou,
 } from "~/entity/machinery/record-needs-you";
 import { entityMetadata } from "~/entity/metadata";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -47,9 +52,10 @@ import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { SummarySlotBody } from "./detail-summary";
-import { fieldRecorded } from "./entity-record-fields";
+import { fieldRecorded, publishedValue } from "./entity-record-fields";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
 import { connectionsPreviewOptions } from "./record-relations";
+import { ReportTimeDisplay } from "./records-ledger";
 
 type Field = EntityFieldModel["fields"][number];
 type SlotOf<Kind extends DetailSummarySlot["kind"]> = Extract<
@@ -153,6 +159,13 @@ function cellAnchor<E extends GenericDetailEntity>(
   const sections = webSections(queryClient, entity);
   switch (slot.kind) {
     case "fields":
+      if (entity === "product" && slot.fields.includes("owners"))
+        return "ownership";
+      if (entity === "product" && slot.fields.includes("unitPrice"))
+        return sections.find(
+          (section) =>
+            section.kind === "relation" && section.relation === "purchases",
+        )?.id;
       return (
         sections.find(
           (section) =>
@@ -174,6 +187,7 @@ function cellAnchor<E extends GenericDetailEntity>(
     case "chart":
       return "relations";
     case "report": {
+      if (slot.slot === "product.stock-summary") return "stocked-at";
       const section = sections.find(
         (candidate) =>
           candidate.kind === "slot" &&
@@ -196,42 +210,25 @@ function useGlanceReport(id: string, slots: SlotOf<"report">["slot"][]) {
   });
 }
 
-/**
- * Extract clean figure & context from a product.stock-summary report so the
- * "On hand" stat never prints a location path ("Home › Cedar Pantry") as the
- * quantity figure.
- */
-function readProductStockSummary(
-  blocks: readonly { kind: string; [key: string]: unknown }[],
-) {
-  let units: number | null | undefined;
-  let placementPath: string | null = null;
-  let isService = false;
+/** What a product.stock-summary report says: how many, and where. */
+function readProductStockSummary(blocks: EntityReportOut["blocks"]) {
+  let units: number | null = null;
+  let isService = true;
+  let places: ReportRecordRow[] = [];
+  let placeCount = 0;
   for (const block of blocks) {
-    if (block.kind === "stats" && Array.isArray(block.figures)) {
-      const unitsFig = block.figures.find(
-        (fig: { label?: unknown }) =>
-          typeof fig.label === "string" &&
-          fig.label.toLocaleLowerCase().includes("on hand"),
-      );
-      if (unitsFig && "value" in unitsFig) {
-        units = typeof unitsFig.value === "number" ? unitsFig.value : null;
-      }
-    } else if (block.kind === "note" && typeof block.text === "string") {
-      if (block.text.toLocaleLowerCase().includes("service")) {
-        isService = true;
-      } else if (
-        !block.text.toLocaleLowerCase().includes("approximate") &&
-        placementPath === null
-      ) {
-        placementPath = block.text;
-      }
+    if (block.kind === "stats") {
+      isService = false;
+      units = block.figures[0]?.value ?? null;
+    } else if (block.kind === "records") {
+      places = block.rows;
+      placeCount = block.totalCount ?? block.rows.length;
     }
   }
-  return { units, placementPath, isService };
+  return { units, place: places[0], placeCount, isService };
 }
 
-function ReportFigure({
+export function ReportFigure({
   id,
   slot,
   slots,
@@ -245,17 +242,63 @@ function ReportFigure({
   const query = useGlanceReport(id, slots);
   const entry = query.data?.reports.find((entry) => entry.slot === slot.slot);
   const report = entry?.report;
+  if (slot.slot === "product.sellers" && report && part === "context") {
+    const block = report.blocks.find((item) => item.kind === "records");
+    const seller = block?.rows[0];
+    const order = report.blocks
+      .flatMap((item) => (item.kind === "records" ? item.rows : []))
+      .find((row) => row.entity === "purchase");
+    if (seller?.id)
+      return (
+        <span className="inline-flex flex-wrap items-center gap-x-1.5">
+          <EntityRefLink
+            entity="vendor"
+            id={seller.id}
+            name={seller.title}
+            displayImage={
+              seller.imageUrl ? { url: seller.imageUrl } : undefined
+            }
+          />
+          {order?.id ? (
+            <EntityRefLink
+              entity="purchase"
+              id={order.id}
+              name={order.title}
+              displayImage={
+                order.imageUrl ? { url: order.imageUrl } : undefined
+              }
+            />
+          ) : null}
+          {seller.time ? (
+            <span>
+              Last bought <ReportTimeDisplay time={seller.time} />
+            </span>
+          ) : null}
+        </span>
+      );
+  }
   if (slot.slot === "product.stock-summary" && report) {
     const stock = readProductStockSummary(report.blocks);
-    if (part === "context") {
-      return stock.units != null && stock.placementPath
-        ? stock.placementPath
-        : null;
-    }
+    const place = stock.place?.id ? (
+      <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+        <EntityRefLink
+          entity="location"
+          id={stock.place.id}
+          name={stock.place.title}
+          displayImage={
+            stock.place.imageUrl ? { url: stock.place.imageUrl } : undefined
+          }
+        />
+        {stock.place.lines?.[0]?.text ? (
+          <span>in {stock.place.lines[0].text}</span>
+        ) : null}
+        {stock.placeCount > 1 ? `+${stock.placeCount - 1} more` : null}
+      </span>
+    ) : null;
+    if (part === "context") return stock.units != null ? place : null;
     if (stock.isService) return "Service";
     if (stock.units != null) return formatCount(stock.units);
-    if (stock.placementPath) return stock.placementPath;
-    return "0";
+    return place ?? "0";
   }
   if (part === "context") return report?.context ?? null;
   if (query.isPending) return <Skeleton className="h-5 w-14" />;
@@ -282,7 +325,7 @@ function ProductStockLabel({
   )?.report;
   if (!report) return <>{fallback}</>;
   const stock = readProductStockSummary(report.blocks);
-  if (stock.units == null && !stock.isService && stock.placementPath) {
+  if (stock.units == null && !stock.isService && stock.place) {
     return <>Location</>;
   }
   return <>{fallback}</>;
@@ -341,7 +384,7 @@ function useGlanceRecords(
   };
 }
 
-function RecordsFigure({
+export function RecordsFigure({
   entity,
   id,
   slot,
@@ -360,11 +403,24 @@ function RecordsFigure({
     ) : (
       formatCount(total)
     );
-  const names =
-    query.data?.items.slice(0, 2).map((item) => item.target.label) ?? [];
-  if (names.length === 0) return null;
-  const more = total - names.length;
-  return `${names.join(" · ")}${more > 0 ? ` · +${formatCount(more)}` : ""}`;
+  const records = query.data?.items.slice(0, 2) ?? [];
+  if (!records.length) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {records.map(({ target }) => (
+        <EntityRefLink
+          key={target.entityId}
+          entity={target.entityKind}
+          id={target.entityId}
+          name={target.label}
+          displayImage={target.image}
+        />
+      ))}
+      {total > records.length
+        ? `+${formatCount(total - records.length)}`
+        : null}
+    </span>
+  );
 }
 
 function useGlanceSpend(
@@ -607,14 +663,25 @@ export function RecordGlance<E extends GenericDetailEntity>({
               render(record as never, queryClient)
             : null;
           if (rendered?.hidden) return [];
-          const value = rendered
+          const drawn = rendered
             ? rendered.value
             : field
               ? renderDetailFieldValue(queryClient, entity, record, field)
               : null;
-          if (value == null || value === "" || value === "Not recorded") {
-            return [];
-          }
+          const empty =
+            drawn == null || drawn === "" || drawn === "Not recorded";
+          const Editor = field
+            ? getEntityWebPlugin(entity)?.fieldEditors?.[field.key]
+            : undefined;
+          if (empty && !Editor) return [];
+          const value =
+            field && Editor ? (
+              <Editor id={record.id} current={publishedValue(record, field)}>
+                {empty ? (field.display.emptyLabel ?? "Not recorded") : drawn}
+              </Editor>
+            ) : (
+              drawn
+            );
           const isNumericFigure =
             field?.kind === "number" || field?.display.format === "currency";
           return [
@@ -735,12 +802,13 @@ export function RecordGlance<E extends GenericDetailEntity>({
     },
   );
   if (items.length === 0) return null;
-  const lead = items.slice(0, GLANCE_LEAD);
+  const leadCount = entity === "product" ? 4 : GLANCE_LEAD;
+  const lead = items.slice(0, leadCount);
   // A row of counts has no primary metric. Keep example names in the expanded view.
   const countsOnly = slots
     .slice(0, GLANCE_LEAD)
     .every((slot) => slot.kind === "records");
-  const more = countsOnly ? items : items.slice(GLANCE_LEAD);
+  const more = countsOnly ? items : items.slice(leadCount);
   return (
     <section
       aria-label="Key figures"

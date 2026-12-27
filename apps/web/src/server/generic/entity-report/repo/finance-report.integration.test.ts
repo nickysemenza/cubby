@@ -335,6 +335,7 @@ describe("finance entity reports", () => {
       },
     ]);
     expect(records(blocks)?.verbs?.map((verb) => verb.id)).toEqual([
+      "assignLinePerson",
       "linkExpenses",
       "linkProducts",
     ]);

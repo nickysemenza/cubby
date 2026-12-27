@@ -41,8 +41,6 @@ export const plugin = defineEntityWebPlugin("project")({
     schedule: projectList("schedule"),
     analytics: projectList("analytics"),
   },
-  detailSummaryCover: true,
-  detailSummaryAction: "Report",
   detailSummary: lazy(() =>
     named(import("./project-summary"), "ProjectSummary"),
   ),

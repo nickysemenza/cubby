@@ -838,8 +838,36 @@ describe("inventory ownership mutations", () => {
         filters: { ids: allIds },
         pagination: { pageIndex: 0, pageSize: 10 },
       },
-      ["id", "sourcePurchaseId"],
+      ["id", "sourcePurchaseId", "ownerLedgerPartyId"],
     );
+    for (const id of [sparseCode, multiCode]) {
+      const expected = {
+        current: { assignment: { kind: "inherit" } },
+        result: {
+          kind: "cached",
+          decision: {
+            outcome:
+              id === sparseCode
+                ? { kind: "value", value: owner.output.id }
+                : { kind: "empty", reason: "unset" },
+          },
+        },
+      };
+      const row = selected.items.find((item) => item.id === id);
+      expect(fieldEnvelopeFor(row!, "ownerLedgerPartyId")).toMatchObject(
+        expected,
+      );
+      const read = await executeEntity(context(), {
+        action: "get",
+        entity: "inventory",
+        id,
+        missing: "error",
+      });
+      expect(
+        entityFieldEnvelopeSchemas.inventory.detail.parse(read.item).fields
+          .ownerLedgerPartyId,
+      ).toMatchObject(expected);
+    }
     const byId = new Map(
       selected.items.map((row) => [
         row.id,

@@ -10,14 +10,14 @@ export interface FullRecordBridgeItem {
   count?: number;
 }
 
-/** The shared Summary and its optional domain content receive the same record. */
-export interface EntitySummaryProps<E extends GenericDetailEntity> {
+/** Domain content receives the same record as the overview. */
+interface EntitySummaryProps<E extends GenericDetailEntity> {
   entity: E;
   record: DetailRecordOf<E>;
   layout: DetailSummaryLayout;
-  /** Switch directly to Full Record, optionally jumping to a specific band/tab id. */
+  /** Jump to another section on this record. */
   onOpenFullRecord: (sectionId?: string) => void;
-  /** Counted Full Record sections for the bottom "In Full Record" bridge footer. */
+  /** Related sections and their known counts. */
   fullRecordLinks: readonly FullRecordBridgeItem[];
 }
 

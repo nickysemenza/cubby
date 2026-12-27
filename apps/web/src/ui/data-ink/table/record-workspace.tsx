@@ -16,12 +16,6 @@ import {
 } from "~/lib/hooks/use-overflow-fade";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "~/ui/primitives/dropdown-menu";
 import { Kbd } from "~/ui/primitives/kbd";
 
 import { SectionIndexRegistryContext } from "./detail-section-state";
@@ -294,6 +288,7 @@ function tabForHash(
 ): string | null {
   const id = hash.replace(/^#/u, "");
   if (!id) return null;
+  if (id === OVERVIEW) return OVERVIEW;
   if (id === ACTIVITY) return ACTIVITY;
   const tabMatch = tabbed.find(
     (section) => section.id === id || section.anchor === id,
@@ -311,6 +306,30 @@ interface DossierTab {
   label: string;
   count?: number;
   secondary?: boolean;
+}
+
+function longSections(
+  sections: readonly IndexedSection[],
+  sectionStates: ReturnType<typeof useIndexedSections>["sectionStates"],
+  hasActivity: boolean,
+) {
+  // Overview, Activity and All count toward the five-tab limit. Keep
+  // additional lists in the document so links and browser find still work.
+  return sections
+    .filter((section) => {
+      const count =
+        section.count ??
+        sectionStates.get(section.id)?.count ??
+        section.knownCount;
+      return (
+        section.mountWhenVisible ||
+        (!section.bare &&
+          !section.overview &&
+          !section.empty &&
+          (count ?? 0) > 5)
+      );
+    })
+    .slice(0, hasActivity ? 2 : 3);
 }
 
 function dossierTabs(
@@ -338,31 +357,8 @@ function dossierTabs(
     { id: OVERVIEW, label: "Overview", secondary: !!primary },
     ...others.map(tabFor),
     ...(hasActivity ? [{ id: ACTIVITY, label: "Activity" }] : []),
-    { id: ALL, label: desktop ? "Full Record" : "All" },
+    { id: ALL, label: desktop ? "All sections" : "All" },
   ];
-}
-
-/** Tabs that always keep their place in the strip, whatever their count. */
-const LEADING_TABS = 2;
-
-/**
- * Secondary tabs and empty bands past the first two
- * fold into More, except for the open tab, so a fragment or a programmatic
- * switch to an empty band still shows where the reader is. All stays last.
- */
-function foldTabs(tabs: readonly DossierTab[], active: string) {
-  const strip: DossierTab[] = [];
-  const folded: DossierTab[] = [];
-  tabs.forEach((tab, index) => {
-    if (
-      (tab.secondary || (index >= LEADING_TABS && tab.count === 0)) &&
-      tab.id !== active
-    )
-      folded.push(tab);
-    else strip.push(tab);
-  });
-  const all = strip.at(-1)?.id === ALL ? strip.pop() : undefined;
-  return { strip, folded, all };
 }
 
 function TabCount({ count }: { count: number | undefined }) {
@@ -377,8 +373,7 @@ function TabCount({ count }: { count: number | undefined }) {
 /**
  * Counted tabs over the dossier's bands: Overview (figures, Needs you and the
  * fact bands), one tab per declared band with its live count, Activity, and
- * All — the whole stacked dossier, so ⌘F reaches every band. Empty band tabs
- * past the first two wait under More. Switching is instant and keeps every
+ * All — the whole stacked dossier, so ⌘F reaches every band. Switching keeps every
  * band mounted, so counts stay live.
  */
 function DossierTabs({
@@ -442,7 +437,6 @@ function DossierTabs({
     }
   }, [active]);
   useOverflowFade(navRef);
-  const { strip, folded, all } = foldTabs(tabs, active);
   const tabButton = (tab: DossierTab) => (
     <button
       key={tab.id}
@@ -464,36 +458,8 @@ function DossierTabs({
       className="flex min-w-0"
     >
       <div ref={navRef} className={cn("record-tabs", OVERFLOW_FADE_X)}>
-        {strip.map(tabButton)}
-        {all ? tabButton(all) : null}
+        {tabs.map(tabButton)}
       </div>
-      {folded.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            data-dossier-more=""
-            aria-label={`More sections, ${formatCount(folded.length)} more`}
-            className="record-tab"
-          >
-            More
-            <span aria-hidden className="record-tab-caret">
-              ▾
-            </span>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-44">
-            {folded.map((tab) => (
-              <DropdownMenuItem
-                key={tab.id}
-                data-dossier-folded-tab={tab.id}
-                onClick={() => onSelect(tab.id)}
-                className="justify-between gap-4 text-sm"
-              >
-                {tab.label}
-                <TabCount count={tab.count} />
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
     </nav>
   );
 }
@@ -512,7 +478,6 @@ function DossierTabs({
  */
 export function RecordWorkspace({
   primarySection,
-  onOpenSummary,
   title,
   compact,
   figures,
@@ -528,7 +493,6 @@ export function RecordWorkspace({
   footer,
 }: {
   primarySection?: string;
-  onOpenSummary?: () => void;
   /** The identity row: breadcrumb, cover, title, badges and commands. */
   title?: ReactNode;
   /** The record's cover, title and state on the sticky line. */
@@ -573,25 +537,30 @@ export function RecordWorkspace({
   const titleGone = useTitleGone(titleRef, keys && !hosted);
   const bands = [...leadingSections, ...facts, ...sections];
   const current = bands.find((section) => section.id === activeId)?.title;
-  // Untitled and primary domain slot bands stay on Overview; relation and
-  // secondary bands get counted tabs.
-  const tabbed = sections.filter(
-    (section) => !section.bare && !section.overview,
-  );
+  const tabbed = longSections(sections, sectionStates, activity != null);
   const overviewBands = [
     ...leadingSections,
     ...facts,
-    ...sections.filter((section) => section.bare || section.overview),
+    ...sections.filter((section) => !tabbed.includes(section)),
   ];
-  const bandKey = bands
-    .map((section) => `${section.id}:${section.anchor ?? ""}`)
+  const bandKey = [...overviewBands, ...tabbed]
+    .map(
+      (section) =>
+        `${section.id}:${section.anchor ?? ""}:${tabbed.includes(section) ? "tab" : "overview"}`,
+    )
     .join(",");
   const primary =
     fine && tabs
       ? tabbed.find((section) => section.id === primarySection)
       : undefined;
   const [selectedTab, setTab] = useState<string | null>(null);
-  const tab = selectedTab ?? primary?.id ?? OVERVIEW;
+  const tab =
+    selectedTab &&
+    (selectedTab === ALL ||
+      selectedTab === ACTIVITY ||
+      tabbed.some(({ id }) => id === selectedTab))
+      ? selectedTab
+      : (primary?.id ?? OVERVIEW);
   useEffect(() => {
     if (!tabs) return;
     const sync = () => {
@@ -609,9 +578,13 @@ export function RecordWorkspace({
     if (!tabs) return;
     const id = window.location.hash.replace(/^#/u, "");
     if (!id) return;
+    if (id === OVERVIEW) {
+      titleRef.current?.scrollIntoView({ block: "start" });
+      return;
+    }
     const frame = requestAnimationFrame(() => focusTarget(id));
     return () => cancelAnimationFrame(frame);
-  }, [tabs, tab, focusTarget]);
+  }, [tabs, tab, focusTarget, bandKey]);
   const tabList = tabs
     ? dossierTabs(tabbed, primary, sectionStates, activity != null, fine)
     : [];
@@ -675,17 +648,6 @@ export function RecordWorkspace({
             {tabs ? (
               <div className="record-tabs-slot">
                 <DossierTabs tabs={tabList} active={tab} onSelect={setTab} />
-                {fine && onOpenSummary ? (
-                  <button
-                    type="button"
-                    className="record-tab"
-                    aria-keyshortcuts="V"
-                    title="Open summary (V)"
-                    onClick={onOpenSummary}
-                  >
-                    Summary
-                  </button>
-                ) : null}
               </div>
             ) : null}
             {figures != null && overviewShown ? (

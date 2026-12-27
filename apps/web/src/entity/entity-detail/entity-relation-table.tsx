@@ -526,7 +526,7 @@ function LiveEntityRelationTable({
   const [includeDescendants, setIncludeDescendants] = useState(false);
   const canIncludeDescendants = fillViewport && plan.subtree !== null;
   const subtree = canIncludeDescendants && includeDescendants;
-  const inspectRows = fillViewport && isBrowserRoutedEntity(target);
+  const inspectRows = isBrowserRoutedEntity(target);
   const queryClient = useQueryClient();
   useEntityMetadata(target);
   const readProjection = useMemo(() => relationReadProjection(plan), [plan]);

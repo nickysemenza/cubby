@@ -8,6 +8,7 @@ import { productArtistRefOut } from "@cubby/schemas/product-read-fields";
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
 
+import { ProductOwnerEditor } from "~/domains/inventory/ui/product-owner-editor";
 import {
   collectionAction,
   detailSlot,
@@ -167,6 +168,25 @@ function useLinkArtistsAction(): EntityActionHandles {
   };
 
   return {
+    availability: ({ rows }: EntityActionResolutionContext) => {
+      const row = singleRow(rows);
+      if (!row) return { status: "hidden" };
+      const feature =
+        productDetailOut.shape.fields.shape.categoryFeature.safeParse(
+          "fields" in row &&
+            row.fields &&
+            typeof row.fields === "object" &&
+            "categoryFeature" in row.fields
+            ? row.fields.categoryFeature
+            : undefined,
+        );
+      return (feature.success && fieldValueOf(feature.data) === "music") ||
+        ("linkedArtists" in row &&
+          Array.isArray(row.linkedArtists) &&
+          row.linkedArtists.length > 0)
+        ? { status: "available" }
+        : { status: "hidden" };
+    },
     run: async (rows) => {
       const row = singleRow(rows);
       return { success: row !== undefined && stage(row) };
@@ -285,11 +305,16 @@ function useDiscardProductAction(): EntityActionHandles {
   };
 }
 
+function hasFoodDetails(product: z.infer<typeof productDetailOut>) {
+  return (
+    fieldValueOf(product.fields.categoryFeature) === "food" ||
+    !!product.ingredient ||
+    !!product.labelNutrition ||
+    !!fieldValueOf(product.fields.food)
+  );
+}
+
 export const plugin = defineEntityWebPlugin("product")({
-  detailSummary: lazy(() =>
-    named(import("./product-group-table"), "ProductGroupSlot"),
-  ),
-  detailSummaryAppended: true,
   detailSlots: {
     "product-group": detailSlot(() =>
       named(import("./product-group-table"), "ProductGroupSlot"),
@@ -297,9 +322,13 @@ export const plugin = defineEntityWebPlugin("product")({
     ownership: detailSlot(() =>
       named(import("./product-runs"), "ProductOwnershipEvidence"),
     ),
-    nutrition: detailSlot(() => named(import("./slots"), "ProductNutrition")),
-    "unit-mappings": detailSlot(() =>
-      named(import("./slots"), "ProductUnitMappings"),
+    nutrition: detailSlot(
+      () => named(import("./slots"), "ProductNutrition"),
+      hasFoodDetails,
+    ),
+    "unit-mappings": detailSlot(
+      () => named(import("./slots"), "ProductUnitMappings"),
+      (product) => product.unitMappings.length > 0 || hasFoodDetails(product),
     ),
     cookbooks: detailSlot(
       () => named(import("./slots"), "ProductCookbooks"),
@@ -309,7 +338,10 @@ export const plugin = defineEntityWebPlugin("product")({
       () => named(import("./slots"), "ProductRecipeAppearances"),
       (product) => product.ingredient !== null,
     ),
-    labels: detailSlot(() => named(import("./slots"), "ProductLabels")),
+    labels: detailSlot(
+      () => named(import("./slots"), "ProductLabels"),
+      (product) => product.labelImages.length > 0,
+    ),
     runs: detailSlot(() => named(import("./product-runs"), "ProductRuns")),
   },
   listSlots: {
@@ -326,6 +358,7 @@ export const plugin = defineEntityWebPlugin("product")({
       "ProductHeaderActions",
     ),
   ),
+  fieldEditors: { owners: ProductOwnerEditor },
   detailFieldRenderers: {
     "product-cost": implemented(productDetailFields["product-cost"]),
     "product-id": implemented(productDetailFields["product-id"]),

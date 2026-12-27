@@ -554,7 +554,12 @@ export function entityHeroWhen<TRecord extends object>(
 export type DetailFieldRenderer<TRecord extends object> = (
   record: TRecord,
   queryClient: QueryClient,
-) => Omit<Fact, "label"> & { label?: string; hidden?: boolean };
+) => Omit<Fact, "label"> & {
+  label?: string;
+  hidden?: boolean;
+  /** `value` holds the field's editor, kept while the value is still waiting. */
+  editor?: boolean;
+};
 
 export function EntityBasicInfo<TRecord extends object>({
   entity,
@@ -610,7 +615,7 @@ export function EntityBasicInfo<TRecord extends object>({
         const checks = fieldQualityChecks(quality?.checks ?? [], field.key);
         const override = overrides[field.key]?.(record, queryClient);
         if (override?.hidden) return [];
-        const rendered = override ?? {
+        const { editor = false, ...rendered } = override ?? {
           value:
             !refusal &&
             onAdd &&
@@ -642,7 +647,6 @@ export function EntityBasicInfo<TRecord extends object>({
                 field.explanation ? field.key : "dataQuality",
               )}
               surface="detail"
-              onSet={!refusal ? (onAdd ?? undefined) : undefined}
             />
           ) : undefined;
         // Keep suggestion and resolution with the value; the fact list's separate
@@ -659,7 +663,11 @@ export function EntityBasicInfo<TRecord extends object>({
               isProseField(field.key, field.control),
             ...rendered,
             value: (
-              <FieldRecordValue record={record} field={field.key}>
+              <FieldRecordValue
+                record={record}
+                field={field.key}
+                editor={editor}
+              >
                 {decoratedValue}
               </FieldRecordValue>
             ),
@@ -1411,6 +1419,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             enableSorting: defaultEnableSorting,
             meta: attachCubbyColumnMeta({
               ...defaultMeta,
+              editsValue: true,
               linksTo: referenceEntity,
               entityRefs: (row) => referenceMediaRefs(row, field),
             }),
@@ -1553,6 +1562,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
             enableSorting: defaultEnableSorting,
             meta: {
               ...defaultMeta,
+              editsValue: true,
               numeric: control.kind === "number" ? true : undefined,
             },
             renderValue: (row) =>

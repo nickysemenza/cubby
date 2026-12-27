@@ -44,6 +44,11 @@ import {
   setInventoryOwnership,
   confirmInventoryOwnership,
 } from "~/domains/inventory/server/repo/ownership-mutations";
+import {
+  readProductOwnerPlan,
+  setProductOwner,
+  undoProductOwner,
+} from "~/domains/inventory/server/repo/product-owner";
 import { receiveExpenseInventory } from "~/domains/inventory/server/repo/receive";
 import { getStockElsewhere } from "~/domains/inventory/server/repo/scan";
 import { getReceivingContext } from "~/domains/inventory/server/service/receiving-context.service";
@@ -68,6 +73,7 @@ import {
   bindShortcodeResolver,
   lookupShortcodes,
   resolveLiveShortcodes,
+  resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
@@ -590,6 +596,25 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
     readPublicInventoryItems(
       context.db,
       await getInventoryLocationSnapshot(context.db, input),
+    ),
+  productOwnerPlan: async (context, input) =>
+    readProductOwnerPlan(
+      context.db,
+      await resolveOrThrow(context.db, "product", input.productId),
+    ),
+  setProductOwner: async (context, input) =>
+    setProductOwner(
+      context.db,
+      await resolveOrThrow(context.db, "product", input.productId),
+      input,
+      context.actorContext,
+    ),
+  undoProductOwner: async (context, input) =>
+    undoProductOwner(
+      context.db,
+      await resolveOrThrow(context.db, "product", input.productId),
+      input,
+      context.actorContext,
     ),
   setOwnership: (context, input) =>
     runOwnershipMutation(context, input.inventoryEntryId, (db, id) =>

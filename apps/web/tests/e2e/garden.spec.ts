@@ -117,6 +117,10 @@ test("a planting journal entry persists and appears in its location relation", a
 
   const journal = page.getByRole("table", { name: "Journal" });
   await expect(journal).toBeVisible();
+  // Embedded tables only render cells for columns in view.
+  await journal
+    .getByRole("columnheader", { name: /Note column menu/ })
+    .scrollIntoViewIfNeeded();
   await expect(
     journal.getByText("First harvest from this planting", { exact: true }),
   ).toBeVisible();
@@ -130,6 +134,9 @@ test("a planting journal entry persists and appears in its location relation", a
     await showDetailSection(page, "garden-entries")
   ).getByRole("table", { name: "Garden log" });
   await expect(gardenEntries).toBeVisible();
+  await gardenEntries
+    .getByRole("columnheader", { name: /Note column menu/ })
+    .scrollIntoViewIfNeeded();
   await expect(
     gardenEntries.getByText("First harvest from this planting", {
       exact: true,

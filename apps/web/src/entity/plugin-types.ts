@@ -14,6 +14,7 @@ import type {
   ComponentType,
   FunctionComponent,
   LazyExoticComponent,
+  ReactNode,
 } from "react";
 
 import type { createUnitMappingsColumn } from "~/domains/units/ui/unit-mappings-column";
@@ -76,6 +77,17 @@ type ListSlotsField<E extends Entity> = [ListSlotId<E>] extends [never]
       >;
     };
 
+/**
+ * The control that sets a calculated field by writing its source record. With
+ * children it draws the value beside its control; without, the control alone.
+ */
+export interface FieldEditorProps {
+  id: string;
+  /** The published value, so a control can tell when its save has landed. */
+  current?: unknown;
+  children?: ReactNode;
+}
+
 type DetailFieldRenderersField<E extends Entity> = [E] extends [
   GenericDetailEntity,
 ]
@@ -121,14 +133,12 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
         >
       >;
       readonly detailEditOverride?: DetailEditOverride<DetailRecordOf<E>>;
+      /** Editors for calculated fields the generated update cannot write. */
+      readonly fieldEditors?: Readonly<
+        Record<string, ComponentType<FieldEditorProps>>
+      >;
       readonly recordOverview?: DetailSlot<E>;
       readonly detailSummary?: LazyEntitySummaryComponent<E>;
-      /** The summary draws its own cover in place of the shared masthead and figures. */
-      readonly detailSummaryCover?: true;
-      /** The summary follows the shared layout instead of replacing its body. */
-      readonly detailSummaryAppended?: true;
-      /** Names a header button on Full Record that opens the summary. */
-      readonly detailSummaryAction?: string;
       readonly recordToolTab?: RecordToolTab<E>;
     }
   : {
@@ -136,11 +146,9 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly sectionActions?: undefined;
       readonly collectionActions?: undefined;
       readonly detailEditOverride?: undefined;
+      readonly fieldEditors?: undefined;
       readonly recordOverview?: undefined;
       readonly detailSummary?: undefined;
-      readonly detailSummaryCover?: undefined;
-      readonly detailSummaryAppended?: undefined;
-      readonly detailSummaryAction?: undefined;
       readonly recordToolTab?: undefined;
     };
 
@@ -212,11 +220,11 @@ export interface AnyEntityWebPlugin {
     >
   >;
   readonly detailEditOverride?: DetailEditOverride<never>;
+  readonly fieldEditors?: Readonly<
+    Record<string, ComponentType<FieldEditorProps>>
+  >;
   readonly recordOverview?: DetailSlot<never>;
   readonly detailSummary?: LazyEntitySummaryComponent<never>;
-  readonly detailSummaryCover?: true;
-  readonly detailSummaryAppended?: true;
-  readonly detailSummaryAction?: string;
   readonly recordToolTab?: RecordToolTab<never>;
   readonly controlRenderers?: Readonly<
     Partial<

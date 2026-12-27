@@ -6,6 +6,9 @@ import CubbyKit
 package nonisolated struct EntityPickerScope: Hashable, Sendable {
     package let filters: EntityFilterState
     package let ready: Bool
+
+    package static let individualOwners = EntityPickerScope(
+        filters: EntityFilterState(["kind": ["member", "guest"]]), ready: true)
 }
 
 enum EntityReferenceScope {

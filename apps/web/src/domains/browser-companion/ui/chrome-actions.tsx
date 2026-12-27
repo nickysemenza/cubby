@@ -14,6 +14,7 @@ import {
   VendorMailHistory,
   VendorAccountMailHistory,
 } from "~/domains/email/ui/import-mail-history";
+import { PurchaseLinePeopleAction } from "~/domains/purchase/ui/purchase-line-people";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { PurchaseDetailActions } from "~/entity/entity-detail/report-slot";
@@ -431,6 +432,7 @@ export function PurchaseHeaderActions({
         }}
       />
       <PurchaseDetailActions record={record} />
+      <PurchaseLinePeopleAction record={record} />
     </>
   );
 }

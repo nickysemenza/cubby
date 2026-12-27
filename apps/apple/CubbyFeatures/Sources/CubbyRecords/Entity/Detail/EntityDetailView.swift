@@ -40,14 +40,7 @@ package struct EntityDetailView: View {
     @State private var handledMutationRevision: Int?
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
-    /// Tracks whether the Full Record sidecars (`connectedRecords`, `quality`) match the latest
-    /// loaded row, so Summary lens skips fetching them until Full Record is shown.
     @State private var sidecarLoadState = FullRecordSidecarState()
-    /// The member's last explicit lens for this kind, sticky across records and launches; empty
-    /// falls back to the manifest's `detailDefaultLens`.
-    @AppStorage private var lensOverride: String
-    /// The Full Record band a Summary bridge chip asked for, consumed when the Full Record mounts.
-    @State private var fullRecordTarget: String?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var widthClass
         @State private var showingConnections = false
@@ -58,34 +51,6 @@ package struct EntityDetailView: View {
     package init(key: EntityKey, id: String) {
         self.key = key
         self.id = id
-        _lensOverride = AppStorage(wrappedValue: "", Self.lensStorageKey(key))
-    }
-
-    /// The per-kind sticky lens key.
-    static func lensStorageKey(_ key: EntityKey) -> String { "detail.lens.\(key.rawValue)" }
-
-    /// The lens on screen: the member's sticky choice for this kind, else the declared default.
-    private var lens: DetailLens {
-        DetailLens(rawValue: lensOverride) ?? descriptor.presentation.detailDefaultLens
-    }
-
-    private var lensBinding: Binding<DetailLens> {
-        Binding(
-            get: { lens },
-            set: { next in
-                fullRecordTarget = nil
-                lensOverride = next.rawValue
-            })
-    }
-
-    /// Opens the Full Record from a Summary, at a band when one is named.
-    private func openFullRecord(_ band: String?) {
-        fullRecordTarget = band
-        lensOverride = DetailLens.record.rawValue
-    }
-
-    private func toggleLens() {
-        lensBinding.wrappedValue = lens == .summary ? .record : .summary
     }
 
     /// The real screen over an already loaded model and relation sections (the preview catalog),
@@ -93,7 +58,6 @@ package struct EntityDetailView: View {
     package init(loaded model: GenericEntityDetailModel, relationSections: [RelationSectionModel]) {
         key = model.descriptor.key
         id = model.row?.id ?? ""
-        _lensOverride = AppStorage(wrappedValue: "", Self.lensStorageKey(model.descriptor.key))
         _model = State(initialValue: model)  // state-init-ok: injected preview model
         _relationSections = State(initialValue: relationSections)  // state-init-ok: injected preview model
     }
@@ -120,17 +84,12 @@ package struct EntityDetailView: View {
         sheets(on: lifecycle(on: titled, model: model))
     }
 
-    private struct FullRecordLoadKey: Hashable {
-        let rowID: String?
-        let showsFullRecord: Bool
-    }
-
     /// Extracted so `body` stays under the project's 200ms type-check budget: the load/refresh
     /// `.task`s, pull-to-refresh, and the Handoff `.userActivity`.
     private func lifecycle<V: View>(on view: V, model: GenericEntityDetailModel?) -> some View {
         view
             .task(id: id) { await setup() }
-            .task(id: FullRecordLoadKey(rowID: model?.row?.id, showsFullRecord: showsFullRecord)) {
+            .task(id: model?.row?.id) {
                 await loadFullRecordSidecarsIfNeeded()
             }
             .task(id: appModel.entityMutationRevision) {
@@ -199,16 +158,14 @@ package struct EntityDetailView: View {
                 ) { _ in
                     Task {
                         await section.list.refresh()
-                        if showsFullRecord {
-                            await section.loadConnectionEvidence()
-                        }
+                        await section.loadConnectionEvidence()
                     }
                 }
                 .environment(appModel)
             }
     }
 
-    private var lensBelowToolbar: Bool {
+    private var compactPhone: Bool {
         #if os(iOS)
             widthClass == .compact
         #else
@@ -216,12 +173,7 @@ package struct EntityDetailView: View {
         #endif
     }
 
-    /// A compact iPhone task reads as one checklist whatever lens the member last chose; iPad
-    /// and Mac keep Summary and Full Record.
-    private var showsChecklist: Bool { key == .task && lensBelowToolbar }
-
-    /// True whenever `EntityDetailContent` is on screen and needs its Full Record sidecars.
-    private var showsFullRecord: Bool { lens == .record || showsChecklist }
+    private var showsChecklist: Bool { key == .task && compactPhone }
 
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
@@ -230,16 +182,10 @@ package struct EntityDetailView: View {
         }
         if model?.row != nil {
             ToolbarItem(placement: .principal) {
-                if lensBelowToolbar {
-                    Text(descriptor.singular)
-                        .font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.85)
-                        .accessibilityAddTraits(.isHeader)
-                } else {
-                    lensPicker.fixedSize()
-                }
+                Text(descriptor.singular)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
             }
         }
         if let row = model?.row {
@@ -252,7 +198,7 @@ package struct EntityDetailView: View {
             #if os(iOS)
                 // A compact screen has no floating Capture button: the camera is one tap here and
                 // Share stays in More. Regular widths keep Share beside More.
-                if lensBelowToolbar {
+                if compactPhone {
                     ToolbarItem {
                         Button {
                             addPhoto(row)
@@ -278,18 +224,6 @@ package struct EntityDetailView: View {
                 .accessibilityIdentifier("detail.\(key.rawValue).more")
             }
         }
-    }
-
-    /// Keep both segments clear of navigation actions on compact screens.
-    private var lensPicker: some View {
-        Picker("View", selection: lensBinding) {
-            Text("Summary").tag(DetailLens.summary)
-            Text("Full Record").tag(DetailLens.record)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .help("Switch between the curated Summary and the Full Record (⇧⌘L)")
-        .accessibilityIdentifier("detail.\(key.rawValue).lens")
     }
 
     /// More renders `ActionPlacement.more` in its groups: declared verbs (unavailable ones dimmed
@@ -420,33 +354,22 @@ package struct EntityDetailView: View {
     private var content: some View {
         if let model, let row = model.row {
             VStack(spacing: 0) {
-                if lensBelowToolbar && !showsChecklist {
-                    lensPicker.padding(.horizontal, CubbyTokens.Space.md)
-                }
                 if let error = model.refreshError {
                     InlineLoadFailure(message: error) { await model.refresh(id: row.id) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.md)
                 }
-                if lens == .summary && !showsChecklist {
-                    EntitySummaryView(
-                        descriptor: descriptor, row: row, relationSections: relationSections,
-                        onAction: perform, actionsBusy: actions?.isBusy ?? false,
-                        openFullRecord: openFullRecord)
-                } else {
-                    EntityDetailContent(
-                        descriptor: descriptor, row: row, requestedID: id,
-                        relationSections: relationSections,
-                        connectedRecords: connectedRecords,
-                        quality: quality,
-                        onChanged: { Task { await refresh() } },
-                        onAction: perform,
-                        actionsBusy: actions?.isBusy ?? false,
-                        initialSectionID: fullRecordTarget,
-                        checklist: showsChecklist,
-                        onAddPhoto: { addPhoto(row) }
-                    )
-                }
+                EntityDetailContent(
+                    descriptor: descriptor, row: row, requestedID: id,
+                    relationSections: relationSections,
+                    connectedRecords: connectedRecords,
+                    quality: quality,
+                    onChanged: { Task { await refresh() } },
+                    onAction: perform,
+                    actionsBusy: actions?.isBusy ?? false,
+                    checklist: showsChecklist,
+                    onAddPhoto: { addPhoto(row) }
+                )
             }
         } else if let model {
             switch model.phase {
@@ -516,10 +439,8 @@ package struct EntityDetailView: View {
         }
     }
 
-    /// Loads or refreshes `connectedRecords` and `quality` concurrently only when Full Record is
-    /// visible, skipping both requests while the member stays on Summary.
     private func loadFullRecordSidecarsIfNeeded() async {
-        guard showsFullRecord, let row = model?.row else { return }
+        guard let row = model?.row else { return }
         ensureFullRecordSidecars(for: row.id)
         guard let action = sidecarLoadState.action(for: row.id, showsFullRecord: true) else { return }
         await EntityDetailConcurrency.loadFullRecordSidecars(
@@ -545,21 +466,17 @@ package struct EntityDetailView: View {
         let survivorID = model.row?.id ?? id
         await model.refresh(id: survivorID)
         let row = model.row
-        let includeFullRecord = showsFullRecord
         if let row {
             ensureFullRecordSidecars(for: row.id)
         }
-        if !includeFullRecord {
-            sidecarLoadState.markStaleIfLoaded()
-        }
         await EntityDetailConcurrency.refreshSecondary(
             relationSections: relationSections,
-            connectedRecords: includeFullRecord ? connectedRecords : nil,
-            quality: includeFullRecord ? quality : nil,
+            connectedRecords: connectedRecords,
+            quality: quality,
             row: row,
-            includeConnectionEvidence: includeFullRecord
+            includeConnectionEvidence: true
         )
-        if includeFullRecord, let row, !Task.isCancelled,
+        if let row, !Task.isCancelled,
             connectedRecords?.error == nil, quality?.error == nil
         {
             sidecarLoadState.markLoaded(rowID: row.id)
@@ -624,9 +541,7 @@ package struct EntityDetailView: View {
                 guard action.id != "delete", case .plan = action.kind else { return false }
                 return true
             },
-            perform: perform,
-            toggleLens: toggleLens,
-            lensToggleTitle: lens == .summary ? "Show Full Record" : "Show Summary")
+            perform: perform)
     }
 }
 
@@ -674,6 +589,7 @@ struct EntityDetailContent: View {
     @State private var activityLoaded = false
     @State private var loadingOlderActivity = false
     @State private var trace: RecordTraceModel?
+    @State private var diagnosticsExpanded = false
     @State private var rawExpanded = false
     @State private var openEvidence: Set<String> = []
     @State private var moreDetailsExpanded = false
@@ -755,7 +671,6 @@ struct EntityDetailContent: View {
                     } else {
                         Form {
                             propertySections(anchored: false)
-                            propertiesFoot
                         }
                         .formStyle(.grouped)
                         .navigationLinkIndicatorVisibility(.hidden)
@@ -900,6 +815,11 @@ struct EntityDetailContent: View {
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity, alignment: .top)
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+        .onChange(of: initialSectionID, initial: true) { _, id in
+            if let id, [DetailBandID.trace, "operator", "provenance", "raw-record"].contains(id) {
+                diagnosticsExpanded = true
+            }
+        }
         .modifier(
             DetailContentsNavigation(entries: contentsEntries(bands), initialSectionID: initialSectionID))
     }
@@ -914,10 +834,8 @@ struct EntityDetailContent: View {
             }
             if checklist {
                 moreDetails
-                propertiesFoot
             } else if !usesInspector {
                 propertySections(anchored: true)
-                propertiesFoot
             }
             ForEach(bands.prose + bands.standalone) { section in
                 declared(section).detailContentsAnchor(section.id)
@@ -942,16 +860,6 @@ struct EntityDetailContent: View {
                 }
                 .detailContentsAnchor(DetailBandID.evidence)
             }
-            if shouldShowTrace {
-                DetailTraceSection(model: trace) {
-                    await loadTrace(replacing: false)
-                }
-                .detailContentsAnchor(DetailBandID.trace)
-            }
-            if EntityProvenanceModel.applies(to: descriptor.key) {
-                EntityProvenanceSection(descriptor: descriptor, subject: subject)
-                    .detailContentsAnchor("provenance")
-            }
             if shouldShowActivity {
                 Section {
                     if let activityError {
@@ -969,13 +877,32 @@ struct EntityDetailContent: View {
                 }
                 .detailContentsAnchor(DetailBandID.activity)
             }
-            OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
-                .detailContentsAnchor("operator")
-            if developerOverlays {
-                DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
-                    RawRecordDisclosure(raw: row.raw)
+            Section {
+                DisclosureGroup("How Cubby knows this", isExpanded: $diagnosticsExpanded) {
+                    DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                    DetailSystemGroup(descriptor: descriptor, row: row)
                 }
-                .detailContentsAnchor("raw-record")
+            }
+            .detailContentsAnchor("diagnostics")
+            if diagnosticsExpanded {
+                if shouldShowTrace {
+                    DetailTraceSection(model: trace) {
+                        await loadTrace(replacing: false)
+                    }
+                    .detailContentsAnchor(DetailBandID.trace)
+                }
+                if EntityProvenanceModel.applies(to: descriptor.key) {
+                    EntityProvenanceSection(descriptor: descriptor, subject: subject)
+                        .detailContentsAnchor("provenance")
+                }
+                if developerOverlays {
+                    OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
+                        .detailContentsAnchor("operator")
+                    DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
+                        RawRecordDisclosure(raw: row.raw)
+                    }
+                    .detailContentsAnchor("raw-record")
+                }
             }
         }
     }
@@ -1058,14 +985,6 @@ struct EntityDetailContent: View {
     }
 
     static let moreDetailsID = "properties"
-
-    /// Closes Properties: the quality score opening its checks, then the closed System group.
-    private var propertiesFoot: some View {
-        Section {
-            DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
-            DetailSystemGroup(descriptor: descriptor, row: row)
-        }
-    }
 
     /// A record handoff declared for `section`: one inline web row in that section.
     @ViewBuilder private func sectionHandoffs(_ section: DetailSection) -> some View {
@@ -1224,13 +1143,14 @@ struct EntityDetailContent: View {
         if !visibleEvidence(bands).isEmpty {
             entries.append(.init(id: DetailBandID.evidence, title: "Evidence", group: "Record"))
         }
-        if shouldShowTrace {
+        entries.append(.init(id: "diagnostics", title: "How Cubby knows this", group: "Record"))
+        if diagnosticsExpanded && shouldShowTrace {
             entries.append(.init(id: DetailBandID.trace, title: "Trace", group: "Record"))
         }
         if shouldShowActivity {
             entries.append(.init(id: DetailBandID.activity, title: "Activity", group: "Record"))
         }
-        if developerOverlays {
+        if diagnosticsExpanded && developerOverlays {
             entries.append(.init(id: "raw-record", title: "Raw record", group: "Provenance"))
         }
         return entries

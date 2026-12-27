@@ -102,6 +102,12 @@ const composeReconciliationSection = (purchase: ReconciliationPurchase) => {
     // Attaching changes what this comparison covers, so the verbs live here.
     actions: [
       {
+        id: "assignLinePerson",
+        label: "Who is this for?",
+        scope: "section",
+        disabledReason: null,
+      },
+      {
         id: "linkExpenses",
         label: "Attach existing expenses",
         scope: "section",

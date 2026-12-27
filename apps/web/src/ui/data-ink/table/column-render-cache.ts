@@ -39,6 +39,8 @@ export type CachedColumnRenderMeta = {
   /** Selection and action cells render their control without value chrome. */
   isStructuralColumn: boolean;
   isImageCell: boolean;
+  /** The cell holds the field's editor, kept while its value is still waiting. */
+  editsValue: boolean;
   /** Declared provenance, unless the column handles its own workbench. */
   provenance: EntityFieldProvenance | null;
   explanation: ColumnExplanation | RowColumnExplanation<never> | undefined;
@@ -85,6 +87,7 @@ export function columnRenderMeta<TData extends RowData>(
     needsDenseCellProvider: linksTo !== null || role === "identity",
     isStructuralColumn: role === "selection" || role === "action",
     isImageCell,
+    editsValue: meta?.editsValue ?? false,
     provenance:
       isImageCell || meta?.provenanceWorkbenchHandled
         ? null

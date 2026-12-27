@@ -15,6 +15,7 @@ export const SECTION_ACTION_IDS = [
   "splitExpense",
   /** Attach existing expenses to the purchase. */
   "linkExpenses",
+  "assignLinePerson",
   /** Attach products to the purchase. */
   "linkProducts",
 ] as const;

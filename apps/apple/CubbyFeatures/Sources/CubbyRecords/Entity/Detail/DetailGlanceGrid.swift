@@ -7,7 +7,7 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 /// The record's glance under the action bar: one hero figure (the first declared summary cell,
-/// full width at the display figure size) over up to two secondary figures parted by a hairline.
+/// full width at the display figure size) over the other declared cells, parted by hairlines.
 /// Every cell kind fits a grid cell as a label, one figure and one context line, so the glance
 /// stays short regardless of what the declaration mixes. A cell that cannot be read as one figure
 /// (a report without a server figure, a multi-field cell) takes the full width. A quiet line
@@ -17,15 +17,13 @@ struct DetailGlanceGrid: View {
     let row: EntityRow
     @State private var wide: Set<String> = []
 
-    /// How many declared cells native reads as the glance.
-    static let cellCount = 3
-
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
     /// The declared cells in order, without field cells this record holds nothing for.
     private var cells: [DetailSummarySlot] {
-        let visible = descriptor.presentation.summarySlots.filter { slot in
+        descriptor.presentation.summarySlots.filter { slot in
             guard case .fields(let keys) = slot.kind else { return true }
+            if descriptor.key == .product && keys == ["owners"] { return true }
             // Invalid keys must stay visible as diagnostics rather than looking inapplicable.
             if keys.contains(where: { descriptor.field($0) == nil }) { return true }
             if keys.contains(where: { key in
@@ -42,7 +40,6 @@ struct DetailGlanceGrid: View {
             return FieldsSectionView(descriptor: descriptor, row: row, keys: keys, summary: true)
                 .hasVisibleRows
         }
-        return Array(visible.prefix(Self.cellCount))
     }
 
     var body: some View {
@@ -129,7 +126,12 @@ struct DetailGlanceGrid: View {
     @ViewBuilder private func content(_ slot: DetailSummarySlot) -> some View {
         switch slot.kind {
         case .fields(let keys):
-            if let missing = keys.first(where: { descriptor.field($0) == nil }) {
+            if descriptor.key == .product, keys == ["owners"], let field = descriptor.field("owners") {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    GlanceFieldCell(label: slot.title, field: field, row: row, subject: subject)
+                    ProductOwnerButton(productID: ProductCode(row.id))
+                }
+            } else if let missing = keys.first(where: { descriptor.field($0) == nil }) {
                 Text("Unsupported summary field: \(missing)").font(.caption).textSelection(.enabled)
             } else if let handoff = keys.compactMap({ key in
                 descriptor.field(key).flatMap { NativePresentationCoverage.detailHandoff($0) }
@@ -296,17 +298,19 @@ private struct GlanceRecordsCell: View {
             if let page {
                 if page.totalCount == 0 {
                     GlanceFigure(figure: "None", muted: true)
-                } else if page.totalCount == 1, let only = others.first {
-                    let ref = RecordReference(
-                        entity: only.target.entityKind, id: only.target.entityId, title: only.target.label,
-                        relationship: label)
-                    link(ref.route) { GlanceFigure(figure: ref.label, linked: true) }
-                        .modifier(RecordReferenceMenu(ref: ref))
                 } else {
-                    link(.connectedRecords(source, viewKey: viewKey)) {
-                        GlanceFigure(
-                            figure: "\(ValueFormat.count(page.totalCount)) \(noun)",
-                            context: names(total: page.totalCount))
+                    if page.totalCount > 1 || others.isEmpty {
+                        link(.connectedRecords(source, viewKey: viewKey)) {
+                            GlanceFigure(figure: "\(ValueFormat.count(page.totalCount)) \(noun)")
+                        }
+                    }
+                    ForEach(Array(others.prefix(2)), id: \.target.entityId) { item in
+                        RecordReferenceLink(
+                            ref: RecordReference(
+                                entity: item.target.entityKind, id: item.target.entityId,
+                                title: item.target.label, imageURL: item.target.imageURL,
+                                relationship: label),
+                            style: .chip)
                     }
                 }
             } else if let failure {
@@ -344,13 +348,6 @@ private struct GlanceRecordsCell: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-    }
-
-    private func names(total: Int) -> String {
-        let shown = others.prefix(2).map(\.target.label)
-        let rest = total - shown.count
-        return (shown + (rest > 0 && !shown.isEmpty ? ["+\(ValueFormat.count(rest))"] : []))
-            .joined(separator: ", ")
     }
 
     private func load() async {

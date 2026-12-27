@@ -610,9 +610,9 @@ test("A hosted record opens from the empty start page with one read", async ({
     );
   // Live updates connect after this read; connecting must not repeat it.
   await page.waitForTimeout(2000);
-  expect(reads.filter((path) => path.includes("entity.detail"))).toHaveLength(
-    1,
-  );
+  expect(
+    reads.filter((path) => /(?:[~,/])entity\.detail(?:,|$)/u.test(path)),
+  ).toHaveLength(1);
 
   await page.goto("/hosted-records");
   await expect(page).toHaveURL(/\/$/u);

@@ -23,6 +23,11 @@ import {
   loadSplitOriginal,
 } from "~/domains/purchase/server/repo/purchase-finance-actions";
 import {
+  readPurchaseLinePeople,
+  setPurchaseLinePerson,
+  undoPurchaseLinePerson,
+} from "~/domains/purchase/server/repo/purchase-line-people";
+import {
   composeLinkProductCandidates,
   LINK_PRODUCT_LIMIT,
 } from "~/domains/purchase/server/repo/purchase-link-draft";
@@ -45,6 +50,7 @@ import { executeEntity } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export function linkExpensesToPurchaseWorkflow(
@@ -245,6 +251,25 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
       LINK_PRODUCT_LIMIT,
     );
   },
+  linePeople: async (context, input) =>
+    readPurchaseLinePeople(
+      context.db,
+      await resolveOrThrow(context.db, "purchase", input.purchaseId),
+    ),
+  setLinePerson: async (context, input) =>
+    setPurchaseLinePerson(
+      context.db,
+      await resolveOrThrow(context.db, "purchase", input.purchaseId),
+      input,
+      context.actorContext,
+    ),
+  undoLinePerson: async (context, input) =>
+    undoPurchaseLinePerson(
+      context.db,
+      await resolveOrThrow(context.db, "purchase", input.purchaseId),
+      input,
+      context.actorContext,
+    ),
   attachProducts: async (context, input) => {
     // The kernel's own relation write, so the link is audited and settled exactly as the
     // generic attach is.

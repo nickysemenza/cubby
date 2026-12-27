@@ -21,6 +21,7 @@ import type { ExplainedCheck } from "~/entity/display/quality-segments";
 import { entityLabel } from "~/entity/entity-identity";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
 import { useEntityMetadata } from "~/entity/metadata";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { useListQuery } from "~/entity/table/list-query-context";
 import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
@@ -147,6 +148,44 @@ function visibleSources(data: FieldExplanationOutput) {
       ? []
       : [{ ...source, value }];
   });
+}
+
+/** A calculated value cannot be set on its own record, so say where it can. */
+function ChangeAtSource({ data }: { data: FieldExplanationOutput }) {
+  const { entityKind, entityId } = data.subject;
+  if (data.envelope.current.controls.kind === "editable") return null;
+  const Editor = getEntityWebPlugin(entityKind)?.fieldEditors?.[data.field];
+  if (Editor)
+    return (
+      <div>
+        <Editor id={entityId} />
+      </div>
+    );
+  const winner = currentSource(data);
+  const sources = winner
+    ? [winner]
+    : data.sources.flatMap(({ entity }) =>
+        entity && entity.entityId !== entityId ? [entity] : [],
+      );
+  const [first] = sources;
+  if (!first) return null;
+  const several = sources.some((source) => source.entityId !== first.entityId);
+  return (
+    <p className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs leading-5 text-muted-foreground">
+      {several ? (
+        "Worked out from the records below. Change one of them to change this."
+      ) : (
+        <>
+          <span>To change it, edit</span>
+          <ExplanationEntityLink
+            entity={first.entityKind}
+            id={first.entityId}
+            name={winner?.name ?? null}
+          />
+        </>
+      )}
+    </p>
+  );
 }
 
 const explanationRecord = z.record(z.string(), z.json());
@@ -717,7 +756,6 @@ export function WhyValueContents({
   field,
   label,
   surface = "detail",
-  onSet,
   qualityChecks,
   anchorFor,
   focusCheck,
@@ -816,7 +854,6 @@ export function WhyValueContents({
       envelope={result.data?.envelope ?? resolution ?? null}
       data={result.data}
       pending={pendingSuggestion}
-      onSet={onSet}
     />
   );
   // Long rule identifiers must wrap inside the viewport-bounded popover.
@@ -846,7 +883,6 @@ export function WhyValueContents({
             envelope={result.data.envelope}
             data={result.data}
             pending={pendingSuggestion}
-            onSet={onSet}
             previewingReset={previewingReset}
             onToggleResetPreview={() =>
               setPreviewingReset((current) => !current)
@@ -855,6 +891,7 @@ export function WhyValueContents({
         ) : (
           chain
         )}
+        {result.data && !scored ? <ChangeAtSource data={result.data} /> : null}
         {result.isPending ? (
           <p className="text-xs text-muted-foreground">Loading evidence…</p>
         ) : result.isError && result.data === undefined ? (

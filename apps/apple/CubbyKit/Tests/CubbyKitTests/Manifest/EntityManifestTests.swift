@@ -100,10 +100,13 @@ struct EntityManifestTests {
     }
 
     // Authored sections and summary slots reach native in declared order under readable ids;
-    // the first four slots are the glance.
+    // the glance includes each configured answer.
     @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() {
         let product = EntityCatalog[.product].presentation
-        #expect(product.summarySlots.prefix(4).map(\.id) == ["stock", "unit-price", "monthly-spend", "uses"])
+        #expect(
+            product.summarySlots.map(\.id) == [
+                "stock", "owner", "unit-price", "bought-from", "monthly-spend", "uses",
+            ])
         #expect(
             product.detailSections.prefix(3).map(\.id) == [
                 "product.product-group", "stocked-at", "identity",

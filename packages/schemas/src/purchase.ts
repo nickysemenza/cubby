@@ -42,12 +42,14 @@ import {
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
+  ledgerPartyShortcode,
   outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
   spendingCategoryShortcode,
 } from "./identifiers";
+import { ledgerAttributionInput } from "./ledger-party-fields";
 import { expenseLineKindSchema } from "./expense-line-kind";
 import {
   createPaginatedResponseSchema,
@@ -955,3 +957,61 @@ export const productPurchaseOut = z.object({
     .describe("At least one live future Expense names this pair."),
 });
 export type ProductPurchaseOut = z.infer<typeof productPurchaseOut>;
+
+const purchaseLinePerson = z.object({
+  id: ledgerPartyShortcode,
+  name: z.string(),
+});
+
+export const purchaseLinePeopleInput = z.object({
+  purchaseId: purchaseShortcode,
+});
+
+/** Who each line of a Purchase is for. */
+export const purchaseLinePeopleOut = z.object({
+  lines: z.array(
+    z.object({
+      expenseId: expenseShortcode,
+      name: z.string(),
+      cost: z.number().nullable(),
+      people: z.array(purchaseLinePerson),
+      /** Names nobody yet, so `setLinePerson` may fill it. */
+      open: z.boolean(),
+    }),
+  ),
+  /** Pass back unchanged; a write refuses when a line has moved on. */
+  fingerprint: z.string(),
+});
+export type PurchaseLinePeople = z.infer<typeof purchaseLinePeopleOut>;
+
+export const setPurchaseLinePersonInput = z.object({
+  purchaseId: purchaseShortcode,
+  /** A member or guest. */
+  partyId: ledgerPartyShortcode,
+  expenseIds: z.array(expenseShortcode).min(1),
+  fingerprint: z.string().min(1),
+});
+export type SetPurchaseLinePersonInput = z.infer<
+  typeof setPurchaseLinePersonInput
+>;
+
+/** What a set changed; undo restores it only while the lines are untouched. */
+export const purchaseLinePeopleUndo = z.object({
+  purchaseId: purchaseShortcode,
+  lines: z
+    .array(
+      z.object({
+        expenseId: expenseShortcode,
+        beneficiaries: z.array(ledgerAttributionInput),
+      }),
+    )
+    .min(1),
+  fingerprint: z.string().min(1),
+});
+export type PurchaseLinePeopleUndo = z.infer<typeof purchaseLinePeopleUndo>;
+
+export const setPurchaseLinePersonOut = z.object({
+  message: z.string(),
+  undo: purchaseLinePeopleUndo,
+});
+export const undoPurchaseLinePersonOut = z.object({ message: z.string() });
