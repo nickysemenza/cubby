@@ -478,29 +478,33 @@ Investigations and scripts cannot itemize.
 
 A plan or subscription has charges but no orders. When the store's billing
 history names what a charge was for, `run.fill_from_billing` turns the
-Purchase's one bank placeholder into that item. Pi gives only the page. Cubby
-finds the row by the Purchase's exact date and amount. The row must be `Paid`,
-in US dollars, without a credit, discount, refund or tax, and a card it prints
-must be a known card of the paying account. Several fitting rows count as one
-answer when they say the same. Cubby refuses when they differ, when there are
-fewer rows than Purchases with that date and amount, or when the table may go
-on past the 40 rows Capture reads. The reason is in the Run's result, and the
-Purchase stays without its items. A Purchase with neither a purchaser nor a
-store account is nobody's, so no Run can fill it from a billing page until a member sets who
-bought it. Amount, date and payment never change. The
-item gets the Product of the store's other charges with the same plan name and
-price, before or after it, if there is exactly one. Undo restores the line, and no Run links a Product to
+Purchase's one bank placeholder into that item. Pi cites the row and which of
+its columns say the day, the name, the amount and that it was paid, in whatever
+words the store uses. A second reader gets that row without Pi's citation. It
+must find the same name, in one completed payment of the plan's own full price.
+A Run cites one row for a Purchase: once the second reader answered, Cubby takes
+no other. Code checks the rest: the Purchase's exact date and amount, US
+dollars, no other amount in the row, and that a card it prints is a known card
+of the paying account. Several fitting rows count as one answer when they say
+the same. Cubby refuses when they differ, when there are fewer rows than
+Purchases with that date and amount, or when the table may go on past the 40
+rows Capture reads. The reason is in the Run's result, and the Purchase stays
+without its items. A Purchase with neither a purchaser nor a store account is
+nobody's, so no Run can fill it from a billing page until a member sets who
+bought it. Amount, date and payment never change. The item gets the Product of
+the store's other charges with the same plan name and price, before or after it,
+if there is exactly one. Undo restores the line, and no Run links a Product to
 it again.
 
-A member can do the same without Pi. On a page Cubby has no record of, Capture
-says how many of the member's charges at that store need details. One press
-sends the page's address and tables, and Cubby fills in every charge that a row
-fits. Each charge gets its own Run, which starts and completes with the fill, so
-each has its own receipt and undo. The popup says how many were filled in and
-why any was not. A press leaves a charge alone whose fill the member undid, and
-says so. The member can still name it by hand or ask for a repair Run. The
-button shows only where an open charge's amount was paid
-in another month too.
+A member can start this from Capture. On a page Cubby has no record of, it says
+how many of the member's charges at that store need details. One press sends the
+page's address and tables, and starts one Run on them. The Run may change only
+the member's open charges there that a row fits, at most 30, and opens no page.
+Each fill has its own receipt and undo. The popup shows the Run like any other,
+and says nothing is saved before it is. A press of the same history again joins
+that Run. A press leaves a charge alone whose fill the member undid, and says
+so. The member can still name it by hand or ask for a repair Run. The button
+shows only where an open charge's amount was paid in another month too.
 
 While charges are missing and the page has a next page, the answer asks for it.
 Capture then presses that one button in the member's own tab, waits for other
@@ -508,11 +512,12 @@ rows and sends the rows of all pages it read. It decides nothing else. The
 button must be called "Next" or "Next page" and stand among nothing but page
 numbers and other paging buttons, never in a form, dialog or link. Cubby stops
 asking when nothing is missing or after eight pages, and the tab stays on the
-last page. A charge whose row is the last one waits for the next page, which
-could contradict it. A page that is still loading gets 20 seconds. When a page
-does not come, the popup says why and what was filled in until then, and the
-timing log keeps the reason. Rows of all pages are checked together. In a history that
-is not in date order, a contradicting row on a page nobody read goes unseen.
+last page. Then the Run starts, on all of them. A charge whose row is the last
+one waits for the next page, which could contradict it. After Stop nothing
+starts. A page that is still loading gets 20 seconds. When a page does not come,
+the popup says why, the Run gets the pages before it, and the timing log keeps
+the reason. Rows of all pages are checked together. In a history that is not in
+date order, a contradicting row on a page nobody read goes unseen.
 
 A request that Cubby received finishes when the popup closes. Reading on is not
 proven to, so the popup asks to stay open. Opened again, it says what was filled
@@ -520,10 +525,10 @@ in during the last day. A store where nobody in the household
 has an account also works, if the Purchase's purchaser is this member. That
 holds for Pi's own fills too.
 
-A page counts as a billing history when a table has a date, a description and
-an amount column, and none for orders, items or quantities. HTML tables and
-ARIA tables and grids are read. A history made of plain blocks is not
-recognized and fills nothing. The page is stored for the Run like any other.
+A page counts as a billing history when a row of a table prints a day and an
+amount. HTML tables and ARIA tables and grids are read. A history made of plain
+blocks is not recognized and fills nothing. The page is stored for the Run like
+any other.
 
 The Run can also save an order page it already read as the page of its
 Purchase, with `run.save_order_page`. The link is the page's own address. A

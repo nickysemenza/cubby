@@ -1,35 +1,45 @@
-import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  browserPageReference,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import { systemActor } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type EntityId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
+import type { BillingRow } from "@cubby/schemas/repair-writes";
 import { billingLookup } from "@cubby/schemas/testing/capture";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPendingImageRecord } from "~/domains/image/server/repo/image";
-import { readRecordHops } from "~/domains/observability/server/repo/record-trace-hops";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
 import { runWithExecutionCtx } from "~/server/cf-env";
 import {
   browserAgentCommand,
   browserMediaReservation,
 } from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  auditLog,
   expense,
   financialTransactionAllocation,
   image,
   purchase,
   run,
-  runOperation,
   vendorAccount,
 } from "~/server/db/schema";
 
@@ -46,14 +56,9 @@ import {
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
-import { fillFromBilling } from "./fill-from-billing";
-import {
-  DAY,
-  HOST,
-  type Household,
-  itemizePurchaseFixture,
-  ORDER,
-} from "./itemize-purchase.fixtures";
+import { fillFromBilling, type BillingReader } from "./fill-from-billing";
+import { DAY, HOST, type Household, ORDER } from "./itemize-purchase.fixtures";
+import { savedPageFixture } from "./saved-page.fixtures";
 
 // Every member, store, order, item and amount here is synthetic.
 describe("itemizing a repair Run's purchase from a stored page", () => {
@@ -63,10 +68,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     q,
     household,
     bankPurchase,
-    repairRun,
+    repairRun: startRun,
     stateOf,
     undoWrite,
-  } = itemizePurchaseFixture(ctx);
+    inEnv,
+    agentOf,
+    pages: storedPages,
+    queued,
+  } = savedPageFixture(ctx);
 
   describe("filling from a billing history", () => {
     const HEADER = [
@@ -117,6 +126,47 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       headings: [],
       tables: [{ rows: [HEADER, ...rows] }],
     });
+    const CELLS = { date: 0, description: 1, amount: 2, status: 3 };
+    /** A reader who takes the first four columns, if the row says Paid. */
+    const reader = vi.fn<BillingReader>(async (rows) =>
+      rows.map(({ row }) => (row[CELLS.status] === "Paid" ? CELLS : null)),
+    );
+    beforeEach(() => {
+      reader.mockClear();
+    });
+
+    /** A repair Run that cites the first row of the page it read. */
+    const repairRun = async (...args: Parameters<typeof startRun>) => {
+      const repair = await startRun(...args);
+      const [command] = await q()
+        .select({
+          id: browserAgentCommand.id,
+          generation: browserAgentCommand.generation,
+        })
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, repair.run.id));
+      const pageRef = await browserPageReference(command!.id);
+      const fill = (requestKey = "fill", at: Partial<BillingRow> = {}) =>
+        fillFromBilling(
+          ctx.db,
+          { ...ctx.actor, writeSource: "pi_repair" },
+          (db, work) =>
+            withTransactionDatabase(db, (tx) =>
+              work(tx, {
+                runId: repair.run.id,
+                generation: command!.generation,
+              }),
+            ),
+          {
+            requestKey,
+            purchaseShortcode: parseShortcodeFor("purchase", args[1].shortcode),
+            pageRef,
+            row: { table: 0, row: 1, ...CELLS, ...at },
+          },
+          { read: reader },
+        );
+      return { ...repair, fill };
+    };
     const filled = (result: Awaited<ReturnType<typeof fillFromBilling>>) => {
       if (result.status !== "applied") throw new Error(JSON.stringify(result));
       return result;
@@ -346,7 +396,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(stored!.observation!.images).toHaveLength(1);
       expect(pictures).toBe(1);
 
-      const receipt = filled(await repair.fill());
+      const receipt = filled(await repair.fill("fill", { row: 5 }));
+      // The reader is told no column, name or day of the citation.
+      expect(reader.mock.calls.map(([rows]) => rows)).toEqual([
+        [
+          {
+            header: [PRINTED],
+            row: MONTHS[4]!.map((cell, at) => (at ? cell : "(this day)")),
+          },
+        ],
+      ]);
       expect(receipt).toMatchObject({
         name: PLAN,
         productShortcode: plan.shortcode,
@@ -360,6 +419,63 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect([await stateOf(target.id), await lineOf(target.id)]).toEqual(
         before,
       );
+    });
+
+    it("takes one row for a purchase once the second reader answered", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed({ 3: "Refunded" }), billed()),
+      });
+      const before = await stateOf();
+      // A row that prints none of the charge asks nobody and can be corrected.
+      expect(await fill("wrong", { row: 0 })).toMatchObject({
+        reason: "row_unclear",
+        detail: expect.stringContaining("Table 0, row 1 does."),
+      });
+      expect(reader).not.toHaveBeenCalled();
+      expect(await fill("first")).toMatchObject({
+        reason: "row_unclear",
+        detail: expect.stringContaining("second reader"),
+      });
+      // The same request repeats its answer. Another row gets none.
+      expect(await fill("first")).toMatchObject({ reason: "row_unclear" });
+      expect(await fill("second", { row: 2 })).toMatchObject({
+        reason: "row_unclear",
+        detail: expect.stringContaining("no other row"),
+      });
+      expect(reader).toHaveBeenCalledTimes(1);
+      expect(await stateOf()).toEqual(before);
+    });
+
+    it("saves nothing while the second reader is away, and then takes the same request", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      const before = await stateOf();
+      reader.mockRejectedValueOnce(new Error("No budget"));
+      expect(await fill()).toMatchObject({ reason: "failed" });
+      expect(await stateOf()).toEqual(before);
+      expect(await fill()).toMatchObject({ status: "applied" });
+    });
+
+    it("checks the charge again after the second reading", async () => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const { fill } = await repairRun(home, target, {
+        page: history(billed()),
+      });
+      reader.mockImplementationOnce(async (rows) => {
+        await bankPurchase(home);
+        return rows.map(() => CELLS);
+      });
+      expect(await fill()).toMatchObject({
+        reason: "row_unclear",
+        detail: expect.stringContaining("Several purchases"),
+      });
+      expect((await lineOf(target.id)).lineBasis).toBe("allocation");
     });
 
     it("starts on no charge without a purchaser and a store account", async () => {
@@ -530,6 +646,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const { url } = billingLookup;
       const page = [{ rows: [PRINTED, ...MONTHS] }];
       const instance = crypto.randomUUID();
+      let model: MockInstance<typeof runFeature.runStructuredFeature>;
+      beforeEach(() => {
+        queued.mockClear();
+        model = vi.spyOn(runFeature, "runStructuredFeature");
+        model.mockImplementation(async (_feature, request) => ({
+          rows: await reader(
+            JSON.parse(String(request.messages[0]!.content)),
+            undefined as never,
+          ),
+        }));
+        return () => model.mockRestore();
+      });
       const noAccounts = () =>
         q().update(vendorAccount).set({ deletedAt: new Date() });
       /** What Capture asks as this member, of the routes it uses. */
@@ -546,18 +674,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ),
         );
         const post = async (handler: typeof context, body: object) => {
-          const response = await handler.POST({
-            params: {},
-            request: new Request("https://cubby.example.test/api/capture", {
-              method: "POST",
-              headers: {
-                [BROWSER_INSTANCE_HEADER]: instance,
-                origin: PINNED_CHROME_EXTENSION_ORIGIN,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(body),
+          const response = await inEnv(async () =>
+            handler.POST({
+              params: {},
+              request: new Request("https://cubby.example.test/api/capture", {
+                method: "POST",
+                headers: {
+                  [BROWSER_INSTANCE_HEADER]: instance,
+                  origin: PINNED_CHROME_EXTENSION_ORIGIN,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify(body),
+              }),
             }),
-          });
+          );
           return { status: response.status, body: await response.json() };
         };
         return {
@@ -576,8 +706,47 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const [write] = await findRepairWrites(ctx.db, { purchaseId });
         return write!.receipt.receiptRef;
       };
+      /** The charges a press handed its Run, and the Run's own fills of them. */
+      const work = async (runShortcode: string) => {
+        const [active] = await q()
+          .select()
+          .from(run)
+          .where(eq(run.shortcode, runShortcode));
+        const agent = await agentOf(active!.id);
+        const { value } = await agent.call("run_read", "repair_context", {});
+        const { purchases } = (
+          value as {
+            savedPage: {
+              purchases: { purchaseShortcode: string; date: string }[];
+            };
+          }
+        ).savedPage;
+        const { tables } = agent.seed.observation!;
+        const results: Record<string, unknown> = {};
+        for (const { purchaseShortcode, date } of purchases) {
+          const [cited] = tables.flatMap(({ rows }, table) =>
+            rows.flatMap(([day = ""], row) =>
+              new Date(`${day} UTC`).toJSON()?.startsWith(date)
+                ? [{ table, row, ...CELLS }]
+                : [],
+            ),
+          );
+          const { value: result } = await agent.call(
+            "run",
+            "fill_from_billing",
+            {
+              requestKey: purchaseShortcode,
+              purchaseShortcode,
+              pageRef: agent.pageRef,
+              row: cited,
+            },
+          );
+          results[purchaseShortcode] = result;
+        }
+        return results;
+      };
 
-      it("fills every charge that fits with one press, without a store account, and undoes each", async () => {
+      it("starts one Run for every charge that fits, and saves nothing itself", async () => {
         const home = await household();
         await noAccounts();
         const { look, press } = capture();
@@ -614,6 +783,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           expect((await look(record)).charges).toBeUndefined();
 
         const tables = [
+          { rows: [["Setting", "Value"]] },
           {
             rows: [
               PRINTED,
@@ -626,13 +796,41 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           },
         ];
         const pressed = await press(tables);
-        expect(pressed).toMatchObject({
+        expect(pressed).toEqual({
           status: 200,
           body: {
+            ok: true,
             summary:
-              "Filled in 2 charges. Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: Feb 2024. If the history has more pages, go to the next one and press the button again.",
-            entityUrl: `/${home.vendor.shortcode}`,
+              "Reading 3 charges on this page. Not on this page: Feb 2024. If the history has more pages, go to the next one and press the button again.",
+            runShortcode: expect.stringMatching(/^RUN-/u),
           },
+        });
+        expect(await states()).toEqual(before);
+        expect(model).not.toHaveBeenCalled();
+        expect(queued).toHaveBeenCalledTimes(1);
+        // Pressed again, the same history joins its Run.
+        expect(await press(tables)).toEqual(pressed);
+        expect(await q().$count(run)).toBe(1);
+        expect(queued).toHaveBeenCalledTimes(1);
+
+        const { runShortcode } = pressed.body;
+        const [active] = await q().select().from(run);
+        expect(active).toMatchObject({
+          status: "running",
+          trigger: "manual",
+          cause: "member_request",
+          input: { targetKind: "saved_page", page: "billing" },
+        });
+        const [stored] = await storedPages(active!.id);
+        expect(stored!.observation!.tables).toEqual([tables[1]]);
+
+        expect(await work(runShortcode)).toEqual({
+          [march.shortcode]: expect.objectContaining({ status: "applied" }),
+          [february.shortcode]: expect.objectContaining({ status: "applied" }),
+          [april.shortcode]: expect.objectContaining({
+            status: "refused",
+            reason: "row_unclear",
+          }),
         });
         for (const { id } of [february, march])
           expect(await lineOf(id)).toMatchObject({
@@ -640,75 +838,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             lineBasis: "item_line",
           });
         expect((await states()).slice(2)).toEqual(before.slice(2));
-        // Cubby filled them in Runs of its own, which its changes name.
-        const filled = await q()
-          .select({ runId: auditLog.runId })
-          .from(auditLog)
-          .where(eq(auditLog.writeSource, "capture"));
-        expect(filled.length).toBeGreaterThan(0);
-        expect(filled.every(({ runId }) => runId !== null)).toBe(true);
-        // Nothing Pi did, so the line's trace never names it.
-        const [line] = await q()
-          .select({ id: expense.id, shortcode: expense.shortcode })
-          .from(expense)
-          .where(eq(expense.purchaseId, february.id));
-        const filledTrace = await readRecordHops(
-          ctx.db,
-          { entity: "expense", ...line! },
-          home.party.id,
-        );
-        expect(filledTrace.hops.map((hop) => hop.label)).toContain(
-          "Billing history fill",
-        );
-        expect(JSON.stringify(filledTrace.hops)).not.toMatch(/\bPi\b/);
-        const runs = await q()
-          .select({
-            status: run.status,
-            endedAt: run.endedAt,
-            page: browserAgentCommand.observation,
-          })
-          .from(run)
-          .innerJoin(browserAgentCommand, eq(browserAgentCommand.runId, run.id))
-          .orderBy(asc(run.createdAt), asc(run.id));
-        expect(runs.map(({ status }) => status)).toEqual([
-          "completed",
-          "completed",
-        ]);
-        expect(runs.every(({ endedAt }) => endedAt !== null)).toBe(true);
-        expect(runs.map((one) => one.page!.tables[0]!.rows.length)).toEqual([
-          13, 13,
-        ]);
-        expect(await q().$count(runOperation)).toBe(0);
-
-        expect((await look()).charges).toEqual({
+        expect((await look()).charges).toMatchObject({
           title: "2 charges here need details",
-          detail:
-            "Cubby filled in 2 here in the last day. Apr 3, 2026, $20.00; Feb 3, 2024, $20.00. Open this store’s billing history to fill them in, and keep Capture open until it is done.",
-          button: "Fill in from this page",
         });
-        expect(await press(tables)).toMatchObject({
-          status: 409,
-          body: {
-            message:
-              "Not filled in: Apr 3, 2026, $20.00. The row's status is not Paid. Not on this page: Feb 2024. If the history has more pages, go to the next one and press the button again.",
-          },
-        });
-
-        // A page of the history with none of them.
-        expect(await press([{ rows: [PRINTED, MONTHS[11]!] }])).toMatchObject({
-          status: 409,
-          body: {
-            message:
-              "Not on this page: Apr 2026, Feb 2024. If the history has more pages, go to the next one and press the button again.",
-          },
-        });
+        // What is left of it was in that Run too.
+        expect((await press(tables)).body).toMatchObject({ runShortcode });
 
         for (const { id } of [february, march])
           await undoWrite(home, id, await receiptOf(id));
         expect(await states()).toEqual(before);
-        expect((await look()).charges).toMatchObject({
-          title: "2 charges here need details",
-        });
       });
 
       describe("over several pages", () => {
@@ -716,7 +854,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           rows: [PRINTED, ...rows],
         }));
 
-        it("goes on while charges are missing, and answers for all pages", async () => {
+        it("goes on while charges are missing, and starts one Run on all pages", async () => {
           const home = await household();
           const { press } = capture();
           const march = await bankPurchase(home, { date: "2026-03-03" });
@@ -725,72 +863,75 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           const december = await bankPurchase(home, { date: "2025-12-03" });
           await bankPurchase(home, { date: "2024-02-03" });
 
-          const first = await press(pages.slice(0, 1), { hasNext: true });
-          expect(first.body).toEqual({
+          const next = (page: number) => ({
             ok: true,
-            summary:
-              "Filled in 1 charge. Not filled in: Feb 3, 2026, $20.00. The next page could have another row of that day and amount. Cubby has not read the next page. Once it shows, press the button again.",
-            entityUrl: `/${march.shortcode}`,
-            next: { page: 2, filled: [march.shortcode] },
+            summary: "Cubby has not read the next page.",
+            next: { page },
           });
+          const first = await press(pages.slice(0, 1), { hasNext: true });
+          expect(first.body).toEqual(next(2));
           const second = await press(pages.slice(0, 2), {
             hasNext: true,
             after: first.body.next,
           });
-          expect(second.body.next).toEqual({
-            page: 3,
-            filled: expect.arrayContaining([
-              march.shortcode,
-              february.shortcode,
-              december.shortcode,
-            ]),
-          });
+          expect(second.body).toEqual(next(3));
+          expect(await q().$count(run)).toBe(0);
+          const last = await press(
+            [...pages.slice(0, 2), { rows: [PRINTED, MONTHS[11]!] }],
+            { after: second.body.next },
+          );
+          expect(last.body.summary).toBe(
+            "Reading 3 charges on 3 pages. Not on these pages: Feb 2024.",
+          );
+          const results = await work(last.body.runShortcode);
+          expect(Object.keys(results).toSorted()).toEqual(
+            [march, february, december].map((one) => one.shortcode).toSorted(),
+          );
           for (const { id } of [march, february, december])
             expect((await lineOf(id)).name).toBe("Kiln AI Pro Plan");
-          const last = await press(pages, { after: second.body.next });
-          expect(last.body).toEqual({
-            ok: true,
-            summary:
-              "Filled in 3 charges. Cubby read 3 pages, and this page is now on the last of them. Not on these pages: Feb 2024.",
-            entityUrl: `/${home.vendor.shortcode}`,
-          });
-          expect(await q().$count(run)).toBe(3);
+          expect(await q().$count(run)).toBe(1);
         });
 
-        it("says why it could not read on, and what it filled in until then", async () => {
+        it("asks for no page once every charge has its row", async () => {
+          const home = await household();
+          await bankPurchase(home, { date: "2026-03-03" });
+          const { body } = await capture().press(pages.slice(0, 1), {
+            hasNext: true,
+          });
+          expect(body).toMatchObject({
+            summary: "Reading 1 charge on this page.",
+            runShortcode: expect.any(String),
+          });
+        });
+
+        it("works from the pages it has when the next one does not come", async () => {
           const home = await household();
           const { press } = capture();
           const march = await bankPurchase(home, { date: "2026-03-03" });
-          const missing = await bankPurchase(home, { date: "2025-12-03" });
-          const more = { hasNext: true, stopped: "no_rows" };
-          const first = await press(pages.slice(0, 1), { hasNext: true });
-          const { next } = first.body;
-          const slow =
-            "The next page took too long to load. Once it shows, press the button again.";
-          const ended = await press(pages.slice(0, 1), {
-            ...more,
-            after: next,
+          // The page that did not come could have another row like it.
+          const february = await bankPurchase(home);
+          const slow = "The next page took too long to load.";
+          const more = "go to the next one and press the button again.";
+          const stopped = {
+            hasNext: true,
+            stopped: "no_rows",
+            after: { page: 2 },
+          };
+          const { body } = await press(pages.slice(0, 1), stopped);
+          expect(body.summary).toBe(
+            `Reading 1 charge on this page. Left alone: Feb 3, 2026, $20.00. The next page could have another row of that day and amount. ${slow} If the history has more pages, ${more}`,
+          );
+          expect(Object.keys(await work(body.runShortcode))).toEqual([
+            march.shortcode,
+          ]);
+          expect((await lineOf(february.id)).lineBasis).toBe("allocation");
+          // With nothing to read there is no Run.
+          const nothing = await press(pages.slice(0, 1), stopped);
+          expect(nothing).toMatchObject({
+            status: 409,
+            body: { message: expect.stringContaining(slow) },
           });
-          expect(ended.body).toEqual({
-            ok: true,
-            summary: `Filled in 1 charge. ${slow}`,
-            entityUrl: `/${march.shortcode}`,
-          });
-          // Without a purchase to open, the popup shows it as a problem.
-          const nothing = await press(pages.slice(0, 1), {
-            ...more,
-            after: { page: 3, filled: [] },
-          });
-          expect(nothing.body).toEqual({
-            ok: true,
-            summary: `Cubby read 2 pages. ${slow}`,
-          });
-
-          // The page that was slow, read by a press of its own.
-          const second = await press([pages[1]!]);
-          expect(second.body).toMatchObject({
-            entityUrl: `/${missing.shortcode}`,
-          });
+          expect(await q().$count(run)).toBe(1);
         });
 
         it("leaves a charge that the next page contradicts", async () => {
@@ -798,8 +939,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           const target = await bankPurchase(home);
           const { press } = capture();
           const first = await press(pages.slice(0, 1), { hasNext: true });
-          expect(first.body).toMatchObject({ next: { page: 2, filled: [] } });
-          expect(first.body).not.toHaveProperty("entityUrl");
+          expect(first.body).toMatchObject({ next: { page: 2 } });
           const other = MONTHS[4]!.map((cell) =>
             cell === "Kiln AI Pro Plan" ? "Kiln AI Team Plan" : cell,
           );
@@ -808,33 +948,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             [pages[0]!, { rows: [PRINTED, other, ...MONTHS.slice(5)] }],
             { hasNext: true, after: first.body.next },
           );
-          expect(second.body.summary).toContain(
-            "Several rows have this date and amount and do not say the same.",
-          );
-          expect(second.body).not.toHaveProperty("next");
+          expect(await work(second.body.runShortcode)).toMatchObject({
+            [target.shortcode]: { status: "refused", reason: "row_unclear" },
+          });
           expect(await stateOf(target.id)).toEqual(before);
-          expect(await q().$count(run)).toBe(0);
         });
 
-        it("ends after eight pages and counts only charges it filled in", async () => {
+        it("ends after eight pages", async () => {
           const home = await household();
-          const missing = await bankPurchase(home, { date: "2024-02-03" });
+          await bankPurchase(home, { date: "2024-02-03" });
           const { press } = capture();
-          // Filled in by an earlier press, which this one does not count.
-          await bankPurchase(home);
-          await press();
           const at = (page: number) =>
             press(page === 8 ? pages : pages.slice(0, 1), {
               hasNext: true,
-              after: { page, filled: [missing.shortcode] },
+              after: { page },
             });
-          expect((await at(7)).body.next).toEqual({ page: 8, filled: [] });
-          const last = await at(8);
-          expect(last.body).toEqual({
-            ok: true,
-            summary:
-              "Cubby read 8 pages, and this page is now on the last of them. Not on these pages: Feb 2024. If the history has more pages, go to the next one and press the button again.",
+          expect((await at(7)).body.next).toEqual({ page: 8 });
+          expect(await at(8)).toMatchObject({
+            status: 409,
+            body: {
+              message:
+                "Not on these pages: Feb 2024. If the history has more pages, go to the next one and press the button again.",
+            },
           });
+          expect(await q().$count(run)).toBe(0);
         });
       });
 
@@ -843,11 +980,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { look, press } = capture();
         const february = await bankPurchase(home);
         await bankPurchase(home, { date: "2026-03-03" });
-        await press();
+        await work((await press()).body.runShortcode);
         await undoWrite(home, february.id, await receiptOf(february.id));
         const before = await stateOf(february.id);
         const undid =
-          "Not filled in: Feb 3, 2026, $20.00. You undid this before. Name it in Cubby if you want details.";
+          "Left alone: Feb 3, 2026, $20.00. You undid this before. Name it in Cubby if you want details.";
 
         // Alone it is no reason to offer the button or to turn a page.
         expect((await look()).charges).toEqual({
@@ -858,7 +995,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           status: 409,
           body: { message: undid },
         });
-
         const without = [{ rows: [PRINTED, MONTHS[11]!] }];
         expect(await press(without, { hasNext: true })).toMatchObject({
           status: 409,
@@ -867,14 +1003,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
         // Another one of that day and amount is filled in as before.
         const twin = await bankPurchase(home);
-        expect((await look()).charges).toMatchObject({
-          title: "1 charge here needs details",
-        });
         const rows = [PRINTED, MONTHS[4]!, MONTHS[4]!, MONTHS[5]!];
-        expect((await press([{ rows }], { hasNext: true })).body).toEqual({
-          ok: true,
-          summary: `Filled in 1 charge. ${undid}`,
-          entityUrl: `/${twin.shortcode}`,
+        const { body } = await press([{ rows }], { hasNext: true });
+        expect(body.summary).toBe(`Reading 1 charge on this page. ${undid}`);
+        expect(await work(body.runShortcode)).toMatchObject({
+          [twin.shortcode]: { status: "applied" },
         });
         expect(await stateOf(february.id)).toEqual(before);
 
@@ -907,7 +1040,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await bankPurchase(home, { date: "2026-04-03", amount: 25 });
         expect((await look()).charges).toHaveProperty("button");
         // Those with details count too.
-        await press();
+        await work((await press()).body.runShortcode);
         expect((await lineOf(march.id)).lineBasis).toBe("item_line");
         expect((await lineOf(february.id)).lineBasis).toBe("item_line");
         expect((await look()).charges).toMatchObject({
@@ -916,22 +1049,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
       });
 
-      it("finishes when the popup is closed, and says so when it opens again", async () => {
+      it("starts the Run also when the popup is closed", async () => {
         const home = await household();
-        const target = await bankPurchase(home);
-        const { look, press } = capture();
+        await bankPurchase(home);
         const kept: Promise<unknown>[] = [];
         void runWithExecutionCtx(
-          { waitUntil: (work) => void kept.push(work) },
-          () => press(),
+          { waitUntil: (task) => void kept.push(task) },
+          () => capture().press(),
         );
-        await vi.waitFor(() => expect(kept).toHaveLength(1));
-        await kept[0];
-        expect((await lineOf(target.id)).name).toBe("Kiln AI Pro Plan");
-        expect((await look()).charges).toEqual({
-          title: "Your charges here have details",
-          detail: "Cubby filled in 1 here in the last day. No other needs any.",
-        });
+        await vi.waitFor(() => expect(kept.length).toBeGreaterThan(0));
+        await Promise.all(kept);
+        expect(await q().$count(run)).toBe(1);
       });
 
       it.each([
@@ -949,7 +1077,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             });
           },
           page,
-          "Not filled in: Feb 3, 2026, $20.00. The purchase is not on the member's one account at this store.",
+          "These purchases are not on your one account at this store.",
         ],
         [
           "of another member",
@@ -971,7 +1099,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [{ rows: [["Plan", "Price"]] }],
           "This page has no list of charges Cubby can read. Open the store’s billing history, then try again.",
         ],
-      ])("fills no charge %s", async (_, change, tables, message) => {
+      ])("starts no Run %s", async (_, change, tables, message) => {
         const home = await household();
         const target = await bankPurchase(home);
         await change(home);
@@ -982,6 +1110,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
         expect(await stateOf(target.id)).toEqual(before);
         expect(await q().$count(run)).toBe(0);
+        expect(queued).not.toHaveBeenCalled();
       });
     });
   });

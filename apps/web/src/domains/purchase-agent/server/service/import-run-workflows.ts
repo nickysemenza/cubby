@@ -149,6 +149,9 @@ that never sees your claim checks it against the same source.
   $0.00. Only without such a mail call \`fill_from_billing\` with the
   \`savedPageRef\` of the store's billing history, reached by the account's own
   links, once per purchase with \`missing_items\`, also for a \`vendor_account\`.
+  Its \`row\` cites where \`tables\` print that charge. Cite only one completed
+  payment of the plan's own full price: no refund, credit, tax, part of a period
+  or open payment. In doubt, leave it and report why.
   It links the Product itself, so nothing below applies to that purchase.
 
 \`inspect_target_purchase\` then gives the new Expense shortcodes. After a final
@@ -286,7 +289,7 @@ const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answe
 /** Overrides the parts above that need another page or a member. */
 const SAVED_PAGE_REPAIR = `The member's browser saved one page, and it is all this Run has: \`initialPage\` beside \`savedPage\` in the saved evidence, or from \`inspect_target_purchase\`. Where this differs from the parts above, it overrides them.
 - Open no page and ask nobody. Cubby refuses every other read and change.
-- For a \`billing\` page call \`fill_from_billing\` once for each of \`savedPage.purchases\` that has a row of its date and amount, with the page's \`pageRef\`.
+- For a \`billing\` page call \`fill_from_billing\` once for each of \`savedPage.purchases\` that has a row of its date and amount, as Items says for a plan, with the page's \`pageRef\`.
 - For an \`order\` page do only Items, and only for a purchase in \`savedPage.purchases\`. With none there, change nothing.
 - Then report in \`propose_purchase_repair\` what was refused or is not on the page.`;
 

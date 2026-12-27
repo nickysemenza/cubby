@@ -119,7 +119,7 @@ export const chargeLabel = (charge: { date: string; amountMinor: bigint }) =>
   `${formatPlainDate(charge.date)}, ${formatCurrency(minorToMoney(charge.amountMinor), 2, { fixedCents: true })}`;
 
 /** Which of the member's charges at a store got their details in the last day. */
-export const filledLately = (
+const filledLately = (
   db: Database,
   member: CaptureMember,
   vendorIds: VendorId[],

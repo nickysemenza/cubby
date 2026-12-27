@@ -34,7 +34,9 @@ export function keptSavedPage(
     return refuse("unusable", "The page had not finished loading.");
   let kept: KeptPage = { page };
   if (kind === "billing") {
-    const tables = page.tables.filter(isChargeList);
+    const tables = page.tables
+      .filter(isChargeList)
+      .map(({ caption, rows }) => ({ ...(caption && { caption }), rows }));
     if (!tables.length)
       return refuse("other_page", "The page has no list of charges.");
     kept = {

@@ -51,6 +51,7 @@ import { BROWSER_TARGET, UPDATER_ENABLED } from "./capture-origins.ts";
 import {
   clipBundle,
   clipDirectMedia,
+  clipRunScope,
   clipTab,
   readBundle,
   usableConnection,
@@ -1247,7 +1248,8 @@ async function popupPost<T>(
     : { ok: false, message: res.body.message ?? failure };
 }
 
-/** Sends the page in view, and the one after it for as long as Cubby asks. */
+/** Sends the page in view, and the one after it for as long as Cubby asks. The
+ * last answer names the Run that reads them all. */
 async function fillFromPages(
   read: PageRead,
   tabId: number,
@@ -1268,15 +1270,14 @@ async function fillFromPages(
       "Couldn’t save this. Try again.",
       read,
     );
-  let last: PopupResult<QuickActionResponse> = {
-    ok: false,
-    message: "The page changed. Open Capture again.",
-  };
-  /** Cubby words the answer. Failing that, its last one says what is unread. */
-  const stop = async (stopped: BillingStop) => {
-    const done = last.ok ? await send({ hasNext: true, stopped }) : last;
-    return done.ok ? done : last;
-  };
+  /** Cubby then works from the pages before, if there are any. */
+  const stop = (stopped: BillingStop) =>
+    action.after
+      ? send({ hasNext: true, stopped })
+      : {
+          ok: false as const,
+          message: "The page changed. Open Capture again.",
+        };
   tellStep(tabId, "read");
   // Safari unloads a worker that gets no event for 30 seconds, even while the
   // popup waits for its answer, and the popup would then wait forever.
@@ -1291,13 +1292,9 @@ async function fillFromPages(
         return await stop(bundle ? "address" : "lost");
       action.tables.push(...(bundle?.tables ?? []));
       const done = await send({ hasNext: (await turn(false)) === "found" });
-      // Earlier pages are saved, and the last answer says what is unread.
-      if (read.stopped && !done.ok) return last.ok ? last : done;
-      if (!done.ok && last.ok)
-        return { ok: false, message: `${last.result.summary} ${done.message}` };
-      last = done;
-      if (!last.ok || !last.result.next || read.stopped) return last;
-      action.after = last.result.next;
+      if (!done.ok || !done.result.next) return done;
+      if (read.stopped) return { ok: false, message: READ_STOPPED };
+      action.after = done.result.next;
       tellStep(tabId, "read", action.after.page);
       const turned = await turn(true);
       if (turned !== "turned")
@@ -1491,10 +1488,24 @@ async function handle(
       );
     case "quick-action": {
       const { action } = request;
-      if (action.action === "fill_charges")
-        return manualRead(request.tabId, (read) =>
-          fillFromPages(read, request.tabId, action, request.expectedGrantId),
+      if (action.action === "fill_charges") {
+        const { expectedGrantId } = request;
+        const res = await manualRead(request.tabId, (read) =>
+          fillFromPages(read, request.tabId, action, expectedGrantId),
         );
+        if (res.ok && res.result.runShortcode && expectedGrantId)
+          await upsertActiveRun(
+            {
+              runShortcode: res.result.runShortcode,
+              runUrl: `/runs/${res.result.runShortcode}`,
+              targetLabel: res.result.summary,
+              clipScope: await clipRunScope(expectedGrantId, action.url),
+              startedAt: Date.now(),
+            },
+            expectedGrantId,
+          );
+        return res;
+      }
       return popupPost<QuickActionResponse>(
         "quick-action",
         action,

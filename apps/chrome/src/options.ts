@@ -1490,7 +1490,11 @@ function quickAction(info: PageInfo, action: QuickActionRequest) {
     if (isRead && live()) endSteps();
     if (!res) return null;
     if (!res.ok) return { text: res.message, problem: true };
-    const { summary, entityUrl } = res.result;
+    const { summary, entityUrl, runShortcode } = res.result;
+    if (runShortcode) {
+      void pollRuns();
+      return { text: "" };
+    }
     if (!entityUrl) return { text: summary, problem: true };
     const { origin } = new URL(info.connKey!.split("|")[0]!);
     return {

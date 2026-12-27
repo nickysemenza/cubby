@@ -2,13 +2,14 @@ import { browserPageReference } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   canDispatchRunCoordinator,
   controlRun,
 } from "~/domains/run/server/repo/run-control";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
 import {
   browserAgentCommand,
   browserCompanionGrant,
@@ -42,7 +43,14 @@ describe("what a Run on a saved page may do", () => {
     pages,
     agentOf,
   } = savedPageFixture(ctx);
-  beforeEach(() => queued.mockClear());
+  const CELLS = { date: 0, description: 1, amount: 2, status: 3 };
+  beforeEach(() => {
+    queued.mockClear();
+    const reader = vi
+      .spyOn(runFeature, "runStructuredFeature")
+      .mockResolvedValue({ rows: [CELLS] });
+    return () => reader.mockRestore();
+  });
 
   const notAvailable = {
     refused: "The purchase is no longer available to this member.",
@@ -76,11 +84,17 @@ describe("what a Run on a saved page may do", () => {
     };
   }
   type Agent = Awaited<ReturnType<typeof agentOf>>;
-  const fill = (agent: Agent, purchaseShortcode: string, requestKey = "fill") =>
+  const fill = (
+    agent: Agent,
+    purchaseShortcode: string,
+    requestKey = "fill",
+    row = 1,
+  ) =>
     agent.call("run", "fill_from_billing", {
       requestKey: `${requestKey}-${purchaseShortcode}`,
       purchaseShortcode,
       pageRef: agent.pageRef,
+      row: { table: 0, row, ...CELLS },
     });
   const nameOf = async (purchaseId: string) =>
     (
@@ -116,7 +130,7 @@ describe("what a Run on a saved page may do", () => {
 
     const [first] = [
       await fill(agent, codes[0]!),
-      await fill(agent, codes[1]!),
+      await fill(agent, codes[1]!, "fill", 2),
     ];
     for (const { id } of charges.slice(0, 2))
       expect(await nameOf(id)).toBe("Kiln Watch Plan");
@@ -369,6 +383,7 @@ describe("what a Run on a saved page may do", () => {
           requestKey: "theirs",
           purchaseShortcode: codes[0]!,
           pageRef: agent.pageRef,
+          row: { table: 0, row: 1, ...CELLS },
         },
       ),
     ).rejects.toThrow("no longer active");

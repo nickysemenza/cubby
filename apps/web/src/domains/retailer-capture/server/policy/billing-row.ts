@@ -1,41 +1,22 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import type { BillingCells, BillingRow } from "@cubby/schemas/repair-writes";
 import { minorToMoney } from "@cubby/schemas/values/money";
 
 import { normalizeExtractedDate } from "~/lib/printed-date";
 
 import { foldTitle } from "./order-item-evidence";
-import { cardEndingsIn, FOREIGN_CURRENCY, orderIdsIn } from "./printed-order";
+import { cardEndingsIn, FOREIGN_CURRENCY } from "./printed-order";
 
-/** A store's billing history: a table of charges with a date, a description
- * and an amount. */
+/** What code alone can prove of a store's billing history: the day, the amount,
+ * the card and that no other row could be meant. What a column or a status
+ * means is for the Run and its second reader to say. */
 
 export type Charge = { date: string; amountMinor: bigint };
 type Table = BrowserCommandObservation["tables"][number];
-
-/** The first that fits a header names its column. */
-const COLUMNS = [
-  ["order", /\b(?:order|items?|qty|quantity|sku|units?|products?)\b/u],
-  ["date", /\bdate\b/u],
-  // Not zero, any of these means the amount is not the plan's own price.
-  ["extra", /\b(?:credits?|discounts?|refund(?:s|ed)?|adjustments?|tax)\b/u],
-  ["status", /\bstatus\b/u],
-  ["card", /\b(?:payment|paid with|card)\b(?!.*\b(?:amount|total)\b)/u],
-  ["amount", /\b(?:amount|total|charged?|price)\b/u],
-  [
-    "description",
-    /^(?:description|plan|service|subscription)\b(?! (?:period|term|id)\b)/u,
-  ],
-] as const;
-type Column = (typeof COLUMNS)[number][0];
-const columnsOf = (header: readonly string[]) =>
-  header.map(
-    (cell) => COLUMNS.find(([, name]) => name.test(cell.toLowerCase()))?.[0],
-  );
+type Row = readonly string[];
 
 /** Capture reads no more rows of a table than this. */
 const TABLE_ROWS = 40;
-const NOT_A_PLAIN_CHARGE =
-  /\b(?:refund|void|declin|fail|revers|cancel|pending|prorat|partial)/u;
 
 /** A whole cell that is one amount, such as "US $19.99" or "$0 USD". */
 const amountIn = (cell: string) =>
@@ -44,8 +25,12 @@ const amountIn = (cell: string) =>
       .exec(cell)?.[1]
       ?.replaceAll(",", ""),
   );
-const isNothing = (cell: string) =>
-  /^(?:[-\u2013\u2014]|n\/a|none)?$/iu.test(cell) || amountIn(cell) === 0;
+/** Such a cell with a sign, a currency or cents, so not a mere count. */
+const isMoney = (cell: string) =>
+  /^[-\u2212(+]?(?:us ?)?(?:\$ ?[-\u2212]?\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2}|\d[\d,]*(?= ?usd))(?: ?usd)?\)?$/iu.test(
+    cell,
+  );
+const isZero = (cell: string) => !/[1-9]/u.test(cell);
 
 const dayOf = (cell: string) =>
   normalizeExtractedDate(
@@ -54,102 +39,98 @@ const dayOf = (cell: string) =>
       .replace(/^(\d{1,2}\/\d{1,2}\/)(\d{2})$/u, "$120$2"),
   )?.slice(0, 10);
 
-/** The table's columns and its rows below them, or null for any other table. */
-function chargesIn({ rows }: Table) {
-  const at = rows.slice(0, 3).findIndex((row) => {
-    const columns = columnsOf(row);
-    return (["date", "description", "amount"] as const).every((name) =>
-      columns.includes(name),
-    );
-  });
-  const header = rows[at];
-  if (!header) return null;
-  const columns = columnsOf(header);
-  if (columns.includes("order")) return null;
-  const cellsOf = (row: readonly string[], name: Column) =>
-    row.filter((_, index) => columns[index] === name);
-  /** Each charge, with the rows of another shape right below it. */
-  const body: string[][][] = [];
-  for (const row of rows.slice(at + 1))
-    if (row.length === header.length) body.push([row]);
-    else body.at(-1)?.push(row);
-  const isDayFirst = body
-    .flatMap(([row = []]) => cellsOf(row, "date"))
-    .some((cell) => Number(/^(\d{1,2})\//u.exec(cell)?.[1]) > 12);
-  const isOf = ([row = []]: string[][], { date, amountMinor }: Charge) =>
-    cellsOf(row, "date").some((cell) => dayOf(cell) === date) &&
-    cellsOf(row, "amount").some(
-      (cell) => amountIn(cell) === minorToMoney(amountMinor),
-    );
-  const isCut = rows.length >= TABLE_ROWS;
-  return { header, body, cellsOf, isOf, isCut, isDayFirst };
-}
-type Charges = NonNullable<ReturnType<typeof chargesIn>>;
+const isSlashed = (cell: string) => /^\d{1,2}\/\d{1,2}\/\d/u.test(cell);
+const isDated = (cell: string) => !!dayOf(cell) || isSlashed(cell);
 
-function chargeTables(page: BrowserCommandObservation): Charges[] {
-  if (page.kind !== "page" || page.visibleOrders?.length) return [];
-  const tables = page.tables.flatMap((table) => chargesIn(table) ?? []);
+/** Whether a table lists charges: some row prints a day and an amount. */
+export const isChargeList = ({ rows }: Table) =>
+  rows.some((row) => row.some(isDated) && row.some(isMoney));
+
+/** The page's lists of charges, and how a cell of them prints a charge. */
+function chargeTables(page: BrowserCommandObservation) {
+  const tables =
+    page.kind === "page" && !page.visibleOrders?.length
+      ? page.tables.map((table) => (isChargeList(table) ? table.rows : []))
+      : [];
   // 13/01/2026 anywhere means the first number is the day, on every page.
-  if (!tables.some(({ isDayFirst }) => isDayFirst)) return tables;
-  return tables.map((table) => ({
-    ...table,
-    isOf: (row, charge) =>
-      !table.cellsOf(row[0] ?? [], "date").some((cell) => cell.includes("/")) &&
-      table.isOf(row, charge),
-  }));
+  const isDayFirst = tables.some((rows) =>
+    rows.some((row) => row.some((cell) => isSlashed(cell) && !dayOf(cell))),
+  );
+  const isDay = (cell: string | undefined, { date }: Charge) =>
+    !!cell && !(isDayFirst && isSlashed(cell)) && dayOf(cell) === date;
+  const isAmount = (cell: string | undefined, { amountMinor }: Charge) =>
+    !!cell && isMoney(cell) && amountIn(cell) === minorToMoney(amountMinor);
+  const isOf = (row: Row, charge: Charge) =>
+    row.some((cell) => isDay(cell, charge)) &&
+    row.some((cell) => isAmount(cell, charge));
+  return { tables, isDay, isAmount, isOf };
 }
-
-/** Whether a table lists charges, as a store's billing history does. */
-export const isChargeList = (table: Table) => chargesIn(table) !== null;
 
 /** Whether this charge's row ends the history, where the next page could go on
  * with another of the same day and amount. */
 export function endsWith(page: BrowserCommandObservation, charge: Charge) {
-  const last = chargeTables(page).at(-1);
-  const row = last?.body.at(-1);
-  return !!row && !!last?.isOf(row, charge);
+  const { tables, isOf } = chargeTables(page);
+  const row = tables.findLast((rows) => rows.length)?.at(-1);
+  return !!row && isOf(row, charge);
 }
 
 /** Whether a row of the page has this charge's date and amount. */
-export const hasRowOf = (page: BrowserCommandObservation, charge: Charge) =>
-  chargeTables(page).some(({ body, isOf }) =>
-    body.some((row) => isOf(row, charge)),
-  );
+export function hasRowOf(page: BrowserCommandObservation, charge: Charge) {
+  const { tables, isOf } = chargeTables(page);
+  return tables.some((rows) => rows.some((row) => isOf(row, charge)));
+}
 
-/** What the history says one charge was for, or why that is in doubt. */
-export function describeCharge(
+/** What the second reader gets of a row. It is told no column and no name. */
+export type BillingQuestion = { header: Row[]; row: Row };
+
+/**
+ * The row a Run cites for a charge, with every other row of the page that could
+ * be meant, or why it proves nothing.
+ */
+export function citedCharge(
   page: BrowserCommandObservation,
   charge: Charge,
+  cited: BillingRow,
   /** How many purchases at this store have the same day and amount. */
   alike: number,
-):
-  | { name: string; cardEndings: string[] }
-  | { reason: "page_unusable" | "row_unclear"; doubt: string } {
-  const tables = chargeTables(page);
-  if (!tables.length || page.incomplete || page.challenge.detected)
+) {
+  const { tables, isDay, isAmount, isOf } = chargeTables(page);
+  if (
+    !tables.some((rows) => rows.length) ||
+    page.incomplete ||
+    page.challenge.detected
+  )
     return {
-      reason: "page_unusable",
-      doubt:
-        "The page has no table of charges with a date, a description and an amount.",
+      reason: "page_unusable" as const,
+      doubt: "The page has no table of charges with a date and an amount.",
     };
   const unclear = (doubt: string) => ({
     reason: "row_unclear" as const,
     doubt,
   });
-  const found = tables.flatMap((table) =>
-    table.body
-      .filter((one) => table.isOf(one, charge))
-      .map(([row = [], ...below]) => ({ row, below, table })),
+  const found = tables.flatMap((rows, table) =>
+    rows.flatMap((row, at) =>
+      isOf(row, charge) ? { rows, row, table, at } : [],
+    ),
   );
-  const [first] = found;
-  if (!first)
+  if (!found.length)
     return unclear("No row has the date and amount of this purchase.");
+  const own = found.find(
+    ({ table, at }) => table === cited.table && at === cited.row,
+  )?.row;
+  /** Whether these columns of a row print this charge. */
+  const prints = (row: Row, { date, amount }: BillingCells) =>
+    isDay(row[date], charge) && isAmount(row[amount], charge);
+  if (!own || !prints(own, cited))
+    return unclear(
+      `The cited cells do not print the date and amount of this purchase. Table ${found[0]!.table}, row ${found[0]!.at} does.`,
+    );
   // The next row, which Capture did not read, could be of the same charge.
-  const goesOn = tables.some(({ body, isOf, isCut }) => {
-    const last = body.at(-1);
+  const goesOn = tables.some((rows) => {
+    const last = rows.at(-1);
     return (
-      isCut &&
-      (!body.some((row) => isOf(row, charge)) || (last && isOf(last, charge)))
+      rows.length >= TABLE_ROWS &&
+      (!rows.some((row) => isOf(row, charge)) || (last && isOf(last, charge)))
     );
   });
   if (goesOn)
@@ -158,50 +139,70 @@ export function describeCharge(
     );
   // A row can be read on two pages, so each table has to have enough.
   const most = Math.max(
-    ...tables.map((one) => found.filter(({ table }) => table === one).length),
+    ...found.map(({ rows }) => found.filter((one) => one.rows === rows).length),
   );
   if (most < alike)
     return unclear("Several purchases have the date and amount of this row.");
-  const cells = (name: Column) =>
-    found.flatMap(({ row, table }) => table.cellsOf(row, name));
-  for (const name of ["date", "description", "amount", "status"] as const)
-    if (cells(name).length !== found.length)
-      return unclear(`The history does not have one column for the ${name}.`);
-  if (cells("status").some((cell) => cell.toLowerCase() !== "paid"))
-    return unclear("The row's status is not Paid.");
-  if (!cells("extra").every(isNothing))
-    return unclear(
-      "The row has a credit, a discount, a refund or tax, so its amount is not the plan's own price.",
-    );
-  const printed = found.map(({ row }) => row.join("\n").toLowerCase());
   if (
-    found.some(({ below }) => below.length) ||
-    printed.some(
-      (text) => NOT_A_PLAIN_CHARGE.test(text) || orderIdsIn(text).length,
+    found.some(
+      ({ rows, row, at }) =>
+        rows[at + 1] && rows[at + 1]!.length !== row.length,
     )
   )
-    return unclear("The row describes something else than one paid charge.");
+    return unclear("Another line below the row could change what it says.");
   if (
-    FOREIGN_CURRENCY.test(
-      [...first.table.header, ...printed].join("\n").toLowerCase(),
-    ) ||
-    ![first.table.header.join("\n"), ...cells("amount")].some((text) =>
-      /\$|\busd\b/iu.test(text),
+    found.some(({ row }) =>
+      row.some(
+        (cell) => isMoney(cell) && !isZero(cell) && !isAmount(cell, charge),
+      ),
     )
+  )
+    return unclear(
+      "The row has another amount, so its amount may not be the plan's own price.",
+    );
+  const questions = found.map(({ rows, row }): BillingQuestion => ({
+    header: rows.slice(
+      0,
+      rows.findIndex((one) => one.some(isDated)),
+    ),
+    // Each month of one plan is then the same question.
+    row: row.map((cell) =>
+      isDay(cell, charge)
+        ? "(this day)"
+        : isDated(cell)
+          ? "(another day)"
+          : cell,
+    ),
+  }));
+  const heads = questions.flatMap(({ header }) => header.flat());
+  const printed = [...heads, ...found.flatMap(({ row }) => row)].join("\n");
+  if (
+    FOREIGN_CURRENCY.test(printed.toLowerCase()) ||
+    !/\$|\busd\b/iu.test([...heads, own[cited.amount]].join("\n"))
   )
     return unclear("The amount is not in US dollars.");
-  const [name = ""] = cells("description");
-  if (!/\p{L}{2}/u.test(name))
-    return unclear("The row does not say what the charge was for.");
-  if (
-    cells("description").some((other) => foldTitle(other) !== foldTitle(name))
-  )
+  const name = own[cited.description] ?? "";
+  const status = own[cited.status] ?? "";
+  if (!/\p{L}{2}/u.test(name) || !status)
     return unclear(
-      "Several rows have this date and amount and do not say the same.",
+      "The cited cells do not say what the charge was for and that it was paid.",
     );
   return {
     name,
-    cardEndings: cardEndingsIn(cells("card").join("\n").toLowerCase()),
+    cardEndings: cardEndingsIn(printed.toLowerCase()),
+    questions,
+    /** Whether the second reader took every row for this same paid charge. */
+    isConfirmed: (answers: readonly (BillingCells | null)[]) =>
+      answers.length === found.length &&
+      found.every(({ row }, at) => {
+        const answer = answers[at];
+        return (
+          !!answer &&
+          prints(row, answer) &&
+          foldTitle(row[answer.description] ?? "") === foldTitle(name) &&
+          row[answer.status]?.toLowerCase() === status.toLowerCase()
+        );
+      }),
   };
 }
 

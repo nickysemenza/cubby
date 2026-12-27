@@ -1490,8 +1490,10 @@ finds the page from the account's links and that the table is recognized. How of
 the printed day differs from the bank's is not measured, and such a charge
 is refused.
 
-A press in Capture now fills the same charges through the same operation, and
-starts no Pi. It is the way to read the first real history.
+A press in Capture fills the same charges through the same operation. It first
+started no Pi. Since 26 December 2026 it starts one Run for the history, which
+cites each row for a second reader to check. Neither the readers' accuracy nor
+the cost and time of such a Run is measured.
 
 23 December 2026 · Baseline `2370d743f7`. Each charge took 74 database
 statements to fill in. It now takes 58, with the same checks, locks, receipt and

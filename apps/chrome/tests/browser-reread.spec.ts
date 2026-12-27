@@ -1018,8 +1018,22 @@ for (const [name, title, table] of [
 
       const button = options.getByRole("button", { name: charges.button });
       await button.click();
+      // The Run is under way. Nothing says saved before it completes.
+      await expect(options.locator("#answer-title")).toHaveText(
+        "Cubby is working on this",
+      );
+      await expect(options.locator("#answer")).toContainText(
+        "Reading 2 charges.",
+      );
+      await expect(options.locator("#answer")).not.toContainText(/saved/iu);
+      const [runShortcode, status] = [...mock.runStatuses][0]!;
+      mock.runStatuses.set(runShortcode, {
+        ...status,
+        status: "completed",
+        summary: "Named 2 charges.",
+      });
       await expect(options.locator("#answer-note")).toContainText(
-        "Saved this page.",
+        "Named 2 charges.",
       );
       const sent = {
         action: "fill_charges",
@@ -1198,10 +1212,11 @@ for (const [name, html, asks, sent, presses, stopped] of [
         await expect(options.locator("#progress")).toContainText(
           "Reading page 2",
         );
-      await expect(options.locator("#answer-note")).toContainText(
-        stopped ? `Stopped: ${stopped}.` : "Saved this page.",
+      await expect(options.locator("#answer")).toContainText(
+        stopped ? `Stopped: ${stopped}.` : "Reading 2 charges.",
         { timeout: 25_000 },
       );
+      expect(mock.runStatuses.size).toBe(1);
       await expect(options.locator("#progress")).toBeHidden();
       // Every request has the rows of all pages so far, and what Cubby gave.
       const pages = sent.map((page) => `Page ${page}`);
@@ -1209,7 +1224,7 @@ for (const [name, html, asks, sent, presses, stopped] of [
       if (stopped)
         expect(calls.pop()!.body).toEqual({
           ...(calls.at(-1)!.body as object),
-          after: { page: 2, filled: [] },
+          after: { page: 2 },
           stopped,
         });
       expect(

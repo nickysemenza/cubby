@@ -826,10 +826,7 @@ export type BrowserSearchOut = z.infer<typeof browserSearchOut>;
 export const BILLING_PAGES = 8;
 /** What Cubby hands Capture to send back with the next page of a history. It
  * only words the answer and ends the reading. */
-const nextPage = z.strictObject({
-  page: z.int().min(2).max(BILLING_PAGES),
-  filled: z.array(purchaseShortcode).max(320),
-});
+const nextPage = z.strictObject({ page: z.int().min(2).max(BILLING_PAGES) });
 
 /** Why Capture could not turn to the page Cubby asked for. */
 const billingStop = z.enum([
@@ -876,7 +873,7 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
     /** Whether Capture can turn to the next page. */
     hasNext: z.boolean().default(false),
     after: nextPage.optional(),
-    /** The page of `after` was not read: only word the answer. */
+    /** Why the page of `after` was not read. These are all there are. */
     stopped: billingStop.optional(),
   }),
 ]);
@@ -887,6 +884,8 @@ export const browserQuickActionOut = z.object({
   summary: z.string(),
   /** Missing when nothing was saved. */
   entityUrl: z.string().optional(),
+  /** Nothing is saved yet: this Run reads what was sent. */
+  runShortcode: runShortcode.optional(),
   /** Turn to the next page and send the action again with this. */
   next: nextPage.optional(),
 });
