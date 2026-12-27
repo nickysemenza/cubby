@@ -4387,7 +4387,14 @@ export function PhotoGroupReview({
       ? openGroupKey
       : null;
 
+  const tableReturn = useRef<{ pane: HTMLElement; top: number } | null>(null);
   const openGroup = (groupKey: string) => {
+    if (layout === "table" && !activeKey) {
+      const pane = document
+        .getElementById(`photo-item-${groupKey}`)
+        ?.closest<HTMLElement>("section[aria-label]");
+      tableReturn.current = pane ? { pane, top: pane.scrollTop } : null;
+    }
     lastOpenedRef.current = groupKey;
     setOpenGroupKey(groupKey);
     revealAfterCommit("photo-review-detail-top", "nearest");
@@ -4396,6 +4403,17 @@ export function PhotoGroupReview({
   const backToShelf = () => {
     const returnKey = openGroupKey ?? lastOpenedRef.current;
     setOpenGroupKey(null);
+    const position = tableReturn.current;
+    tableReturn.current = null;
+    if (position && layout === "table") {
+      // Mount the virtual rows at the saved offset before focusing the item.
+      requestAnimationFrame(() => {
+        position.pane.scrollTop = position.top;
+        if (returnKey)
+          revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
+      });
+      return;
+    }
     if (returnKey)
       revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
   };
