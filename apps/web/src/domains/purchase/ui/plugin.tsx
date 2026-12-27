@@ -91,6 +91,9 @@ export const plugin = defineEntityWebPlugin("purchase")({
     ),
   ),
   sectionActions: {
+    assignLinePerson: sectionAction(() =>
+      named(import("./purchase-line-people"), "PurchaseLinePeopleAction"),
+    ),
     matchStatement: sectionAction(() =>
       named(import("./section-actions"), "MatchStatementAction"),
     ),

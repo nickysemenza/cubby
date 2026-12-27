@@ -859,7 +859,6 @@ for (const width of [1366, 375] as const) {
     await page.viewport(width, 900);
     harness = createBrowserTestHarness();
     const data = buildTwelveRowLedgerExplanation();
-    let setClicked = 0;
     serveCategoryLedger(data);
     render(
       <WhyValue
@@ -868,9 +867,6 @@ for (const width of [1366, 375] as const) {
         field="spendingCategoryId"
         label="Spending category"
         resolution={data.envelope}
-        onSet={() => {
-          setClicked += 1;
-        }}
       />,
       { wrapper: harness.wrapper },
     );
@@ -956,8 +952,7 @@ for (const width of [1366, 375] as const) {
     expect(rows[3]).toHaveTextContent("Reset preview");
     await userEvent.click(ui.getByRole("button", { name: "Exit preview" }));
 
-    await userEvent.click(ui.getByRole("button", { name: "Set value…" }));
-    expect(setClicked).toBe(1);
+    expect(ui.getByRole("button", { name: "Set value…" })).toBeVisible();
 
     expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
   });
@@ -1225,7 +1220,6 @@ it("shows a compact category ledger with the prediction's own run", async () => 
         id={expenseId}
         field="spendingCategoryId"
         label="Spending category"
-        onSet={() => {}}
       />
     </div>,
     { wrapper: harness.wrapper },

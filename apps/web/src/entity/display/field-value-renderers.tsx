@@ -41,6 +41,10 @@ import { NotRecordedValue } from "~/ui/domain/facts";
 import { UnknownPersonValue } from "~/ui/domain/person-avatar";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import {
+  DENSE_WAITING_VALUE_NODE,
+  WAITING_VALUE_NODE,
+} from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
@@ -670,6 +674,8 @@ export function renderDetailFieldValue<TRecord extends object>(
 ): ReactNode {
   const refusal = classificationFieldDisplayRefusal(entity, record, field.key);
   if (refusal) return <NotApplicableField reason={refusal} />;
+  if (fieldResolutionFor(record, field.key)?.result.kind === "missing")
+    return WAITING_VALUE_NODE;
   if (field.kind === "dateRange") return renderDateRangeValue(record, field);
   const emptyLabel = resolutionEmptyLabel(
     queryClient,
@@ -725,6 +731,8 @@ export function renderCompactFieldValue<TRecord extends object>(
   const domainRenderer = compactFieldRendererFor(entity, field.key);
   const domainValue = domainRenderer?.(record);
   if (domainValue !== undefined) return domainValue;
+  if (fieldResolutionFor(record, field.key)?.result.kind === "missing")
+    return DENSE_WAITING_VALUE_NODE;
   if (field.kind === "dateRange") return renderDateRangeValue(record, field);
   const emptyLabel = resolutionEmptyLabel(queryClient, entity, record, field);
   if (emptyLabel) return emptyLabel;
@@ -747,6 +755,14 @@ function renderFieldValue<TRecord extends object>(
   singleLine = false,
 ): ReactNode {
   const reference = readDisplayReferenceField(record, field);
+  // A total with no column of its own reads as the text the server composed.
+  if (
+    reference === null &&
+    !field.readKey &&
+    field.display.readPath === null &&
+    field.display.labelPath !== null
+  )
+    return readLabel(record, field.display.labelPath);
   if (reference === null) {
     const rendered = renderFieldScalar(
       queryClient,

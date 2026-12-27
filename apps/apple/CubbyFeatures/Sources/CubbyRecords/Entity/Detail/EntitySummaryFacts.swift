@@ -82,7 +82,8 @@ struct EntitySummaryFacts {
         factLines = ordered.compactMap { key -> ReceiptLine? in
             guard shown.insert(key).inserted, !Self.auditKeys.contains(key),
                 let field = descriptor.field(key),
-                field.kind != .json, field.displayApplicabilityRefusal(in: row.raw) == nil,
+                field.kind != .json || field.format != nil,
+                field.displayApplicabilityRefusal(in: row.raw) == nil,
                 let text = Self.text(field, row)
             else { return nil }
             return ReceiptLine(id: key, label: field.label, amount: text, icon: field.icon)

@@ -698,20 +698,11 @@ const resolveInheritedCandidate = (args: {
   };
 };
 
-/**
- * Resolve inheritance for every requested product in one bounded set of
- * queries. Acquisition identity is a Purchase where one exists, otherwise the
- * acquisition Expense itself. The map therefore deduplicates repeated lines
- * and an overlapping sparse `purchaseProduct` link by construction.
- */
-async function loadInheritedCandidates(
+/** Every recorded acquisition of each product, keyed as the inheritance ladder keys them. */
+export async function loadProductAcquisitions(
   db: Database | DrizzleTransaction,
   productIds: ProductId[],
-): Promise<Map<ProductId, InheritedCandidate>> {
-  const unresolved = new Map(
-    productIds.map((id) => [id, unresolvedCandidate()] as const),
-  );
-  if (productIds.length === 0) return unresolved;
+) {
   const client = unwrapDb(db);
   const [acquisitionExpenseRows, sparseRows] = await Promise.all([
     loadAcquisitionExpenseRows(client, productIds),
@@ -735,6 +726,28 @@ async function loadInheritedCandidates(
     purchaseById: new Map(purchaseRows.map((row) => [row.id, row])),
     expensesByPurchase: groupPurchaseExpenses(purchaseExpenses),
   });
+  return { acquisitionsByProduct, purchaseIds };
+}
+
+/**
+ * Resolve inheritance for every requested product in one bounded set of
+ * queries. Acquisition identity is a Purchase where one exists, otherwise the
+ * acquisition Expense itself. The map therefore deduplicates repeated lines
+ * and an overlapping sparse `purchaseProduct` link by construction.
+ */
+async function loadInheritedCandidates(
+  db: Database | DrizzleTransaction,
+  productIds: ProductId[],
+): Promise<Map<ProductId, InheritedCandidate>> {
+  const unresolved = new Map(
+    productIds.map((id) => [id, unresolvedCandidate()] as const),
+  );
+  if (productIds.length === 0) return unresolved;
+  const client = unwrapDb(db);
+  const { acquisitionsByProduct, purchaseIds } = await loadProductAcquisitions(
+    db,
+    productIds,
+  );
   const singleAcquisitions: SingleAcquisition[] = [];
   for (const id of productIds) {
     const acquisitions = [...(acquisitionsByProduct.get(id)?.values() ?? [])];
@@ -801,6 +814,17 @@ export async function loadInheritedProductSteps(
   const candidates = await loadInheritedCandidates(db, productIds);
   return new Map(
     [...candidates].map(([id, candidate]) => [id, candidate.steps] as const),
+  );
+}
+
+/** The live person each product's stock inherits, before publication catches up. */
+export async function loadInheritedProductOwners(
+  db: Database | DrizzleTransaction,
+  productIds: ProductId[],
+): Promise<Map<ProductId, IndividualParty | null>> {
+  const candidates = await loadInheritedCandidates(db, productIds);
+  return new Map(
+    [...candidates].map(([id, candidate]) => [id, candidate.owner] as const),
   );
 }
 

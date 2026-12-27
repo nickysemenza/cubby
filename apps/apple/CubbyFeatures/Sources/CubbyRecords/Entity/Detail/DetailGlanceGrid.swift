@@ -7,7 +7,7 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 /// The record's glance under the action bar: one hero figure (the first declared summary cell,
-/// full width at the display figure size) over up to two secondary figures parted by a hairline.
+/// full width at the display figure size) over the other declared cells, parted by hairlines.
 /// Every cell kind fits a grid cell as a label, one figure and one context line, so the glance
 /// stays short regardless of what the declaration mixes. A cell that cannot be read as one figure
 /// (a report without a server figure, a multi-field cell) takes the full width. A quiet line
@@ -17,14 +17,11 @@ struct DetailGlanceGrid: View {
     let row: EntityRow
     @State private var wide: Set<String> = []
 
-    /// How many declared cells native reads as the glance.
-    static let cellCount = 3
-
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
     /// The declared cells in order, without field cells this record holds nothing for.
     private var cells: [DetailSummarySlot] {
-        let visible = descriptor.presentation.summarySlots.filter { slot in
+        descriptor.presentation.summarySlots.filter { slot in
             guard case .fields(let keys) = slot.kind else { return true }
             // Invalid keys must stay visible as diagnostics rather than looking inapplicable.
             if keys.contains(where: { descriptor.field($0) == nil }) { return true }
@@ -42,7 +39,6 @@ struct DetailGlanceGrid: View {
             return FieldsSectionView(descriptor: descriptor, row: row, keys: keys, summary: true)
                 .hasVisibleRows
         }
-        return Array(visible.prefix(Self.cellCount))
     }
 
     var body: some View {

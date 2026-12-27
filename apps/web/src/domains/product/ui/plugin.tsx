@@ -8,6 +8,7 @@ import { productArtistRefOut } from "@cubby/schemas/product-read-fields";
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
 
+import { ProductOwnerEditor } from "~/domains/inventory/ui/product-owner-editor";
 import {
   collectionAction,
   detailSlot,
@@ -326,6 +327,7 @@ export const plugin = defineEntityWebPlugin("product")({
       "ProductHeaderActions",
     ),
   ),
+  fieldEditors: { owners: ProductOwnerEditor },
   detailFieldRenderers: {
     "product-cost": implemented(productDetailFields["product-cost"]),
     "product-id": implemented(productDetailFields["product-id"]),

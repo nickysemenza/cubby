@@ -561,6 +561,10 @@ export const nativeCoverage = {
       { section: "settlement", label: "Split expense on web" },
       "Splitting an expense replaces it with its parts; web reviews the split.",
     ),
+    assignLinePerson: handoff(
+      { section: "reconciliation", label: "Choose who this was for on web" },
+      "Review individual purchase lines before changing spending by person.",
+    ),
     linkExpenses: handoff(
       { section: "reconciliation", label: "Attach expenses on web" },
       "Attaching expenses moves them onto the order; web reviews the change to its total.",

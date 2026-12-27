@@ -52,9 +52,12 @@ export const DENSE_STALE_BADGE_NODE = (
 /** Marks stay in the value flow, independent of hover-only cell controls. */
 export function FieldValueMark({
   envelope,
+  editor = false,
   children,
 }: {
   envelope?: ReadableFieldEnvelope;
+  /** `children` hold the field's editor, which must stay reachable while the value waits. */
+  editor?: boolean;
   children: ReactNode;
 }) {
   const dense = useDenseCell();
@@ -64,7 +67,7 @@ export function FieldValueMark({
   const inherited = provenance?.kind === "inherited";
   const stale =
     envelope?.result.kind === "cached" && envelope.result.freshness === "stale";
-  const missing = envelope?.result.kind === "missing";
+  const missing = envelope?.result.kind === "missing" && !editor;
   if (!inherited && !stale && !missing) return children;
 
   return (

@@ -6,6 +6,10 @@ import {
   type DetailSummarySlot,
 } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
+import type {
+  EntityReportOut,
+  ReportRecordRow,
+} from "@cubby/schemas/entity-report";
 import {
   type QueryClient,
   useQuery,
@@ -26,6 +30,7 @@ import {
   useRecordNeedsYou,
 } from "~/entity/machinery/record-needs-you";
 import { entityMetadata } from "~/entity/metadata";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -47,7 +52,7 @@ import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { SummarySlotBody } from "./detail-summary";
-import { fieldRecorded } from "./entity-record-fields";
+import { fieldRecorded, publishedValue } from "./entity-record-fields";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
 import { connectionsPreviewOptions } from "./record-relations";
 
@@ -196,39 +201,22 @@ function useGlanceReport(id: string, slots: SlotOf<"report">["slot"][]) {
   });
 }
 
-/**
- * Extract clean figure & context from a product.stock-summary report so the
- * "On hand" stat never prints a location path ("Home › Cedar Pantry") as the
- * quantity figure.
- */
-function readProductStockSummary(
-  blocks: readonly { kind: string; [key: string]: unknown }[],
-) {
-  let units: number | null | undefined;
-  let placementPath: string | null = null;
-  let isService = false;
+/** What a product.stock-summary report says: how many, and where. */
+function readProductStockSummary(blocks: EntityReportOut["blocks"]) {
+  let units: number | null = null;
+  let isService = true;
+  let places: ReportRecordRow[] = [];
+  let placeCount = 0;
   for (const block of blocks) {
-    if (block.kind === "stats" && Array.isArray(block.figures)) {
-      const unitsFig = block.figures.find(
-        (fig: { label?: unknown }) =>
-          typeof fig.label === "string" &&
-          fig.label.toLocaleLowerCase().includes("on hand"),
-      );
-      if (unitsFig && "value" in unitsFig) {
-        units = typeof unitsFig.value === "number" ? unitsFig.value : null;
-      }
-    } else if (block.kind === "note" && typeof block.text === "string") {
-      if (block.text.toLocaleLowerCase().includes("service")) {
-        isService = true;
-      } else if (
-        !block.text.toLocaleLowerCase().includes("approximate") &&
-        placementPath === null
-      ) {
-        placementPath = block.text;
-      }
+    if (block.kind === "stats") {
+      isService = false;
+      units = block.figures[0]?.value ?? null;
+    } else if (block.kind === "records") {
+      places = block.rows;
+      placeCount = block.totalCount ?? block.rows.length;
     }
   }
-  return { units, placementPath, isService };
+  return { units, place: places[0], placeCount, isService };
 }
 
 function ReportFigure({
@@ -247,15 +235,20 @@ function ReportFigure({
   const report = entry?.report;
   if (slot.slot === "product.stock-summary" && report) {
     const stock = readProductStockSummary(report.blocks);
-    if (part === "context") {
-      return stock.units != null && stock.placementPath
-        ? stock.placementPath
-        : null;
-    }
+    const place = stock.place?.id ? (
+      <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+        <EntityRefLink
+          entity="location"
+          id={stock.place.id}
+          name={stock.place.title}
+        />
+        {stock.placeCount > 1 ? `+${stock.placeCount - 1} more` : null}
+      </span>
+    ) : null;
+    if (part === "context") return stock.units != null ? place : null;
     if (stock.isService) return "Service";
     if (stock.units != null) return formatCount(stock.units);
-    if (stock.placementPath) return stock.placementPath;
-    return "0";
+    return place ?? "0";
   }
   if (part === "context") return report?.context ?? null;
   if (query.isPending) return <Skeleton className="h-5 w-14" />;
@@ -282,7 +275,7 @@ function ProductStockLabel({
   )?.report;
   if (!report) return <>{fallback}</>;
   const stock = readProductStockSummary(report.blocks);
-  if (stock.units == null && !stock.isService && stock.placementPath) {
+  if (stock.units == null && !stock.isService && stock.place) {
     return <>Location</>;
   }
   return <>{fallback}</>;
@@ -607,14 +600,25 @@ export function RecordGlance<E extends GenericDetailEntity>({
               render(record as never, queryClient)
             : null;
           if (rendered?.hidden) return [];
-          const value = rendered
+          const drawn = rendered
             ? rendered.value
             : field
               ? renderDetailFieldValue(queryClient, entity, record, field)
               : null;
-          if (value == null || value === "" || value === "Not recorded") {
+          if (drawn == null || drawn === "" || drawn === "Not recorded") {
             return [];
           }
+          const Editor = field
+            ? getEntityWebPlugin(entity)?.fieldEditors?.[field.key]
+            : undefined;
+          const value =
+            field && Editor ? (
+              <Editor id={record.id} current={publishedValue(record, field)}>
+                {drawn}
+              </Editor>
+            ) : (
+              drawn
+            );
           const isNumericFigure =
             field?.kind === "number" || field?.display.format === "currency";
           return [

@@ -34,6 +34,7 @@ import {
 } from "~/entity/fields/field-resolution";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { EditIcon } from "~/ui/icons/edit.gen";
@@ -179,6 +180,8 @@ export function fieldRecorded<E extends GenericDetailEntity>(
       decision.outcome.reason !== "unset") ||
     (resolution?.result.kind === "cached" &&
       resolution.result.freshness === "stale") ||
+    // Unset still needs a row, because the row is where it is set.
+    getEntityWebPlugin(entity)?.fieldEditors?.[field.key] !== undefined ||
     classificationFieldRefusal(entity, record, field.key) !== null
   )
     return true;
@@ -203,7 +206,9 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
   // A domain renderer for a structured field wins over the generic cell; the
   // inline editor covers the plain scalars a renderer never claims.
   const renderers = detailFieldRenderersFor(queryClient, entity) ?? {};
-  const overrides = { ...inline };
+  const overrides: Record<string, DetailFieldRenderer<{ id: string }>> = {};
+  for (const [key, edit] of Object.entries(inline))
+    overrides[key] = (row, client) => ({ ...edit(row, client), editor: true });
   for (const [key, render] of Object.entries(renderers)) {
     if (!fields.includes(key)) continue;
     // SAFETY: `detailFieldRenderersFor` hands back this entity's own
@@ -212,9 +217,22 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
   }
   const model: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
-  for (const key of explicitEditorDetailKeys(queryClient, entity, fields, {
-    hasDetailOverride: detailEditOverrideFor(entity) !== undefined,
-  })) {
+  const hasDetailOverride = detailEditOverrideFor(entity) !== undefined;
+  // A domain renderer only draws the value, so its field keeps an editor beside
+  // it even when a plain scalar would have edited in place.
+  const drawnByDomain = hasDetailOverride
+    ? []
+    : Object.keys(inline).filter(
+        (key) =>
+          key in renderers &&
+          classificationFieldRefusal(entity, record, key) === null,
+      );
+  for (const key of [
+    ...explicitEditorDetailKeys(queryClient, entity, fields, {
+      hasDetailOverride,
+    }),
+    ...drawnByDomain,
+  ]) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;
     const drawn = overrides[key];
@@ -224,6 +242,7 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
       };
       return {
         ...fact,
+        editor: true,
         value: (
           <RowEditor entity={entity} record={record} field={field}>
             {fact.value}
@@ -232,8 +251,33 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
       };
     };
   }
+  for (const [key, Editor] of Object.entries(
+    getEntityWebPlugin(entity)?.fieldEditors ?? {},
+  )) {
+    const field = model.find((candidate) => candidate.key === key);
+    if (!field || !fields.includes(key)) continue;
+    const drawn = overrides[key];
+    overrides[key] = (row, client) => {
+      const fact = drawn?.(row, client) ?? {
+        value: renderDetailFieldValue(queryClient, entity, record, field),
+      };
+      return {
+        ...fact,
+        editor: true,
+        value: (
+          <Editor id={record.id} current={publishedValue(record, field)}>
+            {fact.value}
+          </Editor>
+        ),
+      };
+    };
+  }
   return overrides;
 }
+
+/** The value a field editor compares against to see its own save arrive. */
+export const publishedValue = (record: unknown, field: Field) =>
+  readPathValue(record, field.display.readPath ?? field.readKey ?? field.key);
 
 const RECIPE_SUMMARY_SLOTS: ReportSlot[] = [
   "recipe.availability",
