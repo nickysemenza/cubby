@@ -756,7 +756,7 @@ const mailWriterForms = (repair = false) => ({
     description:
       "For one prepared Mail order, supply the preparation's operationId, a default trade for principal lines and one resolution for each line with requiresProductResolution, or resolutions [] when there is none. Cubby binds the order and Run. " +
       (repair
-        ? "Use existing Products only. Report the verified target link from the commit. "
+        ? "Use new explicitly for a clearly named material or tool on a principal line when no Product could match. Leave services, shipping and ambiguous goods without a Product. Report the verified target link from the commit. "
         : "Cubby claims the next Email after success. Only for multiple orders, add the matching stableOrderId to each resolution. ") +
       "Reuse a prepared candidate only when its mailCommitAccepts is true and the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
     inputSchema: mailCommitSchema(),

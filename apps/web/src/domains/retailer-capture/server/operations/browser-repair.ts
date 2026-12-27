@@ -101,6 +101,7 @@ import {
 } from "~/domains/product/server/repo/bulk-candidates";
 import { lookupProductIdentifierSources } from "~/domains/product/server/repo/product-identifier-source";
 import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
+import { readAcceptedReceiptProductWork } from "~/domains/purchase-import/server/repo/accepted-receipt-product";
 import { closeReceiptRepairRuns } from "~/domains/purchase-import/server/repo/receipt-repair-run";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
@@ -2172,19 +2173,40 @@ async function repairInvestigationContext(
 ) {
   const investigation = "investigation" in input && input.investigation;
   if (!investigation) return undefined;
-  const { anchors, purchases, clues, purchaseLeads, householdReceipt } =
-    await readInvestigationTarget(
-      db,
-      member,
-      investigation.target,
-      "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
-    );
+  const {
+    anchors,
+    purchases,
+    clues,
+    purchaseLeads,
+    householdReceipt,
+    purchase: ownPurchase,
+  } = await readInvestigationTarget(
+    db,
+    member,
+    investigation.target,
+    "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
+  );
+  const receiptPurchase = ownPurchase ?? householdReceipt?.purchase;
+  const receiptProductRepair =
+    input.mode === "repair" && receiptPurchase
+      ? await readAcceptedReceiptProductWork(
+          db,
+          receiptPurchase,
+          !ownPurchase && householdReceipt
+            ? {
+                userId: member.userId,
+                purchaser: householdReceipt.purchaserPartyId,
+              }
+            : undefined,
+        )
+      : undefined;
   return {
     ...investigation,
     anchors,
     purchases,
     clues,
     purchaseLeads,
+    ...(receiptProductRepair && { receiptProductRepair }),
     ...(input.mode === "repair" &&
       householdReceipt && { householdReceiptRepair: true as const }),
   };

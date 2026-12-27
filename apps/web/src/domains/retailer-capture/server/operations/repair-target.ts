@@ -6,12 +6,13 @@ import {
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
+  type LedgerPartyId,
   type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
@@ -242,6 +243,7 @@ export async function lockRepairTarget(
     verb,
     ofAccount = false,
     byReceipt = false,
+    acceptedReceiptProducts = false,
     matched,
   }: {
     capability: RunCapability;
@@ -249,6 +251,7 @@ export async function lockRepairTarget(
     ofAccount?: boolean;
     /** The change cites a mail, which can say whose purchase it is. */
     byReceipt?: boolean;
+    acceptedReceiptProducts?: boolean;
     /** What settlement found for a page that names no Purchase. */
     matched?: PurchaseId | undefined;
   },
@@ -259,21 +262,28 @@ export async function lockRepairTarget(
     byReceipt,
   });
   const { loaded, generation, confirmed } = run;
+  let receiptPurchaser: LedgerPartyId | undefined;
   if ("investigation" in loaded.input && loaded.input.investigation) {
     const current = await readInvestigationTarget(
       tx,
       loaded.member,
       loaded.input.investigation.target,
     );
-    if (current.purchase !== purchaseShortcode)
-      throw repairUnauthorized(
-        "The investigation target no longer proves this Purchase.",
-      );
+    if (current.purchase !== purchaseShortcode) {
+      const household = current.householdReceipt;
+      if (!acceptedReceiptProducts || household?.purchase !== purchaseShortcode)
+        throw repairUnauthorized(
+          "The investigation target no longer proves this Purchase.",
+        );
+      receiptPurchaser = household.purchaserPartyId;
+    }
   }
   const isMatched = matched !== undefined && namesNoPurchase(loaded.input);
-  const scope = isMatched
-    ? eq(purchase.id, matched)
-    : targetPurchase(loaded.input, purchaseShortcode, ofAccount);
+  const scope = receiptPurchaser
+    ? eq(purchase.shortcode, purchaseShortcode)
+    : isMatched
+      ? eq(purchase.id, matched)
+      : targetPurchase(loaded.input, purchaseShortcode, ofAccount);
   if (!scope)
     throw repairUnauthorized(
       `Only this Run's own target purchase can be ${verb}.`,
@@ -286,7 +296,11 @@ export async function lockRepairTarget(
         scope,
         notDeleted(purchase),
         or(
-          (byReceipt ? ownedByReceipt : memberOwnsPurchase)(loaded.member),
+          (byReceipt ? ownedByReceipt : memberOwnsPurchase)(
+            receiptPurchaser
+              ? { ledgerPartyId: sql`${receiptPurchaser}` }
+              : loaded.member,
+          ),
           // The bank's import can leave open whose charge it booked.
           isMatched
             ? and(
@@ -323,7 +337,7 @@ export async function lockRepairTarget(
     throw repairUnauthorized(
       "Itemize this purchase first. Until then nothing shows whose login the browser has.",
     );
-  return { ...run, target };
+  return { ...run, target, ...(receiptPurchaser && { receiptPurchaser }) };
 }
 
 export type RepairScope = Awaited<ReturnType<typeof lockRepairTarget>>;

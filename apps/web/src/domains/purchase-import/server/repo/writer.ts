@@ -8,6 +8,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type ProductId,
+  type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import {
@@ -394,6 +395,7 @@ export function lineProductResolver(
     backfillIdentity?: boolean;
     /** Booking may bind existing Products while their catalog stays untouched. */
     bindingOnly?: boolean;
+    verifyReceiptProduct?: boolean;
   },
 ) {
   const resolving = requests.filter(
@@ -434,13 +436,13 @@ export function lineProductResolver(
     source: string,
   ): LearnedIdentifier[] => {
     const normalized = source.trim().toLowerCase();
-    const out: LearnedIdentifier[] = lineIdentifiers(line).map(
-      ({ kind, externalId }) => ({
-        source: normalized,
-        kind,
-        externalId,
-      }),
-    );
+    const out: LearnedIdentifier[] = (
+      normalized ? lineIdentifiers(line) : []
+    ).map(({ kind, externalId }) => ({
+      source: normalized,
+      kind,
+      externalId,
+    }));
     const gtin = line.sku ? normalizeGtin(line.sku.trim()) : null;
     if (gtin) {
       out.push({ source: GTIN_SOURCE, kind: GTIN_KIND, externalId: gtin });
@@ -754,6 +756,24 @@ export function lineProductResolver(
             "CONSTRAINT_VIOLATION",
             `Line "${line.title}" shares an identifier with an earlier line resolved to ${shortcodes.get(resolvedEarlier)}.`,
           );
+        if (
+          options.verifyReceiptProduct &&
+          !decision.reviewedExisting?.retainedMatch &&
+          !(await provenBinds(reviewedId, line, source))
+        ) {
+          const { exact, review } = (
+            await loadOrderProductProof(tx, [{ line, source }])
+          ).get(line)!;
+          if (
+            exact.length !== 1 ||
+            exact[0]?.id !== reviewedId ||
+            review.some(({ id }) => id !== reviewedId)
+          )
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              `The receipt does not uniquely identify ${shortcode} for "${line.title}". Leave the item unresolved or verify the variant.`,
+            );
+        }
         await learn(
           reviewedId,
           line,
@@ -782,14 +802,18 @@ export function lineProductResolver(
         guards.set(line, facts);
       }
       const seenSlots = new Set<string>();
-      const externalIds = learnedIdentifiers(line, source).map((identifier) => {
+      const externalIds = (
+        options.bindingOnly ? [] : learnedIdentifiers(line, source)
+      ).map((identifier) => {
         const slot = `${identifier.source}/${identifier.kind}`;
         const isPrimary = !seenSlots.has(slot);
         seenSlots.add(slot);
         return { ...identifier, isPrimary, url: line.productUrl };
       });
       const { brandId: lineBrandId, ...identityFields }: ProductIdentityPatch =
-        orderLineProductFields(line, await identityOf(line, source));
+        options.bindingOnly
+          ? {}
+          : orderLineProductFields(line, await identityOf(line, source));
       // A peer already holding (name, Brand) keeps this Product unbranded
       // rather than aborting the money commit on Product_name_brandId_key.
       const brand = lineBrandId
@@ -953,22 +977,52 @@ async function resolveReusedOriginalProduct(
     : parseEntityId("product", resolvedId);
 }
 
+type PreparedProductChoice = {
+  lineIndex: number;
+  line: ExtractedPurchaseLine;
+  resolution: CommitPurchaseImportInput["resolutions"][number]["resolution"];
+  automatic?: boolean;
+};
+
+function assertReceiptProductChoice(
+  { resolution, line, automatic }: PreparedProductChoice,
+  canCreate: boolean,
+) {
+  if (
+    resolution.kind === "existing" &&
+    (line.lineKind !== "principal" || line.costType === "services")
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only goods lines can be linked to Products.",
+    );
+  if (resolution.kind !== "new") return;
+  if (
+    !canCreate ||
+    automatic ||
+    line.lineKind !== "principal" ||
+    (line.costType !== "materials" && line.costType !== "tools") ||
+    (line.amount ?? 0) <= 0 ||
+    resolution.distinctFrom?.length
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A new Product needs an explicit choice for a verified goods line. Use the accepted receipt to link a line already booked.",
+    );
+}
+
 /** Prepared member choices use the same identity locks and identifier learning as reviewed source repair. */
 export async function resolvePreparedImportProducts(
   db: Database,
   vendorId: string,
-  choices: readonly {
-    lineIndex: number;
-    line: ExtractedPurchaseLine;
-    resolution: CommitPurchaseImportInput["resolutions"][number]["resolution"];
-    automatic?: boolean;
-  }[],
+  choices: readonly PreparedProductChoice[],
   allowNew: boolean,
   actor: ActorContext,
   target: {
     purchaseId: import("@cubby/schemas/identifiers").PurchaseId | null;
     capture: { orderKey: string; input: ImportWriterInput };
     bindingOnly?: boolean;
+    receiptProducts?: { bookedFill: boolean };
   },
 ) {
   return withTransaction(db, async (tx) => {
@@ -1052,10 +1106,13 @@ export async function resolvePreparedImportProducts(
     }[] = [];
     for (const choice of choices) {
       const resolution = choice.resolution;
-      if (target.bindingOnly && resolution.kind === "new")
-        throw createAppError(
-          "MAIL_REQUEST_REFUSED",
-          "This receipt repair can bind an existing Product or leave its identity open.",
+      if (target.bindingOnly)
+        assertReceiptProductChoice(
+          choice,
+          Boolean(
+            target.receiptProducts &&
+            (!current.length || target.receiptProducts.bookedFill),
+          ),
         );
       if (resolution.kind === "expense_only" && hasGoodsEvidence(choice.line))
         throw createAppError(
@@ -1081,7 +1138,13 @@ export async function resolvePreparedImportProducts(
         originalId,
         distinctFrom,
       );
-      if (resolution.kind === "new" && !createAllowed && !reused) continue;
+      if (
+        resolution.kind === "new" &&
+        !target.receiptProducts &&
+        !createAllowed &&
+        !reused
+      )
+        continue;
       if (reused && originalId)
         originalProducts.set(
           choice.lineIndex,
@@ -1127,6 +1190,7 @@ export async function resolvePreparedImportProducts(
       actor,
       backfillIdentity: createAllowed && !target.bindingOnly,
       bindingOnly: target.bindingOnly,
+      verifyReceiptProduct: Boolean(target.receiptProducts),
     });
     const products = new Map<number, ProductId>();
     const createdProductIds: ProductId[] = [];
@@ -1146,6 +1210,49 @@ export async function resolvePreparedImportProducts(
       ]),
     );
     return { products, sourceProducts, createdProductIds, matchedExpenses };
+  });
+}
+
+/** Resolve an already accepted line through the same guarded receipt catalog writer. */
+export function resolveAcceptedReceiptProduct(
+  db: Database,
+  actor: ActorContext,
+  vendorId: VendorId,
+  line: ExtractedPurchaseLine,
+  resolution: Extract<
+    PreparedProductChoice["resolution"],
+    { kind: "new" | "existing" }
+  >,
+) {
+  return withTransaction(db, async (tx) => {
+    assertReceiptProductChoice({ lineIndex: 0, line, resolution }, true);
+    const decision: ResolverDecision = {
+      productId:
+        resolution.kind === "existing"
+          ? await resolveOrThrow(db, "product", resolution.productId)
+          : null,
+      promote: resolution.kind === "new",
+      probability: 1,
+      variantDoubt: false,
+      unresolvedReason: null,
+      lineKind: line.lineKind,
+      kitKind: "single",
+      reversalKind: null,
+    };
+    const resolver = lineProductResolver(tx, vendorId, [{ line, decision }], {
+      actor,
+      bindingOnly: true,
+      backfillIdentity: false,
+      verifyReceiptProduct: true,
+    });
+    const id = await resolver.resolve(line, decision);
+    if (!id) throw new Error("The verified receipt Product was not resolved");
+    await resolver.flush();
+    const [saved] = await tx
+      .select({ shortcode: product.shortcode })
+      .from(product)
+      .where(eq(product.id, id));
+    return saved!.shortcode;
   });
 }
 

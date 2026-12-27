@@ -1,6 +1,10 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mailAttemptResult } from "@cubby/schemas/purchase-agent-services";
-import { preparePurchaseImportOut } from "@cubby/schemas/purchase-import";
+import {
+  preparePurchaseImportInput,
+  preparePurchaseImportOut,
+} from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-ai";
@@ -22,6 +26,7 @@ import {
   mailExtraction,
 } from "~/domains/purchase-agent/server/service/mail-attempts";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
+import { preparePurchaseImport } from "~/domains/purchase-import/server/operations/import-orders";
 import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { originalChecksum } from "~/domains/purchase-import/server/repo/gmail/checksum";
 import { normalizeMessage } from "~/domains/purchase-import/server/repo/gmail/normalize";
@@ -56,6 +61,7 @@ import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
+  product,
   purchase,
   purchasePaymentEvidence,
   shopOrder,
@@ -70,10 +76,12 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 
 import {
+  executionFor,
   investigationFixture,
   plainMailPart,
   receiptCandidate,
   receiptCommit,
+  receiptPreparation,
   RECEIPT_TIME,
   syntheticGmail,
 } from "./investigation.fixtures";
@@ -192,6 +200,7 @@ describe("one Pi receipt investigation", () => {
       title: "Shipping",
       amount: 8,
       lineKind: "shipping",
+      costType: "services",
     };
     extraction.sourceReferences!.lines[1] = "Shipping $8.00";
     if (wrappedReceipt) {
@@ -201,6 +210,7 @@ describe("one Pi receipt investigation", () => {
         amount: 12,
         quantity: 1,
         lineKind: "principal",
+        costType: "materials",
       };
       extraction.payments = [
         { amount: 20, tender: "card", cardLastFour: "1234" },
@@ -332,11 +342,338 @@ describe("one Pi receipt investigation", () => {
     };
   }
 
+  async function startProductInvestigation(
+    seeded: Awaited<ReturnType<typeof seedTarget>>,
+    home: Awaited<ReturnType<typeof household>>,
+  ) {
+    const member = await actorRow();
+    const { runId } = await startInvestigation(
+      home.party,
+      {
+        target: seeded.target,
+        intent: "find_purchase",
+        mode: "repair",
+      },
+      member,
+    );
+    const started = await runRow(runId);
+    await acknowledgeRunCoordinator(ctx.db, {
+      runId: started.id,
+      eventId: started.dispatchEventId!,
+    });
+    const services = fixture.agentHost(runId);
+    const agentScope = await services.loadScope();
+    expect(agentScope).toMatchObject({ investigation: "repair" });
+    const invoke = runMcpClient(
+      () => services,
+      () => "synthetic-model",
+      "purchase_repair",
+    );
+    const tools = cubbyMcpExtension(
+      purchaseAgentToolCatalog("purchase_repair", agentScope.investigation),
+      invoke,
+      async () => started.dispatchEventId!,
+      runId,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    const call = (
+      name: "run" | "run_read",
+      action: string,
+      input: JsonObject,
+      operationId: string,
+    ) => {
+      const registered = tools.tools?.find(
+        (tool) => tool.name === `mcp__cubby__${name}`,
+      );
+      if (!registered) throw new Error(`Missing Pi tool ${name}`);
+      return registered.execute(
+        { action, input: { ...input }, _runExecution: { operationId, runId } },
+        fromPartial<ToolExecutionApi>({
+          taskId: operationId,
+          getTask: async () => undefined,
+          now: () => 0,
+          details: async () => {},
+          commit: async () => {},
+        }),
+        { ...BACKGROUND_CONTEXT, abortSignal: new AbortController().signal },
+      );
+    };
+    return { started, call };
+  }
+
+  async function verifyAcceptedProductRepair(
+    seeded: Awaited<ReturnType<typeof seedTarget>>,
+    home: Awaited<ReturnType<typeof household>>,
+    linked: NonNullable<Awaited<ReturnType<typeof seeded.linked>>>,
+    shared?: {
+      userId: Parameters<typeof fixture.memberMcp>[0];
+      share: (enabled: boolean) => Promise<unknown>;
+    },
+  ) {
+    const { call } = await startProductInvestigation(seeded, home);
+    const [order] = await q()
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, linked));
+    const liveItems = () =>
+      q()
+        .select({
+          shortcode: expense.shortcode,
+          lineKind: expense.lineKind,
+          productId: expense.productId,
+          productQuantity: expense.productQuantity,
+          date: expense.date,
+          cost: expense.cost,
+        })
+        .from(expense)
+        .where(and(eq(expense.purchaseId, linked), isNull(expense.deletedAt)))
+        .orderBy(expense.lineKind);
+    const finances = () =>
+      Promise.all([
+        q()
+          .select()
+          .from(financialTransactionAllocation)
+          .where(eq(financialTransactionAllocation.purchaseId, linked))
+          .orderBy(financialTransactionAllocation.id),
+        q()
+          .select()
+          .from(purchasePaymentEvidence)
+          .orderBy(purchasePaymentEvidence.id),
+        q()
+          .select({
+            id: email.id,
+            status: email.status,
+            checksum: email.checksum,
+            runId: email.runId,
+          })
+          .from(email)
+          .orderBy(email.id),
+      ]);
+    const bookedFacts = await finances();
+    const before = await liveItems();
+    const [item, shipping] = before;
+    expect(item).toMatchObject({
+      lineKind: "principal",
+      productId: null,
+      cost: 1200n,
+    });
+    expect(shipping).toMatchObject({
+      lineKind: "shipping",
+      productId: null,
+      cost: 800n,
+    });
+    if (shared) await shared.share(true);
+    const context = await call("run_read", "repair_context", {}, "context");
+    expect(context.structuredOutput).toMatchObject({ mode: "repair" });
+    const verifyReadOnlyLead = () =>
+      expect(context.structuredOutput).toMatchObject({
+        purchase: null,
+        investigation: {
+          householdReceiptRepair: true,
+          purchaseLeads: expect.arrayContaining([
+            expect.objectContaining({ id: order!.shortcode, readOnly: true }),
+          ]),
+        },
+      });
+    if (shared) verifyReadOnlyLead();
+    const {
+      investigation: { receiptProductRepair },
+    } = z
+      .object({
+        investigation: z.object({
+          receiptProductRepair: z.object({
+            purchaseShortcode: z.string(),
+            lines: z.array(
+              z.object({ expenseShortcode: z.string(), title: z.string() }),
+            ),
+          }),
+        }),
+      })
+      .parse(context.structuredOutput);
+    expect(receiptProductRepair).toEqual({
+      purchaseShortcode: order!.shortcode,
+      lines: [
+        { expenseShortcode: item!.shortcode, title: WRAPPED_RECEIPT_TITLE },
+      ],
+    });
+    const link = (requestKey: string) =>
+      call(
+        "run",
+        "link_products",
+        {
+          purchaseShortcode: receiptProductRepair.purchaseShortcode,
+          acceptedReceipt: true,
+          requestKey,
+          lines: [
+            {
+              expenseShortcode: receiptProductRepair.lines[0]!.expenseShortcode,
+              choices: [{ create: {} }],
+            },
+          ],
+        },
+        requestKey,
+      );
+    const verifyRevoked = async () => {
+      await shared!.share(false);
+      const revoked = await call(
+        "run_read",
+        "repair_context",
+        {},
+        "revoked-context",
+      );
+      expect(revoked.structuredOutput).not.toHaveProperty(
+        "investigation.receiptProductRepair",
+      );
+      expect((await link("revoked-product")).structuredOutput).toMatchObject({
+        lines: [{ status: "refused" }],
+      });
+      await shared!.share(true);
+    };
+    if (shared) await verifyRevoked();
+    const linkedProduct = await link("product-create");
+    if (linkedProduct.isError)
+      throw new Error(JSON.stringify(linkedProduct.output));
+    const result = z
+      .object({
+        lines: z.array(
+          z.object({
+            status: z.literal("applied"),
+            receiptRef: z.string(),
+            created: z.literal(true),
+          }),
+        ),
+      })
+      .parse(linkedProduct.structuredOutput);
+    expect((await link("product-create")).structuredOutput).toMatchObject({
+      lines: [{ replayed: true }],
+    });
+    expect((await link("product-second")).structuredOutput).toMatchObject({
+      lines: [{ status: "refused", reason: "already_linked" }],
+    });
+    const [published] = await liveItems();
+    expect(published).toMatchObject({
+      ...item,
+      productId: expect.any(String),
+      productQuantity: 1,
+    });
+    expect(
+      await q().select().from(purchase).where(eq(purchase.id, linked)),
+    ).toEqual([{ ...order, updatedAt: expect.any(Date) }]);
+    expect(await finances()).toEqual(bookedFacts);
+    const undo = (memberCall = fixture.memberMcp()) =>
+      memberCall("run", {
+        action: "undo_repair_write",
+        input: {
+          purchaseShortcode: receiptProductRepair.purchaseShortcode,
+          receiptRef: result.lines[0]!.receiptRef,
+        },
+      });
+    const verifySharedUndoScope = async () => {
+      await shared!.share(false);
+      expect(await undo(fixture.memberMcp(shared!.userId))).toMatchObject({
+        isError: true,
+      });
+    };
+    if (shared) await verifySharedUndoScope();
+    expect((await undo()).structuredContent).toMatchObject({ replayed: false });
+    expect((await undo()).structuredContent).toMatchObject({ replayed: true });
+    if (shared) await shared.share(true);
+    expect(await liveItems()).toEqual(before);
+    expect(await finances()).toEqual(bookedFacts);
+    expect((await link("product-held")).structuredOutput).toMatchObject({
+      lines: [{ status: "refused" }],
+    });
+    expect(await seeded.linked()).toBe(linked);
+  }
+
+  async function verifyReimportHold(
+    seeded: Awaited<ReturnType<typeof seedTarget>>,
+    home: Awaited<ReturnType<typeof household>>,
+    original: typeof email.$inferSelect,
+    deletedProductId: string,
+    previousRunId: string,
+  ) {
+    const previous = await runRow(previousRunId);
+    await controlRun(ctx.db, ctx.actor, {
+      action: "cancel",
+      runPublicId: parseShortcodeFor("run", previous.shortcode),
+    });
+    const { started, call } = await startProductInvestigation(seeded, home);
+    expect(started.id).not.toBe(previous.id);
+    const search = await call(
+      "run_read",
+      "investigation_mail_search",
+      {
+        anchor: { kind: "receipt", terms: ["A Long Journal"] },
+      },
+      "find-after-undo",
+    );
+    const found = z
+      .object({ candidates: z.array(z.object({ candidate: z.string() })) })
+      .parse(search.structuredOutput);
+    expect(found.candidates).toHaveLength(1);
+    const acquired = await call(
+      "run",
+      "investigation_mail_acquire",
+      {
+        candidate: found.candidates[0]!.candidate,
+        importOrder: true,
+      },
+      "acquire-after-undo",
+    );
+    expect(acquired).toMatchObject({
+      structuredOutput: { status: "import_pending" },
+    });
+    const [child] = await q()
+      .select()
+      .from(run)
+      .where(eq(run.parentRunId, started.id));
+    const childActor = buildActorContext(ctx.actor.userId, "mcp", {
+      runId: child!.id,
+      agentId: `pi:${child!.id}`,
+    });
+    const execution = executionFor(child!.id, child!.dispatchEventId!);
+    await expect(
+      preparePurchaseImport(
+        ctx.db,
+        preparePurchaseImportInput.parse({
+          ...receiptPreparation(
+            original.mailboxId,
+            original.messageId,
+            original.checksum,
+            {
+              stableOrderId: "reimport-order",
+              itemOperationId: "reimport-original",
+              vendorId: home.vendor.shortcode,
+              candidate: seeded.extraction,
+            },
+          ),
+          _runExecution: execution("prepare-reimport"),
+        }),
+        childActor,
+      ),
+    ).rejects.toThrow(/This Email has a Purchase-link question/u);
+    expect(await fixture.livePurchases(home.vendor.id)).toEqual([]);
+    expect(await seeded.linked()).toBeNull();
+    expect(
+      await q()
+        .select()
+        .from(product)
+        .where(eq(product.name, WRAPPED_RECEIPT_TITLE)),
+    ).toMatchObject([{ id: deletedProductId, deletedAt: expect.any(Date) }]);
+  }
+
   async function verifyHouseholdUndo(
     seeded: Awaited<ReturnType<typeof seedTarget>>,
     purchaser: Awaited<ReturnType<typeof household>>["party"],
     runId: string,
     id: NonNullable<Awaited<ReturnType<typeof seeded.linked>>>,
+    shared: boolean,
   ) {
     const [saved] = await q()
       .select()
@@ -373,21 +710,24 @@ describe("one Pi receipt investigation", () => {
           receiptRef: change!.receiptRef,
         },
       });
-    expect(
-      await readUndoableWrites(
-        ctx.db,
-        purchaser.id,
-        parseShortcodeFor("purchase", saved!.shortcode),
-      ),
-    ).toEqual([]);
-    expect(await undo(fixture.memberMcp(purchaser.userId!))).toMatchObject({
-      isError: true,
-      content: [
-        expect.objectContaining({
-          text: expect.stringContaining("Only the member who started"),
-        }),
-      ],
-    });
+    const verifySharedOwnership = async () => {
+      expect(
+        await readUndoableWrites(
+          ctx.db,
+          purchaser.id,
+          parseShortcodeFor("purchase", saved!.shortcode),
+        ),
+      ).toEqual([]);
+      expect(await undo(fixture.memberMcp(purchaser.userId!))).toMatchObject({
+        isError: true,
+        content: [
+          expect.objectContaining({
+            text: expect.stringContaining("Only the member who started"),
+          }),
+        ],
+      });
+    };
+    if (shared) await verifySharedOwnership();
     expect((await undo()).structuredContent).toMatchObject({ replayed: false });
     expect((await undo()).structuredContent).toMatchObject({ replayed: true });
     expect(await seeded.linked()).toBe(seeded.startingLink);
@@ -434,11 +774,48 @@ describe("one Pi receipt investigation", () => {
     ).toEqual([{ deletedAt: null }]);
   }
 
+  async function seedReceiptMailbox(
+    home: Awaited<ReturnType<typeof household>>,
+    shared: boolean,
+  ) {
+    const member = await actorRow();
+    const mailboxId = "synthetic-one-pi-receipt";
+    const mailboxEmail = shared
+      ? "synthetic-one-pi-owner@example.test"
+      : member.email;
+    const userId = shared
+      ? testUserId("synthetic-one-pi-owner")
+      : ctx.actor.userId;
+    const party = shared
+      ? await addMember(userId, "Other synthetic member", mailboxEmail)
+      : home.party;
+    const mailboxOwner = { userId, ledgerPartyId: party.id };
+    await connectMailbox(mailboxId, userId);
+    const share = (enabled: boolean) =>
+      setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
+    if (shared) await share(true);
+    return {
+      member,
+      mailboxId,
+      mailboxEmail,
+      userId,
+      party,
+      mailboxOwner,
+      share,
+    };
+  }
+
   function receiptCase(outcome: string) {
     const retainedShopLink = outcome.includes("from a retained Shopify");
     const wrappedReceipt = outcome.includes("wrapped receipt");
     const wrongCard = outcome.endsWith("wrong card");
     const wrongDay = outcome.endsWith("wrong day");
+    const itemized = outcome.includes("already itemized");
+    const ownReceipt = outcome.endsWith("on own receipt");
+    const productCase = outcome.includes("with Product") && !itemized;
+    const rivalProduct = outcome.endsWith("with Product rival");
+    const preserveProduct = outcome.endsWith("with Product edited");
+    const referenceProduct = outcome.endsWith("with Product referenced");
     const reusedNumberAt = outcome.includes("with an old order number")
       ? outcome.endsWith("prepare")
         ? "prepare"
@@ -467,7 +844,9 @@ describe("one Pi receipt investigation", () => {
       sellerConflict ||
       (retainedShopLink &&
         !reusedNumberAt &&
-        !outcome.endsWith("into a new Purchase")) ||
+        (!itemized || !ownReceipt) &&
+        !rivalProduct &&
+        !outcome.includes("into a new Purchase")) ||
       !!householdTarget;
     return {
       reuse,
@@ -479,6 +858,12 @@ describe("one Pi receipt investigation", () => {
       wrappedReceipt,
       wrongCard,
       wrongDay,
+      itemized,
+      ownReceipt,
+      productCase,
+      rivalProduct,
+      preserveProduct,
+      referenceProduct,
       reusedNumberAt,
       retainedShopLink,
       plainShopLink,
@@ -494,6 +879,14 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify HTML link",
     "book household receipt from a retained Shopify wrapped receipt into posted charge",
     "book household receipt from a retained Shopify wrapped receipt into a new Purchase",
+    "book household receipt from a retained Shopify wrapped receipt with Product into posted charge",
+    "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized on own receipt",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized",
+    "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase on own receipt",
+    "book household receipt from a retained Shopify wrapped receipt with Product rival",
+    "book household receipt from a retained Shopify wrapped receipt with Product edited",
+    "book household receipt from a retained Shopify wrapped receipt with Product referenced",
     "book household receipt from a retained Shopify wrapped receipt with the wrong card",
     "book household receipt from a retained Shopify wrapped receipt on the wrong day",
     "book household receipt from a retained Shopify wrapped receipt with an old order number at prepare",
@@ -512,31 +905,30 @@ describe("one Pi receipt investigation", () => {
     "runs one investigation through ordinary MCP and can %s",
     async (outcome) => {
       const home = await household();
-      const member = await actorRow();
-      const mailboxId = "synthetic-one-pi-receipt";
       const householdRepair = outcome.startsWith("book household");
-      const shared = outcome === "book shared" || householdRepair;
-      const mailboxEmail = shared
-        ? "synthetic-one-pi-owner@example.test"
-        : member.email;
-      const userId = shared
-        ? testUserId("synthetic-one-pi-owner")
-        : ctx.actor.userId;
-      const party = shared
-        ? await addMember(userId, "Other synthetic member", mailboxEmail)
-        : home.party;
-      const mailboxOwner = { userId, ledgerPartyId: party.id };
-      await connectMailbox(mailboxId, userId);
-      const share = (enabled: boolean) =>
-        setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
-      if (shared) await share(true);
+      const { ownReceipt, itemized, ...receiptOptions } = receiptCase(outcome);
+      const shared =
+        outcome === "book shared" || (householdRepair && !ownReceipt);
+      const {
+        member,
+        mailboxId,
+        mailboxEmail,
+        userId,
+        party,
+        mailboxOwner,
+        share,
+      } = await seedReceiptMailbox(home, shared);
       const {
         wrongDay,
         reusedNumberAt,
         retainedShopLink,
         plainShopLink,
+        productCase,
+        rivalProduct,
+        preserveProduct,
+        referenceProduct,
         ...options
-      } = receiptCase(outcome);
+      } = receiptOptions;
       const {
         wrappedReceipt,
         wrongCard,
@@ -554,6 +946,7 @@ describe("one Pi receipt investigation", () => {
         : originalText;
       const platformSender =
         householdRepair &&
+        !ownReceipt &&
         !householdTarget &&
         outcome !== "book household receipt";
       const wrongShop =
@@ -810,7 +1203,7 @@ describe("one Pi receipt investigation", () => {
           mode: "repair",
           targetKind: "investigation",
           investigation: {
-            householdReceiptRepair: true,
+            ...(shared && { householdReceiptRepair: true }),
             ...(householdTarget && {
               target: { entity: "purchase", id: seeded.bank?.shortcode },
             }),
@@ -1218,7 +1611,12 @@ describe("one Pi receipt investigation", () => {
       const commit = receiptCommit(
         prepared,
         "Synthetic receipt identifies no Product variant",
+        (lineId) =>
+          productCase && lineId === "mug" ? { kind: "new" } : undefined,
       );
+      const introduceRival = () =>
+        insertWithShortcode(ctx.db, "product", { name: WRAPPED_RECEIPT_TITLE });
+      const rival = rivalProduct ? await introduceRival() : null;
       const checkProductResolution = () =>
         expect(prepared.orders[0]?.lines[0]).toMatchObject({
           requiresProductResolution: false,
@@ -1259,6 +1657,24 @@ describe("one Pi receipt investigation", () => {
         compact,
         "commit-once",
       );
+      const verifyProductRival = async () => {
+        expect(result).toMatchObject({
+          isError: true,
+          output: expect.arrayContaining([
+            expect.objectContaining({
+              text: expect.stringContaining(rival!.shortcode),
+            }),
+          ]),
+        });
+        expect(await seeded.linked()).toBeNull();
+        expect(
+          await q()
+            .select()
+            .from(product)
+            .where(eq(product.name, WRAPPED_RECEIPT_TITLE)),
+        ).toMatchObject([{ id: rival!.id, deletedAt: null }]);
+      };
+      if (rival) return verifyProductRival();
       if (oldAtCommit) return verifyReusedNumber(result, oldAtCommit);
       if (result.isError) throw new Error(JSON.stringify(result.output));
       expect(loseCommitAnswer).toBe(false);
@@ -1371,7 +1787,63 @@ describe("one Pi receipt investigation", () => {
         ).rejects.toThrow(/original is unavailable/);
       };
       if (shared) await verifyRevocation();
+      const wrappedProduct = async () => {
+        const [row] = await q()
+          .select()
+          .from(product)
+          .where(eq(product.name, WRAPPED_RECEIPT_TITLE));
+        expect(row).toMatchObject({
+          name: WRAPPED_RECEIPT_TITLE,
+          deletedAt: null,
+        });
+        expect(
+          observations[0]?.productBindings.every(
+            ({ productId }) => productId !== row!.id,
+          ),
+        ).toBe(true);
+        expect(
+          await q()
+            .select({
+              id: expense.id,
+              cost: expense.cost,
+              lineKind: expense.lineKind,
+              productId: expense.productId,
+            })
+            .from(expense)
+            .where(
+              and(eq(expense.purchaseId, linked!), isNull(expense.deletedAt)),
+            ),
+        ).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              cost: 1200n,
+              lineKind: "principal",
+              productId: row!.id,
+            }),
+            expect.objectContaining({
+              cost: 800n,
+              lineKind: "shipping",
+              productId: null,
+            }),
+          ]),
+        );
+        return row!;
+      };
       const verifyHouseholdResult = async () => {
+        const createdProduct = productCase ? await wrappedProduct() : null;
+        if (preserveProduct && createdProduct)
+          await q()
+            .update(product)
+            .set({ name: "Edited synthetic journal" })
+            .where(eq(product.id, createdProduct.id));
+        if (referenceProduct && createdProduct)
+          await insertWithShortcode(ctx.db, "expense", {
+            name: "Another synthetic use of this Product",
+            date: DAY,
+            productId: createdProduct.id,
+            lineKind: "principal",
+            costType: "materials",
+          });
         const verifyProductLink = async () =>
           expect(
             await q()
@@ -1386,12 +1858,40 @@ describe("one Pi receipt investigation", () => {
               ),
           ).toEqual([{ productId: seeded.product?.id }]);
         if (seeded.product) await verifyProductLink();
-        await verifyHouseholdUndo(seeded, party, runId, linked!);
+        if (itemized)
+          return verifyAcceptedProductRepair(
+            seeded,
+            home,
+            linked!,
+            shared ? { userId, share } : undefined,
+          );
+        await verifyHouseholdUndo(seeded, party, runId, linked!, shared);
+        const verifyProductUndo = async () => {
+          const deletedTimestamp = expect.any(Date);
+          const expectedProduct = preserveProduct
+            ? { name: "Edited synthetic journal", deletedAt: null }
+            : { deletedAt: referenceProduct ? null : deletedTimestamp };
+          expect(
+            await q()
+              .select()
+              .from(product)
+              .where(eq(product.id, createdProduct!.id)),
+          ).toMatchObject([expectedProduct]);
+        };
+        if (createdProduct) await verifyProductUndo();
         expect(
           await q().select().from(email).where(eq(email.id, retained!.id)),
         ).toMatchObject([
           { status: "unsettled", checksum: retained!.checksum },
         ]);
+        if (ownReceipt && createdProduct)
+          await verifyReimportHold(
+            seeded,
+            home,
+            retained!,
+            createdProduct.id,
+            runId,
+          );
       };
       if (householdRepair) await verifyHouseholdResult();
     },

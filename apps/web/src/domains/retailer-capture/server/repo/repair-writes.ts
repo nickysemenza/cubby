@@ -66,6 +66,13 @@ const repairWrite = z.object({
   purchaseId: z.string(),
   /** The itemization that brought it, whose undo takes it back as well. */
   booking: z.string().optional(),
+  /** The receipt lookup permitted the starter to repair another purchaser's Product link. */
+  sharedReceiptProduct: z
+    .object({
+      starter: z.string(),
+      purchaser: z.string(),
+    })
+    .optional(),
   /** What the write replaced and what it left, for undo to compare. */
   undo: browserRepairUndoRecord,
   /** The line a link changed, its own decisions before that, and which
@@ -288,7 +295,9 @@ export async function readUndoableWrites(
   ]);
   const sealed = new Set(receiptRepairs.map(({ receiptRef }) => receiptRef));
   return [
-    ...writes.map(shownWrite),
+    ...writes
+      .filter(({ receipt }) => !receipt.sharedReceiptProduct)
+      .map(shownWrite),
     ...itemizations
       .filter(
         ({ receipt }) =>

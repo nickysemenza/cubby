@@ -12,6 +12,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { removeMadeProducts } from "~/domains/product/server/repo/repair-products";
 import { readReceiptRepairs } from "~/domains/purchase-import/server/repo/receipt-repair-receipt";
 import { undoImport } from "~/domains/purchase-import/server/repo/undo-import";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -60,7 +61,7 @@ import {
   undoProductCoverInTx,
   undoPurchaseMetadataInTx,
 } from "./browser-repair";
-import { removeMadeProducts, undoProductLink } from "./link-products";
+import { undoProductLink } from "./link-products";
 import {
   askAfter,
   assertSameRequest,
@@ -436,6 +437,38 @@ export async function undoRepairWrite(
       ))
     )
       return { replayed: true };
+    const [direct] =
+      target && !isItemization
+        ? await findRepairWrites(locked, { purchaseId: target.id, receiptRef })
+        : [];
+    const custody = direct?.receipt.sharedReceiptProduct;
+    if (target && direct?.receipt.kind === "link_products" && custody) {
+      if (
+        !direct.receipt.line ||
+        custody.starter !== actor.userId ||
+        !(await repositoryQueries(locked).$count(
+          purchase,
+          and(
+            eq(purchase.id, target.id),
+            notDeleted(purchase),
+            ownedByReceipt({ ledgerPartyId: sql`${custody.purchaser}` }),
+          ),
+        ))
+      )
+        throw repairUnauthorized(
+          "Only the member who started this receipt's Product repair can undo it.",
+        );
+      if (!direct.undone) {
+        await refuseUnderLaterReceipt(
+          locked,
+          target,
+          direct.receipt.undo,
+          receiptRef,
+        );
+        await undoRepairReceipt(locked, actor, ledgerPartyId, direct.receipt);
+      }
+      return { replayed: direct.undone };
+    }
     if (!target?.owned || itemization?.undone)
       throw repairUnauthorized(
         "Only the member who owns this purchase can undo its repairs.",
@@ -496,7 +529,7 @@ export async function undoRepairWrite(
         );
       return undone;
     }
-    const [found] = await findRepairWrites(locked, { purchaseId, receiptRef });
+    const found = direct;
     if (!found)
       return constraintViolation("This purchase has no such repair change.");
     if (found.undone) return { replayed: true };

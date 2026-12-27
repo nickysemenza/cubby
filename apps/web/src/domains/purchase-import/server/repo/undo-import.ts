@@ -25,6 +25,7 @@ import { z } from "zod";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
+import { removeMadeProducts } from "~/domains/product/server/repo/repair-products";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
@@ -139,6 +140,7 @@ export async function importUndoReceipt(
     | "reused"
     | "itemCount"
     | "before"
+    | "madeProducts"
   >,
 ) {
   const [item] = result.items;
@@ -765,6 +767,8 @@ export async function undoImport(
           graph,
         );
     }
+    if (repairUndo?.madeProducts?.length)
+      await removeMadeProducts(tx, actor, repairUndo.madeProducts);
     if (graph?.createdAccount)
       await deleteByPolicy(tx, {
         entity: "vendorAccount",
