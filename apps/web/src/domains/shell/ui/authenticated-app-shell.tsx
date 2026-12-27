@@ -18,12 +18,12 @@ import {
   MobileShellControls,
 } from "~/entity/navigation/authenticated-shell-controls";
 import { HubRow } from "~/entity/navigation/hub-row";
-import { hubTabForPath } from "~/entity/navigation/hubs";
 import { resolveMobileRoute } from "~/entity/navigation/mobile-route-descriptor";
 import {
   navLeafForPath,
   settingsNavItem,
-  useCurrentRailItem,
+  useCurrentSidebarItem,
+  useHubRowVisibility,
 } from "~/entity/navigation/nav-items";
 import { useNavigationCounts } from "~/entity/navigation/navigation-count-badge";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
@@ -70,10 +70,11 @@ function isSidebarShortcut(event: KeyboardEvent) {
 
 /**
  * The authenticated workspace frame, on the Sunroom ladder: the canvas page
- * beside a tray-toned sidebar with the five roots and seven shortcuts. The md rail is intentionally forced: a person's wide/compact
- * preference applies only when there is space for the full 168px sidebar, and
- * a tablet visit must never overwrite that preference. ⌘\ (Ctrl+\) toggles
- * the 48px icon rail instantly.
+ * beside a tray-toned sidebar that lists each root's main links under it. The
+ * md rail is intentionally forced: a person's wide/compact preference applies
+ * only when there is space for the full sidebar, and a tablet visit must
+ * never overwrite that preference. ⌘\ (Ctrl+\) toggles the 48px icon rail
+ * instantly.
  */
 export function AuthenticatedAppShell({
   children,
@@ -90,7 +91,7 @@ export function AuthenticatedAppShell({
   );
   const expanded = !collapsed;
   const pathname = useLocation({ select: (location) => location.pathname });
-  const onHubTab = hubTabForPath(pathname) !== undefined;
+  const hubRow = useHubRowVisibility();
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
   useDatabaseChanges();
@@ -107,13 +108,15 @@ export function AuthenticatedAppShell({
   return (
     <div
       data-app-shell="authenticated"
+      data-sidebar-labelled={expanded ? "" : undefined}
       data-hydrated={hydrated ? "true" : "false"}
       data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
       className={cn(
         "min-h-dvh bg-canvas [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] [--app-chrome-top:calc(3rem+1px+env(safe-area-inset-top))] md:flex md:[--app-chrome-bottom:0rem] md:[--app-chrome-top:0rem]",
         keyboardOpen && "[--app-chrome-bottom:0rem]",
         // Viewport pages subtract the desktop hub row; phones hide it there.
-        onHubTab && "md:[--app-hub-row:calc(2.25rem+1px)]",
+        hubRow !== "never" && "md:[--app-hub-row:calc(2.25rem+1px)]",
+        hubRow === "unlabelled" && expanded && "lg:[--app-hub-row:0rem]",
       )}
     >
       <WorkspaceSidebar
@@ -226,7 +229,7 @@ function WorkspaceSidebar({
 }) {
   const accountRowRef = useRef<HTMLDivElement>(null);
   const countFor = useNavigationCounts();
-  const current = useCurrentRailItem();
+  const current = useCurrentSidebarItem();
 
   return (
     <aside
@@ -309,7 +312,7 @@ function WorkspaceSidebar({
         // `relative`: the nav's sr-only counts are absolutely positioned; without
         // a positioned scroller they escape its clip and stretch the document
         // past the shell, so scrolling a button into view drags the shell up.
-        className="relative min-h-0 flex-1 [scrollbar-width:none] overflow-y-auto overscroll-contain px-[7px]"
+        className="relative min-h-0 flex-1 [scrollbar-width:thin] overflow-y-auto overscroll-contain px-[7px]"
         aria-label="Cubby"
       >
         <div className={cn(expanded && "lg:hidden")}>

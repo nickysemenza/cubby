@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
+import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   browserAgentCommand,
@@ -43,10 +44,10 @@ const SOON = /^Waiting for Chrome\. .* tries again by itself the next/u;
 const TOMORROW = /^Waiting for Chrome\. .* tries again by itself tomorrow/u;
 const NEVER = /^Chrome was away\. .* will not try again by itself/u;
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
-
 describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
   async function setupWorld() {
+    // Work defers purchases dated after the household day, even when UTC has rolled over.
+    const today = householdLocalDate();
     const q = getDb(ctx.db);
     const party = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic member",
@@ -85,7 +86,7 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       const target = await insert(ctx.db, "purchase", {
         vendorId: store.id,
         vendorAccountId: account.id,
-        date: todayIso(),
+        date: today,
         orderId,
         itemizationExpectation: "required",
         purchaserOverrideId: party.id,
@@ -96,8 +97,8 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
         kind: "purchase",
         status: "posted",
         amount: 2500n,
-        transactionDate: todayIso(),
-        postedDate: todayIso(),
+        transactionDate: today,
+        postedDate: today,
         merchant: store.name,
       });
       await q.insert(financialTransactionAllocation).values({

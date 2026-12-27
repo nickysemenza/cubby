@@ -20,8 +20,8 @@ import {
   RuleCode,
   UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
-import { currentRailItem } from "~/entity/navigation/nav-items";
-import { SidebarShortcuts } from "~/entity/navigation/sidebar-nav";
+import { currentSidebarItem, navSections } from "~/entity/navigation/nav-items";
+import { SidebarNav } from "~/entity/navigation/sidebar-nav";
 import { RelatedRecordRow } from "~/entity/relatedness/related-record-row";
 import {
   AiProposalCard,
@@ -262,15 +262,19 @@ function EntityIdentityMarksSpecimen() {
   );
 }
 
-/** Shortcuts only: the Work root's badge reads live status. */
-function SidebarShortcutsSpecimen() {
+/** Without Work, whose badge reads live status. */
+const specimenSections = navSections.filter(
+  (section) => section.root.root !== "work",
+);
+
+function SidebarNavSpecimen() {
   const countFor = (item: { entity?: string }) =>
     item.entity === "inventory"
       ? { count: 418 }
       : item.entity === "recipe"
         ? { count: 64 }
         : {};
-  const current = currentRailItem("/inventory");
+  const current = currentSidebarItem("/inventory");
   return (
     <div
       className="flex flex-wrap items-start gap-6"
@@ -278,16 +282,22 @@ function SidebarShortcutsSpecimen() {
     >
       <Demo label="Collapsed rail (48px)">
         <div className="flex flex-col items-center rounded-tray border border-border bg-tray p-2">
-          <SidebarShortcuts
+          <SidebarNav
+            sections={specimenSections}
             expanded={false}
             current={current}
             countFor={countFor}
           />
         </div>
       </Demo>
-      <Demo label="Expanded rail (168px)">
-        <div className="w-44 rounded-tray border border-border bg-tray p-2">
-          <SidebarShortcuts expanded current={current} countFor={countFor} />
+      <Demo label="Expanded sidebar">
+        <div className="w-[var(--app-sidebar-expanded-width)] rounded-tray border border-border bg-tray p-2">
+          <SidebarNav
+            sections={specimenSections}
+            expanded
+            current={current}
+            countFor={countFor}
+          />
         </div>
       </Demo>
     </div>
@@ -727,7 +737,7 @@ export const entityChromeSpecimens: SpecimenRenderers<"entity-chrome"> = {
   "entity-cover": EntityCoverSpecimen,
   "page-header-chrome": PageHeaderChromeSpecimen,
   "entity-identity-marks": EntityIdentityMarksSpecimen,
-  "sidebar-nav": SidebarShortcutsSpecimen,
+  "sidebar-nav": SidebarNavSpecimen,
   "list-totals-evidence": ListTotalsEvidenceSpecimen,
   "table-footer-bar": TableFooterBarSpecimen,
   "entity-empty-states": EntityEmptyStatesSpecimen,

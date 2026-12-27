@@ -1,16 +1,31 @@
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("a destination keeps its owner across desktop shortcuts, phone tabs and reload", async ({
+test("a destination keeps its owner across desktop sections, phone tabs and reload", async ({
   page,
 }) => {
   await gotoAuthenticatedPage(page, "/work");
-  const main = page.getByRole("list", { name: "Main", exact: true });
-  const shortcuts = page.getByRole("list", { name: "Shortcuts" });
-  await expect(main.getByRole("link")).toHaveCount(5);
-  await expect(shortcuts.getByRole("link")).toHaveCount(7);
-  await shortcuts.getByRole("link", { name: /^Tasks/ }).click();
+  const sidebar = page.getByRole("navigation", { name: "Cubby", exact: true });
+  const link = (name: RegExp) => sidebar.getByRole("link", { name });
+  await expect(link(/^Inventory/)).toBeVisible();
+  await expect(link(/^Spending/)).toBeVisible();
+  await expect(link(/^Sources/)).toBeVisible();
+  const workPages = page.getByRole("navigation", { name: "Work pages" });
+  await expect(workPages).toBeHidden();
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(workPages.getByRole("link", { name: "Changes" })).toBeVisible();
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await expect(workPages).toBeHidden();
+  await page.setViewportSize({ width: 900, height: 720 });
+  await expect(workPages).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(workPages).toBeHidden();
+  await link(/^Tasks/).click();
   await expect(page).toHaveURL(/\/tasks(\?|$)/);
+  await expect(link(/^Tasks/)).toHaveAttribute("aria-current", "page");
+  await expect(link(/^Maintenance/)).toBeVisible();
+  await expect(link(/^Sources/)).toBeVisible();
+  await expect(link(/^Inventory/)).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const tabs = page.getByRole("navigation", { name: "Main navigation" });
   await expect(tabs.getByRole("link")).toHaveCount(5);

@@ -371,9 +371,29 @@ for (const hub of HUBS)
   }
 
 /**
+ * Of the pages sharing a path, the one whose own search is in the URL;
+ * otherwise the first.
+ */
+export function pageForSearch<
+  T extends { search?: Readonly<Record<string, string>> },
+>(
+  pages: readonly T[],
+  search: Readonly<Record<string, unknown>>,
+): T | undefined {
+  return (
+    pages.find(
+      (page) =>
+        page.search &&
+        Object.entries(page.search).every(
+          ([key, value]) => search[key] === value,
+        ),
+    ) ?? pages[0]
+  );
+}
+
+/**
  * The hub and tab when the path is exactly one of its tabs; detail and create
- * pages are not. Tabs that share a path differ by search: the one whose search
- * is in the URL wins.
+ * pages are not.
  */
 export function hubTabForPath(
   pathname: string,
@@ -382,15 +402,10 @@ export function hubTabForPath(
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const hub = hubByTab.get(path);
   if (!hub) return undefined;
-  const tabs = hub.tabs.filter((entry) => entry.to === path);
-  const tab =
-    tabs.find(
-      (entry) =>
-        entry.search &&
-        Object.entries(entry.search).every(
-          ([key, value]) => search[key] === value,
-        ),
-    ) ?? tabs[0];
+  const tab = pageForSearch(
+    hub.tabs.filter((entry) => entry.to === path),
+    search,
+  );
   return tab ? { hub, tab } : undefined;
 }
 

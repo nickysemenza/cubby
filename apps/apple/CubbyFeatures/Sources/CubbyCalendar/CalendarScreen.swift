@@ -592,10 +592,10 @@ private struct CalendarHeader: View {
                 if isPlanSection, isRegular {
                     globalControls
                 }
+                if isPlanSection {
+                    PlanDestinationsMenu()
+                }
             #endif
-            if isPlanSection {
-                PlanDestinationsMenu()
-            }
             if model.lockedKinds == nil { CalendarFilterMenu(model: model) }
             if model.supportsGoogleCalendars {
                 GoogleCalendarsMenu(model: model, showsYearLayout: isRegular && model.period == .year)
@@ -614,39 +614,42 @@ private struct CalendarHeader: View {
     }
 }
 
-/// Keeps Garden year and the rest of Plan's shared manifest destinations (Meals, Outings,
-/// Projects, Tasks, What can I make?, Shopping list) directly reachable from Plan's calendar.
-private struct PlanDestinationsMenu: View {
-    @Environment(AppModel.self) private var appModel
+#if os(iOS)
+    /// Keeps Garden year and the rest of Plan's shared manifest destinations (Meals, Outings,
+    /// Projects, Tasks, What can I make?, Shopping list) directly reachable from Plan's
+    /// calendar. On Mac the sidebar nests them under Plan.
+    private struct PlanDestinationsMenu: View {
+        @Environment(AppModel.self) private var appModel
 
-    private var destinations: [SidebarManifest.Destination] {
-        SidebarManifest.destinations(in: .plan).filter { $0.id != .calendar }
-    }
-
-    var body: some View {
-        Menu {
-            ForEach(destinations) { destination in
-                if let entity = destination.entity, destination.nativeDestination != nil {
-                    Button(destination.label, systemImage: EntityCatalog[entity].icon.systemName) {
-                        appModel.navigator.openEntityList(entity)
-                    }
-                } else {
-                    OpenOnWebButton(
-                        target: destination.webTarget,
-                        label: "Open \(destination.label) on web"
-                    )
-                }
-            }
-        } label: {
-            Label("Plan", icon: .garden)
+        private var destinations: [SidebarManifest.Destination] {
+            SidebarManifest.destinations(in: .plan).filter { $0.id != .calendar }
         }
-        .labelStyle(.iconOnly)
-        .help("Garden year and Plan views")
-        .accessibilityLabel("Garden year and Plan views")
-        .accessibilityIdentifier("plan.destinations")
-        .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+
+        var body: some View {
+            Menu {
+                ForEach(destinations) { destination in
+                    if let entity = destination.entity, destination.nativeDestination != nil {
+                        Button(destination.label, systemImage: EntityCatalog[entity].icon.systemName) {
+                            appModel.navigator.openEntityList(entity)
+                        }
+                    } else {
+                        OpenOnWebButton(
+                            target: destination.webTarget,
+                            label: "Open \(destination.label) on web"
+                        )
+                    }
+                }
+            } label: {
+                Label("Plan", icon: .garden)
+            }
+            .labelStyle(.iconOnly)
+            .help("Garden year and Plan views")
+            .accessibilityLabel("Garden year and Plan views")
+            .accessibilityIdentifier("plan.destinations")
+            .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+        }
     }
-}
+#endif
 
 /// ‹ Today ›: steps by the period.
 private struct CalendarStepper: View {
