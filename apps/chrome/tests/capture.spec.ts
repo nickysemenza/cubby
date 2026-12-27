@@ -546,7 +546,14 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                     <span>$20.00</span>
                   </div>
                 </div>
-                <div class="shipment-collapsed" style="display:none">
+                <div style="display:none">
+                  <div class="order-item">
+                    <a href="/products/private-1001">PRIVATE_UNCONTROLLED_ITEM</a>
+                    <span>$12.00</span>
+                  </div>
+                </div>
+                <button aria-expanded="false" aria-controls="shipment">Show shipment</button>
+                <div id="shipment" class="shipment-collapsed" style="display:none">
                   <div class="order-item">
                     <img width="80" height="80" alt="Synthetic Mug" src="https://cdn.shop.example/assets/mug.png">
                     <img style="display:none" width="80" height="80" alt="Shipment display trap" src="https://cdn.shop.example/assets/shipment-trap-display.png">
@@ -730,6 +737,9 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       .poll(() => passiveClips(harness).length, { timeout: 10_000 })
       .toBe(1);
     const [clip] = passiveClips(harness);
+    expect(JSON.stringify(clip)).not.toMatch(
+      /PRIVATE_UNCONTROLLED_ITEM|private-1001/u,
+    );
     const kettleHref = `${ACCOUNT}/products/kettle-10042?variant=black`;
     const mugHref = `${ACCOUNT}/products/mug?variant=blue`;
     const saucerHref = `${ACCOUNT}/products/saucer-2001`;

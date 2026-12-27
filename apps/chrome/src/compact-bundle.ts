@@ -2387,8 +2387,7 @@ export function compactPageBundle(
 
   const collectControlledDisclosures = () => {
     const roots: Element[] = [];
-    const referenced = new Set<Element>();
-    if (!document.body) return { roots, referenced };
+    if (!document.body) return roots;
     for (const toggle of document.body.querySelectorAll(
       '[aria-expanded="false"][aria-controls]',
     )) {
@@ -2400,7 +2399,6 @@ export function compactPageBundle(
         if (!token) continue;
         const target = document.getElementById(token);
         if (!target) continue;
-        referenced.add(target);
         if (
           canOpen &&
           !visible(target) &&
@@ -2413,7 +2411,7 @@ export function compactPageBundle(
           roots.push(target);
       }
     }
-    return { roots, referenced };
+    return roots;
   };
 
   const mountedDisclosureRoot = (
@@ -2427,27 +2425,6 @@ export function compactPageBundle(
     }
     for (const root of controlledRoots) {
       if (root === element || root.contains(element)) return root;
-    }
-    return null;
-  };
-
-  const legacyCollapsedBoundary = (
-    element: Element,
-    referenced: ReadonlySet<Element>,
-  ): Element | null => {
-    if (element.closest("details")) return null;
-    let boundary: Element | null = element;
-    for (let depth = 0; boundary && depth < 12; depth++) {
-      if (referenced.has(boundary)) return null;
-      const parent: Element | null = boundary.parentElement;
-      if (!parent || boundary.matches("html, body, main")) return null;
-      if (visible(parent)) {
-        return navigationVisible(parent) &&
-          collapsedReadable(boundary, boundary)
-          ? boundary
-          : null;
-      }
-      boundary = parent;
     }
     return null;
   };
@@ -2597,10 +2574,7 @@ export function compactPageBundle(
     return elements.filter((element) => !parents.has(element));
   };
 
-  const collapsedRows = (
-    controlledRoots: readonly Element[],
-    referencedControlled: ReadonlySet<Element>,
-  ) => {
+  const collapsedRows = (controlledRoots: readonly Element[]) => {
     const rows = new Map<Element, Element>();
     const root = document.querySelector("main") ?? document.body;
     const collapsed = new Map<Element, Element>();
@@ -2612,9 +2586,7 @@ export function compactPageBundle(
         RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "")
       )
         continue;
-      const disclosureRoot =
-        mountedDisclosureRoot(anchor, controlledRoots) ??
-        legacyCollapsedBoundary(anchor, referencedControlled);
+      const disclosureRoot = mountedDisclosureRoot(anchor, controlledRoots);
       if (!disclosureRoot || !collapsedReadable(anchor, disclosureRoot))
         continue;
       const card = orderCard(anchor, disclosureRoot);
@@ -2648,9 +2620,8 @@ export function compactPageBundle(
       if (mode !== "evidence") return { hasItemRow: true, evidence: null };
       priced.add(element);
     }
-    const { roots: controlledRoots, referenced: referencedControlled } =
-      collectControlledDisclosures();
-    const collapsed = collapsedRows(controlledRoots, referencedControlled);
+    const controlledRoots = collectControlledDisclosures();
+    const collapsed = collapsedRows(controlledRoots);
     for (const element of collapsed.keys()) {
       candidates.add(element);
       priced.add(element);
@@ -3612,7 +3583,7 @@ export function compactPageBundle(
       if (body.length) body.forEach((child) => collectRows(child, details));
       else addRow(details, details);
     }
-    for (const panel of collectControlledDisclosures().roots)
+    for (const panel of collectControlledDisclosures())
       if (root.contains(panel) && !seen.has(panel)) collectRows(panel, panel);
     for (const row of innermost([...rowRoots.keys()])) {
       if (items.length >= 100 || row.querySelector("select")) continue;
