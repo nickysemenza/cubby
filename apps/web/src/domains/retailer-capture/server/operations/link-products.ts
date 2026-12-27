@@ -76,7 +76,10 @@ import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { printedCounts } from "../repo/printed-counts";
 import { recordProductEvidence } from "../repo/product-evidence";
-import { captureProductExpectedSql } from "../repo/product-link-policy";
+import {
+  captureProductExpectedSql,
+  captureReceiptProductEligibleSql,
+} from "../repo/product-link-policy";
 import type { RepairAsk } from "../repo/repair-ask";
 import {
   findRepairWrites,
@@ -271,7 +274,9 @@ async function linkAcceptedReceiptLine(
       "needs_choice",
       "Which Product belongs to this receipt item?",
     );
-  const item = await openLine(tx, scope.target.id, line);
+  const item = await openLine(tx, scope.target.id, line, {
+    acceptedReceipt: true,
+  });
   if (item.linked)
     return refuse("already_linked", "This item already has a Product.");
   if (item.doubt) return refuse("needs_choice", item.doubt);
@@ -637,6 +642,7 @@ export async function openLine(
   tx: Database,
   purchaseId: PurchaseId,
   line: Line,
+  { acceptedReceipt = false } = {},
 ) {
   const q = repositoryQueries(tx);
   const [row] = await q
@@ -651,7 +657,9 @@ export async function openLine(
       cost: expense.cost,
       takenBack: repairLinkTakenBack,
       cleared: memberClearedProductLink,
-      expected: captureProductExpectedSql(memberClearedProductLink),
+      eligible: acceptedReceipt
+        ? captureReceiptProductEligibleSql()
+        : captureProductExpectedSql(memberClearedProductLink),
     })
     .from(expense)
     .leftJoin(product, eq(product.id, expense.productId))
@@ -671,7 +679,7 @@ export async function openLine(
     refuse("held", "A member undid what a Run saved for this item.");
   if (!row.productId && row.cleared)
     refuse("held", "A member left this item without a Product.");
-  if (!row.productId && !row.expected)
+  if (!row.productId && !row.eligible)
     refuse("not_expected", "This item does not call for a Product.");
   // Two lines of one title can be two variants, and a Product made for the
   // first would then match the second by name alone.

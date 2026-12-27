@@ -10,10 +10,6 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
 import {
-  memberClearedProductLink,
-  repairLinkTakenBack,
-} from "~/domains/expense/server/repo/product-link-hold";
-import {
   canBindProvenGoods,
   canCreateReceiptProduct,
 } from "~/domains/purchase-import/server/policy/receipt-product";
@@ -21,7 +17,7 @@ import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lin
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { receiptUndoneSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { storedInvestigationCandidate } from "~/domains/retailer-capture/server/repo/investigation-receipt";
-import { captureProductExpectedSql } from "~/domains/retailer-capture/server/repo/product-link-policy";
+import { captureReceiptProductEligibleSql } from "~/domains/retailer-capture/server/repo/product-link-policy";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -112,7 +108,7 @@ async function readReceiptProductLines(
     WHERE ${
       expenseId
         ? sql`line."expenseId" = ${expenseId}::uuid`
-        : sql`${expense.productId} IS NULL AND ${captureProductExpectedSql(memberClearedProductLink)} AND NOT ${repairLinkTakenBack}`
+        : sql`${expense.productId} IS NULL AND ${captureReceiptProductEligibleSql()}`
     }
       AND operation.kind = ${"commit_purchase_import"}
       AND operation.state = ${"completed"}

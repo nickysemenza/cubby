@@ -21,6 +21,11 @@ export function captureProductExpectedSql(held = memberHoldsProductLink) {
   return sql<boolean>`((${captureCatalogPolicySql(held)}) IS TRUE)`;
 }
 
+/** Explicit receipt repair can link verified optional goods. */
+export function captureReceiptProductEligibleSql() {
+  return sql<boolean>`((${captureCatalogPolicySql()}) IS NOT NULL)`;
+}
+
 export function conflictingPackageSizes(line: string, catalog: string) {
   return (
     compareNetQuantities(
