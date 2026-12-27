@@ -639,6 +639,7 @@ ${printed}`;
       tender: "single_payment" as const,
       confidence: "high" as const,
       warnings: [],
+      answers: YES,
     };
     const pageRef = await browserPageReference(command.id);
     const enter: EnterRepair = (db, work) =>
@@ -660,16 +661,13 @@ ${printed}`;
           requestKey,
           purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
           ...(emailShortcode ? { emailShortcode } : { pageRef }),
-          order: { ...claim, ...(emailShortcode && { answers: YES }) },
+          order: claim,
         },
         {
-          read: async (page, { beforeSend }) => (
+          read: async (_page, { beforeSend }) => (
             await during(beforeSend),
             {
-              order: {
-                ...claimAsExtraction(claim),
-                ...(page.mail && { answers: YES }),
-              },
+              order: claimAsExtraction(claim),
               model: "synthetic-reader",
             }
           ),

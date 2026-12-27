@@ -127,6 +127,7 @@ Send calls that need no earlier result in one turn. With Items to save that is
 For a \`purchase\` with \`missing_items\`, call \`itemize_purchase\`. A second reader
 that never sees your claim checks it against the same source.
 
+- Give \`answers\` from the cited page or email. Say no or unsure when warranted.
 - Copy every item, charge, payment and refund exactly as printed, and use null
   for what is not. Never compute or guess. Leave out items printed as
   unavailable, out of stock, removed or not charged. Send the claim even when it
@@ -139,11 +140,9 @@ that never sees your claim checks it against the same source.
   also a transaction number. A missing day, total or quantity does not lower
   \`confidence\`. A name an order page cuts off, or a value you had to guess or
   choose, does.
-- When no order page is known, claim from a receipt in \`emails\` that prints the
-  whole order before you open any page, also before \`initialUrl\`. When none is
-  known or readable, give its \`emailShortcode\` instead of \`pageRef\`. Answer
-  \`answers\` from the mail alone. A no or an unsure is a right answer: never bend
-  one to get the items saved. An unlinked mail may be another order's: claim it
+- When no order page is known, check \`emails\` before opening \`initialUrl\`.
+  If a receipt shows the whole order, cite its \`emailShortcode\` instead of \`pageRef\`.
+  An unlinked mail may be another order's: claim it
   only when it prints this purchase's order number or its total is what was paid.
 - A plan or subscription has no order. Claim an invoice or receipt that prints
   its amount: the plan is the one item, or each priced line is one, also at

@@ -418,9 +418,9 @@ mail prints none. A mail with an order number is not offered when the Purchase's
 name another.
 
 The bank says what was paid and with what. Pi and
-the second reader each answer three questions about the mail: does it show one whole
-purchase, does that purchase stand, and does it list every item with a price of its
-own? A "no" or "unsure" from either books nothing, and the reason says which. No
+the second reader each answer three questions about the cited receipt page or email.
+Does it show one whole purchase? Does that purchase stand? Does it list every item
+with its own price? A "no" or "unsure" from either books nothing, and the reason says which. No
 later reading replaces it. A mail for one service, such as a ride or a plan, may print
 only a total, which is then its price. A promotion or credit of the seller's own is a
 discount. A paid invoice for one billing period is one whole purchase. Both readings also

@@ -93,6 +93,7 @@ import {
 } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
 import { itemizePurchase } from "./itemize-purchase";
+import { YES } from "./itemize-purchase.fixtures";
 import { undoRepairWrite } from "./save-order-page";
 import { saveProductCover } from "./save-product-cover";
 
@@ -1241,6 +1242,7 @@ Visa ending in 5555 $20.00`;
           tender: "single_payment" as const,
           confidence: "high" as const,
           warnings: [],
+          answers: YES,
         };
         const result = await itemizePurchase(
           ctx.db,

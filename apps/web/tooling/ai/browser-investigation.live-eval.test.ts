@@ -23,6 +23,7 @@ import {
   paidOtherwise,
 } from "~/domains/retailer-capture/server/policy/ai-receipt-extraction";
 import {
+  checkAnswers,
   checkStoredPage,
   ItemizationRefused,
 } from "~/domains/retailer-capture/server/policy/printed-order";
@@ -626,7 +627,11 @@ it
     const invoke = async (_tool: string, args: Record<string, unknown>) => {
       const action = String(args.action);
       ran.push(action);
-      if (action === "itemize_purchase") itemized = !refused;
+      if (action === "itemize_purchase") {
+        const { order } = itemizePurchaseRequest.parse(args.input);
+        checkAnswers(order.answers, "The claim");
+        itemized = !refused;
+      }
       if (action === "save_order_page") numbered = true;
       if (action === "link_products") linked = true;
       const structuredContent =

@@ -875,6 +875,7 @@ describe("non-agent host service authority", () => {
         ],
         tender: "single_payment",
         confidence: "high",
+        answers: { isReceipt: "yes", stands: "yes", listsEveryItem: "yes" },
       },
     };
     let attempt = 0;
@@ -920,6 +921,7 @@ describe("non-agent host service authority", () => {
         tender: "single_payment",
         confidence: "high",
         warnings: [],
+        answers: request.order.answers,
       });
     // The server refuses investigate mode whatever the prompt said.
     expect(await call("itemize_purchase", request)).toMatchObject({
