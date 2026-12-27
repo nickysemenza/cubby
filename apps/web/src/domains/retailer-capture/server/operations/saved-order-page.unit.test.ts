@@ -143,6 +143,30 @@ describe("an order clip as a stored page", () => {
     },
   );
 
+  it.each([
+    "Payment method\nVisa ending in 4242",
+    "Visa ending in 4242",
+    "•••• 4242",
+  ])("ends the legacy item before %s above the total", async (payment) => {
+    const text = [
+      "Pine mug $10.00",
+      "Crew tee $10.00",
+      payment,
+      "Grand total $20.00",
+      "Help",
+    ].join("\n");
+    const doc = savedOrderEvidence({
+      ...(await savedOrderPage(clip())),
+      text,
+      positions: [
+        { ref: "L1.g1", offset: 0 },
+        { ref: "L2.g2", offset: text.indexOf("Crew tee") },
+        { ref: "L3.g3", offset: text.indexOf("Help") },
+      ],
+    });
+    expect(doc?.blocks[1]?.text).toBe("Crew tee $10.00");
+  });
+
   it("stops before payment even with a later Help link", async () => {
     const text = "Synthetic mug $10.00\nGrand total $10.00\nVisa 4242\nHelp";
     const doc = savedOrderEvidence({

@@ -55,6 +55,20 @@ it.each([
   expect(options.color).toBe(color);
 });
 
+it.each(["$20.00 - 2 pack", "USD 10 – 20"])(
+  "still refuses conflicting colors beside %s",
+  (price) => {
+    const item = { title: "Crew tee", amount: 20 };
+    expect(() =>
+      agreedOptions(
+        fromPartial({ ...item, color: "Navy" }),
+        fromPartial({ ...item, color: "Black" }),
+        ["Crew tee", "Navy", "Black", price].join("\n"),
+      ),
+    ).toThrow(/color/u);
+  },
+);
+
 it.each([
   ["only as the count", "2", "Qty: 2\n$20.00", undefined],
   ["only as the count, twice", "2", "Qty: 2\n$20.00\nQty: 2", undefined],

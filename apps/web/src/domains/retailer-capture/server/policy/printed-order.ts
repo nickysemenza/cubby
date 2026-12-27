@@ -193,8 +193,14 @@ function orderFooter(lines: readonly string[]) {
   return end + 1;
 }
 
-export const legacyItemText = (lines: readonly string[]) =>
-  lines.slice(0, orderFooter(lines)).join("\n");
+export function legacyItemText(lines: readonly string[]) {
+  const payment = lines.findIndex(
+    (line) =>
+      PAYMENT_LABEL.test(tokens(line)) || cardEndingsIn(words(line)).length > 0,
+  );
+  const item = payment < 0 ? lines : lines.slice(0, payment);
+  return item.slice(0, orderFooter(item)).join("\n");
+}
 
 export const printedOrderTotalRows = (lines: readonly string[]) =>
   totalRowsIn(lines.map(words));
@@ -1424,14 +1430,19 @@ export function checkSameMoney(
 export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
   const original = plain(text);
-  if (priceRange.test(original)) return agreed;
+  const hasRange = priceRange.test(original);
   const printed = original.replace(WHOLE_USD, " ").replace(MARKED_PRICE, " ");
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
     const counts = [claimed.quantity, read.quantity];
     const mayBeCount =
       counts.every((count) => count == null) || counts.includes(Number(value));
-    return !mayBeCount && prints(original, value) && prints(printed, value);
+    return (
+      !hasRange &&
+      !mayBeCount &&
+      prints(original, value) &&
+      prints(printed, value)
+    );
   };
   for (const option of ["color", "size"] as const) {
     const own = plain(claimed[option] ?? "");
