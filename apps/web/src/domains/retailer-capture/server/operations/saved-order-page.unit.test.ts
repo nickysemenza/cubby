@@ -124,6 +124,25 @@ describe("an order clip as a stored page", () => {
     expect(doc?.blocks.slice(0, 2).map((b) => b.text)).toEqual([first, second]);
   });
 
+  it.each(["Total $10.00", "Total\n$10.00", "Grand total $10.00"])(
+    "never reads the card after %s as a legacy SKU",
+    async (total) => {
+      const doc = savedOrderEvidence({
+        ...(await savedOrderPage(clip())),
+        text: ["Synthetic mug $10.00", total, "Card 4242 Navy"].join("\n"),
+        positions: [{ ref: "L1.g1", offset: 0 }],
+      });
+      const { boundLines, rowTexts } = resolveEvidenceBindings(
+        { ...order, lines: [{ ...line(["b1"], "L1", "I1"), sku: "4242" }] },
+        doc,
+        HOST,
+      );
+      expect(boundLines[0]?.sku).toBeUndefined();
+      expect(rowTexts.get(0)).toContain("Synthetic mug");
+      expect(rowTexts.get(0)).not.toContain("Navy");
+    },
+  );
+
   it("ends a legacy row before the grand total and payment", async () => {
     const page = await savedOrderPage(clip());
     const doc = savedOrderEvidence({

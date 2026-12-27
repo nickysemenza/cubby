@@ -181,9 +181,17 @@ const totalRowsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
 const totalsIn = (lines: readonly string[], label?: RegExp) =>
   totalRowsIn(lines, label).map(({ amount }) => amount);
 
-/** Only an explicit order summary ends an item. A bare Total can belong to it. */
-export const orderFooter = (lines: readonly string[]) =>
-  totalRowsIn(lines.map(words), ORDER_FOOTER)[0]?.index;
+/** A bare Total may price the last item. Keep that amount, never the
+ * payment below it. An explicit order total is outside the item. */
+export function orderFooter(lines: readonly string[]) {
+  const row = totalRowsIn(lines.map(words), WHOLE_TOTAL_LABEL)[0];
+  if (!row) return undefined;
+  const label = words(lines[row.index]!);
+  if (ORDER_FOOTER.test(tokens(label.replace(MONEY, " ")))) return row.index;
+  let end = row.index;
+  while (end < lines.length && !printedAmounts(lines[end]!).size) end++;
+  return end + 1;
+}
 
 export const printedOrderTotalRows = (lines: readonly string[]) =>
   totalRowsIn(lines.map(words));
