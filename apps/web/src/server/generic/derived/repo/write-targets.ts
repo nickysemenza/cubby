@@ -25,6 +25,11 @@ export type DerivedWrite = {
   ids: readonly string[];
   columns: readonly string[];
   created?: boolean;
+  /**
+   * Every row in this write came from a row-level SQL INSERT (never an update
+   * of a pre-existing row, hard delete, broad statement, or repair refresh).
+   */
+  insertedOnly?: boolean;
   /** A statement too large to list its rows: any record of the table may have changed. */
   broad?: boolean;
   /** Pre-write values of the written rows' match columns, by column. */
@@ -33,14 +38,17 @@ export type DerivedWrite = {
 
 /**
  * Whether a write to `input.table` can change what `input` reads: a created
- * row always does; otherwise a written column it reads (`readColumns`), or
- * any written column outside `except`. A `capture: false` input never captures new writes.
+ * row does unless a whole-table input declares `onInsert: "none"` and the
+ * write is strictly row-level inserts; otherwise a written column it reads
+ * (`readColumns`), or any written column outside `except`. A `capture: false`
+ * input never captures new writes.
  */
 export function inputReadsWrite(
   input: StoredInput,
-  write: Pick<DerivedWrite, "columns" | "created">,
+  write: Pick<DerivedWrite, "columns" | "created" | "insertedOnly">,
 ): boolean {
   if (input.capture === false) return false;
+  if (write.insertedOnly && input.onInsert === "none") return false;
   if (write.created) return true;
   const relevant = write.columns.filter(
     (column) => !input.except?.includes(column),
@@ -54,7 +62,7 @@ export function inputReadsWrite(
 /** The inputs of one declaration a write to `table` can change. */
 export function writtenInputs(
   declaration: EntityStoredDerivedDeclaration,
-  write: Pick<DerivedWrite, "table" | "columns" | "created">,
+  write: Pick<DerivedWrite, "table" | "columns" | "created" | "insertedOnly">,
 ): StoredInput[] {
   return declaration.inputs.filter(
     (input) => input.table === write.table && inputReadsWrite(input, write),
@@ -82,6 +90,9 @@ export function writeReadBy(
     ids: [...new Set(read.flatMap((write) => write.ids))],
     columns: [...new Set(read.flatMap((write) => write.columns))],
     created: read.some((write) => write.created),
+    ...(read.every((write) => write.insertedOnly)
+      ? { insertedOnly: true }
+      : {}),
     broad: read.some((write) => write.broad),
     previous,
   };
@@ -375,6 +386,41 @@ export async function resolvePeerTargets(
 }
 
 /**
+ * Whether any newly inserted row in `ids` currently holds a non-empty value in
+ * at least one of `columns` (non-null scalar, non-blank text, non-empty array,
+ * or non-empty JSON object). Evaluated against live rows at drain time so an
+ * insert followed by an update before one drain sees the updated values.
+ */
+async function anyInsertedRowSetsColumns(
+  db: Database,
+  input: StoredInput,
+  ids: readonly string[],
+  columns: readonly string[],
+): Promise<boolean> {
+  if (!ids.length || !columns.length) return false;
+  const filters = and(equalities("source", input.where));
+  const written = sql`${column("source", membershipKey(input.table) ?? "id")} = ANY(${columnArrayParam(ids)})`;
+  const checks = columns.map((name) => {
+    const value = sql`(row_data.j -> ${name})`;
+    return sql`(CASE jsonb_typeof(${value})
+      WHEN 'null' THEN false
+      WHEN 'string' THEN btrim(${value} #>> '{}', ${TRIMMED}) <> ''
+      WHEN 'array' THEN jsonb_array_length(${value}) > 0
+      WHEN 'object' THEN ${value} <> '{}'::jsonb
+      ELSE ${value} IS NOT NULL
+    END)`;
+  });
+  const { rows } = await getDb(db).execute<{ matched: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM ${sql.identifier(input.table)} source
+      CROSS JOIN LATERAL (SELECT to_jsonb(source) AS j) row_data
+      WHERE ${written}${filters}
+        AND (${sql.join(checks, sql` OR `)})
+    ) AS matched`);
+  return rows[0]?.matched === true;
+}
+
+/**
  * The live record IDs of `declaration` one input of `write` reaches: the
  * written rows' match column (or JSON key), through each path step, matched
  * against the declaration table. Pre-write values keep a moved or deleted
@@ -400,6 +446,20 @@ export async function resolveInputTargets(
   // full-table scans.
   const hasPath = Boolean(input.path?.length || input.paths?.length);
   if (targetWhereConditions.length && !hasPath) {
+    if (write.insertedOnly && !write.broad && input.onInsert) {
+      if (input.onInsert === "none") return [];
+      if (
+        typeof input.onInsert === "object" &&
+        !(await anyInsertedRowSetsColumns(
+          db,
+          input,
+          write.ids,
+          input.onInsert.whenSet,
+        ))
+      ) {
+        return [];
+      }
+    }
     return bounded(
       await liveTargets(db, declaration, targetWhereConditions, limit),
     );

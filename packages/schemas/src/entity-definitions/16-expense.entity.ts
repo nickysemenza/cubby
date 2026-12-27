@@ -1132,6 +1132,7 @@ Rules:
             match: { id: "id" },
             targetWhere: { deletedAt: null },
             columns: ["deletedAt", "groupOnly"],
+            onInsert: "none",
           },
         ],
       },

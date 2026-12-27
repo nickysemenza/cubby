@@ -950,6 +950,10 @@ const { definition, readSchemas } = defineEntityModel({
               purchaseId: null,
               purpose: "incoming",
             },
+            // Only orderEmailSenders (which gates orderEmailSenderPolicies) and
+            // website match unlinked Vendors; name is read only via carrier or
+            // purchase-linked Vendor tokens (covered by peers inputs).
+            onInsert: { whenSet: ["orderEmailSenders", "website"] },
           },
         ],
       },

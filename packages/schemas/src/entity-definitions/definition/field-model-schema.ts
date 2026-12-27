@@ -817,6 +817,13 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         ),
     )
     .min(1);
+  const derivedInputOnInsertSchema = z.union([
+    z.literal("none"),
+    z.literal("all"),
+    z.strictObject({
+      whenSet: z.array(nonEmptyString()).min(1),
+    }),
+  ]);
   const derivedInputSchema = z
     .strictObject({
       table: nonEmptyString(),
@@ -835,6 +842,8 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       targetWhere: derivedTargetWhereSchema.optional(),
       /** The compute adapter's `peers` narrows `targetWhere` to what a write reaches. */
       peers: z.literal(true).optional(),
+      /** What an INSERT on a whole-table input can affect (required when captured without `peers`). */
+      onInsert: derivedInputOnInsertSchema.optional(),
       capture: z.literal(false).optional(),
       selection: z
         .strictObject({
@@ -871,7 +880,58 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       (input) =>
         !input.selection || (input.targetWhere && !input.path && !input.paths),
       "selection requires targetWhere and cannot be combined with path or paths",
-    );
+    )
+    .superRefine((input, ctx) => {
+      const isWholeTable = Boolean(
+        input.targetWhere && !input.path && !input.paths,
+      );
+      if (
+        isWholeTable &&
+        input.capture !== false &&
+        !input.peers &&
+        input.onInsert === undefined
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["onInsert"],
+          message:
+            'whole-table input must declare peers: true or onInsert ("none", "all", or { whenSet: [...] })',
+        });
+      }
+      if (input.onInsert !== undefined && (!isWholeTable || input.peers)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["onInsert"],
+          message:
+            "onInsert is only valid on a whole-table targetWhere input without path, paths, or peers",
+        });
+      }
+      if (typeof input.onInsert === "object") {
+        const watched = input.columns
+          ? new Set([
+              ...input.columns,
+              ...Object.keys(input.match),
+              ...Object.keys(input.where ?? {}),
+            ])
+          : null;
+        for (const col of input.onInsert.whenSet) {
+          if (watched && !watched.has(col)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["onInsert", "whenSet"],
+              message: `column "${col}" in onInsert.whenSet must also be listed in columns so later updates refresh`,
+            });
+          }
+          if (input.except?.includes(col)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["onInsert", "whenSet"],
+              message: `column "${col}" in onInsert.whenSet cannot also be listed in except`,
+            });
+          }
+        }
+      }
+    });
   const derivedStoreSchema = z.strictObject({
     compute: nonEmptyString(),
     reconciler: nonEmptyString().optional(),

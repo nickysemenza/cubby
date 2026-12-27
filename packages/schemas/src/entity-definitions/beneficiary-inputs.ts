@@ -60,6 +60,7 @@ export const expenseProjectInput = (columns: string[]): DerivedStoredInput => ({
   match: { id: "id" },
   targetWhere: { deletedAt: null },
   columns,
+  onInsert: "all",
 });
 
 /** Raw inputs of the shared beneficiary seed policy, including purchaser evidence. */
@@ -172,6 +173,7 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
     match: { id: "id" },
     targetWhere: { deletedAt: null },
     columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
+    onInsert: "all",
   },
   {
     table: "OrderMail",
