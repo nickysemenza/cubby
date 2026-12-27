@@ -58,7 +58,7 @@ export const addsNothingTo = <T extends RecordedOrder>(
   existing: T | null,
   order: BrowserExtractedOrder,
   doubts: readonly string[],
-  holdAnswered = false,
+  previouslySeen = false,
 ): existing is T =>
   !!existing?.orderId &&
   !!order.orderId &&
@@ -68,7 +68,7 @@ export const addsNothingTo = <T extends RecordedOrder>(
   !existing.state.hasHeldEvidence &&
   existing.state.stage !== "needs_review" &&
   existing.totalMinor === BigInt(centsOf(order.total)) &&
-  (isAnsweredByRecord(doubts) || (holdAnswered && !doubts.length)) &&
+  (isAnsweredByRecord(doubts) || (previouslySeen && !doubts.length)) &&
   lacksOnlyPaidAmount(order);
 
 const needsEnrichment = (state: PurchaseState) =>

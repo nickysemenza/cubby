@@ -441,7 +441,12 @@ export async function bookSavedOrder(
         memory: memory(ofExisting.purchaseId),
       };
     if (
-      addsNothingTo(existing, order, doubts, opened.holds.length > 0) &&
+      addsNothingTo(
+        existing,
+        order,
+        doubts,
+        opened.holds.length > 0 || !!known.fingerprint,
+      ) &&
       (await isRecordedInFull(tx, existing, order))
     ) {
       await recordOrderMemory(tx, member, memory(existing.id));
