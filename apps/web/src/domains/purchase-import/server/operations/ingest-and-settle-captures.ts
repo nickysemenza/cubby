@@ -10,7 +10,10 @@ import { eq } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
-import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
+import {
+  bookedLines,
+  hasRequiredItemBindings,
+} from "~/domains/purchase-money/server/repo/booked-lines";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
@@ -34,6 +37,8 @@ type Settlement = {
 };
 
 const LINES_GONE = "Some items this order booked were removed or moved since.";
+const ITEMS_MISSING =
+  "This receipt is linked, but its items are still missing. Review how they match the recorded spending.";
 
 /** Settle one recorded capture unless it is booked, unready or held. */
 async function settleCapture(
@@ -68,12 +73,13 @@ async function settleCapture(
     return untouched("held", "A member must release this capture.");
   if (captured.extraction.status !== "ready")
     return untouched("needs_review", extractionReason);
+  const candidate = captured.extraction.candidate;
   // A capture is linked to the Purchase it names before it is booked there.
   const lines = captured.purchaseId
     ? await bookedLines(tx, observationId)
     : null;
   if (lines?.gone) return untouched("conflict", LINES_GONE);
-  if (lines?.live)
+  if (lines?.live && hasRequiredItemBindings(candidate, lines))
     return {
       status: "already_settled",
       reason: null,
@@ -106,8 +112,11 @@ async function settleCapture(
     };
   // A changed copy shares the bindings of the order it repeats.
   if (outcome?.status === "settled" && purchaseId) {
-    if ((await bookedLines(tx, observationId)).gone)
+    const booked = await bookedLines(tx, observationId);
+    if (booked.gone)
       return { status: "conflict", reason: LINES_GONE, purchaseId };
+    if (!hasRequiredItemBindings(candidate, booked))
+      return { status: "conflict", reason: ITEMS_MISSING, purchaseId };
     return {
       status:
         captured.purchaseId && outcome.result.kind === "noop"

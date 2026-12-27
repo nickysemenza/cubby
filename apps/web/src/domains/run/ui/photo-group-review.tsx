@@ -11,6 +11,7 @@ import {
   productCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
+  PhotoGroupApprovalResult,
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
   PhotoGroupReview as PhotoGroupDecision,
@@ -26,6 +27,7 @@ import {
   reviewPhotoGroupsOutput,
   type PhotoRunDefaults,
 } from "@cubby/schemas/photo-import-run";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import type { QueryClient } from "@tanstack/react-query";
@@ -162,6 +164,7 @@ import {
   usePhotoReviewScope,
 } from "./photo-review-scope";
 import {
+  PhotoApprovalStatus,
   PhotoReviewActionBar,
   PhotoReviewDetailNav,
   PhotoReviewShelf,
@@ -373,7 +376,8 @@ function useReviewAction(
   const { mutateAsync: execute } = useWorkflowCommand({
     onResult: ({ result }) => {
       const data = reviewPhotoGroupsOutput.parse(result);
-      session.recordOwnSave(submitted.current, data.proposals);
+      if (!data.saveConflicts)
+        session.recordOwnSave(submitted.current, data.proposals);
       publishPhotoReview(queryClient, runId, data);
     },
   });
@@ -388,11 +392,14 @@ function useReviewAction(
       return reviewPhotoGroupsOutput.parse(result);
     },
     onSuccess: (data, action) => {
+      if (data.saveConflicts || action.action === "approve") return;
       action.onSaved?.();
       for (const { tone, title, description } of reviewOutcomeToasts(data))
         toast[tone](title, description ? { description } : undefined);
     },
-    onError: (error) => showErrorToast(error),
+    onError: (error, action) => {
+      if (action.action !== "approve") showErrorToast(error);
+    },
   });
 }
 
@@ -3385,6 +3392,7 @@ function ProposalCard({
   defaults,
   imagesById,
   busy,
+  approvalPaused,
   save,
   onRegroup,
   action,
@@ -3398,6 +3406,7 @@ function ProposalCard({
   defaults: PhotoRunDefaults | null | undefined;
   imagesById: ImagesById;
   busy: boolean;
+  approvalPaused: boolean;
   save: Save;
   onRegroup: (action: RegroupAction) => void;
   action: ReturnType<typeof useReviewAction>;
@@ -3533,6 +3542,7 @@ function ProposalCard({
           event.key === "Enter" &&
           !busy &&
           !approving &&
+          !approvalPaused &&
           !proposal.blockedReason &&
           !stale
         ) {
@@ -3624,7 +3634,7 @@ function ProposalCard({
           <Button
             variant="outline"
             size="sm"
-            disabled={busy}
+            disabled={busy || approvalPaused}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void approve(proposal.groupKey)}
           >
@@ -3682,6 +3692,7 @@ function ProposalCard({
             onMouseDown={(event) => event.preventDefault()}
             disabled={
               approving ||
+              approvalPaused ||
               (action.isPending && action.variables?.action !== "save") ||
               stale ||
               descriptionsPending.length > 0 ||
@@ -3936,6 +3947,8 @@ function photoDecisionStatus(
   layout: PhotoLayout,
   activeKey: string | null,
 ): string {
+  if (action.variables?.action === "approve" || action.data?.saveConflicts)
+    return "";
   const saving = action.variables?.action === "save";
   if (action.isPending)
     return saving ? "Saving changes…" : "Applying decision…";
@@ -3973,6 +3986,125 @@ function useHeldRegroup(
 }
 
 type StaleConflict = { message: string; groupKeys: string[] };
+
+type PhotoApprovalBatch = {
+  remaining: PhotoGroupRevisions;
+  results: PhotoGroupApprovalResult[];
+  names: ReadonlyMap<string, string>;
+  pauseReason: string | null;
+  stopped: boolean;
+};
+
+function usePhotoApproval(
+  action: ReturnType<typeof useReviewAction>,
+  session: PhotoReviewDraftSession,
+) {
+  const [approvalBatch, setApprovalBatch] = useState<PhotoApprovalBatch | null>(
+    null,
+  );
+  const reviewMounted = useRef(false);
+  useEffect(() => {
+    reviewMounted.current = true;
+    return () => {
+      reviewMounted.current = false;
+    };
+  }, []);
+
+  const continueApproval = async (batch: PhotoApprovalBatch) => {
+    let current: PhotoApprovalBatch = { ...batch, pauseReason: null };
+    setApprovalBatch(current);
+    while (current.remaining.length && reviewMounted.current) {
+      const revisions = current.remaining.slice(0, PHOTO_REVIEW_BATCH_SIZE);
+      const keys = revisions.map(({ groupKey }) => groupKey);
+      try {
+        const response = await action.mutateAsync({
+          action: "approve",
+          groupKeys: keys,
+          expectedRevisions: revisions,
+        });
+        if (!reviewMounted.current) return;
+        const returnedKeys = new Set(
+          response.results.map(({ groupKey }) => groupKey),
+        );
+        if (
+          response.results.length !== keys.length ||
+          keys.some((key) => !returnedKeys.has(key))
+        )
+          throw new Error(
+            "Cubby did not return a result for every requested item.",
+          );
+
+        const outcomes = response.results.filter(
+          ({ outcome }) => outcome !== "deferred",
+        );
+        const finished = new Set(outcomes.map(({ groupKey }) => groupKey));
+        if (finished.size === 0) {
+          setApprovalBatch({
+            ...current,
+            pauseReason: "Cubby couldn't make progress on this request.",
+          });
+          return;
+        }
+        session.settleSelection(
+          [...finished],
+          outcomes.flatMap(({ groupKey, outcome }) =>
+            outcome === "failed" ||
+            outcome === "conflict" ||
+            outcome === "stale"
+              ? [groupKey]
+              : [],
+          ),
+        );
+        current = {
+          names: current.names,
+          pauseReason: null,
+          stopped: false,
+          remaining: current.remaining.filter(
+            ({ groupKey }) => !finished.has(groupKey),
+          ),
+          results: current.results.concat(outcomes),
+        };
+        setApprovalBatch(current);
+      } catch (error) {
+        if (!reviewMounted.current) return;
+        setApprovalBatch({
+          ...current,
+          pauseReason: getErrorMessage(error),
+        });
+        return;
+      }
+    }
+  };
+
+  const approvalPaused = Boolean(
+    approvalBatch?.pauseReason && !approvalBatch.stopped,
+  );
+  const resumeApproval = () => {
+    if (approvalBatch && approvalPaused)
+      void session.approve(
+        approvalBatch.remaining.map(({ groupKey }) => groupKey),
+        () => continueApproval(approvalBatch),
+      );
+  };
+
+  const stopApproval = () => {
+    if (approvalBatch)
+      setApprovalBatch({ ...approvalBatch, pauseReason: null, stopped: true });
+  };
+  const approvalStatus = approvalBatch ? (
+    <PhotoApprovalStatus
+      remaining={approvalBatch.remaining.length}
+      results={approvalBatch.results}
+      names={approvalBatch.names}
+      paused={approvalPaused}
+      pauseReason={approvalBatch.pauseReason}
+      stopped={approvalBatch.stopped}
+      onResume={resumeApproval}
+      onStop={stopApproval}
+    />
+  ) : null;
+  return { approvalStatus, approvalPaused, continueApproval };
+}
 
 function StaleReviewNotice({
   conflict,
@@ -4255,15 +4387,41 @@ export function PhotoGroupReview({
       ? openGroupKey
       : null;
 
+  const tableReturn = useRef<{ pane: HTMLElement; top: number } | null>(null);
   const openGroup = (groupKey: string) => {
+    if (layout === "table" && !activeKey) {
+      const pane = document
+        .getElementById(`photo-item-${groupKey}`)
+        ?.closest<HTMLElement>("section[aria-label]");
+      tableReturn.current = pane ? { pane, top: pane.scrollTop } : null;
+    }
     lastOpenedRef.current = groupKey;
     setOpenGroupKey(groupKey);
     revealAfterCommit("photo-review-detail-top", "nearest");
   };
 
+  // The kept-mounted dialog can still be hidden on the first frame after
+  // Back. Restore the offset once its scroll pane has a viewport again.
+  useEffect(() => {
+    const position = tableReturn.current;
+    if (activeKey || !position || layout !== "table") return;
+    const { pane, top } = position;
+    const observer = new ResizeObserver(() => {
+      if (!pane.clientHeight) return;
+      observer.disconnect();
+      tableReturn.current = null;
+      pane.scrollTop = top;
+      const key = lastOpenedRef.current;
+      if (key) revealAfterCommit(`photo-item-${key}`, "nearest", true);
+    });
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [activeKey, layout]);
+
   const backToShelf = () => {
     const returnKey = openGroupKey ?? lastOpenedRef.current;
     setOpenGroupKey(null);
+    if (layout === "table" && tableReturn.current) return;
     if (returnKey)
       revealAfterCommit(`photo-item-${returnKey}`, "nearest", true);
   };
@@ -4284,6 +4442,10 @@ export function PhotoGroupReview({
     query.data?.images,
   );
   const action = useReviewAction(runId, session);
+  const { approvalStatus, approvalPaused, continueApproval } = usePhotoApproval(
+    action,
+    session,
+  );
   const defaultsCommand = useWorkflowCommand({
     onResult: ({ result }) => {
       queryClient.setQueryData(
@@ -4318,6 +4480,7 @@ export function PhotoGroupReview({
     onSaved?: () => void,
   ) => {
     let touchedKeys: string[] = [];
+    let saved = false;
     try {
       await session.save(async () => {
         const edit = await build();
@@ -4328,16 +4491,29 @@ export function PhotoGroupReview({
           ]),
         ];
         const expectedRevisions = buildExpectedRevisions(seen, edit);
-        await action.mutateAsync({
+        const result = await action.mutateAsync({
           action: "save",
           ...edit,
           expectedRevisions,
           onSaved,
         });
+        if (result.saveConflicts) {
+          setStaleConflict({
+            message: `${countLabel(result.saveConflicts.length, "group")} changed while you were editing. Review the latest groups before trying again.`,
+            groupKeys: touchedKeys,
+          });
+          regroup.close();
+          return;
+        }
         reviewView.admit(edit.groups.map((group) => group.groupKey));
-        setStaleConflict(null);
+        setStaleConflict((conflict) =>
+          conflict?.groupKeys.some((key) => !touchedKeys.includes(key))
+            ? conflict
+            : null,
+        );
+        saved = true;
       });
-      return true;
+      return saved;
     } catch (error) {
       if (offerReloadIfStale(error, touchedKeys))
         // A held regroup can only be refused again; reopen it after reloading.
@@ -4440,22 +4616,24 @@ export function PhotoGroupReview({
   };
 
   const approve = (groupKeys: string[]) =>
-    groupKeys.length === 0
+    groupKeys.length === 0 || approvalPaused
       ? Promise.resolve()
       : session.approve(groupKeys, async () => {
-          // What the reviewer saw when they clicked. The saves awaited below can
-          // also bring in other people's changes, which this approval must not cover.
-          const reviewed = (proposals ?? NO_PROPOSALS).filter((proposal) =>
-            groupKeys.includes(proposal.groupKey),
+          // Capture what the reviewer saw. The save barrier may also receive
+          // another reviewer's changes, which this action cannot approve.
+          const selected = new Set(groupKeys);
+          const reviewed = new Map(
+            (proposals ?? NO_PROPOSALS)
+              .filter(({ groupKey }) => selected.has(groupKey))
+              .map((proposal) => [proposal.groupKey, proposal]),
           );
           try {
-            // Blur joins the focused input to the session's save barrier.
             if (document.activeElement instanceof HTMLElement)
               document.activeElement.blur();
             await session.flushSaves();
             await Promise.resolve();
             const unsaved = [...session.getSnapshot().drafts].find(
-              ([, field]) => groupKeys.includes(field.groupKey),
+              ([, field]) => selected.has(field.groupKey),
             );
             if (unsaved) {
               // Approval's finally re-enables the field before focus can land.
@@ -4466,45 +4644,27 @@ export function PhotoGroupReview({
                 "Save or correct the edited field before applying this group",
               );
             }
-            const { ownSaves } = session.getSnapshot();
-            const expectedRevisions = reviewed.map((proposal) => ({
-              groupKey: proposal.groupKey,
-              updatedAt: followOwnSaves(ownSaves, proposal),
-            }));
-            if (expectedRevisions.length !== groupKeys.length)
+            if (reviewed.size !== selected.size)
               throw new Error(
                 "Photo group review changed; reload before approving",
               );
-            const multipleBatches = groupKeys.length > PHOTO_REVIEW_BATCH_SIZE;
-            if (multipleBatches)
-              session.select(
-                new Set([...session.getSnapshot().selected, ...groupKeys]),
-              );
-            for (
-              let offset = 0;
-              offset < expectedRevisions.length;
-              offset += PHOTO_REVIEW_BATCH_SIZE
-            ) {
-              const batch = expectedRevisions.slice(
-                offset,
-                offset + PHOTO_REVIEW_BATCH_SIZE,
-              );
-              const keys = batch.map(({ groupKey }) => groupKey);
-              const result = await action.mutateAsync({
-                action: "approve",
-                groupKeys: keys,
-                expectedRevisions: batch,
-              });
-              const failed = result.results.filter(
-                (item) =>
-                  item.outcome === "failed" || item.outcome === "conflict",
-              );
-              session.settleSelection(
-                keys,
-                failed.map((item) => item.groupKey),
-              );
-              if (failed.length && multipleBatches) break;
-            }
+            const { ownSaves } = session.getSnapshot();
+            const remaining = [...selected].map((groupKey) => ({
+              groupKey,
+              updatedAt: followOwnSaves(ownSaves, reviewed.get(groupKey)!),
+            }));
+            await continueApproval({
+              remaining,
+              results: [],
+              names: new Map(
+                [...reviewed].map(([key, proposal]) => [
+                  key,
+                  proposalName(proposal),
+                ]),
+              ),
+              pauseReason: null,
+              stopped: false,
+            });
           } catch (error) {
             offerReloadIfStale(error, groupKeys);
             showErrorToast(error);
@@ -4612,11 +4772,13 @@ export function PhotoGroupReview({
         }
       />
     ) : null;
+  const showApprovalBar = proposed.length > 0 && activeKey === null;
   const reviewStatus = (
     <>
       <output className="text-xs text-muted-foreground">
         {photoDecisionStatus(action, layout, activeKey)}
       </output>
+      {!showApprovalBar && approvalStatus}
       {staleConflict ? (
         <StaleReviewNotice
           conflict={staleConflict}
@@ -4666,32 +4828,33 @@ export function PhotoGroupReview({
       save={saveTable}
     />
   );
-  const approvalBar =
-    proposed.length > 0 && activeKey === null ? (
-      <PhotoReviewActionBar
-        readyCount={reviewView.ready.length}
-        heldCount={reviewView.attentionCount}
-        selectedCount={visibleSelected.length}
-        table={layout === "table"}
-        selecting={selecting}
-        applyingBatch={applyingBatch}
-        selectableReadyCount={visibleReady.length}
-        approvingCount={draft.approving ? draft.approving.length : null}
-        busy={busy}
-        defaultsPending={defaultsCommand.isPending}
-        actionPendingNonSave={
-          action.isPending && action.variables?.action !== "save"
-        }
-        bulkNotice={bulkNotice}
-        onSelectAllReady={() =>
-          session.select(visibleReady.map((proposal) => proposal.groupKey))
-        }
-        onClearSelection={() => session.select([])}
-        onApproveBatch={() =>
-          void approve(applyingBatch.map((proposal) => proposal.groupKey))
-        }
-      />
-    ) : null;
+  const approvalBar = showApprovalBar ? (
+    <PhotoReviewActionBar
+      readyCount={reviewView.ready.length}
+      heldCount={reviewView.attentionCount}
+      selectedCount={visibleSelected.length}
+      table={layout === "table"}
+      selecting={selecting}
+      applyingBatch={applyingBatch}
+      selectableReadyCount={visibleReady.length}
+      approvingCount={draft.approving ? draft.approving.length : null}
+      approvalStatus={approvalStatus}
+      approvalPaused={approvalPaused}
+      busy={busy}
+      defaultsPending={defaultsCommand.isPending}
+      actionPendingNonSave={
+        action.isPending && action.variables?.action !== "save"
+      }
+      bulkNotice={bulkNotice}
+      onSelectAllReady={() =>
+        session.select(visibleReady.map((proposal) => proposal.groupKey))
+      }
+      onClearSelection={() => session.select([])}
+      onApproveBatch={() =>
+        void approve(applyingBatch.map((proposal) => proposal.groupKey))
+      }
+    />
+  ) : null;
   // Result links wait through approval's passive detail-cache eviction.
   const approving = draft.approving !== null;
 
@@ -4822,6 +4985,7 @@ export function PhotoGroupReview({
                               defaults={query.data.defaults}
                               imagesById={imagesById}
                               busy={busy}
+                              approvalPaused={approvalPaused}
                               save={save}
                               onRegroup={regroup.open}
                               action={action}

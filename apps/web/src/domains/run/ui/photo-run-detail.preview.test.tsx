@@ -1816,6 +1816,128 @@ it("retains failed batch selection and its diagnostic while successful items bec
   ).toBeVisible();
 });
 
+it("continues only deferred approvals and resumes an interrupted response at the original revision", async () => {
+  const [first, conflict, deferred, unrelated] = [
+    "first",
+    "conflict",
+    "deferred",
+    "unrelated",
+  ].map((groupKey): PhotoGroupProposal => ({
+    ...proposedSweater,
+    groupKey,
+    product: {
+      kind: "create",
+      create: { name: `Synthetic ${groupKey} sweater` },
+    },
+  })) as [
+    PhotoGroupProposal,
+    PhotoGroupProposal,
+    PhotoGroupProposal,
+    PhotoGroupProposal,
+  ];
+  const candidates = [first, conflict, deferred, unrelated];
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      review: { ...review.review, proposals: candidates },
+      images: review.images.map((image) => ({
+        ...image,
+        targetState: "pending",
+        describe: "ready",
+      })),
+    } satisfies PhotoRunReview,
+  );
+  const committed: PhotoGroupProposal = {
+    ...first,
+    state: "committed",
+    committedProduct: {
+      id: productShortcode.parse("PRD-4K7M"),
+      name: "Synthetic first sweater",
+      coverUrl: null,
+    },
+  };
+  const collision = {
+    ...conflict,
+    conflict: [committed.committedProduct!],
+  };
+  const latest = {
+    ...deferred,
+    updatedAt: "2026-12-01T12:00:00.000Z",
+  };
+  const calls: ReturnType<
+    typeof photoImportContract.ops.approveGroups.input.parse
+  >[] = [];
+  const nextResponse = Promise.withResolvers<void>();
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    if (operation !== "photoImport.approveGroups")
+      throw new Error(`Unexpected operation ${operation}`);
+    calls.push(photoImportContract.ops.approveGroups.input.parse(input));
+    if (calls.length === 2) await nextResponse.promise;
+    if (calls.length === 3) throw new Error("Synthetic connection interrupted");
+    return {
+      ok: true,
+      data: reviewPhotoGroupsOutput.parse({
+        ...review.review,
+        proposals: [committed, collision, latest, unrelated],
+        results:
+          calls.length === 1
+            ? [
+                { groupKey: first.groupKey, outcome: "committed" },
+                { groupKey: conflict.groupKey, outcome: "conflict" },
+                { groupKey: deferred.groupKey, outcome: "deferred" },
+              ]
+            : [
+                {
+                  groupKey: deferred.groupKey,
+                  outcome: calls.length === 2 ? "deferred" : "stale",
+                  error: "Review the changed draft.",
+                },
+              ],
+        frozenGroupKeys: [],
+      }),
+    };
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  for (const name of ["first", "conflict", "deferred"])
+    await userEvent.click(
+      await screen.findByRole("checkbox", {
+        name: `Select Synthetic ${name} sweater for batch approval`,
+      }),
+    );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Approve 3 selected items" }),
+  );
+  await screen.findByText("1 of 3 approved · 1 needs review · 1 remaining");
+  nextResponse.resolve();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Resume approval" }),
+  );
+  await screen.findByText(/Synthetic connection interrupted/);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Resume approval" }),
+  );
+  await screen.findByText("1 of 3 approved · 2 need review");
+  expect(calls.map(({ groupKeys }) => groupKeys)).toEqual([
+    [first.groupKey, conflict.groupKey, deferred.groupKey],
+    [deferred.groupKey],
+    [deferred.groupKey],
+    [deferred.groupKey],
+  ]);
+  for (const call of calls.slice(1)) {
+    expect(call.expectedRevisions).toEqual([
+      { groupKey: deferred.groupKey, updatedAt: deferred.updatedAt },
+    ]);
+  }
+  await userEvent.click(screen.getByText("See items that need review"));
+  await waitFor(() => {
+    expect(screen.getByText(/Review the matching Product/)).toBeVisible();
+    expect(screen.getByText(/Review the changed draft/)).toBeVisible();
+  });
+});
+
 it("keeps long questions off narrow cards and advances through issues in order", async () => {
   const blockedReason =
     "Compare the similar jackets before counting another copy.";
@@ -2259,63 +2381,87 @@ it("confirms regrouping with paired before/after summary, asks extra views vs ad
   expect(rows[0]?.inventory?.quantity).toBe(2);
 });
 
-it("handles stale save conflicts by preserving unsaved input and letting the reviewer compare after reload", async () => {
-  const original: PhotoGroupProposal = {
-    ...proposedSweater,
-    groupKey: "stale-shirt",
-    updatedAt: "2026-09-20T16:01:00.000Z",
-    product: { kind: "create", create: { name: "Original shirt" } },
-  };
-  const refreshed: PhotoGroupProposal = {
-    ...original,
-    updatedAt: "2026-09-20T16:05:00.000Z",
-    product: { kind: "create", create: { name: "Updated elsewhere" } },
-  };
-  presentProposal(original);
-  restoreDispatch = overrideOperationDispatch(async (operation) => {
-    if (operation === "photoImport.candidatesBatch")
-      return { ok: true, data: { groups: [] } };
-    if (operation === "photoImport.saveGroups")
-      throw new Error("Photo group review changed; reload before saving");
-    if (operation === "photoImport.review")
-      return {
-        ok: true,
-        data: {
-          ...review,
-          review: { ...review.review, proposals: [refreshed] },
-          images: review.images.map((image) => ({
-            ...image,
-            targetState: "pending",
-            describe: "ready",
-          })),
-        } satisfies PhotoRunReview,
-      };
-    throw new Error(`Unexpected operation ${operation}`);
-  });
+it.each(["legacy", "structured"])(
+  "preserves unsaved input after a %s save conflict",
+  async (mode) => {
+    const original: PhotoGroupProposal = {
+      ...proposedSweater,
+      groupKey: "stale-shirt",
+      updatedAt: "2026-09-20T16:01:00.000Z",
+      product: { kind: "create", create: { name: "Original shirt" } },
+    };
+    const refreshed: PhotoGroupProposal = {
+      ...original,
+      updatedAt: "2026-09-20T16:05:00.000Z",
+      product: { kind: "create", create: { name: "Updated elsewhere" } },
+    };
+    presentProposal(original);
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation === "photoImport.candidatesBatch")
+        return { ok: true, data: { groups: [] } };
+      if (operation === "photoImport.saveGroups") {
+        if (mode === "legacy")
+          throw new Error("Photo group review changed; reload before saving");
+        return {
+          ok: true,
+          data: reviewPhotoGroupsOutput.parse({
+            ...review.review,
+            proposals: [refreshed],
+            results: [],
+            frozenGroupKeys: [],
+            saveConflicts: [
+              {
+                groupKey: original.groupKey,
+                outcome: "stale",
+                expectedRevision: original.updatedAt,
+                currentRevision: refreshed.updatedAt,
+              },
+            ],
+          }),
+        };
+      }
+      if (operation === "photoImport.review")
+        return {
+          ok: true,
+          data: {
+            ...review,
+            review: { ...review.review, proposals: [refreshed] },
+            images: review.images.map((image) => ({
+              ...image,
+              targetState: "pending",
+              describe: "ready",
+            })),
+          } satisfies PhotoRunReview,
+        };
+      throw new Error(`Unexpected operation ${operation}`);
+    });
 
-  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
-  await openCard("Original shirt");
-  const nameInput = await screen.findByRole("textbox", {
-    name: "New product name",
-  });
-  await userEvent.clear(nameInput);
-  await userEvent.type(nameInput, "My unsaved edit");
-  await userEvent.tab();
+    render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+    await openCard("Original shirt");
+    const nameInput = await screen.findByRole("textbox", {
+      name: "New product name",
+    });
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, "My unsaved edit");
+    await userEvent.tab();
 
-  expect(
-    await screen.findByText("Saved review changed elsewhere"),
-  ).toBeVisible();
-  expect(nameInput).toHaveValue("My unsaved edit");
+    expect(
+      await screen.findByText("Saved review changed elsewhere"),
+    ).toBeVisible();
+    expect(nameInput).toHaveValue("My unsaved edit");
 
-  await userEvent.click(screen.getByRole("button", { name: "Reload latest" }));
-  expect(
-    await screen.findByText("Latest saved: Updated elsewhere"),
-  ).toBeVisible();
-  expect(nameInput).toHaveValue("My unsaved edit");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reload latest" }),
+    );
+    expect(
+      await screen.findByText("Latest saved: Updated elsewhere"),
+    ).toBeVisible();
+    expect(nameInput).toHaveValue("My unsaved edit");
 
-  await userEvent.click(screen.getByRole("button", { name: "Use latest" }));
-  expect(nameInput).toHaveValue("Updated elsewhere");
-});
+    await userEvent.click(screen.getByRole("button", { name: "Use latest" }));
+    expect(nameInput).toHaveValue("Updated elsewhere");
+  },
+);
 
 const shirt = (
   groupKey: string,
@@ -2359,7 +2505,7 @@ function presentReview(
 
 const reviewResult = (
   proposals: PhotoGroupProposal[],
-  results: { groupKey: string; outcome: "committed" }[] = [],
+  results: ReturnType<typeof reviewPhotoGroupsOutput.parse>["results"] = [],
 ) => ({
   ok: true as const,
   data: reviewPhotoGroupsOutput.parse({
@@ -3267,23 +3413,14 @@ it("opens the shared bulk destination editor at phone width", async () => {
   }
 });
 
-it("keeps 232 proposals in one selectable table and stops after a later approval conflict", async () => {
-  let proposals = Array.from({ length: 232 }, (_, index) =>
-    shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
+it("keeps the last row of a 232-item virtual table in view after closing detail", async () => {
+  presentReview(
+    Array.from({ length: 232 }, (_, index) =>
+      shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
+    ),
   );
-  presentReview(proposals);
-  const writes = answerWrites((_operation, input) => {
-    const keys = (input as { groupKeys: string[] }).groupKeys;
-    if (keys[0] === "shirt-200") {
-      throw new Error("Photo group review changed; reload before approving");
-    }
-    proposals = proposals.map((row) =>
-      keys.includes(row.groupKey) ? { ...row, state: "committed" } : row,
-    );
-    return reviewResult(
-      proposals,
-      keys.map((groupKey) => ({ groupKey, outcome: "committed" })),
-    );
+  answerWrites(() => {
+    throw new Error("Browsing the table cannot write a proposal");
   });
   await page.viewport(1440, 900);
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
@@ -3333,6 +3470,39 @@ it("keeps 232 proposals in one selectable table and stops after a later approval
     ).toBeVisible();
     expect(pane.scrollTop).toBeGreaterThan(200 * 112);
   });
+});
+
+it("keeps 232 proposals in one table and resumes only the interrupted approval slice", async () => {
+  let proposals = Array.from({ length: 232 }, (_, index) =>
+    shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
+  );
+  presentReview(proposals);
+  let interrupted = false;
+  const writes = answerWrites((_operation, input) => {
+    const keys = (input as { groupKeys: string[] }).groupKeys;
+    if (keys[0] === "shirt-200" && !interrupted) {
+      interrupted = true;
+      throw new Error("Synthetic response interrupted");
+    }
+    const completed = new Set(keys.filter((key) => key !== "shirt-200"));
+    proposals = proposals.map((row) =>
+      completed.has(row.groupKey) ? { ...row, state: "committed" } : row,
+    );
+    return reviewResult(
+      proposals,
+      keys.map((groupKey) =>
+        completed.has(groupKey)
+          ? { groupKey, outcome: "committed" }
+          : { groupKey, outcome: "stale", error: "Review the changed draft." },
+      ),
+    );
+  });
+  await page.viewport(1440, 900);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await choosePhotoLayout("Cards", "List");
+  const pane = await screen.findByRole("region", {
+    name: "Photo review table",
+  });
   pane.scrollTop = 0;
   await userEvent.click(
     within(pane).getByRole("checkbox", { name: "Select all" }),
@@ -3340,7 +3510,14 @@ it("keeps 232 proposals in one selectable table and stops after a later approval
   await userEvent.click(
     await screen.findByRole("button", { name: "Approve 232 selected items" }),
   );
-  await screen.findByText("Saved review changed elsewhere");
+  const resume = await screen.findByRole(
+    "button",
+    { name: "Resume approval" },
+    { timeout: 10_000 },
+  );
+  expect(resume.closest("[data-photo-action-bar]")).toHaveTextContent(
+    "Synthetic response interrupted",
+  );
   expect(writes).toHaveLength(2);
   expect(writes[0]?.input).toMatchObject({
     groupKeys: Array.from({ length: 200 }, (_, index) => `shirt-${index}`),
@@ -3348,10 +3525,18 @@ it("keeps 232 proposals in one selectable table and stops after a later approval
   expect(writes[1]?.input).toMatchObject({
     groupKeys: Array.from({ length: 32 }, (_, index) => `shirt-${index + 200}`),
   });
-  expect(
-    await screen.findByRole("button", { name: "Approve 32 selected items" }),
-  ).toBeVisible();
   expect(proposals.filter((row) => row.state === "committed")).toHaveLength(
     200,
+  );
+  await userEvent.click(resume);
+  await screen.findByText(
+    "231 of 232 approved · 1 needs review",
+    {},
+    { timeout: 10_000 },
+  );
+  expect(writes).toHaveLength(3);
+  expect(writes[2]).toEqual(writes[1]);
+  expect(proposals.filter((row) => row.state === "committed")).toHaveLength(
+    231,
   );
 });

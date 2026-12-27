@@ -103,6 +103,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "maintenance_read.items[].sourceId",
   "maintenance_read.entries[].id",
   "nutrition.id",
+  // Echo the caller’s upload retry key. It identifies no Cubby entity.
+  "run.clientBatchId",
   // Photo approval retains shared Suggestion child handles for review provenance.
   // These are not Product/Vendor/Image identities or entity lookup selectors.
   "run.proposals[].review.fieldSuggestions[].id",

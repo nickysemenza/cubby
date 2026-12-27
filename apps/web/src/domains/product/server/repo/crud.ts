@@ -106,9 +106,10 @@ import {
 } from "~/domains/product/server/repo/gtin";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import {
+  assertObservedProductCreationProof,
   assertProductCreationProof,
-  loadProductCreationFacts,
   type IdentityGuardFacts,
+  type ObservedProductCreationProof,
   type PendingOwner,
 } from "~/domains/product/server/repo/identity-guard";
 import { projectProductUnitPriceBatch } from "~/domains/product/server/repo/list-enrichment";
@@ -1611,7 +1612,8 @@ type InsertProductData = Partial<
 };
 
 type ProductCreationProof =
-  | { kind: "manual" | "scan" | "photo" | "vision" }
+  | { kind: "manual" | "scan" }
+  | ObservedProductCreationProof
   | {
       kind: "order";
       entry: { name: string; identifiers: readonly ExternalIdPair[] };
@@ -1657,15 +1659,20 @@ export async function createProvenProduct(
       proof.distinctFrom,
       proof.pending,
     );
-  else if (proof.kind === "photo" || proof.kind === "vision") {
-    const entry = {
-      name: data.name,
-      size: data.size,
-      identifiers: desiredExternalIds,
-    };
-    const facts = await loadProductCreationFacts(tx, [entry]);
-    assertProductCreationProof(entry, facts.get(entry)!, [], [], proof.kind);
-  }
+  else if (proof.kind === "photo" || proof.kind === "vision")
+    await assertObservedProductCreationProof(
+      tx,
+      {
+        name: data.name,
+        size: data.size,
+        sizeSystem: data.sizeSystem,
+        model: data.model,
+        color: data.color,
+        categoryId: data.categoryId,
+        identifiers: desiredExternalIds,
+      },
+      proof,
+    );
   const categoryId = await resolveProductCategory(
     tx,
     data.categoryId ?? null,

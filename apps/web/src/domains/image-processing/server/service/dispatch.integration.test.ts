@@ -3,14 +3,20 @@ import {
   parseEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  assertImageLeaseHeld,
   claimImageProcessingJob,
   CLOUD_IMAGE_SLOTS,
   createImageProcessingJob,
+  createImageProcessingJobs,
+  createTransparentDerivativeAndJob,
+  readClaimedImageRequester,
+  recordCloudImageProviderRequest,
+  retryImageProcessingNow,
 } from "~/domains/image-processing/server/repo/image-processing";
 import {
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
@@ -18,11 +24,22 @@ import {
 } from "~/domains/image-processing/server/repo/processor-policy";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { controlRun } from "~/domains/run/server/repo/run-control";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { db as invocationDb, withInvocationDb } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { image, imageProcessingJob, run } from "~/server/db/schema";
-import { WorkDeferredError } from "~/server/errors/work-errors";
+import {
+  image,
+  imageDerivative,
+  imageProcessingJob,
+  photoRunImage,
+  run,
+} from "~/server/db/schema";
+import {
+  WorkDeferredError,
+  WorkSupersededError,
+} from "~/server/errors/work-errors";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { CLOUD_DRAIN_LANES, dispatchDueCloudImageJobs } from "./dispatch";
 
@@ -142,6 +159,174 @@ describe("cloud image drain", () => {
         .select({ state: imageProcessingJob.state })
         .from(imageProcessingJob)
     ).map((row) => row.state);
+
+  const photoRun = () =>
+    ensureRun(ctx.db, ctx.actor, {
+      purpose: "photo_inventory",
+      trigger: "manual",
+    });
+  const seedPhotoRunMember = () =>
+    insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic photo member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+
+  it("cancels exclusive cloud and device jobs while a shared lease still serves another Run", async () => {
+    await seedPhotoRunMember();
+    const owner = await photoRun();
+    const consumer = await photoRun();
+    const [exclusive, shared, rescheduled, paid] = await queue(4, {
+      runId: owner,
+    });
+    const q = getDb(ctx.db);
+    const [ownerRow] = await q
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, owner));
+    const claim = (jobId: ImageJobId) =>
+      claimImageProcessingJob(ctx.db, {
+        jobId,
+        kinds: ["describe_image"],
+        leaseMs: 60_000,
+      });
+    const exclusiveLease = (await claim(exclusive!))!;
+    const sharedLease = (await claim(shared!))!;
+    const sent = (await claim(paid!))!;
+    await recordCloudImageProviderRequest(ctx.db, {
+      receiptId: sent.receiptId,
+      attemptId: sent.attemptId,
+    });
+    await q.insert(photoRunImage).values({
+      runId: consumer,
+      imageId: sharedLease.imageId,
+      targetFingerprint: hash,
+    });
+    const derivative = (await createTransparentDerivativeAndJob(ctx.db, {
+      imageId: exclusiveLease.imageId,
+      sourceContentHash: hash,
+      key: "test/synthetic-transparent.png",
+      runId: owner,
+    }))!;
+    const catalog = (await createTransparentDerivativeAndJob(ctx.db, {
+      imageId: sharedLease.imageId,
+      sourceContentHash: hash,
+      key: "test/catalog.png",
+      runId: owner,
+    }))!;
+    const reuse = await createTransparentDerivativeAndJob(ctx.db, {
+      imageId: sharedLease.imageId,
+      sourceContentHash: hash,
+      key: "test/catalog.png",
+    });
+    expect(reuse?.jobId).toBe(catalog.jobId);
+    const rows = (ids: ImageJobId[]) =>
+      q
+        .select()
+        .from(imageProcessingJob)
+        .where(inArray(imageProcessingJob.id, ids));
+
+    await controlRun(ctx.db, ctx.actor, {
+      runPublicId: ownerRow!.shortcode,
+      action: "cancel",
+    });
+    expect(await rows([catalog.jobId])).toMatchObject([
+      { state: "pending", runId: null },
+    ]);
+    await expect(assertImageLeaseHeld(ctx.db, sent)).resolves.toBeUndefined();
+    const stopped = await rows([exclusive!, derivative.jobId, rescheduled!]);
+    expect(stopped).toHaveLength(3);
+    for (const job of stopped)
+      expect(job).toMatchObject({
+        state: "skipped",
+        leaseUntil: null,
+        lastError: "requester_cancelled",
+        failures: 0,
+      });
+    expect(
+      await q
+        .select({
+          status: imageDerivative.status,
+          reason: imageDerivative.failureReason,
+        })
+        .from(imageDerivative)
+        .where(eq(imageDerivative.id, derivative.derivativeId)),
+    ).toEqual([{ status: "skipped", reason: "requester_cancelled" }]);
+    await expect(
+      assertImageLeaseHeld(ctx.db, exclusiveLease),
+    ).rejects.toBeInstanceOf(WorkSupersededError);
+    await expect(
+      assertImageLeaseHeld(ctx.db, sharedLease),
+    ).resolves.toBeUndefined();
+    expect(await readClaimedImageRequester(ctx.db, sharedLease)).toMatchObject({
+      cancelled: false,
+      activeRunId: consumer,
+    });
+
+    expect(
+      await retryImageProcessingNow(ctx.db, {
+        imageId: exclusiveLease.imageId,
+        kinds: ["describe_image"],
+      }),
+    ).toEqual([exclusive]);
+    const replay = (await claim(exclusive!))!;
+    expect(replay.runId).toBeNull();
+    expect(replay.attemptId).not.toBe(exclusiveLease.attemptId);
+    await expect(
+      assertImageLeaseHeld(ctx.db, exclusiveLease),
+    ).rejects.toBeInstanceOf(WorkSupersededError);
+    const later = stopped.find(({ id }) => id === rescheduled)!;
+    expect(
+      await createImageProcessingJobs(ctx.db, [
+        {
+          imageId: later.imageId,
+          kind: "describe_image",
+          sourceContentHash: hash,
+          processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+          runId: consumer,
+        },
+      ]),
+    ).toEqual([rescheduled]);
+    expect(await rows([rescheduled!])).toMatchObject([
+      { state: "pending", runId: consumer, lastError: null },
+    ]);
+    const [consumerRow] = await q
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, consumer));
+    await controlRun(ctx.db, ctx.actor, {
+      runPublicId: consumerRow!.shortcode,
+      action: "cancel",
+    });
+    expect(await rows([shared!])).toMatchObject([
+      { state: "skipped", lastError: "requester_cancelled", leaseUntil: null },
+    ]);
+  });
+
+  it("retires a large historical cancelled batch before taking parallel leases", async () => {
+    await seedPhotoRunMember();
+    const owner = await photoRun();
+    const abandoned = await queue(120, { runId: owner, dueMinutesAgo: 90 });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "cancelled" })
+      .where(eq(run.id, owner));
+    await queue(12);
+    const { seen, describeImage } = provider(() => settle(200));
+    expect(await deliver(describeImage)).toBeLessThanOrEqual(4);
+    expect(seen.peak).toBe(CLOUD_IMAGE_SLOTS);
+    expect(seen.calls).toHaveLength(12);
+    const stopped = await getDb(ctx.db)
+      .select({
+        state: imageProcessingJob.state,
+        attempts: imageProcessingJob.attempts,
+      })
+      .from(imageProcessingJob)
+      .where(inArray(imageProcessingJob.id, abandoned));
+    expect(stopped).toEqual(
+      abandoned.map(() => ({ state: "skipped", attempts: 0 })),
+    );
+  });
 
   it("grows from one wake to every slot, runs each job once, then goes quiet", async () => {
     await queue(40);

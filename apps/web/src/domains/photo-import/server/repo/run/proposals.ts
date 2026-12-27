@@ -22,11 +22,13 @@ import {
   commitPhotoGroupInput,
   commitPhotoGroupProduct,
   photoGroupProposalList,
+  type listPhotoGroupProposalsInput,
   proposePhotoGroupsInput,
   type CommitPhotoGroupInput,
   type PhotoGroupApprovalResult,
   type PhotoGroupReview,
   type PhotoGroupRevisions,
+  type PhotoGroupSaveConflict,
   type PhotoExtraViewMerge,
   type PhotoGroupProposal,
   type PhotoGroupProposalGroup,
@@ -37,7 +39,6 @@ import {
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
 import { runStatus } from "@cubby/schemas/purchase-import";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
  * groups for a run, a household member edits and approves them on the run
@@ -148,6 +149,8 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import { photoReviewFailure } from "../photo-review-failure";
 
 function normalizeReview(review: PhotoGroupReview | null | undefined) {
   if (!review) return undefined;
@@ -444,6 +447,7 @@ async function toViews(
     "id" | "recognizedText" | "descriptionEvidence"
   >[],
 ): Promise<PhotoGroupProposal[]> {
+  if (!rows.length) return [];
   const productIds = [
     ...new Set(rows.flatMap((row) => (row.productId ? [row.productId] : []))),
   ];
@@ -522,6 +526,12 @@ async function toViews(
     ),
   ]);
   const photoById = new Map(processing.map((photo) => [photo.id, photo]));
+  const identifiersByProduct = new Map<string, string[]>();
+  for (const { id, value } of identifiers) {
+    const entries = identifiersByProduct.get(id) ?? [];
+    entries.push(value);
+    identifiersByProduct.set(id, entries);
+  }
   const strip = (
     entry: (typeof chosen)[number] | undefined,
   ): PhotoGroupProposalProductSummary | null =>
@@ -565,9 +575,7 @@ async function toViews(
     const identity = comparisonIdentityFields(
       row,
       row.productId ? summaryById.get(row.productId) : undefined,
-      identifiers
-        .filter((entry) => entry.id === row.productId)
-        .map((entry) => entry.value),
+      row.productId ? (identifiersByProduct.get(row.productId) ?? []) : [],
     );
     const conflict =
       row.state === "proposed"
@@ -595,11 +603,9 @@ async function toViews(
       }),
       crossCheck: photoFieldCrossCheck(
         identity,
-        processing
-          .filter((photo) => roster.imageCodes.includes(photo.id))
-          .flatMap((photo) =>
-            photo.recognizedText ? [photo.recognizedText] : [],
-          ),
+        roster.imageCodes.flatMap(
+          (id) => photoById.get(id)?.recognizedText ?? [],
+        ),
       ),
       ...photoGroupSteps({
         state: row.state,
@@ -719,29 +725,38 @@ async function toViews(
   });
 }
 
-async function loadPhotoRunReview(db: Database, run: LoadedRun) {
-  const [roster, proposals] = await Promise.all([
-    loadRunImages(db, run.id),
-    loadProposalRows(db, run.id),
-  ]);
-  const images = await loadPhotoRunImages(db, roster.ordered);
+function loadPhotoProposalRoster(db: Database, run: LoadedRun) {
+  return Promise.all([loadRunImages(db, run.id), loadProposalRows(db, run.id)]);
+}
+
+function unassignedPhotoIds(
+  run: LoadedRun,
+  roster: PhotoRunImageRoster,
+  proposals: ProposalRow[],
+) {
   const assigned = new Set(
     proposals
       .filter((row) => row.state === "proposed")
       .flatMap((row) => [...row.images, ...row.skip].map((e) => e.imageId)),
   );
+  return roster.ordered
+    .filter(
+      (entry) =>
+        (entry.state === "pending" ||
+          (run.status === "needs_review" && entry.state === "unresolved")) &&
+        !assigned.has(entry.imageId),
+    )
+    .map((entry) => entry.shortcode);
+}
+
+async function loadPhotoRunReview(db: Database, run: LoadedRun) {
+  const [roster, proposals] = await loadPhotoProposalRoster(db, run);
+  const images = await loadPhotoRunImages(db, roster.ordered);
   const review = photoGroupProposalList.parse({
     runId: run.shortcode,
     runStatus: run.status,
     proposals: await toViews(db, proposals, roster.byId, run.status, images),
-    unassignedImageIds: roster.ordered
-      .filter(
-        (entry) =>
-          (entry.state === "pending" ||
-            (run.status === "needs_review" && entry.state === "unresolved")) &&
-          !assigned.has(entry.imageId),
-      )
-      .map((entry) => entry.shortcode),
+    unassignedImageIds: unassignedPhotoIds(run, roster, proposals),
   });
   return {
     run,
@@ -753,15 +768,51 @@ async function loadPhotoRunReview(db: Database, run: LoadedRun) {
   };
 }
 
-async function buildList(db: Database, run: LoadedRun) {
-  return (await loadPhotoRunReview(db, run)).review;
+type PhotoProposalReadOptions = Pick<
+  z.input<typeof listPhotoGroupProposalsInput>,
+  "groupKeys" | "cursor" | "pageSize"
+>;
+
+async function buildList(
+  db: Database,
+  run: LoadedRun,
+  { groupKeys, cursor, pageSize }: PhotoProposalReadOptions = {},
+) {
+  const [roster, proposals] = await loadPhotoProposalRoster(db, run);
+  let rows = proposals;
+  let nextCursor: number | null | undefined;
+  if (groupKeys) {
+    const byKey = new Map(proposals.map((row) => [row.groupKey, row]));
+    rows = [...new Set(groupKeys)].flatMap((key) => byKey.get(key) ?? []);
+  } else if (cursor !== undefined || pageSize !== undefined) {
+    const start = cursor ?? 0;
+    const end = start + (pageSize ?? 50);
+    rows = proposals.slice(start, end);
+    nextCursor = end < proposals.length ? end : null;
+  }
+  const imageIds = new Set(
+    rows.flatMap((row) => row.images.map(({ imageId }) => imageId)),
+  );
+  const evidence = await loadPhotoRunContextImages(
+    db,
+    roster.ordered.filter(({ imageId }) => imageIds.has(imageId)),
+    { withImageUrls: false },
+  );
+  return photoGroupProposalList.parse({
+    runId: run.shortcode,
+    runStatus: run.status,
+    proposals: await toViews(db, rows, roster.byId, run.status, evidence),
+    unassignedImageIds: unassignedPhotoIds(run, roster, proposals),
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
+  });
 }
 
 export async function listPhotoGroupProposals(
   db: Database,
   runShortcode: string,
+  options?: PhotoProposalReadOptions,
 ): Promise<PhotoGroupProposalList> {
-  return buildList(db, await loadRun(db, runShortcode, "proposals"));
+  return buildList(db, await loadRun(db, runShortcode, "proposals"), options);
 }
 
 export type PhotoRunContextImageRow = Pick<
@@ -1935,6 +1986,13 @@ function flagStockOnFirstItemPhoto(
   ].join("\n");
 }
 
+export class PhotoGroupSaveConflictError extends Error {
+  constructor(readonly conflicts: PhotoGroupSaveConflict[]) {
+    super("Photo group review changed; reload before saving these edits");
+    this.name = "PhotoGroupSaveConflictError";
+  }
+}
+
 /** A reviewer's whole save applies only to the groups exactly as they saw them. */
 function assertSaveRevisions(
   existingByKey: ReadonlyMap<string, ProposalRow>,
@@ -1944,17 +2002,26 @@ function assertSaveRevisions(
   const expected = new Map(
     expectedRevisions.map((entry) => [entry.groupKey, entry.updatedAt]),
   );
+  const conflicts: PhotoGroupSaveConflict[] = [];
   for (const key of new Set([...touchedKeys, ...expected.keys()])) {
     const row = existingByKey.get(key);
-    if (
-      row?.state === "proposed"
-        ? row.updatedAt.toISOString() !== expected.get(key)
-        : row !== undefined || expected.has(key)
-    )
-      throw new Error(
-        "Photo group review changed; reload before saving these edits",
-      );
+    const expectedRevision = expected.get(key) ?? null;
+    const currentRevision = row?.updatedAt.toISOString() ?? null;
+    if (row?.state === "proposed" && currentRevision === expectedRevision)
+      continue;
+    if (!row && !expectedRevision) continue;
+    conflicts.push({
+      groupKey: key,
+      outcome: !row
+        ? "missing"
+        : row.state === "proposed"
+          ? "stale"
+          : "settled",
+      expectedRevision,
+      currentRevision,
+    });
   }
+  if (conflicts.length) throw new PhotoGroupSaveConflictError(conflicts);
 }
 
 /** Refuse a one-group action whose caller saw another revision. */
@@ -2061,6 +2128,7 @@ export async function proposePhotoGroups(
       loadRunImages(txDb, run.id),
       loadProposalRows(txDb, run.id),
     ]);
+    const receipts = receiptsByPhotoGroup(runImages.byId);
     for (const row of existing) {
       if (row.state !== "proposed") continue;
       const receipt = await reconcileCommittedProposal(
@@ -2068,6 +2136,7 @@ export async function proposePhotoGroups(
         run,
         row,
         runImages.byId,
+        receipts.get(row.groupKey),
       );
       if (receipt) {
         row.state = "committed";
@@ -2669,6 +2738,7 @@ async function persistSettled(
   roster: LiveRoster,
   state: "committed" | "discarded",
   productId: ProductId | null,
+  requireRevision = false,
 ) {
   const now = new Date();
   // A group committed with no attached photo received nothing.
@@ -2695,14 +2765,39 @@ async function persistSettled(
     committedAt: now,
     updatedAt: now,
   };
-  await getDb(db)
+  const [settled] = await getDb(db)
     .insert(photoGroupProposal)
     .values({ runId: run.id, groupKey: row.groupKey, ...values })
     .onConflictDoUpdate({
       target: [photoGroupProposal.runId, photoGroupProposal.groupKey],
       set: values,
-      setWhere: eq(photoGroupProposal.state, "proposed"),
-    });
+      setWhere: and(
+        eq(photoGroupProposal.state, "proposed"),
+        requireRevision
+          ? eq(photoGroupProposal.updatedAt, row.updatedAt)
+          : undefined,
+      ),
+    })
+    .returning({ id: photoGroupProposal.id });
+  return Boolean(settled);
+}
+
+type PhotoGroupReceipts = Map<
+  ImageId,
+  z.infer<typeof photoRunImageCommitReceipt>
+>;
+
+function receiptsByPhotoGroup(imagesById: Map<ImageId, RunImage>) {
+  const byGroup = new Map<string, PhotoGroupReceipts>();
+  for (const [imageId, target] of imagesById) {
+    if (target.state !== "completed" && target.state !== "skipped") continue;
+    const receipt = photoRunImageCommitReceipt.safeParse(target.diff);
+    if (!receipt.success) continue;
+    const receipts = byGroup.get(receipt.data.groupKey) ?? new Map();
+    receipts.set(imageId, receipt.data);
+    byGroup.set(receipt.data.groupKey, receipts);
+  }
+  return byGroup;
 }
 
 /** Target receipts survive a failure after the domain transaction committed. */
@@ -2711,41 +2806,31 @@ async function reconcileCommittedProposal(
   run: LoadedRun,
   row: ProposalRow,
   imagesById: Map<ImageId, RunImage>,
+  groupReceipts: PhotoGroupReceipts | undefined,
 ): Promise<{ productId: ProductId | null } | null> {
+  if (!groupReceipts) return null;
   const roster = liveRoster(row, imagesById);
-  if (!roster.images.length && !roster.skip.length) return null;
+  if (groupReceipts.size !== roster.images.length + roster.skip.length)
+    return null;
   const attached = roster.images.map((entry) => {
-    const target = imagesById.get(entry.imageId);
-    const receipt = photoRunImageCommitReceipt.safeParse(target?.diff);
-    return target?.state === "completed" &&
-      receipt.success &&
-      receipt.data.groupKey === row.groupKey &&
-      receipt.data.purpose === entry.purpose &&
-      receipt.data.productId
-      ? receipt.data
+    const receipt = groupReceipts.get(entry.imageId);
+    return imagesById.get(entry.imageId)?.state === "completed" &&
+      receipt?.purpose === entry.purpose &&
+      receipt.productId
+      ? receipt
       : null;
   });
   if (attached.some((receipt) => !receipt)) return null;
   if (
     roster.skip.some((entry) => {
-      const target = imagesById.get(entry.imageId);
-      const receipt = photoRunImageCommitReceipt.safeParse(target?.diff);
       return (
-        target?.state !== "skipped" ||
-        !receipt.success ||
-        receipt.data.groupKey !== row.groupKey
+        imagesById.get(entry.imageId)?.state !== "skipped" ||
+        !groupReceipts.has(entry.imageId)
       );
     })
   )
     return null;
-  const receipts = [...imagesById.values()].flatMap((target) => {
-    const receipt = photoRunImageCommitReceipt.safeParse(target.diff);
-    return receipt.success && receipt.data.groupKey === row.groupKey
-      ? [receipt.data]
-      : [];
-  });
-  if (receipts.length !== roster.images.length + roster.skip.length)
-    return null;
+  const receipts = [...groupReceipts.values()];
   const modern = receipts.some(
     (receipt) => receipt.inputFingerprint !== undefined,
   );
@@ -2777,7 +2862,7 @@ async function reconcileCommittedProposal(
   const fieldSuggestions = attached.find(
     (receipt) => receipt?.fieldSuggestions,
   )?.fieldSuggestions;
-  await persistSettled(
+  const settled = await persistSettled(
     db,
     run,
     {
@@ -2792,8 +2877,63 @@ async function reconcileCommittedProposal(
     roster,
     "committed",
     productId,
+    true,
   );
-  return { productId };
+  return settled ? { productId } : null;
+}
+
+function unavailableApproval(
+  groupKey: string,
+  row: ProposalRow | undefined,
+  expected: ReadonlyMap<string, string> | undefined,
+): PhotoGroupApprovalResult | undefined {
+  if (!row)
+    return { groupKey, outcome: "missing", error: "This group was removed." };
+  if (row.state === "committed") return { groupKey, outcome: "replayed" };
+  if (row.state === "discarded")
+    return { groupKey, outcome: "failed", error: "This group was discarded." };
+  if (expected && row.updatedAt.toISOString() !== expected.get(groupKey))
+    return {
+      groupKey,
+      outcome: "stale",
+      error:
+        "Photo group review changed; review the latest draft before approving.",
+    };
+}
+
+/** Store a diagnostic only on the exact proposal the writer tried. */
+async function recordApprovalIssue(
+  db: Database,
+  row: ProposalRow,
+  values: Pick<Partial<ProposalRow>, "conflictProductIds" | "lastError">,
+): Promise<PhotoGroupApprovalResult | undefined> {
+  const [updated] = await getDb(db)
+    .update(photoGroupProposal)
+    .set({ ...values, updatedAt: new Date() })
+    .where(
+      and(
+        eq(photoGroupProposal.id, row.id),
+        eq(photoGroupProposal.state, "proposed"),
+        eq(photoGroupProposal.updatedAt, row.updatedAt),
+      ),
+    )
+    .returning({ id: photoGroupProposal.id });
+  if (updated) return;
+
+  const [current] = await getDb(db)
+    .select()
+    .from(photoGroupProposal)
+    .where(
+      and(
+        eq(photoGroupProposal.runId, row.runId),
+        eq(photoGroupProposal.groupKey, row.groupKey),
+      ),
+    );
+  return unavailableApproval(
+    row.groupKey,
+    current,
+    new Map([[row.groupKey, row.updatedAt.toISOString()]]),
+  );
 }
 
 async function approveRow(
@@ -2802,19 +2942,12 @@ async function approveRow(
   run: LoadedRun,
   row: ProposalRow,
   imagesById: Map<ImageId, RunImage>,
+  receipts: PhotoGroupReceipts | undefined,
   actor: ActorContext,
 ): Promise<PhotoGroupApprovalResult> {
-  if (row.state === "committed")
-    return { groupKey: row.groupKey, outcome: "replayed" };
-  if (row.state === "discarded")
-    return {
-      groupKey: row.groupKey,
-      outcome: "failed",
-      error: `Group ${row.groupKey} was discarded`,
-    };
   const roster = liveRoster(row, imagesById);
   try {
-    if (await reconcileCommittedProposal(db, run, row, imagesById))
+    if (await reconcileCommittedProposal(db, run, row, imagesById, receipts))
       return { groupKey: row.groupKey, outcome: "replayed" };
     row.review = normalizeReview(row.review) ?? {
       observedName: row.productCreate?.name ?? row.groupKey,
@@ -2863,56 +2996,48 @@ async function approveRow(
       },
     );
     if (result.outcome === "conflict") {
-      // Only onto the row as read: a newer save already cleared the conflict
-      // for a payload this attempt never saw.
-      await getDb(db)
-        .update(photoGroupProposal)
-        .set({
+      return (
+        (await recordApprovalIssue(db, row, {
           conflictProductIds: result.conflict?.existingProductIds ?? [],
           lastError: null,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(photoGroupProposal.id, row.id),
-            eq(photoGroupProposal.state, "proposed"),
-            eq(photoGroupProposal.updatedAt, row.updatedAt),
-          ),
-        );
-      return { groupKey: row.groupKey, outcome: "conflict" };
+        })) ?? { groupKey: row.groupKey, outcome: "conflict" }
+      );
     }
 
     return { groupKey: row.groupKey, outcome: result.outcome };
   } catch (error) {
-    const message = getErrorMessage(error);
-    // A frozen row never takes an error: a concurrent approval may have
-    // committed it while this attempt failed.
-    await getDb(db)
-      .update(photoGroupProposal)
-      .set({
-        lastError: message.slice(0, 2_000),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(photoGroupProposal.id, row.id),
-          eq(photoGroupProposal.state, "proposed"),
-          eq(photoGroupProposal.updatedAt, row.updatedAt),
-        ),
-      );
-    return {
-      groupKey: row.groupKey,
-      outcome: "failed",
-      error: message,
-    };
+    if (
+      error instanceof Error &&
+      error.message === "Import operation is already in progress"
+    )
+      return {
+        groupKey: row.groupKey,
+        outcome: "deferred",
+        error: error.message,
+        expectedRevision: row.updatedAt.toISOString(),
+      };
+    const message = photoReviewFailure(
+      error,
+      "photoImport.approveGroups",
+    ).slice(0, 2_000);
+    return (
+      (await recordApprovalIssue(db, row, { lastError: message })) ?? {
+        groupKey: row.groupKey,
+        outcome: "failed",
+        error: message,
+      }
+    );
   }
 }
 
+const APPROVAL_GROUPS_PER_REQUEST = 8;
+const APPROVAL_REQUEST_BUDGET_MS = 8_000;
+const APPROVAL_RESPONSE_RESERVE_MS = 2_000;
+
 /**
- * Commit the named proposed groups (every proposed group when `groupKeys` is
- * omitted) through the writer, one at a time. A name/alias `conflict` keeps
- * the group proposed with the colliding Products recorded; any other failure
- * keeps it proposed with `lastError`. Never throws for a per-group failure.
+ * Commit a bounded slice in request order through the existing writer. Hand
+ * back every selected key, including work the caller can resume at the
+ * original revision. Await each admitted write through its durable receipt.
  */
 export async function approvePhotoGroupProposals(
   db: Database,
@@ -2924,50 +3049,62 @@ export async function approvePhotoGroupProposals(
   },
   actor: ActorContext,
 ): Promise<PhotoGroupProposalList & { results: PhotoGroupApprovalResult[] }> {
+  const writeDeadline =
+    performance.now() +
+    APPROVAL_REQUEST_BUDGET_MS -
+    APPROVAL_RESPONSE_RESERVE_MS;
   const run = await loadRun(db, input.runId);
-  const [images, rows] = await Promise.all([
-    loadRunImages(db, run.id),
-    loadProposalRows(db, run.id),
-  ]);
+  const [images, rows] = await loadPhotoProposalRoster(db, run);
+  const receipts = receiptsByPhotoGroup(images.byId);
   const byKey = new Map(rows.map((row) => [row.groupKey, row]));
-  const keys =
+  const expected = input.expectedRevisions
+    ? new Map(
+        input.expectedRevisions.map(({ groupKey, updatedAt }) => [
+          groupKey,
+          updatedAt,
+        ]),
+      )
+    : undefined;
+  const keys = new Set(
     input.groupKeys ??
-    rows.filter((row) => row.state === "proposed").map((row) => row.groupKey);
-  if (input.expectedRevisions) {
-    const expected = new Map(
-      input.expectedRevisions.map((revision) => [
-        revision.groupKey,
-        revision.updatedAt,
-      ]),
-    );
-    if (
-      expected.size !== keys.length ||
-      keys.some((key) => {
-        const row = byKey.get(key);
-        return (
-          !row ||
-          !expected.has(key) ||
-          (row.state !== "committed" &&
-            row.updatedAt.toISOString() !== expected.get(key))
-        );
-      })
-    )
-      throw new Error(
-        "Photo group review changed; reload before approving this batch",
-      );
-  }
+      expected?.keys() ??
+      rows.filter((row) => row.state === "proposed").map((row) => row.groupKey),
+  );
   const results: PhotoGroupApprovalResult[] = [];
+  let attempted = 0;
+  let longestAttemptMs = 0;
   for (const key of keys) {
     const row = byKey.get(key);
+    const unavailable = unavailableApproval(key, row, expected);
+    if (unavailable) {
+      results.push(unavailable);
+      continue;
+    }
+    const start = performance.now();
+    if (
+      attempted >= APPROVAL_GROUPS_PER_REQUEST ||
+      start + longestAttemptMs >= writeDeadline
+    ) {
+      results.push({
+        groupKey: key,
+        outcome: "deferred",
+        expectedRevision: row!.updatedAt.toISOString(),
+      });
+      continue;
+    }
+    attempted++;
     results.push(
-      row
-        ? await approveRow(db, servicesFor, run, row, images.byId, actor)
-        : {
-            groupKey: key,
-            outcome: "failed",
-            error: `Group ${key} does not exist in this run`,
-          },
+      await approveRow(
+        db,
+        servicesFor,
+        run,
+        row!,
+        images.byId,
+        receipts.get(key),
+        actor,
+      ),
     );
+    longestAttemptMs = Math.max(longestAttemptMs, performance.now() - start);
   }
   return { ...(await buildList(db, await loadRun(db, input.runId))), results };
 }
@@ -2994,8 +3131,9 @@ export async function discardPhotoGroupProposal(
     throw new Error(`Group ${input.groupKey} is already ${row.state}`);
   assertSeenRevision(row.updatedAt.toISOString(), input.expectedRevision);
   const roster = liveRoster(row, images.byId);
-  const settle = (txDb: Database) =>
-    persistSettled(txDb, run, row, roster, "discarded", row.productId);
+  const settle = async (txDb: Database) => {
+    await persistSettled(txDb, run, row, roster, "discarded", row.productId);
+  };
   // A group whose photos were all deleted has nothing left to skip.
   if (roster.images.length || roster.skip.length) {
     await commitPhotoGroup(

@@ -100,6 +100,7 @@ import {
   countsAsPosted,
   isOldObserved,
   POSTING_WINDOW_DAYS,
+  withinPostingDateWindow,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
   commitSettlementAllocations,
@@ -614,11 +615,29 @@ export type ReconcilePurchaseOrderOptions = {
   askedPurchaseId?: PurchaseId;
   /** Purchases a reviewer named as other orders than this one. */
   distinctFrom?: readonly PurchaseId[];
+  /** The order settlement entry point supplies the dependency-tested inverse. */
+  recordLumpReplacement?: (
+    tx: Database,
+    input: {
+      observation: typeof sourceOrderObservation.$inferSelect;
+      purchaseId: PurchaseId;
+      effectiveVendorId: VendorId;
+      eventKey: string;
+      actor: ActorContext;
+    },
+    apply: (tx: Database) => Promise<ReconcilePurchaseOrderResult>,
+  ) => Promise<ReconcilePurchaseOrderResult | null>;
 };
 
 /** The conflict of an order with one recorded sum its items cannot replace. */
-export const AGGREGATE_TRANSFER =
+const AGGREGATE_TRANSFER =
   "how recorded aggregate spending transfers to the priced order lines";
+
+export const AGGREGATE_TRANSFER_CAUSE =
+  "purchaseEvent.order.how-recorded-aggregate-spending-transfers-pr";
+
+export const UNPRICED_TOTAL_MISMATCH =
+  "purchaseEvent.order.unpriced-total-mismatch";
 
 /** The `noop` reason of an observation a member has not released yet. */
 export const BROWSER_REVIEW_HOLD =
@@ -14530,6 +14549,7 @@ type ExistingOrderPurchaseInput = {
   memberEditedExpenseIds: ReadonlySet<string>;
   isReplaceableLump: boolean;
   placeholderId?: string;
+  recordLumpReplacement?: ReconcilePurchaseOrderOptions["recordLumpReplacement"];
   booking: ReturnType<typeof orderBookingInput>;
   candidate: ExtractedOrderCandidate;
   enrichment: PurchaseEnrichmentIncoming;
@@ -15192,6 +15212,250 @@ const isOwnPlaceholder = async (
     sql`${financialTransaction.id} = ${paid.transactionId} AND ${financialTransaction.status} = ${"posted"}`,
   )) === 1;
 
+/** Naming a Purchase chooses where to file evidence. The posting must
+ * independently identify the receipt before its Expense can be replaced. */
+async function explicitLumpConflict(
+  tx: Database,
+  input: ExistingOrderPurchaseInput,
+  hasPairedRefund: boolean,
+): Promise<string | null> {
+  const {
+    observation,
+    existingRow,
+    existingExpenses: [lump],
+    existingAllocs: [allocation, ...others],
+    scopeDecisions,
+    candidate,
+    booking,
+    orderTotalMinor,
+    effectiveVendorId,
+    vendorRow,
+  } = input;
+  if (
+    !lump ||
+    lump.future ||
+    lump.economicRole !== "vendor" ||
+    hasPairedRefund ||
+    !allocation ||
+    others.length > 0 ||
+    booking.lines.length === 0 ||
+    candidate.payments.length > 1 ||
+    (candidate.storedValueRefunds?.length ?? 0) > 0 ||
+    booking.refund
+  )
+    return "Review the recorded spending before replacing it. This receipt can only replace one unedited charge without splits or refunds.";
+  if (
+    candidate.currency !== "USD" ||
+    isForeignCurrency(existingRow.sourceCurrency) ||
+    orderTotalMinor === null ||
+    orderTotalMinor <= 0n ||
+    lump.cost !== orderTotalMinor ||
+    allocation.amountMinor !== orderTotalMinor ||
+    (existingRow.statedTotal !== null &&
+      existingRow.statedTotal !== orderTotalMinor)
+  )
+    return "Check the receipt currency and total against the recorded charge before itemizing.";
+
+  const targetConflict = await explicitLumpTargetConflict(tx, input);
+  if (targetConflict) return targetConflict;
+
+  const q = repositoryQueries(tx);
+  const [[posting], chargeAllocations] = await Promise.all([
+    q
+      .select({ charge: financialTransaction, account: financialAccount })
+      .from(financialTransaction)
+      .innerJoin(
+        financialAccount,
+        and(
+          eq(financialAccount.id, financialTransaction.accountId),
+          notDeleted(financialAccount),
+        ),
+      )
+      .where(
+        and(
+          eq(financialTransaction.id, allocation.transactionId),
+          notDeleted(financialTransaction),
+        ),
+      ),
+    readAllocationsFrom(q, [allocation.transactionId]),
+  ]);
+  const date = posting && txEffectiveDate(posting.charge);
+  if (
+    !posting ||
+    !date ||
+    !booking.date ||
+    posting.charge.kind !== "purchase" ||
+    posting.charge.status !== "posted" ||
+    posting.charge.ledgerTransferId !== null ||
+    posting.account.identity.kind === "stored_value" ||
+    posting.charge.amount !== orderTotalMinor ||
+    chargeAllocations.length !== 1 ||
+    (lump.bookingTransactionCode !== null &&
+      lump.bookingTransactionCode !== posting.charge.shortcode)
+  )
+    return "Match the receipt to one live posted purchase charge that pays this Purchase in full.";
+
+  const { charge, account } = posting;
+  const sourceOwner = observation.ledgerPartyId;
+  const vendorAccountOwner = existingRow.vendorAccountId
+    ? ((await loadVendorAccountOwners(tx, [existingRow.vendorAccountId])).get(
+        existingRow.vendorAccountId,
+      ) ?? null)
+    : null;
+  if (
+    !sourceOwner ||
+    (existingRow.purchaserOverrideId === null && vendorAccountOwner === null) ||
+    (existingRow.vendorAccountId !== null && vendorAccountOwner === null) ||
+    !arePurchasersCompatible(sourceOwner, scopeDecisions.headerPurchaserId) ||
+    !arePurchasersCompatible(sourceOwner, vendorAccountOwner) ||
+    !arePurchasersCompatible(sourceOwner, existingRow.purchaserOverrideId) ||
+    sourceOwner !== (await resolveAccountPurchaserId(tx, account, date))
+  )
+    return "Confirm that the receipt and the posted charge belong to the same member.";
+  const matchedCharge = await sellerCompatibleCharge(tx, {
+    row: charge,
+    account,
+    effectiveVendorId,
+    purchaserId: sourceOwner,
+    merchantAccepts: (resolved) =>
+      resolved !== null ||
+      merchantMatchesNames(charge.merchant, charge.rawDescription, [
+        vendorRow.name,
+        ...(vendorRow.aliases ?? []),
+      ]),
+  });
+  if (!matchedCharge)
+    return "Confirm that the posted charge names the receipt vendor.";
+  const proofConflict = await explicitChargeProofConflict(tx, input, {
+    date,
+    charge,
+    matchedCharge,
+    orderNumber: normalizeOrderKey(candidate.orderId ?? ""),
+    sourceOwner,
+    orderDate: booking.date,
+  });
+  if (proofConflict) return proofConflict;
+  const { blockers } = await readBookingLineFacts(
+    q,
+    [lump.id],
+    [existingRow.id],
+  );
+  if (blockers[lump.id]?.length)
+    return "Review the links on the existing Expense before replacing it with receipt items.";
+  return null;
+}
+
+async function explicitLumpTargetConflict(
+  tx: Database,
+  input: ExistingOrderPurchaseInput,
+) {
+  const { observation, existingRow, effectiveVendorId, eventKey } = input;
+  const orderId = canonicalOrderId(input.candidate.orderId);
+  if (
+    existingRow.vendorId !== effectiveVendorId ||
+    input.scopeDecisions.explicitPurchaseId !== existingRow.id ||
+    (observation.purchaseId !== null &&
+      observation.purchaseId !== existingRow.id) ||
+    (existingRow.orderId !== null &&
+      normalizeOrderKey(existingRow.orderId) !==
+        normalizeOrderKey(orderId ?? "")) ||
+    input.priorAcceptedObs.some((prior) => orderEventKey(prior) !== eventKey)
+  )
+    return "Check the selected Purchase. It belongs to a different vendor or order.";
+  if (orderId) {
+    const owner = await findVendorOrderOwner(tx, {
+      vendorId: effectiveVendorId,
+      orderId,
+    });
+    if (
+      owner.kind === "ambiguous" ||
+      (owner.kind === "one" && owner.purchase.id !== existingRow.id)
+    )
+      return "Review the other Purchase already using this order number before itemizing.";
+  }
+
+  return null;
+}
+
+async function explicitChargeProofConflict(
+  tx: Database,
+  input: ExistingOrderPurchaseInput,
+  {
+    date,
+    charge,
+    matchedCharge,
+    orderNumber,
+    sourceOwner,
+    orderDate,
+  }: {
+    date: string;
+    charge: typeof financialTransaction.$inferSelect;
+    matchedCharge: ChargeMatchRead;
+    orderNumber: string;
+    sourceOwner: LedgerPartyId;
+    orderDate: string;
+  },
+): Promise<string | null> {
+  const {
+    candidate,
+    scopeDecisions,
+    observation,
+    existingRow,
+    eventKey,
+    effectiveVendorId,
+  } = input;
+  const ref = statementOrderReference(charge.rawDescription);
+  const payment = candidate.payments[0];
+  const anchorDate =
+    paymentProofAnchor(payment ?? {}, candidate, orderDate)
+      ?.date.toISOString()
+      .slice(0, 10) ?? orderDate;
+  if (
+    (ref !== null && ref !== orderNumber) ||
+    scopeDecisions.identityDistinctTxIds.has(charge.id) ||
+    (scopeDecisions.identitySameTxIds.size > 0 &&
+      !(
+        scopeDecisions.identitySameTxIds.size === 1 &&
+        scopeDecisions.identitySameTxIds.has(charge.id)
+      ))
+  )
+    return "The posted charge identifies a different order or conflicts with a payment decision. Review which charge paid this receipt.";
+  if (
+    !withinPostingDateWindow(date, anchorDate) ||
+    (payment &&
+      !matchesPaymentCharge(
+        orderPaymentReads([payment], orderDate, candidate)[0]!,
+        matchedCharge,
+      ))
+  )
+    return "Check the payment date, amount and tender against the posted charge.";
+  if (ref === null && !scopeDecisions.identitySameTxIds.has(charge.id)) {
+    const proof =
+      payment?.cardLastFour && payment.chargedAt
+        ? await checkOrderBankProof(tx, {
+            ...input,
+            purchaserId: sourceOwner,
+            ownPurchaseId: null,
+          })
+        : null;
+    if (
+      proof?.[0]?.tx.id !== charge.id ||
+      (
+        await findCompetingOrdersForCharges(tx, {
+          observation,
+          effectiveVendorId,
+          eventKey,
+          purchaseId: existingRow.id,
+          purchaserId: sourceOwner,
+          charges: [matchedCharge],
+        })
+      ).size > 0
+    )
+      return "Confirm which posted charge paid this receipt. Provide a statement order reference or the payment date and card ending from the receipt.";
+  }
+  return null;
+}
+
 /** A charge joined this order before anything printed its total. The same
  * number with exactly that total proves the pair; any other total asks. */
 const isOwnJoinedCharge = async (
@@ -15224,6 +15488,7 @@ async function handleAggregateLumpExistingOrderPurchase(
   tx: Database,
   input: ExistingOrderPurchaseInput,
   provenance: AuditProvenance,
+  hasPairedRefund: boolean,
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     observation,
@@ -15261,13 +15526,7 @@ async function handleAggregateLumpExistingOrderPurchase(
         purchaseShortcode: existingRow.shortcode,
         observationId: observation.id,
         disagreements: ["new source total contradicts recorded spending"],
-        gaps: [
-          makeGap(
-            "decision",
-            msg,
-            "purchaseEvent.order.unpriced-total-mismatch",
-          ),
-        ],
+        gaps: [makeGap("decision", msg, UNPRICED_TOTAL_MISMATCH)],
       };
     }
     await applyPurchaseEnrichment(tx, existingRow, enrichment, actor, {
@@ -15300,50 +15559,69 @@ async function handleAggregateLumpExistingOrderPurchase(
     };
   }
 
+  const apply = (db: Database, source = observation) =>
+    executeEnrichBankPurchase(db, {
+      observation: source,
+      effectiveVendorId,
+      eventKey,
+      scopeDecisions,
+      bankPurchaseRow: existingRow,
+      bankExpenses: existingExpenses,
+      bankAllocs: existingAllocs,
+      booking,
+      candidate,
+      enrichment,
+      orderDate,
+      actor,
+    });
+  let conflict = isReplaceableLump ? null : AGGREGATE_TRANSFER;
   if (
-    !isReplaceableLump ||
-    (!isOwnOpenTotal(input) &&
-      !(await isOwnJoinedCharge(tx, input)) &&
-      ((hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) ||
-        existingAllocs.length === 0))
+    isReplaceableLump &&
+    !isOwnOpenTotal(input) &&
+    !(await isOwnJoinedCharge(tx, input))
   ) {
+    if (hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) {
+      conflict = input.placeholderId
+        ? AGGREGATE_TRANSFER
+        : await explicitLumpConflict(tx, input, hasPairedRefund);
+      if (!conflict) {
+        const result = await input.recordLumpReplacement?.(
+          tx,
+          {
+            observation,
+            purchaseId: existingRow.id,
+            effectiveVendorId,
+            eventKey,
+            actor,
+          },
+          (db) => apply(db, { ...observation }),
+        );
+        if (result) return result;
+        conflict =
+          "Review the existing items, sharing and source links before itemizing. Cubby could not record an undo for this replacement.";
+      }
+    } else if (existingAllocs.length === 0) {
+      conflict = AGGREGATE_TRANSFER;
+    }
+  }
+  if (conflict) {
     await linkObservationToPurchase(
       tx,
       observation,
       existingRow.id,
       effectiveVendorId,
     );
-    const msg = AGGREGATE_TRANSFER;
     return {
       kind: "conflict",
-      reason: msg,
+      reason: conflict,
       purchaseId: existingRow.id,
       purchaseShortcode: existingRow.shortcode,
       observationId: observation.id,
-      gaps: [
-        makeGap(
-          "decision",
-          msg,
-          "purchaseEvent.order.how-recorded-aggregate-spending-transfers-pr",
-        ),
-      ],
+      gaps: [makeGap("decision", conflict, AGGREGATE_TRANSFER_CAUSE)],
     };
   }
 
-  return executeEnrichBankPurchase(tx, {
-    observation,
-    effectiveVendorId,
-    eventKey,
-    scopeDecisions,
-    bankPurchaseRow: existingRow,
-    bankExpenses: existingExpenses,
-    bankAllocs: existingAllocs,
-    booking,
-    candidate,
-    enrichment,
-    orderDate,
-    actor,
-  });
+  return apply(tx);
 }
 
 async function tryHandleReplayOrCosmeticOrderSource(
@@ -16680,6 +16958,7 @@ async function handleExistingOrderPurchase(
         existingAllocs: grossAllocs,
       },
       provenance,
+      refundPairedIds.size > 0 || refundPairedAllocIds.size > 0,
     );
   }
 
@@ -17695,7 +17974,7 @@ async function reconcileShipmentInvoice(
 
 type ReviewedOrderOptions = Pick<
   ReconcilePurchaseOrderOptions,
-  "placeholderId" | "askedPurchaseId" | "distinctFrom"
+  "placeholderId" | "askedPurchaseId" | "distinctFrom" | "recordLumpReplacement"
 >;
 
 async function reconcileOrderObservationTarget(
@@ -18504,7 +18783,11 @@ async function reconcileRegularOrderObservationTarget(
   actor: ActorContext,
   windowDays: number,
   bankTrigger?: { bankTransactionId: string },
-  { placeholderId, distinctFrom }: ReviewedOrderOptions = {},
+  {
+    placeholderId,
+    distinctFrom,
+    recordLumpReplacement,
+  }: ReviewedOrderOptions = {},
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     effectiveVendorId,
@@ -18880,6 +19163,7 @@ async function reconcileRegularOrderObservationTarget(
               memberEditedExpenseIds: graph.memberEditedExpenseIds,
               isReplaceableLump: match.purchase.isReplaceableLump,
               placeholderId,
+              recordLumpReplacement,
               booking,
               candidate,
               enrichment: existingEnrichment,

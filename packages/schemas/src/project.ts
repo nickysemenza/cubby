@@ -859,6 +859,7 @@ const expenseMatchCandidate = z.object({
   orderId: z.string().nullable(),
   projectName: z.string().nullable(),
   productName: z.string().nullable(),
+  productId: productShortcode.nullable(),
   purchase: expenseMatchPurchaseContext.nullable(),
   matchedOn: expenseMatchedOn,
   /**

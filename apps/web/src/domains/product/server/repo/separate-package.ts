@@ -11,13 +11,114 @@ import {
   extractNetQuantities,
   type NetQuantities,
 } from "./product-identity-variant-guards";
-import type { ProvenIdentityFields } from "./proven-identity";
+import {
+  extractColorFromText,
+  normalizeProvenModel,
+  normalizeSizeValue,
+  type ProvenIdentityFields,
+} from "./proven-identity";
 
 /** An item's own words: its title and any separate package fields. */
 export type PackageFields = { name: string } & Pick<
   ProvenIdentityFields,
   "aliases" | "size"
 >;
+
+export type PhotoVariantFields = Pick<
+  ProvenIdentityFields,
+  "model" | "size" | "sizeSystem" | "color" | "categoryId"
+>;
+
+const uncertain =
+  /\?|\b(?:or|unknown|none|unclear|unreadable|unconfirmed|estimated|maybe|likely|approx(?:imate(?:ly)?)?|n\/a|not (?:visible|available|identified))\b/i;
+const numericApparelSize =
+  /^(?:(?:size|sz)\s*[:#-]?\s*)?(?:(?:us|usa|eu|eur|uk|jp|jpn|cm)\s*[:#-]?\s*)?\d{1,3}(?:\.\d+|[½¼¾]|\s+(?:1\/[24]|3\/4))?(?:\s*[md])?$/i;
+
+function declaredApparelSize(fields: PhotoVariantFields) {
+  const { size, sizeSystem } = fields;
+  if (!size || uncertain.test(size)) return null;
+  const intrinsic = normalizeSizeValue(size);
+  const declared = normalizeSizeValue(size, sizeSystem);
+  if (
+    !declared.size ||
+    (intrinsic.sizeSystem && intrinsic.sizeSystem !== declared.sizeSystem)
+  )
+    return null;
+  switch (declared.sizeSystem) {
+    case "alpha":
+      return /^(?:x{0,2}s|m|x{0,3}l)$/.test(declared.size) ? declared : null;
+    case "waist":
+      return /^\d{2}x\d{2}$/.test(declared.size) ? declared : null;
+    case "us":
+    case "uk":
+    case "eu":
+    case "jp":
+    case "cm":
+    case "numeric":
+      return numericApparelSize.test(size.trim()) ? declared : null;
+    default:
+      return null;
+  }
+}
+
+function declaredModel(model: string | null | undefined) {
+  return model && !uncertain.test(model) && !/[/&]/.test(model)
+    ? normalizeProvenModel(model)
+    : null;
+}
+
+// A written shade can be more precise than the other description of the
+// same item. Compare color families, and keep overlaps for review.
+const colorFamilies = [
+  "gray charcoal silver slate",
+  "white offwhite ivory cream ecru bone",
+  "blue navy indigo cobalt",
+  "teal turquoise cyan",
+  "red crimson burgundy maroon wine",
+  "pink rose coral peach",
+  "orange rust terracotta",
+  "yellow mustard gold",
+  "green olive sage emerald forest mint",
+  "brown tan camel taupe beige sand khaki",
+  "purple violet lavender plum",
+].map((family) => family.split(" "));
+
+function declaredColorFamilies(color: string | null | undefined) {
+  if (!color || uncertain.test(color)) return [];
+  const { tokens } = extractColorFromText(
+    color.replace(/\bcolou?r(?:way)?\b/gi, " "),
+  );
+  return [...tokens].map(
+    (token) =>
+      colorFamilies.find((family) => family.includes(token))?.[0] ?? token,
+  );
+}
+
+/** Photo drafts carry structured label and review facts alongside the title. */
+export function isSeparatePhotoVariant(
+  a: PhotoVariantFields,
+  b: PhotoVariantFields,
+): boolean {
+  const leftSize = declaredApparelSize(a);
+  const rightSize = declaredApparelSize(b);
+  if (
+    leftSize &&
+    rightSize &&
+    leftSize.sizeSystem === rightSize.sizeSystem &&
+    leftSize.size !== rightSize.size
+  )
+    return true;
+  const leftModel = declaredModel(a.model);
+  const rightModel = declaredModel(b.model);
+  if (leftModel && rightModel && leftModel !== rightModel) return true;
+  const leftColors = declaredColorFamilies(a.color);
+  const rightColors = declaredColorFamilies(b.color);
+  return (
+    leftColors.length > 0 &&
+    rightColors.length > 0 &&
+    leftColors.every((color) => !rightColors.includes(color))
+  );
+}
 
 /** Lowercase words only, as the resemblance query compares titles and Brands. */
 export const normalizeTitle = (value: string) =>

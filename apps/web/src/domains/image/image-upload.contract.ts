@@ -38,7 +38,7 @@ const attachFileItem = z
       "External http(s) URL the server fetches. Provide exactly one of `url` or `uploadId`.",
     ),
     uploadId: attachFileEntityless.uploadId.describe(
-      "`IMG-` code returned by image action=create_uploads after its presigned PUT succeeded. Provide exactly one of `url` or `uploadId`.",
+      "`IMG-` code from `image.create_file_upload`. Use it after the presigned PUT succeeds. Provide exactly one of `url` or `uploadId`.",
     ),
     contentType: attachFileEntityless.contentType.describe(
       "Optional expected MIME type for a URL attachment; a conflicting response Content-Type is rejected.",

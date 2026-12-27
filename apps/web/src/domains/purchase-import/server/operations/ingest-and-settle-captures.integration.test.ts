@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { tradeSchema } from "@cubby/schemas/task-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, eq, like, sql } from "drizzle-orm";
 import { omit } from "es-toolkit";
@@ -16,12 +17,18 @@ import { describe, expect, it } from "vite-plus/test";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
+import { readCaptureConvergenceReceipt } from "~/domains/purchase-import/server/operations/capture-convergence";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { prepareDeletedPurchaseReimport } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { commitOrderEvidence } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
+import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { undoRepairWrite } from "~/domains/retailer-capture/server/operations/save-order-page";
 import { releaseHeldReceipt } from "~/domains/retailer-capture/server/repo/held-receipts";
+import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -35,6 +42,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 import { systemPrincipal } from "~/server/http/authenticate";
 
@@ -1040,7 +1048,10 @@ describe("settling receipts ingested over MCP", () => {
   });
 
   /** A card charge booked as one unexplained line. */
-  async function bankPurchase({ party, vendor }: Household) {
+  async function bankPurchase(
+    { party, vendor }: Household,
+    rawDescription?: string,
+  ) {
     const system = systemActor();
     const card = await insert(ctx.db, "financialAccount", {
       name: "Synthetic card",
@@ -1068,6 +1079,7 @@ describe("settling receipts ingested over MCP", () => {
       transactionDate: DAY,
       postedDate: DAY,
       merchant: vendor.name,
+      rawDescription,
     });
     await createPurchaseEventRecords(
       ctx.db,
@@ -1126,10 +1138,18 @@ describe("settling receipts ingested over MCP", () => {
     const target = await bankPurchase(home);
     const named = {
       ...order(home, "TEST-1"),
+      payments: [],
       targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
     };
     const first = await ingest(named);
-    expect(first.items).toMatchObject([{ settlementStatus: "conflict" }]);
+    expect(first.items).toMatchObject([
+      {
+        settlementStatus: "conflict",
+        settlementReason: expect.stringContaining(
+          "Confirm which posted charge",
+        ),
+      },
+    ]);
     const again = await ingest(named);
     expect(again.items).toMatchObject([
       {
@@ -1139,6 +1159,267 @@ describe("settling receipts ingested over MCP", () => {
       },
     ]);
     expect(await costs()).toEqual([[2000n, "allocation"]]);
+    expect(
+      await readCaptureConvergenceReceipt(ctx.db, {
+        externalKeys: [named.source.externalKey],
+        includeItems: true,
+      }),
+    ).toMatchObject({
+      converged: false,
+      totals: { materialized: 1, itemized: 0, settled: 0, unresolved: 1 },
+      items: [
+        {
+          status: "materialized_unsettled",
+          paymentSettled: true,
+          reasons: ["itemization_missing"],
+        },
+      ],
+    });
+  });
+
+  it("itemizes a named bank charge whose statement identifies the order", async () => {
+    const home = await household();
+    const number = "TEST-82431";
+    const target = await bankPurchase(home, `Order #${number}`);
+    const named = {
+      ...order(home, number),
+      payments: [],
+      targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+    };
+    const allocations = () => q().select().from(financialTransactionAllocation);
+    const before = await allocations();
+    const [placeholder] = await q().select().from(expense);
+    expect((await ingest(named)).items).toMatchObject([
+      { settlementStatus: "settled", purchaseId: target.shortcode },
+    ]);
+    expect(await purchases()).toMatchObject([
+      { id: target.id, orderId: number },
+    ]);
+    expect(await costs()).toEqual([
+      [800n, "item_line"],
+      [1200n, "item_line"],
+    ]);
+    expect((await ingest(named)).items).toMatchObject([
+      { settlementStatus: "already_settled", purchaseId: target.shortcode },
+    ]);
+    expect(await allocations()).toEqual(before);
+
+    const [itemization] = await readItemizations(ctx.db, target.id);
+    const receipt = itemization!.receipt;
+    expect(receipt).toMatchObject({
+      runId: null,
+      retiredExpenseIds: [placeholder!.id],
+    });
+    const trace = await readRecordTrace(
+      ctx.db,
+      target.shortcode,
+      home.party.id,
+    );
+    expect(trace.hops).toContainEqual(
+      expect.objectContaining({ label: "Added items" }),
+    );
+    expect(
+      await readUndoableWrites(
+        ctx.db,
+        home.party.id,
+        parseShortcodeFor("purchase", target.shortcode),
+      ),
+    ).toMatchObject([
+      { receiptRef: receipt.receiptRef, kind: "itemize_purchase" },
+    ]);
+    const undo = () =>
+      undoRepairWrite(ctx.db, ctx.actor, home.party.id, {
+        purchaseShortcode: target.shortcode,
+        receiptRef: receipt.receiptRef,
+      });
+    const [item] = await q().select().from(expense).where(notDeleted(expense));
+    await q()
+      .update(expense)
+      .set({ name: "Synthetic edited item" })
+      .where(eq(expense.id, item!.id));
+    await expect(undo()).rejects.toThrow(/changed after the itemization/u);
+    await q()
+      .update(expense)
+      .set({ name: item!.name })
+      .where(eq(expense.id, item!.id));
+    await expect(undo()).resolves.toEqual({ replayed: false });
+    await expect(undo()).resolves.toEqual({ replayed: true });
+    expect(await costs()).toEqual([[2000n, "allocation"]]);
+    expect(await purchases()).toMatchObject([{ id: target.id, orderId: null }]);
+    expect(await allocations()).toEqual(before);
+    expect((await ingest(named)).items).toMatchObject([
+      { settlementStatus: "held" },
+    ]);
+  });
+
+  it("retries a corrected capture after a separate same-payment decision", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const original = {
+      ...order(home, "TEST-1"),
+      payments: [],
+      targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+    };
+    const corrected = {
+      ...original,
+      lines: original.lines.map((line) => ({
+        ...line,
+        title: `Revised ${line.title}`,
+      })),
+    };
+    expect((await ingest(original)).items).toMatchObject([
+      { settlementStatus: "conflict" },
+    ]);
+    expect((await ingest(corrected)).items).toMatchObject([
+      { settlementStatus: "conflict" },
+    ]);
+    const [source] = await observations();
+    const [allocation] = await q()
+      .select()
+      .from(financialTransactionAllocation);
+    const peer = `financialTransaction:${allocation!.transactionId}`;
+    await q()
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: orderEventKey(source!),
+        slot: peer,
+        field: peer,
+        other: peer,
+        kind: "same",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    expect((await ingest(corrected)).items).toMatchObject([
+      {
+        status: "replayed",
+        settlementStatus: "settled",
+        purchaseId: target.shortcode,
+      },
+    ]);
+    expect((await ingest(corrected)).items).toMatchObject([
+      { settlementStatus: "already_settled" },
+    ]);
+    expect(await costs()).toEqual([
+      [800n, "item_line"],
+      [1200n, "item_line"],
+    ]);
+    expect(await readItemizations(ctx.db, target.id)).toHaveLength(1);
+  });
+
+  it.each(["different order", "edited Expense"])(
+    "leaves the allocation in place when the target has a %s",
+    async (conflict) => {
+      const home = await household();
+      const number = "TEST-82431";
+      const target = await bankPurchase(
+        home,
+        `Order #${conflict === "different order" ? "TEST-99999" : number}`,
+      );
+      if (conflict === "edited Expense") {
+        const [placeholder] = await q().select().from(expense);
+        await q()
+          .insert(decision)
+          .values({
+            channel: "assignment",
+            subject: `expense:${placeholder!.id}`,
+            slot: "name",
+            field: "name",
+            value: "Synthetic member label",
+            kind: "set",
+            actorKind: "member",
+            actorId: ctx.actor.userId,
+          });
+      }
+      expect(
+        (
+          await ingest({
+            ...order(home, number),
+            payments: [],
+            targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+          })
+        ).items,
+      ).toMatchObject([{ settlementStatus: "conflict" }]);
+      expect(await costs()).toEqual([[2000n, "allocation"]]);
+      expect(await readItemizations(ctx.db, target.id)).toEqual([]);
+    },
+  );
+
+  it("reports missing items when a corrected capture still binds to the aggregate", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const corrected = {
+      ...order(home, "TEST-1"),
+      payments: [],
+      targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+    };
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      home.party.id,
+      input(corrected),
+    );
+    const [source] = await observations();
+    const [placeholder] = await q().select().from(expense);
+    await q()
+      .update(sourceOrderObservation)
+      .set({ purchaseId: target.id })
+      .where(eq(sourceOrderObservation.id, source!.id));
+    const line = source!.productBindings[0]!;
+    const slot = `line-record:${line.stableLineId ?? line.lineIndex}`;
+    await q()
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: orderEventKey(source!),
+        slot,
+        field: slot,
+        value: placeholder!.id,
+        kind: "set",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    expect((await ingest(corrected)).items).toMatchObject([
+      {
+        status: "replayed",
+        settlementStatus: "conflict",
+      },
+    ]);
+    expect(await costs()).toEqual([[2000n, "allocation"]]);
+  });
+
+  it("rolls back a proved replacement that changes an unsupported field", async () => {
+    const home = await household();
+    const number = "TEST-82431";
+    const target = await bankPurchase(home, `Order #${number}`);
+    await getDb(ctx.db).execute(sql`
+      CREATE FUNCTION change_synthetic_trade() RETURNS trigger AS $$
+      BEGIN
+        NEW."defaultTrade" := ${sqlEnumConstant(tradeSchema, tradeSchema.enum.plumbing)};
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await getDb(ctx.db).execute(sql`
+      CREATE TRIGGER change_synthetic_trade BEFORE UPDATE OF "orderId" ON "Purchase"
+      FOR EACH ROW EXECUTE FUNCTION change_synthetic_trade()`);
+    expect(
+      (
+        await ingest({
+          ...order(home, number),
+          payments: [],
+          targetPurchaseId: parseShortcodeFor("purchase", target.shortcode),
+        })
+      ).items,
+    ).toMatchObject([
+      {
+        settlementStatus: "conflict",
+        settlementReason: expect.stringContaining("could not record an undo"),
+      },
+    ]);
+    expect(await costs()).toEqual([[2000n, "allocation"]]);
+    expect(await purchases()).toMatchObject([
+      { id: target.id, orderId: null, defaultTrade: target.defaultTrade },
+    ]);
+    expect(await readItemizations(ctx.db, target.id)).toEqual([]);
   });
 
   it("asks a member about an undone order's number on a much later order", async () => {

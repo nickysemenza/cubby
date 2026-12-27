@@ -104,6 +104,7 @@ type MatchRow = {
   orderId: string | null;
   projectName: string | null;
   productName: string | null;
+  productShortcode: string | null;
   purchaseId: string | null;
   purchaseShortcode: string | null;
   purchaseStatedTotal: number | null;
@@ -207,6 +208,7 @@ export const matchExpenses = async (
         count(*) FILTER (WHERE e."costMinor" IS NULL AND ${sql.raw(actualExpenseSql("e"))}) OVER (PARTITION BY p."id")::int AS "purchaseSettleableUnpricedExpenseCount",
         v."name"        AS "vendorName",
         pr."name"       AS "projectName",
+        pd."shortcode" AS "productShortcode",
         pd."name"       AS "productName"
       FROM "Expense" e
       LEFT JOIN "Purchase" p
@@ -346,6 +348,7 @@ export const matchExpenses = async (
       "orderId",
       "projectName",
       "productName",
+      "productShortcode",
       "purchaseId",
       "purchaseShortcode",
       "purchaseStatedTotal",
@@ -401,6 +404,9 @@ export const matchExpenses = async (
       orderId: raw.orderId,
       projectName: raw.projectName,
       productName: raw.productName,
+      productId: raw.productShortcode
+        ? parseShortcodeFor("product", raw.productShortcode)
+        : null,
       purchase:
         raw.purchaseShortcode && raw.purchaseId
           ? (() => {
