@@ -28,7 +28,6 @@ const ctx = withTestDb();
 const mineLists = [
   "purchase",
   "expense",
-  "shipment",
   "email",
   "shopOrder",
   "financialTransaction",
@@ -72,14 +71,7 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
       lineBasis: "item_line",
       lineKind: "principal",
     });
-    await insertFieldsFixture(ctx.db, "shipment", {
-      name: `Synthetic box ${index}`,
-      purchaseId: order.id,
-    });
   }
-  await insertFieldsFixture(ctx.db, "shipment", {
-    name: "Synthetic box with no purchase",
-  });
 
   const charge = async (
     name: string,
@@ -198,7 +190,6 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
   const expected = {
     purchase: [4, 3, 3],
     expense: [4, 3, 3],
-    shipment: [5, 4, 4],
     email: [2, 1, 1],
     shopOrder: [2, 1, 1],
     financialTransaction: [5, 3, 4],

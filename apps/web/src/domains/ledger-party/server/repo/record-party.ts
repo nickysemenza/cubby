@@ -1,6 +1,7 @@
 import { type Entity, entityRefKey } from "@cubby/schemas/entity";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { type SQL, sql } from "drizzle-orm";
 
 import { soleCardAccessSql } from "~/domains/financial-account/server/repo/purchaser";
@@ -11,6 +12,7 @@ import {
   purchasePurchaserStoredOrLiveSetSql,
   purchaseSnapshotOrLiveSql,
 } from "~/domains/purchase/server/repo/purchase-read-snapshot";
+import { salePrincipalLinesSql } from "~/domains/shipment/server/repo/sales-evidence";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -38,9 +40,8 @@ const purchasePartySql = (id: SQL): PartySql =>
  * Whose a record is: the member's shortcode, or NULL when nothing says. `id`
  * is the record's id in the caller's scope.
  *
- * The one owner of the "Mine" rule (docs/guide/terminology.md). List filters,
- * the calendar, the Home pulse, What changed and alerts all read it, so no two
- * of them can disagree. An entity joins every one of them by its entry here.
+ * The "Mine" rule for purchases, calendar activity and alerts. The Shipments
+ * list uses its purpose-aware Member field below.
  */
 const recordParties = {
   /** The purchaser, never who it was for. */
@@ -111,7 +112,6 @@ const cardholderSetSql = sql`
 const recordPartySets = {
   purchase: purchasePurchaserStoredOrLiveSetSql,
   expense: purchasePurchaserRecordSetSql("Expense"),
-  shipment: purchasePurchaserRecordSetSql("Shipment"),
   financialTransaction: cardholderSetSql,
 } satisfies Partial<Record<PartyEntity, SQL>>;
 
@@ -120,6 +120,36 @@ export const recordPartyField = (
   entity: keyof typeof recordPartySets,
   id: SQL,
 ) => ({ value: recordPartySql(entity, id), set: recordPartySets[entity] });
+
+const shipmentMemberAppliesSql = (outgoingSale: SQL) => sql`
+  (package.purpose = ${shipmentPurpose.enum.incoming}
+   OR (package.purpose = ${shipmentPurpose.enum.outgoing} AND ${outgoingSale}))
+`;
+
+/** Member in the Shipments list, including its filter and facet counts. */
+export const shipmentListMemberField = (id: SQL) => ({
+  value: sql<LedgerPartyShortcode | null>`(
+    SELECT CASE WHEN ${shipmentMemberAppliesSql(
+      sql`EXISTS (${salePrincipalLinesSql(sql`package."purchaseId"`)})`,
+    )}
+    THEN ${purchasePartySql(sql`package."purchaseId"`)} END
+    FROM "Shipment" package
+    JOIN "Purchase" linked ON linked.id = package."purchaseId"
+      AND ${notDeleted("linked")}
+    WHERE package.id = ${id}
+  )`,
+  set: sql`
+    WITH sales AS MATERIALIZED (
+      SELECT DISTINCT "purchaseId" FROM (${salePrincipalLinesSql()}) sale_items
+    )
+    SELECT package.id, purchaser.value
+    FROM "Shipment" package
+    JOIN "Purchase" linked ON linked.id = package."purchaseId" AND ${notDeleted("linked")}
+    JOIN (${purchasePurchaserStoredOrLiveSetSql}) purchaser ON purchaser.id = linked.id
+    LEFT JOIN sales ON sales."purchaseId" = linked.id
+    WHERE ${shipmentMemberAppliesSql(sql`sales."purchaseId" IS NOT NULL`)}
+  `,
+});
 
 /** Mine: `member`'s, or nobody's known. A login with no member sees every record. */
 export const isMineSql = (
