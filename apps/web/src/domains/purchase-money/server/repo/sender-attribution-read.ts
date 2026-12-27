@@ -18,6 +18,8 @@ import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.bou
 import { vendor } from "~/server/db/retained-tables";
 type Db = Database | DrizzleTransaction;
 export const SENDER_EVIDENCE_PREVIEW_LIMIT = 20;
+/** Above this many senders, reading their mail costs more than every order email. */
+const OBSERVED_EMAILS_FIRST_ABOVE = 25;
 
 const senderEvidencePreviewRowSchema = z.object({
   emailId: z.string(),
@@ -194,30 +196,30 @@ const REIMPORT_FILTER_SQL = sql`reimport.channel = ${sql.raw("'assignment'")}
  * Materialized CTEs for `distinct_evidence` (each accepted receipt's sender,
  * Email, live Purchase and Vendor).
  *
- * - Scoped reads (`requested` provided): first collect the distinct `emailId`s
- *   that actually have a `SourceOrderObservation` (`observed_email_ids`), then
- *   intersect `Email_pkey` and `Email_sender_address_idx` via `BitmapAnd` in
- *   `scoped_emails`. Busy senders with thousands of non-order emails therefore
- *   fetch heap pages only for emails that have accepted observations, avoiding
- *   wide heap scans and temp-file spills regardless of batch size.
+ * - Scoped reads collect the senders' Emails first, then their observations.
+ *   A few senders start from `Email_sender_address_idx`. A large batch also
+ *   narrows to Emails with an observation: a fixed cost that beats fetching
+ *   every newsletter from every busy sender, but not a single sender's mail.
  * - Unscoped reads (`requested` omitted): materialize merged `Entity` rows via
  *   `Entity_mergedIntoId_idx`, join observations to `Purchase`/`VendorAccount`/
  *   `Vendor` with hash joins before probing only the observed `Email` PKs.
  */
 function distinctEvidenceCtesSql(requested?: readonly string[]) {
   if (requested) {
+    const observedOnly =
+      requested.length > OBSERVED_EMAILS_FIRST_ABOVE
+        ? sql`AND e.id = ANY(ARRAY(
+            SELECT DISTINCT "emailId" FROM "SourceOrderObservation"
+            WHERE "emailId" IS NOT NULL
+          ))`
+        : sql``;
     return sql`
-      observed_email_ids AS MATERIALIZED (
-        SELECT DISTINCT "emailId"
-        FROM "SourceOrderObservation"
-        WHERE "emailId" IS NOT NULL
-      ),
       scoped_emails AS MATERIALIZED (
         SELECT e.id, e."ledgerPartyId", e.shortcode, e.checksum, e."orderMailId",
           ${senderAddressSql(sql`e.sender`)} AS sender
         FROM "Email" e
         WHERE ${notDeleted("e")}
-          AND e.id = ANY(ARRAY(SELECT "emailId" FROM observed_email_ids))
+          ${observedOnly}
           AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})
       ),
       distinct_evidence AS (

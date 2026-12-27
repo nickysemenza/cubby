@@ -175,9 +175,9 @@ const pollDueTrackingLinks = lazyJob(
   () => import("~/domains/shipment/server/service/tracking-links"),
   "pollDueTrackingLinks",
 );
-const checkExpensiveQueries = lazyJob(
+const flagExpensiveQueries = lazyJob(
   () => import("~/server/observability/expensive-queries"),
-  "checkExpensiveQueries",
+  "flagExpensiveQueries",
 );
 const runDirectShopDiscovery = lazyJob(
   () => import("~/domains/shop/server/operations/sync"),
@@ -719,7 +719,7 @@ async function runScheduledJob(
       }
       case "tracking-link-poll":
         await pollDueTrackingLinks(db, { limit: 6, budgetMs: 90_000 });
-        await checkExpensiveQueries(db).catch((error) => {
+        await flagExpensiveQueries(db).catch((error) => {
           log.warn("expensive query check failed", {
             error: getErrorMessage(error),
           });

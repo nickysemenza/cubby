@@ -522,7 +522,7 @@ describe("sender-attribution-read observed-email scoping", () => {
     ).toEqual(rawUnscoped.sort((a, b) => a.emailId.localeCompare(b.emailId)));
   });
 
-  it("reads far fewer buffers with zero temp spill for a busy sender with thousands of non-order emails", async () => {
+  it("reads far fewer buffers with zero temp spill for a large batch holding a busy sender", async () => {
     const q = getDb(ctx.db);
     const member = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic Busy Sender Member",
@@ -595,7 +595,10 @@ describe("sender-attribution-read observed-email scoping", () => {
       };
     };
 
-    const requested = ["busy@shop.example"];
+    const requested = [
+      "busy@shop.example",
+      ...Array.from({ length: 25 }, (_, i) => `absent${i}@other.example`),
+    ];
     const legacyQuery = legacyScopedSenderEvidenceSummaryQuerySql(requested);
     const currentQuery = senderEvidenceSummaryQuerySql(requested);
 

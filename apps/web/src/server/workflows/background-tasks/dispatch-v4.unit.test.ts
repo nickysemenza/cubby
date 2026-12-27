@@ -16,7 +16,7 @@ import {
 
 const {
   pollDueTrackingLinks,
-  checkExpensiveQueries,
+  flagExpensiveQueries,
   rebuildSnapshotPage,
   sweepDerivedTargetPage,
   latestSweepMarker,
@@ -25,10 +25,7 @@ const {
   compactEntityKindCounts,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
-  checkExpensiveQueries: vi.fn(async () => ({
-    status: "skipped" as const,
-    reason: "extension_missing" as const,
-  })),
+  flagExpensiveQueries: vi.fn(async () => {}),
   rebuildSnapshotPage: vi.fn(async (): Promise<DirectPageResult> => ({
     cursor: { pages: 1 },
     done: false,
@@ -60,7 +57,7 @@ vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 invokes the pg_stat_statements check inside tracking-link-poll.
 vi.mock("~/server/observability/expensive-queries", () => ({
-  checkExpensiveQueries,
+  flagExpensiveQueries,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports the rebuild directly; the stub drives multi-page continuation.
 vi.mock("~/server/generic/derived/service/rebuild", () => ({
@@ -172,7 +169,7 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
     limit: 6,
     budgetMs: 90_000,
   });
-  expect(checkExpensiveQueries).toHaveBeenCalledExactlyOnceWith(db);
+  expect(flagExpensiveQueries).toHaveBeenCalledExactlyOnceWith(db);
   expect(recordJobOutcome).toHaveBeenCalledExactlyOnceWith(
     "tracking-link-poll",
     expect.objectContaining({ status: "ok" }),
@@ -181,7 +178,7 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
 });
 
 it("does not fail tracking-link-poll when the expensive query check rejects", async () => {
-  checkExpensiveQueries.mockRejectedValueOnce(
+  flagExpensiveQueries.mockRejectedValueOnce(
     new Error("Synthetic pg_stat_statements failure"),
   );
   const message = backgroundJobMessageSchema.parse({
@@ -201,7 +198,7 @@ it("does not fail tracking-link-poll when the expensive query check rejects", as
   await withCfEnv(env, () => executeBackgroundJobV4(db, message));
 
   expect(pollDueTrackingLinks).toHaveBeenCalledOnce();
-  expect(checkExpensiveQueries).toHaveBeenCalledOnce();
+  expect(flagExpensiveQueries).toHaveBeenCalledOnce();
   expect(recordJobOutcome).toHaveBeenCalledExactlyOnceWith(
     "tracking-link-poll",
     expect.objectContaining({ status: "ok" }),

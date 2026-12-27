@@ -188,7 +188,7 @@ async function resolveDetailBreadcrumbsBatch(
  * One set-based batch of `get` commands on the same entity with the same
  * requested detail and field selection.
  */
-export type McpEntityGetGroup = {
+type McpEntityGetGroup = {
   entity: EntityKernelEntity;
   items: readonly {
     id: string;
@@ -198,7 +198,7 @@ export type McpEntityGetGroup = {
   selection: ReadSelection | null;
 };
 
-export type McpEntityGetOutcome =
+type McpEntityGetOutcome =
   | { ok: true; result: z.output<z.ZodType> }
   | { ok: false; error: unknown };
 

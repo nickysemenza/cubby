@@ -65,21 +65,10 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `double2`: rows (captured statements in the batch)
  *    - `double3`: refreshed (record values recomputed)
  *
- * 4. `index1 = "expensive_query"` — one flagged `pg_stat_statements` shape:
- *    - `blob1`:   queryId (stringified Postgres bigint)
- *    - `blob2`:   role (Postgres role name)
- *    - `blob3`:   queryPrefix (short normalized DML prefix, max 200 chars)
- *    - `blob4`:   release (short commit sha or `"unknown"`)
- *    - `blob5`:   statsSince (ISO UTC timestamp or `""`)
- *    - `blob6`:   statsResetAt (ISO UTC timestamp or `""`)
- *    - `double1`: calls
- *    - `double2`: pagesPerCall (rounded shared pages per call: hits + reads)
- *    - `double3`: totalPages (shared_blks_hit + shared_blks_read)
- *    - `double4`: share (0–1 fraction of all shared pages in the DB window)
- *    - `double5`: meanExecTimeMs (mean execution time in ms)
- *    - `double6`: sharedBlksRead (shared_blks_read component of totalPages)
- *    - `double7`: windowTotalPages (total shared pages in the DB window)
- *    - `double8`: dealloc (`pg_stat_statements_info.dealloc` count since reset)
+ * 4. `index1 = "expensive_query"` — one statement `flagExpensiveQueries` flagged:
+ *    - `blob1`: queryId, `blob2`: role, `blob3`: start of the normalized SQL
+ *    - `double1`: calls, `double2`: pagesPerCall, `double3`: totalPages
+ *    - `double4`: share (0–1 of all shared pages), `double5`: meanMs
  */
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
@@ -154,7 +143,8 @@ type ExecutionEvent =
   | "askCall"
   | "wake"
   | "gateContention"
-  | "derivedDrain";
+  | "derivedDrain"
+  | "expensiveQuery";
 function writeExecutionMetric(
   kind: ExecutionEvent,
   blobs: string[],
@@ -240,62 +230,31 @@ export function recordGateContentionMetric(
   writeExecutionMetric("gateContention", [lane], [], dataset);
 }
 
-export interface ExpensiveQueryMetricInput {
-  queryId: string;
-  role: string;
-  queryPrefix: string;
-  release: string;
-  statsSince: string | null;
-  statsResetAt: string | null;
-  calls: number;
-  pagesPerCall: number;
-  totalPages: number;
-  share: number;
-  meanExecTimeMs: number;
-  sharedBlksRead: number;
-  windowTotalPages: number;
-  dealloc: number;
-}
-
-/**
- * Synchronously write one flagged `pg_stat_statements` query shape to Workers
- * Analytics Engine (`cubby_telemetry`). No-ops cleanly when unbound.
- */
 export function recordExpensiveQueryMetric(
-  input: ExpensiveQueryMetricInput,
+  input: {
+    queryId: string;
+    role: string;
+    query: string;
+    calls: number;
+    pagesPerCall: number;
+    totalPages: number;
+    share: number;
+    meanMs: number;
+  },
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
-): void {
-  if (!dataset) return;
-  try {
-    dataset.writeDataPoint({
-      indexes: [TELEMETRY_EVENT_INDEX.expensiveQuery],
-      blobs: [
-        input.queryId.slice(0, 64),
-        input.role.slice(0, 64),
-        input.queryPrefix.slice(0, 200),
-        input.release.slice(0, 64),
-        (input.statsSince ?? "").slice(0, 64),
-        (input.statsResetAt ?? "").slice(0, 64),
-      ],
-      doubles: [
-        finiteNonNegative(Math.round(input.calls)),
-        finiteNonNegative(Math.round(input.pagesPerCall)),
-        finiteNonNegative(Math.round(input.totalPages)),
-        finiteNonNegative(
-          Math.min(1, Math.round(input.share * 1_000_000) / 1_000_000),
-        ),
-        finiteNonNegative(Math.round(input.meanExecTimeMs * 1_000) / 1_000),
-        finiteNonNegative(Math.round(input.sharedBlksRead)),
-        finiteNonNegative(Math.round(input.windowTotalPages)),
-        finiteNonNegative(Math.round(input.dealloc)),
-      ],
-    });
-  } catch (error) {
-    log.error("failed to write expensive_query data point", {
-      queryId: input.queryId,
-      error,
-    });
-  }
+) {
+  writeExecutionMetric(
+    "expensiveQuery",
+    [input.queryId, input.role, input.query],
+    [
+      input.calls,
+      input.pagesPerCall,
+      input.totalPages,
+      input.share,
+      input.meanMs,
+    ],
+    dataset,
+  );
 }
 
 export interface DbOpMetricInput {

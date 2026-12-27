@@ -153,24 +153,25 @@ const hostLabelSuffixSql = (hostExpr: SQL, labelCount: number): SQL => {
  * sort), linked purchase aggregates, and optional per-mailbox unresolved samples
  * in one set-based Postgres pass.
  */
-export type CoverageEvidenceOptions = {
-  mailboxId?: string;
-  scopedVendorId?: string;
-  scopedVendorDomains: readonly string[];
-  scopedVendorAddresses: readonly string[];
-  needFullSenderAttributions: boolean;
-  vendorSenders: readonly string[];
-  includeSenderCoverage: boolean;
-  includeUnresolvedEmails: boolean;
-};
-
-/**
- * Build the single-pass coverage query. Exported for equivalence and buffer
- * budget integration tests.
- */
-export function coverageEvidenceAndCountsQuerySql(
-  options: CoverageEvidenceOptions,
-): SQL {
+async function loadCoverageEvidenceAndCounts(
+  db: Database,
+  options: {
+    mailboxId?: string;
+    scopedVendorId?: string;
+    scopedVendorDomains: readonly string[];
+    scopedVendorAddresses: readonly string[];
+    needFullSenderAttributions: boolean;
+    vendorSenders: readonly string[];
+    includeSenderCoverage: boolean;
+    includeUnresolvedEmails: boolean;
+  },
+): Promise<{
+  mailboxTotals: MailboxTotalsRow[];
+  observed: ObservedCoverageRow[];
+  linked: LinkedCoverageRow[];
+  unresolvedEmails: UnresolvedCoverageEmailRow[];
+  senderEvidence: SenderEvidenceSummaryRow[];
+}> {
   const mailboxFilter = options.mailboxId
     ? sql`AND e."mailboxId" = ${options.mailboxId}`
     : sql``;
@@ -445,119 +446,15 @@ export function coverageEvidenceAndCountsQuerySql(
     decisionActorKind,
     decisionActorKind.enum.member,
   );
-  const emailEntitySql = sqlEnumConstant(entitySchema, entitySchema.enum.email);
 
-  // Scope `accepted_raw` early whenever `mailboxId` is set and full
-  // cross-mailbox sender attributions are not requested:
-  // - With no `vendorSenders`, `distinct_sender_evidence` is omitted so only
-  //   the requested mailbox's accepted observations can contribute.
-  // - With `vendorSenders`, keep both the requested mailbox and any other
-  //   mailbox's observations for those senders so cross-mailbox attribution
-  //   stays exact while unrelated other-mailbox observations are dropped
-  //   before joining Purchase/VendorAccount/OrderMail/Vendor.
-  // - With `needFullSenderAttributions`, `distinct_sender_evidence` needs all
-  //   mailboxes' accepted observations, so `accepted_raw` stays cross-mailbox.
-  const canScopeAcceptedRaw =
-    Boolean(options.mailboxId) && !options.needFullSenderAttributions;
-  const scopedAcceptedEmailPredicate =
-    options.mailboxId && options.vendorSenders.length > 0
-      ? sql`(e."mailboxId" = ${options.mailboxId} OR ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(options.vendorSenders)}))`
-      : options.mailboxId
-        ? sql`e."mailboxId" = ${options.mailboxId}`
-        : sql`true`;
-
-  const acceptedRawCtes = canScopeAcceptedRaw
-    ? sql`scoped_accepted_emails AS MATERIALIZED (
-      SELECT
-        e.id,
-        e.shortcode,
-        e."mailboxId",
-        e."ledgerPartyId",
-        e.sender,
-        ${senderAddressSql(sql`e.sender`)} AS "senderAddress",
-        e.classification,
-        e."contentClearedAt",
-        e."orderMailId",
-        e.checksum
-      FROM "Email" e
-      WHERE ${notDeleted("e")}
-        AND e.id = ANY(ARRAY(
-          SELECT DISTINCT "emailId"
-          FROM "SourceOrderObservation"
-          WHERE "emailId" IS NOT NULL
-        ))
-        AND ${scopedAcceptedEmailPredicate}
-    ),
-    accepted_raw AS MATERIALIZED (
-      SELECT
-        e.id AS "emailId",
-        e.shortcode AS "emailShortcode",
-        e."mailboxId" AS "mailboxId",
-        e."ledgerPartyId" AS "memberId",
-        e.sender AS sender,
-        e."senderAddress" AS "senderAddress",
-        e.classification AS classification,
-        e."contentClearedAt" AS "contentClearedAt",
-        e."orderMailId" AS "orderMailId",
-        om."vendorId" AS "omVendorId",
-        p.id AS "purchaseId",
-        p.shortcode AS "purchaseShortcode",
-        p."vendorId" AS "purchaseVendorId",
-        v.shortcode AS "purchaseVendorShortcode",
-        v.name AS "purchaseVendorName",
-        (v.id IS NOT NULL) AS "vendorLive",
-        ${currentMailSourceSql(sql`accepted`, sql`e`)} AS "checksumMatch"
-      FROM (
-        SELECT
-          observation."emailId",
-          observation."ledgerPartyId",
-          observation.checksum,
-          observation."sourceKind",
-          coalesce(owner."mergedIntoId", observation."purchaseId") AS "boundPurchaseId"
-        FROM "SourceOrderObservation" observation
-        LEFT JOIN "Entity" owner
-          ON owner.id = observation."purchaseId"
-          AND owner."mergedIntoId" IS NOT NULL
-        WHERE observation."emailId" = ANY(ARRAY(SELECT id FROM scoped_accepted_emails))
-        UNION ALL
-        SELECT
-          observation."emailId",
-          observation."ledgerPartyId",
-          observation.checksum,
-          observation."sourceKind",
-          coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS "boundPurchaseId"
-        FROM "Decision" reimport
-        JOIN "SourceOrderObservation" observation
-          ON observation.id = (reimport.value->>'observationId')::uuid
-        JOIN scoped_accepted_emails se_r
-          ON se_r.id = observation."emailId"
-        LEFT JOIN "Entity" owner
-          ON owner.id = (reimport.value->>'purchaseId')::uuid
-          AND owner."mergedIntoId" IS NOT NULL
-        WHERE reimport.channel = ${assignmentChannelSql}
-          AND reimport.field = 'reimport-purchase'
-          AND reimport.kind = ${setKindSql}
-          AND reimport.value->>'observationId' IS NOT NULL
-      ) accepted
-      JOIN scoped_accepted_emails e
-        ON e.id = accepted."emailId"
-        AND e."ledgerPartyId" = accepted."ledgerPartyId"
-      JOIN "Purchase" p
-        ON p.id = accepted."boundPurchaseId"
-        AND ${notDeleted("p")}
-      LEFT JOIN "VendorAccount" account
-        ON account.id = p."vendorAccountId"
-        AND ${notDeleted("account")}
-      LEFT JOIN "OrderMail" om
-        ON om.id = e."orderMailId"
-        AND om."ledgerPartyId" = e."ledgerPartyId"
-      LEFT JOIN "Vendor" v
-        ON v.id = p."vendorId"
-        AND ${notDeleted("v")}
-      WHERE account."ledgerPartyId" IS NULL
-        OR account."ledgerPartyId" = e."ledgerPartyId"
-    )`
-    : sql`accepted_raw AS MATERIALIZED (
+  const { rows } = await getDb(db).execute<{
+    mailboxTotals: MailboxTotalsRow[];
+    observed: ObservedCoverageRow[];
+    linked: LinkedCoverageRow[];
+    unresolvedEmails: UnresolvedCoverageEmailRow[];
+    senderEvidence: SenderEvidenceSummaryRow[];
+  }>(sql`
+    WITH accepted_raw AS MATERIALIZED (
       SELECT
         e.id AS "emailId",
         e.shortcode AS "emailShortcode",
@@ -625,75 +522,7 @@ export function coverageEvidenceAndCountsQuerySql(
         AND ${notDeleted("v")}
       WHERE account."ledgerPartyId" IS NULL
         OR account."ledgerPartyId" = e."ledgerPartyId"
-    )`;
-
-  // `link_decisions` feeds only `evidence` (never cross-mailbox
-  // `distinct_sender_evidence`), and both `holder.id` and `ev.id` are in its
-  // `DISTINCT ON` key so `coalesce(alt_e."mailboxId", holder."mailboxId")` is
-  // constant across every competing decision in a group. When `mailboxId` is
-  // set, probe only `DecisionCurrentState` rows whose `originalId` or event's
-  // `orderMailId` belongs to that mailbox.
-  const linkDecisionScopeCtes = options.mailboxId
-    ? sql`,
-    mailbox_order_mails AS MATERIALIZED (
-      SELECT e."orderMailId"
-      FROM "Email" e
-      WHERE ${notDeleted("e")}
-        AND e."mailboxId" = ${options.mailboxId}
-        AND e."orderMailId" IS NOT NULL
     ),
-    mailbox_event_decisions AS MATERIALIZED (
-      SELECT dec.id, dec.subject, dec.channel, dec.slot
-      FROM "Decision" dec
-      WHERE dec.field LIKE 'link:%'
-        AND dec.channel = ${assignmentChannelSql}
-        AND (dec.value->>'eventId') = ANY(ARRAY(
-          SELECT ev.id::text
-          FROM "OrderMailEvent" ev
-          WHERE ev."orderMailId" = ANY(ARRAY(SELECT "orderMailId" FROM mailbox_order_mails))
-        ))
-    ),
-    mailbox_link_keys AS MATERIALIZED (
-      SELECT d.subject, d.channel, d.slot
-      FROM "DecisionCurrentState" d
-      WHERE d.channel = ${assignmentChannelSql}
-        AND d."subjectType" = ${emailEntitySql}
-        AND d.field LIKE 'link:%'
-        AND d.kind = ${setKindSql}
-        AND (d.value->>'originalId') = ANY(ARRAY(SELECT "orderMailId"::text FROM mailbox_order_mails))
-      UNION
-      SELECT dcs.subject, dcs.channel, dcs.slot
-      FROM "DecisionCurrentState" dcs
-      JOIN mailbox_event_decisions med
-        ON dcs.subject = med.subject
-        AND dcs.channel = med.channel
-        AND dcs.slot = med.slot
-        AND dcs."decisionId" = med.id
-      WHERE dcs.subject = ANY(ARRAY(SELECT DISTINCT subject FROM mailbox_event_decisions))
-        AND dcs.channel = ${assignmentChannelSql}
-        AND dcs."subjectType" = ${emailEntitySql}
-        AND dcs.field LIKE 'link:%'
-        AND dcs.kind = ${setKindSql}
-    )`
-    : sql``;
-
-  const linkDecisionFromSql = options.mailboxId
-    ? sql`FROM mailbox_link_keys mlk
-      JOIN "DecisionCurrentState" d
-        ON d.subject = mlk.subject
-        AND d.channel = mlk.channel
-        AND d.slot = mlk.slot`
-    : sql`FROM "DecisionCurrentState" d`;
-
-  const linkDecisionWhereSql = options.mailboxId
-    ? sql``
-    : sql`WHERE d.channel = ${assignmentChannelSql}
-        AND d.field LIKE 'link:%'
-        AND d."subjectType" = ${emailEntitySql}
-        AND d.kind = ${setKindSql}`;
-
-  return sql`
-    WITH ${acceptedRawCtes}${linkDecisionScopeCtes},
     link_decisions AS (
       SELECT DISTINCT ON (holder.id, coalesce(target."mergedIntoId", split_part(d.field, ':', 2)::uuid), (d.value->>'eventId')::uuid)
         holder.id AS "emailId",
@@ -732,7 +561,7 @@ export function coverageEvidenceAndCountsQuerySql(
             )
           )
         ) AS active
-      ${linkDecisionFromSql}
+      FROM "DecisionCurrentState" d
       LEFT JOIN "Entity" target
         ON target.id = split_part(d.field, ':', 2)::uuid
         AND target."mergedIntoId" IS NOT NULL
@@ -747,7 +576,10 @@ export function coverageEvidenceAndCountsQuerySql(
       LEFT JOIN "Purchase" live_purchase
         ON live_purchase.id = coalesce(target."mergedIntoId", split_part(d.field, ':', 2)::uuid)
         AND ${notDeleted("live_purchase")}
-      ${linkDecisionWhereSql}
+      WHERE d.channel = ${assignmentChannelSql}
+        AND d.field LIKE 'link:%'
+        AND d."subjectType" = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)}
+        AND d.kind = ${setKindSql}
       ORDER BY
         holder.id,
         coalesce(target."mergedIntoId", split_part(d.field, ':', 2)::uuid),
@@ -946,26 +778,7 @@ export function coverageEvidenceAndCountsQuerySql(
       COALESCE((SELECT jsonb_agg(row_to_json(l)::jsonb) FROM linked_rows l), '[]'::jsonb) AS linked,
       ${unresolvedSelect} AS "unresolvedEmails",
       ${senderEvidenceSelect} AS "senderEvidence"
-  `;
-}
-
-async function loadCoverageEvidenceAndCounts(
-  db: Database,
-  options: CoverageEvidenceOptions,
-): Promise<{
-  mailboxTotals: MailboxTotalsRow[];
-  observed: ObservedCoverageRow[];
-  linked: LinkedCoverageRow[];
-  unresolvedEmails: UnresolvedCoverageEmailRow[];
-  senderEvidence: SenderEvidenceSummaryRow[];
-}> {
-  const { rows } = await getDb(db).execute<{
-    mailboxTotals: MailboxTotalsRow[];
-    observed: ObservedCoverageRow[];
-    linked: LinkedCoverageRow[];
-    unresolvedEmails: UnresolvedCoverageEmailRow[];
-    senderEvidence: SenderEvidenceSummaryRow[];
-  }>(coverageEvidenceAndCountsQuerySql(options));
+  `);
   const row = rows[0];
   return {
     mailboxTotals: row?.mailboxTotals ?? [],
