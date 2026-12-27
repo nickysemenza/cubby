@@ -246,7 +246,7 @@ struct EntityListLiveChangesTests {
         await model.rereadsSettled()
 
         #expect(memberCalls.withLock { $0 } == 2)
-        #expect(baseCalls.withLock { $0 } == 1)
+        #expect(baseCalls.withLock { $0 } == 2)
         #expect(model.expandedMembers(for: "PRD-2B10").last?.raw["cutout"] == .string("fresh"))
     }
 
@@ -312,7 +312,7 @@ struct EntityListLiveChangesTests {
         await model.rereadsSettled()
 
         #expect(branchCalls.withLock { $0 } == 2)
-        #expect(rootCalls.withLock { $0 } == 1)
+        #expect(rootCalls.withLock { $0 } == 2)
         let child = model.treeNodes(roots: model.rows, batches: []).first { $0.id == "PCT-2C02" }
         guard case .record(let row) = child?.content else {
             Issue.record("Expected expanded child row PCT-2C02")
@@ -858,7 +858,7 @@ struct EntityListLiveChangesTests {
         await model.rereadsSettled()
         model.receiveChange(Self.rawImageChange(["IMG-2K01"]))
         await model.rereadsSettled()
-        #expect(basePageOneCalls.withLock { $0 } == 2)
+        #expect(basePageOneCalls.withLock { $0 } == 3)
         #expect(model.rows.first?.raw["cutout"] == .string("fresh"))
     }
 
@@ -899,11 +899,12 @@ struct EntityListLiveChangesTests {
         #expect(calls.withLock { $0 } == 2)
     }
 
-    @Test("Expanded folded group hidden behind search rereads only itself when search clears")
-    func hiddenFoldedGroupCatchesUpWithoutRereadingBase() async throws {
+    @Test("Expanded folded group hidden behind search stays quiet during search and catches up on clear")
+    func hiddenFoldedGroupCatchesUpWhenSearchClears() async throws {
         defer { LiveStub.handler.withLock { $0 = nil } }
         let searchKey = try #require(EntityCatalog[.product].primarySearch?.key)
-        let baseCalls = Mutex(0)
+        let baseRequests = Mutex<[JSONValue]>([])
+        let searchCalls = Mutex(0)
         let memberCalls = Mutex(0)
 
         LiveStub.handler.withLock { handler in
@@ -925,6 +926,7 @@ struct EntityListLiveChangesTests {
                     )
                 }
                 if input["filters"]?[searchKey] == "other" {
+                    searchCalls.withLock { $0 += 1 }
                     return (
                         200,
                         Self.encodePage(
@@ -932,7 +934,7 @@ struct EntityListLiveChangesTests {
                             page: 1, pageSize: 50, total: 1)
                     )
                 }
-                baseCalls.withLock { $0 += 1 }
+                baseRequests.withLock { $0.append(input) }
                 return (
                     200,
                     Self.encodePage(
@@ -947,23 +949,26 @@ struct EntityListLiveChangesTests {
             searchDebounceNanoseconds: 0)
         await model.loadInitial()
         await model.toggleFoldedGroup(leaderID: "PRD-2M10")
-        #expect(baseCalls.withLock { $0 } == 1)
+        #expect(baseRequests.withLock { $0.count } == 1)
         #expect(memberCalls.withLock { $0 } == 1)
 
         let searchModel = try #require(model.searchModel)
         model.setSearchQuery("other")
         await searchModel.settled()
+        #expect(searchCalls.withLock { $0 } == 1)
 
-        // Change concerns only the hidden expanded folded group member, not base or search.
+        // Change concerns only the hidden expanded folded group member: never touches search or base yet.
         model.receiveChange(Self.rawImageChange(["IMG-2M99"]))
         await model.rereadsSettled()
-        #expect(baseCalls.withLock { $0 } == 1)
+        #expect(searchCalls.withLock { $0 } == 1)
+        #expect(baseRequests.withLock { $0.count } == 1)
         #expect(memberCalls.withLock { $0 } == 1)
 
-        // Clearing search rereads ONLY the folded group, leaving base untouched.
+        // Clearing search refreshes the base side with folding intact and updates the expanded group.
         model.clearSearch()
         await model.rereadsSettled()
-        #expect(baseCalls.withLock { $0 } == 1)
+        #expect(baseRequests.withLock { $0.count } == 2)
+        #expect(baseRequests.withLock { $0.last?["foldGroups"] } == .bool(true))
         #expect(memberCalls.withLock { $0 } == 2)
         #expect(model.expandedMembers(for: "PRD-2M10").first?.raw["cutout"] == .string("fresh"))
     }
@@ -1034,5 +1039,181 @@ struct EntityListLiveChangesTests {
             return
         }
         #expect(row.raw["cutout"] == .string("fresh"))
+    }
+
+    @Test("Failed search page two still rereads when a pending change concerns page one")
+    func failedSearchPageStillJudgesExistingRows() async throws {
+        defer { LiveStub.handler.withLock { $0 = nil } }
+        let searchKey = try #require(EntityCatalog[.image].primarySearch?.key)
+        let pageTwoGate = Gate()
+        defer { pageTwoGate.open() }
+        let pageOneCalls = Mutex(0)
+
+        LiveStub.handler.withLock { handler in
+            handler = { request in
+                let input = Self.requestInput(request)
+                let page = Self.pageNumber(of: input)
+                guard input["filters"]?[searchKey] == "mug" else {
+                    return (
+                        200,
+                        Self.encodePage(
+                            items: [Self.imageItem("IMG-2P00", status: "ready")], page: 1, total: 1)
+                    )
+                }
+                if page == 2 {
+                    pageTwoGate.holdBlocking()
+                    return (500, Data(#"{"message":"temporary"}"#.utf8))
+                }
+                let call = pageOneCalls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                return (
+                    200,
+                    Self.encodePage(
+                        items: [Self.imageItem("IMG-2P01", status: call == 1 ? "pending" : "ready")],
+                        page: 1, total: 2)
+                )
+            }
+        }
+
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.image], client: try makeClient(), pageSize: 1,
+            searchDebounceNanoseconds: 0)
+        await model.loadInitial()
+        let searchModel = try #require(model.searchModel)
+        model.setSearchQuery("mug")
+        await searchModel.settled()
+        #expect(pageOneCalls.withLock { $0 } == 1)
+
+        let failedPageTwo = Task { await searchModel.loadNextPage() }
+        await pageTwoGate.arrivals(1)
+        // Change concerns IMG-2P01 already shown on page 1.
+        model.receiveChange(Self.idChange(["IMG-2P01"]))
+        pageTwoGate.open()
+        await failedPageTwo.value
+        await model.rereadsSettled()
+
+        #expect(pageOneCalls.withLock { $0 } == 2)
+        #expect(searchModel.rows.first?.raw["status"] == .string("ready"))
+    }
+
+    @Test("Failed base page two still rereads when a pending change concerns page one")
+    func failedBasePageStillJudgesExistingRows() async throws {
+        defer { LiveStub.handler.withLock { $0 = nil } }
+        let pageTwoGate = Gate()
+        defer { pageTwoGate.open() }
+        let pageOneCalls = Mutex(0)
+
+        LiveStub.handler.withLock { handler in
+            handler = { request in
+                let page = Self.pageNumber(of: Self.requestInput(request))
+                if page == 2 {
+                    pageTwoGate.holdBlocking()
+                    return (500, Data(#"{"message":"temporary"}"#.utf8))
+                }
+                let call = pageOneCalls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                return (
+                    200,
+                    Self.encodePage(
+                        items: [Self.imageItem("IMG-2Q01", status: call == 1 ? "pending" : "ready")],
+                        page: 1, total: 2)
+                )
+            }
+        }
+
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.image], client: try makeClient(), pageSize: 1)
+        await model.loadInitial()
+        #expect(pageOneCalls.withLock { $0 } == 1)
+
+        let failedPageTwo = Task { await model.loadNextPage() }
+        await pageTwoGate.arrivals(1)
+        // Change concerns IMG-2Q01 already shown on page 1.
+        model.receiveChange(Self.idChange(["IMG-2Q01"]))
+        pageTwoGate.open()
+        await failedPageTwo.value
+        await model.rereadsSettled()
+
+        #expect(pageOneCalls.withLock { $0 } == 2)
+        #expect(model.rows.first?.raw["status"] == .string("ready"))
+    }
+
+    @Test("Next page during folded group reload does not leave the group stuck loading")
+    func nextPageDuringFoldedGroupReloadDoesNotStickGroupLoading() async throws {
+        defer { LiveStub.handler.withLock { $0 = nil } }
+        let groupReloadGate = Gate()
+        defer { groupReloadGate.open() }
+        let groupCalls = Mutex(0)
+
+        LiveStub.handler.withLock { handler in
+            handler = { request in
+                let input = Self.requestInput(request)
+                if input["foldGroupLeaderId"] == "PRD-2R01" {
+                    let call = groupCalls.withLock { value -> Int in
+                        value += 1
+                        return value
+                    }
+                    if call == 1 {
+                        return (500, Data(#"{"message":"first fail"}"#.utf8))
+                    }
+                    if call == 2 { groupReloadGate.holdBlocking() }
+                    return (
+                        200,
+                        Self.encodePage(
+                            items: [
+                                Self.productItem(
+                                    "PRD-2R01", name: "Clamp 1 in", imageID: "IMG-2R99",
+                                    cutout: call < 3 ? "stale" : "fresh", groupDiff: "1 in")
+                            ], page: 1, pageSize: 100, total: 1)
+                    )
+                }
+                let page = Self.pageNumber(of: input)
+                if page == 2 {
+                    return (
+                        200,
+                        Self.encodePage(
+                            items: [Self.productItem("PRD-2R02", name: "Valve")],
+                            page: 2, pageSize: 1, total: 2)
+                    )
+                }
+                return (
+                    200,
+                    Self.encodePage(
+                        items: [Self.productItem("PRD-2R01", name: "Clamp", foldCount: 2)],
+                        page: 1, pageSize: 1, total: 2)
+                )
+            }
+        }
+
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), pageSize: 1, view: .table)
+        await model.loadInitial()
+        // First expand fails so the group enters `.loading` during `refresh()`.
+        await model.toggleFoldedGroup(leaderID: "PRD-2R01")
+        if case .failed = model.foldedGroupMembers["PRD-2R01"] {
+            // expected
+        } else {
+            Issue.record("Expected failed state before refresh")
+        }
+
+        let refreshTask = Task { await model.refresh() }
+        await groupReloadGate.arrivals(1)
+        // Start page 2 while the group is still reloading (bumps requestGeneration).
+        await model.loadNextPage()
+        #expect(model.page == 2)
+
+        groupReloadGate.open()
+        await refreshTask.value
+
+        // Group must land as `.loaded`, never stuck `.loading`, so later changes still work.
+        #expect(model.expandedMembers(for: "PRD-2R01").map(\.id) == ["PRD-2R01"])
+        model.receiveChange(Self.rawImageChange(["IMG-2R99"]))
+        await model.rereadsSettled()
+        #expect(groupCalls.withLock { $0 } == 3)
+        #expect(model.expandedMembers(for: "PRD-2R01").first?.raw["cutout"] == .string("fresh"))
     }
 }

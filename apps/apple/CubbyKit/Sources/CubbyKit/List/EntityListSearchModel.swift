@@ -23,12 +23,18 @@ public final class EntityListSearchModel {
         -> ListPage<EntityRow>
     public typealias Sleeper = @Sendable (_ nanoseconds: UInt64) async throws -> Void
 
-    public private(set) var query = ""
+    public private(set) var query = "" {
+        didSet {
+            if query.isEmpty, !oldValue.isEmpty { onSearchCleared?() }
+        }
+    }
     private var coreRows: [EntityRow] = []
     public var rows: [EntityRow] { coreRows }
     public private(set) var meta: ListPageMeta?
     public private(set) var page = 1
-    public private(set) var phase: Phase = .idle
+    public private(set) var phase: Phase = .idle {
+        didSet { changes.settle() }
+    }
     public private(set) var refreshError: String?
     public private(set) var nextPageError: String?
 
@@ -50,11 +56,9 @@ public final class EntityListSearchModel {
     private var requestTask: Task<Void, Never>?
     private var requestGeneration = 0
     @ObservationIgnored var onSearchCleared: (() -> Void)?
-    @ObservationIgnored private var pendingChange: RowChange?
-    @ObservationIgnored private var rereadTask: Task<Void, Never>?
-    @ObservationIgnored private var isRefreshing = false
+    @ObservationIgnored private let changes = RowChangeRereader()
 
-    var hasActiveReread: Bool { rereadTask != nil }
+    var hasActiveReread: Bool { changes.isRunning }
 
     public init(
         debounceNanoseconds: UInt64 = 250_000_000,
@@ -66,6 +70,20 @@ public final class EntityListSearchModel {
         self.debounceNanoseconds = debounceNanoseconds
         self.sleeper = sleeper
         self.loader = loader
+        changes.bind(
+            isReady: { [weak self] in
+                guard let self else { return false }
+                return !self.query.isEmpty && self.phase == .loaded
+            },
+            rows: { [weak self] in self?.coreRows ?? [] },
+            reload: { [weak self] in await self?.refresh() }
+        )
+    }
+
+    /// Evaluates a row change against the active search, or holds it while a read is in flight.
+    public func receiveChange(_ change: RowChange) {
+        guard !query.isEmpty else { return }
+        changes.receive(change)
     }
 
     /// Starts a debounced search. A newer value cancels the old debounce/request; the generation
@@ -76,11 +94,8 @@ public final class EntityListSearchModel {
 
         requestTask?.cancel()
         requestTask = nil
-        rereadTask?.cancel()
-        rereadTask = nil
-        isRefreshing = false
         requestGeneration += 1
-        pendingChange = nil
+        changes.reset()
         coreRows = rows
         query = normalized
         refreshError = nil
@@ -91,7 +106,6 @@ public final class EntityListSearchModel {
             meta = nil
             page = 1
             phase = .idle
-            onSearchCleared?()
             return
         }
 
@@ -109,12 +123,8 @@ public final class EntityListSearchModel {
     public func retry() {
         guard !query.isEmpty else { return }
         requestTask?.cancel()
-        requestTask = nil
-        rereadTask?.cancel()
-        rereadTask = nil
-        isRefreshing = false
         requestGeneration += 1
-        pendingChange = nil
+        changes.reset()
         coreRows = rows
         refreshError = nil
         nextPageError = nil
@@ -130,12 +140,8 @@ public final class EntityListSearchModel {
         meta = nil
         guard !query.isEmpty else { return }
         requestTask?.cancel()
-        requestTask = nil
-        rereadTask?.cancel()
-        rereadTask = nil
-        isRefreshing = false
         requestGeneration += 1
-        pendingChange = nil
+        changes.reset()
         coreRows = discardingRows ? [] : rows
         refreshError = nil
         nextPageError = nil
@@ -148,21 +154,15 @@ public final class EntityListSearchModel {
         let sleeper = sleeper
         let delay = debounceNanoseconds
         requestTask = Task { [weak self] in
-            defer {
-                if let self, self.requestGeneration == generation {
-                    self.requestTask = nil
-                }
-            }
             do {
                 try await sleeper(delay)
                 try Task.checkCancellation()
                 guard let self else { return }
                 await self.loadFirstPage(query: query, generation: generation)
             } catch is CancellationError {
-                // A newer query owns the visible state.
-                if let self, self.requestGeneration == generation {
-                    self.pendingChange = nil
-                }
+                // Leave superseded queries alone, but never leave an active query stuck debouncing.
+                guard let self, self.requestGeneration == generation else { return }
+                self.phase = self.rows.isEmpty ? .idle : .loaded
             } catch {
                 guard let self else { return }
                 self.failInitial(error, generation: generation)
@@ -170,31 +170,13 @@ public final class EntityListSearchModel {
         }
     }
 
-    /// Returns once any debounced search or live-change reread has applied its result or been superseded.
+    /// Returns once the debounced request and any live-change reread have finished or been superseded.
     func settled() async {
-        while !Task.isCancelled {
-            if let requestTask {
-                await requestTask.waitUnlessCancelled()
-                continue
-            }
-            if let rereadTask {
-                await rereadTask.waitUnlessCancelled()
-                continue
-            }
-            return
+        while !Task.isCancelled, let requestTask {
+            await requestTask.waitUnlessCancelled()
+            if self.requestTask == requestTask { break }
         }
-    }
-
-    /// Evaluates a row change against the active search, or holds it while a read is in flight.
-    public func receiveChange(_ change: RowChange) {
-        guard !query.isEmpty else { return }
-        if isRefreshing || rereadTask != nil || phase == .loading {
-            mergePending(change)
-            return
-        }
-        guard phase == .loaded else { return }
-        guard change.matches(coreRows) else { return }
-        startReread()
+        await changes.settled()
     }
 
     /// Clears the query and all search results. The owning list keeps its unsearched projection,
@@ -203,32 +185,46 @@ public final class EntityListSearchModel {
         setQuery("")
     }
 
-    /// Reloads every loaded page for the visible query without clearing the rows already on screen.
-    /// A failed refresh keeps those rows available and exposes a retryable error beside them.
+    /// Reloads page one for the visible query without clearing the rows already on screen. A
+    /// failed refresh keeps those rows available and exposes a retryable error beside them.
     public func refresh() async {
         guard !query.isEmpty else { return }
         requestTask?.cancel()
         requestTask = nil
-        rereadTask?.cancel()
-        rereadTask = nil
-        pendingChange = nil
-        let generation = requestGeneration + 1
-        let succeeded = await performRefresh(generation: generation, updatingPhase: true)
-        guard generation == requestGeneration else { return }
-        if succeeded {
-            drainPendingChange()
-        } else {
-            pendingChange = nil
+        requestGeneration += 1
+        coreRows = rows
+        let generation = requestGeneration
+        refreshError = nil
+        nextPageError = nil
+        phase = .loading
+        do {
+            // Every page on screen is reread, so a scrolled list keeps its place.
+            let pages = try await ListPage.range(from: 1, through: page) { [loader, query] page in
+                try await loader(query, page)
+            }
+            try Task.checkCancellation()
+            guard generation == requestGeneration else { return }
+            coreRows = pages.uniqueRows
+            meta = pages.last?.meta
+            page = pages.count
+            phase = .loaded
+        } catch is CancellationError {
+            guard generation == requestGeneration else { return }
+            phase = rows.isEmpty ? .idle : .loaded
+        } catch {
+            guard generation == requestGeneration else { return }
+            if rows.isEmpty {
+                failInitial(error, generation: generation)
+            } else {
+                refreshError = error.userMessage
+                phase = .loaded
+            }
         }
     }
 
     /// Pages the active query. A failed page leaves the already loaded rows and page untouched.
     public func loadNextPage() async {
-        let activeQuery = query
-        if let rereadTask { await rereadTask.value }
-        guard !query.isEmpty, query == activeQuery, phase == .loaded, !isRefreshing, hasMore else {
-            return
-        }
+        guard !query.isEmpty, phase == .loaded, hasMore else { return }
         let generation = requestGeneration
         let nextPage = page + 1
         refreshError = nil
@@ -239,7 +235,6 @@ public final class EntityListSearchModel {
             guard generation == requestGeneration else { return }
             if Task.isCancelled {
                 phase = .loaded
-                drainPendingChange()
                 return
             }
             var ids = Set(rows.map(\.id))
@@ -247,16 +242,13 @@ public final class EntityListSearchModel {
             page = nextPage
             meta = result.meta
             phase = .loaded
-            drainPendingChange()
         } catch is CancellationError {
             guard generation == requestGeneration else { return }
             phase = .loaded
-            drainPendingChange()
         } catch {
             guard generation == requestGeneration else { return }
             nextPageError = error.userMessage
             phase = .loaded
-            pendingChange = nil
         }
     }
 
@@ -265,18 +257,15 @@ public final class EntityListSearchModel {
         phase = .loading
         do {
             let result = try await loader(query, 1)
-            guard generation == requestGeneration, self.query == query, !Task.isCancelled else {
-                if generation == requestGeneration { pendingChange = nil }
-                return
-            }
+            try Task.checkCancellation()
+            guard generation == requestGeneration, self.query == query else { return }
             coreRows = result.items
             meta = result.meta
             page = 1
             phase = .loaded
-            drainPendingChange()
         } catch is CancellationError {
-            // A newer query owns the visible state.
-            if generation == requestGeneration { pendingChange = nil }
+            guard generation == requestGeneration else { return }
+            phase = rows.isEmpty ? .idle : .loaded
         } catch {
             failInitial(error, generation: generation)
         }
@@ -284,83 +273,6 @@ public final class EntityListSearchModel {
 
     private func failInitial(_ error: Error, generation: Int) {
         guard generation == requestGeneration else { return }
-        pendingChange = nil
         phase = .failed(error.userMessage)
-    }
-
-    private func mergePending(_ change: RowChange) {
-        if pendingChange == nil {
-            pendingChange = change
-        } else {
-            pendingChange?.merge(change)
-        }
-    }
-
-    private func drainPendingChange() {
-        guard !query.isEmpty, phase == .loaded, !isRefreshing, rereadTask == nil,
-            let change = pendingChange
-        else {
-            if query.isEmpty { pendingChange = nil }
-            return
-        }
-        pendingChange = nil
-        guard change.matches(coreRows) else { return }
-        startReread()
-    }
-
-    private func startReread() {
-        guard !query.isEmpty, rereadTask == nil else { return }
-        rereadTask = Task { [weak self] in
-            guard let self else { return }
-            defer { self.rereadTask = nil }
-            while !Task.isCancelled, !self.query.isEmpty {
-                let generation = self.requestGeneration + 1
-                let succeeded = await self.performRefresh(generation: generation, updatingPhase: false)
-                guard !Task.isCancelled, self.requestGeneration == generation else { return }
-                guard succeeded else {
-                    self.pendingChange = nil
-                    return
-                }
-                guard let next = self.pendingChange else { return }
-                self.pendingChange = nil
-                guard next.matches(self.coreRows) else { return }
-            }
-        }
-    }
-
-    private func performRefresh(generation: Int, updatingPhase: Bool) async -> Bool {
-        requestGeneration = generation
-        coreRows = rows
-        refreshError = nil
-        nextPageError = nil
-        if updatingPhase { phase = .loading }
-        isRefreshing = true
-        defer { if generation == requestGeneration { isRefreshing = false } }
-        do {
-            // Every page on screen is reread, so a scrolled list keeps its place.
-            let pages = try await ListPage.range(from: 1, through: page) { [loader, query] page in
-                try await loader(query, page)
-            }
-            try Task.checkCancellation()
-            guard generation == requestGeneration else { return false }
-            coreRows = pages.uniqueRows
-            meta = pages.last?.meta
-            page = pages.count
-            phase = .loaded
-            return true
-        } catch is CancellationError {
-            guard generation == requestGeneration else { return false }
-            if updatingPhase { phase = rows.isEmpty ? .idle : .loaded }
-            return false
-        } catch {
-            guard generation == requestGeneration else { return false }
-            if rows.isEmpty, updatingPhase {
-                failInitial(error, generation: generation)
-            } else {
-                refreshError = error.userMessage
-                phase = .loaded
-            }
-            return false
-        }
     }
 }

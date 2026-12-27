@@ -8,15 +8,17 @@ extension View {
         catchUp: ScreenCatchUp? = nil,
         where concerns: @escaping (ImageChanges) async -> Bool, reload: @escaping () async -> Void
     ) -> some View {
-        modifier(ImageChangeReload(retained: catchUp, concerns: concerns, reload: reload))
+        modifier(
+            ImageChangeReload(retained: catchUp) { change, reloader in
+                reloader.receive(change, concerns: concerns, reload: reload)
+            })
     }
 
     /// Delivers missed and live image changes straight to a model that owns its own rereads.
     package func reloadsForImageChanges(
-        catchUp: ScreenCatchUp? = nil,
-        receive: @escaping (ImageChanges) -> Void
+        catchUp: ScreenCatchUp? = nil, receive: @escaping (ImageChanges) -> Void
     ) -> some View {
-        modifier(ImageChangeDelivery(retained: catchUp, receive: receive))
+        modifier(ImageChangeReload(retained: catchUp) { change, _ in receive(change) })
     }
 }
 
@@ -41,16 +43,17 @@ package final class ImageChangeLog {
     }
 }
 
-private struct ImageChangeDelivery: ViewModifier {
+private struct ImageChangeReload: ViewModifier {
     struct Step: Equatable {
         let screen: ObjectIdentifier
         let revision: Int
     }
 
     let retained: ScreenCatchUp?
-    let receive: (ImageChanges) -> Void
+    let handle: (ImageChanges, ImageChangeReloader) -> Void
     @Environment(AppModel.self) private var appModel
     @State private var own = ScreenCatchUp()
+    @State private var reloader = ImageChangeReloader()
 
     func body(content: Content) -> some View {
         let log = appModel.imageChanges
@@ -60,23 +63,8 @@ private struct ImageChangeDelivery: ViewModifier {
             let last = catchUp.images
             catchUp.images = log.revision
             guard let last, last < log.revision else { return }
-            receive(log.changes(since: last))
+            handle(log.changes(since: last), reloader)
         }
-    }
-}
-
-private struct ImageChangeReload: ViewModifier {
-    let retained: ScreenCatchUp?
-    let concerns: (ImageChanges) async -> Bool
-    let reload: () async -> Void
-    @State private var reloader = ImageChangeReloader()
-
-    func body(content: Content) -> some View {
-        content.modifier(
-            ImageChangeDelivery(retained: retained) { change in
-                reloader.receive(change, concerns: concerns, reload: reload)
-            }
-        )
     }
 }
 
