@@ -767,6 +767,15 @@ export function checkStoredPage(
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   checkAnswers(order.answers, "The claim");
+  return checkPrintedOrder(page, order, pages);
+}
+
+/** A disputed claim can be kept for review only if the page prints it. */
+export function checkPrintedOrder(
+  page: BrowserCommandObservation,
+  order: ItemizedOrderClaim,
+  pages: readonly BrowserCommandObservation[] = [],
+): PageFacts {
   const orderId = order.orderId ?? missing("orderId", "an order number");
   const key = normalizeOrderKey(orderId);
   const jsonLd = refuseMarkup(page);

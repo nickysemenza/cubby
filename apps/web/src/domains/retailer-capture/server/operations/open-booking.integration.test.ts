@@ -8,6 +8,7 @@ import { sourceOrderObservation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 
 import { resolveBrowserInstance } from "../repo/grants";
+import { releaseHeldReceipt } from "../repo/held-receipts";
 import {
   BROWSER_INSTANCE_HEADER,
   PINNED_CHROME_EXTENSION_ORIGIN,
@@ -118,6 +119,15 @@ describe("booking an order a member took back", () => {
         (await decisions()).filter(({ kind }) => kind === "release"),
       ).toEqual([]);
 
+      // Releasing the page lifts no undo. Naming the purchase does.
+      const member = {
+        userId: ctx.actor.userId,
+        ledgerPartyId: home.party.id,
+      };
+      expect(
+        await releaseHeldReceipt(ctx.db, ctx.actor, member, kept[0]!.id),
+      ).toEqual({ released: true, purchaseId: null });
+      expect(await stateOf()).toEqual(money);
       const { itemize } = await repairRun(home, target);
       fixture.applied(await itemize());
       expect(await lines(target.id)).toMatchObject(fixture.ITEMS);

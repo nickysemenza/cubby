@@ -137,10 +137,13 @@ describe("Member-bound capture", () => {
       merchant: "Synthetic shop",
     });
 
-    // The key names a member, never an account: the clip opens the member's
-    // own account at the store and files the order under it.
+    // The key names a member, never an account: the clip's Run opens the
+    // member's own account at the store and files the order under it.
     const first = (await (await clip("SYN-0001")).json()) as BrowserClipOut;
-    expect(first).toMatchObject({ entity: { kind: "purchase" } });
+    expect(first).toMatchObject({
+      entity: { kind: "purchase" },
+      reviewReasons: [],
+    });
     const history = await repositoryQueries(db)
       .select({
         source: auditLog.writeSource,
@@ -149,10 +152,10 @@ describe("Member-bound capture", () => {
         user: auditLog.userId,
       })
       .from(auditLog)
-      .where(eq(auditLog.writeSource, "chrome_capture"));
+      .where(eq(auditLog.writeSource, "pi_repair"));
     expect(history).toContainEqual({
-      source: "chrome_capture",
-      channel: "api",
+      source: "pi_repair",
+      channel: "mcp",
       entity: "vendorAccount",
       user: actor.userId,
     });

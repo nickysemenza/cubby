@@ -303,8 +303,19 @@ describe("Browser Companion", () => {
     ).toEqual([{ vendorId: t.shop.id }]);
 
     const unbalanced = await t.clip("SYN-1002", "99.00");
-    const held = (await unbalanced.json()) as BrowserClipOut;
-    expect(held).toMatchObject({ stage: "needs_review", entity: null });
+    const refused = (await unbalanced.json()) as BrowserClipOut;
+    // The Run's claim has to add up before any reader is asked, so the Run keeps
+    // nothing. The matcher itself holds such an order.
+    expect(refused).toMatchObject({
+      stage: "needs_review",
+      entity: null,
+      reviewReasons: ["does_not_add_up"],
+    });
+    const read = await printedReceiptReader(t.printed)({
+      pageUrl: "https://shop.example.test/orders/SYN-1002",
+    });
+    const held = await t.endpoint.match(refused.runShortcode, read!);
+    expect(held).toMatchObject({ kind: "held", purchaseId: null });
     expect(held.reviewReasons).toContain("sum_mismatch");
     expect(
       await repositoryQueries(t.db)

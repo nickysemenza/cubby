@@ -1,3 +1,4 @@
+import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -17,9 +18,11 @@ import {
   productCatalogLookup,
   productCoverLookup,
   purchase,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 
 import { resolveBrowserInstance } from "../repo/grants";
+import { releaseHeldReceipt } from "../repo/held-receipts";
 import {
   productsByEvidence,
   recordProductEvidence,
@@ -85,8 +88,8 @@ describe("Sibling retailer captures and observed Products", () => {
       identity: { kind: "cash" },
       ledgerPartyId: party.id,
     });
-    // The page's verified reading: tests drive the server path from here
-    // without a model call.
+    // What the page prints, and so what both readers of it give, without a
+    // model call.
     let read: BrowserExtractedOrder | null = null;
     const endpoint = bookingCaptureHandlers(
       db,
@@ -99,7 +102,9 @@ describe("Sibling retailer captures and observed Products", () => {
       },
     );
     let day = 0;
-    /** Clip one order page at `host`; a posted card charge corroborates it. */
+    /** Clip one order page at `host`; a posted card charge corroborates it. A
+     * `released` one gets its charge only later, and its member then releases
+     * the held page: that can book what no undo of a Run's booking restores. */
     const submit = async (order: {
       orderId: string;
       host?: string;
@@ -107,6 +112,7 @@ describe("Sibling retailer captures and observed Products", () => {
       lines?: Line[];
       charges?: BrowserExtractedOrder["charges"];
       merchant?: string;
+      released?: true;
     }) => {
       const host = order.host ?? "www.amazon.com";
       const lines = order.lines ?? [
@@ -115,15 +121,17 @@ describe("Sibling retailer captures and observed Products", () => {
       const total = order.grandTotal ?? 10;
       day += 1;
       const orderedAt = `2026-02-${String(day).padStart(2, "0")}`;
-      await seedBankTransaction(db, {
-        accountId: card.id,
-        kind: "purchase",
-        status: "posted",
-        amount: moneyToMinor(total),
-        transactionDate: orderedAt,
-        postedDate: orderedAt,
-        merchant: order.merchant ?? "Synthetic marketplace",
-      });
+      const charge = () =>
+        seedBankTransaction(db, {
+          accountId: card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(total),
+          transactionDate: orderedAt,
+          postedDate: orderedAt,
+          merchant: order.merchant ?? "Synthetic marketplace",
+        });
+      if (!order.released) await charge();
       const evidenceDoc = {
         blocks: lines.map((line, index) => ({
           id: `b${index + 1}`,
@@ -209,10 +217,18 @@ describe("Sibling retailer captures and observed Products", () => {
           }),
         }),
       });
-      return {
-        status: response.status,
-        body: (await response.json()) as Record<string, unknown>,
-      };
+      if (!order.released)
+        return {
+          status: response.status,
+          body: (await response.json()) as BrowserClipOut,
+        };
+      await charge();
+      const held = (
+        await repositoryQueries(db).select().from(sourceOrderObservation)
+      ).filter(({ extraction }) => extraction.browserReviewHold);
+      for (const { id } of held)
+        await releaseHeldReceipt(db, actor, member, id);
+      return { status: response.status, body: null };
     };
     const purchasesOf = (orderId: string) =>
       repositoryQueries(db)
@@ -267,13 +283,14 @@ describe("Sibling retailer captures and observed Products", () => {
       });
       return {
         status: response.status,
-        body: (await response.json()) as Record<string, unknown>,
+        body: (await response.json()) as BrowserClipOut,
       };
     };
     return {
       db,
       member,
       clipPage,
+      match: endpoint.match,
       party,
       other,
       amazon,
@@ -299,15 +316,15 @@ describe("Sibling retailer captures and observed Products", () => {
       orderId,
       date: "2026-02-10",
     });
+    // A Run's booking never moves a Purchase to another Vendor, as its receipt
+    // could not move it back.
     const captured = await s.submit({
       orderId,
       host: GROCER_HOST,
       merchant: "Synthetic grocer",
+      released: true,
     });
-    expect(captured).toMatchObject({
-      status: 200,
-      body: { entity: { kind: "purchase" } },
-    });
+    expect(captured.status).toBe(200);
     expect(await s.purchasesOf(orderId)).toEqual([
       {
         id: booked.id,
@@ -322,14 +339,15 @@ describe("Sibling retailer captures and observed Products", () => {
     const s = await setup();
     const orderId = "111-0000000-0000102";
     expect(
-      (
-        await s.submit({
-          orderId,
-          host: GROCER_HOST,
-          merchant: "Synthetic grocer",
-        })
-      ).status,
-    ).toBe(200);
+      await s.submit({
+        orderId,
+        host: GROCER_HOST,
+        merchant: "Synthetic grocer",
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { entity: { kind: "purchase" }, reviewReasons: [] },
+    });
     const [first] = await s.purchasesOf(orderId);
     expect(first).toMatchObject({
       vendorId: s.grocery.id,
@@ -394,6 +412,8 @@ describe("Sibling retailer captures and observed Products", () => {
       imageUrl: "https://m.media-amazon.com/images/I/synthetic-kettle.jpg",
     };
     const orderId = "111-0000000-0000105";
+    // A Run's booking makes and links no Product, as its receipt could not take
+    // one back. Only the released page binds them.
     expect(
       (
         await s.submit({
@@ -404,6 +424,7 @@ describe("Sibling retailer captures and observed Products", () => {
             { title: "Synthetic loose item", quantity: 1, amount: 3 },
           ],
           charges: [{ kind: "tip", label: "Tip", amount: 2 }],
+          released: true,
         })
       ).status,
     ).toBe(200);
@@ -439,6 +460,7 @@ describe("Sibling retailer captures and observed Products", () => {
           orderId: repeatId,
           grandTotal: 20,
           lines: [{ ...kettle, quantity: 1, amount: 20 }],
+          released: true,
         })
       ).status,
     ).toBe(200);
@@ -539,8 +561,9 @@ describe("Sibling retailer captures and observed Products", () => {
       confidence: "high",
       warnings: [],
     });
-    // Held numberless at the marketplace, canonical on the grocer's host.
-    const held = await s.clipPage(
+    // Numberless at the marketplace, canonical on the grocer's host. No claim
+    // of it passes the page check, so the matcher itself holds it.
+    const numberless = await s.clipPage(
       {
         destination: "order",
         pageUrl: "https://www.amazon.com/orders/view?id=5552001",
@@ -550,7 +573,13 @@ describe("Sibling retailer captures and observed Products", () => {
       },
       read(null),
     );
-    expect(held.body).toMatchObject({ stage: "needs_review" });
+    expect(numberless.body).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: ["not_printed"],
+    });
+    expect(
+      await s.match(numberless.body.runShortcode, read(null)),
+    ).toMatchObject({ kind: "held" });
     // The sibling grocer's page, numbered, at that canonical URL.
     const later = await s.clipPage(
       {

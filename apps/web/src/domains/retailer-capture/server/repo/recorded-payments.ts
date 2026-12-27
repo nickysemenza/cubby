@@ -35,6 +35,7 @@ export async function recordedPayments(db: Database, purchaseId: PurchaseId) {
       status: financialTransaction.status,
       account: financialAccount,
       amountMinor: financialTransactionAllocation.amountMinor,
+      confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
       chargeMinor: financialTransaction.amount,
     })
     .from(financialTransactionAllocation)
@@ -74,6 +75,7 @@ const soleChargeOf = ([payment, ...more]: Payments) =>
   payment.amountMinor === payment.transaction.amount
     ? {
         transactionId: payment.transaction.id,
+        confirmsMerchant: payment.confirmsMerchant,
         amountMinor: payment.amountMinor,
         paidAt: payment.paidAt,
       }

@@ -27,8 +27,8 @@ import {
 
 import { resolveBrowserInstance, revokeMemberGrant } from "../repo/grants";
 import {
-  bookSavedOrder,
   enrichSavedOrder,
+  matchSavedOrder,
   type SavedOrder,
 } from "./book-saved-order";
 import {
@@ -41,6 +41,7 @@ import { captureDepsForDatabase } from "./capture-routes";
 import {
   DAY,
   HOST,
+  type Household,
   ORDER,
   pageText,
   readingOf,
@@ -51,7 +52,17 @@ import { savedPageFixture } from "./saved-page.fixtures";
 // Every member, store, order, item and amount here is synthetic.
 describe("an order page Capture sends", () => {
   const ctx = withTestDb();
-  const { q, household, bankPurchase, queued, inEnv } = savedPageFixture(ctx);
+  const {
+    q,
+    household,
+    bankPurchase,
+    repairRun,
+    applied,
+    grantOf,
+    save,
+    queued,
+    inEnv,
+  } = savedPageFixture(ctx);
   beforeEach(() => queued.mockClear());
 
   const clipOf = (over: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
@@ -327,9 +338,10 @@ describe("an order page Capture sends", () => {
     });
   });
 
-  describe("booking what its Run verified", () => {
+  describe("matching what its Run verified", () => {
     const FINGERPRINT = "a".repeat(64);
     const savedOf = async (
+      home: Household,
       over: Partial<SavedOrder> = {},
       clip: Partial<BrowserClipInput> = {},
     ): Promise<SavedOrder> => ({
@@ -337,50 +349,49 @@ describe("an order page Capture sends", () => {
       page: await savedOrderPage(clipOf(clip)),
       fingerprint: FINGERPRINT,
       order: readingOf().order,
-      doubts: [],
+      runId: (await save(await grantOf(home))).runId,
       ...over,
     });
 
     it("is one write with its caller's, and nothing after a refusal", async () => {
       const { home, grant } = await browser();
       await bankPurchase(home, { orderId: ORDER });
-      const saved = await savedOf();
+      const saved = await savedOf(home);
       const before = await written();
       await expect(
         withMoneyLock(ctx.db, async (tx) => {
-          const booked = await bookSavedOrder(tx, ctx.actor, grant, saved);
-          expect(booked).toMatchObject({ kind: "booked", reviewReasons: [] });
+          const match = await matchSavedOrder(tx, ctx.actor, grant, saved);
+          expect(match).toMatchObject({ kind: "matched", reviewReasons: [] });
           throw new Error("the caller's own refusal");
         }),
       ).rejects.toThrow("the caller's own refusal");
       expect(await written()).toEqual(before);
+      expect(await q().$count(browserOrderLocator)).toBe(0);
 
       await revokeMemberGrant(ctx.db, ctx.actor.userId, grant.grantId);
       await expect(
-        bookSavedOrder(ctx.db, ctx.actor, grant, saved),
+        matchSavedOrder(ctx.db, ctx.actor, grant, saved),
       ).rejects.toMatchObject({ code: "grant_revoked" });
       expect(await written()).toEqual(before);
     });
 
-    it("books once, and answers the same page again with that Purchase", async () => {
+    it("finds the same Purchase each time, and leaves its money to the Run", async () => {
       const { home, grant } = await browser();
       const known = await bankPurchase(home, { orderId: ORDER });
-      const saved = await savedOf();
-      const booked = await bookSavedOrder(ctx.db, ctx.actor, grant, saved);
-      expect(booked).toMatchObject({
-        kind: "booked",
-        purchaseId: known.id,
-        observationId: expect.any(String),
-      });
-      const after = await written();
-      expect(
-        await bookSavedOrder(ctx.db, ctx.actor, grant, saved),
-      ).toMatchObject({
-        purchaseId: known.id,
-        purchaseShortcode: known.shortcode,
-        reviewReasons: [],
-      });
-      expect(await written()).toEqual(after);
+      const saved = await savedOf(home);
+      const before = await written();
+      for (let visit = 0; visit < 2; visit++)
+        expect(
+          await matchSavedOrder(ctx.db, ctx.actor, grant, saved),
+        ).toMatchObject({
+          kind: "matched",
+          purchaseId: known.id,
+          purchaseShortcode: known.shortcode,
+          observationId: null,
+          reviewReasons: [],
+        });
+      // Nothing that settlement tried out is left, the order's evidence included.
+      expect(await written()).toEqual(before);
       expect(
         await q()
           .select({
@@ -395,20 +406,26 @@ describe("an order page Capture sends", () => {
       const { home, grant } = await browser();
       await bankPurchase(home, { orderId: ORDER });
       const before = await written();
-      const saved = await savedOf(
-        { doubts: ["second_reading_differs"] },
+      const { dispute, ...saved } = await savedOf(
+        home,
+        { dispute: "readings_disagree" },
         { canonicalUrl: `https://${HOST}/orders/canonical` },
       );
-      const held = await bookSavedOrder(ctx.db, ctx.actor, grant, saved);
+      const held = await matchSavedOrder(ctx.db, ctx.actor, grant, {
+        ...saved,
+        dispute: dispute!,
+      });
       expect(held).toMatchObject({
         kind: "held",
         purchaseId: null,
-        reviewReasons: ["second_reading_differs"],
+        reviewReasons: ["readings_disagree"],
       });
       const [copy] = await q().select().from(sourceOrderObservation);
       expect(copy).toMatchObject({
         id: held.observationId,
         extraction: {
+          // Its amounts are in dispute, so not even a release can book them.
+          status: "unreadable",
           browserReviewHold: {
             aliases: expect.arrayContaining(
               saved.page.identifiers.aliases!.split(" "),
@@ -418,10 +435,7 @@ describe("an order page Capture sends", () => {
       });
       // A clean reading later does not book past the member.
       expect(
-        await bookSavedOrder(ctx.db, ctx.actor, grant, {
-          ...saved,
-          doubts: [],
-        }),
+        await matchSavedOrder(ctx.db, ctx.actor, grant, saved),
       ).toMatchObject({
         kind: "held",
         observationId: held.observationId,
@@ -448,20 +462,26 @@ describe("an order page Capture sends", () => {
       ],
       ["no items", { order: readingOf({ lines: [] }).order }, {}, "no_lines"],
       [
+        "no currency",
+        { order: readingOf({ currency: null }).order },
+        {},
+        "missing_currency",
+      ],
+      [
         "links for an order without items",
         { enrichOnly: true },
         {},
         "not_itemized",
       ],
     ])("records nothing for %s", async (_, over, clip, reason) => {
-      const { grant } = await browser();
+      const { home, grant } = await browser();
       const before = await written();
       expect(
-        await bookSavedOrder(
+        await matchSavedOrder(
           ctx.db,
           ctx.actor,
           grant,
-          await savedOf(over, clip),
+          await savedOf(home, over, clip),
         ),
       ).toMatchObject({
         kind: "unrecorded",
@@ -473,13 +493,14 @@ describe("an order page Capture sends", () => {
 
     it("adds links on a first unattended visit to a booked order, and no money", async () => {
       const { home, grant, photo } = await browser();
-      await bankPurchase(home, { orderId: ORDER });
-      await bookSavedOrder(ctx.db, ctx.actor, grant, await savedOf());
+      const known = await bankPurchase(home, { orderId: ORDER });
+      const { itemize } = await repairRun(home, known);
+      applied(await itemize());
       // Booked before Cubby remembered visits.
       await q().delete(browserOrderLocator);
-      const page = (await savedOf({}, rowWith(await photo()))).page;
+      const { page } = await savedOf(home, {}, rowWith(await photo()));
       const { order } = readingOf();
-      const saved = await savedOf({
+      const saved = await savedOf(home, {
         authority: "passive",
         page: {
           ...page,
@@ -496,16 +517,15 @@ describe("an order page Capture sends", () => {
         },
       });
       const before = await written();
-      const booked = await bookSavedOrder(ctx.db, ctx.actor, grant, saved);
-      expect(booked).toMatchObject({
+      const match = await matchSavedOrder(ctx.db, ctx.actor, grant, saved);
+      expect(match).toMatchObject({
         kind: "enrich",
-        stage: "updated",
         lines: [{ productUrl: `https://${HOST}/p/pine-mug` }, {}],
       });
       // Remembered with the links, so a failure in between tries again.
       expect(await q().$count(browserOrderLocator)).toBe(0);
       expect(
-        await enrichSavedOrder(ctx.db, ctx.actor, grant, booked, {
+        await enrichSavedOrder(ctx.db, ctx.actor, grant, match, {
           pageUrl: saved.page.finalUrl,
         }),
       ).toMatchObject({ linkedProductsCount: 0 });

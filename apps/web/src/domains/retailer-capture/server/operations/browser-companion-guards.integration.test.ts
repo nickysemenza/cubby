@@ -504,7 +504,11 @@ describe("Browser Companion guards", () => {
     await a.charge(10, "2026-02-01", "Synthetic shop");
     expect(
       await clipOrder(t.endpoint, a, { orderId: "SYN-1101", total: "10.00" }),
-    ).toMatchObject({ stage: expect.any(String), reviewReasons: [] });
+    ).toMatchObject({
+      stage: "itemized",
+      entity: { kind: "purchase" },
+      reviewReasons: [],
+    });
     expect(await purchasesFor(db, ["SYN-1101"])).toHaveLength(1);
 
     // SYN-1102 arrives before its bank charge (held as uncorroborated);
@@ -542,19 +546,32 @@ describe("Browser Companion guards", () => {
     for (const out of [uncorroborated, tender, unpriced, foreign])
       expect(out).toMatchObject({ stage: "needs_review", entity: null });
 
-    // No currency stated, or no lines: a preview only, nothing ingested.
+    // No currency stated, or no lines: no claim can be made of either, and
+    // nothing would be ingested if one was.
+    const unclaimed = async (out: BrowserClipOut, orderId: string) => {
+      expect(out.reviewReasons).toEqual(["invalid_claim"]);
+      const pageUrl = `https://${SHOP_HOST}/orders/${orderId}`;
+      const read = await printedReceiptReader({ pageUrl });
+      return t.endpoint.match(out.runShortcode, read!);
+    };
     const unstated = await clipOrder(t.endpoint, a, {
       orderId: "SYN-1106",
       total: "15.00",
       currency: "",
     });
-    expect(unstated.reviewReasons).toEqual(["missing_currency"]);
+    expect(await unclaimed(unstated, "SYN-1106")).toMatchObject({
+      kind: "unrecorded",
+      reviewReasons: ["missing_currency"],
+    });
     const empty = await clipOrder(t.endpoint, a, {
       orderId: "SYN-1107",
       total: "16.00",
       lines: false,
     });
-    expect(empty.reviewReasons).toEqual(["no_lines"]);
+    expect(await unclaimed(empty, "SYN-1107")).toMatchObject({
+      kind: "unrecorded",
+      reviewReasons: ["no_lines"],
+    });
     expect(await observationFor(db, "SYN-1106")).toBeNull();
     expect(await observationFor(db, "SYN-1107")).toBeNull();
 
@@ -1121,6 +1138,8 @@ describe("Browser Companion guards", () => {
         "another card",
         "SYN-1313",
         {
+          // The card is all that Cubby can tell apart, so the doubt is another.
+          warnings: ["Synthetic doubt"],
           payments: [
             {
               tender: "card",
@@ -1170,7 +1189,9 @@ describe("Browser Companion guards", () => {
       const { out } = await saveAgain(...again);
       expect(out).toMatchObject({
         stage: "needs_review",
-        reviewReasons: ["ambiguous_tender"],
+        reviewReasons: [
+          again[1]?.warnings ? "extraction_warnings" : "ambiguous_tender",
+        ],
       });
       expect(out.deduped).not.toBe(true);
     });
@@ -1891,6 +1912,7 @@ describe("Browser Companion guards", () => {
     const replayClip = await clipOrder(t.endpoint, a, order);
     expect(replayClip).toMatchObject({
       stage: firstClip.stage,
+      deduped: true,
       reviewReasons: [],
       entity: { kind: "purchase", shortcode: initialPurchase.shortcode },
     });
@@ -3020,7 +3042,19 @@ describe("Browser Companion guards", () => {
         compactText: "Your order Synthetic gadget Total $17.00",
       });
       expect(numberless.status).toBe(200);
-      expect(numberless.body).toMatchObject({ stage: "needs_review" });
+      // Without a number no claim passes the page check, so the Run keeps
+      // nothing. The matcher itself holds such an order.
+      expect(numberless.body).toMatchObject({
+        stage: "needs_review",
+        reviewReasons: ["not_printed"],
+      });
+      const read = await printedReceiptReader({ pageUrl });
+      expect(
+        await t.endpoint.match(
+          (numberless.body as BrowserClipOut).runShortcode,
+          read!,
+        ),
+      ).toMatchObject({ kind: "held" });
       const [held] = await repositoryQueries(db)
         .select({ extraction: sourceOrderObservation.extraction })
         .from(sourceOrderObservation)
@@ -3068,7 +3102,7 @@ describe("Browser Companion guards", () => {
       const { db, first: a } = t;
       await a.charge(18, "2026-02-01", "Synthetic shop");
       const pageUrl = `https://${SHOP_HOST}/account/orders/latest`;
-      extractedOverrides.set(pageUrl, {
+      const read: BrowserExtractedOrder = {
         ...mockOrder("", [
           {
             title: "Synthetic gadget",
@@ -3088,7 +3122,8 @@ describe("Browser Companion guards", () => {
         payments: [
           { tender: "card", label: "Card", amount: 18, cardLastFour: null },
         ],
-      });
+      };
+      extractedOverrides.set(pageUrl, read);
       const clip = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         pageUrl,
@@ -3098,6 +3133,15 @@ describe("Browser Companion guards", () => {
       expect(clip.body).toMatchObject({
         stage: "needs_review",
         entity: null,
+        reviewReasons: ["not_printed"],
+      });
+      expect(
+        await t.endpoint.match(
+          (clip.body as BrowserClipOut).runShortcode,
+          read,
+        ),
+      ).toMatchObject({
+        kind: "held",
         reviewReasons: ["missing_order_number"],
       });
       const [held] = await repositoryQueries(db)

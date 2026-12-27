@@ -20,6 +20,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   financialTransaction,
+  financialTransactionAllocation,
   purchase,
   run,
   sourceOrderObservation,
@@ -38,6 +39,7 @@ import {
   type Reading,
   readingOf,
   receiptMailFixture,
+  YES,
 } from "./itemize-purchase.fixtures";
 import { savedPageFixture } from "./saved-page.fixtures";
 
@@ -340,26 +342,142 @@ describe("itemizing a saved order page that names no purchase", () => {
     expect(await links()).toEqual([UNLINKED]);
   });
 
-  it("keeps an order whose one charge no purchase has yet", async () => {
-    const home = await household();
-    await seedBankTransaction(ctx.db, {
-      accountId: home.card.id,
-      kind: "purchase",
-      status: "posted",
-      amount: 2000n,
-      transactionDate: DAY,
-      postedDate: DAY,
-      merchant: home.vendor.name,
+  describe("whose one charge no purchase has yet", () => {
+    const freeCharge = (
+      home: Household,
+      over: Partial<Parameters<typeof seedBankTransaction>[1]> = {},
+    ) =>
+      seedBankTransaction(ctx.db, {
+        accountId: home.card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 2000n,
+        transactionDate: DAY,
+        postedDate: DAY,
+        merchant: home.vendor.name,
+        ...over,
+      });
+    const charges = async () =>
+      (
+        await q()
+          .select()
+          .from(financialTransaction)
+          .orderBy(financialTransaction.id)
+      ).map(({ updatedAt: _updatedAt, ...charge }) => charge);
+    const liveAllocations = () =>
+      q()
+        .select({
+          purchaseId: financialTransactionAllocation.purchaseId,
+          transactionId: financialTransactionAllocation.transactionId,
+          amountMinor: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(notDeleted(financialTransactionAllocation));
+    /** What a shipping notice leaves: the number, with no owner or money. */
+    const emptyPurchase = (home: Household) =>
+      insert(ctx.db, "purchase", {
+        vendorId: home.vendor.id,
+        orderId: ORDER,
+        vendorAccountId: null,
+        purchaserOverrideId: null,
+      });
+
+    it.each([
+      ["a purchase of its own", false],
+      ["the empty purchase that has its number", true],
+    ])("books it on %s, and one undo frees the charge", async (_, isKnown) => {
+      const home = await household();
+      const known = isKnown ? await emptyPurchase(home) : null;
+      const { id: transactionId } = await freeCharge(home);
+      const before = await money();
+      const bank = await charges();
+
+      const { itemize, finish } = await saved(home);
+      const { row, receiptRef } = await appliedTo(await itemize());
+      expect(before.purchases.map((entry) => entry.id)).toEqual(
+        isKnown ? [row.id] : [],
+      );
+      expect(row).toMatchObject({ orderId: ORDER, statedTotal: 2000n });
+      expect(await itemNames(row.id)).toEqual(ITEMS);
+      const joined = [
+        { purchaseId: row.id, transactionId, amountMinor: 2000n },
+      ];
+      expect(await liveAllocations()).toEqual(joined);
+      expect(await holds()).toEqual([]);
+      // Asked again, it writes neither the items nor the payment twice.
+      const booked = await evidence();
+      expect(await itemize()).toMatchObject({ receiptRef, replayed: true });
+      expect(await evidence()).toEqual(booked);
+      expect(await liveAllocations()).toEqual(joined);
+      await finish();
+
+      // The member is offered one change, which takes back both.
+      expect(await undoAll(home, row)).toEqual([receiptRef]);
+      expect(await livePurchases()).toBe(isKnown ? 1 : 0);
+      expect((await stateOf(row.id)).expenses).toEqual([]);
+      const undone = await money();
+      expect(undone.allocations).toEqual(before.allocations);
+      expect(
+        undone.purchases.filter((entry) => entry.id === known?.id),
+      ).toEqual(before.purchases);
+      expect(await charges()).toEqual(bank);
+
+      // Free or not, the charge never books the undone order by itself.
+      const again = await saved(home, { fingerprint: "b".repeat(64) });
+      expect(await again.itemize()).toMatchObject({ status: "refused" });
+      expect(await money()).toEqual(undone);
+      expect(await holds()).toEqual([
+        "Held because its itemization was undone.",
+      ]);
     });
-    const charge = () => q().select().from(financialTransaction);
-    const before = [await money(), await charge()];
-    const { itemize } = await saved(home);
-    expect(await itemize()).toMatchObject({
-      status: "refused",
-      detail: expect.stringContaining("Cubby kept the order"),
+
+    it("undoes nothing once the charge was taken off", async () => {
+      const home = await household();
+      await freeCharge(home);
+      const { itemize } = await saved(home);
+      const { row } = await appliedTo(await itemize());
+      await q()
+        .update(financialTransactionAllocation)
+        .set({ deletedAt: new Date() });
+      const before = [await evidence(), await links(), await charges()];
+      await expect(undoAll(home, row)).rejects.toThrow(
+        "changed after the itemization",
+      );
+      expect([await evidence(), await links(), await charges()]).toEqual(
+        before,
+      );
     });
-    expect([await money(), await charge()]).toEqual(before);
-    expect(await holds()).toHaveLength(1);
+
+    it.each<[string, (home: Household) => Promise<unknown>]>([
+      [
+        "has not posted",
+        (home) => freeCharge(home, { status: "pending", postedDate: null }),
+      ],
+      [
+        "is one of two that could be it",
+        async (home) => {
+          await freeCharge(home);
+          await freeCharge(home);
+        },
+      ],
+      ["is of another amount", (home) => freeCharge(home, { amount: 2100n })],
+      [
+        "is another store's",
+        (home) => freeCharge(home, { merchant: "Other synthetic store" }),
+      ],
+    ])("keeps it when that charge %s", async (_, charge) => {
+      const home = await household();
+      await emptyPurchase(home);
+      await charge(home);
+      const before = [await money(), await charges()];
+      const { itemize } = await saved(home);
+      expect(await itemize()).toMatchObject({
+        status: "refused",
+        detail: expect.stringContaining("Cubby kept the order"),
+      });
+      expect([await money(), await charges()]).toEqual(before);
+      expect(await holds()).toHaveLength(1);
+    });
   });
 
   it.each<[string, { amount?: number }, Options, string]>([
@@ -369,6 +487,12 @@ describe("itemizing a saved order page that names no purchase", () => {
       {},
       { reading: { total: 21 } },
       "readings_disagree",
+    ],
+    [
+      "the second reader says that some was cancelled",
+      {},
+      { reading: { answers: { ...YES, stands: "no" } } },
+      "order_unclear",
     ],
     [
       "the page was cut",

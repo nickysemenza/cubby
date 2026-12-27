@@ -97,6 +97,7 @@ import {
 import { ClipRefusal } from "../policy/clip-refusal";
 import {
   checkAnswers,
+  checkPrintedOrder,
   checkReceiptMail,
   checkReadingsAgree,
   checkSameItems,
@@ -146,9 +147,9 @@ import {
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
 import {
-  bookSavedOrder,
   enrichSavedOrder,
-  type BookedOrder,
+  matchSavedOrder,
+  type MatchedOrder,
   type SavingBrowser,
 } from "./book-saved-order";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
@@ -1013,7 +1014,7 @@ type SavedWrite = {
   result: ItemizePurchaseResult;
   /** What may still get the links and photos of its page. */
   links?: {
-    booked: BookedOrder;
+    booked: MatchedOrder;
     browser: SavingBrowser;
     pageUrl: string;
     isAsked: boolean;
@@ -1040,12 +1041,11 @@ async function writeSavedOrder(
     refuse("page_unusable", "The stored page changed while it was read.");
   // The second reader alone cites which link and photo belong to a line.
   const { read } = asPrinted(request.order, reading.order, facts, false);
-  const booked = await bookSavedOrder(tx, actor, browser, {
+  const booked = await matchSavedOrder(tx, actor, browser, {
     ...saved,
     page,
     order: read,
-    doubts: [],
-    match: { runId: dispatch.runId },
+    runId: dispatch.runId,
   }).catch(refuseClip);
   const { kind, reviewReasons, purchaseShortcode } = booked;
   const isAsked = saved.enrichOnly && saved.authority === "member";
@@ -1086,6 +1086,7 @@ async function writeSavedOrder(
       id: purchaseId,
       created: booked.created,
       orderLink: booked.orderLink,
+      charge: booked.charge,
     },
   );
   return { result, links };
@@ -1100,8 +1101,8 @@ function refuseClip(error: unknown): never {
   throw error;
 }
 
-/** Keep an order that was refused as evidence for its member. Only what the
- * page prints is kept, and no money moves. */
+/** Keep an order that was refused as evidence for its member. It has to be the
+ * page's, is held as disputed whatever that finds, and no money moves. */
 async function holdSavedOrder(
   tx: Database,
   actor: ActorContext,
@@ -1119,19 +1120,19 @@ async function holdSavedOrder(
   const { page } = await read();
   const { order } = request;
   try {
-    // Whatever made the order doubtful, its values have to be the page's.
-    checkStoredPage(
-      { ...page, truncated: false },
-      {
-        ...order,
-        answers: { isReceipt: "yes", stands: "yes", listsEveryItem: "yes" },
-      },
-    );
-    const { kind } = await bookSavedOrder(tx, actor, browser, {
+    if (
+      page.challenge.detected ||
+      page.incomplete ||
+      page.kind === "order_list"
+    )
+      return false;
+    checkPrintedOrder(page, order);
+    const { kind } = await matchSavedOrder(tx, actor, browser, {
       ...saved,
       page,
       order: claimAsExtraction(order),
-      doubts: [reason],
+      dispute: reason,
+      runId: dispatch.runId,
     }).catch(refuseClip);
     return kind === "held";
   } catch (error) {
@@ -1351,6 +1352,28 @@ const bookingAuthority = (
 ): BookingAuthority =>
   isUnattended(run) ? "scheduled" : matched ? "passive" : "member";
 
+type MatchedPurchase = { id: PurchaseId } & Pick<
+  MatchedOrder,
+  "created" | "orderLink" | "charge"
+>;
+
+function bookingReceipt(
+  matched: MatchedPurchase | undefined,
+  questions: NonNullable<
+    Parameters<typeof recordItemization>[2]["closedQuestions"]
+  >,
+) {
+  return {
+    createdPurchase: matched?.created,
+    orderLink: matched?.orderLink,
+    addedAllocationId: matched?.charge?.allocationId,
+    closedQuestions: [
+      ...(matched?.charge?.closedQuestions ?? []),
+      ...questions,
+    ],
+  };
+}
+
 async function writeItemization(
   tx: Database,
   actor: ActorContext,
@@ -1369,7 +1392,7 @@ async function writeItemization(
     settle: typeof settleOrderEvidence;
   },
   /** What settlement found for a page that names no Purchase. */
-  matched?: { id: PurchaseId } & Pick<BookedOrder, "created" | "orderLink">,
+  matched?: MatchedPurchase,
 ): Promise<ItemizePurchaseResult> {
   const checked = await checkRequest(
     tx,
@@ -1635,7 +1658,6 @@ async function writeItemization(
       "needs_member",
       "Booking this would change how the purchase is shared between people.",
     );
-  const { created: createdPurchase, orderLink } = matched ?? {};
   const receipt = await recordItemization(tx, actor, {
     runId: dispatch.runId,
     requestKey: request.requestKey,
@@ -1653,7 +1675,7 @@ async function writeItemization(
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
     heldCopies: settled,
-    closedQuestions: await closedQuestions(),
+    ...bookingReceipt(matched, await closedQuestions()),
     closedReviews: await closeOrderSourceReviews(tx, target.id, {
       externalKey: observation.sourceExternalKey,
       checksum: observation.checksum,
@@ -1662,8 +1684,6 @@ async function writeItemization(
     before: parts?.before ?? before,
     after,
     joined: parts?.joined ?? null,
-    createdPurchase,
-    orderLink,
   });
   if (!receipt)
     return refuse(

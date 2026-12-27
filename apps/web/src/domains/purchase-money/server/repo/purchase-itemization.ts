@@ -380,6 +380,8 @@ const receiptSchema = z.object({
   observationWasLinked: z.boolean(),
   /** The Purchase was made for this order, so an undo removes it again. */
   createdPurchase: z.literal(true).optional(),
+  /** A free charge attached by this booking, before the itemization. */
+  addedAllocationId: z.string().optional(),
   /** How it changed the order's saved link. `undoRepairWrite` puts it back. */
   orderLink: browserRepairUndoRecord
     .pick({ vendorId: true, orderKey: true, before: true, after: true })
@@ -855,7 +857,10 @@ export async function recordItemization(
     Partial<
       Pick<
         ItemizationReceipt,
-        "closedQuestions" | "createdPurchase" | "orderLink"
+        | "closedQuestions"
+        | "createdPurchase"
+        | "orderLink"
+        | "addedAllocationId"
       >
     > & {
       purchaseId: PurchaseId;
@@ -873,6 +878,14 @@ export async function recordItemization(
     ...input.heldCopies,
     ...(await settleUndoneReadings(tx, purchaseId, input.observationId)),
   ];
+  if (
+    input.addedAllocationId &&
+    (input.joined ||
+      prior.expenses.length ||
+      prior.allocations.length !== 1 ||
+      prior.allocations[0]?.id !== input.addedAllocationId)
+  )
+    return null;
   const before = withParts(prior);
   const created = new Set(input.createdExpenseIds);
   const kept = new Set(after.expenses.map((line) => line.id));
@@ -957,7 +970,10 @@ export async function recordItemization(
             },
           ];
     }),
-    beforeDigest: restorableDigest(prior, retired),
+    beforeDigest: restorableDigest(
+      input.addedAllocationId ? unpaid(prior) : prior,
+      retired,
+    ),
     afterDigest: digestValue(after),
   };
   await repositoryQueries(tx)
@@ -975,7 +991,12 @@ export async function recordItemization(
     entityKind: "purchase",
     entityId: purchaseId,
     action: "update",
-    changes: { itemized: { from: null, to: receipt.receiptRef } },
+    changes: {
+      itemized: { from: null, to: receipt.receiptRef },
+      ...(receipt.addedAllocationId && {
+        allocationAdded: { from: null, to: receipt.addedAllocationId },
+      }),
+    },
   });
   return receipt;
 }
@@ -1229,6 +1250,12 @@ export async function undoPurchaseItemization(
       }));
       await restoreSettlementAllocations(tx, { updates }, actor);
     }
+    if (receipt.addedAllocationId)
+      await restoreSettlementAllocations(
+        tx,
+        { removeAllocationIds: [receipt.addedAllocationId] },
+        actor,
+      );
     if (receipt.retiredAttributionIds.length)
       await q
         .update(expenseAttribution)
@@ -1380,6 +1407,9 @@ export async function undoPurchaseItemization(
       entityId: purchaseId,
       action: "update",
       changes: {
+        ...(receipt.addedAllocationId && {
+          allocationAdded: { from: receipt.addedAllocationId, to: null },
+        }),
         itemizationUndone: { from: receipt.receiptRef, to: null },
         ...(receipt.createdPurchase && {
           deletedAt: { from: null, to: now.toISOString() },

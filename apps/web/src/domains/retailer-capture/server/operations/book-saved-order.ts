@@ -1,6 +1,5 @@
 import {
   normalizeBrowserDomain,
-  type BrowserClipOut,
   type BrowserEnrichmentOutcome,
   type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
@@ -10,10 +9,13 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type ImageShortcode,
+  type PurchaseId,
   type PurchaseShortcode,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { browserHoldDetail } from "@cubby/schemas/purchase-import";
+import type { ItemizationRefusal } from "@cubby/schemas/purchase-itemization";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -75,7 +77,11 @@ import {
 import { recordProductEvidence } from "../repo/product-evidence";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
-import { readPurchaseStates } from "../repo/purchase-state";
+import { soleCharge } from "../repo/recorded-payments";
+import {
+  attachSettledCharge,
+  type SavedOrderCharge,
+} from "../repo/saved-order-charge";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import { findOpenHold } from "./answered-holds";
@@ -114,31 +120,30 @@ export type SavedOrder = {
   /** What verification established. Citations name the ids of
    * `savedOrderEvidence(page)`, which bind each line's link and photo. */
   order: BrowserExtractedOrder;
-  /** What verification left open. Any of it holds the order for its member. */
-  doubts: readonly string[];
+  /** Why verification refused the order. It is then held without its amounts,
+   * and never matched. */
+  dispute?: ItemizationRefusal;
   /** The member asked for links and photos alone. */
   enrichOnly?: boolean;
-  /** Only find the Purchase it settles on, for a caller that books it itself.
-   * An order without one gets an empty Purchase in the caller's transaction. */
-  match?: { runId: RunId };
+  /** Whose write an empty Purchase is, where the order has none yet. */
+  runId: RunId;
 };
 
 type OrderMemory = Parameters<typeof recordOrderMemory>[2];
 
-export type BookedOrder = {
+export type MatchedOrder = {
   /**
    * `unrecorded`: nothing was written, as the page is not one order of a known
    * store. `held`: the evidence waits for its member and moved no money.
    * `repeated`: Cubby had all of it. `enrich`: itemized before, so only its
-   * links and photos remain for {@link enrichSavedOrder}. `matched`: it would
-   * settle on this Purchase and is not booked yet.
+   * links and photos remain for {@link enrichSavedOrder}. `matched`: it settles
+   * on this Purchase, which its caller has yet to itemize.
    */
-  kind: "unrecorded" | "held" | "booked" | "matched" | "repeated" | "enrich";
-  /** The evidence this call recorded, which an undo has to answer for. */
+  kind: "unrecorded" | "held" | "matched" | "repeated" | "enrich";
+  /** The evidence that is held. */
   observationId: string | null;
   purchaseId: string | null;
   purchaseShortcode: PurchaseShortcode | null;
-  stage: BrowserClipOut["stage"];
   reviewReasons: string[];
   vendor: ClipStoreVendor | null;
   lines: BrowserLineEvidence[];
@@ -149,6 +154,9 @@ export type BookedOrder = {
   orderLink?: Awaited<ReturnType<typeof linkBookedOrder>>;
   /** A `matched` Purchase that was made just now for this order. */
   created?: true;
+  /** The charge that joined a `matched` Purchase just now, for its caller to
+   * keep with the receipt of the booking. */
+  charge?: SavedOrderCharge;
 };
 
 const REFUSED = {
@@ -239,48 +247,22 @@ async function tryOut<T>(
 const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
   lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
-async function purchaseOutcome(
-  db: Database,
-  member: CaptureMember,
-  purchaseId: string | null,
-  needsReview: boolean,
-): Promise<Pick<BookedOrder, "stage" | "purchaseShortcode">> {
-  if (!purchaseId)
-    return {
-      stage: needsReview ? "needs_review" : "captured",
-      purchaseShortcode: null,
-    };
-  const [row] = await repositoryQueries(db)
-    .select({ shortcode: purchase.shortcode })
-    .from(purchase)
-    .where(eq(purchase.id, parseEntityId("purchase", purchaseId)));
-  const state = (await readPurchaseStates(db, [purchaseId], member)).get(
-    purchaseId,
-  )!;
-  return {
-    stage: needsReview ? "needs_review" : state.stage,
-    purchaseShortcode: row
-      ? parseShortcodeFor("purchase", row.shortcode)
-      : null,
-  };
-}
-
 /**
- * Book one verified order from a saved page that names no Purchase: settle it,
- * or keep it as held evidence. The caller verified the claim against this very
- * page first, with a reader that never saw it. Here only the page's identity,
- * the arithmetic and the ledger decide, and no model is asked.
+ * Find the Purchase that an order from a saved page settles on, or keep the
+ * order as held evidence. It never books: only `itemizePurchase` does, on the
+ * match, which an empty Purchase already has its one final charge for. Here the
+ * page's identity, the arithmetic and the ledger decide, and no model is asked.
  *
  * It joins the caller's transaction and money lock, or opens its own. Refusals
  * that follow a write throw, so the caller has to roll back. Photos and links
  * need {@link enrichSavedOrder} after the commit.
  */
-export async function bookSavedOrder(
+export async function matchSavedOrder(
   db: Database,
   actor: ActorContext,
   grant: SavingBrowser,
   saved: SavedOrder,
-): Promise<BookedOrder> {
+): Promise<MatchedOrder> {
   return withMoneyLock(db, async (tx) => {
     await fenceGrant(tx, grant);
     const { member } = grant;
@@ -297,12 +279,11 @@ export async function bookSavedOrder(
       observationId: null,
       purchaseId: null,
       purchaseShortcode: null,
-      stage: "needs_review",
       vendor: null,
       lines: [],
       memory: null,
-    } satisfies Partial<BookedOrder>;
-    const unrecorded = (...reviewReasons: string[]): BookedOrder => ({
+    } satisfies Partial<MatchedOrder>;
+    const unrecorded = (...reviewReasons: string[]): MatchedOrder => ({
       ...answer,
       kind: "unrecorded",
       reviewReasons,
@@ -339,6 +320,10 @@ export async function bookSavedOrder(
       savedOrderEvidence(page),
       host,
     );
+    const open = [
+      ...identity.conflicts,
+      ...(saved.dispute ? [saved.dispute] : []),
+    ];
     const conservation = conservationRefusal(order);
     const doubts = savedOrderDoubts(order, {
       conservation,
@@ -351,7 +336,7 @@ export async function bookSavedOrder(
           orderedAt: order.orderedAt,
           total: order.total,
         })),
-      open: [...identity.conflicts, ...saved.doubts],
+      open,
     });
     const aliases = [
       ...new Set([
@@ -386,7 +371,7 @@ export async function bookSavedOrder(
     // only the member's explicit release books it.
     const stayHeld = async (
       hold: (typeof opened.holds)[number],
-    ): Promise<BookedOrder> => {
+    ): Promise<MatchedOrder> => {
       const found = enrichOnly
         ? doubts.filter((doubt) => doubt === "refund_present")
         : // With other reasons its member could not lift an undo's hold.
@@ -429,7 +414,7 @@ export async function bookSavedOrder(
         recordedFingerprint: known.fingerprint,
         existing,
         extracted: order,
-        doubts: [...identity.conflicts, ...saved.doubts],
+        doubts: open,
         conservation,
         hasEnrichmentData: hasBoundAssets(lines),
       })
@@ -437,7 +422,6 @@ export async function bookSavedOrder(
       return {
         ...ofExisting,
         kind: "enrich",
-        stage: "updated",
         memory: memory(ofExisting.purchaseId),
       };
     if (
@@ -450,7 +434,7 @@ export async function bookSavedOrder(
       (await isRecordedInFull(tx, existing, order))
     ) {
       await recordOrderMemory(tx, member, memory(existing.id));
-      return { ...ofExisting, kind: "repeated", stage: existing.state.stage };
+      return { ...ofExisting, kind: "repeated" };
     }
     if (opened.holds[0]) return stayHeld(opened.holds[0]);
 
@@ -459,11 +443,8 @@ export async function bookSavedOrder(
       accounts[0] ?? (await openVendorAccount(tx, actor, member, vendor));
     if (!account) return unrecorded("vendor_unknown");
     const binding = toBinding(member, account);
-    const settle = async (
-      tx: Database,
-      doubts: string[],
-    ): Promise<BookedOrder> => {
-      const out = await ingestRetailerCapture(
+    const capture = async (tx: Database, reviewReasons: string[]) => {
+      const { items } = await ingestRetailerCapture(
         tx,
         actor,
         member.ledgerPartyId,
@@ -479,66 +460,63 @@ export async function bookSavedOrder(
           // the app's bearer token, and is still the extension's.
           route: "browser_capture",
           // With every alias, a later clip from any of its addresses finds it.
-          ...(doubts.length && {
+          ...(reviewReasons.length && {
             reviewHold: {
-              detail: browserHoldDetail(doubts),
+              detail: browserHoldDetail(reviewReasons),
               aliases,
-              unverified: saved.doubts.length > 0,
+              unverified: saved.dispute !== undefined,
             },
           }),
         },
       );
-      const item = out.items[0]!;
-      let purchaseId: string | null = null;
-      let reviewReasons = doubts;
-      if (!doubts.length && item.extractionStatus !== "ok")
-        reviewReasons = [item.extractionReason ?? "needs_review"];
-      else if (!doubts.length) {
-        const settled = await settleCapturedReceipt(tx, actor, {
+      return items[0]!;
+    };
+    const hold = async (reviewReasons: string[]): Promise<MatchedOrder> => {
+      const { status, observationId } = await capture(tx, reviewReasons);
+      if (status === "ingested") await recordGrantCapture(tx, grant.grantId);
+      await recordOrderMemory(tx, member, memory(null));
+      return { ...answer, kind: "held", observationId, reviewReasons, vendor };
+    };
+    if (doubts.length) return hold(doubts);
+
+    // Settlement matches only by writing, so what it would do is tried out.
+    const tried = await tryOut<
+      | { refused: string }
+      | {
+          purchaseId: PurchaseId;
+          charge: Awaited<ReturnType<typeof soleCharge>>;
+        }
+    >(tx, async (savepoint) => {
+      const item = await capture(savepoint, []);
+      if (item.extractionStatus !== "ok")
+        return { refused: item.extractionReason ?? "needs_review" };
+      const { status, purchaseId } = await settleCapturedReceipt(
+        savepoint,
+        actor,
+        {
           vendorId: binding.vendorId,
           vendorAccountId: binding.vendorAccountId,
           ledgerPartyId: member.ledgerPartyId,
           orderId: order.orderId ?? "",
           externalKey: item.externalKey,
           checksum: item.checksum,
-        });
-        purchaseId = settled.purchaseId;
-        // Settlement that did not settle is a review outcome, never `captured`.
-        if (settled.status !== "settled")
-          reviewReasons = [
-            settled.status === "items_removed"
-              ? settled.status
-              : `settlement_${settled.status}`,
-          ];
-      }
-      if (item.status === "ingested")
-        await recordGrantCapture(tx, grant.grantId);
-      await recordOrderMemory(tx, member, memory(purchaseId));
-      return {
-        ...answer,
-        ...(await purchaseOutcome(
-          tx,
-          member,
+        },
+      );
+      if (status === "settled" && purchaseId)
+        return {
           purchaseId,
-          reviewReasons.length > 0,
-        )),
-        kind: reviewReasons.length ? "held" : "booked",
-        observationId: item.observationId,
-        purchaseId,
-        reviewReasons,
-        vendor,
-        lines,
+          charge: await soleCharge(savepoint, purchaseId, member.ledgerPartyId),
+        };
+      return {
+        refused: status === "items_removed" ? status : `settlement_${status}`,
       };
-    };
-    if (!saved.match || doubts.length) return settle(tx, doubts);
-
-    const tried = await tryOut(tx, (savepoint) => settle(savepoint, []));
-    if (tried.kind !== "booked") return settle(tx, tried.reviewReasons);
+    });
+    if ("refused" in tried) return hold([tried.refused]);
     // One that settlement made for the trial is gone again.
     const [settledOn] = await repositoryQueries(tx)
       .select({ id: purchase.id, shortcode: purchase.shortcode })
       .from(purchase)
-      .where(eq(purchase.id, parseEntityId("purchase", tried.purchaseId!)));
+      .where(eq(purchase.id, tried.purchaseId));
     const [target] = settledOn
       ? [settledOn]
       : await createPurchaseEventRecords(
@@ -554,19 +532,32 @@ export async function bookSavedOrder(
                 order.lines.length === 1
                   ? order.lines[0]!.title.slice(0, 200)
                   : vendor.vendorName,
-              runId: saved.match.runId,
+              runId: saved.runId,
             },
           ],
           actor,
         );
+    // Undoing an itemization cannot take back a payment that it brought. So the
+    // charge the trial chose joins first, with an undo of its own.
+    const charge =
+      tried.charge && order.total !== null
+        ? await attachSettledCharge(
+            tx,
+            actor,
+            target.id,
+            tried.charge,
+            moneyToMinor(order.total),
+          )
+        : null;
+    await recordGrantCapture(tx, grant.grantId);
     return {
       ...ofExisting,
       kind: "matched",
       purchaseId: target.id,
       purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-      stage: "captured",
       orderLink: await linkBookedOrder(tx, member, memory(target.id)),
       ...(!settledOn && { created: true }),
+      ...(charge && { charge }),
     };
   });
 }
@@ -581,7 +572,7 @@ export async function enrichSavedOrder(
   db: Database,
   actor: ActorContext,
   grant: SavingBrowser,
-  { kind, purchaseShortcode, vendor, lines, memory }: BookedOrder,
+  { kind, purchaseShortcode, vendor, lines, memory }: MatchedOrder,
   {
     pageUrl,
     linkUnlinkedProducts = false,
