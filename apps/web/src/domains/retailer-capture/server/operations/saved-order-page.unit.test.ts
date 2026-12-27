@@ -232,6 +232,32 @@ describe("an order clip as a stored page", () => {
     ).toBeUndefined();
   });
 
+  it("keeps a bundle's sole named link off the included item", async () => {
+    const page = await savedOrderPage(clip());
+    const href = `https://${HOST}/box`;
+    const table = {
+      rows: [["Mug set Synthetic mug", "BOX-101", "$10"]],
+      rowAssets: [{ row: 0, linkRefs: ["l1"] }],
+    };
+    const doc = savedOrderEvidence(
+      {
+        ...page,
+        tables: [table],
+        links: [{ ref: "l1", label: "Mug set", href, kind: "other" }],
+        images: [],
+      },
+      true,
+    );
+    const item = { ...line(["b1"], "l1", ""), sku: "BOX-101" };
+    const { lineLinks } = resolveEvidenceBindings(
+      { ...order, lines: [{ ...item, title: "Mug set" }, item] },
+      doc,
+      HOST,
+    );
+    expect(lineLinks.get(0)).toEqual({ productUrl: href, sku: "BOX-101" });
+    expect(lineLinks.has(1)).toBe(false);
+  });
+
   it("gives a reader rows whose citations bind to their own link and photo", async () => {
     const page = await savedOrderPage(clip());
     expect(page.text).toContain("Total $20.00");

@@ -271,9 +271,23 @@ export function savedOrderEvidence(
       images.some(({ ref }) => !/^i[0-9]+$/u.test(ref))
     )
       return undefined;
+    const labels = new Map(links.map(({ ref, label }) => [ref, label.trim()]));
     for (const { rows, rowAssets } of tables) {
       for (const { row, linkRefs: refs, imageRef } of rowAssets ?? []) {
-        const words = rows[row]?.join(" ").trim();
+        const cells = rows[row];
+        if (!cells?.length) continue;
+        // A linked bundle name can share its cell with a list of contents.
+        // Cite the anchor itself and its sibling cells. Both readers still
+        // see the complete table, including the description after the link.
+        const label =
+          refs.length === 1 && !imageRef ? labels.get(refs[0]!) : undefined;
+        const words = (
+          label && cells[0]!.startsWith(label + " ")
+            ? [label, ...cells.slice(1)]
+            : cells
+        )
+          .join(" ")
+          .trim();
         if (!words || words.length > 600 || blocks.length >= 160) continue;
         const assets = refs.filter((ref) => linkRefs.has(ref));
         if (imageRef && imageRefs.has(imageRef)) assets.push(imageRef);
