@@ -1,14 +1,18 @@
+import { isEqual, pickBy } from "es-toolkit";
+
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import type { PurchaseState } from "../repo/purchase-state";
 import {
+  bookedLineTitle,
   type ConservationRefusal,
   isAnsweredByRecord,
   lacksOnlyPaidAmount,
   settlementDoubts,
   tenderClean,
 } from "./ai-receipt-extraction";
+import { foldTitle } from "./order-item-evidence";
 
 /** Whether two printed order numbers name one order. */
 export const sameOrder = (left: string, right: string) =>
@@ -44,7 +48,8 @@ type RecordedOrder = {
 };
 
 /** Whether the page leaves open only what an itemized Purchase of the same
- * order and total may answer, so there may be nothing to review. */
+ * order and total may answer, so there may be nothing to review. A page seen
+ * before may since print other lines: {@link printsSameLines} still decides. */
 export const addsNothingTo = <T extends RecordedOrder>(
   existing: T | null,
   order: BrowserExtractedOrder,
@@ -61,6 +66,57 @@ export const addsNothingTo = <T extends RecordedOrder>(
   existing.totalMinor === BigInt(centsOf(order.total)) &&
   (isAnsweredByRecord(doubts) || (previouslySeen && !doubts.length)) &&
   lacksOnlyPaidAmount(order);
+
+type RecordedLine = {
+  title: string;
+  amount: number | null;
+  lineKind: string;
+  quantity?: number | null | undefined;
+};
+
+/** What each kind of charge comes to, however it is worded or split. */
+function chargeTotals(charges: readonly { kind: string; amount: number }[]) {
+  const totals: Record<string, number> = {};
+  for (const { kind, amount } of charges)
+    totals[kind] = (totals[kind] ?? 0) + centsOf(amount);
+  return pickBy(totals, (total) => total !== 0);
+}
+
+/**
+ * Whether the page prints the lines of a recorded receipt: the same items by
+ * whole title, count and amount, and the same charges by kind. A revision can
+ * change any of these and keep the total. A count nobody recorded agrees.
+ */
+export function printsSameLines(
+  order: Pick<BrowserExtractedOrder, "lines" | "charges">,
+  recorded: readonly RecordedLine[],
+): boolean {
+  const isItem = ({ lineKind }: RecordedLine) =>
+    lineKind === "principal" || lineKind === "unclassified";
+  const items = recorded.filter(isItem);
+  const charges = recorded
+    .filter((line) => !isItem(line))
+    .map(({ lineKind, amount }) => ({ kind: lineKind, amount: amount ?? 0 }));
+  return (
+    isEqual(chargeTotals(order.charges), chargeTotals(charges)) &&
+    order.lines.length === items.length &&
+    order.lines.every((line) => {
+      const { title, amount } = line;
+      const count = line.quantity || 1;
+      // A measure is booked in the title only if both readings gave its unit.
+      const titles = [title, bookedLineTitle(line)].map(foldTitle);
+      const at = items.findIndex(
+        (item) =>
+          titles.includes(foldTitle(item.title)) &&
+          amount !== null &&
+          item.amount !== null &&
+          centsOf(amount) === centsOf(item.amount) &&
+          (item.quantity ?? count) === count,
+      );
+      return at >= 0 && items.splice(at, 1).length === 1;
+    })
+  );
+}
 
 const needsEnrichment = (state: PurchaseState) =>
   state.itemized &&

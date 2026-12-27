@@ -6,6 +6,7 @@ import type { PurchaseState } from "../repo/purchase-state";
 import {
   addsNothingTo,
   canFirstVisitEnrich,
+  printsSameLines,
   savedOrderDoubts,
 } from "./order-clip-route";
 
@@ -179,6 +180,94 @@ describe("a page that adds nothing to its Purchase", () => {
     ["a page conflict", { doubts: ["page_conflict_cue"] }],
   ])("still counts %s", (_, over) => {
     expect(adds(over)).toBe(true);
+  });
+});
+
+describe("a page's lines beside a recorded receipt's", () => {
+  const [widget] = order.lines;
+  const item = {
+    title: "Synthetic widget",
+    amount: 10,
+    lineKind: "principal",
+    quantity: 1 as number | null,
+  };
+  const charge = (lineKind: string, amount: number) => ({
+    title: "Synthetic charge",
+    amount,
+    lineKind,
+  });
+  const tax = charge("tax", 2.5);
+  type Row = [
+    string,
+    Partial<Pick<BrowserExtractedOrder, "lines" | "charges">>,
+    Parameters<typeof printsSameLines>[1],
+  ];
+
+  it.each<Row>([
+    ["the same lines", {}, [item, tax]],
+    [
+      "a title in other case, spacing and punctuation",
+      { lines: [{ ...widget!, title: " SYNTHETIC  widget. " }] },
+      [item, tax],
+    ],
+    [
+      "no count for one item",
+      { lines: [{ ...widget!, quantity: null }] },
+      [item, tax],
+    ],
+    [
+      "a count that nobody recorded",
+      { lines: [{ ...widget!, quantity: 2 }] },
+      [{ ...item, quantity: null }, tax],
+    ],
+    [
+      "a measure that is booked in the title",
+      { lines: [{ ...widget!, quantity: 1.5, unit: "lb" }] },
+      [{ ...item, title: "Synthetic widget (1.5 lb)", quantity: 1.5 }, tax],
+    ],
+    [
+      "one kind of charge in parts, and one of nothing",
+      {
+        charges: [
+          { kind: "tax", label: "State tax", amount: 2 },
+          { kind: "tax", label: "City tax", amount: 0.5 },
+          { kind: "shipping", label: "Shipping", amount: 0 },
+        ],
+      },
+      [item, tax],
+    ],
+  ])("finds %s the same", (_, read, recorded) => {
+    expect(printsSameLines({ ...order, ...read }, recorded)).toBe(true);
+  });
+
+  it.each<Row>([
+    [
+      "another count at one price",
+      { lines: [{ ...widget!, quantity: 2 }] },
+      [item, tax],
+    ],
+    [
+      "shipping instead of tax",
+      { charges: [{ kind: "shipping", label: "Shipping", amount: 2.5 }] },
+      [item, tax],
+    ],
+    [
+      "a title that goes on",
+      { lines: [{ ...widget!, title: "Synthetic widget, refurbished" }] },
+      [item, tax],
+    ],
+    ["another amount", { lines: [{ ...widget!, amount: 9 }] }, [item, tax]],
+    ["one item more", { lines: [widget!, widget!] }, [item, tax]],
+    ["one item less", {}, [item, item, tax]],
+    [
+      "two counts that changed places",
+      {
+        lines: [{ ...widget!, title: "Synthetic gear", quantity: 2 }, widget!],
+      },
+      [{ ...item, title: "Synthetic gear" }, { ...item, quantity: 2 }, tax],
+    ],
+  ])("finds %s different", (_, read, recorded) => {
+    expect(printsSameLines({ ...order, ...read }, recorded)).toBe(false);
   });
 });
 

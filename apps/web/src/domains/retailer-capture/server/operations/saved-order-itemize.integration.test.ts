@@ -31,11 +31,13 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 
+import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { coverReceipt } from "../repo/cover-receipt";
 import * as orderMemory from "../repo/order-memory";
 import { readUndoableWrites, recordRepairWrite } from "../repo/repair-writes";
 import { itemizePurchase, type OrderReader } from "./itemize-purchase";
 import {
+  type Claim,
   claim,
   DAY,
   type Household,
@@ -946,6 +948,103 @@ describe("itemizing a saved order page that names no purchase", () => {
     });
     await appliedTo(await asked.itemize({ purchaseShortcode }));
     expect(await itemNames(known.id)).toEqual(ITEMS);
+  });
+
+  describe("seen again after it was booked", () => {
+    const TAXED = pageText("22.00").replace("Grand", "Sales tax $2.00\nGrand");
+    const taxed: Claim = {
+      ...claim,
+      total: 22,
+      charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+      payments: [{ ...claim.payments[0]!, amount: 22 }],
+    };
+    const revisited = `v3:${"b".repeat(64)}`;
+    /** Both readers read the page alike. */
+    const visit = async (
+      home: Household,
+      mark: string,
+      order: Claim,
+      page: Partial<BrowserCommandObservation>,
+    ) => {
+      const { itemize, finish } = await saved(home, {
+        fingerprint: mark.repeat(64),
+        page,
+        reading: claimAsExtraction(order),
+      });
+      const result = await itemize({ order });
+      await finish();
+      return result;
+    };
+    async function booked() {
+      const home = await household();
+      const known = await bankPurchase(home, { orderId: ORDER, amount: 22 });
+      await appliedTo(await visit(home, "a", taxed, { text: TAXED }));
+      return { home, known, before: await money() };
+    }
+    const unpaid = (text: string) => text.split("\nPayment method")[0]!;
+    const NO_PAYMENT: Partial<Claim> = { payments: [], tender: "not_printed" };
+
+    it.each<[string, Partial<Claim>, Partial<BrowserCommandObservation>]>([
+      [
+        "at another address, with other spacing",
+        {},
+        {
+          finalUrl: `https://${HOST}/orders/view/${ORDER}`,
+          text: TAXED.replaceAll("\n", "\n\n  "),
+        },
+      ],
+      [
+        "with its tax in other words",
+        { charges: [{ ...taxed.charges[0]!, label: "State tax" }] },
+        { text: TAXED.replace("Sales tax", "State tax") },
+      ],
+      ["without its payment", NO_PAYMENT, { text: unpaid(TAXED) }],
+    ])("adds nothing %s", async (_, change, page) => {
+      const { home, known, before } = await booked();
+      expect(
+        await visit(home, "b", { ...taxed, ...change }, page),
+      ).toMatchObject({ status: "refused", reason: "already_itemized" });
+      expect(await money()).toEqual(before);
+      expect(await holds()).toEqual([]);
+      expect(await links()).toEqual([
+        { ...linkTo(known.id), fingerprint: revisited },
+      ]);
+    });
+
+    const recounted = {
+      lines: [claim.lines[0]!, { ...claim.lines[1]!, quantity: 2 }],
+    };
+    const RECOUNTED = TAXED.replace("Qty: 1", "Qty: 2");
+    it.each<[string, Partial<Claim>, string]>([
+      ["another count at the same price", recounted, RECOUNTED],
+      [
+        "shipping instead of tax at the same total",
+        { charges: [{ kind: "shipping", label: "Shipping", amount: 2 }] },
+        TAXED.replace("Sales tax", "Shipping"),
+      ],
+      [
+        "another count and no payment",
+        { ...recounted, ...NO_PAYMENT },
+        unpaid(RECOUNTED),
+      ],
+    ])("holds %s for the member", async (_, change, text) => {
+      const { home, before } = await booked();
+      const order = { ...taxed, ...change };
+      expect(await visit(home, "b", order, { text })).toMatchObject({
+        status: "refused",
+        reason: "held",
+        detail: expect.stringContaining("settlement_conflict"),
+      });
+      // Nor does the recorded charge answer it on a later visit.
+      expect(await visit(home, "c", order, { text })).toMatchObject({
+        status: "refused",
+        reason: "held",
+      });
+      expect(await money()).toEqual(before);
+      expect(await holds()).toEqual([
+        expect.stringContaining("settlement_conflict"),
+      ]);
+    });
   });
 
   it("takes the order from the Run's own tool", async () => {

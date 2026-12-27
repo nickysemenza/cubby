@@ -17,7 +17,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { browserHoldDetail } from "@cubby/schemas/purchase-import";
 import type { ItemizationRefusal } from "@cubby/schemas/purchase-itemization";
-import { moneyToMinor } from "@cubby/schemas/values/money";
+import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, isNull, sql } from "drizzle-orm";
 
@@ -36,7 +36,7 @@ import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, product } from "~/server/db/schema";
+import { expense, product, sourceOrderObservation } from "~/server/db/schema";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { AppError } from "~/server/errors/app-error";
 import {
@@ -57,6 +57,7 @@ import { sameStoreOrigin } from "../policy/domain-scope";
 import {
   addsNothingTo,
   canFirstVisitEnrich,
+  printsSameLines,
   savedOrderDoubts,
 } from "../policy/order-clip-route";
 import {
@@ -270,6 +271,54 @@ async function tryOut<T>(
   return done[0]!;
 }
 
+/**
+ * Whether the page prints the lines of a receipt that is stored on the
+ * Purchase. Only that receipt keeps the count of an item without a Product. The
+ * Purchase's own lines answer when it was itemized without a receipt.
+ */
+async function printsRecordedLines(
+  tx: Database,
+  purchaseId: PurchaseId,
+  order: BrowserExtractedOrder,
+): Promise<boolean> {
+  const q = repositoryQueries(tx);
+  const stored = await q
+    .select({ extraction: sourceOrderObservation.extraction })
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.purchaseId, purchaseId));
+  const receipts = stored.flatMap(({ extraction }) =>
+    extraction.status === "ready" &&
+    extraction.candidate.lines.length &&
+    (extraction.candidate.sourceEvent ?? "confirmation") === "confirmation"
+      ? [extraction.candidate.lines]
+      : [],
+  );
+  if (receipts.length)
+    return receipts.some((lines) => printsSameLines(order, lines));
+  const lines = await q
+    .select({
+      title: expense.name,
+      cost: expense.cost,
+      lineKind: expense.lineKind,
+      quantity: expense.productQuantity,
+    })
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, purchaseId),
+        eq(expense.lineBasis, "item_line"),
+        isNull(expense.deletedAt),
+      ),
+    );
+  return printsSameLines(
+    order,
+    lines.map(({ cost, ...line }) => ({
+      ...line,
+      amount: cost === null ? null : minorToMoney(cost),
+    })),
+  );
+}
+
 const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
   lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
@@ -460,8 +509,15 @@ export async function matchSavedOrder(
       ) &&
       (await isRecordedInFull(tx, existing, order))
     ) {
-      await recordOrderMemory(tx, member, memory(existing.id));
-      return { ...ofExisting, kind: "repeated" };
+      const purchaseId = parseEntityId("purchase", existing.id);
+      if (await printsRecordedLines(tx, purchaseId, order)) {
+        await recordOrderMemory(tx, member, memory(purchaseId));
+        return { ...ofExisting, kind: "repeated" };
+      }
+      // The recorded charge answers the other doubts, but not other lines. On a
+      // page without any, the trial settlement below finds the conflict.
+      if (doubts.length || opened.holds.length)
+        doubts.push("settlement_conflict");
     }
     if (opened.holds[0]) return stayHeld(opened.holds[0]);
 
