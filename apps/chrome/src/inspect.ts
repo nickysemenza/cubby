@@ -115,10 +115,7 @@ export async function receiptFingerprint(
   inspection: PageInspection,
 ): Promise<string | null> {
   if (!inspection.orderId) return null;
-  const wasm = await captureWasm();
-  const { conflict } = wasm.detect_settlement_cues(bundle.compactText, []);
   return receiptDigest(bundle, orderKey(inspection.orderId), [
     inspection.storeHost,
-    conflict,
   ]);
 }

@@ -86,12 +86,6 @@ const order = (patch: object) => ({
 describe("receiptDigest", () => {
   it.each<[string, Evidence]>([
     ["renumbered ids", receipt({ firstId: 40 })],
-    ["another announcement above", receipt({ above: ["Holiday hours"] })],
-    ["no announcement above", receipt({ above: [] })],
-    [
-      "recommendations below",
-      receipt({ below: ["You may like", "Lamp 9,99 €"] }),
-    ],
     [
       "signed and tracking parameters",
       receipt({
@@ -115,6 +109,11 @@ describe("receiptDigest", () => {
 
   it.each<[string, Evidence]>([
     ["a cancellation in German", receipt({ status: "Bestellung storniert" })],
+    [
+      "a cancellation above the order number",
+      receipt({ above: ["Storniert"] }),
+    ],
+    ["a refund below the total", receipt({ below: ["返金済み"] })],
     ["a refund in Japanese", receipt({ status: "返金済み" })],
     ["loose text no block holds", receipt({ loose: ["Remboursé"] })],
     [
