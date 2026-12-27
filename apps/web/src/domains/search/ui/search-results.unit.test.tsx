@@ -220,12 +220,13 @@ it("lands on a folded sibling and returns to it after opening a record", async (
   expect(
     screen.getByRole("complementary", { name: "Sample sibling preview" }),
   ).toBeVisible();
-  expect(scrolled).toHaveBeenCalled();
+  // Scrolling runs in a passive effect after the selected link renders.
+  await waitFor(() => expect(scrolled).toHaveBeenCalled());
   // The related lane found the same sibling; it is not listed twice.
   expect(screen.queryByText(/Related by meaning/)).toBeNull();
 
   // Open another result at once, before the delayed URL sync could run.
-  fireEvent.click(screen.getByRole("link", { name: "Sample first" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Sample first" }));
   await screen.findByRole("heading", { name: "Product page" });
   act(() => window.history.back());
   await screen.findByRole("complementary", { name: "Sample first preview" });

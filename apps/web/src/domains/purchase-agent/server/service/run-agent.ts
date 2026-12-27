@@ -40,22 +40,22 @@ import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
 import {
   createRegistry,
   AgentDoc,
+  AssistantEntry,
   defineExtension,
+  defineTask,
   GenerationTask,
   Harness,
   hook,
+  hookTask,
   LiveDoc,
   ROOT_CONVERSATION_ID,
+  ToolResultEntry,
   ToolTask,
+  type EntryId,
   type EntryRecord,
   type TaskId,
 } from "@earendil-works/pi-durable";
-import type {
-  HookApi,
-  ToolExecutionApi,
-  ToolExecutionResult,
-  ToolHookCall,
-} from "@earendil-works/pi-durable";
+import type { HookApi, ToolExecutionApi } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import * as Sentry from "@sentry/cloudflare";
 import { Agent } from "agents";
@@ -395,7 +395,41 @@ const STATE_KEYS = {
   photoCallsWithoutProgress: "photo_calls_without_progress",
 } as const;
 
-const photoCalls = z.object({ generation: z.string(), count: z.number() });
+const photoCalls = z.object({
+  generation: z.string(),
+  count: z.number(),
+  /** The last round counted, so a round replayed after a crash counts once. */
+  round: z.string().optional(),
+});
+
+const terminatedCall = z.object({
+  control: z.object({ terminate: z.literal(true) }),
+});
+
+/**
+ * Ends a photo Run after its tool round. Pi ends a round on tool controls only
+ * when every parallel call asks, so one call alone cannot stop the next send.
+ */
+const EndPhotoRun = defineTask<null, { phase: "end" }, { terminate: true }>({
+  name: "cubby.photo_end",
+  version: 1,
+  initial: () => ({ phase: "end" }),
+  phases: {
+    end: (_task, runtime, context) =>
+      runtime.commit(
+        () => ({
+          status: "terminal",
+          outcome: { status: "completed", result: { terminate: true } },
+        }),
+        context,
+      ),
+  },
+  abort: (_task, runtime, context) =>
+    runtime.commit(
+      () => ({ status: "terminal", outcome: { status: "aborted" } }),
+      context,
+    ),
+});
 
 const recordedFailure = z.object({ operationId: z.string(), text: z.string() });
 
@@ -633,45 +667,74 @@ export class PurchaseImportRunAgent
   }
 
   /**
-   * Stop a photo Run for review once its calls stop saving groups. Ending the
-   * turn at the tool result means no further model request is sent. Saved
-   * proposals stay as they are for the member.
+   * Whether a photo Run ends after this tool round, decided once for all of its
+   * parallel calls. It stops for review once calls stop saving groups; saved
+   * proposals stay as they are for the member. An aborted round never gets here.
    */
-  private async stopRepeatedPhotoCalls(
-    call: ToolHookCall,
-    result: ToolExecutionResult,
+  private async photoRoundEndsRun(
+    assistant: EntryId,
+    results: readonly EntryId[],
     api: HookApi,
     context: Context,
-  ): Promise<ToolExecutionResult | undefined> {
+  ): Promise<boolean> {
     const key = STATE_KEYS.photoCallsWithoutProgress;
-    if (
-      savedPhotoGroups(call.name, call.arguments, {
-        isError: result.isError,
-        content: result.output,
-      })
-    ) {
-      this.writeState(key, "");
-      return undefined;
+    const turn = await api.entry(AssistantEntry, assistant, context);
+    const args = new Map(
+      (turn?.model ?? [])
+        .flatMap((message) =>
+          message.role === "assistant" ? message.content : [],
+        )
+        .flatMap((part) =>
+          part.type === "toolCall" ? [[part.id, part.arguments] as const] : [],
+        ),
+    );
+    let saved = false;
+    for (const id of results) {
+      const [result] =
+        (await api.entry(ToolResultEntry, id, context))?.model ?? [];
+      saved ||=
+        result?.role === "toolResult" &&
+        savedPhotoGroups(result.toolName, args.get(result.toolCallId), result);
     }
-    if (result.control?.terminate) return undefined;
+    // A terminating photo tool already stopped the Run, so its round owes no
+    // second review, and nothing it was sent beside needs another turn.
+    const live = await api.snapshot(LiveDoc, api.conversationId, context);
+    const pi = await this.harness.pi();
+    for (const { taskId } of live?.tools ?? []) {
+      const task = taskId && (await pi.getTask(taskId, context));
+      const outcome = task ? task.state.outcome : undefined;
+      if (
+        outcome?.status === "completed" &&
+        terminatedCall.safeParse(outcome.result).success
+      )
+        return true;
+    }
+    if (saved) {
+      this.writeState(key, "");
+      return false;
+    }
     const generation = (await this.toolGeneration(api, context)) ?? "";
+    const round = String(api.taskId);
     const stored = this.readState(key);
     const previous = stored ? photoCalls.parse(JSON.parse(stored)) : undefined;
+    const before = previous?.generation === generation ? previous.count : 0;
     const count =
-      (previous?.generation === generation ? previous.count : 0) + 1;
-    this.writeState(key, JSON.stringify({ generation, count }));
-    if (count < MAX_PHOTO_CALLS_WITHOUT_PROGRESS) return undefined;
+      previous?.round === round ? previous.count : before + results.length;
+    if (context.abortSignal?.aborted) return false;
+    this.writeState(key, JSON.stringify({ generation, count, round }));
+    if (count < MAX_PHOTO_CALLS_WITHOUT_PROGRESS) return false;
     try {
+      // One id and one payload per dispatch, so a replayed stop is a no-op.
       await this.services().stopForReview({
-        operationId: `photo-progress:${await sha256Hex(String(api.taskId))}`,
+        operationId: `photo-progress:${generation}`,
         reason: "other",
-        detail: `Photo grouping stopped after ${count} steps without saving a group. Saved groups are kept; review them or resume the Run.`,
+        detail: `Photo grouping stopped after ${MAX_PHOTO_CALLS_WITHOUT_PROGRESS} steps without saving a group. Saved groups are kept; review them or resume the Run.`,
       });
     } catch (error) {
       // The settlement of the ended turn stops the Run for review instead.
       this.report(error);
     }
-    return { ...result, control: { terminate: true } };
+    return true;
   }
 
   private async toolProgressStamp(
@@ -1055,6 +1118,7 @@ export class PurchaseImportRunAgent
     this.registry.install(
       defineExtension({
         name: "cubby.run",
+        ...(purpose === "photo_inventory" ? { tasks: [EndPhotoRun] } : {}),
         tools: [
           ...runAgentTools(
             () => this.services(),
@@ -1226,17 +1290,16 @@ export class PurchaseImportRunAgent
             : []),
           ...(purpose === "photo_inventory"
             ? [
-                hook(ToolTask, {
-                  afterTool: async (call, result, api, context) => {
-                    // A script's own reads cost no model turn.
-                    if (call.parent) return;
-                    return this.stopRepeatedPhotoCalls(
-                      call,
-                      result,
+                hook(GenerationTask, {
+                  afterTools: async (assistant, results, api, context) =>
+                    (await this.photoRoundEndsRun(
+                      assistant,
+                      results,
                       api,
                       context,
-                    );
-                  },
+                    ))
+                      ? { tasks: [hookTask(EndPhotoRun, null)] }
+                      : undefined,
                 }),
               ]
             : []),
