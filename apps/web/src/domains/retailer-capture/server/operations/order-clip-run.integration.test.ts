@@ -349,6 +349,7 @@ describe("an order page Capture sends", () => {
       authority: "member",
       page: await savedOrderPage(clipOf(clip)),
       fingerprint: FINGERPRINT,
+      printedCards: ["4242"],
       order: readingOf().order,
       runId: parseEntityId("run", (await save(await grantOf(home))).runId),
       ...over,

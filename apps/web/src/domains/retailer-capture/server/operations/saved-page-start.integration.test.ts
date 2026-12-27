@@ -376,6 +376,19 @@ describe("starting a repair Run on a page the browser saved", () => {
     expect(await q().$count(run)).toBe(0);
   });
 
+  it("does not join a page whose store account is gone", async () => {
+    const home = await household();
+    const grant = await grantOf(home);
+    const prior = await save(grant);
+    await q()
+      .update(vendorAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorAccount.vendorId, home.vendor.id));
+    const next = await save(grant);
+    expect(next.created).toBe(true);
+    expect(next.runId).not.toBe(prior.runId);
+  });
+
   it("delivers one page once, also at the same time", async () => {
     const grant = await grantOf(await household());
     const [first, second] = await Promise.all([save(grant), save(grant)]);

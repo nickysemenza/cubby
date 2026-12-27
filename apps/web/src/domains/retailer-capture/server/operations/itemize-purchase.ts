@@ -657,7 +657,7 @@ export async function itemizePurchase(
     const { reason, detail, field } = error;
     const isHeld =
       !request.purchaseShortcode &&
-      LEFT_OPEN.has(reason) &&
+      isLeftOpen(error, request.order) &&
       (await withRetriedMoneyLock(
         db,
         (locked) =>
@@ -987,6 +987,15 @@ const LEFT_OPEN = new Set<ItemizationRefusal>([
   "different_purchase",
   "needs_member",
 ]);
+/** An order without a number is never booked from a page. It is left open only
+ * when that is all that was refused. */
+const isLeftOpen = (
+  { reason, field }: ItemizationRefused,
+  { orderId }: ItemizePurchaseRequest["order"],
+) =>
+  orderId === null
+    ? reason === "not_printed" && field === "orderId"
+    : LEFT_OPEN.has(reason);
 
 /** The Run of a saved order page that names no Purchase, and that page. */
 async function readSavedOrder(
@@ -1083,6 +1092,7 @@ async function writeSavedOrder(
     ...saved,
     page,
     order: read,
+    printedCards: facts.cardEndings,
     runId: dispatch.runId,
   }).catch(refuseClip);
   const { kind, reviewReasons, purchaseShortcode } = booked;
@@ -1164,12 +1174,13 @@ async function holdSavedOrder(
       page.kind === "order_list"
     )
       return false;
-    checkPrintedOrder(page, order);
+    const { cardEndings } = checkPrintedOrder(page, order);
     const { kind } = await matchSavedOrder(tx, actor, browser, {
       ...saved,
       page,
       order: claimAsExtraction(order),
       dispute: reason,
+      printedCards: cardEndings,
       runId: dispatch.runId,
     }).catch(refuseClip);
     return kind === "held";
@@ -1395,6 +1406,10 @@ type MatchedPurchase = { id: PurchaseId } & Pick<
   "created" | "orderLink" | "charge"
 >;
 
+/** A Purchase made for this claim has its number from the claim alone. */
+const priorOrderNumber = (number: string | null, matched?: MatchedPurchase) =>
+  matched?.created ? null : number;
+
 function bookingReceipt(
   matched: MatchedPurchase | undefined,
   questions: NonNullable<
@@ -1480,18 +1495,20 @@ async function writeItemization(
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
     refuse("page_unusable", "The stored page changed while it was read.");
+  const priorNumber = priorOrderNumber(target.orderId, matched);
+  const isNumberKnown = priorNumber !== null;
   const { order, read, ...left } = chargedOn
     ? asCharged(request.order, reading.order, facts, {
         items,
         chargedOn,
         mailedOn,
-        isNumberKnown: target.orderId !== null,
+        isNumberKnown,
       })
     : asPrinted(
         request.order,
         reading.order,
         facts,
-        target.orderId !== null && carriesNumber(page.finalUrl, target.orderId),
+        isNumberKnown && carriesNumber(page.finalUrl, priorNumber),
       );
   await checkOtherNumber(tx, target, vendor.vendorIds, [
     order.orderId,
@@ -1531,6 +1548,7 @@ async function writeItemization(
         cardEndings: facts.cardEndings,
         yearInferred: facts.yearInferred,
         mailedOn,
+        isNumberKnown,
         isTied,
         ...left,
         tenderInferred: !byMail && left.tenderInferred,
@@ -1545,7 +1563,8 @@ async function writeItemization(
     ));
     // No card shows yet that the login is the member's alone.
     if (byMail) namesAccount = false;
-    return recorded || target.orderId !== null;
+    // An order is matched only once another record vouches for it.
+    return recorded || isNumberKnown || matched !== undefined;
   };
   // Both readings agree on the tip by now. A Purchase that recorded only it, or
   // only the rest, has its money checked once the other part has joined it.

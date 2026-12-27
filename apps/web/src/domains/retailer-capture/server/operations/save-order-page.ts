@@ -30,7 +30,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase } from "~/server/db/schema";
+import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { constraintViolation } from "~/server/errors/app-error";
@@ -335,25 +335,37 @@ export async function undoRepairWrite(
         id: purchase.id,
         orderId: purchase.orderId,
         vendorId: purchase.vendorId,
+        owned: sql<boolean>`${notDeleted(purchase)} AND ${ownedByReceipt({ ledgerPartyId: sql`${ledgerPartyId}` })}`,
       })
       .from(purchase)
-      .where(
-        and(
-          eq(purchase.shortcode, input.purchaseShortcode),
-          notDeleted(purchase),
-          ownedByReceipt({ ledgerPartyId: sql`${ledgerPartyId}` }),
-        ),
-      )
+      .where(eq(purchase.shortcode, input.purchaseShortcode))
       .for("no key update");
-    if (!target)
+    const isItemization = itemizationRef.safeParse(receiptRef).success;
+    const itemization =
+      target && isItemization
+        ? (await readItemizations(locked, target.id)).find(
+            ({ receipt }) => receipt.receiptRef === receiptRef,
+          )
+        : undefined;
+    // Undo can remove the Purchase or its last ownership link. Only the
+    // original member can acknowledge that receipt again without a live owner.
+    if (
+      itemization?.undone &&
+      (await repositoryQueries(locked).$count(
+        sourceOrderObservation,
+        and(
+          eq(sourceOrderObservation.id, itemization.receipt.observationId),
+          eq(sourceOrderObservation.ledgerPartyId, ledgerPartyId),
+        ),
+      ))
+    )
+      return { replayed: true };
+    if (!target?.owned || itemization?.undone)
       throw repairUnauthorized(
         "Only the member who owns this purchase can undo its repairs.",
       );
     const purchaseId = target.id;
-    if (itemizationRef.safeParse(receiptRef).success) {
-      const itemization = (await readItemizations(locked, purchaseId)).find(
-        ({ undone, receipt }) => !undone && receipt.receiptRef === receiptRef,
-      );
+    if (isItemization) {
       if (itemization) {
         const { purchaseBefore, orderLink } = itemization.receipt;
         await refuseUnderLaterReceipt(

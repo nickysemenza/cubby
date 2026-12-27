@@ -19,6 +19,7 @@ import {
   productCatalogLookup,
   productCoverLookup,
   purchase,
+  sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
 
@@ -89,7 +90,26 @@ describe("Sibling retailer captures and observed Products", () => {
       name: "Synthetic card",
       identity: { kind: "cash" },
       ledgerPartyId: party.id,
+      cardNumbers: [
+        {
+          last4: "0000",
+          kind: "primary" as const,
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
     });
+    const charge = (amount: number, day: string, merchant: string) =>
+      seedBankTransaction(db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(amount),
+        transactionDate: day,
+        postedDate: day,
+        merchant,
+      });
     // What the page prints, and so what both readers of it give, without a
     // model call.
     let read: BrowserExtractedOrder | null = null;
@@ -120,15 +140,7 @@ describe("Sibling retailer captures and observed Products", () => {
       const total = order.grandTotal ?? 10;
       day += 1;
       const orderedAt = `2026-02-${String(day).padStart(2, "0")}`;
-      await seedBankTransaction(db, {
-        accountId: card.id,
-        kind: "purchase",
-        status: "posted",
-        amount: moneyToMinor(total),
-        transactionDate: orderedAt,
-        postedDate: orderedAt,
-        merchant: order.merchant ?? "Synthetic marketplace",
-      });
+      await charge(total, orderedAt, order.merchant ?? "Synthetic marketplace");
       const evidenceDoc = {
         blocks: lines.map((line, index) => ({
           id: `b${index + 1}`,
@@ -295,8 +307,8 @@ describe("Sibling retailer captures and observed Products", () => {
     return {
       db,
       member,
+      charge,
       clipPage,
-      match: endpoint.match,
       party,
       other,
       amazon,
@@ -353,30 +365,37 @@ describe("Sibling retailer captures and observed Products", () => {
     expect(await s.linesOf(booked.id)).toEqual([]);
   });
 
-  it("does not move an order back to a store that was deleted since", async () => {
-    const s = await setup();
-    const orderId = "111-0000000-0000108";
-    const booked = await insert(s.db, "purchase", {
-      vendorId: s.amazon.id,
-      vendorAccountId: s.amazonAccount.id,
-      orderId,
-      date: "2026-02-10",
-    });
-    await s.submit({
-      orderId,
-      host: GROCER_HOST,
-      merchant: "Synthetic grocer",
-    });
-    const moved = await s.purchasesOf(orderId);
-    expect(moved).toMatchObject([{ vendorId: s.grocery.id }]);
-    await repositoryQueries(s.db)
-      .update(vendorAccount)
-      .set({ deletedAt: new Date() })
-      .where(eq(vendorAccount.id, s.amazonAccount.id));
-    await expect(s.undo(orderId)).rejects.toThrow("is gone");
-    expect(await s.purchasesOf(orderId)).toEqual(moved);
-    expect(await s.linesOf(booked.id)).toHaveLength(1);
-  });
+  it.each(["deleted", "transferred"])(
+    "does not move an order back to an account that was %s",
+    async (change) => {
+      const s = await setup();
+      const orderId = "111-0000000-0000108";
+      const booked = await insert(s.db, "purchase", {
+        vendorId: s.amazon.id,
+        vendorAccountId: s.amazonAccount.id,
+        orderId,
+        date: "2026-02-10",
+      });
+      await s.submit({
+        orderId,
+        host: GROCER_HOST,
+        merchant: "Synthetic grocer",
+      });
+      const moved = await s.purchasesOf(orderId);
+      expect(moved).toMatchObject([{ vendorId: s.grocery.id }]);
+      await repositoryQueries(s.db)
+        .update(vendorAccount)
+        .set(
+          change === "deleted"
+            ? { deletedAt: new Date() }
+            : { ledgerPartyId: s.other.id },
+        )
+        .where(eq(vendorAccount.id, s.amazonAccount.id));
+      await expect(s.undo(orderId)).rejects.toThrow("is gone");
+      expect(await s.purchasesOf(orderId)).toEqual(moved);
+      expect(await s.linesOf(booked.id)).toHaveLength(1);
+    },
+  );
 
   it("keeps a grocer order there when the sibling marketplace shows it later", async () => {
     const s = await setup();
@@ -637,46 +656,49 @@ describe("Sibling retailer captures and observed Products", () => {
     expect(line?.name).toBe("Synthetic Apples (1.2 lb)");
   });
 
+  /** What a page prints of one order, with its number or without. */
+  const produceOrder = (orderId: string | null): BrowserExtractedOrder => ({
+    orderId,
+    orderedAt: "2026-03-01",
+    merchantName: null,
+    currency: "USD",
+    subtotal: null,
+    total: 10,
+    lines: [
+      {
+        title: "Synthetic produce",
+        quantity: 1,
+        unit: null,
+        unitPrice: null,
+        amount: 10,
+        sku: null,
+        sourceBlockIds: [],
+        productLinkId: null,
+        imageId: null,
+      },
+    ],
+    charges: [],
+    payments: [
+      {
+        tender: "card",
+        label: "Card ending 0000",
+        amount: 10,
+        cardLastFour: "0000",
+      },
+    ],
+    refunds: [],
+    tenderNotes: [],
+    tender: "single_payment",
+    confidence: "high",
+    warnings: [],
+  });
+
   it("finds a numberless hold from its sibling store's numbered page at the same URL", async () => {
     const s = await setup();
     const shared = `https://${GROCER_HOST}/orders/receipt-5552001`;
-    const read = (orderId: string | null): BrowserExtractedOrder => ({
-      orderId,
-      orderedAt: "2026-03-01",
-      merchantName: null,
-      currency: "USD",
-      subtotal: null,
-      total: 10,
-      lines: [
-        {
-          title: "Synthetic produce",
-          quantity: 1,
-          unit: null,
-          unitPrice: null,
-          amount: 10,
-          sku: null,
-          sourceBlockIds: [],
-          productLinkId: null,
-          imageId: null,
-        },
-      ],
-      charges: [],
-      payments: [
-        {
-          tender: "card",
-          label: "Card ending 0000",
-          amount: 10,
-          cardLastFour: "0000",
-        },
-      ],
-      refunds: [],
-      tenderNotes: [],
-      tender: "single_payment",
-      confidence: "high",
-      warnings: [],
-    });
-    // Numberless at the marketplace, canonical on the grocer's host. No claim
-    // of it passes the page check, so the matcher itself holds it.
+    // Its one charge vouches for the order, so nothing but the hold stops it.
+    await s.charge(10, "2026-03-01", "Synthetic grocer");
+    // Numberless at the marketplace, canonical on the grocer's host.
     const numberless = await s.clipPage(
       {
         destination: "order",
@@ -685,15 +707,16 @@ describe("Sibling retailer captures and observed Products", () => {
         title: "Your order",
         compactText: "Your order Synthetic produce $10.00",
       },
-      read(null),
+      produceOrder(null),
     );
     expect(numberless.body).toMatchObject({
       stage: "needs_review",
-      reviewReasons: ["not_printed"],
+      entity: null,
+      reviewReasons: expect.arrayContaining([
+        "not_printed",
+        "missing_order_number",
+      ]),
     });
-    expect(
-      await s.match(numberless.body.runShortcode, read(null)),
-    ).toMatchObject({ kind: "held" });
     // The sibling grocer's page, numbered, at that canonical URL.
     const later = await s.clipPage(
       {
@@ -703,13 +726,33 @@ describe("Sibling retailer captures and observed Products", () => {
         title: "Order SYN-5552001",
         compactText: "Order SYN-5552001 Synthetic produce $10.00",
       },
-      read("SYN-5552001"),
+      produceOrder("SYN-5552001"),
     );
     expect(later.body).toMatchObject({
       stage: "needs_review",
       reviewReasons: ["existing_browser_hold"],
     });
     expect(await s.purchasesOf("SYN-5552001")).toEqual([]);
+  });
+
+  it("keeps no numberless claim of a page that names an order", async () => {
+    const s = await setup();
+    const { body } = await s.clipPage(
+      {
+        destination: "order",
+        pageUrl: "https://www.amazon.com/orders/view?id=5552002",
+        title: "Your order",
+        compactText: "Order # SYN-5552002",
+      },
+      produceOrder(null),
+    );
+    expect(body).toMatchObject({
+      stage: "needs_review",
+      reviewReasons: ["not_printed"],
+    });
+    expect(await repositoryQueries(s.db).$count(sourceOrderObservation)).toBe(
+      0,
+    );
   });
 
   it("matches a SKU only at the exact store Vendor, never its sibling", async () => {

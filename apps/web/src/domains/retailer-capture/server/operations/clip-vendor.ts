@@ -1,3 +1,4 @@
+import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
@@ -111,6 +112,7 @@ export async function ledgerCorroborates(
     orderId: string | null;
     orderedAt: string | null;
     total: number;
+    printedCards: string[];
   },
 ): Promise<boolean> {
   const q = repositoryQueries(db);
@@ -154,6 +156,9 @@ export async function ledgerCorroborates(
   const charges = await q
     .select({
       id: financialTransaction.id,
+      cards: financialAccount.cardNumbers,
+      day: financialTransaction.transactionDate,
+      posted: financialTransaction.postedDate,
       merchant: financialTransaction.merchant,
       rawDescription: financialTransaction.rawDescription,
     })
@@ -241,5 +246,11 @@ export async function ledgerCorroborates(
     if (committed.length) return committed.every(thisOrder);
     return namesVendor(charge.merchant) || namesVendor(charge.rawDescription);
   });
-  return matches.length === 1;
+  const [only] = matches;
+  if (!only || matches.length !== 1) return false;
+  if (allocationsOf.has(only.id)) return true;
+  // Even if settlement leaves the charge unallocated, it must be evidence
+  // for the card actually printed on this order.
+  const known = cardLastFoursOn(only.cards, only.day ?? only.posted);
+  return input.printedCards.every((ending) => known.includes(ending));
 }

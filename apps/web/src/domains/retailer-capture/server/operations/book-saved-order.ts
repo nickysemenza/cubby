@@ -120,6 +120,7 @@ export type SavedOrder = {
   /** What verification established. Citations name the ids of
    * `savedOrderEvidence(page)`, which bind each line's link and photo. */
   order: BrowserExtractedOrder;
+  printedCards: string[];
   /** Why verification refused the order. It is then held without its amounts,
    * and never matched. */
   dispute?: ItemizationRefusal;
@@ -335,6 +336,7 @@ export async function matchSavedOrder(
           orderId: order.orderId,
           orderedAt: order.orderedAt,
           total: order.total,
+          printedCards: saved.printedCards,
         })),
       open,
     });

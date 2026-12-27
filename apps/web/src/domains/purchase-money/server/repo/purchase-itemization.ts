@@ -1220,7 +1220,7 @@ export async function ownUndoneHolds(
  * may have been deleted or merged away since. */
 async function lockFormerStore(
   tx: Database,
-  { movedFromVendorId, purchaseBefore: was }: ItemizationReceipt,
+  { movedFromVendorId, purchaseBefore: was, observationId }: ItemizationReceipt,
 ): Promise<VendorId | null> {
   if (!movedFromVendorId) return null;
   const q = repositoryQueries(tx);
@@ -1241,6 +1241,8 @@ async function lockFormerStore(
               parseEntityId("vendorAccount", was.vendorAccountId),
             ),
             eq(vendorAccount.vendorId, id),
+            sql`${vendorAccount.ledgerPartyId} = (SELECT ${sourceOrderObservation.ledgerPartyId}
+               FROM ${sourceOrderObservation} WHERE ${sourceOrderObservation.id} = ${observationId}::uuid)`,
             notDeleted(vendorAccount),
           ),
         )

@@ -19,6 +19,7 @@ import {
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
@@ -382,6 +383,30 @@ describe("itemizing a saved order page that names no purchase", () => {
         purchaserOverrideId: null,
       });
 
+    it.each([false, true])(
+      "checks an unknown card against independent order evidence (known number %s)",
+      async (known) => {
+        const home = await household();
+        await q()
+          .update(financialAccount)
+          .set({ cardNumbers: [] })
+          .where(eq(financialAccount.id, home.card.id));
+        const prior = known ? await emptyPurchase(home) : null;
+        await freeCharge(home);
+        const { itemize } = await saved(home);
+        const result = await itemize();
+        expect((await stateOf(prior?.id)).expenses).toEqual([]);
+        expect(result).toMatchObject({
+          status: "refused",
+          reason: "held",
+          detail: expect.stringContaining("uncorroborated"),
+        });
+        expect(await liveAllocations()).toEqual([]);
+        expect(await livePurchases()).toBe(known ? 1 : 0);
+        expect(await holds()).toHaveLength(1);
+      },
+    );
+
     it.each([
       ["a purchase of its own", false],
       ["the empty purchase that has its number", true],
@@ -411,6 +436,18 @@ describe("itemizing a saved order page that names no purchase", () => {
 
       // The member is offered one change, which takes back both.
       expect(await undoAll(home, row)).toEqual([receiptRef]);
+      const other = await insert(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Other synthetic member",
+      });
+      const afterUndo = await evidence();
+      await expect(
+        undoWrite({ ...home, party: other }, row.id, receiptRef),
+      ).rejects.toThrow("Only the member");
+      expect(await undoWrite(home, row.id, receiptRef)).toEqual({
+        replayed: true,
+      });
+      expect(await evidence()).toEqual(afterUndo);
       expect(await livePurchases()).toBe(isKnown ? 1 : 0);
       expect((await stateOf(row.id)).expenses).toEqual([]);
       const undone = await money();

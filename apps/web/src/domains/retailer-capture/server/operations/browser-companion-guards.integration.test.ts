@@ -669,6 +669,7 @@ describe("Browser Companion guards", () => {
     const { db, shop, first: a, second: b } = t;
     const ask = (total: number, orderedAt = "2026-03-01") =>
       ledgerCorroborates(db, a.key, {
+        printedCards: [],
         vendorId: shop.id,
         orderId: "SYN-2001",
         orderedAt,
@@ -2792,6 +2793,7 @@ describe("Browser Companion guards", () => {
         const { db, shop, first: a } = t;
         const ask = (orderId: string) =>
           ledgerCorroborates(db, a.key, {
+            printedCards: [],
             vendorId: shop.id,
             orderId,
             orderedAt: "2026-03-10",
@@ -3043,19 +3045,11 @@ describe("Browser Companion guards", () => {
         compactText: "Your order Synthetic gadget Total $17.00",
       });
       expect(numberless.status).toBe(200);
-      // Without a number no claim passes the page check, so the Run keeps
-      // nothing. The matcher itself holds such an order.
       expect(numberless.body).toMatchObject({
         stage: "needs_review",
-        reviewReasons: ["not_printed"],
+        entity: null,
+        reviewReasons: expect.arrayContaining(["missing_order_number"]),
       });
-      const read = await printedReceiptReader({ pageUrl });
-      expect(
-        await t.endpoint.match(
-          (numberless.body as BrowserClipOut).runShortcode,
-          read!,
-        ),
-      ).toMatchObject({ kind: "held" });
       const [held] = await repositoryQueries(db)
         .select({ extraction: sourceOrderObservation.extraction })
         .from(sourceOrderObservation)
@@ -3098,7 +3092,7 @@ describe("Browser Companion guards", () => {
       ).toBeNull();
     });
 
-    it("holds an order with no number until the member books it", async () => {
+    it("holds an order with no number, which releasing it never books", async () => {
       const t = await setup();
       const { db, first: a } = t;
       await a.charge(18, "2026-02-01", "Synthetic shop");
@@ -3134,26 +3128,16 @@ describe("Browser Companion guards", () => {
       expect(clip.body).toMatchObject({
         stage: "needs_review",
         entity: null,
-        reviewReasons: ["not_printed"],
-      });
-      expect(
-        await t.endpoint.match(
-          (clip.body as BrowserClipOut).runShortcode,
-          read,
-        ),
-      ).toMatchObject({
-        kind: "held",
-        reviewReasons: ["missing_order_number"],
+        reviewReasons: ["not_printed", "missing_order_number"],
       });
       const [held] = await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })
         .from(sourceOrderObservation);
-      await releaseHeldReceipt(db, ctx.actor, a.key, held!.id);
-      expect(
-        await repositoryQueries(db)
-          .select({ purchaseId: sourceOrderObservation.purchaseId })
-          .from(sourceOrderObservation),
-      ).toEqual([{ purchaseId: expect.any(String) }]);
+      expect(await releaseHeldReceipt(db, ctx.actor, a.key, held!.id)).toEqual({
+        released: true,
+        purchaseId: null,
+      });
+      expect(await repositoryQueries(db).$count(purchase)).toBe(0);
     });
 
     it("says so when a saved order's items were removed since", async () => {

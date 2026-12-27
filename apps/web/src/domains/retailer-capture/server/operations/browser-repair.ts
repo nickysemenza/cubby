@@ -1185,6 +1185,8 @@ export async function startSavedPageRun(
             page,
             authority,
             fingerprint,
+            vendorId: input.data.vendorId,
+            vendorAccountId: input.data.vendorAccountId,
             targetGrantId: grantId,
           })}::jsonb`,
           sql`(${runTable.input} ? 'enrichOnly') = ${!!saved.enrichOnly}`,

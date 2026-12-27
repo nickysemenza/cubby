@@ -248,6 +248,9 @@ export function bookingCaptureHandlers(
           authority: input.authority,
           fingerprint: input.fingerprint,
           page: seed.observation as BrowserCommandObservation,
+          printedCards: order.payments.flatMap((p) =>
+            p.cardLastFour ? [p.cardLastFour] : [],
+          ),
           order,
           runId,
         },

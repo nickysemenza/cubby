@@ -767,17 +767,19 @@ export function checkStoredPage(
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   checkAnswers(order.answers, "The claim");
+  if (order.orderId === null) missing("orderId", "an order number");
   return checkPrintedOrder(page, order, pages);
 }
 
-/** A disputed claim can be kept for review only if the page prints it. */
+/** A refused claim can be kept for review only if the page prints it. One
+ * without an order number can be only if the page names no order either. */
 export function checkPrintedOrder(
   page: BrowserCommandObservation,
   order: ItemizedOrderClaim,
   pages: readonly BrowserCommandObservation[] = [],
 ): PageFacts {
-  const orderId = order.orderId ?? missing("orderId", "an order number");
-  const key = normalizeOrderKey(orderId);
+  const { orderId } = order;
+  const key = normalizeOrderKey(orderId ?? "");
   const jsonLd = refuseMarkup(page);
   for (const other of pages) {
     const part = partAbout(other, key);
@@ -798,7 +800,8 @@ export function checkPrintedOrder(
   if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
-  if (!printsNumber(text, orderId)) missing("orderId", "this order number");
+  if (orderId !== null && !printsNumber(text, orderId))
+    missing("orderId", "this order number");
   checkOwnSums(order, lines);
   const amounts = printedAmounts(text);
   needsAmounts(amounts, "total", order.total);
