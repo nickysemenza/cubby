@@ -22,7 +22,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { GlobalCommandMenu } from "~/domains/command-menu/ui/command-menu";
@@ -160,16 +160,24 @@ const searchParams = z.object({
   selected: z.string().optional(),
 });
 
-function renderApp(path: string, scrollIntoView = vi.fn()) {
-  // The shared browser harness can shadow Element's method on HTMLElement.
+const scrolled = vi.fn();
+beforeEach(() => {
   const original = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "scrollIntoView",
   );
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
-    value: scrollIntoView,
+    value: scrolled,
   });
+  return () => {
+    if (original)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  };
+});
+
+function renderApp(path: string) {
   window.history.replaceState(null, "", path);
   const history = createBrowserHistory();
   const root = createRootRoute({ component: Outlet });
@@ -208,9 +216,6 @@ function renderApp(path: string, scrollIntoView = vi.fn()) {
     ui.unmount();
     client.clear();
     history.destroy();
-    if (original)
-      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   };
   return router;
 }
@@ -223,8 +228,7 @@ afterEach(() => {
 
 it("lands on a folded sibling and returns to it after opening a record", async () => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  const scrolled = vi.fn();
-  renderApp("/search?q=sample&selected=PRD-3333", scrolled);
+  renderApp("/search?q=sample&selected=PRD-3333");
 
   const link = await screen.findByRole("link", { name: /Sample sibling/ });
   expect(link).toHaveAttribute("aria-current", "true");
