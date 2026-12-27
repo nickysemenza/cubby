@@ -196,72 +196,6 @@ pub struct PageInspection {
     pub checkout_form: bool,
 }
 
-/// The settlement and lifecycle cues a page's text and JSON-LD carry.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(rename_all = "camelCase")]
-pub struct SettlementCues {
-    /// Cue kinds in a fixed order: refund, return, cancel, void, chargeback,
-    /// split_tender, gift_card, store_credit, points, adjustment, status.
-    pub cues: Vec<String>,
-    /// A lifecycle, refund or tender word a clean receipt never carries
-    /// (Cubby's page-conflict cue); `status` alone never sets it.
-    pub conflict: bool,
-}
-
-/// Boilerplate store policy phrases that appear on normal receipts and are not
-/// active settlement conflicts on the order. Never strips `"order cancellation"`
-/// globally (so `"Order cancellation confirmed"` still holds); site navigation
-/// and footers are excluded at the DOM reader instead.
-pub(crate) const BOILERPLATE_CONFLICT_SOURCE: &str = r"(?i)(?-u:\b)(?:(?:refund|return|cancellation)s?[ \t]+polic(?:y|ies)|no[ \t]+(?:refunds?|returns?(?:[ \t]+or[ \t]+exchanges?)?(?:[ \t]+(?:accepted|allowed|permitted))?)|non-?refundable|(?:will|shall|may)[ \t]+not[ \t]+be[ \t]+refunded|(?:eligible|qualify|qualifies)[ \t]+for[ \t]+a[ \t]+(?:full[ \t]+)?refund|full[ \t]+refund[ \t]+(?:if|when|within)|money-?back[ \t]+guarantee|buyer[ \t]+protection|request[ \t]+a[ \t]+return)(?-u:\b)";
-lazy_regex!(BOILERPLATE_CONFLICT, BOILERPLATE_CONFLICT_SOURCE);
-
-/// Points that paid: "points used", or their own row with money taken off,
-/// "Rewards Points: -$5.00". Points earned, a row of zero and a discount for
-/// members ("Reward Savings -$4.00") do not match.
-macro_rules! points_paid {
-    () => {
-        r"(?:points|pts|rewards) (?:applied|used|redeemed)|(?:rewards?|points|pts)(?:[ \t]+(?:points|pts|credits?|payment|redemption))*(?:[ \t]*\([^)\n]{0,30}\))?[ \t]*:?[ \t\n\u{a0}]*(?:[-−–(][ \t]*(?:US|CA|AU)?[$€£]|(?:US|CA|AU)?[$€£][ \t]*[-−–])[ \t]*[0-9,.]*[1-9][0-9]*"
-    };
-}
-
-/// Lifecycle, refund and tender words a receipt page should not carry clean.
-/// Matches singular `gift card` as well as plural `gift cards` when followed
-/// by a payment/redemption verb or a monetary amount (`Gift Cards: -$5.00`),
-/// while letting bare plural site-nav links like `"Gift Cards"` pass clean.
-pub(crate) const PAGE_CONFLICT_SOURCE: &str = concat!(
-    r"(?i)(?-u:\b)(?:cancel(?:l)?ed|cancellations?|refund(?:ed|s)?|returned|returns? (?:started|initiated|received|processed)|void(?:ed)?|charge ?back|gift ?card|gift ?cards(?:[ \t]+(?:applied|used|redeemed|balance|payment|credit)|[ \t]*:?[ \t]*-?[ \t]*(?:(?:[$€£]|(?:US|CA|AU)\$)[ \t]*[0-9]+|[0-9][0-9,]*\.[0-9]{2}))|e-?gift|store ?credit|split (?:payment|tender)|promo(?:tional)? credit|reward points|",
-    points_paid!(),
-    r"|balance (?:applied|used)|additional charges?|price adjustment)(?-u:\b)"
-);
-lazy_regex!(PAGE_CONFLICT, PAGE_CONFLICT_SOURCE);
-
-/// Each cue kind and the words that print it.
-static CUE_KINDS: LazyLock<Vec<(&'static str, crate::StaticRegex)>> = LazyLock::new(|| {
-    [
-        ("refund", r"refund(?:ed|s)?"),
-        ("return", r"return(?:ed|s)?"),
-        ("cancel", r"cancel(?:l?ed|lations?)?"),
-        ("void", r"void(?:ed)?"),
-        ("chargeback", r"charge ?back"),
-        ("split_tender", r"split (?:payment|tender)"),
-        ("gift_card", r"gift ?cards?|e-?gift"),
-        ("store_credit", r"store ?credit|promo(?:tional)? credit|credit(?:ed)?"),
-        (
-            "points",
-            concat!(r"reward points|", points_paid!(), r"|balance (?:applied|used)"),
-        ),
-        (
-            "adjustment",
-            r"additional charges?|price adjustment|substitut(?:ed|ion)|adjust(?:ed|ment)s?|replace(?:d|ment)",
-        ),
-        ("status", r"status|shipped|delivered|partially"),
-    ]
-    .into_iter()
-    .map(|(kind, words)| (kind, crate::pattern(&format!(r"(?i)(?-u:\b)(?:{words})(?-u:\b)"))))
-    .collect()
-});
-
 /// A printed `Total` line: sign and amount.
 pub(crate) static TOTAL_LINE_SOURCE: LazyLock<String> = LazyLock::new(|| {
     let ws = js::WS;
@@ -819,27 +753,6 @@ fn is_order_list(rows: &[BundleOrderRow], page: Option<&Url>, strong_count: usiz
     strong_count != 1 || links_elsewhere
 }
 
-/// The settlement cues `text` and `json_ld` print: which kinds, and whether
-/// any is a page conflict (a cancellation, refund, void, stored-value, split
-/// tender or extra charge) that keeps a receipt from reading clean.
-pub fn detect_settlement_cues(text: &str, json_ld: &[Value]) -> SettlementCues {
-    let json_text = if json_ld.is_empty() {
-        String::new()
-    } else {
-        js::stringify(&Value::Array(json_ld.to_vec()))
-    };
-    let sources = [text, json_text.as_str()];
-    let cues = CUE_KINDS
-        .iter()
-        .filter(|(_, words)| sources.iter().any(|source| words.is_match(source)))
-        .map(|(kind, _)| (*kind).to_owned())
-        .collect();
-    let scrubbed_text = BOILERPLATE_CONFLICT.replace_all(text, " ");
-    let conflict = PAGE_CONFLICT.is_match(&scrubbed_text)
-        || (!json_text.is_empty() && PAGE_CONFLICT.is_match(&json_text));
-    SettlementCues { cues, conflict }
-}
-
 /// Ranks a page bundle's evidence into one generic inspection.
 pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     let ld_numbers = order_numbers_of(&bundle.json_ld);
@@ -1199,76 +1112,6 @@ mod tests {
             }))),
             Some(19.44)
         );
-    }
-
-    #[test]
-    fn settlement_cues_kinds_and_conflict() {
-        let cues = detect_settlement_cues("Your order shipped. Gift card applied.", &[]);
-        assert_eq!(cues.cues, ["gift_card", "status"]);
-        assert!(cues.conflict);
-        let clean = detect_settlement_cues("Your order shipped.", &[]);
-        assert_eq!(clean.cues, ["status"]);
-        assert!(!clean.conflict);
-        let ld = detect_settlement_cues(
-            "",
-            &[
-                json!({"@type": "Order", "orderStatus": "OrderRefunded", "paymentMethod": "store credit"}),
-            ],
-        );
-        assert_eq!(ld.cues, ["store_credit"]);
-        assert!(ld.conflict);
-        // Word boundaries: no cue inside another word.
-        assert!(
-            detect_settlement_cues("unrefundable avoidance", &[])
-                .cues
-                .is_empty()
-        );
-        // Site chrome and store policy boilerplate are not order conflicts.
-        assert!(
-            !detect_settlement_cues(
-                "Gift Cards | Refund Policy | Return Policy | Cancellation Policy | No returns or exchanges accepted | No refunds",
-                &[]
-            )
-            .conflict
-        );
-        // Real cancellations, gift-card tenders, and refunds still conflict.
-        assert!(detect_settlement_cues("Order cancellation confirmed", &[]).conflict);
-        assert!(detect_settlement_cues("Gift card -$5.00", &[]).conflict);
-        assert!(detect_settlement_cues("Gift cards applied -$10.00", &[]).conflict);
-        assert!(detect_settlement_cues("Gift Cards: -$5.00", &[]).conflict);
-        assert!(detect_settlement_cues("Gift Cards -$5.00", &[]).conflict);
-        assert!(detect_settlement_cues("Refund issued $12.00", &[]).conflict);
-    }
-
-    #[test]
-    fn points_that_paid_conflict() {
-        for paid in [
-            "Rewards Points:\n-$5.00",
-            "Rewards Points: -$20.00",
-            "Points (500 pts): \u{2212}$0.50",
-            "Rewards ($5.00)",
-            "Reward credit $-5.00",
-            "500 points used",
-            "Rewards redeemed",
-        ] {
-            let found = detect_settlement_cues(paid, &[]);
-            assert!(found.conflict, "{paid}");
-            assert!(found.cues.contains(&"points".to_owned()), "{paid}");
-        }
-        for plain in [
-            "Earn 3% rewards on this order - $20.00 minimum",
-            "You will earn 40 points\n$20.00",
-            "Points earned: 40\nRewards Hub",
-            "Rewards Points: $0.00",
-            "Rewards Points: -$0.00\n5 items",
-            "Reward Savings -$4.00",
-            "Rewards Promotion\n-$3.00",
-            "Points Tray\n-$2.00",
-            "6 points\n(2377)",
-            "29 pts\n-38%\n$12.00",
-        ] {
-            assert!(!detect_settlement_cues(plain, &[]).conflict, "{plain}");
-        }
     }
 
     #[test]

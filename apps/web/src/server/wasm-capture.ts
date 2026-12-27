@@ -7,7 +7,6 @@ registerWasmModuleTelemetry("capture", captureModule);
 
 const captureInstance = {
   inspect_page_bundle: captureModule.inspect_page_bundle,
-  detect_settlement_cues: captureModule.detect_settlement_cues,
 };
 
 /**

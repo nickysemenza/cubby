@@ -16,7 +16,6 @@ import {
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/schema";
 
-import { pageConflictCues } from "../policy/ai-receipt-extraction";
 import { GrantFenceError } from "../repo/grants";
 import { bookSavedOrder, enrichSavedOrder } from "./book-saved-order";
 import { createCaptureHandlers, type ActiveGrant } from "./capture-endpoint";
@@ -95,11 +94,7 @@ export function bookingCaptureHandlers(
       page,
       fingerprint,
       order,
-      doubts: pageConflictCues({
-        title: page.title,
-        compactText: page.text,
-        tables: page.tables,
-      }),
+      doubts: [],
       enrichOnly: saved.enrichOnly === true,
     });
     const enriched = await enrichSavedOrder(db, actor, grant, booked, {

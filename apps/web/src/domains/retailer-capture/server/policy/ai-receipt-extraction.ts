@@ -1,3 +1,4 @@
+import type { BrowserClipInput } from "@cubby/schemas/browser-companion";
 import type {
   VendorAccountShortcode,
   VendorShortcode,
@@ -16,7 +17,6 @@ import type {
   BrowserExtractedOrder,
   BrowserExtractedProduct,
 } from "~/server/ai/policy/prompts/browser-clip";
-import { captureWasm } from "~/server/wasm-capture";
 
 /**
  * The Browser Companion's receipt gates. An extracted order (tier 1 from the
@@ -407,69 +407,65 @@ function orderStatusNames(value: unknown, depth = 0): string[] {
   return [name || "Unknown"];
 }
 
-type CuePage = {
-  title?: string | undefined;
-  compactText?: string | undefined;
-  tables?:
-    | readonly {
-        caption?: string | undefined;
-        rows: readonly (readonly string[])[];
-      }[]
-    | undefined;
-  evidenceDoc?:
-    | { blocks: readonly { text: string; collapsed?: boolean | undefined }[] }
-    | undefined;
-  jsonLd?: readonly unknown[] | undefined;
-};
-
-function settlementCues(bundle: CuePage) {
-  const tableText = (bundle.tables ?? [])
-    .map((table) =>
-      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))].join(
-        "\n",
-      ),
-    )
-    .join("\n");
-  const evidenceText = (bundle.evidenceDoc?.blocks ?? [])
-    .map((block) => block.text)
-    .join("\n");
-  return captureWasm.detect_settlement_cues(
-    [
-      bundle.title ?? "",
-      bundle.compactText ?? "",
-      tableText,
-      evidenceText,
-    ].join("\n"),
-    [...(bundle.jsonLd ?? [])],
-  );
-}
-
-/** Whether a page's conflict cue is a refund, or has one beside it. */
-export const printsRefund = (bundle: CuePage) =>
-  settlementCues(bundle).cues.includes("refund");
+/** What an item's or invoice's own status says when it does not stand. */
+const UNDONE_STATUS = /cancell?ed|refunded|returned|void/iu;
 
 /**
- * The deterministic conflicts of a page bundle, read straight from it before
- * and independently of any model read: every unsettled lifecycle status any
- * JSON-LD Order prints, markup naming two orders, several printed payment
- * methods, or a cancellation, refund, void, stored-value, split tender or
- * extra charge cue anywhere in the compact bundle (text, tables or JSON-LD).
- * No extraction, Tier 1 or Tier 2, ever clears one. Empty when nothing on
- * the page contradicts a clean receipt.
+ * Whether the visible page says "refund", but for a store's refund policy. Only
+ * for a page of a receipt already held: that visit is answered before any
+ * reader, so nothing else would keep a later release from missing the refund.
  */
-export function pageConflictCues(bundle: CuePage): string[] {
-  const orders = jsonLdOrders(bundle.jsonLd ?? []);
-  const cues: string[] = lifecycleCues(orders);
-  if (distinctOrderKeys(jsonLdOrderIds(bundle.jsonLd ?? [])) > 1)
+export const printsRefund = ({
+  title,
+  compactText,
+  tables = [],
+  evidenceDoc,
+}: Pick<
+  BrowserClipInput,
+  "title" | "compactText" | "tables" | "evidenceDoc"
+>) =>
+  /\brefund(?:ed|s)?\b(?! polic)/iu.test(
+    [
+      title,
+      compactText,
+      ...tables.flatMap(({ caption, rows }) => [caption, ...rows.flat()]),
+      ...(evidenceDoc?.blocks ?? []).map((block) => block.text),
+    ].join("\n"),
+  );
+
+/**
+ * What a page's own markup says against one paid order: an unsettled status of
+ * an order, item or invoice, two order numbers, several payment methods, or one
+ * that is stored value. The second reader never sees markup, so no reading
+ * clears these. What the page's words mean, both readers answer.
+ */
+export function pageConflictCues({
+  jsonLd = [],
+}: {
+  jsonLd?: readonly unknown[] | undefined;
+}): string[] {
+  const orders = jsonLdOrders(jsonLd);
+  const cues = lifecycleCues(orders);
+  for (const { orderItemStatus, paymentStatus } of jsonLdNodes(jsonLd))
+    for (const status of orderStatusNames([orderItemStatus, paymentStatus]))
+      if (UNDONE_STATUS.test(status))
+        cues.push(`order_status_${status.toLowerCase()}`);
+  if (distinctOrderKeys(jsonLdOrderIds(jsonLd)) > 1)
     cues.push("order_identity_conflict");
   const paymentMethods = orders
     .flatMap((node) => asArray(node.paymentMethod))
     .flatMap((method) => texts(method));
   if (new Set(paymentMethods.map((method) => method.toLowerCase())).size > 1)
     cues.push("split_payment_method");
-  // The lifecycle, refund and tender words a clean receipt never carries are
-  // `cubby-capture`'s settlement cues, the same ones the extension reads.
-  if (settlementCues(bundle).conflict) cues.push("page_conflict_cue");
+  // A card can be named after its rewards.
+  if (
+    paymentMethods.some(
+      (method) =>
+        TENDER_PATTERN.test(method) &&
+        !isCleanPaymentMethod(method.replace(CARD_NAME_WORDS, " ")),
+    )
+  )
+    cues.push("page_conflict_cue");
   return [...new Set(cues)];
 }
 

@@ -408,9 +408,10 @@ describe("order clips", () => {
     });
 
     it.each([
-      ["Refund issued $5.00", ["page_conflict_cue", "refund_present"]],
-      ["Gift card applied", ["page_conflict_cue"]],
-    ])("gains what the page prints: %s", async (line, reasons) => {
+      ["Refund issued $5.00", ["refund_present"]],
+      ["Refund policy: 30 days", []],
+      ["Gift card applied", []],
+    ])("gains only a refund the page prints: %s", async (line, reasons) => {
       const findHold = vi.fn(async () => true);
       await run(
         input({

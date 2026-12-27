@@ -379,18 +379,41 @@ describe("AI receipt gates", () => {
   });
 });
 
-describe("Tier 1 lifecycle and bundle cues", () => {
-  it.each([
-    "Cancellation requested",
-    "Refunds issued",
-    "Payment voided",
-    "Split payment",
-    "Store credit applied",
-    "Rewards Points: -$12.50 Grand total $0.00",
-    "Rewards Points:\n-$5.00\nGrand total $7.50",
-  ])("finds a conflict in %j", (cue) => {
-    const compactText = `Order SYN-1001 Synthetic widget $12.50 ${cue}`;
-    expect(pageConflictCues({ compactText })).toEqual(["page_conflict_cue"]);
+describe("Tier 1 lifecycle and markup cues", () => {
+  it.each<[string, object, string[]]>([
+    ["a gift card", { paymentMethod: "GiftCard" }, ["page_conflict_cue"]],
+    [
+      "store credit",
+      { paymentMethod: { name: "Store credit" } },
+      ["page_conflict_cue"],
+    ],
+    ["a card named after rewards", { paymentMethod: "Visa Rewards" }, []],
+    ["rewards alone", { paymentMethod: "Rewards" }, ["page_conflict_cue"]],
+    [
+      "a cancelled item",
+      { orderedItem: { orderItemStatus: "https://schema.org/OrderCancelled" } },
+      ["order_status_ordercancelled"],
+    ],
+    [
+      "a refunded invoice",
+      { partOfInvoice: { paymentStatus: "Refunded" } },
+      ["order_status_refunded"],
+    ],
+    [
+      "a paid invoice of a shipped gift card",
+      {
+        orderedItem: {
+          name: "Synthetic gift card",
+          orderItemStatus: "Shipped",
+        },
+        partOfInvoice: { paymentStatus: "PaymentComplete" },
+      },
+      [],
+    ],
+  ])("reads %s in the markup", (_, order, cues) => {
+    expect(
+      pageConflictCues({ jsonLd: [{ "@type": "Order", ...order }] }),
+    ).toEqual(cues);
   });
 
   it("never trusts a cancelled, returned or problem Order as high confidence", () => {
@@ -428,13 +451,6 @@ describe("Tier 1 lifecycle and bundle cues", () => {
     ).toEqual(["order_identity_conflict"]);
     expect(
       pageConflictCues({
-        compactText: "Order total $10.00",
-        tables: [{ rows: [["Gift card", "-$5.00"]] }],
-      }),
-    ).toEqual(["page_conflict_cue"]);
-    expect(
-      pageConflictCues({
-        compactText: "Order total $10.00",
         jsonLd: [{ "@type": "Order", orderStatus: "OrderDelivered" }],
       }),
     ).toEqual([]);

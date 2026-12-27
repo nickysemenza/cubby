@@ -1623,13 +1623,14 @@ describe("Browser Companion guards", () => {
     expect(await observationsFor(db, order.orderId)).toHaveLength(1);
   });
 
-  it("adds a refund a known page prints, and no other conflict as one", async () => {
+  it("adds a refund a known page prints, and keeps it on a later visit", async () => {
     const { db, endpoint, first: a } = await setup();
     const orderId = "SYN-1204";
     await clipOrder(endpoint, a, { orderId, total: "21.00" });
     for (const [compactText, reasons] of [
-      ["Gift card", "page_conflict_cue"],
-      ["Refund issued $5.00 to gift card", "page_conflict_cue, refund_present"],
+      ["Gift card", ""],
+      ["Refund issued $5.00 to gift card", ", refund_present"],
+      ["Order total $21.00", ", refund_present"],
     ]) {
       await a.post(endpoint.clip, "/api/capture/clip", {
         destination: "order",
@@ -1641,7 +1642,7 @@ describe("Browser Companion guards", () => {
       expect(
         (await observationFor(db, orderId))!.extraction.browserReviewHold!
           .detail,
-      ).toBe(`Held by the Browser Companion: uncorroborated, ${reasons}.`);
+      ).toBe(`Held by the Browser Companion: uncorroborated${reasons}.`);
     }
   });
 

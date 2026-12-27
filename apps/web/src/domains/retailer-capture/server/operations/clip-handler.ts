@@ -950,10 +950,7 @@ async function clipOrder(
         [input.pageUrl, input.canonicalUrl, input.orderLocatorUrl],
         [knownOrderId, target?.orderId, ...identity.ids],
       ),
-      reasons:
-        cues.includes("page_conflict_cue") && printsRefund(input)
-          ? [...cues, "refund_present"]
-          : cues,
+      reasons: printsRefund(input) ? [...cues, "refund_present"] : cues,
     }));
   if (memory.held || foundHold)
     return isPassive && isUnchanged
