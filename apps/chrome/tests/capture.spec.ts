@@ -542,12 +542,8 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                 <p>Order Total: $47.00</p>
                 <div class="shipment-expanded">
                   <div class="order-item">
-                    <a href="/products/kettle-10042?variant=black&utm_source=grid">Synthetic Kettle</a>
+                    <a href="/products/kettle-10042?variant=black&context=grid">Synthetic Kettle</a>
                     <span>$20.00</span>
-                  </div>
-                  <div class="order-item">
-                    <a href="/products/lossy-10099?variant=red&context=grid">Lossy Context Item</a>
-                    <span>$10.00</span>
                   </div>
                 </div>
                 <div style="display:none">
@@ -710,6 +706,28 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                     <span>$63.00</span>
                   </div>
                 </div>
+                <button aria-expanded="false" aria-controls="hidden-ancestor-panel">
+                  Hidden ancestor toggle
+                </button>
+                <div style="display:none">
+                  <div id="hidden-ancestor-panel" style="display:none">
+                    <div class="order-item">
+                      <img width="80" height="80" alt="Hidden ancestor photo" src="https://cdn.shop.example/assets/hidden-ancestor-trap.png">
+                      <a href="/products/hidden-ancestor-trap">PRIVATE_HIDDEN_ANCESTOR_TRAP</a>
+                      <span>$64.00</span>
+                    </div>
+                  </div>
+                </div>
+                <button disabled aria-expanded="false" aria-controls="disabled-toggle-panel">
+                  Disabled toggle
+                </button>
+                <div id="disabled-toggle-panel" style="display:none">
+                  <div class="order-item">
+                    <img width="80" height="80" alt="Disabled toggle photo" src="https://cdn.shop.example/assets/disabled-toggle-trap.png">
+                    <a href="/products/disabled-toggle-trap">PRIVATE_DISABLED_TOGGLE_TRAP</a>
+                    <span>$65.00</span>
+                  </div>
+                </div>
                 <div style="display:none">
                   <h2>Customers also bought</h2>
                   <div class="order-item">
@@ -795,8 +813,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     ]);
     for (const link of clip!.evidenceDoc!.links) {
       expect(link.href).not.toContain("context=");
-      expect(link.href).not.toContain("utm_source=");
-      expect(link.href).not.toContain("lossy-10099");
+      expect(link.href).not.toContain("grid");
     }
     expect(clip!.evidenceDoc!.images).toEqual([
       expect.objectContaining({
@@ -867,6 +884,8 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       "PRIVATE_OPEN_DETAILS_TRAP",
       "PRIVATE_HIDDEN_TOGGLE_TEXT",
       "PRIVATE_HIDDEN_TOGGLE_TRAP",
+      "PRIVATE_HIDDEN_ANCESTOR_TRAP",
+      "PRIVATE_DISABLED_TOGGLE_TRAP",
       "shipment-trap-display.png",
       "shipment-trap-visibility.png",
       "shipment-trap-opacity.png",
@@ -880,11 +899,13 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       "details-trap-inert.png",
       "hidden-details-trap.png",
       "hidden-toggle-trap.png",
+      "hidden-ancestor-trap.png",
+      "disabled-toggle-trap.png",
     ]) {
       expect(serializedClip, secret).not.toContain(secret);
     }
 
-    // Navigation and evidence both reject links that drop non-tracking query parameters.
+    // Navigation still rejects links that drop non-tracking query parameters.
     const bundle = await page.evaluate(compactPageBundle, {
       text: 24_000,
       recipeHtml: 0,
@@ -897,13 +918,9 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       "https://cdn.shop.example/assets/mug.png",
       "https://cdn.shop.example/assets/saucer.png",
     ]);
+    expect(bundle.links.map((link) => link.href)).not.toContain(kettleHref);
     expect(
-      bundle.links.some((link) => link.href.includes("/products/lossy-10099")),
-    ).toBe(false);
-    expect(
-      bundle.evidenceDoc?.links.some((link) =>
-        link.href.includes("/products/lossy-10099"),
-      ),
+      bundle.links.some((link) => link.href.includes("/products/kettle-10042")),
     ).toBe(false);
     for (const link of bundle.links) {
       expect(link.href).not.toContain("context=");
@@ -950,6 +967,18 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
             <a href="/products/kettle?variant=black&context=grid">Slug Only Kettle</a>
             <span>$18.00</span>
           </div>
+          <div class="order-item" id="unknown-param">
+            <a href="/products/kettle-extra?variant=black&tab=specs">Unknown Param Kettle</a>
+            <span>$18.50</span>
+          </div>
+          <div class="order-item" id="digit-display">
+            <a href="/products/kettle-digit?view=12345">Digit View Kettle</a>
+            <span>$18.75</span>
+          </div>
+          <div class="order-item" id="listing-only">
+            <a href="/products?view=compact">Generic Listing View</a>
+            <span>$14.50</span>
+          </div>
           <div class="order-item" id="collide-a">
             <a href="/p/9000123?slot=alpha">Colliding A</a>
             <span>$19.00</span>
@@ -977,6 +1006,14 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
           <div class="order-item" id="clean-collide-b">
             <a href="/p/8000123?slot=beta">Clean Collide B</a>
             <span>$11.50</span>
+          </div>
+          <div class="order-item" id="display-collide-a">
+            <a href="/p/7000123?context=grid">Display Collide A</a>
+            <span>$13.00</span>
+          </div>
+          <div class="order-item" id="display-collide-b">
+            <a href="/p/7000123?context=list">Display Collide B</a>
+            <span>$13.50</span>
           </div>
           <div class="tracking-card">
             <a href="/products/french-press?ref=order_image">
@@ -1018,16 +1055,26 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
   expect(bundle.hasItemRow).toBe(true);
   const links = bundle.evidenceDoc?.links ?? [];
   const hrefs = links.map((link) => link.href);
-  // Links that drop non-tracking query params fail closed without SKU heuristics;
-  // clean links, tracking-param links, attribute-list cards, form-wrapped cards,
-  // "Dry Erase Message Board", and underscore/.html slugs stay intact.
+  // Display/tracking metadata links are recovered in evidenceDoc without SKU
+  // guesses or sending extra query data, while navigation still rejects them.
+  expect(hrefs).toContain(`${ACCOUNT}/gp/product/SYN0001234`);
+  expect(hrefs).toContain(`${ACCOUNT}/products/kettle?variant=black`);
   expect(hrefs).toContain(`${ACCOUNT}/products/linen-shirt-20045`);
   expect(hrefs).toContain(`${ACCOUNT}/products/board-30099`);
   expect(hrefs).toContain(`${ACCOUNT}/p/stainless_steel_water_bottle_32oz`);
   expect(hrefs).toContain(`${ACCOUNT}/product/organicstrawberries1lb.html`);
   expect(hrefs).toContain(`${ACCOUNT}/products/french-press`);
-  expect(hrefs).toContain(`${ACCOUNT}/p/8000123`);
-  // Monotonic link IDs with zero duplicates.
+  expect(
+    bundle.links.some(
+      (link) =>
+        link.href.includes("/gp/product/SYN0001234") ||
+        link.href.includes("/products/kettle"),
+    ),
+  ).toBe(false);
+  for (const link of links) {
+    expect(link.href).not.toMatch(/storefrontMode|view=|context=|ref_=/iu);
+  }
+  // Monotonic link IDs: flanking cards around removed collisions never duplicate IDs.
   const linkIds = links.map((link) => link.id);
   expect(new Set(linkIds).size).toBe(linkIds.length);
   const bravoLink = links.find((l) =>
@@ -1045,23 +1092,36 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
   );
   expect(bravoBlock?.linkIds).toEqual([bravoLink!.id]);
   expect(deltaBlock?.linkIds).toEqual([deltaLink!.id]);
-  // Every link dropping a non-tracking param (query-only, path+itemId, spaced
-  // variant, extra context/slot/storefrontMode) fails closed cleanly.
+  // Query-only, path+itemId, spaced variant, unknown extra param, numeric
+  // display param, single-segment listing view, and all colliding URLs
+  // (including clean vs lossy /p/8000123 and display-metadata collisions) are rejected.
   for (const rejected of [
-    "/gp/product/SYN0001234",
     "/products/item",
     "/p/1000123",
     "/products/cup-10042",
-    "/products/kettle",
+    "/products/kettle-extra",
+    "/products/kettle-digit",
     "/p/9000123",
+    "/p/8000123",
+    "/p/7000123",
   ]) {
-    expect(hrefs.some((href) => href.includes(rejected))).toBe(false);
+    expect(
+      hrefs.some((href) => href.includes(rejected)),
+      rejected,
+    ).toBe(false);
   }
-  // Clean /p/8000123 stays bound only to its own card, never to the lossy ?slot=beta card.
-  const cleanCollideB = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
-    b.text.includes("Clean Collide B"),
-  );
-  expect(cleanCollideB?.linkIds).toBeUndefined();
+  expect(hrefs).not.toContain(`${ACCOUNT}/products`);
+  for (const label of [
+    "Clean Collide A",
+    "Clean Collide B",
+    "Display Collide A",
+    "Display Collide B",
+  ]) {
+    const block = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
+      b.text.includes(label),
+    );
+    expect(block?.linkIds, label).toBeUndefined();
+  }
   // Tracking params (?ref=order_image vs ?ref=order_title) stay one intact card.
   const pressBlocks = (bundle.evidenceDoc?.blocks ?? []).filter((block) =>
     block.text.includes("Synthetic French Press"),
@@ -1134,6 +1194,12 @@ test("evidenceDoc preserves ordered structural DOM provenance, nested controls, 
             <span>Included</span>
             <button type="button">Buy again</button>
             <a href="/orders/SYN-991042/return" role="button">Return item</a>
+            <a href="/orders/SYN-991042/cancel">Cancel this order</a>
+            <a href="/orders/SYN-991042/reorder">Buy it again</a>
+            <a href="/account/sign-out">Sign out of account</a>
+            <a href="/orders/SYN-991042/invoice.pdf">View invoice PDF</a>
+            <a href="/catalog/click-trap" onclick="return false">Click Trap</a>
+            <a href="/catalog/title-trap" title="Cancel order">Title Trap</a>
             <a href="/catalog/disabled-item" aria-disabled="true">Disabled</a>
             <a href="/orders/SYN-991042/invoice.pdf" download>Invoice PDF</a>
             <div inert><a href="/catalog/inert-secret">PRIVATE_INERT</a> $99.00</div>
@@ -1201,6 +1267,11 @@ test("evidenceDoc preserves ordered structural DOM provenance, nested controls, 
     "disabled-item",
     "invoice.pdf",
     "/return",
+    "/cancel",
+    "/reorder",
+    "/sign-out",
+    "click-trap",
+    "title-trap",
   ]) {
     expect(serialized, secret).not.toContain(secret);
   }
@@ -1217,23 +1288,38 @@ test("evidenceDoc preserves ordered structural DOM provenance, nested controls, 
   expect(bundle.hasItemRow).toBe(true);
 
   // Passive admission is never broadened by recommendation sections, summary
-  // rows, cart <select> rows, or prose mentioning an amount.
+  // rows, cart <select> rows, site headers, disclosures, or links/prose mentioning amounts.
   await page.evaluate(() => {
-    document.querySelector("main")!.innerHTML = `
-      <h1>Order #SYN-991042</h1>
-      <p>Placed December 20, 2026</p>
-      <div>Your order of $42.50 is being prepared.</div>
-      <table>
-        <tr><td>Subtotal</td><td>$40.00</td></tr>
-        <tr><td>Shipping</td><td>$2.50</td></tr>
-      </table>
-      <ul>
-        <li><span>Cart Mug</span><span>$12.00</span><select><option>1</option></select></li>
-      </ul>
-      <section>
-        <h2>Customers also bought</h2>
-        <div><a href="/catalog/promo-mug">Promo Mug</a><span>$19.00</span></div>
-      </section>
+    document.body.innerHTML = `
+      <header><a href="/cart">Bag $42.50</a><div>Orders over $50.00 ship free</div></header>
+      <main>
+        <h1>Order #SYN-991042</h1>
+        <p>Placed December 20, 2026</p>
+        <div>Your order of $42.50 is being prepared.</div>
+        <a href="/promo/free-shipping">Save $10.00 on your next order</a>
+        <div><a href="/account/billing-faq">Billing question about $42.50</a></div>
+        <article>Your $42.50 order is being packed.</article>
+        <details>
+          <summary>Shipping rates</summary>
+          <p>Orders over $50.00 qualify for express delivery.</p>
+        </details>
+        <table>
+          <tr><td>Order Subtotal</td><td>$40.00</td></tr>
+          <tr><td>Subtotal</td><td>$40.00</td></tr>
+          <tr><td>Shipping</td><td>$2.50</td></tr>
+        </table>
+        <ul>
+          <li><span>Cart Mug</span><span>$12.00</span><select><option>1</option></select></li>
+        </ul>
+        <section>
+          <h2>Customers also bought</h2>
+          <div><a href="/catalog/promo-mug">Promo Mug</a><span>$19.00</span></div>
+        </section>
+        <ul>
+          <li><a href="/catalog/rec-mug?MERCH=REC">Recommended Mug</a><span>$19.00</span></li>
+        </ul>
+        <div><a href="/catalog/rec-mug-2?ref=pd_recs_123">Recommended Mug Two</a><span>$19.00</span></div>
+      </main>
     `;
   });
   for (const mode of ["probe", "evidence"] as const) {
