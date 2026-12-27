@@ -565,6 +565,8 @@ export function resolveEvidenceBindings(
 ): {
   lineLinks: Map<number, LineLinks>;
   boundLines: BrowserLineEvidence[];
+  /** What the verified row of each line prints. */
+  rowTexts: Map<number, string>;
 } {
   const blocksById = new Map(
     (evidenceDoc?.blocks ?? []).map((block) => [block.id, block] as const),
@@ -578,6 +580,7 @@ export function resolveEvidenceBindings(
 
   const lineLinks = new Map<number, LineLinks>();
   const boundLines: BrowserLineEvidence[] = [];
+  const rowTexts = new Map<number, string>();
   const usedStagedKeys = new Set<string>();
 
   order.lines.forEach((line, lineIndex) => {
@@ -624,6 +627,8 @@ export function resolveEvidenceBindings(
         (rowGroup !== undefined && block.groupId === rowGroup) ||
         isRow([block]),
     );
+    if (rowBlocks.length)
+      rowTexts.set(lineIndex, rowBlocks.map(({ text }) => text).join("\n"));
     const directLinkIds = new Set(
       rowBlocks.flatMap((one) => one.linkIds ?? []),
     );
@@ -709,7 +714,7 @@ export function resolveEvidenceBindings(
     });
   });
 
-  return { lineLinks, boundLines };
+  return { lineLinks, boundLines, rowTexts };
 }
 
 /** A verified product link on the store's own origin. */

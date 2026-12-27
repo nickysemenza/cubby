@@ -12,6 +12,7 @@ import { YES } from "../operations/itemize-purchase.fixtures";
 import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
+  agreedOptions,
   checkSameItems,
   checkReadingsAgree,
   checkStoredPage,
@@ -36,6 +37,23 @@ const page = (
     tables: [],
   });
 const VISA = "Payment method\nVisa ending in 4242";
+
+it.each([
+  ["both quote", "Navy", "Navy", "Navy"],
+  ["one leaves out", "Navy", null, undefined],
+  ["one words otherwise", "Navy", "Navy blue", undefined],
+  ["the row does not print", "Red", "Red", undefined],
+  ["only the claim takes from elsewhere", "Red", "Navy", undefined],
+  ["is part of a printed word", "Nav", "Nav", undefined],
+])("keeps only an item's own color: %s", (_, own, other, color) => {
+  const line = { title: "Crew tee", amount: 20 };
+  const options = agreedOptions(
+    fromPartial({ ...line, color: own }),
+    fromPartial({ ...line, color: other }),
+    "Crew tee\nNavy blue / Black\nM",
+  );
+  expect(options.color).toBe(color);
+});
 
 it("recognizes a denied authorization as a payment conflict", () => {
   expect(printedPaymentConflict("Authorization was denied")).toBe(true);

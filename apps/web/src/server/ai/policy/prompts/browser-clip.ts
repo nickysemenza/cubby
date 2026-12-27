@@ -1,5 +1,6 @@
 import {
   CUT_NAME_RULE,
+  ITEM_OPTION_RULE,
   MAIL_DATE_RULE,
   receiptAnswers,
   type ReceiptAnswers,
@@ -38,6 +39,9 @@ export const browserExtractedOrderSchema = z.object({
   lines: z.array(
     z.object({
       title: z.string(),
+      /** Optional, as answers stored before have neither. */
+      color: z.string().nullable().optional().describe(ITEM_OPTION_RULE),
+      size: z.string().nullable().optional().describe(ITEM_OPTION_RULE),
       /** Count, or the printed weight for a weighed item (e.g. 1.37). */
       quantity: z.number().nullable(),
       /** The printed unit for a weighed or measured item (lb, kg, oz), else null. */

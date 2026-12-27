@@ -97,8 +97,10 @@ import {
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
+import { orderItemEvidence } from "../policy/order-item-evidence";
 import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
+  agreedOptions,
   checkAnswers,
   checkPrintedOrder,
   checkReceiptMail,
@@ -243,14 +245,15 @@ type StoreBinding = Pick<
 
 /** The link, photo and SKU the page has for each line of the claim. Only the
  * second reader cites them, so a line gets those of the one line it can be
- * there. */
+ * there, and the color and size that both read in its row. Without a verified
+ * row, only an order's one item has text that is no other item's. */
 function citedLinks(
   { lines }: ReturnType<typeof claimAsExtraction>,
   read: BrowserExtractedOrder,
   page: Parameters<typeof savedOrderEvidence>[0],
   evidence: ReturnType<typeof savedOrderEvidence>,
 ): Map<number, LineLinks> {
-  const { lineLinks } = resolveEvidenceBindings(
+  const { lineLinks, rowTexts } = resolveEvidenceBindings(
     read,
     evidence,
     normalizeBrowserDomain(page.finalUrl) ?? "",
@@ -261,10 +264,17 @@ function citedLinks(
     (own, other) =>
       own.amount === other.amount && titlesMatch(own.title, other.title),
   );
+  const isOnly = lines.length === 1 && read.lines.length === 1;
   return new Map(
-    [...pairs].flatMap(([own, other]) => {
-      const links = lineLinks.get(other);
-      return links ? [[own, links] as const] : [];
+    [...pairs].map(([own, other]) => {
+      const line = lines[own]!;
+      const text =
+        rowTexts.get(other) ??
+        (isOnly
+          ? orderItemEvidence(page, [page], line.title, []).lines.join("\n")
+          : "");
+      const options = agreedOptions(line, read.lines[other]!, text);
+      return [own, { ...lineLinks.get(other), ...options }] as const;
     }),
   );
 }
@@ -1656,9 +1666,9 @@ async function writeItemization(
     digestOtherPurchases(tx, target.id),
     splitShares(tx, before),
   ]);
-  const lineLinks: ReadonlyMap<number, LineLinks> = checked.evidence
-    ? citedLinks(order, read, page, checked.evidence)
-    : new Map();
+  const lineLinks: ReadonlyMap<number, LineLinks> = mail
+    ? new Map()
+    : citedLinks(order, read, page, checked.evidence);
   const capture = () =>
     recordCapture(tx, actor, member.ledgerPartyId, binding, order, {
       externalKey,

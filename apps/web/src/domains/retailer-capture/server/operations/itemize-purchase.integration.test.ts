@@ -1939,6 +1939,93 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   const PAID_12 = { total: 12, payments: [{ ...visa, amount: 12 }] };
   const ONE_MUG = { lines: [item("Pine mug", 20)] };
 
+  const storedLines = async () =>
+    (await q().select().from(sourceOrderObservation)).flatMap(
+      ({ extraction }) => extraction.candidate?.lines ?? [],
+    );
+
+  it("keeps a color and size beside the plain title, which a later import matches", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const options = { color: "Navy", size: "M" };
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt("Crew tee\nNavy / M\n$20.00") },
+      reading: { lines: [{ ...read("Crew tee", 20), ...options }] },
+    });
+    const order = {
+      ...claim,
+      lines: [{ ...item("Crew tee", 20), ...options }],
+    };
+    applied(await itemize({ order }));
+    expect(await storedLines()).toMatchObject([
+      { title: "Crew tee", ...options },
+    ]);
+
+    const [before, items] = [await booked(), await lines(target.id)];
+    expect(items).toMatchObject([{ name: "Crew tee", cost: 2000n }]);
+    await importOrder(home, { lines: [read("Crew tee", 20)] });
+    expect(await booked()).toEqual(before);
+    expect(await lines(target.id)).toEqual(items);
+  });
+
+  it("gives no item the color of another at the same price", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const link = (ref: string, label: string) => ({
+      ref,
+      label,
+      href: `https://${HOST}/products/${ref}`,
+      kind: "product" as const,
+    });
+    const { itemize } = await repairRun(home, target, {
+      page: {
+        text: receipt("Pine mug\nBlue\n$10.00\nOak tray\nRed\n$10.00"),
+        tables: [
+          {
+            rows: [
+              ["Pine mug", "Blue", "$10.00"],
+              ["Oak tray", "Red", "$10.00"],
+            ],
+            rowAssets: [
+              { row: 0, linkRefs: ["l1"] },
+              { row: 1, linkRefs: ["l2"] },
+            ],
+          },
+        ],
+        links: [link("l1", "Pine mug"), link("l2", "Oak tray")],
+      },
+      reading: {
+        lines: [
+          { ...read("Pine mug", 10), color: "Blue", sourceBlockIds: ["b1"] },
+          { ...read("Oak tray", 10), color: "Red", sourceBlockIds: ["b2"] },
+        ],
+      },
+    });
+    const claimed = [
+      { ...item("Pine mug", 10), color: "Blue" },
+      { ...item("Oak tray", 10), color: "Blue" },
+    ];
+    applied(await itemize({ order: { ...claim, lines: claimed } }));
+    const stored = await storedLines();
+    expect(stored.map(({ title, color }) => [title, color])).toEqual([
+      ["Pine mug", "Blue"],
+      ["Oak tray", undefined],
+    ]);
+  });
+
+  it("refuses two printed colors for one item", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt("Crew tee\nNavy\nBlack\n$20.00") },
+      reading: { lines: [{ ...read("Crew tee", 20), color: "Black" }] },
+    });
+    const claimed = { ...item("Crew tee", 20), color: "Navy" };
+    expect(
+      await refusal(() => itemize({ order: { ...claim, lines: [claimed] } })),
+    ).toBe("readings_disagree");
+  });
+
   /** `honest`: the claim that says what the page says, and books. */
   type Misreading = {
     page: string;

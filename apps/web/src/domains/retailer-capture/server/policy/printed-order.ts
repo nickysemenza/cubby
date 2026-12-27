@@ -23,6 +23,7 @@ import {
   conservationRefusal,
   includedDiscount,
   jsonLdOrderIds,
+  type LineLinks,
   type MarkupOrder,
   orderFromJsonLd,
   pageConflictCues,
@@ -1378,6 +1379,30 @@ export function checkSameMoney(
         left.kind === right.kind && sameCents(left.amount, right.amount),
     ),
   );
+}
+
+/**
+ * The color and size that both readings of one item quote exactly as its own
+ * text prints them. One that a reading leaves out or the text does not print is
+ * left out. Two different ones that the text prints are refused.
+ */
+export function agreedOptions(claimed: Line, read: Line, text: string) {
+  const agreed: Pick<LineLinks, "color" | "size"> = {};
+  const printed = plain(text);
+  for (const option of ["color", "size"] as const) {
+    const own = plain(claimed[option] ?? "");
+    const other = plain(read[option] ?? "");
+    if (!prints(printed, own) || !prints(printed, other)) continue;
+    if (own === other) agreed[option] = claimed[option]!;
+    // "Navy" and "Navy blue" do not contradict each other.
+    else
+      agree(
+        "lines",
+        prints(own, other) || prints(other, own),
+        () => `the ${option} of an item`,
+      );
+  }
+  return agreed;
 }
 
 /**

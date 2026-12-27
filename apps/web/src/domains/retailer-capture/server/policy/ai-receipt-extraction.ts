@@ -802,8 +802,11 @@ export function settlementDoubts(
   ];
 }
 
-/** What the browser read of a line from its own order row, all of it literal. */
+/** What the browser read of a line from its own order row, all of it literal.
+ * A color or size is one that both readings of the order gave. */
 export type LineLinks = {
+  color?: string;
+  size?: string;
   productUrl?: string;
   imageUrl?: string;
   sku?: string;
@@ -841,8 +844,9 @@ export function bookedLineTitle(line: {
  * order with lines and a stated currency (see {@link conservationRefusal}).
  * Printed payments (gift cards as stored value) and stored-value refunds with
  * a printed reference are kept on the observation for settlement and review;
- * Product links and SKUs come only from `lineLinks`, literal browser evidence.
- * A SKU that a reader gives a line without it is dropped, as it is unproven.
+ * Product links, SKUs, colors and sizes come only from `lineLinks`, literal
+ * browser evidence. One that a reader gives a line without it is dropped, as it
+ * is unproven.
  */
 export function captureInputFromExtraction(
   order: BrowserExtractedOrder,
@@ -916,6 +920,8 @@ export function captureInputFromExtraction(
               lineKind: "principal" as const,
               quantity:
                 line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
+              ...(links?.color ? { color: links.color } : {}),
+              ...(links?.size ? { size: links.size } : {}),
               ...(links?.sku ? { sku: links.sku } : {}),
               ...(links?.productUrl ? { productUrl: links.productUrl } : {}),
               ...(links?.imageUrl ? { imageUrl: links.imageUrl } : {}),
