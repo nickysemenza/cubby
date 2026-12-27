@@ -26,11 +26,11 @@ import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
-import { groupDisplayTitle } from "./catalog-tables-plan";
 import {
   comparableUnitPrices,
   sortProductGroupMembers,
 } from "./product-group-facts";
+import { groupDisplayTitle } from "./product-group-title";
 
 const memberRow = z.object({
   id: productId,

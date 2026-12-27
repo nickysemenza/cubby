@@ -50,7 +50,6 @@ import {
 } from "./catalog-table-finalize";
 import {
   SIZE_COLUMN_KEY,
-  groupDisplayTitle,
   productGroupSlot,
   type PlannedCatalogTable,
   type VerifiedCatalogPlacement,
@@ -60,6 +59,7 @@ import {
   sortableScalarValue,
   sortProductGroupMembers,
 } from "./product-group-facts";
+import { groupDisplayTitle } from "./product-group-title";
 import { groupWrite, inputsHashSql } from "./product-groups";
 
 const productCategoryId = entityIdSchema("productCategory");
