@@ -235,6 +235,179 @@ test("tables, JSON-LD and OpenGraph leave out hidden cells, contact fields and t
   }
 });
 
+test("uploaded text, tables, evidenceDoc and recipeHtml exclude opacity:0 and inert subtrees while keeping display:contents and disclosures", async () => {
+  const harness = await launch("consented");
+  try {
+    const receiptUrl = `${SHOP}/orders/SYN-4004`;
+    const recipeUrl = "https://recipes.example/recipe/synthetic-broth";
+    await harness.serve(
+      receiptUrl,
+      `<!doctype html><html><head><title>Order #SYN-4004</title></head><body>
+        <main>
+          <h1>Order #SYN-4004</h1>
+          <div style="opacity:0">PRIVATE_OPACITY_TEXT $98.00</div>
+          <div style="opacity:0"><div style="display:contents">PRIVATE_OPACITY_CONTENTS</div></div>
+          <div inert>PRIVATE_INERT_TEXT $99.00</div>
+          <div inert><div style="display:contents">PRIVATE_INERT_CONTENTS</div></div>
+          <div style="visibility:hidden">PRIVATE_VIS_TEXT $97.00</div>
+          <div style="content-visibility:hidden">PRIVATE_CV_TEXT</div>
+          <div style="display:contents">
+            <a href="/products/french-press">Synthetic French Press</a> $34.00
+          </div>
+          <table>
+            <caption>Items <span style="opacity:0">PRIVATE_CAP_OPACITY</span><span inert>PRIVATE_CAP_INERT</span></caption>
+            <tr><th>Item</th><th>Price</th></tr>
+            <tr>
+              <td><span style="display:contents">Synthetic Kettle</span><span style="opacity:0"> PRIVATE_CELL_OPACITY</span><span inert> PRIVATE_CELL_INERT</span><span style="visibility:hidden"> PRIVATE_CELL_VIS</span></td>
+              <td style="opacity:0">PRIVATE_TD_OPACITY</td>
+              <td inert>PRIVATE_TD_INERT</td>
+              <td>$17.99</td>
+            </tr>
+            <tr style="opacity:0"><td>PRIVATE_ROW_OPACITY</td><td>$93.00</td></tr>
+            <tr inert><td>PRIVATE_ROW_INERT</td><td>$94.00</td></tr>
+            <tr style="visibility:hidden"><td>PRIVATE_ROW_VIS</td><td>$95.00</td></tr>
+            <tr style="visibility:collapse"><td>PRIVATE_ROW_COLLAPSE</td><td>$96.00</td></tr>
+          </table>
+          <table style="opacity:0"><tr><td>PRIVATE_TABLE_OPACITY</td><td>$91.00</td></tr></table>
+          <table inert><tr><td>PRIVATE_TABLE_INERT</td><td>$92.00</td></tr></table>
+          <div role="table" style="display:grid;grid-template-columns:1fr auto">
+            <div role="row" style="display:contents">
+              <div role="cell">Synthetic Grinder</div>
+              <div role="cell">$45.00</div>
+            </div>
+            <div role="row" style="display:contents" inert>
+              <div role="cell">PRIVATE_GRID_INERT</div>
+              <div role="cell">$88.00</div>
+            </div>
+            <div role="row" style="display:contents;visibility:hidden">
+              <div role="cell">PRIVATE_GRID_VIS</div>
+              <div role="cell">$89.00</div>
+            </div>
+          </div>
+          <details>
+            <summary>Shipment two</summary>
+            <div style="display:contents">
+              <a href="/products/bamboo-whisk">Synthetic Whisk</a> $11.00
+            </div>
+          </details>
+          <button aria-expanded="false" aria-controls="disclosed-panel">More items</button>
+          <div id="disclosed-panel" style="display:none">
+            <div>
+              <a href="/products/cedar-tray">Synthetic Tray</a>
+              <span>$14.00</span>
+              <span style="opacity:0">PRIVATE_DISCLOSED_OPACITY</span>
+              <span inert>PRIVATE_DISCLOSED_INERT</span>
+            </div>
+          </div>
+          <p>Order Total: $121.99</p>
+        </main>
+      </body></html>`,
+    );
+    await harness.serve(
+      recipeUrl,
+      `<!doctype html><html><head><title>Synthetic Broth</title></head><body>
+        <main>
+          <div class="recipe-card" style="opacity:0">PRIVATE_HIDDEN_RECIPE_CARD</div>
+          <article class="wprm-recipe-container">
+            <h2>Synthetic Broth</h2>
+            <div style="display:contents">
+              <ul><li>2 cups water</li><li>1 tsp salt</li></ul>
+            </div>
+            <ol><li>Simmer gently.</li></ol>
+            <p style="opacity:0">PRIVATE_RECIPE_OPACITY</p>
+            <div inert>PRIVATE_RECIPE_INERT</div>
+            <p style="visibility:hidden">PRIVATE_RECIPE_VIS</p>
+            <p style="display:none">PRIVATE_RECIPE_DISPLAY</p>
+            <p style="content-visibility:hidden">PRIVATE_RECIPE_CV</p>
+          </article>
+        </main>
+      </body></html>`,
+    );
+
+    const options = await connect(harness);
+    await visit(harness, receiptUrl);
+    expect(await clipFrom(options, receiptUrl, "order")).toMatchObject({
+      ok: true,
+    });
+    await visit(harness, recipeUrl);
+    expect(await clipFrom(options, recipeUrl, "recipe")).toMatchObject({
+      ok: true,
+    });
+
+    const clips = harness.mock.callsTo("clip");
+    expect(JSON.stringify(clips)).not.toContain("PRIVATE_");
+
+    const orderBody = clips.find((call) => {
+      const body = call.body as Record<string, unknown>;
+      return body["pageUrl"] === receiptUrl && body["trigger"] === "manual";
+    })!.body as Record<string, unknown>;
+    const orderText = String(orderBody["compactText"] ?? "");
+    expect(orderText).toContain("Synthetic French Press");
+    expect(orderText).toContain("Synthetic Kettle");
+    expect(orderText).toContain("Synthetic Grinder");
+    expect(orderText).toContain("Shipment two");
+    expect(orderText).not.toContain("Synthetic Whisk");
+    expect(orderText).not.toContain("Synthetic Tray");
+    expect(orderBody["tables"]).toEqual([
+      {
+        caption: "Items",
+        rows: [
+          ["Item", "Price"],
+          ["Synthetic Kettle", "$17.99"],
+        ],
+      },
+      {
+        rows: [["Synthetic Grinder", "$45.00"]],
+      },
+    ]);
+    const doc = orderBody["evidenceDoc"] as {
+      blocks: { text: string; collapsed?: boolean }[];
+      links: { href: string }[];
+    };
+    expect(
+      doc.blocks.some(
+        (block) =>
+          block.text.includes("Synthetic French Press") && !block.collapsed,
+      ),
+    ).toBe(true);
+    expect(
+      doc.blocks.some(
+        (block) => block.text.includes("Synthetic Grinder") && !block.collapsed,
+      ),
+    ).toBe(true);
+    expect(
+      doc.blocks.some(
+        (block) =>
+          block.text.includes("Synthetic Whisk") && block.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(
+      doc.blocks.some(
+        (block) =>
+          block.text.includes("Synthetic Tray") && block.collapsed === true,
+      ),
+    ).toBe(true);
+    expect(doc.links.map((link) => link.href)).toEqual([
+      `${SHOP}/products/french-press`,
+      `${SHOP}/products/bamboo-whisk`,
+      `${SHOP}/products/cedar-tray`,
+    ]);
+
+    const recipeBody = clips.find((call) => {
+      const body = call.body as Record<string, unknown>;
+      return body["pageUrl"] === recipeUrl && body["trigger"] === "manual";
+    })!.body as Record<string, unknown>;
+    const recipeHtml = String(recipeBody["recipeHtml"] ?? "");
+    const recipeText = String(recipeBody["compactText"] ?? "");
+    expect(recipeHtml).toContain("2 cups water");
+    expect(recipeHtml).toContain("Simmer gently.");
+    expect(recipeText).toContain("2 cups water");
+    expect(recipeText).toContain("Simmer gently.");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a card receipt keeps its payment method and total while loyalty, private objects, query strings and hidden link text stay out", async () => {
   const harness = await launch("consented");
   try {
