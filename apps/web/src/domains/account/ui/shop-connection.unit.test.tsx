@@ -1,8 +1,18 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { ShopConnectionStatus } from "~/domains/shop/shop.contract";
+import type {
+  ShopBackfillStatus,
+  ShopConnectionStatus,
+} from "~/domains/shop/shop.contract";
+import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -38,6 +48,26 @@ const baseConnected = (
   ...overrides,
 });
 
+const runningBackfill: ShopBackfillStatus = {
+  run: runCode("RUN-4K7R"),
+  scope: "all",
+  status: "running",
+  failureCode: null,
+  issue: null,
+  startedAt: null,
+  endedAt: null,
+  waitingUntil: null,
+  from: null,
+  to: null,
+  pagesFetched: 4,
+  nativeOrders: 40,
+  emailOrders: 0,
+  standaloneShipments: 0,
+  unresolvedOrders: 0,
+  oldestPlacedAt: null,
+  lastPageAt: null,
+};
+
 describe("ShopConnection", () => {
   it("waits for the provider limit and links to Shop recovery", async () => {
     harness = createBrowserTestHarness();
@@ -58,6 +88,62 @@ describe("ShopConnection", () => {
       screen.getByRole("link", { name: "Shop source & sync detail" }),
     ).toHaveAttribute("href", "/system/sources?source=shop");
   });
+
+  it.each([
+    { retryAfterMs: 0, statusAgeMs: 0, seconds: 4 },
+    { retryAfterMs: 10_000, statusAgeMs: 4_000, seconds: 6 },
+    { retryAfterMs: 10_000, statusAgeMs: 20_000, seconds: 4 },
+  ])(
+    "counts down a rate-limited backfill with a cached provider delay of $retryAfterMs ms and status age of $statusAgeMs ms",
+    async ({ retryAfterMs, statusAgeMs, seconds }) => {
+      const now = Date.parse("2026-12-26T20:00:00.000Z");
+      harness = createBrowserTestHarness({ clock: { now } });
+      const status = baseConnected({
+        retryAfterMs,
+        syncHealth: {
+          upstream429Count: 1,
+          localDeferralCount: 0,
+          latestIncremental: null,
+          latestBackfill: null,
+          backfill: {
+            ...runningBackfill,
+            failureCode: "rate_limited",
+            waitingUntil: new Date(now + 4_000).toISOString(),
+          },
+        },
+      });
+      restore = overrideOperationDispatch(async (op) => {
+        if (op !== "shop.status") throw new Error(`Unexpected ${op}`);
+        return new Promise<never>(() => {});
+      });
+      harness.queryClient.setQueryData(
+        shop.status.queryOptions().queryKey,
+        status,
+        {
+          updatedAt: now - statusAgeMs,
+        },
+      );
+
+      render(<ShopConnection />, { wrapper: harness.wrapper });
+      expect(screen.getByText("Waiting for Shop")).toBeVisible();
+      expect(screen.getByText(`Retry in ${seconds} s`)).toBeVisible();
+      expect(
+        screen.getByText("40 orders · 4 pages").parentElement,
+      ).toHaveTextContent(/^40 orders · 4 pages/u);
+      expect(screen.queryByText("Running")).toBeNull();
+
+      await act(() => vi.advanceTimersByTimeAsync((seconds - 1) * 1_000));
+      expect(screen.getByText("Waiting for Shop")).toBeVisible();
+      expect(screen.getByText("Retry in 1 s")).toBeVisible();
+      expect(screen.queryByText("Running")).toBeNull();
+
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(screen.queryByText("Waiting for Shop")).toBeNull();
+      expect(screen.queryByText(/Retry in/u)).toBeNull();
+      expect(screen.getByText("Backfilling history")).toBeVisible();
+      expect(screen.getByText("Running")).toBeVisible();
+    },
+  );
 
   it("shows Connected before the first sync without reading household history", async () => {
     harness = createBrowserTestHarness();
@@ -426,23 +512,11 @@ describe("ShopConnection", () => {
             latestIncremental: null,
             latestBackfill: null,
             backfill: {
-              run: runCode("RUN-4K7R"),
-              scope: "all",
-              status: "running",
-              failureCode: null,
-              issue: null,
+              ...runningBackfill,
               startedAt: new Date(now - 10 * 60_000).toISOString(),
-              endedAt: null,
               waitingUntil: overdue
                 ? new Date(now - 3 * 60_000).toISOString()
                 : new Date(now + 45_000).toISOString(),
-              from: null,
-              to: null,
-              pagesFetched: 4,
-              nativeOrders: 40,
-              emailOrders: 0,
-              standaloneShipments: 0,
-              unresolvedOrders: 0,
               oldestPlacedAt: "2024-01-10T18:00:00.000Z",
               lastPageAt: new Date(now - 15_000).toISOString(),
             },
@@ -455,6 +529,7 @@ describe("ShopConnection", () => {
       wrapper: harness.wrapper,
     });
     expect(await screen.findByText("Backfilling history")).toBeVisible();
+    expect(screen.getByText(/Next page in/u)).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Backfill history" }),
     ).toBeDisabled();

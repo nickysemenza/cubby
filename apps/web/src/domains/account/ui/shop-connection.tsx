@@ -112,18 +112,18 @@ function backfillStateLabel(backfill: ShopBackfillStatus): string {
 
 function deriveShopStripState(input: {
   connected: boolean;
-  delay: number;
   retryAtMs: number;
-  waitingUntilMs: number;
+  nextPageAtMs: number | null;
+  backfillRetryAtMs: number | null;
   now: number;
   backfill: ShopBackfillStatus | null;
   hasCompletedSync: boolean;
 }): SourceSyncState {
   const {
     connected,
-    delay,
     retryAtMs,
-    waitingUntilMs,
+    nextPageAtMs,
+    backfillRetryAtMs,
     now,
     backfill,
     hasCompletedSync,
@@ -137,7 +137,15 @@ function deriveShopStripState(input: {
       stage: "needs_you",
     };
   }
-  if (delay > 0) {
+  if (backfillRetryAtMs !== null) {
+    const retryIn = formatCountdown(backfillRetryAtMs, now);
+    return {
+      label: "Waiting for Shop",
+      stage: "waiting",
+      reason: `Retry in ${retryIn.replace(/^\+/u, "")}`,
+    };
+  }
+  if (retryAtMs > now) {
     return {
       label: "Rate limited",
       stage: "waiting",
@@ -147,11 +155,11 @@ function deriveShopStripState(input: {
   if (backfill?.status === "running") {
     const label =
       backfill.scope === "all" ? "Backfilling history" : "Backfilling";
-    if (Number.isFinite(waitingUntilMs) && waitingUntilMs > now) {
+    if (nextPageAtMs !== null) {
       return {
         label,
         stage: "waiting",
-        reason: `Next page in ${formatCountdown(waitingUntilMs, now)}`,
+        reason: `Next page in ${formatCountdown(nextPageAtMs, now)}`,
       };
     }
     return { label, stage: "working" };
@@ -179,6 +187,7 @@ function deriveShopStripState(input: {
 function backfillFacts(
   backfill: ShopBackfillStatus,
   displayNow: number | undefined,
+  waitingForShop = false,
 ): Fact[] {
   const scopeLabel =
     backfill.scope === "all"
@@ -205,8 +214,12 @@ function backfillFacts(
       value: (
         <RecordPillHost host="prose">
           <span className="inline-flex flex-wrap items-baseline gap-1.5">
-            <span>{backfillStateLabel(backfill)}</span>
-            <span aria-hidden>·</span>
+            {!waitingForShop && (
+              <>
+                <span>{backfillStateLabel(backfill)}</span>
+                <span aria-hidden>·</span>
+              </>
+            )}
             <span className="font-mono tabular-nums">
               {formatBackfillProgressCounts(backfill)}
             </span>
@@ -254,6 +267,7 @@ function backfillFacts(
 function buildShopFacts(
   data: ShopConnectionStatus,
   displayNow: number | undefined,
+  waitingForShop: boolean,
 ): Fact[] {
   const syncHealth = data.syncHealth;
   const backfill = syncHealth?.backfill ?? null;
@@ -275,7 +289,7 @@ function buildShopFacts(
         : undefined,
       className: "font-mono tabular-nums",
     },
-    ...(backfill ? backfillFacts(backfill, displayNow) : []),
+    ...(backfill ? backfillFacts(backfill, displayNow, waitingForShop) : []),
     ...(latestBackfill && backfill?.scope !== "all"
       ? [
           {
@@ -334,16 +348,26 @@ function ShopSyncStripSection({
     syncHealth?.latestBackfill ||
     backfill?.status === "completed",
   );
+  const hasPageWait = Number.isFinite(waitingUntilMs) && waitingUntilMs > 0;
+  const nextPageAtMs =
+    hasPageWait && waitingUntilMs > now ? waitingUntilMs : null;
+  const effectiveRetryAtMs = Math.max(waitingUntilMs, retryAtMs);
+  const backfillRetryAtMs =
+    hasPageWait &&
+    backfill?.failureCode === "rate_limited" &&
+    effectiveRetryAtMs > now
+      ? effectiveRetryAtMs
+      : null;
   const stripStatus = deriveShopStripState({
     connected: data.connected,
-    delay,
     retryAtMs,
-    waitingUntilMs,
+    nextPageAtMs,
+    backfillRetryAtMs,
     now,
     backfill,
     hasCompletedSync,
   });
-  const facts = buildShopFacts(data, displayNow);
+  const facts = buildShopFacts(data, displayNow, backfillRetryAtMs !== null);
   const resumeDatedBackfill =
     backfillPaused && backfill?.scope === "dated" && Boolean(backfill.from);
   const backfillButtonLabel =
