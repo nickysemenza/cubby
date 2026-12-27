@@ -19,11 +19,11 @@ struct HouseholdImageFeedTests {
         return cursor
     }
 
-    @Test("The first greeting is the starting point, not a change")
+    @Test("The first greeting follows screens that loaded before anyone was listening")
     func firstGreeting() throws {
         var cursor = HouseholdImageCursor()
         let greeting = try frame(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)
-        #expect(cursor.receive(greeting) == nil)
+        #expect(cursor.receive(greeting) == .unknown)
         #expect(cursor.revision == "r1")
     }
 

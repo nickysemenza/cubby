@@ -336,12 +336,15 @@ package struct EntityListView: View {
         .task(id: priceRevision) {
             if priceRevision > 0 { prices.invalidate() }
         }
-        .reloadsForEntityChanges(of: [key]) { [model] in
+        .reloadsForEntityChanges(of: [key], catchUp: model?.catchUp) { [model] in
+            await model?.settle()
             if let model, model.phase == .loaded { await refreshVisible(model) }
         }
-        .reloadsForImageChanges { [model] in
-            guard let model, await $0.concerns(model) else { return false }
-            return model.phase == .loaded
+        .reloadsForImageChanges(catchUp: model?.catchUp) { [model] change in
+            guard let model else { return false }
+            let concerned = await change.concerns(model)
+            // A filtered Images list can gain an image whose processing just moved on.
+            return model.phase == .loaded && (concerned || (key == .image && !model.filters.isEmpty))
         } reload: { [model] in
             if let model { await refreshVisible(model) }
         }
@@ -1062,9 +1065,10 @@ package struct EntityListView: View {
     private func refreshVisible(_ model: GenericEntityListModel) async {
         if model.isSearching {
             await model.searchModel?.refresh()
-        } else {
-            await model.refresh()
+            // The list behind the search shows again when it is cleared.
+            guard model.phase == .loaded else { return }
         }
+        await model.refresh()
     }
 
     private var catalogSlotView: ListView? {

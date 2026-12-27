@@ -1,5 +1,6 @@
 import CubbyKitCore
 import Foundation
+import Synchronization
 
 /// Images the server says changed, by shortcode. `nil` means any image may have.
 public struct ImageChanges: Equatable, Sendable {
@@ -32,8 +33,7 @@ public struct ImageChanges: Equatable, Sendable {
     }
 
     public func concerns(_ image: String) -> Bool {
-        guard let status, let pictures else { return true }
-        return status.contains(image) || pictures.contains(image)
+        status?.contains(image) ?? true || pictures?.contains(image) ?? true
     }
 }
 
@@ -58,12 +58,9 @@ struct HouseholdImageCursor {
     mutating func receive(_ frame: HouseholdFrame) -> ImageChanges? {
         let last = revision
         revision = frame.revision
-        // The first subscription starts from what the screens just loaded.
-        guard let last else {
-            return frame.type == "ring" ? frame.changes.flatMap(Self.named) ?? .unknown : nil
-        }
         // A greeting names at most the one publication after `since`; a ring names its predecessor.
-        let gap = frame.type == "ring" && frame.previous != last
+        // The first one of all follows screens that loaded before anyone was listening.
+        let gap = last == nil || (frame.type == "ring" && frame.previous != last)
         guard !gap, let changes = frame.changes else { return .unknown }
         return Self.named(changes)
     }
@@ -78,6 +75,8 @@ struct HouseholdImageCursor {
 /// only: the app already knows about its own writes.
 public actor HouseholdImageFeed {
     public nonisolated let credentials: CredentialProvider
+    private static let heartbeatInterval = Duration.seconds(30)
+    private static let heartbeatDeadline = Duration.seconds(15)
     private let baseURL: URL
     private let identity: ClientIdentity
     private var cursor = HouseholdImageCursor()
@@ -107,6 +106,18 @@ public actor HouseholdImageFeed {
         }
     }
 
+    /// A lost network can leave the socket open with nothing arriving, so ask the server for a sign
+    /// of life; closing the socket makes the receive loop reconnect.
+    private static func closeWhenSilent(_ socket: URLSessionWebSocketTask) async {
+        while true {
+            let answered = Mutex(false)
+            guard (try? await Task.sleep(for: heartbeatInterval)) != nil else { return }
+            socket.sendPing { error in if error == nil { answered.withLock { $0 = true } } }
+            guard (try? await Task.sleep(for: heartbeatDeadline)) != nil else { return }
+            if !answered.withLock({ $0 }) { return socket.cancel(with: .goingAway, reason: nil) }
+        }
+    }
+
     private func subscribe(
         onChange: @escaping @MainActor @Sendable (ImageChanges) -> Void
     ) async throws {
@@ -128,6 +139,8 @@ public actor HouseholdImageFeed {
                 receive: { try await HouseholdFrame(socket.receive()) },
                 cancel: { socket.cancel(with: .goingAway, reason: nil) })
             greetedAt = .now
+            let heartbeat = Task { await Self.closeWhenSilent(socket) }
+            defer { heartbeat.cancel() }
             while true {
                 try Task.checkCancellation()
                 if let changes = cursor.receive(frame) { await onChange(changes) }

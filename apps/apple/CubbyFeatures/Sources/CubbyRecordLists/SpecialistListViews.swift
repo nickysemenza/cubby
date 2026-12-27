@@ -266,6 +266,12 @@ struct LocationGalleryListView: View {
             guard loadedKey == key else { return }
             if load.failure == nil { await refresh() } else { await reload() }
         }
+        .reloadsForImageChanges { change in
+            load.isLoading
+                || load.value?.contains { change.showsChangedPicture($0.node.fields.displayImages) } == true
+        } reload: {
+            await refresh()
+        }
         .refreshControl { if load.failure == nil { await refresh() } else { await reload() } }
     }
 

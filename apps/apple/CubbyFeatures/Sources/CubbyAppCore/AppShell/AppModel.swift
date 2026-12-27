@@ -48,7 +48,13 @@ package final class AppModel {
     package static let localBaseURL = URL(string: "http://localhost:3000")!
     package static let defaultBaseURL = productionBaseURL
 
-    package private(set) var phase: Phase = .restoring
+    package private(set) var phase: Phase = .restoring {
+        didSet { updateImageFeed() }
+    }
+    /// Whether someone can see the app; the image subscription runs only then.
+    @ObservationIgnored package var isVisible = false {
+        didSet { updateImageFeed() }
+    }
     package private(set) var credential: CubbyCredential?
     /// The server's id for the signed-in account. Nil until a session read has named it, which on
     /// an upgraded install can be after the session opened.
@@ -934,6 +940,7 @@ package final class AppModel {
             storedLibraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
         }
         applyParticipationToGates()
+        updateImageFeed()
         if phase == .signedIn && participation.automaticWork {
             Task { await startAutomaticPhotoMatching() }
         }
@@ -1031,8 +1038,8 @@ package final class AppModel {
 
     /// Follows the server's image announcements while someone can see the app. Safe to call again:
     /// it restarts only for a new login or server.
-    package func followImageChanges(_ visible: Bool) {
-        let wanted = visible && phase == .signedIn
+    private func updateImageFeed() {
+        let wanted = isVisible && phase == .signedIn
         if wanted, imageFeedTask != nil, imageFeed?.credentials === credentials { return }
         imageFeedTask?.cancel()
         imageFeedTask = nil

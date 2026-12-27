@@ -5,9 +5,10 @@ extension View {
     /// Rereads this screen when the server changed an image it shows. Only the modifier watches the
     /// log, so an image elsewhere never runs this view's body, which would close its open menus.
     package func reloadsForImageChanges(
+        catchUp: ScreenCatchUp? = nil,
         where concerns: @escaping (ImageChanges) async -> Bool, reload: @escaping () async -> Void
     ) -> some View {
-        modifier(ImageChangeReload(concerns: concerns, reload: reload))
+        modifier(ImageChangeReload(retained: catchUp, concerns: concerns, reload: reload))
     }
 }
 
@@ -33,14 +34,26 @@ package final class ImageChangeLog {
 }
 
 private struct ImageChangeReload: ViewModifier {
+    struct Step: Equatable {
+        let screen: ObjectIdentifier
+        let revision: Int
+    }
+
+    let retained: ScreenCatchUp?
     let concerns: (ImageChanges) async -> Bool
     let reload: () async -> Void
     @Environment(AppModel.self) private var appModel
+    @State private var own = ScreenCatchUp()
     @State private var reloader = ImageChangeReloader()
 
     func body(content: Content) -> some View {
         let log = appModel.imageChanges
-        content.onChange(of: log.revision) { last, _ in
+        let catchUp = retained ?? own
+        let step = Step(screen: ObjectIdentifier(catchUp), revision: log.revision)
+        content.onChange(of: step, initial: true) {
+            let last = catchUp.images
+            catchUp.images = log.revision
+            guard let last, last < log.revision else { return }
             reloader.receive(log.changes(since: last), concerns: concerns, reload: reload)
         }
     }
@@ -51,18 +64,22 @@ private struct ImageChangeReload: ViewModifier {
 final class ImageChangeReloader {
     private var pending: ImageChanges?
     private var task: Task<Void, Never>?
+    /// The latest screen's, so a change that arrives after it moved on rereads what it shows now.
+    private var screen: (concerns: (ImageChanges) async -> Bool, reload: () async -> Void)?
 
     func receive(
         _ change: ImageChanges, concerns: @escaping (ImageChanges) async -> Bool,
         reload: @escaping () async -> Void
     ) {
         if pending == nil { pending = change } else { pending?.merge(change) }
+        screen = (concerns, reload)
         guard task == nil else { return }
         task = Task {
-            while let next = pending {
+            while let next = pending, let screen {
                 pending = nil
-                if await concerns(next) { await reload() }
+                if await screen.concerns(next) { await screen.reload() }
             }
+            screen = nil
             task = nil
         }
     }
@@ -72,22 +89,21 @@ extension ImageChanges {
     /// Waits for a load in flight first: it may bring the image as it was before the change.
     @MainActor package func concerns(_ list: GenericEntityListModel) async -> Bool {
         await list.settle()
-        return concerns(list.loadedRows)
+        if list.isLoadingMoreRows, pictures?.isEmpty != true { return true }
+        return concerns(list.loadedRows, of: list.descriptor.key)
     }
 
-    /// An image's own row shows its status; any other row shows only its picture.
-    package func concerns(_ rows: some Sequence<EntityRow>) -> Bool {
-        guard let pictures else { return true }
-        return rows.contains { concerns($0.id) || $0.raw.names(pictures) }
+    /// An image's own row shows its status; any other row shows only pictures.
+    package func concerns(_ rows: some Sequence<EntityRow>, of key: EntityKey) -> Bool {
+        rows.contains { (key == .image && concerns($0.id)) || showsChangedPicture($0.raw) }
     }
-}
 
-extension JSONValue {
-    fileprivate func names(_ ids: Set<String>) -> Bool {
-        switch self {
-        case .string(let value): ids.contains(value)
-        case .array(let values): values.contains { $0.names(ids) }
-        case .object(let fields): fields.values.contains { $0.names(ids) }
+    /// Whether `value` names a changed picture, or any image when it is not known which changed.
+    package func showsChangedPicture(_ value: JSONValue) -> Bool {
+        switch value {
+        case .string(let text): pictures?.contains(text) ?? text.hasPrefix("IMG-")
+        case .array(let values): values.contains(where: showsChangedPicture)
+        case .object(let fields): fields.values.contains(where: showsChangedPicture)
         case .null, .bool, .number: false
         }
     }

@@ -144,11 +144,8 @@ struct CubbyApp: App {
                     await HealthSyncCoordinator.shared.restore(model)
                 }
             #endif
-            .onChange(
-                of: [model.host, "\(model.phase == .signedIn)", "\(scenePhase != .background)"],
-                initial: true
-            ) {
-                model.followImageChanges(scenePhase != .background)
+            .onChange(of: scenePhase != .background, initial: true) { _, visible in
+                model.isVisible = visible
             }
             .onChange(of: scenePhase) { _, phase in
                 model.setCompanionSceneActive(phase == .active)

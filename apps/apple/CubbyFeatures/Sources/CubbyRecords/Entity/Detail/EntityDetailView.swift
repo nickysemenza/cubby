@@ -97,7 +97,7 @@ package struct EntityDetailView: View {
             .reloadsForImageChanges { change in
                 await model?.settle()
                 guard let row = model?.row else { return false }
-                if change.concerns([row]) { return true }
+                if change.concerns([row], of: key) { return true }
                 for section in relationSections where await change.concerns(section.list) {
                     return true
                 }

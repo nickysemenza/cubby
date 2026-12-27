@@ -26,9 +26,31 @@ struct ImageChangeReloaderTests {
         let product = row("PRD-A", .object(["imageIds": .array([.string("IMG-A")])]))
         let analysed = ImageChanges(status: ["IMG-A"], pictures: [])
         let cutout = ImageChanges(status: [], pictures: ["IMG-A"])
-        #expect(analysed.concerns(image) && !analysed.concerns(product))
-        #expect(cutout.concerns(image) && cutout.concerns(product))
-        #expect(!ImageChanges(status: ["IMG-B"], pictures: ["IMG-B"]).concerns(product))
+        #expect(analysed.concerns(image, of: .image) && !analysed.concerns(product, of: .product))
+        #expect(cutout.concerns(image, of: .image) && cutout.concerns(product, of: .product))
+        #expect(!ImageChanges(status: ["IMG-B"], pictures: ["IMG-B"]).concerns(product, of: .product))
+        // Not knowing which images changed still leaves records without one alone.
+        let unknown = ImageChanges(status: nil, pictures: nil)
+        #expect(unknown.concerns(product, of: .product))
+        #expect(!unknown.concerns(row("EXP-A", .object([:])), of: .expense))
+        #expect(!ImageChanges(status: nil, pictures: []).concerns(product, of: .product))
+    }
+
+    @Test("A change that arrives after the screen moved on rereads what it shows now")
+    func latestScreen() async {
+        let reloader = ImageChangeReloader()
+        var held: CheckedContinuation<Void, Never>?
+        var reread: [String] = []
+        let change = ImageChanges(status: nil, pictures: nil)
+        reloader.receive(change, concerns: { _ in true }) {
+            reread.append("first")
+            await withCheckedContinuation { held = $0 }
+        }
+        while held == nil { await Task.yield() }
+        reloader.receive(change, concerns: { _ in true }, reload: { reread.append("second") })
+        held?.resume()
+        while reread.count < 2 { await Task.yield() }
+        #expect(reread == ["first", "second"])
     }
 
     @Test("Changes during a reread bring one more, judged afterwards")
