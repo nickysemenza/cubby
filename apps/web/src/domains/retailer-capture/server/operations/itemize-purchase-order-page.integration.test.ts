@@ -12,9 +12,11 @@ import { asc, eq, ne } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { cubbyToolResult } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import { repairContextPage } from "~/domains/run/server/operations/repair-context-page";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   browserAgentCommand,
@@ -182,6 +184,77 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       before.expenses.length,
     );
     expect(await media()).toEqual(mediaBefore);
+  });
+
+  it("omits an absent investigation on purchase context reloads so structured reads accept it", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const purchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
+    const { run: active } = await repairRun(home, target);
+
+    const readStructured = async () => {
+      const context = await loadPurchaseRepairContext(ctx.db, active.id);
+      const page = await repairContextPage(context);
+      const tool = cubbyToolResult(
+        { content: [], structuredContent: page },
+        true,
+      );
+      expect(tool.isError).toBe(false);
+      return tool.structuredOutput;
+    };
+
+    const ordinary = await readStructured();
+    expect(ordinary).toMatchObject({
+      targetKind: "purchase",
+      purchase: { shortcode: purchaseShortcode },
+    });
+    expect(ordinary).not.toHaveProperty("investigation");
+
+    const receiptUrl = `https://${HOST}/orders/receipt-1001`;
+    await q()
+      .update(run)
+      .set({
+        input: purchaseRepairRunInput.parse({
+          ...active.input,
+          initialUrl: null,
+          receiptStart: { url: receiptUrl, proof: "a".repeat(64) },
+        }),
+      })
+      .where(eq(run.id, active.id));
+    {
+      using receipt = vi
+        .spyOn(await import("../repo/repair-receipt"), "currentReceiptStart")
+        .mockResolvedValueOnce(true);
+      const fromReceipt = await readStructured();
+      expect(receipt).toHaveBeenCalledTimes(1);
+      expect(fromReceipt).toMatchObject({
+        initialUrl: receiptUrl,
+        purchase: { shortcode: purchaseShortcode },
+      });
+      expect(fromReceipt).not.toHaveProperty("investigation");
+    }
+
+    await q()
+      .update(run)
+      .set({
+        input: purchaseRepairRunInput.parse({
+          ...active.input,
+          investigation: {
+            target: { entity: "purchase", id: purchaseShortcode },
+            intent: "find_receipt",
+          },
+        }),
+      })
+      .where(eq(run.id, active.id));
+    const investigated = await readStructured();
+    expect(investigated).toMatchObject({
+      purchase: { shortcode: purchaseShortcode },
+      investigation: {
+        target: { entity: "purchase", id: purchaseShortcode },
+        intent: "find_receipt",
+        purchases: [purchaseShortcode],
+      },
+    });
   });
 
   describe("saving the order page", () => {
