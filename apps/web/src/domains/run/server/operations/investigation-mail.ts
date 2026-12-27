@@ -160,7 +160,8 @@ export async function searchInvestigationMail(
       scope: {
         senderDomain: senderDomain ?? clues.senderDomain,
         anchors,
-        terms: [clues.merchant ?? "", ...(clues.aliases ?? []), ...clues.items],
+        sellerNames: [clues.merchant ?? "", ...(clues.aliases ?? [])],
+        items: clues.items,
       },
     }),
   ]);
@@ -181,32 +182,59 @@ export async function searchInvestigationMail(
     for (const [id, entry] of connections)
       if (await findInvestigationConnection({ ...ctx, db: tx }, entry, true))
         allowed.add(id);
-    const recorded = matches
-      .filter(({ connectionId }) => allowed.has(connectionId))
-      .map(({ sender, subject, receivedAt, text, ...original }) => {
-        const operationId = "mail_" + crypto.randomUUID().replaceAll("-", "");
-        return {
-          preview: {
-            candidate: operationId,
+    const recorded = await Promise.all(
+      matches
+        .filter(({ connectionId }) => allowed.has(connectionId))
+        .map(
+          async ({
             sender,
             subject,
             receivedAt,
             text,
+            senderMailbox,
+            reversalOrderKeys,
+            ...original
+          }) => {
+            const operationId =
+              "mail_" + crypto.randomUUID().replaceAll("-", "");
+            return {
+              preview: {
+                candidate: operationId,
+                sender,
+                subject,
+                receivedAt,
+                text,
+              },
+              receipt: {
+                runId: run.id,
+                operationId,
+                kind: INVESTIGATION_GMAIL_CANDIDATE,
+                state: "completed" as const,
+                inputFingerprint: original.checksum,
+                result: storedInvestigationCandidate.parse({
+                  ...original,
+                  root,
+                  generation: run.generation,
+                  // Keep comparison tokens local to this dispatch. Store neither
+                  // the original address nor the reversal's raw order identifiers.
+                  senderKey: senderMailbox
+                    ? await sha256Hex(
+                        `${run.generation}:sender:${senderMailbox}`,
+                      )
+                    : undefined,
+                  reversalOrderDigests:
+                    reversalOrderKeys &&
+                    (await Promise.all(
+                      reversalOrderKeys.map((key) =>
+                        sha256Hex(`${run.generation}:order:${key}`),
+                      ),
+                    )),
+                }),
+              },
+            };
           },
-          receipt: {
-            runId: run.id,
-            operationId,
-            kind: INVESTIGATION_GMAIL_CANDIDATE,
-            state: "completed" as const,
-            inputFingerprint: original.checksum,
-            result: storedInvestigationCandidate.parse({
-              ...original,
-              root,
-              generation: run.generation,
-            }),
-          },
-        };
-      });
+        ),
+    );
     await insertOperation(
       getDb(tx),
       recorded.map(({ receipt }) => receipt),

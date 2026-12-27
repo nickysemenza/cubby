@@ -37,6 +37,8 @@ export const storedInvestigationCandidate = z.object({
   root: investigationAnchor.or(investigationReceiptQuery),
   reversal: z.boolean().optional(),
   senderDomain: z.string().nullable().optional(),
+  senderKey: z.string().optional(),
+  reversalOrderDigests: z.array(z.string()).optional(),
   // Search and status polling confer no access to a repair receipt.
   acquired: z
     .object({

@@ -16,12 +16,15 @@ import {
   isMailIdentifier,
   printsOrderNumber,
 } from "~/domains/purchase-import/server/policy/mail-order-proof";
+import { normalizeMailAddress } from "~/domains/purchase-import/server/policy/mail-owner";
 import {
   readMailImportSettings,
   receiptLookupConnections,
   supportsReceiptLookup,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { extractMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { senderAuthentication } from "~/domains/retailer-capture/server/policy/mail-authentication";
+import { printedAmountRowLabel } from "~/domains/retailer-capture/server/policy/printed-order";
 import { trackingNumbersInUrl } from "~/domains/shipment/server/repo/tracking-portals";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -61,7 +64,8 @@ export type InvestigationGmailContext = {
 };
 type ReceiptScope = {
   senderDomain: string | null | undefined;
-  terms: readonly string[];
+  sellerNames: readonly string[];
+  items: readonly string[];
   anchors: readonly z.output<typeof investigationAnchor>[];
 };
 type Connection = Awaited<ReturnType<typeof receiptLookupConnections>>[number];
@@ -83,7 +87,12 @@ type GmailPreview = {
 
 /** Keep server-side within the initiating investigation. Expose only a run-local reference and preview. */
 export type InvestigationGmailCandidate = InvestigationGmailOriginal &
-  GmailPreview & { reversal: boolean; senderDomain: string | null };
+  GmailPreview & {
+    reversal: boolean;
+    senderDomain: string | null;
+    senderMailbox: string | null;
+    reversalOrderKeys?: readonly string[];
+  };
 
 const MAX_MAILBOXES = 4;
 const MAX_MESSAGES = 8;
@@ -298,7 +307,12 @@ async function readCandidate(
           !orderDomains(anchor).includes(authenticatedDomain))))
   )
     return null;
-  const { bodyText: text, links } = mailReadContent(normalized.mail, {});
+  const {
+    bodyText: text,
+    links,
+    truncated,
+    nextByteOffset,
+  } = mailReadContent(normalized.mail, {});
   const preview = {
     sender: from,
     subject,
@@ -306,6 +320,15 @@ async function readCandidate(
     text,
   };
   if (!matches(anchor, preview, links)) return null;
+  const reversal = mailHasFinancialReversal(subject, text ?? "");
+  const reversalOrderKeys =
+    reversal && !truncated && nextByteOffset === null
+      ? extractMailKeys({
+          subject,
+          text: text ?? "",
+          links: links.map(({ href }) => href),
+        }).orderKeys
+      : undefined;
   return {
     candidate: {
       ...preview,
@@ -314,7 +337,9 @@ async function readCandidate(
       connectionId: connection.connectionId,
       anchor,
       checksum: await originalChecksum(normalized),
-      reversal: mailHasFinancialReversal(subject, text ?? ""),
+      reversal,
+      senderMailbox: address ? normalizeMailAddress(address) : null,
+      reversalOrderKeys,
       senderDomain: authenticatedDomain,
     },
     message,
@@ -323,18 +348,48 @@ async function readCandidate(
   };
 }
 
-function fitPreview(
-  candidate: InvestigationGmailCandidate,
-): InvestigationGmailCandidate {
-  if (candidate.anchor.kind === "receipt") {
-    const terms = candidate.anchor.terms.map(evidenceKey);
-    const text = candidate.text
+// Match whole bookkeeping labels and require a price cell. A money amount
+// elsewhere in the message can be private or unrelated to the receipt.
+const BREAKDOWN_LABEL =
+  /^(?:sub ?total|(?:order |grand )?total|(?:sales )?tax(?:es)?|shipping(?: and handling| fees?)?|delivery(?: fees?)?|(?:(?:service|processing|handling) )?fees?|discount|tip|gratuity)$/iu;
+const isBreakdownLabel = (line: string) =>
+  BREAKDOWN_LABEL.test(
+    evidenceKey(line)
+      .replace(/[:|]+$/u, "")
+      .trimEnd(),
+  );
+
+function receiptExcerpt(
+  text: string | null,
+  queryTerms: readonly string[],
+  items: readonly string[],
+) {
+  const terms = [...queryTerms.map(evidenceKey), ...items];
+  const lines =
+    text
       ?.split(/\r?\n/u)
-      .filter(
-        (line) =>
+      .map((row) => row.trim())
+      .filter(Boolean) ?? [];
+  const labels = lines.map(printedAmountRowLabel);
+  return (
+    lines
+      .filter((line, index) => {
+        const label = labels[index];
+        if (label && isBreakdownLabel(label)) return true;
+        if (labels[index + 1] === "" && isBreakdownLabel(line)) return true;
+        if (label === "") {
+          const previous = lines[index - 1] ?? "";
+          if (
+            isBreakdownLabel(previous) ||
+            items.includes(evidenceKey(previous))
+          )
+            return true;
+        }
+        return (
           RECEIPT_LINE.test(line) ||
-          terms.some((term) => evidenceKey(line).includes(term)),
-      )
+          terms.some((term) => evidenceKey(line).includes(term))
+        );
+      })
       .map((line) => {
         const at =
           terms
@@ -343,12 +398,21 @@ function fitPreview(
         const start = Math.max(0, at - 100);
         return line.slice(start, start + 360);
       })
-      .join("\n");
+      .join("\n")
+      .slice(0, PREVIEW_CHARS) || null
+  );
+}
+
+function fitPreview(
+  candidate: InvestigationGmailCandidate,
+  items: readonly string[],
+): InvestigationGmailCandidate {
+  if (candidate.anchor.kind === "receipt") {
     return {
       ...candidate,
       sender: candidate.sender?.slice(0, 320) ?? null,
       subject: candidate.subject?.slice(0, 240) ?? null,
-      text: text?.slice(0, PREVIEW_CHARS) || null,
+      text: receiptExcerpt(candidate.text, candidate.anchor.terms, items),
     };
   }
   const at =
@@ -395,8 +459,14 @@ export async function searchInvestigationGmail(
     signal?: AbortSignal;
   },
 ): Promise<InvestigationGmailCandidate[]> {
-  const contextTerms =
-    scope?.terms.map(evidenceKey).filter((term) => term.length >= 3) ?? [];
+  const itemTerms =
+    scope?.items.map(evidenceKey).filter((term) => term.length >= 3) ?? [];
+  const contextTerms = [
+    ...itemTerms,
+    ...(scope?.sellerNames
+      .map(evidenceKey)
+      .filter((term) => term.length >= 3) ?? []),
+  ];
   const ownQuery = searchQuery(anchor, false);
   if (!ownQuery) return [];
   if (!(await isInvestigationMember(ctx)))
@@ -475,7 +545,7 @@ export async function searchInvestigationGmail(
           )
             continue;
         }
-        candidates.push(fitPreview(candidate));
+        candidates.push(fitPreview(candidate, itemTerms));
       }
       if (candidates.length >= limit) break;
     }

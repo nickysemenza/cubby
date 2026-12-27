@@ -13,7 +13,7 @@ import type {
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -188,6 +188,30 @@ export async function assertNoReceiptReversal(
   const vendors = vendorId
     ? [vendorId, ...(await loadSiblingVendorIds(db, vendorId))]
     : [];
+  const { generation, senderDomain, senderKey } = repair.candidate;
+  const orderDigest =
+    orderKey && (await sha256Hex(`${generation}:order:${orderKey}`));
+  const sameSender = or(
+    senderDomain
+      ? sql`${runOperation.result}->>'senderDomain' = ${senderDomain}`
+      : undefined,
+    senderKey
+      ? sql`${runOperation.result}->>'senderKey' = ${senderKey}`
+      : undefined,
+  );
+  const relevantReversal = or(
+    orderKey
+      ? sql`(${runOperation.result}#>>'{anchor,kind}' = ${"order"}
+      AND ${normalizedOrderIdSql(sql`${runOperation.result}#>>'{anchor,value}'`)} = ${orderKey})`
+      : undefined,
+    and(
+      sameSender ?? sql`false`,
+      orderDigest
+        ? sql`(coalesce(jsonb_array_length(${runOperation.result}->'reversalOrderDigests'), 0) = 0
+        OR (${runOperation.result}->'reversalOrderDigests') ? ${orderDigest})`
+        : undefined,
+    ),
+  );
   const q = getDb(db);
   const reversals = await Promise.all([
     q
@@ -200,12 +224,7 @@ export async function assertNoReceiptReversal(
           eq(runOperation.state, "completed"),
           sql`${runOperation.result}->>'generation' = ${repair.candidate.generation}`,
           sql`${runOperation.result}->>'reversal' = 'true'`,
-          orderKey
-            ? sql`((${runOperation.result}#>>'{anchor,kind}' = ${"order"}
-               AND ${normalizedOrderIdSql(sql`${runOperation.result}#>>'{anchor,value}'`)} = ${orderKey})
-               OR (${runOperation.result}#>>'{anchor,kind}' = ${"receipt"}
-               AND ${runOperation.result}->>'senderDomain' = ${repair.candidate.senderDomain ?? null}))`
-            : sql`${runOperation.result}->>'senderDomain' = ${repair.candidate.senderDomain ?? null}`,
+          relevantReversal,
         ),
       )
       .limit(1),
@@ -412,7 +431,13 @@ async function linkReceiptRepairTarget(
       .where(and(eq(shipment.shortcode, target.id), notDeleted(shipment)));
     if (row) {
       before = { shipment: row };
-      await linkShipmentFromSources(db, row, orderNumber ? [orderNumber] : []);
+      // A contextual email hit says nothing about this parcel's merchant
+      // order number. Follow only links independently proved by fulfillment.
+      const orderKeys =
+        orderNumber && repair.candidate.root.kind !== "receipt"
+          ? [orderNumber]
+          : [];
+      await linkShipmentFromSources(db, row, orderKeys);
     }
   } else if (target.entity === "shopOrder") {
     const [row] = await q

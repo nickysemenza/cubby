@@ -144,7 +144,10 @@ describe("one-off order investigation", () => {
         payload: {
           ...plainMailPart(body),
           headers: [
-            { name: "From", value: `Orders <orders@${domain}>` },
+            {
+              name: "From",
+              value: `${domain === "store.example" ? "Northwind Press" : "Orders"} <orders@${domain}>`,
+            },
             { name: "Subject", value: subject },
             {
               name: "Authentication-Results",
@@ -161,7 +164,20 @@ describe("one-off order investigation", () => {
     const receipt = mail(
       "receipt",
       "Your receipt",
-      `Order date: June 3, 2026\n${title} $14.50\nGrand total $14.50`,
+      [
+        "Order date: June 3, 2026",
+        title,
+        "$12.00",
+        "Subtotal $12.00",
+        "Shipping",
+        "$1.50",
+        "Sales tax $0.50",
+        "Service fee $0.50",
+        "Grand total $14.50",
+        "Private reimbursement note $60.00",
+        "Private account note",
+        "$80.00",
+      ].join("\n"),
     );
     const unrelated = mail(
       "private",
@@ -255,6 +271,28 @@ describe("one-off order investigation", () => {
       expect(body).not.toContain("Unrelated synthetic private note");
       expect(body).not.toContain(connectionId);
       expect(body).not.toContain(mailboxId);
+      const byMerchant = await search(["Northwind Press"]);
+      expect(byMerchant.structuredContent).toMatchObject({
+        candidates: expect.arrayContaining([
+          {
+            candidate: expect.any(String),
+            sender: expect.stringContaining("Northwind Press"),
+            subject: "Your receipt",
+            receivedAt: expect.any(String),
+            text: [
+              "Order date: June 3, 2026",
+              title,
+              "$12.00",
+              "Subtotal $12.00",
+              "Shipping",
+              "$1.50",
+              "Sales tax $0.50",
+              "Service fee $0.50",
+              "Grand total $14.50",
+            ].join("\n"),
+          },
+        ]),
+      });
       const refined = await search(["$14.50"]);
       const { candidates } = refined.structuredContent as {
         candidates: { candidate: string }[];

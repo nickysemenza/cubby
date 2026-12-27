@@ -19,6 +19,7 @@ import {
   readMail,
   searchMail,
 } from "~/domains/purchase-import/server/operations/mail-tool";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import * as gmail from "~/domains/purchase-import/server/repo/gmail/provider";
 import type { GmailMessage } from "~/domains/purchase-import/server/repo/gmail/types";
 import { readMailAttemptRecovery } from "~/domains/purchase-import/server/repo/mail-attempts";
@@ -44,6 +45,7 @@ import { storeOlderRepair } from "~/domains/retailer-capture/server/operations/o
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
 import { shopOrderFixture } from "~/domains/shop/server/policy/order.fixtures";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
@@ -82,11 +84,17 @@ import {
   syntheticGmail,
 } from "./investigation.fixtures";
 
+const TRACKING = "1Z999AA10123456784";
+
 function storeReceiptMessage(
   id: string,
   subject: string,
   text: string,
-  { sender = "Synthetic store", to }: { sender?: string; to?: string } = {},
+  {
+    sender = "Synthetic store",
+    to,
+    authenticated = true,
+  }: { sender?: string; to?: string; authenticated?: boolean } = {},
 ): GmailMessage {
   return {
     id,
@@ -99,7 +107,7 @@ function storeReceiptMessage(
         { name: "Subject", value: subject },
         {
           name: "Authentication-Results",
-          value: "mx.google.com; dmarc=pass header.from=store.example",
+          value: `mx.google.com; dmarc=${authenticated ? "pass" : "fail"} header.from=store.example`,
         },
       ],
     },
@@ -282,7 +290,7 @@ describe("one-off investigation receipts", () => {
       ...(shopEvidence?.refunded && {
         rawPayload: { ...mapped?.row.rawPayload, payment_status: null },
       }),
-      ...(scenario === "shared email-derived Shop" && {
+      ...(scenario.startsWith("shared email-derived Shop") && {
         source: "email",
       }),
     });
@@ -469,6 +477,72 @@ describe("one-off investigation receipts", () => {
     ).toEqual(proved ? [{ purchaseId: record.id }] : []);
   }
 
+  async function seedTrackedParcel(
+    home: Awaited<ReturnType<typeof household>>,
+  ) {
+    const messageId = "synthetic-shipping-notice";
+    const checksum = "c".repeat(64);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: home.party.id,
+      vendorId: home.vendor.id,
+      messageId,
+      checksum,
+      sender: "orders@mail.store.example",
+      subject: "Your shipment",
+      bodyText: `Tracking number: ${TRACKING}`,
+      receivedAt: new Date(RECEIPT_TIME),
+    });
+    const [notice] = await q()
+      .select({ shortcode: email.shortcode })
+      .from(email)
+      .where(eq(email.messageId, messageId));
+    const {
+      shipmentIds: [code],
+    } = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", notice!.shortcode),
+          checksum,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: TRACKING,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "UPS",
+            trackingNumber: TRACKING,
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "synthetic-pickup",
+                kind: "carrier_possession",
+                timeBasis: "stated_event",
+                time: { kind: "instant", value: RECEIPT_TIME },
+                rawStatus: "Synthetic pickup",
+                location: null,
+                carrierId: null,
+                carrierName: "UPS",
+                trackingNumber: TRACKING,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [parcel] = await q()
+      .update(shipment)
+      .set({ resolvedSellerVendorId: home.vendor.id })
+      .where(eq(shipment.shortcode, code!))
+      .returning();
+    return parcel!;
+  }
+
   async function seedInvestigation(
     home: Awaited<ReturnType<typeof household>>,
     scenario: string,
@@ -481,22 +555,25 @@ describe("one-off investigation receipts", () => {
       "shared Shop financial conflict",
       "shared Shop financial conflict with purchaser decision",
     ];
-    const sharedShop = sharedShopScenarios.includes(scenario);
+    const sharedShop =
+      sharedShopScenarios.includes(scenario) ||
+      scenario.startsWith("shared email-derived Shop");
     const shopEvidence = shopEvidenceCases.get(scenario);
     const laterShop = laterShopCases.get(scenario);
-    const shop = [
-      "book numberless Shop",
-      "reuse Shop numberless",
-      "ambiguous numberless Shop",
-      "book Shop",
-      "reuse Shop",
-      "Shop total conflict without financial checksum",
-      ...sharedShopScenarios,
-      ...shopEvidenceCases.keys(),
-      "reuse Shop with unsupported receipt",
-      ...laterChangeCases.keys(),
-      ...laterShopCases.keys(),
-    ].includes(scenario);
+    const shop =
+      sharedShop ||
+      [
+        "book numberless Shop",
+        "reuse Shop numberless",
+        "ambiguous numberless Shop",
+        "book Shop",
+        "reuse Shop",
+        "Shop total conflict without financial checksum",
+        ...shopEvidenceCases.keys(),
+        "reuse Shop with unsupported receipt",
+        ...laterChangeCases.keys(),
+        ...laterShopCases.keys(),
+      ].includes(scenario);
     const charge =
       scenario.startsWith("book charge") ||
       scenario.startsWith("ambiguous charge");
@@ -513,13 +590,18 @@ describe("one-off investigation receipts", () => {
     const mailboxOwner = other
       ? { userId: otherUser, ledgerPartyId: other.id }
       : { userId: ctx.actor.userId, ledgerPartyId: home.party.id };
-    const parcel = await insertWithShortcode(ctx.db, "shipment", {
-      name: "Synthetic shipment",
-      purpose: "incoming",
-      orderId:
-        scenario === "numberless shipment without a bridge" ? null : ORDER,
-      resolvedSellerVendorId: home.vendor.id,
-    });
+    const parcel = [
+      "book numberless tracked shipment",
+      "numbered receipt for shipment without a bridge",
+    ].includes(scenario)
+      ? await seedTrackedParcel(home)
+      : await insertWithShortcode(ctx.db, "shipment", {
+          name: "Synthetic shipment",
+          purpose: "incoming",
+          orderId:
+            scenario === "numberless shipment without a bridge" ? null : ORDER,
+          resolvedSellerVendorId: home.vendor.id,
+        });
     const target = await (async () => {
       if (shop) return seedShop(home, scenario, sharedShop);
       if (charge) {
@@ -633,9 +715,15 @@ describe("one-off investigation receipts", () => {
     const share = (enabled: boolean) =>
       setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
     if (shared) await share(true);
-    const mail = (id: string, subject: string, text: string) =>
+    const mail = (
+      id: string,
+      subject: string,
+      text: string,
+      authenticated = true,
+    ) =>
       storeReceiptMessage(id, subject, text, {
         sender: home.vendor.name,
+        authenticated,
         to:
           scenario === "mailbox with no buyer proof"
             ? undefined
@@ -643,9 +731,11 @@ describe("one-off investigation receipts", () => {
               ? "shared-handoff@example.test"
               : member.email,
       });
-    const receiptText = printedPayment
+    let receiptText = printedPayment
       ? pageText()
       : pageText().split("\nPayment method\n")[0]!;
+    if (scenario === "book numberless tracked shipment")
+      receiptText += `\nTracking number: ${TRACKING}`;
     const original = mail(
       "exact-receipt",
       "Your order receipt",
@@ -657,8 +747,25 @@ describe("one-off investigation receipts", () => {
       "Your order was cancelled",
       `Order # ${ORDER} was cancelled.`,
     );
-    const messages =
-      scenario === "cancelled order" ? [original, cancellation] : [original];
+    const messages = [original];
+    if (scenario === "cancelled order") messages.push(cancellation);
+    if (scenario.includes("with another refund"))
+      messages.push(
+        mail(
+          "other-refund",
+          "Your order was refunded",
+          "Order # TEST-2002: Pine mug was refunded.",
+        ),
+      );
+    if (scenario.includes("with unauthenticated cancellation"))
+      messages.push(
+        mail(
+          "matching-reversal",
+          "Your order was cancelled",
+          "Your order for Pine mug was cancelled.",
+          false,
+        ),
+      );
     const sibling = mail(
       "same-mailbox-sibling",
       "Unrelated synthetic order",
@@ -681,6 +788,12 @@ describe("one-off investigation receipts", () => {
     "book Shop",
     "book numberless Shop",
     "numberless shipment without a bridge",
+    "numbered receipt for shipment without a bridge",
+    "book numberless tracked shipment",
+    "book charge receipt query with another refund",
+    "book charge numberless with unauthenticated cancellation",
+    "shared email-derived Shop receipt query",
+    "shared email-derived Shop numberless receipt query",
     "reuse Shop numberless",
     "ambiguous numberless Shop",
     "Shop total conflict without financial checksum",
@@ -765,33 +878,32 @@ describe("one-off investigation receipts", () => {
         });
       const find = (input: z.input<typeof investigationMailSearchInput>) =>
         invoke("run_read", "investigation_mail_search", input);
-      const merchantLead =
-        charge && !numberless
-          ? await find({
-              anchor: { kind: "merchant", value: home.vendor.name, date: DAY },
-            })
-          : null;
-      const search = await find(
-        numberless
-          ? {
-              anchor: {
-                kind: "receipt",
-                terms: ["Pine mug"],
-                from: DAY,
-                to: DAY,
-              },
-            }
-          : {
-              anchor: { kind: "order", value: ORDER },
-              ...(merchantLead && {
-                candidate: (
-                  merchantLead.structuredContent as {
-                    candidates: [{ candidate: string }];
-                  }
-                ).candidates[0].candidate,
-              }),
+      const search = await (async () => {
+        if (
+          numberless ||
+          scenario.includes("receipt query") ||
+          scenario.startsWith("numbered receipt for shipment")
+        )
+          return find({
+            anchor: {
+              kind: "receipt",
+              terms: ["Pine mug"],
+              from: DAY,
+              to: DAY,
             },
-      );
+          });
+        const anchor = { kind: "order" as const, value: ORDER };
+        if (!charge) return find({ anchor });
+        const merchantLead = await find({
+          anchor: { kind: "merchant", value: home.vendor.name, date: DAY },
+        });
+        const {
+          candidates: [lead],
+        } = merchantLead.structuredContent as {
+          candidates: [{ candidate: string }];
+        };
+        return find({ anchor, candidate: lead.candidate });
+      })();
       expect(search.isError).not.toBe(true);
       const {
         candidates: [{ candidate }],
@@ -1042,7 +1154,9 @@ describe("one-off investigation receipts", () => {
         shopEvidence?.blocked
       )
         return verifyShopConflict();
-      const cancel = scenario === "cancelled order";
+      const cancel =
+        scenario === "cancelled order" ||
+        scenario.includes("with unauthenticated cancellation");
       expect(prepare.isError === true).toBe(cancel);
       expect(await bookings()).toHaveLength(prior ? 1 : 0);
       if (cancel) return;
@@ -1065,6 +1179,9 @@ describe("one-off investigation receipts", () => {
       const booked = await commit();
       const blocked = [
         "numberless shipment without a bridge",
+        "numbered receipt for shipment without a bridge",
+        "shared email-derived Shop receipt query",
+        "shared email-derived Shop numberless receipt query",
         "ambiguous charge",
         "ambiguous charge numberless",
         "revoked mailbox",
@@ -1316,7 +1433,7 @@ describe("one-off investigation receipts", () => {
       expect(await allocations()).toEqual([]);
       expect(
         await q().select().from(shipment).where(eq(shipment.id, parcel.id)),
-      ).toMatchObject([{ orderId: ORDER, purchaseId: null }]);
+      ).toMatchObject([{ orderId: parcel.orderId, purchaseId: null }]);
       expect(
         await q().select().from(email).where(eq(email.id, mailRow!.id)),
       ).toMatchObject([{ status: "unsettled", checksum: mailRow!.checksum }]);

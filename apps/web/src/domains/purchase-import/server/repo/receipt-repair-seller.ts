@@ -282,7 +282,7 @@ export async function readSharedReceiptPurchaserProof(
     checksum: repair.candidate.checksum,
   });
   if (decision) return { ...decision, basis: "decision" };
-  return shop?.sender && shop.source.vendorId === vendorId
+  return shop?.verified && shop.sender && shop.source.vendorId === vendorId
     ? {
         partyId: shop.source.ledgerPartyId,
         basis: "authenticated_aggregator_account",
