@@ -1847,8 +1847,6 @@ export function compactPageBundle(
 
   const SUMMARY_ROW =
     /^(?:item(?:\(s\)|s)?\s+sub-?total|sub-?total|total(?:\s+before\s+tax)?|order total|grand total|estimated (?:tax|total)|(?:sales )?tax|vat|shipping|delivery|handling|discount|savings|promotion|coupon|tip|fees?|payment|paid|refund|gift card|balance|amount|free shipping|order summary)\b/iu;
-  const NOT_TITLE =
-    /^(?:price|unit price|each|qty|quantity|sku|item\s*#|size|colou?r|style|variant|subtotal|total|\$|€|£|x\s?\d|×|out of stock|in stock|currently unavailable)/iu;
   const ACTION_LINK =
     /\b(?:buy|again|reorder|track|tracking|cancel|return|refund|invoice|pdf|review|help|support|problem|archive|hide|feedback|write|share|print|download|subscribe|cart|contact)\b/iu;
 
@@ -1895,7 +1893,7 @@ export function compactPageBundle(
     return false;
   };
 
-  /** A row link as Cubby may see it: same-store origin and path, plus a variant or SKU. */
+  /** A same-store link as Cubby may see it: HTTPS, safe path, plus allowlisted `variant`/`sku`. */
   const productLink = (raw: string | null) => {
     if (!raw) return undefined;
     try {
@@ -1912,18 +1910,16 @@ export function compactPageBundle(
       if (!decodedPath || decodedPath.some((form) => form.includes("@")))
         return undefined;
       const finalPath = decodedPath.at(-1)!;
-      if (PRODUCT_HREF_PATH.test(finalPath)) {
-        for (const segment of finalPath.split("/")) {
-          if (!segment || segment.includes("=")) continue;
-          const stripped = segment.replace(/\.html?$/iu, "");
-          for (const token of stripped.split(/[_.-]+/u)) {
-            if (
-              token.length >= 24 &&
-              /[A-Za-z]/u.test(token) &&
-              /\d/u.test(token)
-            )
-              return undefined;
-          }
+      for (const segment of finalPath.split("/")) {
+        if (!segment || segment.includes("=")) continue;
+        const stripped = segment.replace(/\.html?$/iu, "");
+        for (const token of stripped.split(/[_.-]+/u)) {
+          if (
+            token.length >= 24 &&
+            /[A-Za-z]/u.test(token) &&
+            /\d/u.test(token)
+          )
+            return undefined;
         }
       }
       const kept = new URLSearchParams();
@@ -1944,116 +1940,10 @@ export function compactPageBundle(
   const PRODUCT_HREF_PATH = /\/(?:dp|gp\/product|products?|p|ip|items?)\//iu;
   const RECOMMENDATION_LINK =
     /[?&](?:MERCH=REC|click_key=|click_sum=|pd_rd_r=|ref=pd_|ref=[^&]*recs)/iu;
-  const PROMO_SALE_PAIR = /\bSale Price\b.*\bOriginal Price\b/iu;
-
-  const isRecommendationRow = (row: Element, text: string) =>
-    PROMO_SALE_PAIR.test(text) ||
-    [...row.querySelectorAll<HTMLAnchorElement>("a[href]")].some((anchor) =>
-      RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? ""),
-    );
-
-  const STABLE_PRODUCT_ID_TOKEN =
-    /(?:^|[^A-Za-z0-9])(?:\d{5,}|(?=[A-Z0-9]{8,14}(?:$|[^A-Za-z0-9]))(?=[A-Z0-9]*\d)[A-Z0-9]{8,14})(?:$|[^A-Za-z0-9])/u;
-  const IDENTITY_OR_VARIANT_PARAM =
-    /^(?:id|pid|iid|vid|sid|cid|oid|itemid|productid|prodid|listingid|offerid|skuid|variantid|optionid|styleid|colorid|sizeid|modelid|asin|gtin|upc|ean|isbn|mpn|sku|variant|variation|color|colour|size|style|flavor|flavour|scent|option|pack|count|code|item|product|listing|offer|model|part|partnumber)$/u;
-  const GROUPED_INACTIVE_SELECTOR =
+  const EVIDENCE_INACTIVE_SELECTOR =
     '[inert],[aria-disabled="true"],[download],[role="button"]';
   const WHOLE_ACTION_LABEL =
     /^(?:(?:buy|order)\s+again|reorder|add\s+to\s+cart|track(?:\s+(?:package|order|shipment))?|cancel(?:\s+(?:item|order))?|return(?:\s+or\s+replace(?:\s+items?)?)?|refund|request\s+(?:item\s+)?refund|(?:view|print|download)\s+(?:or\s+print\s+)?(?:invoice|receipt|pdf)|(?:leave|write)\s+(?:a\s+)?(?:product\s+|seller\s+)?(?:review|feedback)|(?:get\s+)?(?:product\s+)?(?:help|support)|contact\s+(?:customer\s+service|seller|support)|send\s+message|message\s+seller|share\s+gift\s+receipt|archive(?:\s+order)?|hide(?:\s+order)?|subscribe|save\s+changes|edit|update|delete|remove|sign\s*(?:in|out)|log\s*(?:in|out))$/iu;
-
-  const hasStableProductIdentity = (url: URL): boolean => {
-    for (const name of ["variant", "sku"]) {
-      for (const value of url.searchParams.getAll(name)) {
-        if (STABLE_PRODUCT_ID_TOKEN.test(value)) return true;
-      }
-    }
-    const segments = url.pathname.split("/").filter(Boolean);
-    while (segments.length && /^[a-z0-9_-]+=/iu.test(segments.at(-1)!))
-      segments.pop();
-    const tail = segments.at(-1);
-    return tail ? STABLE_PRODUCT_ID_TOKEN.test(tail) : false;
-  };
-
-  /**
-   * For a lossy product link, return a local-only signature of the dropped
-   * non-tracking query parameters, or null if any dropped parameter names an
-   * item/product/variant identity (preventing query-only conflation).
-   */
-  const lossyDroppedSignature = (
-    rawHref: string,
-    cleanHref: string,
-  ): string | null => {
-    try {
-      const rawUrl = new URL(rawHref, location.href);
-      const cleanUrl = new URL(cleanHref);
-      const dropped: [string, string][] = [];
-      for (const [key, value] of rawUrl.searchParams.entries()) {
-        if (TRACKING_PARAM.test(key)) continue;
-        if (cleanUrl.searchParams.getAll(key).includes(value)) continue;
-        const normalizedKey = key.toLowerCase().replace(/[_-]/gu, "");
-        if (IDENTITY_OR_VARIANT_PARAM.test(normalizedKey)) return null;
-        dropped.push([key.toLowerCase(), value]);
-      }
-      dropped.sort((a, b) =>
-        a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]),
-      );
-      return dropped.map(([k, v]) => `${k}=${v}`).join("&");
-    } catch {
-      return null;
-    }
-  };
-
-  /** Whether `row` carries an acceptable item title (same gate as legacy lineTitle). */
-  const hasAcceptableTitle = (raw: string) => {
-    const title = raw.replace(MONEY, "").trim().slice(0, 500);
-    return (
-      title.length >= 2 && !SUMMARY_ROW.test(title) && !NOT_TITLE.test(title)
-    );
-  };
-
-  const hasLineTitle = (
-    row: Element,
-    accept: (el: Element) => boolean = visible,
-  ): boolean => {
-    let fallbackAnchor: string | null = null;
-    for (const anchor of row.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-      if (!accept(anchor)) continue;
-      const label = clean(walkText(anchor, false, accept));
-      if (
-        label.length < 2 ||
-        !/\p{L}/u.test(label) ||
-        ACTION_LINK.test(label) ||
-        NOT_TITLE.test(label)
-      )
-        continue;
-      const href = productLink(anchor.getAttribute("href"));
-      if (href && PRODUCT_HREF_PATH.test(new URL(href).pathname))
-        return hasAcceptableTitle(label);
-      fallbackAnchor ??= label;
-    }
-    if (fallbackAnchor !== null) return hasAcceptableTitle(fallbackAnchor);
-    for (const candidate of row.querySelectorAll(
-      "[itemprop=name], [class*='title' i], [class*='name' i], h2, h3, h4, h5, strong, b",
-    )) {
-      if (!accept(candidate)) continue;
-      const label = clean(walkText(candidate, false, accept));
-      if (label.length >= 2 && /\p{L}/u.test(label) && !NOT_TITLE.test(label))
-        return hasAcceptableTitle(label);
-    }
-    for (const cell of row.querySelectorAll("td, th, div, span, p")) {
-      if (!accept(cell) || cell.children.length > 2) continue;
-      const label = clean(walkText(cell, false, accept));
-      if (
-        label.length >= 2 &&
-        /\p{L}/u.test(label) &&
-        !NOT_TITLE.test(label) &&
-        !SUMMARY_ROW.test(label) &&
-        label.replace(MONEY, "").trim().length >= 2
-      )
-        return hasAcceptableTitle(label);
-    }
-    return false;
-  };
 
   const thumbnailSize = (img: HTMLImageElement, minimum = 16) =>
     !(img.naturalWidth > 0 && img.naturalWidth < minimum) &&
@@ -2077,28 +1967,6 @@ export function compactPageBundle(
     if (imageSrc) return { imageSrc, alt: sliceSafe(clean(image.alt), 300) };
   };
 
-  /** Whether `row` is a priced, titled order-item row (gates passive capture and item grouping). */
-  const isItemRow = (
-    row: Element,
-    accept: (el: Element) => boolean = visible,
-  ): boolean => {
-    // Finished order lines never contain an interactive quantity/option picker
-    // (`<select>`): those belong to shopping carts and mini-cart sidebars.
-    if (row.querySelector("select")) return false;
-    const text = clean(walkText(row, false, accept));
-    if (
-      !HAS_MONEY.test(text) ||
-      SUMMARY_ROW.test(text) ||
-      isRecommendationRow(row, text)
-    )
-      return false;
-    return hasLineTitle(row, accept);
-  };
-
-  const BASE_LINE_SELECTOR =
-    "tr, li, [class*='line-item' i], [class*='lineitem' i], [class*='line_item' i], [class*='order-item' i], [class*='orderitem' i], [class*='order_item' i], [class*='product-item' i], [data-line-item], [data-order-item], [itemprop='orderedItem'], [role='row']";
-  const SUMMARY_CUE =
-    /(?:^|[\s(])(?:order summary|grand total|order total|total before tax|estimated tax|item(?:\(s\)|s)?\s+sub-?total|(?:sub-?total|total|shipping|delivery|handling|tax|amount paid|balance due)(?:\s*\(\s*\d+\s+(?:items?|products?|units?)\s*\))?(?:\s*:|\s*(?:-\s*)?(?:[$€£¥]|US\$|CA\$|AU\$)\s*-?\d|\s+-?\d[\d,]*\.\d{2}))/iu;
   const RECOMMENDATION_HEADING =
     /\b(?:pick up where you left off|customers? also|you (?:may|might) also like|recommended for you|inspired by|similar items?|related products?|frequently bought|more items? to consider|recently viewed|sponsored|keep shopping for|buy again)\b/iu;
   const ORDER_SECTION_HEADING =
@@ -2246,14 +2114,6 @@ export function compactPageBundle(
     if (ORDER_SECTION_HEADING.test(title)) return "order";
     return null;
   };
-
-  const containsRecommendationHeading = (
-    element: Element,
-    allowHidden = false,
-  ): boolean =>
-    [...element.querySelectorAll("h1, h2, h3, h4")].some(
-      (heading) => classifyHeading(heading, allowHidden) === "recommendation",
-    );
 
   // Cache the nearest boundary up to and including each sibling. Null
   // means this level has no boundary, so the parent still matters.
@@ -2414,152 +2274,6 @@ export function compactPageBundle(
     return roots;
   };
 
-  const mountedDisclosureRoot = (
-    element: Element,
-    controlledRoots: readonly Element[],
-  ): Element | null => {
-    const details = element.closest("details");
-    if (details) {
-      if (openableDetails(details)) return details;
-      if (!details.hasAttribute("open")) return null;
-    }
-    for (const root of controlledRoots) {
-      if (root === element || root.contains(element)) return root;
-    }
-    return null;
-  };
-
-  const distinctProductKeys = (
-    container: Element,
-    accept: (el: Element) => boolean,
-  ) => {
-    const keys = new Set<string>();
-    for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
-      "a[href]",
-    )) {
-      if (!accept(anchor)) continue;
-      const key = productLinkKey(anchor);
-      if (key) {
-        // Local-only boundary key: when sanitizing dropped non-tracking query
-        // params (e.g. `?id=123` vs `?id=456`), include only sorted non-tracking
-        // params so tracking params (`?ref=order_image` vs `?ref=order_title`)
-        // never split one card while query-only items stay distinct.
-        const rawHref = anchor.getAttribute("href");
-        let boundaryKey = key;
-        if (rawHref && lostNonTrackingQueryParam(rawHref, key)) {
-          try {
-            const rawUrl = new URL(rawHref, location.href);
-            const nonTracking = [...rawUrl.searchParams.entries()]
-              .filter(([name]) => !TRACKING_PARAM.test(name))
-              .sort((a, b) =>
-                a[0] === b[0]
-                  ? a[1].localeCompare(b[1])
-                  : a[0].localeCompare(b[0]),
-              )
-              .map(([k, v]) => `${k}=${v}`)
-              .join("&");
-            if (nonTracking) boundaryKey = `${key}\0${nonTracking}`;
-          } catch {
-            // Keep sanitized key on malformed href.
-          }
-        }
-        keys.add(boundaryKey);
-      }
-      if (keys.size > 1) return keys.size;
-    }
-    return keys.size;
-  };
-
-  const ITEM_QUANTITY_CUE = /\b(?:qty|quantity|unit price)\b/iu;
-
-  // Stop at the first boundary between items. A visible product link can
-  // borrow a sibling thumbnail, but never one across a summary or second SKU.
-  const orderCard = (
-    start: HTMLAnchorElement | HTMLImageElement,
-    disclosureRoot?: Element,
-  ) => {
-    const collapsed = Boolean(disclosureRoot);
-    const readable = disclosureRoot
-      ? (el: Element) => collapsedReadable(el, disclosureRoot)
-      : navigationVisible;
-    if (!readable(start)) return;
-    const linked = start instanceof HTMLAnchorElement;
-    if (linked) {
-      if (!productLinkKey(start)) return;
-      const label = clean(walkText(start, false, readable));
-      if (label.length < 2 || ACTION_LINK.test(label)) return;
-    } else if (!thumbnailSize(start, 32)) return;
-
-    const limit = collapsed ? 1000 : linked ? 1500 : 600;
-    let fallback: Element | undefined;
-    let node = start.parentElement;
-    for (
-      let depth = linked && !collapsed ? 6 : 7;
-      node && depth > 0;
-      depth--, node = node.parentElement
-    ) {
-      if (disclosureRoot && !disclosureRoot.contains(node)) break;
-      if (
-        node.matches("main, html, body, section, article, table") ||
-        node.querySelector("select, table, section, article, header, footer")
-      )
-        break;
-      if (disclosureRoot) {
-        if (!readable(node) || containsRecommendationHeading(node, true)) break;
-      } else if (
-        node.matches(BASE_LINE_SELECTOR) ||
-        node.closest(NON_LINE_CHROME) ||
-        node.querySelector(NON_LINE_CHROME) ||
-        node.querySelector(BASE_LINE_SELECTOR)
-      )
-        break;
-      const text = disclosureRoot
-        ? clean(walkText(node, false, readable))
-        : elementText(node);
-      if (text.length > limit || SUMMARY_CUE.test(text)) break;
-      if (
-        linked
-          ? distinctProductKeys(node, readable) > 1
-          : node.querySelectorAll("img").length > 2
-      )
-        break;
-      if (!HAS_MONEY.test(text)) continue;
-      if (!linked) {
-        if (ITEM_QUANTITY_CUE.test(text)) return node;
-      } else {
-        fallback ??= node;
-        if (collapsed) break;
-        if (lineImage(node)) return node;
-      }
-      if (node === disclosureRoot) break;
-    }
-    return fallback;
-  };
-
-  // A probe needs one item. Defer scanning links, images and collapsed
-  // panels until the preceding source of candidates is exhausted.
-  function* visibleRows() {
-    yield* [...document.querySelectorAll(BASE_LINE_SELECTOR)].slice(0, 2_000);
-    const starts = [
-      ...[...document.querySelectorAll<HTMLAnchorElement>("a[href]")].slice(
-        0,
-        1500,
-      ),
-      ...[...document.querySelectorAll("img")].slice(0, 500),
-    ];
-    for (const start of starts) {
-      if (
-        !navigationVisible(start) ||
-        start.closest(NON_LINE_CHROME) ||
-        start.closest(BASE_LINE_SELECTOR) ||
-        insideRecommendationSection(start)
-      )
-        continue;
-      const card = orderCard(start);
-      if (card) yield card;
-    }
-  }
-
   // A card enclosing a row is not another item. Walk each shared ancestor
   // once instead of comparing every pair of rows.
   const innermost = (elements: Element[], parents = new Set<Element>()) => {
@@ -2574,163 +2288,216 @@ export function compactPageBundle(
     return elements.filter((element) => !parents.has(element));
   };
 
-  const collapsedRows = (controlledRoots: readonly Element[]) => {
-    const rows = new Map<Element, Element>();
+  // Mounted accessible disclosures (<details> and aria-controls panels),
+  // traversed once structurally in DOM order without semantic heuristics.
+  const mountedDisclosureRows = () => {
     const root = document.querySelector("main") ?? document.body;
-    const collapsed = new Map<Element, Element>();
-    for (const anchor of [
-      ...(root?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []),
-    ].slice(0, 600)) {
-      if (
-        visible(anchor) ||
-        RECOMMENDATION_LINK.test(anchor.getAttribute("href") ?? "")
-      )
-        continue;
-      const disclosureRoot = mountedDisclosureRoot(anchor, controlledRoots);
-      if (!disclosureRoot || !collapsedReadable(anchor, disclosureRoot))
-        continue;
-      const card = orderCard(anchor, disclosureRoot);
-      if (card && !collapsed.has(card)) collapsed.set(card, disclosureRoot);
+    const rows: { row: Element; disclosureRoot: Element }[] = [];
+    if (!root) return rows;
+    const rowRoots = new Map<Element, Element>();
+    const addRow = (el: Element, disclosureRoot: Element) => {
+      if (!rowRoots.has(el)) rowRoots.set(el, disclosureRoot);
+    };
+    const collectRows = (panel: Element, disclosureRoot: Element) => {
+      const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
+      const excluded = (el: Element) => visible(el) || !readable(el);
+      const textOf = (el: Element) => clean(walkText(el, false, readable));
+      if (excluded(panel)) return;
+      const structured = [
+        ...panel.querySelectorAll("tr, li, article, [role='row']"),
+      ].filter((el) => !excluded(el) && textOf(el));
+      if (structured.length) {
+        for (const el of innermost(structured)) addRow(el, disclosureRoot);
+        return;
+      }
+      let node = panel;
+      for (let depth = 0; depth < 3; depth++) {
+        if (
+          [...node.querySelectorAll(":scope > img, :scope > a > img")].some(
+            readable,
+          )
+        )
+          break;
+        const kids = [...node.children].filter(
+          (el) => !excluded(el) && textOf(el),
+        );
+        if (
+          kids.length >= 2 &&
+          kids.every((el) => el.matches("div, section, p, dt, dd"))
+        ) {
+          for (const el of kids) addRow(el, disclosureRoot);
+          return;
+        }
+        if (kids.length === 1 && kids[0]!.matches("div, section"))
+          node = kids[0]!;
+        else break;
+      }
+      addRow(node, disclosureRoot);
+    };
+    const seen = new Set<Element>();
+    for (const details of root.querySelectorAll("details:not([open])")) {
+      if (!openableDetails(details)) continue;
+      seen.add(details);
+      const summary = [...details.children].find(
+        (c) => c.tagName === "SUMMARY",
+      );
+      const body = [...details.children].filter((c) => c !== summary);
+      if (body.length) body.forEach((child) => collectRows(child, details));
+      else addRow(details, details);
     }
-    for (const [element, disclosureRoot] of collapsed) {
-      if (
-        isItemRow(element, (el) => collapsedReadable(el, disclosureRoot)) &&
-        !insideRecommendationSection(element, true)
-      )
-        rows.set(element, disclosureRoot);
+    for (const panel of collectControlledDisclosures())
+      if (root.contains(panel) && !seen.has(panel)) collectRows(panel, panel);
+    const ordered = innermost([...rowRoots.keys()]).sort((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
+    for (const row of ordered) {
+      if (row.querySelector("select")) continue;
+      rows.push({ row, disclosureRoot: rowRoots.get(row)! });
     }
     return rows;
   };
 
-  const readItems = () => {
-    const priced = new Set<Element>();
-    const candidates = new Set<Element>();
-    for (const element of visibleRows()) {
-      if (candidates.has(element)) continue;
-      candidates.add(element);
-      if (
-        !navigationVisible(element) ||
-        element.closest(NON_LINE_CHROME) ||
-        insideRecommendationSection(element)
-      )
-        continue;
-      const text = clean(walkText(element, false, navigationVisible));
-      if (text.length > 1_500 || !/\d/u.test(text)) continue;
-      if (!isItemRow(element, navigationVisible)) continue;
-      if (mode !== "evidence") return { hasItemRow: true, evidence: null };
-      priced.add(element);
-    }
-    const controlledRoots = collectControlledDisclosures();
-    const collapsed = collapsedRows(controlledRoots);
-    for (const element of collapsed.keys()) {
-      candidates.add(element);
-      priced.add(element);
-    }
-    const hasItemRow = priced.size > 0;
-    const evidence =
-      mode === "evidence"
-        ? readEvidenceDocument(candidates, priced, collapsed, controlledRoots)
-        : null;
-    return { hasItemRow, evidence };
-  };
+  const STRUCTURAL_BOUNDARY =
+    "main,[role='main'],section,article,table,nav,aside,header,footer,details,[role='row'],h1,h2";
+  const BLOCK_CHILD =
+    "div,p,ul,ol,dl,li,h1,h2,h3,h4,h5,h6,section,article,table,tr,header,footer,aside,main,form,details,[role='row']";
+  const DESCEND_ONLY =
+    "html,body,main,[role='main'],section,header,footer,aside,form,table,thead,tbody,tfoot,ul,ol,dl,fieldset";
 
-  const collectEvidenceContainers = (
-    allCandidates: Set<Element>,
-    pricedCandidates: ReadonlySet<Element>,
-  ) => {
-    // Take innermost priced item containers first so attribute sub-lists or
-    // split rows inside a priced card never fragment the card and drop its link.
-    const parents = new Set<Element>();
-    const pricedRows = new Set(innermost([...pricedCandidates], parents));
-    const hasPricedAncestor = (element: Element) => {
-      for (let node = element.parentElement; node; node = node.parentElement)
-        if (pricedRows.has(node)) return true;
-      return false;
-    };
-    const validUnpriced = [...allCandidates].filter((element) => {
-      if (
-        pricedRows.has(element) ||
-        parents.has(element) ||
-        hasPricedAncestor(element)
-      )
-        return false;
-      if (
-        !navigationVisible(element) ||
-        element.closest(NON_LINE_CHROME) ||
-        insideRecommendationSection(element) ||
-        containsRecommendationHeading(element) ||
-        element.querySelector("select")
-      )
-        return false;
-      const text = clean(walkText(element, false, navigationVisible));
-      return (
-        text.length >= 4 &&
-        text.length <= 1_500 &&
-        !SUMMARY_ROW.test(text) &&
-        !isRecommendationRow(element, text)
-      );
-    });
-    const unpricedRows = innermost(validUnpriced, parents);
-    return {
-      rows: new Set([...pricedRows, ...unpricedRows]),
-      pricedRows,
-      parents,
-    };
+  const isHorizontalRow = (el: Element): boolean => {
+    if (typeof getComputedStyle !== "function") return false;
+    const style = getComputedStyle(el);
+    if (style.display === "table-row") return true;
+    if (
+      (style.display === "flex" || style.display === "inline-flex") &&
+      style.flexDirection.startsWith("row")
+    )
+      return true;
+    if (style.display === "grid" || style.display === "inline-grid") {
+      const cols = style.gridTemplateColumns.trim();
+      return Boolean(cols && cols !== "none" && cols.split(/\s+/u).length >= 2);
+    }
+    return false;
   };
 
   /**
-   * One structured main-content evidence document: ordered text blocks (`b1`…),
-   * repeating item groups (`g1`…), same-store links (`L1`…), and non-tiny
-   * images (`I1`…), including mounted disclosure/accordion panels (tagged
-   * `collapsed: true`) while excluding site chrome, cart sidebars, unread
-   * elements, and recommendation sections.
+   * Ordered, bounded structural DOM evidence for Pi: walks visible main
+   * content in DOM order and interleaves mounted accessible disclosures
+   * without semantic item/price/SKU/title/recommendation guesses.
+   * When `probeOnly` is true, stops as soon as one priced structural row
+   * is confirmed for passive receipt admission.
    */
-  const readEvidenceDocument = (
-    candidates: Set<Element>,
-    priced: ReadonlySet<Element>,
-    collapsed: ReadonlyMap<Element, Element>,
-    controlledRoots: readonly Element[],
+  const readEvidence = (
+    probeOnly: boolean,
   ): {
-    doc: BundleEvidenceDoc;
-    imageSources: Record<string, string>;
-  } | null => {
-    if (limits.text <= 0 || !document.body) return null;
+    hasItemRow: boolean;
+    evidence: {
+      doc: BundleEvidenceDoc;
+      imageSources: Record<string, string>;
+    } | null;
+  } => {
+    if (!document.body) return { hasItemRow: false, evidence: null };
     const MAX_BLOCKS = 160;
     const MAX_LINKS = 120;
     const MAX_IMAGES = 60;
-    const { rows, pricedRows, parents } = collectEvidenceContainers(
-      candidates,
-      priced,
-    );
-    const groupIds = new Map<Element, string>();
+    const MAX_VISITS = 6_000;
+    const collectDoc = !probeOnly && limits.text > 0;
 
     const blocks: BundleEvidenceBlock[] = [];
     const links: BundleEvidenceLink[] = [];
     const images: BundleEvidenceImage[] = [];
     const imageSources: Record<string, string> = {};
-    const linkByKey = new Map<string, string>();
+    const linkByKey = new Map<string, BundleEvidenceLink>();
     const imageByKey = new Map<string, string>();
-    let nextLink = 0;
-    const groupedLinksByHref = new Map<
-      string,
-      {
-        collided: boolean;
-        entries: { groupId: string; sig: string; linkId: string }[];
-      }
-    >();
+    let nextGroup = 0;
+    let hasItemRow = false;
+    let visits = 0;
 
-    const removeLinkId = (linkId: string) => {
-      const idx = links.findIndex((link) => link.id === linkId);
-      if (idx !== -1) links.splice(idx, 1);
-      for (const [key, value] of linkByKey.entries()) {
-        if (value === linkId) linkByKey.delete(key);
+    const cleanEvidenceLink = (
+      anchor: HTMLAnchorElement,
+      readable: (el: Element) => boolean,
+    ): { href: string; label: string } | null => {
+      if (
+        !readable(anchor) ||
+        anchor.closest(CART_SIDEBAR) ||
+        anchor.closest(EVIDENCE_INACTIVE_SELECTOR)
+      )
+        return null;
+      const ariaLabel = clean(anchor.getAttribute("aria-label"));
+      if (ariaLabel && WHOLE_ACTION_LABEL.test(ariaLabel)) return null;
+      const rawHref = anchor.getAttribute("href");
+      const href = productLink(rawHref);
+      if (!href || href === pageUrl || lostNonTrackingQueryParam(rawHref, href))
+        return null;
+      if (new URL(href).pathname === "/") return null;
+      const label = sliceSafe(clean(walkText(anchor, false, readable)), 300);
+      if (label && WHOLE_ACTION_LABEL.test(label)) return null;
+      return { href, label };
+    };
+
+    const cleanEvidenceImage = (
+      img: HTMLImageElement,
+      readable: (el: Element) => boolean,
+      isCollapsed: boolean,
+    ): { fullUrl: string; stripped: string; alt: string } | null => {
+      if (
+        img.closest(AD_OR_CHROME_IMAGE) ||
+        (isCollapsed
+          ? !readable(img)
+          : Boolean(img.closest("[inert]")) ||
+            !rendered(img) ||
+            !readableImage(img)) ||
+        !thumbnailSize(img)
+      )
+        return null;
+      const fullUrl = thumbnailUrl(img);
+      if (!fullUrl) return null;
+      const stripped = bareUrl(fullUrl);
+      if (!stripped || stripped.length > 2_000) return null;
+      const parsed = new URL(stripped);
+      const decodedPath = decodeStrict(parsed.pathname);
+      if (
+        !decodedPath ||
+        decodedPath.some((form) => form.includes("@")) ||
+        SVG_IMAGE_PATH.test(parsed.pathname)
+      )
+        return null;
+      return { fullUrl, stripped, alt: sliceSafe(clean(img.alt), 300) };
+    };
+
+    const assetSets = (el: Element) => {
+      const linkHrefs = new Set<string>();
+      const imgUrls = new Set<string>();
+      for (const anchor of el.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+        const cleaned = cleanEvidenceLink(anchor, navigationVisible);
+        if (cleaned) linkHrefs.add(cleaned.href);
+        if (linkHrefs.size > 1) break;
       }
-      for (const block of blocks) {
-        if (!block.linkIds?.length) continue;
-        const filtered = block.linkIds.filter((id) => id !== linkId);
-        if (filtered.length) block.linkIds = filtered;
-        else delete block.linkIds;
+      for (const img of el.querySelectorAll("img")) {
+        const cleaned = cleanEvidenceImage(img, navigationVisible, false);
+        if (cleaned) imgUrls.add(cleaned.fullUrl);
+        if (imgUrls.size > 1) break;
       }
+      return { linkHrefs, imgUrls };
+    };
+
+    const isPricedRow = (
+      el: Element,
+      text: string,
+      grouped: boolean,
+      isCollapsed: boolean,
+    ) => {
+      if (
+        !grouped ||
+        el.querySelector("select") ||
+        el.closest(NON_LINE_CHROME) ||
+        insideRecommendationSection(el, isCollapsed) ||
+        !HAS_MONEY.test(text) ||
+        SUMMARY_ROW.test(text)
+      )
+        return false;
+      const withoutMoney = clean(text.replace(MONEY, ""));
+      return withoutMoney.length >= 2 && /\p{L}/u.test(withoutMoney);
     };
 
     const registerLink = (
@@ -2738,225 +2505,277 @@ export function compactPageBundle(
       groupId: string | undefined,
       readable: (el: Element) => boolean,
     ): string | null => {
-      if (links.length >= MAX_LINKS) return null;
-      const rawHref = anchor.getAttribute("href");
-      if (!rawHref || RECOMMENDATION_LINK.test(rawHref)) return null;
-      const href = productLink(rawHref);
-      if (!href) return null;
-      const isGroupedProduct = Boolean(groupId && productLinkKey(anchor));
-      if (isGroupedProduct) {
-        const ariaLabel = clean(anchor.getAttribute("aria-label"));
-        if (
-          anchor.closest(GROUPED_INACTIVE_SELECTOR) ||
-          (ariaLabel && WHOLE_ACTION_LABEL.test(ariaLabel))
-        )
-          return null;
-      } else if (inactiveLink(anchor)) {
-        return null;
-      }
-      let sig = "";
-      if (lostNonTrackingQueryParam(rawHref, href)) {
-        // Lossy product citation requires all four guards:
-        // 1. Inside an item group on a product path.
-        // 2. Stable item identity survives sanitizing in path or kept variant/sku.
-        // 3. No dropped parameter names an item/product/variant identity.
-        // 4. No other group collides on the same sanitized URL with different dropped params.
-        if (!isGroupedProduct || !hasStableProductIdentity(new URL(href)))
-          return null;
-        const droppedSig = lossyDroppedSignature(rawHref, href);
-        if (droppedSig === null) return null;
-        sig = droppedSig;
-      }
-      const label = sliceSafe(clean(walkText(anchor, false, readable)), 300);
-      if (
-        label &&
-        (isGroupedProduct
-          ? WHOLE_ACTION_LABEL.test(label)
-          : ACTION_LINK.test(label) || LINK_ACTION.test(label))
-      )
-        return null;
-      if (groupId) {
-        const record = groupedLinksByHref.get(href);
-        if (record) {
-          if (record.collided) return null;
-          if (
-            record.entries.some(
-              (entry) => entry.groupId !== groupId && entry.sig !== sig,
-            )
-          ) {
-            record.collided = true;
-            for (const entry of record.entries) removeLinkId(entry.linkId);
-            record.entries = [];
-            return null;
-          }
-        }
-      }
-      const dedupeKey = `${groupId ?? ""}\0${href}`;
+      const cleaned = cleanEvidenceLink(anchor, readable);
+      if (!cleaned) return null;
+      const dedupeKey = `${groupId ?? ""}\0${cleaned.href}`;
       const existing = linkByKey.get(dedupeKey);
-      if (existing) return existing;
-      const id = `L${++nextLink}`;
-      linkByKey.set(dedupeKey, id);
-      links.push({
-        id,
-        href,
-        ...(label ? { text: label } : {}),
-        ...(groupId ? { groupId } : {}),
-      });
-      if (groupId) {
-        const record = groupedLinksByHref.get(href) ?? {
-          collided: false,
-          entries: [],
-        };
-        record.entries.push({ groupId, sig, linkId: id });
-        groupedLinksByHref.set(href, record);
+      if (existing) {
+        if (!existing.text && cleaned.label) existing.text = cleaned.label;
+        return existing.id;
       }
-      return id;
+      if (links.length >= MAX_LINKS) return null;
+      const entry: BundleEvidenceLink = {
+        id: `L${links.length + 1}`,
+        href: cleaned.href,
+        ...(cleaned.label ? { text: cleaned.label } : {}),
+        ...(groupId ? { groupId } : {}),
+      };
+      linkByKey.set(dedupeKey, entry);
+      links.push(entry);
+      return entry.id;
     };
 
     const registerImage = (
       img: HTMLImageElement,
       groupId: string | undefined,
+      readable: (el: Element) => boolean,
+      isCollapsed: boolean,
     ): string | null => {
-      if (images.length >= MAX_IMAGES || !thumbnailSize(img)) return null;
-      const fullUrl = thumbnailUrl(img);
-      if (!fullUrl) return null;
-      const stripped = bareUrl(fullUrl);
-      if (!stripped || stripped.length > 2_000) return null;
-      const dedupeKey = `${groupId ?? ""}\0${fullUrl}`;
+      const cleaned = cleanEvidenceImage(img, readable, isCollapsed);
+      if (!cleaned) return null;
+      const dedupeKey = `${groupId ?? ""}\0${cleaned.fullUrl}`;
       const existing = imageByKey.get(dedupeKey);
       if (existing) return existing;
+      if (images.length >= MAX_IMAGES) return null;
       const id = `I${images.length + 1}`;
       imageByKey.set(dedupeKey, id);
-      imageSources[id] = fullUrl;
-      const alt = sliceSafe(clean(img.alt), 300);
+      imageSources[id] = cleaned.fullUrl;
       images.push({
         id,
-        url: stripped,
-        ...(alt ? { alt } : {}),
+        url: cleaned.stripped,
+        ...(cleaned.alt ? { alt: cleaned.alt } : {}),
         ...(groupId ? { groupId } : {}),
       });
       return id;
     };
 
-    const collectBlockAssets = (
-      element: Element,
-      groupId: string | undefined,
-      readable: (el: Element) => boolean,
+    const emitBlock = (
+      el: Element,
+      grouped: boolean,
+      readable: (node: Element) => boolean,
       isCollapsed: boolean,
     ) => {
-      const blockLinkIds: string[] = [];
-      const blockImageIds: string[] = [];
-      for (const anchor of element.querySelectorAll<HTMLAnchorElement>(
-        "a[href]",
-      )) {
-        if (!readable(anchor) || anchor.closest(CART_SIDEBAR)) continue;
+      if (collectDoc && blocks.length >= MAX_BLOCKS) return;
+      const text = sliceSafe(clean(walkText(el, false, readable)), 600);
+      if (text.length < 2) return;
+      const priced = isPricedRow(el, text, grouped, isCollapsed);
+      if (priced) hasItemRow = true;
+      if (!collectDoc) return;
+      const groupId = grouped ? `g${++nextGroup}` : undefined;
+      const linkIds: string[] = [];
+      const imageIds: string[] = [];
+      const anchors = el.matches("a[href]")
+        ? [el as HTMLAnchorElement]
+        : [...el.querySelectorAll<HTMLAnchorElement>("a[href]")];
+      for (const anchor of anchors) {
         const id = registerLink(anchor, groupId, readable);
-        if (id && !blockLinkIds.includes(id) && blockLinkIds.length < 16)
-          blockLinkIds.push(id);
+        if (id && !linkIds.includes(id) && linkIds.length < 16)
+          linkIds.push(id);
       }
-      for (const img of element.querySelectorAll("img")) {
-        if (
-          img.closest(CART_SIDEBAR) ||
-          (isCollapsed
-            ? !readable(img) || Boolean(img.closest(AD_OR_CHROME_IMAGE))
-            : Boolean(img.closest("[inert]")) ||
-              !rendered(img) ||
-              !readableImage(img))
-        )
-          continue;
-        const id = registerImage(img, groupId);
-        if (id && !blockImageIds.includes(id) && blockImageIds.length < 8)
-          blockImageIds.push(id);
+      for (const img of el.querySelectorAll("img")) {
+        const id = registerImage(img, groupId, readable, isCollapsed);
+        if (id && !imageIds.includes(id) && imageIds.length < 8)
+          imageIds.push(id);
       }
-      return { blockLinkIds, blockImageIds };
-    };
-
-    const seenBlockText = new Set<string>();
-    const emittedContainers = new Set<Element>();
-    const BLOCK_SELECTOR =
-      "h1,h2,h3,h4,h5,h6,tr,li,p,dt,dd,caption,figcaption,[role='row'],div,section,article";
-    const elements = [...document.body.querySelectorAll(BLOCK_SELECTOR)].slice(
-      0,
-      6_000,
-    );
-
-    for (const element of elements) {
-      if (blocks.length >= MAX_BLOCKS) break;
-      const isCollapsed = !visible(element);
-      if (
-        element.closest(UNREAD) ||
-        element.closest(SITE_CHROME) ||
-        element.closest(CART_SIDEBAR) ||
-        isInSupportLinkCluster(element) ||
-        insideRecommendationSection(element, isCollapsed)
-      )
-        continue;
-
-      // The innermost containers cannot nest. A child of a skipped
-      // container can still cite its group, but never repeat an emitted row.
-      let owner: Element | null = element;
-      let depth = 0;
-      while (owner && !rows.has(owner)) {
-        owner = owner.parentElement;
-        depth++;
-      }
-      if (owner && emittedContainers.has(owner)) continue;
-      const isContainer = owner === element;
-      const container = depth < 12 ? owner : null;
-
-      const disclosureRoot = isCollapsed
-        ? ((container ? collapsed.get(container) : undefined) ??
-          mountedDisclosureRoot(element, controlledRoots))
-        : null;
-      const readable = disclosureRoot
-        ? (el: Element) => collapsedReadable(el, disclosureRoot)
-        : navigationVisible;
-      if (
-        isCollapsed ? !disclosureRoot || !readable(element) : !readable(element)
-      )
-        continue;
-
-      if (
-        !isContainer &&
-        (element.querySelector("h1,h2,h3,h4,p,li,tr,table,section,article") ||
-          parents.has(element))
-      )
-        continue;
-
-      const text = sliceSafe(clean(walkText(element, false, readable)), 600);
-      if (text.length < 2 || isRecommendationRow(element, text)) continue;
-
-      let groupId = container ? groupIds.get(container) : undefined;
-      if (container && !groupId) {
-        groupId = `g${groupIds.size + 1}`;
-        groupIds.set(container, groupId);
-      }
-      const { blockLinkIds, blockImageIds } =
-        isContainer || groupId || element.matches("tr, li, [role='row']")
-          ? collectBlockAssets(element, groupId, readable, isCollapsed)
-          : { blockLinkIds: [], blockImageIds: [] };
-
-      const dedupeKey = `${groupId ?? ""}\0${text}`;
-      if (!isContainer && seenBlockText.has(dedupeKey)) continue;
-      seenBlockText.add(dedupeKey);
-      if (isContainer) emittedContainers.add(element);
-
-      const isPriced = Boolean(container && pricedRows.has(container));
       blocks.push({
         id: `b${blocks.length + 1}`,
         text,
         ...(groupId ? { groupId } : {}),
-        ...(blockLinkIds.length ? { linkIds: blockLinkIds } : {}),
-        ...(blockImageIds.length ? { imageIds: blockImageIds } : {}),
+        ...(linkIds.length ? { linkIds } : {}),
+        ...(imageIds.length ? { imageIds } : {}),
         ...(isCollapsed ? { collapsed: true } : {}),
-        ...(isPriced ? { priced: true } : {}),
+        ...(priced ? { priced: true } : {}),
       });
+    };
+
+    const disclosuresByRoot = new Map<
+      Element,
+      { row: Element; disclosureRoot: Element }[]
+    >();
+    const disclosureAncestors = new Set<Element>();
+    for (const entry of mountedDisclosureRows()) {
+      const list = disclosuresByRoot.get(entry.disclosureRoot) ?? [];
+      list.push(entry);
+      disclosuresByRoot.set(entry.disclosureRoot, list);
+      for (
+        let parent = entry.disclosureRoot.parentElement;
+        parent && !disclosureAncestors.has(parent);
+        parent = parent.parentElement
+      )
+        disclosureAncestors.add(parent);
     }
 
-    if (!blocks.length) return null;
+    const done = () =>
+      (probeOnly && hasItemRow) ||
+      (collectDoc && blocks.length >= MAX_BLOCKS) ||
+      visits >= MAX_VISITS;
+
+    const emitDisclosureRoot = (root: Element) => {
+      if (root.matches("details:not([open])") && collectDoc) {
+        const summary = [...root.children].find((c) => c.tagName === "SUMMARY");
+        if (summary && navigationVisible(summary))
+          emitBlock(summary, false, navigationVisible, false);
+      }
+      for (const { row, disclosureRoot } of disclosuresByRoot.get(root) ?? []) {
+        if (done()) break;
+        emitBlock(
+          row,
+          true,
+          (node) => collapsedReadable(node, disclosureRoot),
+          true,
+        );
+      }
+    };
+
+    const hasDirectInlineContent = (el: Element) => {
+      for (const node of el.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (clean(node.textContent)) return true;
+        } else if (
+          node instanceof Element &&
+          !node.matches(UNREAD) &&
+          !node.matches(BLOCK_CHILD) &&
+          visible(node)
+        ) {
+          if (
+            clean(walkText(node, false, navigationVisible)) ||
+            node.matches("a[href], img") ||
+            node.querySelector("a[href], img")
+          )
+            return true;
+        }
+      }
+      return false;
+    };
+
+    const shouldEmitCard = (el: Element): boolean => {
+      const text = clean(walkText(el, false, navigationVisible));
+      if (text.length < 2 || text.length > 600) return false;
+      const { linkHrefs, imgUrls } = assetSets(el);
+      if (linkHrefs.size > 1 || imgUrls.size > 1) return false;
+      if (el.matches("li")) return true;
+      if (linkHrefs.size + imgUrls.size >= 1) {
+        if (hasDirectInlineContent(el)) return true;
+        const subsumedByChild = [...el.children].some((child) => {
+          if (
+            !visible(child) ||
+            child.matches(UNREAD) ||
+            !child.matches(BLOCK_CHILD)
+          )
+            return false;
+          if (!clean(walkText(child, false, navigationVisible))) return false;
+          const childAssets = assetSets(child);
+          return (
+            childAssets.linkHrefs.size === linkHrefs.size &&
+            childAssets.imgUrls.size === imgUrls.size
+          );
+        });
+        if (!subsumedByChild) return true;
+      }
+      return isHorizontalRow(el) && !el.querySelector("ul, ol, dl, p");
+    };
+
+    const walk = (el: Element) => {
+      if (done()) return;
+      visits++;
+      if (disclosuresByRoot.has(el)) {
+        emitDisclosureRoot(el);
+        return;
+      }
+      if (
+        el.matches(UNREAD) ||
+        el.matches(SITE_CHROME) ||
+        el.matches(CART_SIDEBAR) ||
+        isSupportLinkCluster(el)
+      )
+        return;
+      if (!navigationVisible(el)) {
+        if (disclosureAncestors.has(el))
+          for (const child of el.children) walk(child);
+        return;
+      }
+      if (el.matches("details:not([open])")) return;
+      if (el.matches(DESCEND_ONLY) || disclosureAncestors.has(el)) {
+        for (const child of el.children) walk(child);
+        return;
+      }
+      if (
+        el.matches("tr, [role='row']") &&
+        !el.querySelector("table, tr, [role='row']")
+      ) {
+        const hasAssets = (() => {
+          const { linkHrefs, imgUrls } = assetSets(el);
+          return linkHrefs.size > 0 || imgUrls.size > 0;
+        })();
+        emitBlock(
+          el,
+          !el.matches("tr") || Boolean(el.querySelector("td")) || hasAssets,
+          navigationVisible,
+          false,
+        );
+        return;
+      }
+      if (
+        el.matches("h1, h2, h3, h4, h5, h6, p, dt, dd, caption, figcaption") &&
+        !el.querySelector(BLOCK_CHILD)
+      ) {
+        emitBlock(el, false, navigationVisible, false);
+        return;
+      }
+      if (
+        el.matches("a[href]") &&
+        !el.querySelector(STRUCTURAL_BOUNDARY) &&
+        !el.querySelector("a[href]")
+      ) {
+        emitBlock(el, true, navigationVisible, false);
+        return;
+      }
+      if (
+        el.matches("li, article, div") &&
+        !el.querySelector(STRUCTURAL_BOUNDARY)
+      ) {
+        if (el.matches("div") && !hasDirectInlineContent(el)) {
+          const visibleKids = [...el.children].filter(
+            (child) => visible(child) && !child.matches(UNREAD),
+          );
+          if (
+            visibleKids.length === 1 &&
+            visibleKids[0]!.matches(BLOCK_CHILD)
+          ) {
+            walk(visibleKids[0]!);
+            return;
+          }
+        }
+        if (!el.querySelector(BLOCK_CHILD)) {
+          const grouped =
+            el.matches("li, article") ||
+            isHorizontalRow(el) ||
+            (() => {
+              const { linkHrefs, imgUrls } = assetSets(el);
+              return linkHrefs.size > 0 || imgUrls.size > 0;
+            })();
+          emitBlock(el, grouped, navigationVisible, false);
+          return;
+        }
+        if (shouldEmitCard(el)) {
+          emitBlock(el, true, navigationVisible, false);
+          return;
+        }
+      }
+      if (!el.matches(BLOCK_CHILD) && !el.querySelector(BLOCK_CHILD)) {
+        emitBlock(el, false, navigationVisible, false);
+        return;
+      }
+      for (const child of el.children) walk(child);
+    };
+
+    walk(document.body);
     return {
-      doc: { blocks, links, images },
-      imageSources,
+      hasItemRow,
+      evidence:
+        collectDoc && blocks.length
+          ? { doc: { blocks, links, images }, imageSources }
+          : null,
     };
   };
 
@@ -3526,68 +3345,12 @@ export function compactPageBundle(
   const tables = fullRead ? readTables() : [];
 
   // Mounted accessible disclosures (<details> and aria-controls panels) for Pi,
-  // read structurally without item/title/currency heuristics.
+  // reusing the shared structural disclosure traversal.
   const readDisclosures = () => {
-    const root = document.querySelector("main") ?? document.body;
     const items: string[] = [];
     const photos: { imageSrc: string; alt: string }[] = [];
-    if (!root) return { items, photos };
-    const rowRoots = new Map<Element, Element>();
-    const addRow = (el: Element, disclosureRoot: Element) => {
-      if (!rowRoots.has(el)) rowRoots.set(el, disclosureRoot);
-    };
-    const collectRows = (panel: Element, disclosureRoot: Element) => {
-      const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
-      const excluded = (el: Element) => visible(el) || !readable(el);
-      const textOf = (el: Element) => clean(walkText(el, false, readable));
-      if (excluded(panel)) return;
-      const structured = [
-        ...panel.querySelectorAll("tr, li, article, [role='row']"),
-      ].filter((el) => !excluded(el) && textOf(el));
-      if (structured.length) {
-        for (const el of innermost(structured)) addRow(el, disclosureRoot);
-        return;
-      }
-      let node = panel;
-      for (let depth = 0; depth < 3; depth++) {
-        if (
-          [...node.querySelectorAll(":scope > img, :scope > a > img")].some(
-            readable,
-          )
-        )
-          break;
-        const kids = [...node.children].filter(
-          (el) => !excluded(el) && textOf(el),
-        );
-        if (
-          kids.length >= 2 &&
-          kids.every((el) => el.matches("div, section, p, dt, dd"))
-        ) {
-          for (const el of kids) addRow(el, disclosureRoot);
-          return;
-        }
-        if (kids.length === 1 && kids[0]!.matches("div, section"))
-          node = kids[0]!;
-        else break;
-      }
-      addRow(node, disclosureRoot);
-    };
-    const seen = new Set<Element>();
-    for (const details of root.querySelectorAll("details:not([open])")) {
-      if (!openableDetails(details)) continue;
-      seen.add(details);
-      const summary = [...details.children].find(
-        (c) => c.tagName === "SUMMARY",
-      );
-      const body = [...details.children].filter((c) => c !== summary);
-      if (body.length) body.forEach((child) => collectRows(child, details));
-      else addRow(details, details);
-    }
-    for (const panel of collectControlledDisclosures())
-      if (root.contains(panel) && !seen.has(panel)) collectRows(panel, panel);
-    for (const row of innermost([...rowRoots.keys()])) {
-      if (items.length >= 100 || row.querySelector("select")) continue;
-      const disclosureRoot = rowRoots.get(row)!;
+    for (const { row, disclosureRoot } of mountedDisclosureRows()) {
+      if (items.length >= 100) break;
       const readable = (el: Element) => collapsedReadable(el, disclosureRoot);
       const text = sliceSafe(clean(walkText(row, false, readable)), 600);
       if (!text) continue;
@@ -3611,7 +3374,7 @@ export function compactPageBundle(
   const receiptItems = () => {
     const empty = { hasItemRow: false, evidence: null };
     if (!scanLabels || mode === "context") return empty;
-    if (!investigation) return readItems();
+    if (!investigation) return readEvidence(mode === "probe");
 
     // WASM only needs an item to disambiguate a product with a printed
     // order ID. Pi reads mounted disclosures structurally on receipt pages.

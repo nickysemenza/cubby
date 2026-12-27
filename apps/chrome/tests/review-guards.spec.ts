@@ -552,7 +552,7 @@ test("a product link never keeps a token-like sku or variant", async () => {
   }
 });
 
-test("div-grid order lines are read while recommendation carousels are excluded", async () => {
+test("div-grid order lines keep intact cards and ordered section provenance for Pi", async () => {
   const harness = await launch("consented");
   try {
     const page = orderUrl(FIRST_ORDER);
@@ -618,7 +618,14 @@ test("div-grid order lines are read while recommendation carousels are excluded"
     expect(groupedText).toContain("$42.50");
     expect(groupedText).toContain("Synthetic Paper Filters");
     expect(groupedText).toContain("$22.00");
-    expect(groupedText).not.toContain("Synthetic Recommended Novel");
+    const recHeadingIndex = doc.blocks.findIndex((block) =>
+      block.text.includes("Pick up where you left off"),
+    );
+    const recCardIndex = doc.blocks.findIndex((block) =>
+      block.text.includes("Synthetic Recommended Novel"),
+    );
+    expect(recHeadingIndex).toBeGreaterThan(-1);
+    expect(recCardIndex).toBeGreaterThan(recHeadingIndex);
     expect(
       doc.images.filter((img) => Boolean(img.stagedMediaKey)),
     ).toHaveLength(2);
@@ -633,7 +640,7 @@ test("div-grid order lines are read while recommendation carousels are excluded"
   }
 });
 
-test("div-grid discovery keeps existing row totals/qty, rejects recommendation/total money, and ignores cross-origin seller links", async () => {
+test("div-grid provenance keeps rows intact, separates summary siblings, and drops cross-origin or email URLs", async () => {
   const harness = await launch("consented");
   try {
     const page = orderUrl(SECOND_ORDER);
@@ -720,6 +727,12 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
       "https://account.shop.example/dp/SYN0000044",
       "https://account.shop.example/products/synthetic-shirt?variant=small",
       "https://account.shop.example/products/synthetic-shirt?variant=medium",
+      "https://account.shop.example/dp/SYN0000099",
+      "https://account.shop.example/dp/SYN0000098",
+      "https://account.shop.example/recommendations",
+      "https://account.shop.example/dp/REC0000088",
+      "https://account.shop.example/dp/REC0000089",
+      "https://account.shop.example/dp/REC0000090",
       "https://account.shop.example/dp/SYN0000055",
     ]);
     const groupedText = doc.blocks
@@ -738,13 +751,24 @@ test("div-grid discovery keeps existing row totals/qty, rejects recommendation/t
     ]) {
       expect(groupedText).toContain(expected);
     }
-    for (const excluded of [
-      "Synthetic Suggested Grinder",
-      "Synthetic Suggested Scale",
-      "Synthetic Suggested Tamper",
-    ]) {
-      expect(groupedText).not.toContain(excluded);
-    }
+    // Unpriced note stays separate from its sibling summary row.
+    const unpricedBlock = doc.blocks.find((block) =>
+      block.text.includes("Synthetic Unpriced Note"),
+    );
+    expect(unpricedBlock?.text).not.toContain("Subtotal");
+    // Ordered provenance preserves the section heading ahead of recommendation cards.
+    const recsHeadingIdx = doc.blocks.findIndex((block) =>
+      block.text.includes("Customers also bought"),
+    );
+    const grinderIdx = doc.blocks.findIndex((block) =>
+      block.text.includes("Synthetic Suggested Grinder"),
+    );
+    const afterRecsIdx = doc.blocks.findIndex((block) =>
+      block.text.includes("Special Delivery (Paperback)"),
+    );
+    expect(recsHeadingIdx).toBeGreaterThan(-1);
+    expect(grinderIdx).toBeGreaterThan(recsHeadingIdx);
+    expect(afterRecsIdx).toBeGreaterThan(grinderIdx);
     expect(JSON.stringify(clipBody(harness))).not.toContain("alice%40example");
     expect(JSON.stringify(clipBody(harness))).not.toContain(
       "alice%2540example",

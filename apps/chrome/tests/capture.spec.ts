@@ -542,8 +542,12 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
                 <p>Order Total: $47.00</p>
                 <div class="shipment-expanded">
                   <div class="order-item">
-                    <a href="/products/kettle-10042?variant=black&context=grid">Synthetic Kettle</a>
+                    <a href="/products/kettle-10042?variant=black&utm_source=grid">Synthetic Kettle</a>
                     <span>$20.00</span>
+                  </div>
+                  <div class="order-item">
+                    <a href="/products/lossy-10099?variant=red&context=grid">Lossy Context Item</a>
+                    <span>$10.00</span>
                   </div>
                 </div>
                 <div style="display:none">
@@ -782,14 +786,17 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
         block.text.includes("Synthetic Saucer") && block.collapsed === true,
     );
     expect(saucerBlock).toBeDefined();
+    const promoHref = `${ACCOUNT}/products/promo`;
     expect(clip!.evidenceDoc!.links.map((link) => link.href)).toEqual([
       kettleHref,
       mugHref,
       saucerHref,
+      promoHref,
     ]);
     for (const link of clip!.evidenceDoc!.links) {
       expect(link.href).not.toContain("context=");
-      expect(link.href).not.toContain("grid");
+      expect(link.href).not.toContain("utm_source=");
+      expect(link.href).not.toContain("lossy-10099");
     }
     expect(clip!.evidenceDoc!.images).toEqual([
       expect.objectContaining({
@@ -809,11 +816,15 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
           block.collapsed === true,
       ),
     ).toBe(true);
-    expect(
-      clip!.evidenceDoc!.blocks.some((block) =>
-        block.text.includes("Promo Recommendation"),
-      ),
-    ).toBe(false);
+    // Visible section headings stay ahead of their cards in DOM order for Pi.
+    const recHeadingIndex = clip!.evidenceDoc!.blocks.findIndex((block) =>
+      block.text.includes("Customers also bought"),
+    );
+    const promoBlockIndex = clip!.evidenceDoc!.blocks.findIndex((block) =>
+      block.text.includes("Promo Recommendation"),
+    );
+    expect(recHeadingIndex).toBeGreaterThan(-1);
+    expect(promoBlockIndex).toBeGreaterThan(recHeadingIndex);
     const serializedClip = JSON.stringify(clip);
     for (const secret of [
       "Hidden Promo Item",
@@ -873,7 +884,7 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       expect(serializedClip, secret).not.toContain(secret);
     }
 
-    // Navigation still rejects links that drop non-tracking query parameters.
+    // Navigation and evidence both reject links that drop non-tracking query parameters.
     const bundle = await page.evaluate(compactPageBundle, {
       text: 24_000,
       recipeHtml: 0,
@@ -886,9 +897,13 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       "https://cdn.shop.example/assets/mug.png",
       "https://cdn.shop.example/assets/saucer.png",
     ]);
-    expect(bundle.links.map((link) => link.href)).not.toContain(kettleHref);
     expect(
-      bundle.links.some((link) => link.href.includes("/products/kettle-10042")),
+      bundle.links.some((link) => link.href.includes("/products/lossy-10099")),
+    ).toBe(false);
+    expect(
+      bundle.evidenceDoc?.links.some((link) =>
+        link.href.includes("/products/lossy-10099"),
+      ),
     ).toBe(false);
     for (const link of bundle.links) {
       expect(link.href).not.toContain("context=");
@@ -1003,16 +1018,16 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
   expect(bundle.hasItemRow).toBe(true);
   const links = bundle.evidenceDoc?.links ?? [];
   const hrefs = links.map((link) => link.href);
-  // Stable-path product link with non-identity query metadata is recovered.
-  expect(hrefs).toContain(`${ACCOUNT}/gp/product/SYN0001234`);
-  // Attribute-list card, form-wrapped card, "Dry Erase Message Board",
-  // underscore/.html product slugs, and tracking-param multi-anchor card keep links.
+  // Links that drop non-tracking query params fail closed without SKU heuristics;
+  // clean links, tracking-param links, attribute-list cards, form-wrapped cards,
+  // "Dry Erase Message Board", and underscore/.html slugs stay intact.
   expect(hrefs).toContain(`${ACCOUNT}/products/linen-shirt-20045`);
   expect(hrefs).toContain(`${ACCOUNT}/products/board-30099`);
   expect(hrefs).toContain(`${ACCOUNT}/p/stainless_steel_water_bottle_32oz`);
   expect(hrefs).toContain(`${ACCOUNT}/product/organicstrawberries1lb.html`);
   expect(hrefs).toContain(`${ACCOUNT}/products/french-press`);
-  // Monotonic link IDs: flanking cards around a removed collision never duplicate IDs.
+  expect(hrefs).toContain(`${ACCOUNT}/p/8000123`);
+  // Monotonic link IDs with zero duplicates.
   const linkIds = links.map((link) => link.id);
   expect(new Set(linkIds).size).toBe(linkIds.length);
   const bravoLink = links.find((l) =>
@@ -1030,18 +1045,23 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
   );
   expect(bravoBlock?.linkIds).toEqual([bravoLink!.id]);
   expect(deltaBlock?.linkIds).toEqual([deltaLink!.id]);
-  // Query-only, path+itemId, spaced variant, generic slug+extra param,
-  // 3-group collisions, and clean+lossy collisions are ALL rejected.
+  // Every link dropping a non-tracking param (query-only, path+itemId, spaced
+  // variant, extra context/slot/storefrontMode) fails closed cleanly.
   for (const rejected of [
+    "/gp/product/SYN0001234",
     "/products/item",
     "/p/1000123",
     "/products/cup-10042",
     "/products/kettle",
     "/p/9000123",
-    "/p/8000123",
   ]) {
     expect(hrefs.some((href) => href.includes(rejected))).toBe(false);
   }
+  // Clean /p/8000123 stays bound only to its own card, never to the lossy ?slot=beta card.
+  const cleanCollideB = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
+    b.text.includes("Clean Collide B"),
+  );
+  expect(cleanCollideB?.linkIds).toBeUndefined();
   // Tracking params (?ref=order_image vs ?ref=order_title) stay one intact card.
   const pressBlocks = (bundle.evidenceDoc?.blocks ?? []).filter((block) =>
     block.text.includes("Synthetic French Press"),
@@ -1087,6 +1107,156 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
   expect(addressProbe.hasItemRow).toBe(false);
+});
+
+test("evidenceDoc preserves ordered structural DOM provenance, nested controls, and strict passive admission", async ({
+  page,
+}) => {
+  const url = `${ACCOUNT}/orders/SYN-991042`;
+  await page.route(url, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: `<!doctype html><html><head><meta charset="utf-8"><title>Order #SYN-991042</title></head><body>
+        <main>
+          <h1>Order #SYN-991042</h1>
+          <div style="display:flex;flex-direction:row;gap:12px">
+            <div>Ceramic Teapot</div>
+            <div>Qty 1</div>
+            <div>¥3,200</div>
+          </div>
+          <a href="/catalog/matcha-tin">
+            <img src="https://cdn.shop.example/matcha.png" width="80" height="80" alt="Matcha Tin" />
+            <span>Matcha Tin · CHF 18.50</span>
+          </a>
+          <div class="plain-card">
+            <a href="/catalog/sample-pack">Free Sample Pack</a>
+            <span>Included</span>
+            <button type="button">Buy again</button>
+            <a href="/orders/SYN-991042/return" role="button">Return item</a>
+            <a href="/catalog/disabled-item" aria-disabled="true">Disabled</a>
+            <a href="/orders/SYN-991042/invoice.pdf" download>Invoice PDF</a>
+            <div inert><a href="/catalog/inert-secret">PRIVATE_INERT</a> $99.00</div>
+            <div style="opacity:0"><a href="/catalog/opacity-secret">PRIVATE_OPACITY</a> $98.00</div>
+            <div style="visibility:hidden"><a href="/catalog/vis-secret">PRIVATE_VISIBILITY</a> $97.00</div>
+          </div>
+          <details>
+            <summary>Shipment two</summary>
+            <div>
+              <a href="/catalog/whisk-9">Bamboo Whisk</a>
+              <span>Included</span>
+            </div>
+          </details>
+          <button aria-expanded="false" aria-controls="folded-panel">More items</button>
+          <div id="folded-panel" style="display:none">
+            <div>
+              <img src="https://cdn.shop.example/tray.png" width="80" height="80" alt="Cedar Tray" />
+              <a href="/catalog/cedar-tray">Cedar Tray</a>
+              <span>$14.00</span>
+            </div>
+          </div>
+        </main>
+      </body></html>`,
+    }),
+  );
+  await page.goto(url);
+  const bundle = await page.evaluate(compactPageBundle, {
+    text: 24_000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  const blocks = bundle.evidenceDoc?.blocks ?? [];
+  const texts = blocks.map((b) => b.text);
+  // Ordered DOM provenance across horizontal flex rows, card-wrapping links,
+  // unpriced items, and mounted disclosures without duplicating hidden nodes.
+  const teapotIdx = texts.findIndex((t) => t.includes("Ceramic Teapot"));
+  const matchaIdx = texts.findIndex((t) => t.includes("Matcha Tin"));
+  const sampleIdx = texts.findIndex((t) => t.includes("Free Sample Pack"));
+  const whiskIdx = texts.findIndex((t) => t.includes("Bamboo Whisk"));
+  const trayIdx = texts.findIndex((t) => t.includes("Cedar Tray"));
+  expect(teapotIdx).toBeGreaterThan(-1);
+  expect(matchaIdx).toBeGreaterThan(teapotIdx);
+  expect(sampleIdx).toBeGreaterThan(matchaIdx);
+  expect(whiskIdx).toBeGreaterThan(sampleIdx);
+  expect(trayIdx).toBeGreaterThan(whiskIdx);
+  expect(texts.filter((t) => t.includes("Bamboo Whisk"))).toHaveLength(1);
+  expect(texts.filter((t) => t.includes("Cedar Tray"))).toHaveLength(1);
+  expect(blocks[whiskIdx]?.collapsed).toBe(true);
+  expect(blocks[trayIdx]?.collapsed).toBe(true);
+  expect(blocks[teapotIdx]?.text).toContain("¥3,200");
+  // Nested controls and hidden visibility traps never leak into text or links.
+  expect(blocks[sampleIdx]?.text).not.toContain("Buy again");
+  const serialized = JSON.stringify({
+    doc: bundle.evidenceDoc,
+    sources: bundle.evidenceImageSources,
+  });
+  for (const secret of [
+    "PRIVATE_INERT",
+    "PRIVATE_OPACITY",
+    "PRIVATE_VISIBILITY",
+    "inert-secret",
+    "opacity-secret",
+    "vis-secret",
+    "disabled-item",
+    "invoice.pdf",
+    "/return",
+  ]) {
+    expect(serialized, secret).not.toContain(secret);
+  }
+  expect(bundle.evidenceDoc?.links.map((l) => l.href)).toEqual([
+    `${ACCOUNT}/catalog/matcha-tin`,
+    `${ACCOUNT}/catalog/sample-pack`,
+    `${ACCOUNT}/catalog/whisk-9`,
+    `${ACCOUNT}/catalog/cedar-tray`,
+  ]);
+  expect(bundle.evidenceDoc?.images.map((i) => i.url)).toEqual([
+    "https://cdn.shop.example/matcha.png",
+    "https://cdn.shop.example/tray.png",
+  ]);
+  expect(bundle.hasItemRow).toBe(true);
+
+  // Passive admission is never broadened by recommendation sections, summary
+  // rows, cart <select> rows, or prose mentioning an amount.
+  await page.evaluate(() => {
+    document.querySelector("main")!.innerHTML = `
+      <h1>Order #SYN-991042</h1>
+      <p>Placed December 20, 2026</p>
+      <div>Your order of $42.50 is being prepared.</div>
+      <table>
+        <tr><td>Subtotal</td><td>$40.00</td></tr>
+        <tr><td>Shipping</td><td>$2.50</td></tr>
+      </table>
+      <ul>
+        <li><span>Cart Mug</span><span>$12.00</span><select><option>1</option></select></li>
+      </ul>
+      <section>
+        <h2>Customers also bought</h2>
+        <div><a href="/catalog/promo-mug">Promo Mug</a><span>$19.00</span></div>
+      </section>
+    `;
+  });
+  for (const mode of ["probe", "evidence"] as const) {
+    const check = await page.evaluate(compactPageBundle, {
+      text: mode === "probe" ? 0 : 24_000,
+      recipeHtml: 0,
+      mode,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(check.hasItemRow, mode).toBe(false);
+    if (mode === "evidence") {
+      expect(check.evidenceDoc?.blocks.filter((b) => b.priced)).toEqual([]);
+      // Pi still receives the visible DOM blocks in order.
+      const recIdx = check.evidenceDoc!.blocks.findIndex((b) =>
+        b.text.includes("Customers also bought"),
+      );
+      const promoIdx = check.evidenceDoc!.blocks.findIndex((b) =>
+        b.text.includes("Promo Mug"),
+      );
+      expect(recIdx).toBeGreaterThan(-1);
+      expect(promoIdx).toBeGreaterThan(recIdx);
+    }
+  }
 });
 
 test("the sole toolbar popup can reload itself without ignoring another view", () => {
