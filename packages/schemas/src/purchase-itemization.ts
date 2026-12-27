@@ -173,7 +173,11 @@ export type ItemizedOrderClaim = z.output<typeof itemizedOrderClaim>;
 export const itemizePurchaseRequest = z
   .strictObject({
     requestKey: repairRequestKey,
-    purchaseShortcode,
+    purchaseShortcode: purchaseShortcode
+      .optional()
+      .describe(
+        "This Run's target purchase. Leave it out only when a saved order page names no purchase: Cubby then finds the one it paid for.",
+      ),
     pageRef: browserPageRef
       .optional()
       .describe("The completed page this Run read that prints the order."),
@@ -187,10 +191,15 @@ export const itemizePurchaseRequest = z
   .refine(
     ({ pageRef, emailShortcode }) => !pageRef !== !emailShortcode,
     "Give either pageRef or emailShortcode.",
+  )
+  .refine(
+    ({ purchaseShortcode: target, emailShortcode }) =>
+      target !== undefined || !emailShortcode,
+    "Name the purchase a receipt mail belongs to.",
   );
 export type ItemizePurchaseRequest = z.output<typeof itemizePurchaseRequest>;
 
-/** Why nothing was written. Every refusal leaves the Purchase as it was. */
+/** Why nothing was booked. Every refusal leaves the Purchase as it was. */
 const itemizationRefusal = z.enum([
   "stopped",
   "page_unusable",
@@ -238,6 +247,13 @@ const itemizationReceipt = z.object({
 });
 export const itemizePurchaseResult = z.discriminatedUnion("status", [
   itemizationReceipt,
+  /** The member asked for the links and photos of an order booked before. */
+  z.object({
+    status: z.literal("enriched"),
+    purchaseShortcode,
+    linkedProducts: z.int().nonnegative(),
+    enrichedProducts: z.int().nonnegative(),
+  }),
   z.object({
     status: z.literal("refused"),
     reason: itemizationRefusal,

@@ -48,10 +48,16 @@ import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
 } from "~/domains/household-contribution/server/repo/allocation";
-import { reopenNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  dismissNeedsYouForRecord,
+  reopenNeedsYouQuestion,
+} from "~/domains/needs-you/server/repo/needs-you";
 import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
-import { updatePurchaseRowWithOrderIdentity } from "~/domains/purchase/server/repo/purchase-order-identity";
+import {
+  softDeletePurchasesWithOrderIdentity,
+  updatePurchaseRowWithOrderIdentity,
+} from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import {
   closedImportReview,
@@ -369,6 +375,8 @@ const receiptSchema = z.object({
   generation: z.string(),
   observationId: z.string(),
   observationWasLinked: z.boolean(),
+  /** The Purchase was made for this order, so an undo removes it again. */
+  createdPurchase: z.literal(true).optional(),
   /** The order's held copies this write settled, as they stood before it. */
   heldCopies: z
     .array(
@@ -531,13 +539,9 @@ export async function readItemizations(
   });
 }
 
-/** Every itemization a repair Run, or one dispatch of it, booked, newest first.
- * The receipts name the Run: its input may name no Purchase, or several. */
-export async function readRunItemizations(
-  db: Database,
-  runId: RunId,
-  generation?: string,
-): Promise<RunRepairWrite[]> {
+/** Every itemization a repair Run booked, newest first. The receipts name the
+ * Run: its input may name no Purchase, or several. */
+export async function runItemizations(db: Database, runId: RunId) {
   // Only receipts since the Run began are opened.
   const booked = await repositoryQueries(db)
     .select({ id: purchase.id, shortcode: purchase.shortcode })
@@ -563,14 +567,21 @@ export async function readRunItemizations(
   );
   return entries
     .flat()
-    .filter(
-      ({ entry: { receipt } }) =>
-        receipt.runId === runId &&
-        (!generation || receipt.generation === generation),
-    )
-    .toSorted((a, b) => b.entry.at.getTime() - a.entry.at.getTime())
-    .map(({ shortcode, entry }) => itemizationWrite(shortcode, entry));
+    .filter(({ entry }) => entry.receipt.runId === runId)
+    .toSorted((a, b) => b.entry.at.getTime() - a.entry.at.getTime());
 }
+
+/** {@link runItemizations}, or one dispatch's, as the member sees them. */
+export const readRunItemizations = async (
+  db: Database,
+  runId: RunId,
+  generation?: string,
+): Promise<RunRepairWrite[]> =>
+  (await runItemizations(db, runId))
+    .filter(
+      ({ entry }) => !generation || entry.receipt.generation === generation,
+    )
+    .map(({ shortcode, entry }) => itemizationWrite(shortcode, entry));
 
 /** An itemization as its member sees it. */
 export const itemizationWrite = (
@@ -834,7 +845,7 @@ export async function recordItemization(
     | "closedReviews"
     | "joined"
   > &
-    Partial<Pick<ItemizationReceipt, "closedQuestions">> & {
+    Partial<Pick<ItemizationReceipt, "closedQuestions" | "createdPurchase">> & {
       purchaseId: PurchaseId;
       heldCopies: readonly {
         copy: Observation;
@@ -992,6 +1003,11 @@ const undoneHoldAliases = (extraction: ImportExtractionOutcome) => {
   return key ? [`order:${key}`] : [];
 };
 
+const UNDONE_HOLD = "Held because its itemization was undone.";
+/** Whether this hold is an undo's alone, which only its member lifts. */
+export const isUndoHold = ({ browserReviewHold }: ImportExtractionOutcome) =>
+  browserReviewHold?.detail === UNDONE_HOLD;
+
 /** Hold the undone order's evidence, unless something else already does. */
 async function holdUndoneEvidence(
   tx: Database,
@@ -1000,7 +1016,7 @@ async function holdUndoneEvidence(
   const { extraction } = observation;
   if (isBrowserReviewHeld(extraction)) return { observation, holdDigest: null };
   const held = holdForReview(extraction, {
-    detail: "Held because its itemization was undone.",
+    detail: UNDONE_HOLD,
     aliases: undoneHoldAliases(extraction),
   });
   const [updated] = await repositoryQueries(tx)
@@ -1128,7 +1144,8 @@ const unpaid = (graph: ItemizationGraph): ItemizationGraph => ({
  * hangs off the Purchase changed since, but for the charge that then paid
  * exactly what was itemized: it changed none of that, and stays. Afterwards the order itself is marked
  * undone for this member and store, its evidence held and the placeholder
- * protected: no replay, release or new evidence books it again by itself.
+ * protected: no replay, release or new evidence books it again by itself. A
+ * Purchase made for the order goes with it, unless a payment has joined it.
  */
 export async function undoPurchaseItemization(
   db: Database,
@@ -1158,6 +1175,7 @@ export async function undoPurchaseItemization(
     const isAsLeft = (graph: ItemizationGraph) =>
       digestValue(graph) === receipt.afterDigest;
     const paidSince =
+      !receipt.createdPurchase &&
       !isAsLeft(current) &&
       isPaidByOneCharge(current) &&
       isAsLeft(unpaid(current));
@@ -1337,6 +1355,11 @@ export async function undoPurchaseItemization(
         current.decisions,
       );
 
+    if (receipt.createdPurchase) {
+      await dismissNeedsYouForRecord(tx, "purchase", purchaseId);
+      await softDeletePurchasesWithOrderIdentity(tx, [purchaseId], now);
+      await softDeleteEntityRows(tx, "purchase", [purchaseId], now);
+    }
     await withTransaction(tx, (inner) =>
       refreshPurchaseReadSnapshots(inner, [purchaseId, ...partIds]),
     );
@@ -1346,6 +1369,9 @@ export async function undoPurchaseItemization(
       action: "update",
       changes: {
         itemizationUndone: { from: receipt.receiptRef, to: null },
+        ...(receipt.createdPurchase && {
+          deletedAt: { from: null, to: now.toISOString() },
+        }),
       },
     });
     return { replayed: false };

@@ -3,6 +3,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
+  parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
@@ -12,6 +13,7 @@ import {
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationField,
+  ItemizationRefusal,
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
@@ -35,6 +37,7 @@ import {
   readItemizations,
   partyCents,
   recordItemization,
+  runItemizations,
   splitShares,
   type ItemizationGraph,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -93,6 +96,7 @@ import {
   paidOtherwise,
   withWholePayment,
 } from "../policy/ai-receipt-extraction";
+import { ClipRefusal } from "../policy/clip-refusal";
 import {
   checkAnswers,
   checkReceiptMail,
@@ -113,7 +117,11 @@ import {
   withoutIncluded,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
-import { toBinding, type CaptureBinding } from "../repo/grants";
+import {
+  GrantFenceError,
+  toBinding,
+  type CaptureBinding,
+} from "../repo/grants";
 import {
   type findUnreleasedHolds,
   heldCopyDifferences,
@@ -139,12 +147,20 @@ import {
 } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
+import {
+  bookSavedOrder,
+  enrichSavedOrder,
+  type BookedOrder,
+  type SavingBrowser,
+} from "./book-saved-order";
 import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
-import { openBooking } from "./open-booking";
+import { openBooking, type BookingAuthority } from "./open-booking";
 import {
   admittedByMail,
   assertSameRequest,
+  lockRepairRun,
   lockRepairTarget,
+  namesNoPurchase,
   purchaseStore,
   readRunPage,
   repairUnauthorized,
@@ -152,6 +168,7 @@ import {
   type RepairDispatch,
   type RepairScope,
 } from "./repair-target";
+import { savedOrderEvidence } from "./saved-order-page";
 
 const log = createLogger("itemize-purchase");
 type OrderReading = { order: AnsweredOrder; model: string };
@@ -512,6 +529,9 @@ async function checkItems(
  * that order, and the match must be the Run's target with every recorded cent
  * unchanged. Anything else rolls back, the order evidence included.
  *
+ * A saved order page may name no Purchase. Settlement then finds the target
+ * once both readings agree, and an order that cannot be booked is held.
+ *
  * The second reading runs outside every transaction and lock.
  */
 export async function itemizePurchase(
@@ -539,8 +559,10 @@ export async function itemizePurchase(
         )
       : [];
     const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
-      const checked = await checkClaim(tx, dispatch, request, () =>
-        checkRequest(tx, actor, dispatch, request, mails),
+      const checked = await checkClaim(tx, dispatch, request, async () =>
+        request.purchaseShortcode
+          ? await checkRequest(tx, actor, dispatch, request, mails)
+          : await checkSavedOrder(tx, actor, dispatch, request),
       );
       // Returned, not thrown, so that the count of claims is kept.
       if (checked instanceof ItemizationRefused) return { refusal: checked };
@@ -568,23 +590,51 @@ export async function itemizePurchase(
       reading.order,
       deps.pair ?? pairNames,
     );
+    const evidence = {
+      reading: { ...reading, pageDigest: digestValue(plan.page) },
+      items,
+      mails,
+      settle: deps.settle ?? settleOrderEvidence,
+    };
+    if (!request.purchaseShortcode) {
+      const written = await withRetriedMoneyLock(
+        db,
+        (locked) =>
+          enter(locked, (tx, dispatch) =>
+            writeSavedOrder(tx, actor, dispatch, request, evidence),
+          ),
+        deps,
+      );
+      return await addSavedLinks(db, actor, written, plan);
+    }
     return await withRetriedMoneyLock(
       db,
       (locked) =>
         enter(locked, (tx, dispatch) =>
-          writeItemization(tx, actor, dispatch, request, {
-            reading: { ...reading, pageDigest: digestValue(plan.page) },
-            items,
-            mails,
-            settle: deps.settle ?? settleOrderEvidence,
-          }),
+          writeItemization(tx, actor, dispatch, request, evidence),
         ),
       deps,
     );
   } catch (error) {
     if (!(error instanceof ItemizationRefused)) throw error;
     const { reason, detail, field } = error;
-    return { status: "refused", reason, detail, ...(field ? { field } : {}) };
+    const isHeld =
+      !request.purchaseShortcode &&
+      LEFT_OPEN.has(reason) &&
+      (await withRetriedMoneyLock(
+        db,
+        (locked) =>
+          enter(locked, (tx, dispatch) =>
+            holdSavedOrder(tx, actor, dispatch, request, reason),
+          ),
+        deps,
+      ));
+    return {
+      status: "refused",
+      reason,
+      detail: isHeld ? `${detail} ${KEPT}` : detail,
+      ...(field ? { field } : {}),
+    };
   }
 }
 type Plan =
@@ -640,7 +690,7 @@ async function checkClaim<T extends { replay?: unknown }>(
   // Neither looks at the claim.
   if (reason === "stopped" || reason === "page_unusable") return checked;
   const source = pageRef ?? emailShortcode!;
-  const claims = `order-claim:${purchaseShortcode}:`;
+  const claims = `order-claim:${purchaseShortcode ?? "saved-page"}:`;
   const operationId = claims + digestValue(order);
   const others = await repositoryQueries(tx)
     .select({ result: runOperation.result })
@@ -695,11 +745,13 @@ const lockTarget = (
   actor: ActorContext,
   dispatch: RepairDispatch,
   { purchaseShortcode, emailShortcode }: ItemizePurchaseRequest,
+  matched?: PurchaseId,
 ) =>
-  lockRepairTarget(tx, actor, dispatch, purchaseShortcode, {
+  lockRepairTarget(tx, actor, dispatch, purchaseShortcode ?? "", {
     capability: "itemize_purchase",
     verb: "itemized",
     byReceipt: !!emailShortcode,
+    matched,
   });
 
 /** Whether the order on the page is the one its store confirmed to the member by
@@ -734,12 +786,13 @@ function readerBundle(
   pages: Parameters<typeof pagesForReader>[1] = [],
   orderId: string | null,
   isMail: boolean,
+  evidenceDoc?: ReturnType<typeof savedOrderEvidence>,
 ): BrowserClipBundle {
   const { own, others } = pagesForReader(page, pages, orderId ?? "");
   const bundled = (part: typeof own) =>
     bundleOf({ pageUrl: page.finalUrl, ...part });
   return {
-    ...bundled(own),
+    ...bundled({ ...own, ...(evidenceDoc && { evidenceDoc }) }),
     readOn: page.observedAt.slice(0, 10),
     questions: true,
     ...(isMail && { mail: true }),
@@ -756,8 +809,9 @@ async function checkRequest(
   mails: readonly LoadedMail[],
   /** Only a write, under the money lock, may lock more than its target. */
   writing = false,
+  matched?: PurchaseId,
 ) {
-  const scope = await lockTarget(tx, actor, dispatch, request);
+  const scope = await lockTarget(tx, actor, dispatch, request, matched);
   const { target } = scope;
   if (writing)
     await lockPossibleParts(tx, target.vendorId, tipAndRest(request.order));
@@ -775,8 +829,7 @@ async function checkRequest(
       replay: applied(target.shortcode, prior.receipt, true, prior.undone),
     };
   }
-  if (!(await repairWritesEnabled(tx)))
-    refuse("stopped", "A member has stopped itemizing purchases from pages.");
+  await refuseIfStopped(tx);
 
   // A search found this number in the browser, whose login no mail proves.
   if (
@@ -851,7 +904,13 @@ async function checkRequest(
     requestDigest,
     receipts,
     page,
-    bundle: readerBundle(page, read?.pages, order.orderId, cited !== null),
+    bundle: readerBundle(
+      page,
+      read?.pages,
+      order.orderId,
+      cited !== null,
+      matched && savedOrderEvidence(page),
+    ),
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     route: read?.route ?? null,
@@ -871,6 +930,248 @@ async function checkRequest(
     account,
     vendor,
   };
+}
+
+async function refuseIfStopped(tx: Database) {
+  if (!(await repairWritesEnabled(tx)))
+    refuse("stopped", "A member has stopped itemizing purchases from pages.");
+}
+
+const KEPT = "Cubby kept the order for its member to review.";
+/** Refusals that leave an order a member can settle. The others say nothing
+ * about it, or can be answered by asking again. */
+const LEFT_OPEN = new Set<ItemizationRefusal>([
+  "page_unusable",
+  "readings_disagree",
+  "order_unclear",
+  "account_conflict",
+  "total_differs",
+  "several_matches",
+  "different_purchase",
+  "needs_member",
+]);
+
+/** The Run of a saved order page that names no Purchase, and that page. */
+async function readSavedOrder(
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  { pageRef }: ItemizePurchaseRequest,
+) {
+  const scope = await lockRepairRun(tx, actor, dispatch, {
+    capability: "itemize_purchase",
+    byReceipt: !pageRef,
+  });
+  const { input, member } = scope.loaded;
+  if (!pageRef || !namesNoPurchase(input))
+    throw repairUnauthorized("Name the purchase this Run may itemize.");
+  const { authority, fingerprint, targetGrantId: grantId } = input;
+  const enrichOnly = "enrichOnly" in input && input.enrichOnly === true;
+  const browser: SavingBrowser = { grantId, member };
+  return {
+    ...scope,
+    saved: { authority, fingerprint, enrichOnly },
+    browser,
+    read: () => readRunPage(tx, scope, pageRef),
+  };
+}
+
+/** {@link checkRequest} while the order's Purchase is not known. */
+async function checkSavedOrder(
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  request: ItemizePurchaseRequest,
+) {
+  const { pageRef, emailShortcode, order, requestKey } = request;
+  const scope = await readSavedOrder(tx, actor, dispatch, request);
+  const prior = (await runItemizations(tx, dispatch.runId)).find(
+    ({ entry }) => entry.receipt.requestKey === requestKey,
+  );
+  if (prior) {
+    const { shortcode, entry } = prior;
+    assertSameRequest(entry, digestValue({ pageRef, emailShortcode, order }));
+    return { replay: applied(shortcode, entry.receipt, true, entry.undone) };
+  }
+  await refuseIfStopped(tx);
+  const { page, pages, commandId } = await scope.read();
+  const facts = checkStoredPage(page, order, pages);
+  return {
+    ...scope,
+    page,
+    commandId,
+    facts,
+    bundle: readerBundle(
+      page,
+      pages,
+      order.orderId,
+      false,
+      savedOrderEvidence(page),
+    ),
+  };
+}
+
+type SavedWrite = {
+  result: ItemizePurchaseResult;
+  /** What may still get the links and photos of its page. */
+  links?: {
+    booked: BookedOrder;
+    browser: SavingBrowser;
+    pageUrl: string;
+    isAsked: boolean;
+  };
+};
+
+/**
+ * Book the verified order of a page that names no Purchase: settlement finds
+ * the one, and {@link writeItemization} books it there as if it was named, but
+ * for what only a member's own choice of a Purchase can bring back.
+ */
+async function writeSavedOrder(
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  request: ItemizePurchaseRequest,
+  evidence: Parameters<typeof writeItemization>[4],
+): Promise<SavedWrite> {
+  const checked = await checkSavedOrder(tx, actor, dispatch, request);
+  if (checked.replay) return { result: checked.replay };
+  const { page, facts, saved, browser } = checked;
+  const { reading } = evidence;
+  if (digestValue(checked.bundle) !== reading.pageDigest)
+    refuse("page_unusable", "The stored page changed while it was read.");
+  // The second reader alone cites which link and photo belong to a line.
+  const { read } = asPrinted(request.order, reading.order, facts, false);
+  const booked = await bookSavedOrder(tx, actor, browser, {
+    ...saved,
+    page,
+    order: read,
+    doubts: [],
+    match: { runId: dispatch.runId },
+  }).catch(refuseClip);
+  const { kind, reviewReasons, purchaseShortcode } = booked;
+  const isAsked = saved.enrichOnly && saved.authority === "member";
+  const links = { booked, browser, pageUrl: page.finalUrl, isAsked };
+  const refused = (
+    reason: ItemizationRefusal,
+    detail: string,
+  ): ItemizePurchaseResult => ({ status: "refused", reason, detail });
+  if (kind === "unrecorded") {
+    const [why = ""] = reviewReasons;
+    return why.startsWith("vendor_")
+      ? refuse("wrong_store", "The page is not on one store Cubby knows.")
+      : refuse(
+          why === "not_itemized" ? "needs_member" : "order_unclear",
+          `The order cannot be booked from this page: ${reviewReasons.join(", ")}.`,
+        );
+  }
+  if (kind === "held")
+    return {
+      result: refused("held", `${KEPT} Why: ${reviewReasons.join(", ")}.`),
+    };
+  if (kind !== "matched")
+    return {
+      result: refused(
+        "already_itemized",
+        `${purchaseShortcode} already has this order's items.`,
+      ),
+      links,
+    };
+  const purchaseId = parseEntityId("purchase", booked.purchaseId!);
+  const result = await writeItemization(
+    tx,
+    actor,
+    dispatch,
+    request,
+    evidence,
+    {
+      id: purchaseId,
+      created: booked.created,
+    },
+  );
+  return { result, links };
+}
+
+/** What booking a clip refuses, as this tool says it. */
+function refuseClip(error: unknown): never {
+  if (error instanceof ClipRefusal && error.code === "account_conflict")
+    return refuse(error.code, error.message);
+  if (error instanceof ClipRefusal || error instanceof GrantFenceError)
+    throw repairUnauthorized(error.message);
+  throw error;
+}
+
+/** Keep an order that was refused as evidence for its member. Only what the
+ * page prints is kept, and no money moves. */
+async function holdSavedOrder(
+  tx: Database,
+  actor: ActorContext,
+  dispatch: RepairDispatch,
+  request: ItemizePurchaseRequest,
+  reason: ItemizationRefusal,
+): Promise<boolean> {
+  const { saved, browser, read } = await readSavedOrder(
+    tx,
+    actor,
+    dispatch,
+    request,
+  );
+  if (saved.enrichOnly || !(await repairWritesEnabled(tx))) return false;
+  const { page } = await read();
+  const { order } = request;
+  try {
+    // Whatever made the order doubtful, its values have to be the page's.
+    checkStoredPage(
+      { ...page, truncated: false },
+      {
+        ...order,
+        answers: { isReceipt: "yes", stands: "yes", listsEveryItem: "yes" },
+      },
+    );
+    const { kind } = await bookSavedOrder(tx, actor, browser, {
+      ...saved,
+      page,
+      order: claimAsExtraction(order),
+      doubts: [reason],
+    }).catch(refuseClip);
+    return kind === "held";
+  } catch (error) {
+    if (error instanceof ItemizationRefused) return false;
+    throw error;
+  }
+}
+
+/** Give a booked order the links and photos of its page. The receipt stands
+ * whatever becomes of them, and a later visit tries again. */
+async function addSavedLinks(
+  db: Database,
+  actor: ActorContext,
+  { result, links }: SavedWrite,
+  { runId, commandId, beforeSend }: Extract<Plan, { page: unknown }>,
+): Promise<ItemizePurchaseResult> {
+  if (!links) return result;
+  const { booked, browser, pageUrl, isAsked } = links;
+  try {
+    await beforeSend();
+    const added = await enrichSavedOrder(db, actor, browser, booked, {
+      pageUrl,
+      linkUnlinkedProducts: isAsked,
+    });
+    return isAsked &&
+      added &&
+      added.linkedProductsCount + added.enrichedProductsCount > 0
+      ? {
+          status: "enriched",
+          purchaseShortcode: booked.purchaseShortcode!,
+          linkedProducts: added.linkedProductsCount,
+          enrichedProducts: added.enrichedProductsCount,
+        }
+      : result;
+  } catch (error) {
+    if (isAsked) throw error;
+    log.warn("links of a booked order not added", { runId, commandId, error });
+    return result;
+  }
 }
 
 /** A reading without a warning the server settled itself. Warnings are all that
@@ -1044,6 +1345,13 @@ async function checkOtherNumber(
     );
 }
 
+/** Only a member's own choice of a Purchase brings back what was undone. */
+const bookingAuthority = (
+  run: Parameters<typeof isUnattended>[0],
+  matched: object | undefined,
+): BookingAuthority =>
+  isUnattended(run) ? "scheduled" : matched ? "passive" : "member";
+
 async function writeItemization(
   tx: Database,
   actor: ActorContext,
@@ -1061,8 +1369,18 @@ async function writeItemization(
     mails: readonly LoadedMail[];
     settle: typeof settleOrderEvidence;
   },
+  /** What settlement found for a page that names no Purchase. */
+  matched?: { id: PurchaseId; created: true | undefined },
 ): Promise<ItemizePurchaseResult> {
-  const checked = await checkRequest(tx, actor, dispatch, request, mails, true);
+  const checked = await checkRequest(
+    tx,
+    actor,
+    dispatch,
+    request,
+    mails,
+    true,
+    matched?.id,
+  );
   if (checked.replay) return checked.replay;
   const {
     loaded,
@@ -1201,7 +1519,7 @@ async function writeItemization(
         order.orderId,
       );
   const opened = await openBooking(tx, actor, {
-    authority: isUnattended(loaded.run) ? "scheduled" : "member",
+    authority: bookingAuthority(loaded.run, matched),
     store: binding,
     vendorIds: vendor.vendorIds,
     account: captured,
@@ -1349,6 +1667,7 @@ async function writeItemization(
     before: parts?.before ?? before,
     after,
     joined: parts?.joined ?? null,
+    createdPurchase: matched?.created,
   });
   if (!receipt)
     return refuse(

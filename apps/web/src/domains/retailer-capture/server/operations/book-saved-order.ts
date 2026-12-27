@@ -11,18 +11,22 @@ import {
   parseShortcodeFor,
   type ImageShortcode,
   type PurchaseShortcode,
+  type RunId,
 } from "@cubby/schemas/identifiers";
 import { browserHoldDetail } from "@cubby/schemas/purchase-import";
 import { and, eq, isNull, sql } from "drizzle-orm";
 
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import {
   canonicalOrderId,
   normalizeOrderKey,
 } from "~/domains/purchase-money/server/policy/order-identity";
+import { isUndoHold } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
@@ -95,6 +99,9 @@ import {
 import { savedOrderEvidence } from "./saved-order-page";
 import { attachStagedMedia, kernelCreate } from "./staged-media";
 
+/** The browser that saved the page, and its member. */
+export type SavingBrowser = Pick<ActiveGrant, "grantId" | "member">;
+
 /** One order from a page the member's browser saved, once verified. */
 export type SavedOrder = {
   /** Neither brings back what a member undid, as no Purchase is named here. */
@@ -110,6 +117,9 @@ export type SavedOrder = {
   doubts: readonly string[];
   /** The member asked for links and photos alone. */
   enrichOnly?: boolean;
+  /** Only find the Purchase it settles on, for a caller that books it itself.
+   * An order without one gets an empty Purchase in the caller's transaction. */
+  match?: { runId: RunId };
 };
 
 type OrderMemory = Parameters<typeof recordOrderMemory>[2];
@@ -119,9 +129,10 @@ export type BookedOrder = {
    * `unrecorded`: nothing was written, as the page is not one order of a known
    * store. `held`: the evidence waits for its member and moved no money.
    * `repeated`: Cubby had all of it. `enrich`: itemized before, so only its
-   * links and photos remain for {@link enrichSavedOrder}.
+   * links and photos remain for {@link enrichSavedOrder}. `matched`: it would
+   * settle on this Purchase and is not booked yet.
    */
-  kind: "unrecorded" | "held" | "booked" | "repeated" | "enrich";
+  kind: "unrecorded" | "held" | "booked" | "matched" | "repeated" | "enrich";
   /** The evidence this call recorded, which an undo has to answer for. */
   observationId: string | null;
   purchaseId: string | null;
@@ -132,6 +143,8 @@ export type BookedOrder = {
   lines: BrowserLineEvidence[];
   /** Remembered only once the lines are enriched, so a failure tries again. */
   memory: OrderMemory | null;
+  /** A `matched` Purchase that was made just now for this order. */
+  created?: true;
 };
 
 const REFUSED = {
@@ -201,6 +214,24 @@ async function openVendorAccount(
   return account ?? null;
 }
 
+/** What `work` would come to. Whatever it wrote is rolled back. */
+async function tryOut<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+): Promise<T> {
+  const done: T[] = [];
+  const rollback = new Error("Only tried out.");
+  try {
+    await withTransactionDatabase(db, async (savepoint) => {
+      done.push(await work(savepoint));
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+  return done[0]!;
+}
+
 const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
   lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
@@ -243,7 +274,7 @@ async function purchaseOutcome(
 export async function bookSavedOrder(
   db: Database,
   actor: ActorContext,
-  grant: ActiveGrant,
+  grant: SavingBrowser,
   saved: SavedOrder,
 ): Promise<BookedOrder> {
   return withMoneyLock(db, async (tx) => {
@@ -349,10 +380,15 @@ export async function bookSavedOrder(
 
     // A receipt already held for review stays held, whatever the gates say now:
     // only the member's explicit release books it.
-    const stayHeld = async (hold: { id: string }): Promise<BookedOrder> => {
+    const stayHeld = async (
+      hold: (typeof opened.holds)[number],
+    ): Promise<BookedOrder> => {
       const found = enrichOnly
         ? doubts.filter((doubt) => doubt === "refund_present")
-        : doubts;
+        : // With other reasons its member could not lift an undo's hold.
+          isUndoHold(hold.extraction)
+          ? []
+          : doubts;
       await addToHeldReceipt(tx, member, hold.id, found, aliases);
       return {
         ...answer,
@@ -414,66 +450,110 @@ export async function bookSavedOrder(
       accounts[0] ?? (await openVendorAccount(tx, actor, member, vendor));
     if (!account) return unrecorded("vendor_unknown");
     const binding = toBinding(member, account);
-    const out = await ingestRetailerCapture(
-      tx,
-      actor,
-      member.ledgerPartyId,
-      captureInputFromExtraction(order, {
-        vendorShortcode: binding.vendorShortcode,
-        vendorName: binding.vendorName,
-        vendorAccountShortcode: binding.vendorAccountShortcode,
-        externalKey: keys.externalKey,
-        lineLinks,
-      }),
-      {
-        // Every capture names its browser installation. Safari's arrives over
-        // the app's bearer token, and is still the extension's.
-        route: "browser_capture",
-        // With every alias, a later clip from any of its addresses finds it.
-        ...(doubts.length && {
-          reviewHold: { detail: browserHoldDetail(doubts), aliases },
-        }),
-      },
-    );
-    const item = out.items[0]!;
-    let purchaseId: string | null = null;
-    let reviewReasons = doubts;
-    if (!doubts.length && item.extractionStatus !== "ok")
-      reviewReasons = [item.extractionReason ?? "needs_review"];
-    else if (!doubts.length) {
-      const settled = await settleCapturedReceipt(tx, actor, {
-        vendorId: binding.vendorId,
-        vendorAccountId: binding.vendorAccountId,
-        ledgerPartyId: member.ledgerPartyId,
-        orderId: order.orderId ?? "",
-        externalKey: item.externalKey,
-        checksum: item.checksum,
-      });
-      purchaseId = settled.purchaseId;
-      // Settlement that did not settle is a review outcome, never `captured`.
-      if (settled.status !== "settled")
-        reviewReasons = [
-          settled.status === "items_removed"
-            ? settled.status
-            : `settlement_${settled.status}`,
-        ];
-    }
-    if (item.status === "ingested") await recordGrantCapture(tx, grant.grantId);
-    await recordOrderMemory(tx, member, memory(purchaseId));
-    return {
-      ...answer,
-      ...(await purchaseOutcome(
+    const settle = async (
+      tx: Database,
+      doubts: string[],
+    ): Promise<BookedOrder> => {
+      const out = await ingestRetailerCapture(
         tx,
-        member,
+        actor,
+        member.ledgerPartyId,
+        captureInputFromExtraction(order, {
+          vendorShortcode: binding.vendorShortcode,
+          vendorName: binding.vendorName,
+          vendorAccountShortcode: binding.vendorAccountShortcode,
+          externalKey: keys.externalKey,
+          lineLinks,
+        }),
+        {
+          // Every capture names its browser installation. Safari's arrives over
+          // the app's bearer token, and is still the extension's.
+          route: "browser_capture",
+          // With every alias, a later clip from any of its addresses finds it.
+          ...(doubts.length && {
+            reviewHold: { detail: browserHoldDetail(doubts), aliases },
+          }),
+        },
+      );
+      const item = out.items[0]!;
+      let purchaseId: string | null = null;
+      let reviewReasons = doubts;
+      if (!doubts.length && item.extractionStatus !== "ok")
+        reviewReasons = [item.extractionReason ?? "needs_review"];
+      else if (!doubts.length) {
+        const settled = await settleCapturedReceipt(tx, actor, {
+          vendorId: binding.vendorId,
+          vendorAccountId: binding.vendorAccountId,
+          ledgerPartyId: member.ledgerPartyId,
+          orderId: order.orderId ?? "",
+          externalKey: item.externalKey,
+          checksum: item.checksum,
+        });
+        purchaseId = settled.purchaseId;
+        // Settlement that did not settle is a review outcome, never `captured`.
+        if (settled.status !== "settled")
+          reviewReasons = [
+            settled.status === "items_removed"
+              ? settled.status
+              : `settlement_${settled.status}`,
+          ];
+      }
+      if (item.status === "ingested")
+        await recordGrantCapture(tx, grant.grantId);
+      await recordOrderMemory(tx, member, memory(purchaseId));
+      return {
+        ...answer,
+        ...(await purchaseOutcome(
+          tx,
+          member,
+          purchaseId,
+          reviewReasons.length > 0,
+        )),
+        kind: reviewReasons.length ? "held" : "booked",
+        observationId: item.observationId,
         purchaseId,
-        reviewReasons.length > 0,
-      )),
-      kind: reviewReasons.length ? "held" : "booked",
-      observationId: item.observationId,
-      purchaseId,
-      reviewReasons,
-      vendor,
-      lines,
+        reviewReasons,
+        vendor,
+        lines,
+      };
+    };
+    if (!saved.match || doubts.length) return settle(tx, doubts);
+
+    const tried = await tryOut(tx, (savepoint) => settle(savepoint, []));
+    if (tried.kind !== "booked") return settle(tx, tried.reviewReasons);
+    // One that settlement made for the trial is gone again.
+    const [settledOn] = await repositoryQueries(tx)
+      .select({ id: purchase.id, shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, parseEntityId("purchase", tried.purchaseId!)));
+    const [target] = settledOn
+      ? [settledOn]
+      : await createPurchaseEventRecords(
+          tx,
+          "purchase",
+          [
+            {
+              vendorId,
+              vendorAccountId: binding.vendorAccountId,
+              orderId: order.orderId,
+              date: order.orderedAt,
+              displayLabel:
+                order.lines.length === 1
+                  ? order.lines[0]!.title.slice(0, 200)
+                  : vendor.vendorName,
+              runId: saved.match.runId,
+            },
+          ],
+          actor,
+        );
+    return {
+      ...ofExisting,
+      kind: "matched",
+      purchaseId: target.id,
+      purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+      stage: "captured",
+      memory: memory(target.id),
+      ...(!settledOn && { created: true }),
     };
   });
 }
@@ -487,7 +567,7 @@ export async function bookSavedOrder(
 export async function enrichSavedOrder(
   db: Database,
   actor: ActorContext,
-  grant: ActiveGrant,
+  grant: SavingBrowser,
   { kind, purchaseShortcode, vendor, lines, memory }: BookedOrder,
   {
     pageUrl,
@@ -496,20 +576,21 @@ export async function enrichSavedOrder(
 ): Promise<
   (BrowserEnrichmentOutcome & { attachedMedia: ImageShortcode[] }) | null
 > {
-  if (!purchaseShortcode || !vendor) return null;
-  if (kind === "repeated" || (kind !== "enrich" && !hasBoundAssets(lines)))
-    return null;
+  if (!purchaseShortcode || !vendor || kind === "repeated") return null;
   const booked = clipPurchaseOf(
     await readMemberPurchaseByShortcode(db, grant.member, purchaseShortcode),
   );
   if (!booked?.state.itemized) return null;
-  const enriched = await enrichLines(db, actor, grant, {
-    purchase: booked,
-    vendor,
-    lines,
-    pageUrl,
-    linkUnlinkedProducts,
-  });
+  const enriched =
+    kind === "enrich" || hasBoundAssets(lines)
+      ? await enrichLines(db, actor, grant, {
+          purchase: booked,
+          vendor,
+          lines,
+          pageUrl,
+          linkUnlinkedProducts,
+        })
+      : null;
   if (memory)
     await withGrantFence(db, grant, (tx) =>
       recordOrderMemory(tx, grant.member, memory),
@@ -521,7 +602,7 @@ export async function enrichSavedOrder(
 function enrichLines(
   db: Database,
   actor: ActorContext,
-  grant: ActiveGrant,
+  grant: SavingBrowser,
   input: Parameters<typeof enrichOrderLines>[1],
 ) {
   const { member } = grant;

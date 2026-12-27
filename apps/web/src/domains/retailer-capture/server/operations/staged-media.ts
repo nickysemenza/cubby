@@ -101,7 +101,7 @@ const isBrowserMediaType = (contentType: string) =>
  */
 export async function attachStagedMedia(
   db: Database,
-  grant: ActiveGrant,
+  grant: Pick<ActiveGrant, "grantId" | "member">,
   actor: ActorContext,
   input: {
     entityKind: "product" | "purchase" | "project" | "recipe" | "task";

@@ -1,0 +1,476 @@
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type PurchaseShortcode,
+} from "@cubby/schemas/identifiers";
+import type { ItemizePurchaseRequest } from "@cubby/schemas/purchase-itemization";
+import { and, eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
+import {
+  browserCompanionGrant,
+  browserOrderLocator,
+} from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  financialTransaction,
+  purchase,
+  run,
+  sourceOrderObservation,
+} from "~/server/db/schema";
+
+import { itemizePurchase, type OrderReader } from "./itemize-purchase";
+import {
+  claim,
+  DAY,
+  type Household,
+  HOST,
+  ORDER,
+  pageText,
+  type Reading,
+  readingOf,
+  receiptMailFixture,
+} from "./itemize-purchase.fixtures";
+import { savedPageFixture } from "./saved-page.fixtures";
+
+// Every member, store, order, item and amount here is synthetic.
+describe("itemizing a saved order page that names no purchase", () => {
+  const ctx = withTestDb();
+  const {
+    q,
+    household,
+    bankPurchase,
+    stateOf,
+    evidence,
+    lines,
+    ITEMS,
+    undoWrite,
+    setRepairWritesSwitch,
+    orderPage,
+    grantOf,
+    save,
+    runRow,
+    agentOf,
+  } = savedPageFixture(ctx);
+  const { receive } = receiptMailFixture(ctx);
+
+  /** The store's order Email, which vouches for an order nothing paid yet. */
+  async function orderMail(home: Household, printedGrandTotal = 20) {
+    const { emailId } = await receive(
+      home,
+      { id: parseEntityId("purchase", crypto.randomUUID()) },
+      { linked: false },
+    );
+    await q()
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: home.party.id,
+        emailId,
+        vendorId: home.vendor.id,
+        orderKey: `${home.vendor.id}/order/${ORDER}`,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:synthetic-mailbox:synthetic-a",
+        checksum: "a".repeat(64),
+        contentFingerprint: "b".repeat(64),
+        productBindings: [],
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId: ORDER,
+            orderedAt: DAY,
+            merchant: home.vendor.name,
+            currency: "USD",
+            printedGrandTotal,
+            lines: [],
+            payments: [],
+          },
+        },
+      });
+  }
+
+  type Options = {
+    authority?: "member" | "passive";
+    fingerprint?: string;
+    page?: Partial<BrowserCommandObservation>;
+    reading?: Reading;
+    purchaseShortcodes?: PurchaseShortcode[];
+    /** Happens while the second reader reads. */
+    meanwhile?: () => Promise<unknown>;
+  };
+  async function saved(home: Household, options: Options = {}) {
+    const { runId } = await save(await grantOf(home), {
+      authority: options.authority ?? "passive",
+      purchaseShortcodes: options.purchaseShortcodes ?? [],
+      ...(options.fingerprint && { fingerprint: options.fingerprint }),
+      observation: orderPage(options.page),
+    });
+    const { pageRef, generation } = await agentOf(runId);
+    const read = vi.fn<OrderReader>(async () => {
+      await options.meanwhile?.();
+      return readingOf(options.reading);
+    });
+    const itemize = (change: Partial<ItemizePurchaseRequest> = {}) =>
+      itemizePurchase(
+        ctx.db,
+        { ...ctx.actor, writeSource: "pi_repair" },
+        (db, work) =>
+          withTransactionDatabase(db, (tx) =>
+            work(tx, { runId: parseEntityId("run", runId), generation }),
+          ),
+        { requestKey: "items", pageRef, order: claim, ...change },
+        {
+          read,
+          pair: async (claimed) =>
+            claimed.map((_, at) => ({ a: at + 1, b: at + 1 })),
+        },
+      );
+    const finish = () =>
+      q()
+        .update(run)
+        .set({ status: "completed" })
+        .where(eq(run.id, parseEntityId("run", runId)));
+    return { runId, itemize, read, finish };
+  }
+  const appliedTo = async (
+    result: Awaited<ReturnType<typeof itemizePurchase>>,
+  ) => {
+    if (result.status !== "applied") throw new Error(JSON.stringify(result));
+    const [row] = await q()
+      .select()
+      .from(purchase)
+      .where(eq(purchase.shortcode, result.purchaseShortcode));
+    return { ...result, row: row! };
+  };
+  const livePurchases = () => q().$count(purchase, notDeleted(purchase));
+  const money = async () => {
+    const { purchases, expenses, allocations } = await stateOf();
+    return { purchases, expenses, allocations };
+  };
+  const holds = async () =>
+    (await q().select().from(sourceOrderObservation)).flatMap(
+      ({ extraction }) => extraction.browserReviewHold?.detail ?? [],
+    );
+  const itemNames = async (id: typeof purchase.$inferSelect.id) =>
+    (await lines(id)).map(({ name, cost, basis }) => ({ name, cost, basis }));
+
+  describe.each(["member", "passive"] as const)(
+    "for a %s save",
+    (authority) => {
+      it.each([
+        ["with this order's number", { orderId: ORDER }, false],
+        ["that only the order's Email vouches for", {}, true],
+      ])(
+        "books the bank purchase %s, and undoes it",
+        async (_, bank, isMailed) => {
+          const home = await household();
+          const known = await bankPurchase(home, bank);
+          if (isMailed) await orderMail(home);
+          const before = await stateOf(known.id);
+          const { itemize, read } = await saved(home, { authority });
+
+          const { row, receiptRef } = await appliedTo(await itemize());
+          expect(row.id).toBe(known.id);
+          expect(await livePurchases()).toBe(1);
+          expect(await itemNames(known.id)).toEqual(ITEMS);
+          const after = await stateOf(known.id);
+          expect(after.allocations).toEqual(before.allocations);
+          // Asked again it repeats its answer, and never asks the reader twice.
+          expect(await itemize()).toMatchObject({
+            status: "applied",
+            receiptRef,
+            replayed: true,
+          });
+          expect(read).toHaveBeenCalledOnce();
+
+          await undoWrite(home, known.id, receiptRef);
+          const undone = await stateOf(known.id);
+          expect(undone.expenses).toEqual(before.expenses);
+          expect(undone.allocations).toEqual(before.allocations);
+          expect(undone.purchases).toEqual(before.purchases);
+        },
+      );
+
+      it("makes a purchase for an order nothing paid yet, and undo removes it", async () => {
+        const home = await household();
+        await orderMail(home);
+        const { itemize } = await saved(home, { authority });
+        const { row, receiptRef } = await appliedTo(await itemize());
+        expect(row).toMatchObject({
+          orderId: ORDER,
+          date: DAY,
+          vendorId: home.vendor.id,
+          statedTotal: 2000n,
+        });
+        expect(await itemNames(row.id)).toEqual(ITEMS);
+        expect((await stateOf()).allocations).toEqual([]);
+
+        await undoWrite(home, row.id, receiptRef);
+        expect(await livePurchases()).toBe(0);
+        expect((await stateOf(row.id)).expenses).toEqual([]);
+        expect(await holds()).toEqual([
+          "Held because its itemization was undone.",
+        ]);
+      });
+
+      // A charge that already paid for a purchase without this order's number
+      // vouches for no order.
+      it.each([
+        ["nothing vouches for", false],
+        ["only a numberless bank purchase could be", true],
+      ])("keeps an order that %s, without money", async (_, isPaid) => {
+        const home = await household();
+        if (isPaid) await bankPurchase(home);
+        const before = await money();
+        const { itemize } = await saved(home, { authority });
+        expect(await itemize()).toMatchObject({
+          status: "refused",
+          reason: "held",
+          detail: expect.stringContaining("uncorroborated"),
+        });
+        expect(await money()).toEqual(before);
+        expect(await holds()).toHaveLength(1);
+      });
+    },
+  );
+
+  it("keeps an order whose one charge no purchase has yet", async () => {
+    const home = await household();
+    await seedBankTransaction(ctx.db, {
+      accountId: home.card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 2000n,
+      transactionDate: DAY,
+      postedDate: DAY,
+      merchant: home.vendor.name,
+    });
+    const charge = () => q().select().from(financialTransaction);
+    const before = [await money(), await charge()];
+    const { itemize } = await saved(home);
+    expect(await itemize()).toMatchObject({
+      status: "refused",
+      detail: expect.stringContaining("Cubby kept the order"),
+    });
+    expect([await money(), await charge()]).toEqual(before);
+    expect(await holds()).toHaveLength(1);
+  });
+
+  it.each<[string, { amount?: number }, Options, string]>([
+    ["the bank paid another amount", { amount: 25 }, {}, "held"],
+    [
+      "the second reader reads other money",
+      {},
+      { reading: { total: 21 } },
+      "readings_disagree",
+    ],
+    [
+      "the page was cut",
+      {},
+      { authority: "member", page: { truncated: true } },
+      "page_unusable",
+    ],
+  ])(
+    "keeps the order and moves no money when %s",
+    async (...[, bank, options, reason]) => {
+      const home = await household();
+      await bankPurchase(home, { orderId: ORDER, ...bank });
+      const before = await money();
+      const { itemize } = await saved(home, options);
+      expect(await itemize()).toMatchObject({ status: "refused", reason });
+      expect(await money()).toEqual(before);
+      expect(await holds()).toHaveLength(1);
+    },
+  );
+
+  it("keeps nothing that the page does not print", async () => {
+    const home = await household();
+    await bankPurchase(home, { orderId: ORDER });
+    const { itemize, read } = await saved(home);
+    const before = await evidence();
+    expect(
+      await itemize({
+        order: {
+          ...claim,
+          lines: [{ ...claim.lines[0]!, title: "Cedar bowl" }, claim.lines[1]!],
+        },
+      }),
+    ).toMatchObject({ status: "refused", reason: "not_printed" });
+    expect(await evidence()).toEqual(before);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("asks the second reader about the page's own rows, not the claim", async () => {
+    const home = await household();
+    await bankPurchase(home, { orderId: ORDER });
+    const { itemize, read } = await saved(home, {
+      authority: "member",
+      page: {
+        links: [
+          {
+            ref: "L1.g1",
+            href: `https://${HOST}/p/pine-mug`,
+            label: "Pine mug",
+            kind: "product",
+          },
+        ],
+        positions: [{ ref: "L1.g1", offset: pageText().indexOf("Pine mug") }],
+      },
+    });
+    await appliedTo(await itemize());
+    const [bundle] = read.mock.calls[0]!;
+    expect(bundle.evidence).toContain("[L1] Pine mug");
+    // Remembered with its links, so the same visit has nothing left to add.
+    expect(
+      await q()
+        .select({ fingerprint: browserOrderLocator.receiptFingerprint })
+        .from(browserOrderLocator),
+    ).toEqual([{ fingerprint: `v3:${"a".repeat(64)}` }]);
+  });
+
+  it("lets each Run change only what its member named", async () => {
+    const home = await household();
+    const named = await bankPurchase(home, { orderId: ORDER });
+    const purchaseShortcode = parseShortcodeFor("purchase", named.shortcode);
+    const unnamedRun = await saved(home);
+    const namedRun = await saved(home, {
+      authority: "member",
+      purchaseShortcodes: [purchaseShortcode],
+    });
+    const before = await evidence();
+    await expect(unnamedRun.itemize({ purchaseShortcode })).rejects.toThrow(
+      "own target",
+    );
+    await expect(namedRun.itemize()).rejects.toThrow("Name the purchase");
+    expect(await evidence()).toEqual(before);
+  });
+
+  it("never books another member's purchase", async () => {
+    const home = await household();
+    const theirs = await bankPurchase(home, { orderId: ORDER });
+    const other = await insert(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Other synthetic member",
+    });
+    await q()
+      .update(purchase)
+      .set({ purchaserOverrideId: other.id })
+      .where(eq(purchase.id, theirs.id));
+    const before = await money();
+    const { itemize } = await saved(home);
+    expect(await itemize()).toMatchObject({ status: "refused" });
+    expect(await money()).toEqual(before);
+  });
+
+  it("writes nothing once a member stopped it while the page was read", async () => {
+    const home = await household();
+    await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await saved(home, {
+      meanwhile: () => setRepairWritesSwitch(ctx.db, { enabled: false }),
+    });
+    const before = await money();
+    expect(await itemize()).toMatchObject({
+      status: "refused",
+      reason: "stopped",
+    });
+    expect(await money()).toEqual(before);
+    expect(await holds()).toEqual([]);
+  });
+
+  it("writes nothing once its browser was revoked while the page was read", async () => {
+    const home = await household();
+    await bankPurchase(home, { orderId: ORDER });
+    const { grantId } = await grantOf(home);
+    const { itemize } = await saved(home, {
+      meanwhile: () =>
+        q()
+          .update(browserCompanionGrant)
+          .set({ revokedAt: new Date() })
+          .where(eq(browserCompanionGrant.id, grantId)),
+    });
+    const before = await money();
+    await expect(itemize()).rejects.toThrow(
+      "This private repair Run is no longer",
+    );
+    expect(await money()).toEqual(before);
+    expect(await holds()).toEqual([]);
+  });
+
+  it("books an order once, and never again by itself after an undo", async () => {
+    const home = await household();
+    const known = await bankPurchase(home, { orderId: ORDER });
+    const first = await saved(home);
+    const { receiptRef } = await appliedTo(await first.itemize());
+    await first.finish();
+    const booked = await stateOf(known.id);
+    const second = await saved(home, { fingerprint: "b".repeat(64) });
+    expect(await second.itemize()).toMatchObject({
+      status: "refused",
+      reason: "already_itemized",
+    });
+    expect(await stateOf(known.id)).toEqual(booked);
+    await second.finish();
+
+    await undoWrite(home, known.id, receiptRef);
+    const undone = await money();
+    for (const [authority, mark] of [
+      ["passive", "c"],
+      ["member", "d"],
+    ] as const) {
+      const again = await saved(home, {
+        authority,
+        fingerprint: mark.repeat(64),
+      });
+      expect([authority, await again.itemize()]).toMatchObject([
+        authority,
+        { status: "refused" },
+      ]);
+      expect(await money()).toEqual(undone);
+      expect(await holds()).toEqual([
+        "Held because its itemization was undone.",
+      ]);
+      await again.finish();
+    }
+
+    // Naming the purchase is the member's own word, and lifts the undo.
+    const purchaseShortcode = parseShortcodeFor("purchase", known.shortcode);
+    const asked = await saved(home, {
+      authority: "member",
+      fingerprint: "e".repeat(64),
+      purchaseShortcodes: [purchaseShortcode],
+    });
+    await appliedTo(await asked.itemize({ purchaseShortcode }));
+    expect(await itemNames(known.id)).toEqual(ITEMS);
+  });
+
+  it("takes the order from the Run's own tool", async () => {
+    const reader = vi
+      .spyOn(runFeature, "runStructuredFeature")
+      .mockImplementation(async () => readingOf().order);
+    const home = await household();
+    const known = await bankPurchase(home, { orderId: ORDER });
+    const { runId } = await save(await grantOf(home));
+    const agent = await agentOf(runId);
+    const result = await agent.call("run", "itemize_purchase", {
+      requestKey: "items",
+      pageRef: agent.pageRef,
+      order: claim,
+    });
+    reader.mockRestore();
+    expect(result).toMatchObject({
+      value: { status: "applied", purchaseShortcode: known.shortcode },
+    });
+    expect((await runRow(runId)).updated).toBe(1);
+    expect(
+      await q().$count(
+        purchase,
+        and(notDeleted(purchase), eq(purchase.orderId, ORDER)),
+      ),
+    ).toBe(1);
+  });
+});
