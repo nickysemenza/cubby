@@ -1,6 +1,7 @@
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
+import { useId } from "react";
 
 import { ShelfGrid } from "~/entity/table/shelf";
 import { Image } from "~/ui/domain/image";
@@ -93,6 +94,7 @@ function PhotoReviewShelfCard({
   onOpen: (groupKey: string) => void;
   onToggleSelect: (groupKey: string, checked: boolean) => void;
 }) {
+  const issueId = useId();
   const title = proposalDisplayName(proposal);
   const cover = representativePhoto(proposal, imagesById);
   const extraCount = Math.max(
@@ -161,9 +163,12 @@ function PhotoReviewShelfCard({
             }
             size="sm"
             title={classification.issue ?? undefined}
-            className="absolute top-1.5 left-1.5 z-10 max-w-[calc(100%-2.75rem)] truncate"
+            className={cn(
+              "absolute top-1.5 left-1.5 z-10 max-w-[calc(100%-0.75rem)]",
+              classification.selectable && "max-w-[calc(100%-2.75rem)]",
+            )}
           >
-            {classification.badge}
+            <span className="min-w-0 truncate">{classification.badge}</span>
           </Badge>
         ) : null}
         {classification.selectable ? (
@@ -189,12 +194,18 @@ function PhotoReviewShelfCard({
           type="button"
           id={`photo-item-${proposal.groupKey}`}
           aria-current={active ? "true" : undefined}
+          aria-describedby={classification.issue ? issueId : undefined}
           onClick={() => onOpen(proposal.groupKey)}
           title={title}
           className="line-clamp-2 min-w-0 text-left text-xs leading-[1.3] font-semibold text-foreground-strong after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-sheet focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
         >
           {title}
         </button>
+        {classification.issue ? (
+          <span id={issueId} hidden>
+            {classification.issue}
+          </span>
+        ) : null}
         <span className="min-w-0 truncate text-xs leading-tight text-muted-foreground">
           {subtitle}
         </span>
@@ -314,60 +325,33 @@ export function PhotoReviewDetailNav({
   );
   const previous = currentIndex > 0 ? items[currentIndex - 1] : null;
   const next = currentIndex < items.length - 1 ? items[currentIndex + 1] : null;
-  const nextException = items.find((item, index) => {
-    if (index === currentIndex) return false;
+  const needsAttention = (item: PhotoGroupProposal) => {
     const state = classifyProposalAttention(item, imagesById, runStatus).kind;
     return state === "blocked" || state === "failed";
-  });
+  };
+  const nextException =
+    items.find((item, index) => index > currentIndex && needsAttention(item)) ??
+    items.find((item, index) => index < currentIndex && needsAttention(item));
+  // Keep the current photo in view without mounting the entire batch.
+  const start = Math.max(0, Math.min(currentIndex - 2, items.length - 5));
 
   return (
-    <div className="space-y-3">
-      <Row justify="between" align="center" gap="sm" wrap>
-        <Row align="center" gap="sm" wrap>
-          <Button variant="outline" size="sm" onClick={onBack}>
-            <BackIcon />
-            All items
-          </Button>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            Item {currentIndex + 1} of {items.length}
-          </span>
-        </Row>
-        <Row align="center" gap="xs" wrap>
-          {nextException ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onSelect(nextException.groupKey)}
-            >
-              Next needing attention
-            </Button>
-          ) : null}
-          {previous ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onSelect(previous.groupKey)}
-            >
-              Previous
-            </Button>
-          ) : null}
-          {next ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onSelect(next.groupKey)}
-            >
-              Next item
-            </Button>
-          ) : null}
-        </Row>
+    <Row justify="between" align="center" gap="sm" wrap>
+      <Row align="center" gap="sm" wrap>
+        <Button variant="outline" size="sm" onClick={onBack}>
+          <BackIcon />
+          All items
+        </Button>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          Item {currentIndex + 1} of {items.length}
+        </span>
       </Row>
       {items.length > 1 ? (
         <nav
           aria-label="Items to review"
-          className="flex gap-1.5 overflow-x-auto pb-1"
+          className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto p-0.5"
         >
-          {items.map((item) => {
+          {items.slice(start, start + 5).map((item) => {
             const classification = classifyProposalAttention(
               item,
               imagesById,
@@ -383,13 +367,13 @@ export function PhotoReviewDetailNav({
                 title={title}
                 onClick={() => onSelect(item.groupKey)}
                 className={cn(
-                  "relative shrink-0 rounded-md border border-border bg-card p-1 transition-colors hover:border-hairline-strong focus-visible:outline-2 focus-visible:outline-ring",
+                  "relative grid size-11 shrink-0 place-items-center rounded-md border border-border bg-card p-1 transition-colors hover:border-hairline-strong focus-visible:outline-2 focus-visible:outline-ring",
                   isCurrent && "border-primary ring-1 ring-primary",
                 )}
               >
                 <PhotoThumb
                   image={representativePhoto(item, imagesById)}
-                  size={40}
+                  size={34}
                   dimmed={item.state !== "proposed"}
                 />
                 {classification.kind === "blocked" ||
@@ -413,7 +397,36 @@ export function PhotoReviewDetailNav({
           })}
         </nav>
       ) : null}
-    </div>
+      <Row align="center" gap="xs" wrap>
+        {nextException ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onSelect(nextException.groupKey)}
+          >
+            Next issue
+          </Button>
+        ) : null}
+        {previous ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onSelect(previous.groupKey)}
+          >
+            Previous
+          </Button>
+        ) : null}
+        {next ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onSelect(next.groupKey)}
+          >
+            Next
+          </Button>
+        ) : null}
+      </Row>
+    </Row>
   );
 }
 

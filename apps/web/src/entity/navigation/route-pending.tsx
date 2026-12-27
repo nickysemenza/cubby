@@ -1,7 +1,11 @@
 import { useLocation, useParams } from "@tanstack/react-router";
+import { cn } from "cn";
 
 import { hubTabForPath } from "~/entity/navigation/hubs";
-import { navLeafForPath } from "~/entity/navigation/nav-items";
+import {
+  hubRowVisibility,
+  navLeafForPath,
+} from "~/entity/navigation/nav-items";
 import { readRecordOpening } from "~/entity/navigation/record-opening-state";
 import { RecordTitle } from "~/entity/page/record-title";
 import { useDocumentTitle } from "~/lib/hooks/use-document-title";
@@ -23,13 +27,19 @@ export function RoutePending() {
   const hubTab = hubTabForPath(pathname);
   const destination =
     hubTab?.tab.name ?? navLeafForPath(pathname)?.label ?? "Cubby";
+  const hubRow = hubRowVisibility(pathname);
   const label = `Loading ${destination.toLocaleLowerCase()}…`;
 
   return (
     <PageWrapper>
-      {/* A hub tab's name and tabs stay in the shell's hub row meanwhile. */}
-      {!hubTab && (
-        <header className="border-b bg-card px-4 py-4">
+      {/* The shell's hub row, where it shows, names the page meanwhile. */}
+      {hubRow !== "always" && (
+        <header
+          className={cn(
+            "border-b bg-card px-4 py-4",
+            hubRow === "unlabelled" && "hidden sidebar-labelled:block",
+          )}
+        >
           <h1 className="font-heading text-2xl font-semibold">{destination}</h1>
         </header>
       )}

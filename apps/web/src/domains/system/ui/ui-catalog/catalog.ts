@@ -520,7 +520,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "sidebar-nav",
-      "Sidebar shortcuts",
+      "Sidebar sections",
       { sourceFiles: ["entity/navigation/sidebar-nav.tsx"] },
     ],
     [

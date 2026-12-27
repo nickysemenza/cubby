@@ -344,6 +344,7 @@ export const photoImportContract = defineContract(
     candidates: query({
       exposure: "view",
       note: "Agents read candidates through run_read.product_candidates",
+      modelBacked: true,
       input: z.object({
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
@@ -363,6 +364,7 @@ export const photoImportContract = defineContract(
     candidatesBatch: query({
       exposure: "view",
       note: "Agents can read individual photo candidates",
+      modelBacked: true,
       input: z.object({
         runId: runShortcode,
         /** Partition large Runs across Worker invocations; omitted reads every group. */

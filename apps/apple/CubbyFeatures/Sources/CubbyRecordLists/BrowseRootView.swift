@@ -5,7 +5,7 @@ import CubbyRecordUI
 import SwiftUI
 
 /// The Records list chooser shared by iPhone, iPad, and Mac: leads with Photos, then every
-/// record list grouped by topic from `SidebarManifest`. Direct shortcuts skip this chooser.
+/// record list grouped by topic from `SidebarManifest`. The Mac sidebar's links skip this chooser.
 package struct BrowseRootView<HealthDestination: View>: View {
     package var title = SidebarManifest.Root.records.label
 

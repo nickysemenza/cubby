@@ -99,16 +99,22 @@ function shortIssueBadge(reason: string): string {
     /mismatch|conflict|differ/i.test(normalized)
   )
     return "Color mismatch";
-  if (/already counted|existing stock|already on hand/i.test(normalized))
-    return "Already counted?";
-  if (/loose tag|loose label|unattached|label/i.test(normalized))
+  if (/location|closet/i.test(normalized)) return "Check location";
+  if (
+    /already counted|existing stock|already on hand|another copy|same item|duplicate|re-photograph|second view|compare the similar/i.test(
+      normalized,
+    )
+  )
+    return "Check count";
+  if (/\bbrand\b|authenticity/i.test(normalized)) return "Check brand";
+  if (/\bsize\b/i.test(normalized)) return "Check size";
+  if (/\bcolou?r\b/i.test(normalized)) return "Check color";
+  if (/\b(tags?|labels?|unattached|barcode)\b/i.test(normalized))
     return "Check label";
-  if (/location/i.test(normalized)) return "Choose location";
   if (/description/i.test(normalized)) return "Description pending";
   if (/live product|deleted/i.test(normalized)) return "Pick product";
-  if (/move/i.test(normalized)) return "Check move";
-  if (normalized.length <= 28) return normalized;
-  return `${normalized.slice(0, 27).trimEnd()}…`;
+  if (/\bmove\b/i.test(normalized)) return "Check move";
+  return "Review item";
 }
 
 /**

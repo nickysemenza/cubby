@@ -176,7 +176,8 @@ struct RootSplitView: View {
                 ForEach(SidebarManifest.Root.allCases) { root in
                     HStack {
                         Label {
-                            Text(root.label)
+                            // A section title that also opens its root.
+                            Text(root.label).fontWeight(.semibold)
                         } icon: {
                             Image(root.icon).foregroundStyle(.secondary)
                         }
@@ -185,21 +186,7 @@ struct RootSplitView: View {
                     }
                     .contentShape(Rectangle())
                     .tag(SidebarDestination.section(root.section))
-                }
-            }
-            Section("Shortcuts") {
-                ForEach(SidebarManifest.shortcuts) { destination in
-                    let domain = Self.domain(for: destination)
-                    if let native = destination.nativeDestination {
-                        sidebarLabel(destination, domain: domain)
-                            .tag(native)
-                    } else {
-                        OpenOnWebButton(target: destination.webTarget) {
-                            sidebarLabel(destination, domain: domain)
-                        }
-                        .buttonStyle(.plain)
-                        .selectionDisabled()
-                    }
+                    ForEach(model.navigator.sidebarLinks(in: root)) { sidebarLink($0) }
                 }
             }
             Section("Device") {
@@ -240,6 +227,19 @@ struct RootSplitView: View {
         domainByDestinationID[destination.id]
     }
 
+    /// Web links stay outside List selection: they open the browser and leave the screen as it is.
+    @ViewBuilder private func sidebarLink(_ destination: SidebarManifest.Destination) -> some View {
+        let label = sidebarLabel(destination, domain: Self.domain(for: destination))
+            .padding(.leading, CubbyTokens.Space.lg)
+        if let native = destination.nativeDestination {
+            label.tag(native)
+        } else {
+            OpenOnWebButton(target: destination.webTarget) { label }
+                .buttonStyle(.plain)
+                .selectionDisabled()
+        }
+    }
+
     private func sidebarLabel(
         _ destination: SidebarManifest.Destination, domain: WayfindingDomain?
     ) -> some View {
@@ -273,11 +273,10 @@ struct RootSplitView: View {
         } else if let key = model.navigator.browseKey, let browsing {
             EntityListView(key: key, model: browsing.list(for: key), usesBrowseSelection: true).id(key)
         } else {
-            // A record without a native list (or an older restored Browse selection) has no list;
-            // the sidebar already names every list, so there is no separate catalog.
+            // A record without a native list (or an older restored Browse selection) has no list.
             ContentUnavailableView(
                 "Choose a list", systemImage: CubbyIcon.sidebar.systemName,
-                description: Text("Pick a list in the sidebar."))
+                description: Text("Select Records in the sidebar to see every list."))
         }
     }
 
@@ -601,17 +600,16 @@ private struct RootRefreshFocusedValue: View {
     }
 }
 
-/// Isolated sidebar badge so `browseCounts` and `needsYouCount` updates re-render only the
-/// affected row badge, never `RootSplitView.body` or its `.toolbar` (CUBBY-APPLE-3E).
+/// Isolated sidebar badge so `browseCounts` updates re-render only the affected row badge,
+/// never `RootSplitView.body` or its `.toolbar` (CUBBY-APPLE-3E).
 private struct SidebarRowBadge: View {
     let destination: SidebarManifest.Destination
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if destination.nativeDestination == .section(.activity), model.needsYouCount > 0 {
-            LiveCountBadge(count: model.needsYouCount, attention: true)
-                .help("Needs you")
-        } else if let entity = destination.entity, let count = model.browseCounts.count(for: entity) {
+        if case .entity(let entity) = destination.nativeDestination,
+            let count = model.browseCounts.count(for: entity)
+        {
             NativeCountBadge(count: count)
         }
     }

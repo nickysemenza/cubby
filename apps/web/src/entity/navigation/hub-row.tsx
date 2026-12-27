@@ -6,6 +6,7 @@ import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import type { Icon } from "~/ui/icon";
 
 import { hubTabForPath, type Hub } from "./hubs";
+import { useHubRowVisibility } from "./nav-items";
 import { StuckTabStatus, WorkTabStatus } from "./work-nav-status";
 
 type RouteTab = {
@@ -116,7 +117,8 @@ function tabsFor(hub: Hub): RouteTab[] {
  * The hub's name and its sibling pages, rendered once by the shell above the
  * route outlet so it stays mounted (indicator, focus, scroll) across tab
  * switches. It appears only on an exact tab path; records and create pages
- * under a hub keep their own header.
+ * under a hub keep their own header. It steps aside where the labelled sidebar
+ * lists the same pages.
  */
 export function HubRow() {
   const match = useRouterState({
@@ -125,12 +127,16 @@ export function HubRow() {
   const pending = useRouterState({
     select: (state) => state.status === "pending",
   });
+  const visibility = useHubRowVisibility();
   if (!match) return null;
   const { hub, tab } = match;
   return (
     <div
       data-hub-row={hub.id}
-      className="flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:min-h-(--app-sidebar-header-height) md:bg-sidebar md:px-4 print:hidden"
+      className={cn(
+        "flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:min-h-(--app-sidebar-header-height) md:bg-sidebar md:px-4 print:hidden",
+        visibility === "unlabelled" && "sidebar-labelled:hidden",
+      )}
     >
       {/* Phones name the hub in the top bar. The page's own title stays its
           H1 (visually hidden), so the hub name is not a second heading. */}

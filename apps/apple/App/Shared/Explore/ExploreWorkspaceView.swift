@@ -27,8 +27,11 @@ struct ExploreWorkspaceView: View {
         model.navigator.pendingExplore == nil ? currentURL : nil
     }
 
-    private var presetDestinations: [SidebarManifest.Destination] {
-        SidebarManifest.destinations(in: .explore).filter { $0.id != .explore }
+    private var openOnWeb: some View {
+        OpenOnWebButton(
+            target: Self.webTarget(currentURL: liveURLForWeb, query: effectiveQuery),
+            label: "Open Explore on web"
+        )
     }
 
     /// Prefers the web view's current edited URL (minus `nativeWorkspace`) over the opening query.
@@ -59,26 +62,25 @@ struct ExploreWorkspaceView: View {
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    OpenOnWebButton(
-                        target: Self.webTarget(currentURL: liveURLForWeb, query: effectiveQuery),
-                        label: "Open Explore on web"
-                    )
-                    if !presetDestinations.isEmpty {
+                #if os(macOS)
+                    openOnWeb
+                #else
+                    Menu {
+                        openOnWeb
                         Divider()
                         Section("Starting views") {
-                            ForEach(presetDestinations) { destination in
+                            ForEach(SidebarManifest.context(in: .explore)) { destination in
                                 OpenOnWebButton(
                                     target: destination.webTarget,
                                     label: "Open \(destination.label) on web"
                                 )
                             }
                         }
+                    } label: {
+                        Label("Reports", icon: .more)
                     }
-                } label: {
-                    Label("Reports", icon: .more)
-                }
-                .accessibilityIdentifier("explore.reports")
+                    .accessibilityIdentifier("explore.reports")
+                #endif
             }
         }
     }

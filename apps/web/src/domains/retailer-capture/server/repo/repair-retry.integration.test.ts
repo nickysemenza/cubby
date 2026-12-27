@@ -46,6 +46,8 @@ const NEVER = /^Chrome was away\. .* will not try again by itself/u;
 
 describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
   async function setupWorld() {
+    // Work defers purchases dated after the household day, even when UTC has rolled over.
+    const today = householdLocalDate();
     const q = getDb(ctx.db);
     const party = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic member",
@@ -84,7 +86,7 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       const target = await insert(ctx.db, "purchase", {
         vendorId: store.id,
         vendorAccountId: account.id,
-        date: householdLocalDate(),
+        date: today,
         orderId,
         itemizationExpectation: "required",
         purchaserOverrideId: party.id,
@@ -95,8 +97,8 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
         kind: "purchase",
         status: "posted",
         amount: 2500n,
-        transactionDate: householdLocalDate(),
-        postedDate: householdLocalDate(),
+        transactionDate: today,
+        postedDate: today,
         merchant: store.name,
       });
       await q.insert(financialTransactionAllocation).values({
