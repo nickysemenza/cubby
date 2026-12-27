@@ -1490,10 +1490,11 @@ finds the page from the account's links and that the table is recognized. How of
 the printed day differs from the bank's is not measured, and such a charge
 is refused.
 
-A press in Capture fills the same charges through the same operation. It first
-started no Pi. Since 26 December 2026 it starts one Run for the history, which
-cites each row for a second reader to check. Neither the readers' accuracy nor
-the cost and time of such a Run is measured.
+26 December 2026 · In the candidate, one press starts one Pi Run for the saved
+history. Pi cites each charge's row and columns. An independent reader checks
+them before Cubby writes. The database tests cover a second press after a
+partial fill and a retry after the reader failed. Accuracy, cost and elapsed
+time for real billing histories remain open.
 
 23 December 2026 · Baseline `2370d743f7`. Each charge took 74 database
 statements to fill in. It now takes 58, with the same checks, locks, receipt and
@@ -1539,6 +1540,27 @@ Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) 
 | Paired mail  |         79.2 |                 79.2 |
 
 The retained heap stayed level at the displayed precision. The probe bypasses the hosted RPC and durable answer store. It cannot measure production peaks. Live acceptance requires correlating the caller with a coordinator page by Run, identifying the isolate and overlapping handlers, and distinguishing a new provider response from a stored answer. Keep the cause open until a controlled reproduction or equivalent trace isolates the allocation.
+
+### Shorter Mail instructions · J1, G1, G7
+
+26 December 2026 · Compared `3018db3cb5` with `4f9aed1034` on the same 14
+synthetic Mail cases in the disposable Worker. The local Astra subscription
+peer passed all 14 on both revisions. We stopped the candidate during case 2
+to reduce machine load and resumed cases 2–14. Case 1 passed before the stop
+but lacks usage data. The figures below cover only the 13 matched cases
+with complete reports. They exclude the interrupted attempt.
+
+| Astra peer | Turns | Input tokens | Output tokens | CLI time p50 | CLI time p95 |
+| ---------- | ----: | -----------: | ------------: | -----------: | -----------: |
+| Before     |    22 |      883,158 |         5,533 |      11.07 s |      40.51 s |
+| After      |    20 |      549,420 |         4,827 |       9.96 s |      26.62 s |
+
+Times sum the CLI calls per case, using nearest ranks. Host load differed.
+The candidate's Luna replay passed 8 of 14. Five Runs failed at the model
+interface. One imported the right total but left both catalog items unlinked
+and failed the quantity check. Require persisted product and quantity checks
+on the shipping route before release. These runs establish neither production
+latency nor actual provider cost. They exercised no browser.
 
 ### Native Mail receipts · J1
 
