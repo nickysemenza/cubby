@@ -44,6 +44,13 @@ export function entityListFor<E extends ListEntity>(
     operation.id,
     { entity, input },
   ];
+  const withExplicitTotals = (
+    input: EntityListInputByEntity[E],
+  ): EntityListInputByEntity[E] =>
+    entityListInputFor(entity, {
+      ...input,
+      includeTotals: input.includeTotals ?? false,
+    });
   const call = async (
     input: EntityListInputByEntity[E],
     options?: OperationCallOptions,
@@ -52,7 +59,9 @@ export function entityListFor<E extends ListEntity>(
       throw new Error(
         "Selected list fields require the selected list query plan",
       );
-    const result = await operation.call(input, options);
+    // Always transmit an explicit boolean so `entity.list` distinguishes current
+    // web reads from legacy Apple builds that omit `includeTotals`.
+    const result = await operation.call(withExplicitTotals(input), options);
     if ("selectedFields" in result)
       throw new Error("A complete list returned a selected projection");
     return correlateEntityList(entity, result);
@@ -61,7 +70,7 @@ export function entityListFor<E extends ListEntity>(
     input: EntityListInputByEntity[E],
     options?: OperationCallOptions,
   ): Promise<EntitySelectedListResultByEntity[ListEntity]> => {
-    const result = await operation.call(input, options);
+    const result = await operation.call(withExplicitTotals(input), options);
     if (!("selectedFields" in result))
       throw new Error("A selected list returned no projection witness");
     if (
@@ -168,6 +177,7 @@ export function entityListFor<E extends ListEntity>(
           (input.fields === undefined ? call : selectedCall)(
             parseEntityListInput(entity, {
               ...parsed,
+              includeTotals: pageParam === 0 ? parsed.includeTotals : false,
               pagination: { ...firstPage.pagination, pageIndex: pageParam },
             }),
             {
@@ -196,6 +206,7 @@ export function entityListFor<E extends ListEntity>(
           call(
             parseEntityListInput(entity, {
               ...wireInputFor(firstPage),
+              includeTotals: pageParam === 0 ? parsed.includeTotals : false,
               pagination: { ...firstPage.pagination, pageIndex: pageParam },
             }),
             {

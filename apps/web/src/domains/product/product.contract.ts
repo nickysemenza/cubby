@@ -24,7 +24,9 @@ import {
 } from "@cubby/schemas/product-capture";
 import {
   productGroupCorrectionInput,
+  productGroupInput,
   productGroupOut,
+  productGroupsOut,
   productVersionsOut,
 } from "@cubby/schemas/product-group";
 import {
@@ -320,15 +322,20 @@ export const productContract = defineContract(
       native: { method: "productGroup" },
       exposure: "capability",
       description:
-        "The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Each has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. members is empty for an ungrouped Product.",
-      input: z.object({ id: productShortcode }),
-      output: productGroupOut,
+        "The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Pass `{ id }` for one Product or `{ ids }` (up to 200) to load their groups as one set, returning `{ results }` in request order with an entry per id (`members: []` for ungrouped Products). Each member has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. To read every group across the catalog in one call instead of checking Products one by one, call product_enrichment_read.versions (note: versions leaves out ungrouped Products).",
+      // Native clients read one Product's group at a time.
+      operationWire: {
+        input: z.object({ id: productShortcode }),
+        output: productGroupOut,
+      },
+      input: productGroupInput,
+      output: z.union([productGroupOut, productGroupsOut]),
       cache: { tags: [["product"], ["inventory"], ["expense"]] },
     }),
     versions: query({
       exposure: "capability",
       description:
-        "Every group of a maker's same item in different versions, across all Products: title, brand, category and each version's photo, distinguishing label, facts it does not state (missing), on-hand units, last paid price and comparable unit price. Use group for one Product's own group.",
+        "Every group of a maker's same item in different versions across all Products in one call: title, brand, category and each version's photo, distinguishing label, facts it does not state (missing), on-hand units, last paid price and comparable unit price. Leaves out ungrouped Products. Prefer this over repeated product_enrichment_read.group calls when inspecting groups across the catalog; use group (with `id` or `ids`) when checking specific Products including ungrouped ones.",
       input: z.undefined(),
       output: productVersionsOut,
       cache: {

@@ -56,6 +56,7 @@ import {
   reopenNeedsYouQuestion,
   watchNeedsYouQuestions,
 } from "~/domains/needs-you/server/repo/needs-you";
+import { madeProducts } from "~/domains/product/server/repo/repair-products";
 import { outcomeDecision } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { purchaseDigestJsonSql } from "~/domains/purchase/server/repo/purchase-digest-sql";
 import {
@@ -408,17 +409,7 @@ const receiptSchema = z.object({
   /** The Products it made for the page's items, as it left them.
    * `undoRepairWrite` removes those that nobody edited or uses. The links and
    * photos they get later have repair receipts of their own. */
-  madeProducts: z
-    .array(
-      z.object({
-        id: z.string(),
-        shortcode: z.string(),
-        rows: z.array(
-          z.object({ id: z.string(), row: z.record(z.string(), z.json()) }),
-        ),
-      }),
-    )
-    .optional(),
+  madeProducts: madeProducts.optional(),
   /** The order's held copies this write settled, as they stood before it. */
   heldCopies: z
     .array(
@@ -504,7 +495,10 @@ export const undoneMark = (
 });
 
 /** Whether this receipt left {@link undoneMark} on the Purchase. */
-export const receiptUndoneSql = (purchaseId: AnyColumn, receiptRef: SQL) =>
+export const receiptUndoneSql = (
+  purchaseId: AnyColumn | SQL,
+  receiptRef: SQL,
+) =>
   sql<boolean>`EXISTS (SELECT 1 FROM ${decision}
     WHERE ${decision.channel} = ${decisionChannel.enum.assignment} AND ${decision.slot} = ${FIELD}
       AND ${decision.kind} = ${decisionKind.enum.none} AND ${decision.subject} = ${subjectOf("")} || ${purchaseId}::text

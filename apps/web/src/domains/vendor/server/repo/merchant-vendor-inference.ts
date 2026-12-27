@@ -56,21 +56,80 @@ const inferenceFromCandidates = (
 };
 
 /** One confirmed Vendor identifies the label; conflicting history stays unresolved. */
-export const suggestedMerchantVendorCandidatesSql = (keys: SQL): SQL => sql`
+export const suggestedMerchantVendorCandidatesSql = (
+  keysQuery: SQL,
+): SQL => sql`
   SELECT candidates.* FROM (
     SELECT history.*, count(*) OVER (PARTITION BY "merchantKey") AS "candidateCount"
-    FROM (${merchantVendorCandidatesSql(keys)}) history
+    FROM (${merchantVendorCandidatesSql({ kind: "subquery", query: keysQuery })}) history
   ) candidates
   WHERE "candidateCount" = 1`;
 
+type MerchantKeyScope =
+  | { kind: "array"; keys: readonly string[] }
+  | { kind: "subquery"; query: SQL };
+
 /** Shared history query for advisory labels and batched display-image fallbacks. */
-function merchantVendorCandidatesSql(keys?: SQL): SQL {
+function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
   const settlementKinds = sql.join(
     purchaseSettlementKinds.map((kind) => sql`${kind}`),
     sql`, `,
   );
-  return sql`
-    WITH transaction_vendor AS (
+  const keyFilter =
+    scope?.kind === "array"
+      ? sql`AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) = ANY(${textArrayParam(scope.keys)})`
+      : scope?.kind === "subquery"
+        ? sql`AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) = ANY(ARRAY(${scope.query}))`
+        : sql``;
+  // Scoped reads drive each table via `= ANY(ARRAY(...))` bitmap scans so a
+  // hot merchant (or a 200-ref page where `refs` is materialized) never falls
+  // back to nested-looping `FinancialTransactionAllocation` and `Purchase`.
+  const transactionVendorCte = scope
+    ? sql`matched_ft AS MATERIALIZED (
+      SELECT
+        ft.id AS "transactionId",
+        btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) AS "merchantKey",
+        COALESCE(ft."postedDate", ft."transactionDate") AS "seenDate"
+      FROM "FinancialTransaction" ft
+      WHERE ${notDeleted("ft")}
+        AND ft.status <> ${voidTransaction}
+        AND ft."ledgerTransferId" IS NULL
+        AND ft.kind IN (${settlementKinds})
+        AND ft.merchant IS NOT NULL
+        AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) <> ''
+        ${keyFilter}
+    ),
+    matched_allocs AS MATERIALIZED (
+      SELECT DISTINCT fta."transactionId", fta."purchaseId"
+      FROM "FinancialTransactionAllocation" fta
+      WHERE ${notDeleted("fta")}
+        AND fta."confirmsMerchant"
+        AND fta."transactionId" = ANY(ARRAY(SELECT "transactionId" FROM matched_ft))
+    ),
+    matched_purchases AS MATERIALIZED (
+      SELECT p.id, p."vendorId"
+      FROM "Purchase" p
+      WHERE ${notDeleted("p")}
+        AND p.id = ANY(ARRAY(SELECT DISTINCT "purchaseId" FROM matched_allocs))
+    ),
+    transaction_vendor AS (
+      SELECT
+        ft."transactionId",
+        ft."merchantKey",
+        v.id::text AS "vendorId",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        max(ft."seenDate") AS "lastSeenDate"
+      FROM matched_ft ft
+      JOIN matched_allocs fta ON fta."transactionId" = ft."transactionId"
+      JOIN matched_purchases p ON p.id = fta."purchaseId"
+      JOIN "Vendor" v
+        ON v.id = p."vendorId"
+        AND ${notDeleted("v")}
+        AND v.id = ANY(ARRAY(SELECT DISTINCT "vendorId" FROM matched_purchases))
+      GROUP BY ft."transactionId", ft."merchantKey", v.id, v.shortcode, v.name
+    )`
+    : sql`transaction_vendor AS (
       SELECT
         ft.id AS "transactionId",
         btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) AS "merchantKey",
@@ -91,10 +150,11 @@ function merchantVendorCandidatesSql(keys?: SQL): SQL {
         AND ft.kind IN (${settlementKinds})
         AND ft.merchant IS NOT NULL
         AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) <> ''
-        ${keys ? sql`AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) IN (${keys})` : sql``}
       GROUP BY ft.id, btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')), v.id, v.shortcode, v.name
       HAVING bool_or(fta."confirmsMerchant")
-    )
+    )`;
+  return sql`
+    WITH ${transactionVendorCte}
     SELECT
       "merchantKey",
       "vendorId",
@@ -150,9 +210,8 @@ export async function merchantVendorInferences(
   for (const key of merchantKeys) result.set(key, noInference());
   if (merchantKeys.length === 0) return result;
 
-  const keys = sql`SELECT unnest(${textArrayParam(merchantKeys)})`;
   const queried = await unwrapDb(db).execute<CandidateRow>(
-    merchantVendorCandidatesSql(keys),
+    merchantVendorCandidatesSql({ kind: "array", keys: merchantKeys }),
   );
 
   const candidatesByMerchant = new Map<string, MerchantVendorCandidate[]>();

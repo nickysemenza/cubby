@@ -303,17 +303,20 @@ export function ProductGroupSection({
   const groupQuery = useQuery(
     productOperations.group.queryOptions({ id: productId }),
   );
-  const members = groupQuery.data?.members ?? EMPTY_MEMBERS;
+  const groupData =
+    groupQuery.data && "members" in groupQuery.data
+      ? groupQuery.data
+      : undefined;
+  const members = groupData?.members ?? EMPTY_MEMBERS;
   const isEmpty = members.length < 2;
   useSectionEmpty(isEmpty);
 
-  const differingFacts =
-    groupQuery.data?.differingFacts ?? EMPTY_DIFFERING_FACTS;
+  const differingFacts = groupData?.differingFacts ?? EMPTY_DIFFERING_FACTS;
   const factKeys = useMemo(
     () => differingFacts.map((fact) => fact.key),
     [differingFacts],
   );
-  const title = groupQuery.data?.title ?? "Sizes";
+  const title = groupData?.title ?? "Sizes";
   const showUnitPrice = useMemo(
     () => members.some(({ unitPrice }) => unitPrice !== null),
     [members],

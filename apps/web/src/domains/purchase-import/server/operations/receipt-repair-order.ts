@@ -1,5 +1,6 @@
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import type {
+  ProductId,
   PurchaseId,
   PurchaseShortcode,
   VendorId,
@@ -17,6 +18,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { snapshotCreatedProducts } from "~/domains/product/server/repo/repair-products";
 import {
   householdShopRepair,
   householdShopVendorProof,
@@ -315,8 +317,11 @@ export async function numberlessReceiptPurchase(
   mail: RetainedMail,
   receipt: ExtractedOrderCandidate,
   requested?: PurchaseShortcode | null,
+  verifiedShopDay?: string | null,
 ): Promise<PurchaseShortcode | undefined> {
-  const date = receipt.orderedAt && printedOrderDate(receipt.orderedAt);
+  const date = receipt.orderedAt
+    ? printedOrderDate(receipt.orderedAt)
+    : verifiedShopDay;
   if (!date || receipt.printedGrandTotal === null)
     throw receiptRepairRefused(
       "An order without a number needs a printed date and final total.",
@@ -624,7 +629,7 @@ export async function recordReceiptRepair(
       receiptRef: ReceiptRepairUndo["receiptRef"];
       itemCount: number;
     };
-    createdProductCount: number;
+    createdProductIds: readonly ProductId[];
     extractionRevision?: string;
     operationId: string;
     runId: RunId;
@@ -646,7 +651,6 @@ export async function recordReceiptRepair(
     !item ||
     !reached ||
     !observation ||
-    input.createdProductCount ||
     !(
       created ||
       ((reuse?.id === reached.id || bookedFill?.purchaseId === reached.id) &&
@@ -725,6 +729,9 @@ export async function recordReceiptRepair(
       reached.shortcode,
       observation.extraction.candidate?.orderId ?? null,
     ),
+    ...(input.createdProductIds.length && {
+      madeProducts: await snapshotCreatedProducts(db, input.createdProductIds),
+    }),
     emailId: original.emailId,
     observationId: observation.id,
     checksum: candidate.checksum,

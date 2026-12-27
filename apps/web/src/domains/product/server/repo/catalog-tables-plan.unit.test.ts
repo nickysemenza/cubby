@@ -11,7 +11,6 @@ import {
 import {
   batchCategoryProducts,
   enforceGroupTableCohesion,
-  groupDisplayTitle,
   mergeCatalogLayout,
   sampleForLayout,
   type PlannedCatalogTable,
@@ -231,12 +230,6 @@ describe("catalog-tables-plan", () => {
       },
     ]);
     expect(sorted.map((s) => s.size)).toEqual(["1/2 in", "1-1/2 in", "2 in"]);
-    expect(
-      groupDisplayTitle([
-        { name: "Widget Bolt - 1 in" },
-        { name: "Widget Bolt - 2 in" },
-      ]),
-    ).toBe("Widget Bolt");
   });
 
   it("caps layouts at MAX_TABLES (16) and keeps prompt and contract in sync with it", () => {

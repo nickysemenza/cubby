@@ -55,7 +55,9 @@ export const listReadPlan = {
   groupBy: listGroupByDimensionsSchema.optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
-  /** Flat selected pages can skip full-population totals and contributor metrics. */
+  /** Opt-in whole-filtered-set totals (`meta.sums`, `meta.totalLabels`, `meta.incompleteSums`); defaults to false. */
+  includeTotals: z.boolean().optional(),
+  /** Flat selected pages can skip list-level contributor metrics (`evidenceMetrics`). */
   includeSummaries: z.boolean().optional(),
   /** Opt-in: fold matching Product groups into one leader per group (web Products list only). */
   foldGroups: z.boolean().optional(),

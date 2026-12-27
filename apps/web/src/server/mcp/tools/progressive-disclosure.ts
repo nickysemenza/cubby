@@ -204,14 +204,45 @@ function narrowSchemaToEntity(
       };
     }
 
+    // Batch input envelopes (`{ items: [...] }`) wrap an entity-scoped item schema.
+    const itemsProp = props ? resolveDef(props.items, defs) : null;
+    if (itemsProp && isRecord(itemsProp.items)) {
+      const itemNode = resolveDef(itemsProp.items, defs);
+      if (itemNode) {
+        const narrowedItem = narrowNode(itemNode);
+        if (narrowedItem !== itemNode) {
+          return {
+            ...node,
+            properties: {
+              ...props,
+              items: { ...itemsProp, items: narrowedItem },
+            },
+          };
+        }
+      }
+    }
+
+    // Input unions that pair a single form with a batch `{ items: [...] }` form.
+    if (!output && Array.isArray(node.anyOf)) {
+      let changed = false;
+      const nextAnyOf = node.anyOf.map((member: unknown) => {
+        const resolved = resolveDef(member, defs);
+        if (!resolved) return member;
+        const narrowed = narrowNode(resolved);
+        if (narrowed !== resolved) {
+          changed = true;
+          return narrowed;
+        }
+        return member;
+      });
+      if (changed) return { ...node, anyOf: nextAnyOf };
+    }
+
     return node;
   };
 
-  // A full result union can sit beside summary and selected-field projections.
-  // Only specialize the top-level result. Related records keep their own types.
-  const alternatives = schema.anyOf;
-  if (output && Array.isArray(alternatives)) {
-    const variants = alternatives.map((branch) => {
+  const narrowOutputVariants = (branches: unknown[]): unknown[] | null => {
+    const variants = branches.map((branch) => {
       const resolved = resolveDef(branch, defs);
       if (!resolved) return branch;
       return (
@@ -220,22 +251,106 @@ function narrowSchemaToEntity(
         branch
       );
     });
-    if (variants.some((branch, i) => branch !== alternatives[i])) {
-      const projections = variants.map((branch, i) => {
-        if (branch !== alternatives[i]) return branch;
-        const resolved = resolveDef(branch, defs);
-        const props = resolved?.properties;
-        if (
-          !isRecord(props) ||
-          !isRecord(props.entity) ||
-          props.entity.type !== "string"
-        )
-          return branch;
+    if (!variants.some((branch, i) => branch !== branches[i])) return null;
+    return variants.map((branch, i) => {
+      if (branch !== branches[i]) return branch;
+      const resolved = resolveDef(branch, defs);
+      const props = resolved?.properties;
+      if (
+        isRecord(props) &&
+        isRecord(props.entity) &&
+        props.entity.type === "string"
+      ) {
         return {
           ...resolved,
-          properties: { ...props, entity: { ...props.entity, const: entity } },
+          properties: {
+            ...props,
+            entity: { ...props.entity, const: entity },
+          },
         };
-      });
+      }
+      // Batch output envelopes (`{ summary, results: [{ status, item }] }`) carry
+      // the same per-item union inside the succeeded branch's `item` property.
+      const resultsProp = isRecord(props)
+        ? resolveDef(props.results, defs)
+        : null;
+      const resultItems = resultsProp
+        ? resolveDef(resultsProp.items, defs)
+        : null;
+      const resultKey = Array.isArray(resultItems?.anyOf)
+        ? "anyOf"
+        : Array.isArray(resultItems?.oneOf)
+          ? "oneOf"
+          : null;
+      const resultBranches = resultKey ? resultItems?.[resultKey] : null;
+      if (
+        resolved &&
+        isRecord(props) &&
+        resultsProp &&
+        resultItems &&
+        resultKey &&
+        Array.isArray(resultBranches)
+      ) {
+        let changed = false;
+        const nextResults = resultBranches.map((entry) => {
+          const entryObj = resolveDef(entry, defs);
+          const entryProps =
+            entryObj && isRecord(entryObj.properties)
+              ? entryObj.properties
+              : null;
+          const itemSchema = entryProps
+            ? resolveDef(entryProps.item, defs)
+            : null;
+          const itemKey = Array.isArray(itemSchema?.anyOf)
+            ? "anyOf"
+            : Array.isArray(itemSchema?.oneOf)
+              ? "oneOf"
+              : null;
+          const itemBranches = itemKey ? itemSchema?.[itemKey] : null;
+          if (
+            entryObj &&
+            entryProps &&
+            itemSchema &&
+            itemKey &&
+            Array.isArray(itemBranches)
+          ) {
+            const narrowedItemVariants = narrowOutputVariants(itemBranches);
+            if (narrowedItemVariants) {
+              changed = true;
+              return {
+                ...entryObj,
+                properties: {
+                  ...entryProps,
+                  item: { ...itemSchema, [itemKey]: narrowedItemVariants },
+                },
+              };
+            }
+          }
+          return entry;
+        });
+        if (changed) {
+          return {
+            ...resolved,
+            properties: {
+              ...props,
+              results: {
+                ...resultsProp,
+                items: { ...resultItems, [resultKey]: nextResults },
+              },
+            },
+          };
+        }
+      }
+      return branch;
+    });
+  };
+
+  // A full result union can sit beside summary, selected-field, and batch projections.
+  // Only specialize the top-level result. Related records keep their own types.
+  const alternatives = schema.anyOf;
+  if (output && Array.isArray(alternatives)) {
+    const projections = narrowOutputVariants(alternatives);
+    if (projections) {
       return pruneDefs({ ...schema, anyOf: projections });
     }
   }

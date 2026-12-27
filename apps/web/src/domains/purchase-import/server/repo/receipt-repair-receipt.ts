@@ -10,6 +10,7 @@ import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { madeProducts } from "~/domains/product/server/repo/repair-products";
 import { receiptUndoneSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -44,6 +45,7 @@ export const receiptRepairUndo = z.object({
     linkedShopIds: z.array(z.uuid()),
     addedAliasIds: z.array(z.uuid()),
   }),
+  madeProducts: madeProducts.optional(),
   createdAccountId: z.uuid().optional(),
   createdVendorId: z.uuid().optional(),
   graphDigest: z.string(),

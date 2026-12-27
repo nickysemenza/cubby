@@ -45,6 +45,8 @@ interface UseInfiniteTableListOptions<
   foldGroups?: boolean;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
+  /** Request whole-filtered-set totals on page 0 only (default: true). */
+  includeTotals?: boolean;
   /** Request page size 0: the counts and group summaries without rows (Pivot). */
   summaryOnly?: boolean;
 }
@@ -138,6 +140,7 @@ function useInfiniteTableListPlan<
   foldGroups,
   resultMembership,
   includeCount = false,
+  includeTotals = true,
   summaryOnly = false,
 }: UseInfiniteTableListOptions<TFilters, TData, TPage>) {
   const { filters, sortParams, pagination, queryParams } =
@@ -160,6 +163,7 @@ function useInfiniteTableListPlan<
           filters,
         };
       if (includeCount !== undefined) params.includeCount = includeCount;
+      params.includeTotals = includeTotals && pageIndex === 0;
       if (queryParams.sort !== undefined) params.sort = sortParams;
       if (groupBy) params.groupBy = groupBy;
       if (nesting) params.nesting = nesting;
@@ -171,6 +175,7 @@ function useInfiniteTableListPlan<
     [
       filters,
       includeCount,
+      includeTotals,
       groupBy,
       nesting,
       foldGroups,
@@ -188,6 +193,7 @@ function useInfiniteTableListPlan<
         pagination: { pageIndex, pageSize: 100 },
         foldGroupLeaderId: leaderId,
         includeCount: true,
+        includeTotals: false,
       });
     },
     [pageInputFor, queryOptions],
@@ -207,6 +213,7 @@ function useInfiniteTableListPlan<
           : {}),
         nesting: scope,
         includeCount: true,
+        includeTotals: false,
       });
     },
     [pageInputFor, queryOptions],
@@ -267,6 +274,7 @@ export function useInfiniteTableList<
   foldGroups,
   resultMembership,
   includeCount = false,
+  includeTotals = true,
   summaryOnly,
 }: UseInfiniteTableListOptions<
   TFilters,
@@ -290,6 +298,7 @@ export function useInfiniteTableList<
     foldGroups,
     resultMembership,
     includeCount,
+    includeTotals,
     summaryOnly,
   });
 
@@ -339,10 +348,25 @@ export function useInfiniteTableList<
     [infiniteData],
   );
 
-  // Every page carries the same full-set aggregates; the latest page's are
-  // the freshest after mutations invalidate/refetch.
+  // Page 0 asks for whole-set totals while later pages omit them; keep the
+  // latest page that carried each aggregate so scrolling preserves the footer
+  // and a refresh or filter change replaces it from the new page 0.
+  const latestMetaValue = <T>(
+    pick: (meta: TPage["meta"]) => T | undefined,
+  ): T | undefined => {
+    const pages = infiniteData?.pages;
+    if (!pages) return undefined;
+    for (let index = pages.length - 1; index >= 0; index -= 1) {
+      const value = pick(pages[index]!.meta);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  };
   const totalCount = infiniteData?.pages[0]?.meta?.totalCount;
-  const lastMeta = infiniteData?.pages.at(-1)?.meta;
+  const sums = latestMetaValue((meta) => meta.sums);
+  const totalLabels = latestMetaValue((meta) => meta.totalLabels);
+  const metrics = latestMetaValue((meta) => meta.metrics);
+  const unresolvedCount = latestMetaValue((meta) => meta.unresolvedCount);
   const groups = infiniteData?.pages[0]?.meta?.groups;
   const margins = infiniteData?.pages[0]?.meta?.margins;
   const memberships = useMemo(() => {
@@ -493,10 +517,10 @@ export function useInfiniteTableList<
     totalCount,
     // Rows and aggregates come from the same query scope. A new scope has no
     // totals until its first page arrives; a same-key refresh retains both.
-    sums: lastMeta?.sums,
-    totalLabels: lastMeta?.totalLabels,
-    metrics: lastMeta?.metrics,
-    unresolvedCount: lastMeta?.unresolvedCount,
+    sums,
+    totalLabels,
+    metrics,
+    unresolvedCount,
     groups,
     margins,
     memberships,

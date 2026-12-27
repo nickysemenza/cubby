@@ -875,6 +875,26 @@ describe("a confirmation's layout", () => {
       { amount: 10, lineKind: "principal" },
     ]);
 
+  it("allows a cited preorder title with full payment and still refuses a balance", () => {
+    const item = "Pre-Order: The Sample Spring Journal";
+    const quote = `${item}\n28 Edition × 1\n\n$30.00`;
+    const text = [
+      quote,
+      "Shipping\n$10.00",
+      TOTAL,
+      `${VISA_LINE} — $40.00`,
+    ].join("\n");
+    const lines = [
+      { amount: 30, lineKind: "principal" },
+      { amount: 10, lineKind: "shipping" },
+    ] as const;
+    expect(statesTotal(text, 40, lines)).toBe(false);
+    expect(statesTotal(text, 40, lines, [quote])).toBe(true);
+    expect(
+      statesTotal(`${text}\nRemaining balance $10.00`, 40, lines, [quote]),
+    ).toBe(false);
+  });
+
   it.each([
     [
       "one card after a summary",

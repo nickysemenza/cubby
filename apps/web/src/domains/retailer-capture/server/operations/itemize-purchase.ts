@@ -26,6 +26,7 @@ import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
+import { readMadeProducts } from "~/domains/product/server/repo/repair-products";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -167,7 +168,6 @@ import {
   resolveEvidenceBindings,
   titlesMatch,
 } from "./clip-handler";
-import { readMadeProducts } from "./link-products";
 import { openBooking, type BookingAuthority } from "./open-booking";
 import {
   admittedByMail,

@@ -1,0 +1,325 @@
+import {
+  productGroupOut,
+  productGroupsOut,
+} from "@cubby/schemas/product-group";
+import { eq, sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
+
+import {
+  readProductGroup,
+  readProductGroups,
+} from "~/domains/product/server/repo/product-group-read";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
+import { getDb } from "~/server/db/helpers/core";
+import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { product, productCatalogEntry, vendor } from "~/server/db/schema";
+import {
+  insertManyWithShortcode,
+  insertWithShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-utils";
+import { createMcpServer } from "~/server/mcp/server";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
+
+function measureQueries<T>(fn: () => Promise<T>) {
+  let queryCount = 0;
+  return withDatabaseOperationMetrics(async (metrics) => {
+    const value = await fn();
+    queryCount = metrics.queryCount;
+    return value;
+  }).then((value) => ({ value, queryCount }));
+}
+
+function collectPlanNodes(
+  plan: unknown,
+  nodes: Record<string, unknown>[] = [],
+) {
+  if (!plan || typeof plan !== "object") return nodes;
+  const obj = plan as Record<string, unknown>;
+  nodes.push(obj);
+  if (Array.isArray(obj.Plans)) {
+    for (const child of obj.Plans) collectPlanNodes(child, nodes);
+  }
+  return nodes;
+}
+
+describe("product.group multi-id read and Vendor key lookup", () => {
+  const ctx = withTestDb();
+
+  const callProductGroup = async (
+    input: { id: string } | { ids: string[] },
+  ) => {
+    const res = await callMcpTool(
+      createMcpServer(),
+      "product_enrichment_read",
+      { action: "group", input },
+      { db: ctx.db, actorContext: ctx.actor },
+    );
+    expect(res.isError).not.toBe(true);
+    return res.structuredContent;
+  };
+
+  it("returns identical results for multi-id product.group vs single calls, including ungrouped and duplicates", async () => {
+    const brandA = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Mills",
+    });
+    const [existingGeneric] = await getDb(ctx.db)
+      .select({ id: vendor.id })
+      .from(vendor)
+      .where(eq(vendor.systemKey, "generic-unbranded"))
+      .limit(1);
+    const genericBrand =
+      existingGeneric ??
+      (await insertWithShortcode(ctx.db, "vendor", {
+        name: "Generic / Unbranded",
+        systemKey: "generic-unbranded",
+      }));
+
+    const oil8 = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Sesame Oil 8 oz",
+      brandId: brandA.id,
+      size: "8 oz",
+    });
+    const oil16 = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Sesame Oil 16 oz",
+      brandId: brandA.id,
+      size: "16 oz",
+    });
+    const soloWithEntry = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Solo Salt",
+      brandId: brandA.id,
+    });
+    const ungroupedNoEntry = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Plain Bowl",
+      brandId: brandA.id,
+    });
+    const genericItemA = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Generic Cord 3 ft",
+      brandId: genericBrand.id,
+    });
+    const genericItemB = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Generic Cord 6 ft",
+      brandId: genericBrand.id,
+    });
+
+    const oilGroupKey = crypto.randomUUID();
+    const soloGroupKey = crypto.randomUUID();
+    const genericGroupKey = crypto.randomUUID();
+
+    await getDb(ctx.db)
+      .insert(productCatalogEntry)
+      .values([
+        {
+          productId: oil8.id,
+          groupKey: oilGroupKey,
+          facts: { amount: { value: "8 oz", from: "size" } },
+          factsHash: "h1",
+        },
+        {
+          productId: oil16.id,
+          groupKey: oilGroupKey,
+          facts: { amount: { value: "16 oz", from: "size" } },
+          factsHash: "h2",
+        },
+        {
+          productId: soloWithEntry.id,
+          groupKey: soloGroupKey,
+          facts: {},
+          factsHash: "h3",
+        },
+        {
+          productId: genericItemA.id,
+          groupKey: genericGroupKey,
+          facts: { size: { value: "3 ft", from: "name" } },
+          factsHash: "h4",
+        },
+        {
+          productId: genericItemB.id,
+          groupKey: genericGroupKey,
+          facts: { size: { value: "6 ft", from: "name" } },
+          factsHash: "h5",
+        },
+      ]);
+
+    const targets = [
+      oil8,
+      ungroupedNoEntry,
+      oil16,
+      soloWithEntry,
+      genericItemA,
+      oil8, // duplicate
+    ];
+
+    const multi = productGroupsOut.parse(
+      await callProductGroup({
+        ids: targets.map((p) => p.shortcode),
+      }),
+    );
+
+    const singles = [];
+    for (const target of targets) {
+      singles.push(
+        productGroupOut.parse(await callProductGroup({ id: target.shortcode })),
+      );
+    }
+
+    expect(multi.results).toEqual(singles);
+    expect(multi.results[0]?.members.map((m) => m.id)).toEqual([
+      oil8.shortcode,
+      oil16.shortcode,
+    ]);
+    expect(multi.results[1]?.members).toEqual([]);
+    expect(multi.results[3]?.members).toEqual([]);
+    expect(multi.results[4]?.members).toEqual([]);
+    expect(multi.results[5]).toEqual(multi.results[0]);
+  });
+
+  it("loads 25 products in constant queries (both ungrouped and mixed) and avoids scanning Vendor", async () => {
+    // Seed enough synthetic vendors with realistic row width (~50 heap pages)
+    // so PostgreSQL's cost model genuinely chooses an index lookup over a Seq Scan.
+    const vendorPadding = "synthetic vendor notes ".repeat(80);
+    const vendors = await insertManyWithShortcode(
+      ctx.db,
+      "vendor",
+      Array.from({ length: 200 }, (_, i) => ({
+        name: `Synthetic Vendor ${String(i + 1).padStart(3, "0")}`,
+        notes: vendorPadding,
+      })),
+    );
+    const mainBrand = vendors[0]!;
+    const products = await insertManyWithShortcode(
+      ctx.db,
+      "product",
+      Array.from({ length: 25 }, (_, i) => ({
+        name: `Synthetic Pantry Goods ${String(i + 1).padStart(2, "0")}`,
+        brandId: mainBrand.id,
+        size: `${i + 1} oz`,
+      })),
+    );
+    await getDb(ctx.db).execute(
+      sql`ANALYZE "Vendor", "Product", "ProductCatalogEntry"`,
+    );
+
+    const allCodes = products.map((p) => p.shortcode);
+    const allIds = products.map((p) => p.id);
+
+    // 1) All 25 ungrouped: 25 single MCP calls vs 1 multi-id MCP call (and direct repo check).
+    const repoUngrouped25 = await measureQueries(() =>
+      readProductGroups(ctx.db, allIds),
+    );
+    expect(repoUngrouped25.queryCount).toBe(1);
+
+    const singles25Ungrouped = await measureQueries(async () => {
+      for (const id of allCodes) {
+        await callProductGroup({ id });
+      }
+    });
+    const batch25Ungrouped = await measureQueries(() =>
+      callProductGroup({ ids: allCodes }),
+    );
+    const batch5Ungrouped = await measureQueries(() =>
+      callProductGroup({ ids: allCodes.slice(0, 5) }),
+    );
+    expect(batch25Ungrouped.queryCount).toBe(batch5Ungrouped.queryCount);
+    expect(batch25Ungrouped.queryCount).toBeLessThan(
+      singles25Ungrouped.queryCount / 10,
+    );
+
+    // 2) Put 4 of the 25 into 2 groups, keep 21 ungrouped.
+    const g1 = crypto.randomUUID();
+    const g2 = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(productCatalogEntry)
+      .values([
+        {
+          productId: products[0]!.id,
+          groupKey: g1,
+          facts: { amount: { value: "1 oz", from: "size" } },
+          factsHash: "g1a",
+        },
+        {
+          productId: products[1]!.id,
+          groupKey: g1,
+          facts: { amount: { value: "2 oz", from: "size" } },
+          factsHash: "g1b",
+        },
+        {
+          productId: products[2]!.id,
+          groupKey: g2,
+          facts: { amount: { value: "3 oz", from: "size" } },
+          factsHash: "g2a",
+        },
+        {
+          productId: products[3]!.id,
+          groupKey: g2,
+          facts: { amount: { value: "4 oz", from: "size" } },
+          factsHash: "g2b",
+        },
+      ]);
+
+    const singles25Mixed = await measureQueries(async () => {
+      const out = [];
+      for (const id of allCodes) {
+        out.push(await callProductGroup({ id }));
+      }
+      return out;
+    });
+    const batch25Mixed = await measureQueries(() =>
+      callProductGroup({ ids: allCodes }),
+    );
+    expect(productGroupsOut.parse(batch25Mixed.value).results).toEqual(
+      singles25Mixed.value,
+    );
+    expect(batch25Mixed.queryCount).toBeLessThan(singles25Mixed.queryCount / 5);
+
+    // Verify repo-level readProductGroups(5) === readProductGroups(25) query count when both touch groups.
+    const repo5 = await measureQueries(() =>
+      readProductGroups(ctx.db, allIds.slice(0, 5)),
+    );
+    const repo25 = await measureQueries(() =>
+      readProductGroups(ctx.db, allIds),
+    );
+    expect(repo25.queryCount).toBe(repo5.queryCount);
+
+    // 3) Verify EXPLAIN plan looks up Vendor by primary key (never Seq Scan on "Vendor").
+    const explainRes = await getDb(ctx.db).execute<Record<string, unknown>>(sql`
+      EXPLAIN (FORMAT JSON)
+      SELECT own.id, own.shortcode, own.name, own.size, own.color,
+        own."brandId",
+        coalesce(held.facts, '{}'::jsonb) AS facts,
+        CASE WHEN brand.id IS NOT NULL THEN held."groupKey" ELSE NULL END AS "groupKey"
+      FROM "Product" own
+      LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
+      LEFT JOIN LATERAL (
+        SELECT v.id
+        FROM "Vendor" v
+        WHERE v.id = own."brandId" AND ${namesMakerSql("v")}
+        LIMIT 1
+      ) brand ON held."groupKey" IS NOT NULL AND own."brandId" IS NOT NULL
+      WHERE own.id = ANY(${uuidArrayParam([products[0]!.id])}) AND ${notDeleted("own")}
+    `);
+    const planJson = z
+      .array(z.object({ Plan: z.unknown() }))
+      .parse(explainRes.rows[0]?.["QUERY PLAN"]);
+    const nodes = collectPlanNodes(planJson[0]?.Plan);
+    const vendorNodes = nodes.filter(
+      (node) => node["Relation Name"] === "Vendor",
+    );
+    expect(vendorNodes.length).toBeGreaterThan(0);
+    for (const node of vendorNodes) {
+      expect(node["Node Type"]).toMatch(/Index/);
+      expect(String(node["Index Cond"] ?? "")).toContain("id =");
+    }
+
+    // Confirm single readProductGroup still works for a deleted product (throws PRODUCT_NOT_FOUND).
+    await getDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(sql`id = ${products[24]!.id}::uuid`);
+    await expect(readProductGroup(ctx.db, products[24]!.id)).rejects.toThrow(
+      "Product not found",
+    );
+  });
+});

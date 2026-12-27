@@ -2,18 +2,27 @@ import { vendorOut } from "@cubby/schemas/entities/vendor";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { drizzle, type NodePgClient } from "drizzle-orm/node-postgres";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { setInventoryOwnership } from "~/domains/inventory/server/repo/ownership-mutations";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  createDatabase,
+  resolveDatabaseRuntime,
+} from "~/server/db/database-runtime";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createLocationFixture,
@@ -21,6 +30,7 @@ import {
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   buildKernelContext,
@@ -243,8 +253,21 @@ describe("complete list composition", () => {
     const uncounted = {
       filters: {},
       includeCount: false,
+      includeTotals: true,
       pagination: { pageIndex: 0, pageSize: 1 },
     };
+    const withoutTotals = await operation.listFields(
+      context,
+      {
+        filters: {},
+        includeCount: false,
+        pagination: { pageIndex: 0, pageSize: 1 },
+      },
+      ["id", "name"],
+    );
+    expect(withoutTotals.meta.sums).toBeUndefined();
+    expect(withoutTotals.meta.totalLabels).toBeUndefined();
+    expect(withoutTotals.meta.incompleteSums).toBeUndefined();
     const partial = await operation.listFields(context, uncounted, [
       "id",
       "name",
@@ -278,6 +301,7 @@ describe("complete list composition", () => {
     expect(unresolved.meta.sums).toEqual({});
     const search = {
       pagination: uncounted.pagination,
+      includeTotals: true,
       filters: { ...views[0]?.filters, searchQuery: "calibratedvoltmeter" },
     };
     const pendingSearch = await operation.listFields(context, search, [
@@ -352,4 +376,116 @@ describe("complete list composition", () => {
       expect(row).toHaveProperty("fields.quantityVariance.result.kind");
     }
   }, 60_000);
+
+  it("skips totals on a second web HTTP page while preserving legacy Apple totals across pages", async () => {
+    const first = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic HTTP Vendor A",
+    });
+    const second = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic HTTP Vendor B",
+    });
+    const executedSql: string[] = [];
+    const logger = {
+      logQuery(query: string) {
+        executedSql.push(query);
+      },
+    };
+    const baseRuntime = resolveDatabaseRuntime(ctx.db);
+    const pgClientOf = (client: typeof baseRuntime.client) =>
+      // SAFETY: `withTestDb` backs `DatabaseRuntime` with `drizzle-orm/node-postgres`.
+      (client as unknown as { $client: NodePgClient }).$client;
+    const loggedClient = drizzle({
+      client: pgClientOf(baseRuntime.client),
+      logger,
+    });
+    const loggedDb = createDatabase(() => ({
+      client: loggedClient,
+      withConnection: (fn) =>
+        baseRuntime.withConnection((conn) =>
+          fn(drizzle({ client: pgClientOf(conn), logger })),
+        ),
+    }));
+    const apiContext = requireActor(
+      createTestRequestContext(loggedDb, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(apiContext, { channel: "cli", credential: "api-key" }),
+    });
+    const pageMetaSchema = z.object({
+      meta: z.object({
+        sums: z.record(z.string(), z.number()).optional(),
+        totalLabels: z.record(z.string(), z.string()).optional(),
+      }),
+    });
+    const postList = async (input: Record<string, unknown>) => {
+      const response = await handleOperationRequest(
+        new Request("https://cubby.example/api/operations/entity.list", {
+          method: "POST",
+          body: JSON.stringify({ operation: "entity.list", input }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://cubby.example",
+          },
+        }),
+      );
+      expect(response.status).toBe(200);
+      const { data } = z
+        .object({ data: z.unknown() })
+        .parse(await response.json());
+      return pageMetaSchema.parse(data);
+    };
+    const baseInput = {
+      entity: "vendor",
+      filters: { ids: [first.shortcode, second.shortcode] },
+      sort: [{ orderBy: "name", direction: "asc" }],
+      includeCount: true,
+    };
+
+    const totalsQueries = () =>
+      executedSql.filter((text) => text.includes("total_rollup_"));
+
+    // Web page 0 asks for totals; web page 1 explicitly passes includeTotals: false and runs no totals query.
+    const webPage0 = await postList({
+      ...baseInput,
+      fields: ["id", "name"],
+      pagination: { pageIndex: 0, pageSize: 1 },
+      includeTotals: true,
+    });
+    expect(totalsQueries()).toHaveLength(1);
+    expect(totalsQueries()[0]).toContain("total_rollup_0");
+    executedSql.length = 0;
+
+    const webPage1 = await postList({
+      ...baseInput,
+      fields: ["id", "name"],
+      pagination: { pageIndex: 1, pageSize: 1 },
+      includeTotals: false,
+    });
+    expect(totalsQueries()).toHaveLength(0);
+    expect(webPage0.meta.sums).toEqual({ spend: 0, purchaseCount: 0 });
+    expect(webPage0.meta.totalLabels).toEqual({
+      spend: "$0",
+      purchaseCount: "0",
+    });
+    expect(webPage1.meta.sums).toBeUndefined();
+    expect(webPage1.meta.totalLabels).toBeUndefined();
+
+    // Already-installed Apple app omits `fields` and `includeTotals`, and keeps totals on both page 0 and page 1.
+    for (const pageIndex of [0, 1]) {
+      executedSql.length = 0;
+      const legacy = await postList({
+        ...baseInput,
+        pagination: { pageIndex, pageSize: 1 },
+      });
+      expect(totalsQueries()).toHaveLength(1);
+      expect(legacy.meta.sums).toEqual({ spend: 0, purchaseCount: 0 });
+      expect(legacy.meta.totalLabels).toEqual({
+        spend: "$0",
+        purchaseCount: "0",
+      });
+    }
+  });
 });

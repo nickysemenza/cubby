@@ -16,6 +16,7 @@ import {
 
 const {
   pollDueTrackingLinks,
+  flagExpensiveQueries,
   rebuildSnapshotPage,
   sweepDerivedTargetPage,
   latestSweepMarker,
@@ -24,6 +25,7 @@ const {
   compactEntityKindCounts,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
+  flagExpensiveQueries: vi.fn(async () => {}),
   rebuildSnapshotPage: vi.fn(async (): Promise<DirectPageResult> => ({
     cursor: { pages: 1 },
     done: false,
@@ -52,6 +54,10 @@ const {
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports each job directly; the spies prove bounds and multi-page looping.
 vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
   pollDueTrackingLinks,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 invokes the pg_stat_statements check inside tracking-link-poll.
+vi.mock("~/server/observability/expensive-queries", () => ({
+  flagExpensiveQueries,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports the rebuild directly; the stub drives multi-page continuation.
 vi.mock("~/server/generic/derived/service/rebuild", () => ({
@@ -163,6 +169,36 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
     limit: 6,
     budgetMs: 90_000,
   });
+  expect(flagExpensiveQueries).toHaveBeenCalledExactlyOnceWith(db);
+  expect(recordJobOutcome).toHaveBeenCalledExactlyOnceWith(
+    "tracking-link-poll",
+    expect.objectContaining({ status: "ok" }),
+    undefined,
+  );
+});
+
+it("does not fail tracking-link-poll when the expensive query check rejects", async () => {
+  flagExpensiveQueries.mockRejectedValueOnce(
+    new Error("Synthetic pg_stat_statements failure"),
+  );
+  const message = backgroundJobMessageSchema.parse({
+    version: 4,
+    kind: "scheduled_job",
+    jobKey: "tracking-link-poll",
+  });
+  const db = mockWhereDatabase();
+  const recordJobOutcome = vi.fn(async () => {});
+  const env = fromPartial<Env>({
+    CRON_GATE: {
+      idFromName: () => fromPartial({}),
+      get: () => fromPartial({ recordJobOutcome }),
+    },
+  });
+
+  await withCfEnv(env, () => executeBackgroundJobV4(db, message));
+
+  expect(pollDueTrackingLinks).toHaveBeenCalledOnce();
+  expect(flagExpensiveQueries).toHaveBeenCalledOnce();
   expect(recordJobOutcome).toHaveBeenCalledExactlyOnceWith(
     "tracking-link-poll",
     expect.objectContaining({ status: "ok" }),

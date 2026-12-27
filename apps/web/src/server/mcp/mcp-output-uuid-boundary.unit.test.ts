@@ -33,6 +33,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // write handle. See `productUnitMappingMcpEntityOut` in @cubby/schemas.
   "entity_read.item.product[].unitMappings[].id",
   "entity_read.item.unitMappings[].id",
+  "entity_read.results[].item.item.product[].unitMappings[].id",
+  "entity_read.results[].item.item.unitMappings[].id",
   "product_enrichment.results[].item.unitMappings[].id",
   "entity_read.items[].product[].unitMappings[].id",
   "entity_read.items[].productSummaries[].unitMappings[].id",
@@ -45,6 +47,7 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // and in-place section updates take these child-row ids.
   "nutrition_read.recipes[].usages[].lineId",
   "entity_read.item.sections[].ingredients[].options[].id",
+  "entity_read.results[].item.item.sections[].ingredients[].options[].id",
   // MealRecipe and MealFoodEntry have no shortcodes. nutrition.plan_recipe and
   // nutrition.save_food expose the child-row handles that update/remove take.
   "nutrition.recipes[].id",
@@ -57,6 +60,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // Meal reads return the same handles, only on the meal's own rows.
   "entity_read.item.recipes[].id",
   "entity_read.item.foodEntries[].id",
+  "entity_read.results[].item.item.recipes[].id",
+  "entity_read.results[].item.item.foodEntries[].id",
   "entity_read.items[].recipes[].id",
   "entity_read.items[].foodEntries[].id",
   // One diary row: a food entry's id, or a portion's recipe occurrence.
@@ -127,6 +132,7 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // take these exact child-row UUID handles.
   "entity_read.item.sets[].id",
   "entity_read.items[].sets[].id",
+  "entity_read.results[].item.item.sets[].id",
   "outing.outing.sets[].id",
   "outing.setId",
   "outing_read.sets[].setId",

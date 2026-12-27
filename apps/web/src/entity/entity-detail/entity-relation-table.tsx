@@ -489,6 +489,7 @@ function StreamedEntityRelationTable(props: EntityRelationTableProps) {
         parseEntityListInput(plan.target, {
           entity: plan.target,
           includeCount: true,
+          includeTotals: true,
           fields: projection(queryClient, plan.target, listReadVisibility({})),
           filters: {
             ...buildFiltersFromManifest(

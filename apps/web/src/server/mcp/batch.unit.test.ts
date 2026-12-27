@@ -7,13 +7,15 @@ import { z } from "zod";
 import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
 import { createDatabase } from "~/server/db/database-runtime";
 import { withErrorReporting } from "~/server/errors/report-error";
+import { MCP_TOOL_DEADLINE_MS } from "~/server/http/authenticate";
+import { bindMemberPiPrincipal } from "~/server/mcp/member-pi-gate";
 
 import {
   callMcpTool,
   mcpTestPrincipal,
   registerTestTool,
 } from "../testing/mcp-test-utils";
-import { runMcpBatch } from "./batch";
+import { MCP_BATCH_MAX_BYTES, runMcpBatch } from "./batch";
 import { createMcpServer } from "./server";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 
@@ -489,5 +491,157 @@ describe("MCP batch actions", () => {
         { index: 2, status: "succeeded", reference: "ccc" },
       ],
     );
+  });
+
+  it("caps read batch output size and marks trailing items not_started", async () => {
+    const bigPayload = z.object({ id: z.string(), body: z.string() });
+    const items = Array.from({ length: 6 }, (_, index) => ({
+      id: `item-${index}`,
+    }));
+    const output = await runMcpBatch(
+      {
+        name: "entity_read.get",
+        key: "items",
+        itemInput: z.object({ id: z.string() }),
+        itemOutput: bigPayload,
+        reference: (item) => item.id,
+        mutation: false,
+        maxOutputBytes: 1_200,
+        runMany: async (batch) =>
+          batch.map((item) => ({
+            ok: true as const,
+            produced: { id: item.id, body: "x".repeat(350) },
+          })),
+        run: async (item) => ({ id: item.id, body: "x".repeat(350) }),
+      },
+      { items, resultDetail: "full", execution: undefined },
+      mcpTestPrincipal({}),
+    );
+
+    expect(MCP_BATCH_MAX_BYTES).toBe(100_000);
+    expect(
+      Buffer.byteLength(JSON.stringify(output), "utf8"),
+    ).toBeLessThanOrEqual(1_200);
+    expect(output.summary.succeeded).toBeGreaterThanOrEqual(1);
+    expect(output.summary.succeeded).toBeLessThan(items.length);
+    expect(output.summary.notStarted).toBe(
+      items.length - output.summary.succeeded,
+    );
+    expect(output.results[0]?.status).toBe("succeeded");
+    expect(output.results.at(-1)?.status).toBe("not_started");
+  });
+
+  it("skips runMany for delegated and Member Pi principals on read batches", async () => {
+    const runMany = vi.fn(async () => null);
+    const run = vi.fn(async (item: { id: string }) => ({
+      id: item.id,
+      value: item.id.length,
+    }));
+    const config = {
+      name: "entity_read.get",
+      key: "items",
+      itemInput: z.object({ id: z.string() }),
+      itemOutput: itemOutputSchema,
+      reference: (item: z.output<typeof itemOutputSchema>) => item.id,
+      mutation: false,
+      runMany,
+      run,
+    };
+    const items = [{ id: "aa" }, { id: "bbb" }];
+
+    const delegatedPrincipal = {
+      ...mcpTestPrincipal({}),
+      delegation: {
+        grantId: "grant-1",
+        runId: "00000000-0000-0000-0000-000000000001",
+      },
+    };
+    const delegatedOut = await runMcpBatch(
+      config,
+      { items, resultDetail: "full", execution: undefined },
+      delegatedPrincipal,
+    );
+    expect(runMany).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(delegatedOut.summary).toEqual({
+      requested: 2,
+      succeeded: 2,
+      failed: 0,
+    });
+
+    run.mockClear();
+    const memberPiPrincipal = bindMemberPiPrincipal(mcpTestPrincipal({}), {
+      run: "RUN-ABCD",
+      leased: new Set(),
+      stillLeased: async () => true,
+      tainted: async () => false,
+      stage: async () => {
+        throw new Error("unused");
+      },
+      snapshot: async () => null,
+      recordAuto: async () => "chg",
+      failAuto: async () => {},
+    });
+    await runMcpBatch(
+      config,
+      { items, resultDetail: "full", execution: undefined },
+      memberPiPrincipal,
+    );
+    expect(runMany).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops starting items when batch budget expires", async () => {
+    const now = vi.spyOn(Date, "now");
+    let current = 1_000_000;
+    now.mockImplementation(() => current);
+    try {
+      const seen: number[] = [];
+      const output = await runMcpBatch(
+        {
+          name: "entity_read.get",
+          key: "items",
+          itemInput: z.object({ id: z.string() }),
+          itemOutput: itemOutputSchema,
+          reference: (item) => item.id,
+          mutation: false,
+          runMany: async (items, context) => {
+            const out = items.map(() => undefined) as Array<
+              { ok: true; produced: unknown } | undefined
+            >;
+            // Group 0 runs inside budget, then clock jumps past the read deadline margin.
+            const deadline = current + MCP_TOOL_DEADLINE_MS.read;
+            if (context.hasBudget?.() ?? true) {
+              out[0] = { ok: true, produced: { id: items[0]!.id, value: 1 } };
+              current = deadline - 1_000;
+            }
+            if (context.hasBudget?.() ?? true) {
+              out[1] = { ok: true, produced: { id: items[1]!.id, value: 2 } };
+            }
+            return out;
+          },
+          run: async (item, _principal, _detail, index) => {
+            seen.push(index);
+            return { id: item.id, value: index };
+          },
+        },
+        {
+          items: [{ id: "first" }, { id: "second" }],
+          resultDetail: "full",
+          execution: undefined,
+        },
+        mcpTestPrincipal({}),
+      );
+      expect(seen).toEqual([]);
+      expect(output.summary).toEqual({
+        requested: 2,
+        succeeded: 1,
+        failed: 0,
+        notStarted: 1,
+      });
+      expect(output.results[1]).toEqual({ index: 1, status: "not_started" });
+    } finally {
+      now.mockRestore();
+    }
   });
 });

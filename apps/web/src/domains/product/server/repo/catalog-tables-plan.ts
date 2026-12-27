@@ -269,24 +269,3 @@ export function enforceGroupTableCohesion<T extends FactColumns & Groupable>(
     };
   });
 }
-
-export function groupDisplayTitle(
-  members: readonly { name: string }[],
-): string {
-  if (!members.length) return "";
-  const lists = members.map((m) => m.name.trim().split(/\s+/u));
-  let len = 0;
-  while (
-    len < lists[0]!.length &&
-    lists.every((t) => t[len]?.toLowerCase() === lists[0]![len]!.toLowerCase())
-  )
-    len += 1;
-  const common = lists[0]!
-    .slice(0, len)
-    .join(" ")
-    .replace(/[\s,/\-–—:;(]+$/u, "")
-    .trim();
-  return common.length >= 2
-    ? common
-    : [...members].sort((a, b) => a.name.length - b.name.length)[0]!.name;
-}

@@ -116,12 +116,14 @@ const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
  * active member hold on the Expense's `productId`. A member's own `unresolved`
  * is never revisited.
  *
- * Drives from the tiny set of `Decision` subjects that actually have a
- * system/agent `unresolved` line decision (resolving `purchaseEvent:<key>` via
- * the GIN-indexed `SourceOrderObservation.factKeys` and `purchase:<uuid>` via
- * `purchaseId`/`Entity.mergedIntoId`/reimports) instead of scanning every
- * unlinked Expense Purchase in the household. When `keys` are given (the
- * in-lock re-read), restricts directly by `SourceOrderObservation.id`.
+ * Drives from `"DecisionCurrentState"` (the trigger-maintained latest state
+ * per `(subject, channel, slot)`) filtered to `purchase` and `purchaseEvent`
+ * subjects with a current system/agent `unresolved` `line:%` decision, instead
+ * of sequentially scanning the full append-only `"Decision"` log. Resolves
+ * `purchaseEvent:<key>` via the GIN-indexed `SourceOrderObservation.factKeys`
+ * and `purchase:<uuid>` via `purchaseId`/`Entity.mergedIntoId`/reimports. When
+ * `keys` are given (the in-lock re-read), restricts directly by
+ * `SourceOrderObservation.id`.
  */
 function eligibleUnboundLinesQuery(
   window: { after: LineKey | null } | { keys: readonly LineKey[] },
@@ -132,43 +134,48 @@ function eligibleUnboundLinesQuery(
         sql`observation.id = ANY(${uuidArrayParam([...new Set(window.keys.map((key) => key.sourceOrderId))])})`,
       )
     : acceptedOrderLinesForObservationsSql(
-        sql`observation.id IN (SELECT id FROM candidate_observations)`,
+        sql`observation.id = ANY(ARRAY(SELECT id FROM candidate_observations))`,
       );
   const unresolvedKind: z.infer<typeof preparedProductResolution>["kind"] =
     "unresolved";
   const cte = isKeyed
     ? sql``
     : sql`WITH unresolved_subjects AS MATERIALIZED (
-      SELECT DISTINCT d.subject
-      FROM "Decision" d
-      WHERE d.channel = ${"assignment"}
+      SELECT DISTINCT d.subject, d."subjectType", d."subjectKey"
+      FROM "DecisionCurrentState" d
+      WHERE d."subjectType" IN (${"purchase"}, ${"purchaseEvent"})
+        AND d.channel = ${"assignment"}
         AND d."actorKind" IN (${"system"}, ${"agent"})
         AND d.kind = ${"set"}
         AND d.field LIKE 'line:%'
         AND d.value->>'kind' = ${unresolvedKind}
     ),
     unresolved_purchases AS MATERIALIZED (
-      SELECT substr(s.subject, 10)::uuid AS id
+      SELECT s."subjectKey"::uuid AS id
       FROM unresolved_subjects s
-      WHERE s.subject ~ '^purchase:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      WHERE s."subjectType" = ${"purchase"}
+        AND s."subjectKey" ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     ),
     candidate_observations AS MATERIALIZED (
       SELECT o.id
       FROM "SourceOrderObservation" o
       WHERE o."factKeys" && ARRAY(
-        SELECT substr(s.subject, 15)
+        SELECT s."subjectKey"
         FROM unresolved_subjects s
-        WHERE starts_with(s.subject, 'purchaseEvent:')
+        WHERE s."subjectType" = ${"purchaseEvent"}
       )
       UNION
       SELECT o.id
       FROM "SourceOrderObservation" o
-      WHERE o."purchaseId" IN (SELECT id FROM unresolved_purchases)
+      WHERE o."purchaseId" = ANY(ARRAY(SELECT id FROM unresolved_purchases))
       UNION
       SELECT o.id
       FROM "SourceOrderObservation" o
-      JOIN "Entity" owner ON owner.id = o."purchaseId"
-      WHERE owner."mergedIntoId" IN (SELECT id FROM unresolved_purchases)
+      WHERE o."purchaseId" = ANY(ARRAY(
+        SELECT owner.id
+        FROM "Entity" owner
+        WHERE owner."mergedIntoId" = ANY(ARRAY(SELECT id FROM unresolved_purchases))
+      ))
       UNION
       SELECT (reimport.value->>'observationId')::uuid
       FROM "Decision" reimport
@@ -178,8 +185,8 @@ function eligibleUnboundLinesQuery(
         AND reimport.kind = ${"set"}
         AND reimport.value->>'observationId' IS NOT NULL
         AND (
-          (reimport.value->>'purchaseId')::uuid IN (SELECT id FROM unresolved_purchases)
-          OR owner."mergedIntoId" IN (SELECT id FROM unresolved_purchases)
+          (reimport.value->>'purchaseId')::uuid = ANY(ARRAY(SELECT id FROM unresolved_purchases))
+          OR owner."mergedIntoId" = ANY(ARRAY(SELECT id FROM unresolved_purchases))
         )
     ) `;
   const extra = isKeyed ? amongKeys(window.keys) : afterKey(window.after);
@@ -204,11 +211,15 @@ function eligibleUnboundLinesQuery(
         ORDER BY s.slug LIMIT 1
       ) issuer ON true
       JOIN LATERAL (
-        SELECT d."actorKind", d.kind, d.value FROM "Decision" d
+        SELECT d."actorKind", d.kind, d.value FROM "DecisionCurrentState" d
         WHERE d.channel=${"assignment"}
-          AND (d.subject='purchase:'||line."purchaseId"::text OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
+          AND d.subject = ANY(
+            ARRAY['purchase:'||line."purchaseId"::text]
+            || ARRAY(${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
+          )
+          AND d.slot='line:'||line."lineKey"
           AND d.field='line:'||line."lineKey"
-        ORDER BY d.at DESC, d.id DESC LIMIT 1
+        ORDER BY d.at DESC, d."decisionId" DESC LIMIT 1
       ) choice ON choice."actorKind" IN (
           ${"system"},
           ${"agent"}
@@ -244,14 +255,12 @@ const amongKeys = (keys: readonly LineKey[]) => {
       AND ${requested.col("lineIndex")}=line."lineIndex")`;
 };
 
-/** One keyset page of eligible lines, or exactly `keys` when given. */
-async function loadEligibleUnboundLines(
-  db: Database,
+/** Full page query for eligible unbound lines; exported for plan/equivalence tests. */
+export function eligibleUnboundLinesPageQuerySql(
   window: { after: LineKey | null; limit: number } | { keys: LineKey[] },
-): Promise<UnboundAcceptedLine[]> {
-  if ("keys" in window && window.keys.length === 0) return [];
+) {
   const query = eligibleUnboundLinesQuery(window);
-  const { rows } = await repositoryQueries(db).execute<UnboundAcceptedLine>(sql`
+  return sql`
     ${query.cte}
     SELECT DISTINCT
       line."sourceOrderId",
@@ -263,7 +272,18 @@ async function loadEligibleUnboundLines(
     ${query.body}
     ORDER BY line."sourceOrderId", line."lineIndex"
     ${"keys" in window ? sql`` : sql`LIMIT ${window.limit}`}
-  `);
+  `;
+}
+
+/** One keyset page of eligible lines, or exactly `keys` when given. */
+async function loadEligibleUnboundLines(
+  db: Database,
+  window: { after: LineKey | null; limit: number } | { keys: LineKey[] },
+): Promise<UnboundAcceptedLine[]> {
+  if ("keys" in window && window.keys.length === 0) return [];
+  const { rows } = await repositoryQueries(db).execute<UnboundAcceptedLine>(
+    eligibleUnboundLinesPageQuerySql(window),
+  );
   return z.array(unboundAcceptedLine).parse(rows);
 }
 

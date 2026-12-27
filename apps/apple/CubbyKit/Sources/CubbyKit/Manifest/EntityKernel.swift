@@ -79,7 +79,8 @@ extension EntityDescriptor {
         page: Int, pageSize: Int, sort: String?, filters: EntityFilterState,
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
         nesting: ListNestingRequest? = nil, fields: [String]? = nil,
-        foldGroups: Bool = false, foldGroupLeaderId: String? = nil
+        foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
+        includeTotals: Bool = false
     ) throws -> JSONValue {
         var input: [String: JSONValue] = [
             "entity": .string(key.rawValue),
@@ -87,6 +88,7 @@ extension EntityDescriptor {
             "pagination": .object([
                 "pageIndex": .number(Double(max(0, page - 1))), "pageSize": .number(Double(pageSize)),
             ]),
+            "includeTotals": .bool(includeTotals),
         ]
         if let sort {
             input["sort"] = .array(
@@ -127,13 +129,15 @@ extension EntityDescriptor {
         client: CubbyClient, page: Int, pageSize: Int, sort: String?, filters: EntityFilterState,
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
         nesting: ListNestingRequest? = nil, fields: [String]? = nil,
-        foldGroups: Bool = false, foldGroupLeaderId: String? = nil
+        foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
+        includeTotals: Bool = false
     ) async throws -> ListPage<JSONValue> {
         try require(.list)
         let body = try listInput(
             page: page, pageSize: pageSize, sort: sort, filters: filters, groupBy: groupBy,
             resultMembership: resultMembership, nesting: nesting, fields: fields,
-            foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId)
+            foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId,
+            includeTotals: includeTotals)
         let response = try await client.native_entity_list(body: body)
         guard let meta = response["meta"] else { throw EntityOperationError.unsupported(key, .list) }
         return try ListPage(items: response["items"]?.arrayValue ?? [], wireMeta: meta)

@@ -3,6 +3,7 @@ import {
   productCategoryShortcode,
   productId,
   productShortcode,
+  vendorId,
   vendorShortcode,
   type ProductId,
 } from "@cubby/schemas/identifiers";
@@ -23,14 +24,15 @@ import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/prici
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
-import { groupDisplayTitle } from "./catalog-tables-plan";
 import {
   comparableUnitPrices,
   sortProductGroupMembers,
 } from "./product-group-facts";
+import { groupDisplayTitle } from "./product-group-title";
 
 const memberRow = z.object({
   id: productId,
@@ -68,55 +70,170 @@ async function loadMemberDetails(db: Database, ids: ProductId[]) {
   };
 }
 
+const ownGroupRow = memberRow.extend({
+  brandId: vendorId.nullable(),
+  groupKey: z.uuid().nullable(),
+});
+type OwnGroupRow = z.infer<typeof ownGroupRow>;
+
+const peerGroupRow = memberRow.extend({
+  brandId: vendorId.nullable(),
+  groupKey: z.uuid(),
+});
+
+const emptyProductGroup = (
+  shortcode: z.infer<typeof productShortcode>,
+): ProductGroupOut => ({
+  productId: shortcode,
+  title: "Versions",
+  differingFacts: [],
+  members: [],
+});
+
+/**
+ * The live Products of each requested Product's group in one set-based read,
+ * preserving request order and duplicates. One live member is no group
+ * (`members: []`).
+ *
+ * The brand maker check runs via a correlated key lookup (`Vendor.id`) only
+ * for Products that actually carry a `groupKey` and `brandId`, avoiding a
+ * full-table scan of `"Vendor"`.
+ */
+export async function readProductGroups(
+  db: Database,
+  ids: readonly ProductId[],
+): Promise<ProductGroupOut[]> {
+  if (ids.length === 0) return [];
+  const uniqueIds = [...new Set(ids)];
+
+  const { rows: rawOwnRows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT own.id, own.shortcode, own.name, own.size, own.color,
+      own."brandId",
+      coalesce(held.facts, '{}'::jsonb) AS facts,
+      CASE WHEN brand.id IS NOT NULL THEN held."groupKey" ELSE NULL END AS "groupKey"
+    FROM "Product" own
+    LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
+    LEFT JOIN LATERAL (
+      SELECT v.id
+      FROM "Vendor" v
+      WHERE v.id = own."brandId" AND ${namesMakerSql("v")}
+      LIMIT 1
+    ) brand ON held."groupKey" IS NOT NULL AND own."brandId" IS NOT NULL
+    WHERE own.id = ANY(${uuidArrayParam(uniqueIds)}) AND ${notDeleted("own")}`);
+
+  const ownById = new Map<ProductId, OwnGroupRow>();
+  for (const row of z.array(ownGroupRow).parse(rawOwnRows)) {
+    ownById.set(row.id, row);
+  }
+  for (const id of uniqueIds) {
+    if (!ownById.has(id)) {
+      throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+    }
+  }
+
+  const wantedBuckets = new Set<string>();
+  const groupKeysSet = new Set<string>();
+  for (const row of ownById.values()) {
+    if (row.brandId && row.groupKey) {
+      wantedBuckets.add(`${row.brandId}:${row.groupKey}`);
+      groupKeysSet.add(row.groupKey);
+    }
+  }
+
+  if (groupKeysSet.size === 0) {
+    return ids.map((id) => emptyProductGroup(ownById.get(id)!.shortcode));
+  }
+
+  const { rows: rawPeerRows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT p.id, p.shortcode, p.name, p.size, p.color,
+      p."brandId", peer."groupKey",
+      coalesce(peer.facts, '{}'::jsonb) AS facts
+    FROM "ProductCatalogEntry" peer
+    JOIN "Product" p ON p.id = peer."productId" AND ${notDeleted("p")}
+    WHERE peer."groupKey" = ANY(${uuidArrayParam([...groupKeysSet])})
+    ORDER BY p.name, p.id`);
+
+  const membersByBucket = new Map<string, MemberRow[]>();
+  for (const row of z.array(peerGroupRow).parse(rawPeerRows)) {
+    if (!row.brandId) continue;
+    const bucket = `${row.brandId}:${row.groupKey}`;
+    if (!wantedBuckets.has(bucket)) continue;
+    const list = membersByBucket.get(bucket);
+    const member: MemberRow = {
+      id: row.id,
+      shortcode: row.shortcode,
+      name: row.name,
+      size: row.size,
+      color: row.color,
+      facts: row.facts,
+    };
+    if (list) list.push(member);
+    else membersByBucket.set(bucket, [member]);
+  }
+
+  const sortedByBucket = new Map<string, MemberRow[]>();
+  const detailMemberIds = new Set<ProductId>();
+  for (const [bucket, bucketMembers] of membersByBucket) {
+    if (bucketMembers.length < 2) continue;
+    const sorted = sortProductGroupMembers(bucketMembers);
+    sortedByBucket.set(bucket, sorted);
+    for (const member of sorted) {
+      detailMemberIds.add(member.id);
+    }
+  }
+
+  if (sortedByBucket.size === 0) {
+    return ids.map((id) => emptyProductGroup(ownById.get(id)!.shortcode));
+  }
+
+  const details = await loadMemberDetails(db, [...detailMemberIds]);
+  const builtByBucket = new Map<
+    string,
+    Pick<ProductGroupOut, "title" | "differingFacts" | "members">
+  >();
+  for (const [bucket, members] of sortedByBucket) {
+    const differingKeys = differingGroupFactKeys(
+      members.map((member) => member.facts),
+    );
+    builtByBucket.set(bucket, {
+      title: productGroupTitle(differingKeys),
+      differingFacts: differingKeys.map((key) => ({
+        key,
+        label: PRODUCT_GROUP_FACT_LABELS[key],
+      })),
+      members: details(members),
+    });
+  }
+
+  return ids.map((id) => {
+    const own = ownById.get(id)!;
+    const bucket =
+      own.brandId && own.groupKey ? `${own.brandId}:${own.groupKey}` : null;
+    const built = bucket ? builtByBucket.get(bucket) : undefined;
+    // A correction can move the Product between the two reads above.
+    if (!built?.members.some((member) => member.id === own.shortcode))
+      return emptyProductGroup(own.shortcode);
+    return {
+      productId: own.shortcode,
+      title: built.title,
+      differingFacts: built.differingFacts,
+      members: built.members,
+    };
+  });
+}
+
 /** The live Products of one group. One live member is no group. */
 export async function readProductGroup(
   db: Database,
   id: ProductId,
 ): Promise<ProductGroupOut> {
-  const { rows } = await repositoryQueries(db).execute<
-    Record<string, unknown>
-  >(sql`
-    SELECT p.id, p.shortcode, p.name, p.size, p.color, coalesce(entry.facts, '{}'::jsonb) AS facts
-    FROM "Product" own
-    LEFT JOIN "Vendor" brand ON brand.id = own."brandId" AND ${namesMakerSql("brand")}
-    LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
-    JOIN "Product" p ON p.id = own.id OR (
-      brand.id IS NOT NULL AND p."brandId" = own."brandId" AND ${notDeleted("p")} AND p.id IN (
-        SELECT peer."productId" FROM "ProductCatalogEntry" peer
-        WHERE peer."groupKey" = held."groupKey"))
-    LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
-    WHERE own.id = ${id}::uuid AND ${notDeleted("own")}
-    ORDER BY p.name, p.id`);
-  const parsedMembers = z.array(memberRow).parse(rows);
-  const own = parsedMembers.find((member) => member.id === id);
-  if (!own) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-  if (parsedMembers.length < 2)
-    return {
-      productId: own.shortcode,
-      title: "Versions",
-      differingFacts: [],
-      members: [],
-    };
-  const members = sortProductGroupMembers(parsedMembers);
-  const differingKeys = differingGroupFactKeys(
-    members.map((member) => member.facts),
-  );
-  const title = productGroupTitle(differingKeys);
-  const differingFacts = differingKeys.map((key) => ({
-    key,
-    label: PRODUCT_GROUP_FACT_LABELS[key],
-  }));
-
-  const details = await loadMemberDetails(
-    db,
-    members.map((member) => member.id),
-  );
-  return {
-    productId: own.shortcode,
-    title,
-    differingFacts,
-    members: details(members),
-  };
+  const [group] = await readProductGroups(db, [id]);
+  if (!group) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+  return group;
 }
 
 const versionRow = memberRow.extend({

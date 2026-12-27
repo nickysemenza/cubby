@@ -19,7 +19,6 @@ import {
   repairLinkTakenBack,
 } from "~/domains/expense/server/repo/product-link-hold";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import { originalProductReferencesSql } from "~/domains/product/server/repo/original-product-references";
 import {
   compareNetQuantities,
   compareVariantQualifiers,
@@ -27,12 +26,13 @@ import {
   extractVariantQualifiers,
 } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
-import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
+import { productRows } from "~/domains/product/server/repo/repair-products";
+import { readAcceptedReceiptProductLine } from "~/domains/purchase-import/server/repo/accepted-receipt-product";
+import { resolveAcceptedReceiptProduct } from "~/domains/purchase-import/server/repo/writer";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadItemizationGraph,
   partyCents,
-  type ItemizationReceipt,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   needsProductBrandReview,
@@ -45,18 +45,12 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  auditLog,
-  decisionCurrentState,
-  entityAttachment,
-  expense,
-  image,
-  product,
-} from "~/server/db/schema";
+import { decisionCurrentState, expense, product } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 
@@ -82,12 +76,16 @@ import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { printedCounts } from "../repo/printed-counts";
 import { recordProductEvidence } from "../repo/product-evidence";
-import { captureProductExpectedSql } from "../repo/product-link-policy";
+import {
+  captureProductExpectedSql,
+  captureReceiptProductEligibleSql,
+} from "../repo/product-link-policy";
 import type { RepairAsk } from "../repo/repair-ask";
 import {
   findRepairWrites,
   linkedLine,
   recordRepairWrite,
+  readProductBookingTimes,
   type RepairWrite,
 } from "../repo/repair-writes";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -133,18 +131,24 @@ export async function linkLines(
   dispatch: RepairDispatch,
   request: LinkProductsRequest,
 ): Promise<LinkProductsResult> {
-  const { purchaseShortcode, lines } = request;
+  const { purchaseShortcode, lines, pageRef, acceptedReceipt } = request;
+  if (Boolean(pageRef) === Boolean(acceptedReceipt))
+    return constraintViolation(
+      "Choose the accepted receipt or cite a completed order page.",
+    );
   const scope = await lockRepairTarget(tx, actor, dispatch, purchaseShortcode, {
     capability: "link_products",
     verb: "changed",
-    ofAccount: true,
+    ofAccount: !acceptedReceipt,
+    byReceipt: acceptedReceipt,
+    acceptedReceiptProducts: acceptedReceipt,
   });
   const { requestKey, ...asked } = request;
   const identity = {
     kind: "link_products" as const,
     runId: dispatch.runId,
     requestKey,
-    pageRef: request.pageRef,
+    pageRef: pageRef ?? "accepted-receipt",
     requestDigest: digestValue(asked),
     generation: scope.generation,
     model: scope.loaded.run.coordinatorModel,
@@ -168,14 +172,41 @@ export async function linkLines(
     const earlier = prior.find(
       ({ receipt }) => receipt.undo.expenseShortcode === expenseShortcode,
     );
-    if (earlier) return applied(earlier.receipt, true, earlier.undone);
+    if (earlier) {
+      if (
+        scope.receiptPurchaser &&
+        (!earlier.receipt.line ||
+          !(await acceptedReceiptLine(
+            tx,
+            scope,
+            earlier.receipt.line.expenseId,
+          )))
+      )
+        return {
+          status: "refused",
+          expenseShortcode,
+          reason: "failed",
+          detail: "The accepted receipt is no longer available.",
+        };
+      return applied(earlier.receipt, true, earlier.undone);
+    }
     try {
       if (!enabled)
         refuse("stopped", "A member has stopped changes from repair Runs.");
-      const page = await (cited ??= citedPage(tx, scope, request.pageRef));
+      const page = pageRef
+        ? await (cited ??= citedPage(tx, scope, pageRef))
+        : null;
       const write = async (inner: Database) =>
         applied(
-          await linkLine(inner, actor, scope, page, identity, line),
+          page
+            ? await linkLine(inner, actor, scope, page, identity, line)
+            : await linkAcceptedReceiptLine(
+                inner,
+                actor,
+                scope,
+                identity,
+                line,
+              ),
           false,
           false,
         );
@@ -211,6 +242,82 @@ const applied = (
   replayed,
   undone,
 });
+
+const acceptedReceiptLine = (
+  tx: Database,
+  scope: RepairScope,
+  expenseId: string,
+) =>
+  readAcceptedReceiptProductLine(
+    tx,
+    scope.target.id,
+    expenseId,
+    scope.receiptPurchaser
+      ? {
+          userId: scope.loaded.member.userId,
+          purchaser: scope.receiptPurchaser,
+        }
+      : undefined,
+  );
+
+/** A fresh repair can finish an item without reopening its accepted mail or booking. */
+async function linkAcceptedReceiptLine(
+  tx: Database,
+  actor: ActorContext,
+  scope: RepairScope,
+  identity: Omit<RepairWrite, "receiptRef" | "commandId" | "undo" | "line">,
+  line: Line,
+) {
+  const [choice, rival] = line.choices;
+  if (!choice || rival)
+    return refuse(
+      "needs_choice",
+      "Which Product belongs to this receipt item?",
+    );
+  const item = await openLine(tx, scope.target.id, line, {
+    acceptedReceipt: true,
+  });
+  if (item.linked)
+    return refuse("already_linked", "This item already has a Product.");
+  if (item.doubt) return refuse("needs_choice", item.doubt);
+  const accepted = await acceptedReceiptLine(tx, scope, item.id);
+  if (!accepted || !scope.target.vendorId)
+    return refuse(
+      "needs_choice",
+      "No verified receipt line matches this booked item.",
+    );
+  const resolution =
+    "create" in choice
+      ? { kind: "new" as const }
+      : { kind: "existing" as const, productId: choice.existing };
+  const productForLine = () =>
+    resolveAcceptedReceiptProduct(
+      tx,
+      actor,
+      scope.target.vendorId,
+      accepted.line,
+      resolution,
+    );
+  return saveLink(
+    tx,
+    actor,
+    scope,
+    {
+      ...identity,
+      commandId: accepted.observationId,
+      ...(scope.receiptPurchaser && {
+        sharedReceiptProduct: {
+          starter: actor.userId,
+          purchaser: scope.receiptPurchaser,
+        },
+      }),
+    },
+    item,
+    resolution.kind === "new" ? productForLine : await productForLine(),
+    null,
+    { quantity: accepted.line.quantity, importRef: accepted.importReceiptRef },
+  );
+}
 
 /** The purchase's own order page, as saving it would accept it. */
 async function citedPage(
@@ -366,10 +473,13 @@ export async function saveLink(
   /** The Product, or how to make it. */
   choice: string | (() => Promise<string>),
   listing: { vendorId: VendorId; url: string; sku: string | null } | null,
+  acceptedReceipt?: { quantity?: number; importRef: string },
 ): Promise<RepairWrite> {
   const { shortcode: expenseShortcode } = item;
   const decisionsBefore = await lineDecisions(tx, item.id);
   const before = await booksWithout(tx, target.id, item.id);
+  const bookingBefore =
+    acceptedReceipt && (await readProductBookingTimes(tx, target.id, item.id));
   const isNew = typeof choice !== "string";
   const productShortcode = isNew ? await choice() : choice;
   const isTaught =
@@ -383,14 +493,16 @@ export async function saveLink(
     }));
   const rows =
     isNew || isTaught ? await productRows(tx, [productShortcode]) : [];
-  if (!item.linked) {
+  const linkExpense = async () => {
+    if (item.linked) return;
     const isDecided = decisionsBefore.some(
       ({ slot, kind }) =>
         slot === "productQuantity" && kind !== null && kind !== "release",
     );
     const count = isDecided
       ? undefined
-      : (await printedCounts(tx, [item.id])).get(item.id);
+      : (acceptedReceipt?.quantity ??
+        (await printedCounts(tx, [item.id])).get(item.id));
     await executeEntity(
       { ...buildCrudServices(tx), db: tx, actorContext: actor },
       entityBrowserMutationCommandSchema.parse({
@@ -404,7 +516,10 @@ export async function saveLink(
         },
       }),
     );
-  }
+  };
+  const auditIds = bookingBefore
+    ? (await withAuditReceipts(linkExpense)).auditIds
+    : (await linkExpense(), []);
   const [linked] = await repositoryQueries(tx)
     .select({
       productId: product.id,
@@ -419,9 +534,26 @@ export async function saveLink(
     return constraintViolation(
       "Linking this item would change more than its Product, so it was left as it was.",
     );
+  const decisionsAfter = await decisionRevisions(tx, item.id);
   return recordRepairWrite(tx, actor, {
     ...identity,
     kind: "link_products",
+    ...(acceptedReceipt &&
+      bookingBefore && {
+        receiptProductBooking: {
+          importRef: acceptedReceipt.importRef,
+          link: {
+            before: bookingBefore,
+            after: await readProductBookingTimes(tx, target.id, item.id),
+            auditIds,
+            decisionIds: decisionsAfter.filter(
+              (id): id is string =>
+                id !== null &&
+                !decisionsBefore.some(({ decisionId }) => decisionId === id),
+            ),
+          },
+        },
+      }),
     undo: {
       reversible: true,
       kind: "link_expense_product",
@@ -439,7 +571,7 @@ export async function saveLink(
     line: {
       expenseId: item.id,
       decisionsBefore,
-      decisionsAfter: await decisionRevisions(tx, item.id),
+      decisionsAfter,
       createdRows: isNew
         ? rows
         : rows.filter(
@@ -506,131 +638,13 @@ const printedBrand = async (
     ? resolveProductBrandName(tx, brand, { existingOnly: true })
     : null;
 
-/** Products with their codes and listings, all locked, without the times that
- * linking another purchase to one touches. */
-async function productRows(
-  tx: Database,
-  shortcodes: string[],
-  /** With the pack sizes read from a new Product's title. */
-  withSizes = false,
-) {
-  const { rows } = await repositoryQueries(tx).execute<{
-    id: string;
-    row: NonNullable<RepairWrite["line"]>["createdRows"][number]["row"];
-  }>(sql`
-    WITH item AS (SELECT * FROM "Product"
-      WHERE shortcode = ANY(${textArrayParam(shortcodes)})
-      ORDER BY id FOR UPDATE
-    ), code AS (SELECT * FROM "EntityExternalId"
-      WHERE "entityId" IN (SELECT id FROM item) ORDER BY id FOR UPDATE
-    ), seen AS (SELECT * FROM "BrowserProductEvidence"
-      WHERE "productId" IN (SELECT id FROM item) ORDER BY id FOR UPDATE)
-    SELECT id, to_jsonb(item) - '{createdAt,updatedAt}'::text[] AS row
-    FROM item
-    UNION ALL
-    SELECT id, to_jsonb(code) - '{createdAt,updatedAt}'::text[] FROM code
-    UNION ALL
-    SELECT id, to_jsonb(seen) - 'observedAt' FROM seen
-    UNION ALL
-    SELECT id, to_jsonb(size) - '{createdAt,updatedAt}'::text[]
-    FROM "ProductUnitMapping" size
-    WHERE ${withSizes}::boolean AND ${notDeleted("size")}
-      AND "productId" IN (SELECT id FROM item)
-    ORDER BY id`);
-  return rows;
-}
-
-type MadeProducts = NonNullable<ItemizationReceipt["madeProducts"]>;
-
-/** The Products that the writes behind these audit entries created, as they
- * left them. */
-export async function readMadeProducts(
-  tx: Database,
-  auditIds: string[],
-): Promise<MadeProducts> {
-  if (!auditIds.length) return [];
-  const made = await repositoryQueries(tx)
-    .select({ id: product.id, shortcode: product.shortcode })
-    .from(auditLog)
-    .innerJoin(product, eq(product.id, auditLog.entityId))
-    .where(
-      and(
-        inArray(auditLog.id, auditIds),
-        eq(auditLog.entityKind, "product"),
-        eq(auditLog.action, "create"),
-        notDeleted(product),
-      ),
-    )
-    .orderBy(product.id);
-  const products: MadeProducts = [];
-  for (const { id, shortcode } of made)
-    products.push({
-      id,
-      shortcode,
-      rows: await productRows(tx, [shortcode], true),
-    });
-  return products;
-}
-
-/**
- * Remove the Products an itemization made, once its items and what its page
- * added are gone. One that was edited, is used elsewhere, or has a photo or
- * listing since stays.
- */
-export async function removeMadeProducts(
-  tx: Database,
-  actor: ActorContext,
-  products: MadeProducts,
-) {
-  const q = repositoryQueries(tx);
-  for (const { shortcode, rows, ...made } of products) {
-    const id = parseEntityId("product", made.id);
-    const now = new Set(
-      (await productRows(tx, [shortcode], true)).map(digestValue),
-    );
-    if (!rows.every((row) => now.has(digestValue(row)))) continue;
-    const [photo] = await q
-      .select({ id: entityAttachment.id })
-      .from(entityAttachment)
-      .innerJoin(image, eq(image.id, entityAttachment.imageId))
-      .where(
-        and(
-          eq(entityAttachment.entityId, id),
-          notDeleted(entityAttachment),
-          notDeleted(image),
-        ),
-      )
-      .limit(1);
-    const { rows: named } = await q.execute<{ named: number }>(sql`
-      SELECT 1 AS named FROM ${originalProductReferencesSql} original
-      WHERE original."productId" = ${id} LIMIT 1`);
-    if (
-      photo ||
-      named.length ||
-      (await hasRepairProductDependencies(
-        tx,
-        id,
-        rows.map((row) => row.id),
-      ))
-    )
-      continue;
-    await executeEntity(
-      { ...buildCrudServices(tx), db: tx, actorContext: actor },
-      entityBrowserMutationCommandSchema.parse({
-        action: "delete",
-        entity: "product",
-        ids: [shortcode],
-      }),
-    );
-  }
-}
-
 /** The line, locked, when it still waits for a Product, and why a member has
  * to choose that one. */
 export async function openLine(
   tx: Database,
   purchaseId: PurchaseId,
   line: Line,
+  { acceptedReceipt = false } = {},
 ) {
   const q = repositoryQueries(tx);
   const [row] = await q
@@ -645,7 +659,9 @@ export async function openLine(
       cost: expense.cost,
       takenBack: repairLinkTakenBack,
       cleared: memberClearedProductLink,
-      expected: captureProductExpectedSql(memberClearedProductLink),
+      eligible: acceptedReceipt
+        ? captureReceiptProductEligibleSql(memberClearedProductLink)
+        : captureProductExpectedSql(memberClearedProductLink),
     })
     .from(expense)
     .leftJoin(product, eq(product.id, expense.productId))
@@ -665,7 +681,7 @@ export async function openLine(
     refuse("held", "A member undid what a Run saved for this item.");
   if (!row.productId && row.cleared)
     refuse("held", "A member left this item without a Product.");
-  if (!row.productId && !row.expected)
+  if (!row.productId && !row.eligible)
     refuse("not_expected", "This item does not call for a Product.");
   // Two lines of one title can be two variants, and a Product made for the
   // first would then match the second by name alone.
@@ -1192,6 +1208,7 @@ export async function undoProductLink(
     changed.length ? { ...undo, createdProductShortcode: undefined } : undo,
     line.createdRows.map(({ id }) => id),
   );
+  const inverseDecisions = await decisionRevisions(tx, line.expenseId);
   await q.delete(browserProductEvidence).where(
     inArray(
       browserProductEvidence.id,
@@ -1206,19 +1223,28 @@ export async function undoProductLink(
   };
   // One that was never made is released. Each has to be the current decision
   // of its slot, also right after the one this undo just replaced.
-  await q.insert(decision).values(
-    [...line.decisionsBefore, hold].map((state) => ({
-      ...decisionActor(actor),
-      ...state,
-      channel: "assignment" as const,
-      field: state.slot,
-      kind: state.kind ?? ("release" as const),
-      at: sql`greatest(now()::timestamp, (
+  const restored = await q
+    .insert(decision)
+    .values(
+      [...line.decisionsBefore, hold].map((state) => ({
+        ...decisionActor(actor),
+        ...state,
+        channel: "assignment" as const,
+        field: state.slot,
+        kind: state.kind ?? ("release" as const),
+        at: sql`greatest(now()::timestamp, (
         SELECT ${decisionCurrentState.at} + interval '1 microsecond'
         FROM ${decisionCurrentState}
         WHERE ${decisionCurrentState.subject} = ${state.subject}
           AND ${decisionCurrentState.channel} = ${"assignment"}
           AND ${decisionCurrentState.slot} = ${state.slot}))`,
-    })),
-  );
+      })),
+    )
+    .returning({ id: decision.id });
+  return [
+    ...inverseDecisions.filter(
+      (id): id is string => id !== null && !line.decisionsAfter.includes(id),
+    ),
+    ...restored.map(({ id }) => id),
+  ];
 }

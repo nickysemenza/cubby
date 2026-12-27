@@ -300,7 +300,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   product_enrichment: {
     description:
-      "Product identity upkeep: image integrity and match proposals. USDA FoodData Central records (the external nutrition source a Product maps to by `fdc_id`) are read here. Product facts and identifier slots are written with entity.update; preserve research in `notes` inside `data`.",
+      "Product identity upkeep: image integrity, match proposals, and Product groups (sizes/versions of a maker's same item). Use product_enrichment_read.versions to read every Product group in one call (it leaves out ungrouped Products), or product_enrichment_read.group with `id` or `ids` for specific Products including ungrouped ones. USDA FoodData Central records (the external nutrition source a Product maps to by `fdc_id`) are read here. Product facts and identifier slots are written with entity.update; preserve research in `notes` inside `data`.",
   },
   purchase_import: {
     description:
@@ -759,12 +759,12 @@ export const MCP_TOOLS = defineMcpTools({
       get: mcpAction({
         op: kernelAction("get", "query"),
         description:
-          'One record by its shortcode. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" is the same identity-and-status row list compact returns (no child collections, labels or long notes). `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
+          'One record by its shortcode (`{ entity, id, missing?, resultDetail?, fields? }`), or a batch of up to 50 gets (`{ items: [...], resultDetail? }`) where items for the same entity with the same fields and detail run as one set-based read. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" is the same identity-and-status row list compact returns (no child collections, labels or long notes). `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
       }),
       list: mcpAction({
         op: kernelAction("list", "query"),
         description:
-          'Read one page using the kind\'s typed `filters`, `sort` and `groupBy`. For up to 500 known shortcodes of one kind, pass `filters: { ids: [...] }`. With no `pageSize`, the server tries to fit all matching IDs within page and response limits. While `nextCursor` is non-null, repeat the same list with `cursor` set to that value to get the remaining matches. For Product, Location or Inventory text lookup, use `entity_read.search`. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit. Request `resultDetail: "compact"` for scalar list fields and declared data-quality status and score, or use `fields` to return specific keys (`id` always included, dot paths supported).',
+          'Read one page using the kind\'s typed `filters`, `sort` and `groupBy`. For up to 500 known shortcodes of one kind, pass `filters: { ids: [...] }`. With no `pageSize`, the server tries to fit all matching IDs within page and response limits. While `nextCursor` is non-null, repeat the same list with `cursor` set to that value to get the remaining matches. For Product, Location or Inventory text lookup, use `entity_read.search`. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit. Request `resultDetail: "compact"` for scalar list fields and declared data-quality status and score, or use `fields` to return specific keys (`id` always included, dot paths supported). Whole-filtered-set totals (`meta.sums`, `meta.totalLabels`) are omitted by default; pass `includeTotals: true` only when you need aggregate totals across the full filtered set (e.g. on page 1, not while paging or looking up records).',
       }),
       search: mcpAction({
         op: kernelAction("search", "query"),

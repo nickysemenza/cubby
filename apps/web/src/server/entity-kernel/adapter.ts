@@ -196,8 +196,11 @@ export type EntityRepository<
     sorts: SortParams[],
     pagination: PaginationParams,
     projection?: ListProjection,
-    includeCount?: boolean,
-    includeSummaries?: boolean,
+    options?: {
+      includeCount?: boolean;
+      includeMetrics?: boolean;
+      includeTotals?: boolean;
+    },
   ): Promise<ListReadPage<ListReadRow>>;
   /** Live records by public id; the projection defaults to the detail fields. */
   read(

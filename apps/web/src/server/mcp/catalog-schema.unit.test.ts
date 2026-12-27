@@ -547,6 +547,9 @@ describe("MCP catalog schemas", () => {
       // that kind's shortcode, since one `ids` field serves every kind.
       "entity.delete.ids",
       "entity.bulkUpdate.ids",
+      // Batched entity_read.get validates each item's id against its declared
+      // entity shortcode per item so one malformed id never fails its neighbors.
+      "entity_read.get.items[].id",
       // Trace also accepts a member-owned provider message ID or an entity UUID.
       "entity_graph_read.trace.id",
       // The dimension selects the expected kind, or a Run purpose vocabulary.

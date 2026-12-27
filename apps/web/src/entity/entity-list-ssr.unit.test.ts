@@ -112,6 +112,7 @@ describe("ensureEntityListSsr", () => {
             createdAt: false,
             updatedAt: false,
           }),
+          includeTotals: true,
           foldGroups: true,
         },
       ),
@@ -136,6 +137,7 @@ describe("ensureEntityListSsr", () => {
             updatedAt: false,
           }),
           includeCount: true,
+          includeTotals: true,
           // A list that declares `presentation.state` opens grouped by phase.
           groupBy: [{ key: "phase" }],
         },
@@ -163,6 +165,7 @@ describe("ensureEntityListSsr", () => {
           {
             defaultSort: entityListDefaultSort(queryClient, entity),
             fields: readProjection(queryClient, entity),
+            includeTotals: true,
           },
         ),
       );
@@ -202,6 +205,7 @@ describe("ensureEntityListSsr", () => {
         {
           defaultSort: entityListDefaultSort(metadataClient, "task"),
           fields: declaredListReadProjection(metadataClient, "task"),
+          includeTotals: true,
         },
       ),
     );
