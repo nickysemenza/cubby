@@ -57,6 +57,10 @@ struct EntityTreeBranch: Sendable {
     var hasMore = false
     var loading = false
     var error: String?
+    /// Its pages are being read again while `rows` stay on screen.
+    var rereading = false
+    /// The last reread failed: `rows` predate it, so Retry rereads instead of loading the next page.
+    var stale = false
 }
 
 extension EntityRow {
@@ -145,8 +149,8 @@ extension GenericEntityListModel {
 
     /// The next page of an expanded node's children (also its Retry after a failure).
     public func loadMoreChildren(of id: String) async {
-        guard let branch = branches[id], !branch.loading else { return }
-        await loadBranch(id)
+        guard let branch = branches[id], !branch.loading, !branch.rereading else { return }
+        if branch.stale { await reloadBranch(id) } else { await loadBranch(id) }
     }
 
     /// The scope a node's children read: a batch's members, else a record's children.
@@ -185,22 +189,59 @@ extension GenericEntityListModel {
         }
     }
 
-    /// After a fresh roots page, reloads the branches that stay expanded so a refresh keeps the
-    /// reader's place; nodes that no longer exist collapse.
+    /// After fresh roots, rereads every page of the branches that stay expanded. Each branch stays
+    /// on screen until its own reread answers; nodes that no longer exist collapse.
     func reloadExpandedBranches() async {
         treeGeneration += 1
-        branches = [:]
-        let wanted = expandedNodes
-        var reachable = Set(rows.map(\.id)).union(rootBatches.map(EntityTreeNode.batchID))
-        var pending = wanted.intersection(reachable)
-        while let id = pending.first {
-            pending.remove(id)
-            await loadBranch(id)
-            guard let branch = branches[id] else { continue }
-            let children = Set(branch.rows.map(\.id)).union(branch.batches.map(EntityTreeNode.batchID))
-            reachable.formUnion(children)
-            pending.formUnion(wanted.intersection(children).subtracting(branches.keys))
+        let generation = treeGeneration
+        branches = branches.filter { expandedNodes.contains($0.key) }
+        var read: Set<String> = []
+        while let id = reachableExpandedNodes().first(where: { !read.contains($0) }) {
+            read.insert(id)
+            await reloadBranch(id)
+            guard generation == treeGeneration else { return }
         }
-        expandedNodes = expandedNodes.intersection(reachable)
+        expandedNodes = Set(reachableExpandedNodes())
+        branches = branches.filter { expandedNodes.contains($0.key) }
+    }
+
+    /// Expanded nodes a reader can get to from the roots, parents before children.
+    private func reachableExpandedNodes() -> [String] {
+        var found: [String] = []
+        var seen: Set<String> = []
+        var pending = rows.map(\.id) + rootBatches.map(EntityTreeNode.batchID)
+        while !pending.isEmpty {
+            let level = pending.filter { expandedNodes.contains($0) && seen.insert($0).inserted }
+            found += level
+            pending = level.compactMap { branches[$0] }.flatMap {
+                $0.rows.map(\.id) + $0.batches.map(EntityTreeNode.batchID)
+            }
+        }
+        return found
+    }
+
+    private func reloadBranch(_ id: String) async {
+        // A load the new generation orphaned never answers, so its first page is read again here.
+        guard let shown = branches[id], shown.page > 0 else {
+            branches[id] = nil
+            return await loadBranch(id)
+        }
+        guard let nesting = nesting(for: id) else { return }
+        branches[id]?.loading = false
+        branches[id]?.rereading = true
+        let generation = treeGeneration
+        do {
+            let pages = try await ListPage.range(from: 1, through: shown.page, fetch: treeLoader(nesting))
+            guard generation == treeGeneration, branches[id] != nil, let first = pages.first else { return }
+            branches[id] = EntityTreeBranch(
+                rows: pages.uniqueRows, batches: first.meta.batches ?? [], page: pages.count,
+                hasMore: pages.last?.meta.hasNextPage ?? false)
+        } catch {
+            guard generation == treeGeneration else { return }
+            branches[id]?.rereading = false
+            guard !(error is CancellationError) else { return }
+            branches[id]?.error = error.userMessage
+            branches[id]?.stale = true
+        }
     }
 }

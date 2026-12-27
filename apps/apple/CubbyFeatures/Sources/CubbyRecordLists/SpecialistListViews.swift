@@ -271,7 +271,7 @@ struct LocationGalleryListView: View {
             guard loadedKey == key, appModel.entityMutationKeys.contains(.location) else { return }
             if load.failure == nil { await refresh() } else { await reload() }
         }
-        .refreshControl { await reload() }
+        .refreshControl { if load.failure == nil { await refresh() } else { await reload() } }
     }
 
     private func reload() async {

@@ -11,6 +11,7 @@ struct MealYieldSection: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var batches: [MealYieldBalance]?
+    @State private var loadedMealID: String?
     @State private var failure: String?
     @State private var isLoading = false
 
@@ -30,7 +31,11 @@ struct MealYieldSection: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meal.summary.yield")
         .task(id: mealID) {
-            batches = nil
+            // Scrolling back to the same meal rereads it in place.
+            if loadedMealID != mealID {
+                loadedMealID = mealID
+                batches = nil
+            }
             await load()
         }
         .task(id: appModel.entityMutationRevision) {

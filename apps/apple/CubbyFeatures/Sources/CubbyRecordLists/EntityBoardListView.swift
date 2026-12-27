@@ -20,6 +20,8 @@ struct EntityBoardListView: View {
     @State private var failure: String?
     @State private var writing = false
     @State private var loadToken = UUID()
+    /// What `rows` answer, so rereading it after a move keeps the cards on screen.
+    @State private var shownRequest: Request?
     private struct Request: Hashable {
         let filters: EntityFilterState
         let grouping: String
@@ -56,7 +58,7 @@ struct EntityBoardListView: View {
             if let failure {
                 InlineLoadFailure(message: failure) { await load() }
             }
-            if loading { LoadingIndicator(label: "Loading board") }
+            if loading, shownRequest != request { LoadingIndicator(label: "Loading board") }
             if !groups.isEmpty {
                 Picker(
                     "Group",
@@ -145,7 +147,7 @@ struct EntityBoardListView: View {
         let token = UUID()
         loadToken = token
         loading = true
-        rows = []
+        if shownRequest != captured { rows = [] }
         failure = nil
         do {
             let scoped = EntityBoardPlan.scope(captured.filters, spec: spec)
@@ -187,6 +189,7 @@ struct EntityBoardListView: View {
             guard !Task.isCancelled, request == captured, loadToken == token else { return }
             groups = fetchedGroups
             rows = fetchedRows
+            shownRequest = captured
             loading = false
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), request == captured, loadToken == token

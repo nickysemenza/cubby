@@ -956,7 +956,8 @@ public final class GenericEntityListModel {
         let loadPage = source?.loadPage ?? declaredListLoader()
         // Reloading the same query rereads every page on screen, so a scrolled list keeps its place.
         // A changed query cleared `meta` and starts again from page 1.
-        let lastPage = requestedActivity == .refreshing && meta != nil ? max(page, 1) : requestedPage
+        let sameQuery = requestedActivity == .refreshing && meta != nil
+        let lastPage = sameQuery ? max(page, 1) : requestedPage
         let task = Task {
             do {
                 try Task.checkCancellation()
@@ -1011,6 +1012,7 @@ public final class GenericEntityListModel {
             finishRequest(generation)
             if requestedActivity != .loadingNextPage, generation == requestGeneration {
                 if nests, !expandedNodes.isEmpty {
+                    if !sameQuery { branches = [:] }
                     await reloadExpandedBranches()
                 } else {
                     treeGeneration += 1

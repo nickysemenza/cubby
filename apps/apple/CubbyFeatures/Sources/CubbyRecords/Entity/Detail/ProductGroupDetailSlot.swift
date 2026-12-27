@@ -74,9 +74,12 @@ package struct ProductGroupDetailSlot: View {
             .task(id: loadKey) {
                 guard preloadedGroup == nil else { return }
                 if loadedKey == loadKey, load.value != nil, load.failure == nil { return }
+                let sameProduct =
+                    loadedKey?.host == loadKey.host && loadedKey?.productID == loadKey.productID
                 loadedKey = loadKey
                 seenRevision = appModel.entityMutationRevision
-                await reload()
+                // A pull changes only the token, so the group stays up while it is read again.
+                if sameProduct { await refresh() } else { await reload() }
             }
             .task(id: appModel.entityMutationRevision) {
                 guard preloadedGroup == nil else { return }
