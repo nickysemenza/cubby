@@ -28,6 +28,7 @@ import {
   orderMailEvent,
   purchase,
   run,
+  sourceOrderObservation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -69,6 +70,55 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     applied,
     untilBlocked,
   } = itemizePurchaseFixture(ctx);
+
+  it("keeps the cited table link and SKU on an explicit repair and rejects the adjacent row", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const href = `https://${HOST}/products/mug`;
+    const { itemize, reads } = await repairRun(home, target, {
+      page: {
+        links: [{ ref: "l1", label: "Pine mug", kind: "product", href }],
+        tables: [
+          {
+            rows: [
+              ["Pine mug", "PINE-102", "$12.00"],
+              ["Oak tray", "OAK-103", "$8.00"],
+            ],
+            rowAssets: [{ row: 0, linkRefs: ["l1"] }],
+          },
+        ],
+      },
+      reading: {
+        lines: readingOf().order.lines.map((line) => ({
+          ...line,
+          sourceBlockIds: ["b1"],
+          productLinkId: "l1",
+          sku: "PINE-102",
+        })),
+      },
+    });
+    const result = applied(await itemize());
+    expect(reads[0]?.evidence).toContain("[b1] [l1] Pine mug");
+    const [stored] = await q()
+      .select({ extraction: sourceOrderObservation.extraction })
+      .from(sourceOrderObservation);
+    expect(stored?.extraction).toMatchObject({
+      candidate: {
+        lines: [
+          { title: "Pine mug", productUrl: href, sku: "PINE-102" },
+          { title: "Oak tray" },
+        ],
+      },
+    });
+    expect(stored?.extraction).not.toHaveProperty("candidate.lines.1.sku");
+    expect(stored?.extraction).not.toHaveProperty(
+      "candidate.lines.1.productUrl",
+    );
+    await undoWrite(home, target.id, result.receiptRef);
+    expect((await stateOf(target.id)).purchases).toMatchObject([
+      { orderId: null },
+    ]);
+  });
 
   describe("saving the order page", () => {
     const PAGE = `https://${HOST}/orders/1001`;

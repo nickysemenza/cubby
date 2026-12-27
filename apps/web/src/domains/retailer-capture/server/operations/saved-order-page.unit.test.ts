@@ -169,6 +169,69 @@ describe("an order clip as a stored page", () => {
     ]);
   });
 
+  it("binds only the assets and SKU of the cited investigation table row", async () => {
+    const page = browserCommandObservation.parse({
+      ...(await savedOrderPage(clip())),
+      positions: undefined,
+      collapsedRefs: undefined,
+      links: [
+        {
+          ref: "l1",
+          kind: "product",
+          label: "Red",
+          href: `https://${HOST}/red`,
+        },
+        {
+          ref: "l2",
+          kind: "product",
+          label: "Blue",
+          href: `https://${HOST}/blue`,
+        },
+      ],
+      images: [
+        {
+          ref: "i1",
+          width: 200,
+          height: 200,
+          alt: "Blue",
+          src: "https://shop.example.test/blue.jpg",
+        },
+      ],
+      tables: [
+        {
+          rows: [
+            ["Item"],
+            ["Synthetic mug", "RED-101", "$10"],
+            ["Synthetic tray", "BLUE-202", "$10"],
+          ],
+          rowAssets: [
+            { row: 1, linkRefs: ["l1"] },
+            { row: 2, linkRefs: ["l2"], imageRef: "i1" },
+          ],
+        },
+      ],
+    });
+    const doc = savedOrderEvidence(page);
+    expect(doc?.blocks).toHaveLength(2);
+    const bind = (link: string, sku: string) =>
+      resolveEvidenceBindings(
+        { ...order, lines: [{ ...line(["b1"], link, "i1"), sku }] },
+        doc,
+        HOST,
+      ).lineLinks.get(0);
+    expect(bind("l1", "RED-101")).toEqual({
+      productUrl: `https://${HOST}/red`,
+      sku: "RED-101",
+    });
+    expect(bind("l2", "BLUE-202")).toBeUndefined();
+    expect(
+      savedOrderEvidence({
+        ...page,
+        links: [...page.links, { ...page.links[0]!, href: PAGE }],
+      }),
+    ).toBeUndefined();
+  });
+
   it("gives a reader rows whose citations bind to their own link and photo", async () => {
     const page = await savedOrderPage(clip());
     expect(page.text).toContain("Total $20.00");
