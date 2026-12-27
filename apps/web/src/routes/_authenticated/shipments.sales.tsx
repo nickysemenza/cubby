@@ -12,7 +12,7 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authenticated/shipments/sales")({
   validateSearch: searchSchema,
-  loaderDeps: ({ search }) => search,
+  loaderDeps: ({ search }) => ({ seller: search.seller }),
   loader: ({ context, deps }) => {
     void context.queryClient.prefetchQuery(shipment.sales.queryOptions(deps));
   },

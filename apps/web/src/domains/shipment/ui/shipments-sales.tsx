@@ -140,7 +140,7 @@ export function ShipmentsSalesPage() {
   const search = useSearch({ from: route });
   const navigate = useNavigate({ from: "/shipments/sales" });
   const query = useQuery({
-    ...shipment.sales.queryOptions(search),
+    ...shipment.sales.queryOptions({ seller: search.seller }),
     placeholderData: keepPreviousData,
   });
   const data = query.data;
@@ -270,7 +270,7 @@ export function ShipmentsSalesPage() {
               columns={columns}
             />
             <div
-              className="flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-hairline-strong px-2 py-2 text-xs font-medium"
+              className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-hairline-strong bg-card px-2 py-2 text-xs font-medium"
               aria-live="polite"
             >
               <span>
@@ -281,7 +281,7 @@ export function ShipmentsSalesPage() {
               <span className="flex gap-2">
                 <span>
                   Gain/loss on {data.summary.knownCount} of {data.summary.count}{" "}
-                  sales
+                  {data.summary.count === 1 ? "sale" : "sales"}
                 </span>
                 <Gain value={data.summary.gainMinor} />
               </span>
