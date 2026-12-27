@@ -48,7 +48,7 @@ import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { heldSentence } from "../policy/held-sentence";
 import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
-import { amountsIn, rowPrices } from "../policy/printed-order";
+import { rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -506,6 +506,18 @@ export function titlesMatch(left: string, right: string): boolean {
   return short.length >= 16 && long.startsWith(short);
 }
 
+/** A link can name only the bundle at the start of a longer description.
+ * A photo belongs to the complete row. */
+export function tableRowText(cells: string[], label?: string) {
+  return (
+    label && cells[0]?.startsWith(label + " ")
+      ? [label, ...cells.slice(1)]
+      : cells
+  )
+    .join(" ")
+    .trim();
+}
+
 /** The linked item carries one signed reduction. It must reconcile both
  * printed totals, including the unit prices when several were bought. */
 function discountedRow(
@@ -515,12 +527,13 @@ function discountedRow(
 ) {
   const { productLinkId, quantity, amount, sku } = line;
   if (!productLinkId || !quantity || amount === null || !sku) return false;
-  const [cells, ...others] = tables.flatMap(({ rows, rowAssets }) =>
+  const [match, ...others] = tables.flatMap(({ rows, rowAssets }) =>
     (rowAssets ?? [])
       .filter(({ linkRefs }) => linkRefs.includes(productLinkId))
-      .map(({ row }) => rows[row]),
+      .map(({ row, imageRef }) => ({ cells: rows[row], imageRef })),
   );
-  if (!cells || others.length || cells.length !== 5) return false;
+  if (!match?.cells || others.length || match.cells.length !== 5) return false;
+  const { cells, imageRef } = match;
   const [description, code, units, count, totals] = cells;
   if (
     !description?.startsWith(line.title + " ") ||
@@ -528,12 +541,12 @@ function discountedRow(
     count !== String(quantity) ||
     !units ||
     !totals ||
-    text !== [line.title, code, units, count, totals].join(" ")
+    text !== tableRowText(cells, imageRef ? undefined : line.title)
   )
     return false;
-  const [delta, ...more] = amountsIn(description, true);
-  const [old, net, ...extra] = amountsIn(totals, true);
-  const [each, paid, ...rest] = amountsIn(units, true);
+  const [delta, ...more] = rowPrices(description, true) ?? [];
+  const [old, net, ...extra] = rowPrices(totals, true) ?? [];
+  const [each, paid, ...rest] = rowPrices(units, true) ?? [];
   return (
     delta !== undefined &&
     delta < 0 &&
@@ -576,11 +589,11 @@ function isRowOf(
   const expected = [line.amount, line.unitPrice].flatMap((price) =>
     price === null ? [] : [cents(price)],
   );
-  if ([...amounts].some((amount) => !expected.includes(amount)))
+  if (amounts.some((amount) => !expected.includes(amount)))
     return !rivals.length && discountedRow(tables, line, text);
   if (!rivals.length) return true;
   const prints = (price: number | null) =>
-    price !== null && amounts.has(cents(price));
+    price !== null && amounts.includes(cents(price));
   return prints(line.amount) && !rivals.some((other) => prints(other.amount));
 }
 

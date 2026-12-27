@@ -17,7 +17,12 @@ import {
   isOriginAllowedForRun,
   parseVerifiedBrowserUrl,
 } from "./browser-command-lifecycle";
-import { orderPageKey, replayAliases, safeImageUrl } from "./clip-handler";
+import {
+  orderPageKey,
+  replayAliases,
+  safeImageUrl,
+  tableRowText,
+} from "./clip-handler";
 
 const MAX_TABLES = 12;
 const MAX_ROWS = 60;
@@ -351,13 +356,7 @@ export function savedOrderEvidence(
         // see the complete table, including the description after the link.
         const label =
           refs.length === 1 && !imageRef ? labels.get(refs[0]!) : undefined;
-        const words = (
-          label && cells[0]!.startsWith(label + " ")
-            ? [label, ...cells.slice(1)]
-            : cells
-        )
-          .join(" ")
-          .trim();
+        const words = tableRowText(cells, label);
         if (!words || words.length > 600 || blocks.length >= 160) continue;
         const assets = refs.filter((ref) => linkRefs.has(ref));
         if (imageRef && imageRefs.has(imageRef)) assets.push(imageRef);

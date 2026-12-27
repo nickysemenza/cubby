@@ -555,7 +555,7 @@ export const printedLines = (page: BrowserCommandObservation) =>
     .filter(Boolean);
 
 /** Every amount in the text, in cents. */
-export const amountsIn = (text: string, signed = false) =>
+const amountsIn = (text: string, signed = false) =>
   [...text.matchAll(MONEY)].map((match) => {
     const [literal, whole, cents, plain, plainCents] = match;
     const before = text.slice(0, match.index).trimEnd().at(-1);
@@ -591,14 +591,15 @@ const priceRange =
   /(?:\$|\bUSD\b)\s*\d[\d,.]*\s*-\s*(?:USD|\$)?\s*\d|\d\s*-\s*\d[\d,.]*\s+USD\b/iu;
 
 /** Between two bare numbers USD alone does not identify the price. */
-export function rowPrices(text: string) {
+export function rowPrices(text: string, signed = false) {
   if (priceRange.test(plain(text))) return null;
-  const amounts = printedAmounts(text);
   if (/\d\s+USD\s+\d[\d,]*(?![\d,.])/iu.test(text)) return null;
-  text = text.replace(MARKED_PRICE, " ");
-  for (const [, before, after] of text.matchAll(WHOLE_USD))
-    amounts.add(toCents(Number((before ?? after)!.replaceAll(",", ""))));
-  return amounts;
+  // Preserve the order and multiplicity of prices, including mixed notation.
+  const marked = text.replace(
+    WHOLE_USD,
+    (_, before, after) => "$" + (before ?? after),
+  );
+  return amountsIn(marked, signed);
 }
 
 const AMOUNT_CELL = new RegExp(

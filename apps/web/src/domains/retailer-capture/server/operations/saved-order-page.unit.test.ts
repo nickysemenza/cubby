@@ -315,6 +315,64 @@ describe("an order clip as a stored page", () => {
     ).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "checks every price with a photo present: %s",
+    async (photo) => {
+      const href = `https://${HOST}/mug`;
+      const bind = async (totals: string) => {
+        const tables = [
+          {
+            rows: [
+              ["Synthetic mug (-$4.00)", "MUG-101", "$6.00 $4.00", "2", totals],
+            ],
+            rowAssets: [
+              { row: 0, linkRefs: ["l1"], ...(photo && { imageRef: "i1" }) },
+            ],
+          },
+        ];
+        const doc = savedOrderEvidence(
+          {
+            ...(await savedOrderPage(clip())),
+            tables,
+            links: [
+              { ref: "l1", label: "Synthetic mug", href, kind: "product" },
+            ],
+            images: photo
+              ? [
+                  {
+                    ref: "i1",
+                    src: `https://${HOST}/mug.jpg`,
+                    alt: "Mug",
+                    width: 200,
+                    height: 200,
+                  },
+                ]
+              : [],
+          },
+          true,
+        );
+        const item = {
+          ...line(["b1"], "l1", photo ? "i1" : ""),
+          quantity: 2,
+          amount: 8,
+          sku: "MUG-101",
+        };
+        return resolveEvidenceBindings(
+          { ...order, lines: [item] },
+          doc,
+          HOST,
+          tables,
+        ).lineLinks.get(0);
+      };
+      expect(await bind("$12.00 $8.00")).toMatchObject({
+        productUrl: href,
+        sku: "MUG-101",
+      });
+      expect(await bind("$12.00 $8.00 Final: USD 99")).toBeUndefined();
+      expect(await bind("$12.00 $8.00 Final: 99 USD")).toBeUndefined();
+    },
+  );
+
   it.each([
     [1, "$10.00", "$2.00", "$8.00", 8, true],
     [2, "$20.00", "$20.00", "$0.00", 0, true],
