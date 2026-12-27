@@ -111,7 +111,8 @@ const COUNTS =
   /\d|\b(?:single|pair|half|dozen|two|three|four|five|six|eight|ten|twelve)\b/iu;
 
 /** A number with its unit, such as "1.75mm" or "6 pack": the same words anywhere. */
-const MEASURED = /\d\s*[\p{L}"”″'’′]/u;
+const MEASURE_KEYS = ["amount", "count", "size"] as const;
+const MEASURED = /\d[\s-]*[\p{L}"”″'’′]/u;
 
 /**
  * One group's facts, each measure a member states filled in for every other
@@ -126,21 +127,22 @@ export function sharedMeasures<T extends FactColumns>(
     const own = new Set(
       Object.values(facts).map((fact) => statedValue(fact.value)),
     );
-    const missing: Partial<Record<ProductGroupFactKey, string>> = {};
-    for (const key of productGroupFactKey.options) {
+    const filled = { ...facts };
+    for (const key of MEASURE_KEYS) {
       if (facts[key]) continue;
-      const stated = new Map<string, string>();
+      const stated = new Map<string, VerifiedValue>();
       for (const { facts: theirs } of members) {
         const value = theirs[key]?.value;
-        if (value && MEASURED.test(value) && verifyProductValue(product, value))
-          stated.set(statedValue(value), value);
+        if (!value || !MEASURED.test(value)) continue;
+        const verified = verifyProductValue(product, value);
+        if (verified) stated.set(statedValue(value), verified);
       }
       const [only, ...others] = stated;
-      if (only && !others.length && !own.has(only[0])) missing[key] = only[1];
+      if (!only || others.length || own.has(only[0])) continue;
+      own.add(only[0]);
+      filled[key] = only[1];
     }
-    return Object.keys(missing).length
-      ? { ...verifiedFacts(product, missing), ...facts }
-      : facts;
+    return filled;
   });
 }
 

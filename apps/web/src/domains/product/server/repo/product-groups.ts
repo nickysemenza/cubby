@@ -609,7 +609,8 @@ export const keptFacts = (row: GroupInput): ProductGroupFacts =>
 
 /**
  * The placements, with each resulting group's measures shared between its
- * members. A member already there that gains one is written aside.
+ * members. A member already there that gains one is written aside, unless it
+ * is stale: its facts may no longer hold, and its own placement is due.
  */
 export function withSharedMeasures(
   placements: readonly GroupPlacement[],
@@ -628,6 +629,7 @@ export function withSharedMeasures(
     const groupKey = row.brandId && row.entry?.groupKey;
     if (!row.entry || !groupKey || placed.has(row.id) || !touched.has(groupKey))
       continue;
+    if (row.entry.factsHash !== row.inputsHash) continue;
     const { facts, answerHash } = row.entry;
     add({ row, groupKey, facts, answerHash, aside: true });
   }

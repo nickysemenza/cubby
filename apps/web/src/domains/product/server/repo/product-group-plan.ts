@@ -239,14 +239,17 @@ type Colored = {
   model: string | null;
 };
 
+const plain = (text: string) =>
+  text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+
 /** The name without its own color and parenthesized model; null without a color. */
 function nameBesideColor({ name, color, model }: Colored): string | null {
-  const plain = (text: string) =>
-    text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
   const own = color && plain(color);
   if (!own) return null;
   const code = model && plain(model);
-  const text = code ? plain(name).replace(`(${code})`, " ") : plain(name);
+  const text = code
+    ? plain(plain(name).replace(`(${code})`, "")).replaceAll(" ,", ",")
+    : plain(name);
   const escaped = own.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
   const parts = text.split(
     new RegExp(String.raw`(?<![\p{L}\p{N}])${escaped}(?![\p{L}\p{N}])`, "u"),
@@ -271,7 +274,7 @@ export function joinColorTwins(
   }
   let joined = groups.map((group) => [...group]);
   for (const set of twins.values()) {
-    const colors = new Set(set.map(({ color }) => color?.trim().toLowerCase()));
+    const colors = new Set(set.map(({ color }) => plain(color ?? "")));
     if (colors.size < 2) continue;
     const ids = set.map(({ id }) => id);
     const touched = joined.filter((group) =>

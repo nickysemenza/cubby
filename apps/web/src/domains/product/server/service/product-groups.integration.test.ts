@@ -818,6 +818,20 @@ describe("product groups", () => {
       "1.75mm",
     ]);
     expect(group.differingFacts.map(({ key }) => key)).toEqual(["color"]);
+
+    // An edited member's old facts may not hold: its own placement is due.
+    const bare = { color: { value: "Slate", from: "color" as const } };
+    await getDb(ctx.db)
+      .update(productCatalogEntry)
+      .set({ facts: bare, factsHash: "" })
+      .where(eq(productCatalogEntry.productId, slate.id));
+    const moss = await cord("Moss", "104");
+    await placeProduct(ctx.db, moss.id, reads("Moss"));
+    const [stale] = await getDb(ctx.db)
+      .select({ facts: productCatalogEntry.facts })
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, slate.id));
+    expect(stale?.facts).toEqual(bare);
   });
 
   it("narrows regroupProducts loads for brandIds and productIds filters", async () => {

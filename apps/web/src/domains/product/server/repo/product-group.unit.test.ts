@@ -83,6 +83,26 @@ describe("product group facts", () => {
     );
     expect(filled[1]).toEqual({ size: { value: "1.75mm", from: "name" } });
     expect(filled[2]).toEqual({});
+    const share = (...members: [string, object][]) =>
+      sharedMeasures(
+        members.map(([name, stated]) => {
+          const product = { ...plain, name };
+          return { product, facts: verifiedFacts(product, stated) };
+        }),
+      );
+    expect(
+      share(
+        ["Quillmoor Rub, 5 Spice", { flavor: "5 Spice" }],
+        ["Quillmoor Rub, 5 Spice & Ginger", {}],
+      )[1],
+    ).toEqual({});
+    expect(
+      share(
+        ["Quillmoor Cord, 1 kg, Slate", { amount: "1 kg" }],
+        ["Quillmoor Cord, 1 kg, Bone", { size: "1 kg" }],
+        ["Quillmoor Cord, 1 kg, Plum", {}],
+      )[2],
+    ).toEqual({ amount: { value: "1 kg", from: "name" } });
   });
 
   const priced = (
@@ -205,6 +225,8 @@ describe("product group plan", () => {
     ];
     expect(joinColorTwins([[a, b]], set)).toEqual([[a, b, c]]);
     expect(joinColorTwins([], set)).toEqual([[a, b, c]]);
+    const spaced = { ...set[0]!, id: b, color: "Bone\u00a0 White" };
+    expect(joinColorTwins([], [set[0]!, spaced])).toEqual([]);
     // A code that is not the Product's own model may be a year or generation.
     expect(
       joinColorTwins(

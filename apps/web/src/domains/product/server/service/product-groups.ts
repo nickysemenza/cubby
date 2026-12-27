@@ -19,6 +19,7 @@ import { partition } from "es-toolkit";
 
 import { automaticCatalogPlacementOpen } from "~/domains/product/server/repo/catalog-tables";
 import {
+  sharedMeasures,
   statesVersions,
   verifiedFacts,
 } from "~/domains/product/server/repo/product-group-facts";
@@ -169,7 +170,14 @@ async function answerSet(
         ),
       )
       .filter((group) =>
-        statesVersions(group.map((id) => facts.get(id) ?? {})),
+        statesVersions(
+          sharedMeasures(
+            group.flatMap((id) => {
+              const product = asked.get(id);
+              return product ? [{ product, facts: facts.get(id) ?? {} }] : [];
+            }),
+          ),
+        ),
       ),
   };
 }
