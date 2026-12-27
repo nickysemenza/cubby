@@ -1,13 +1,17 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
+import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState } from "~/server/db/schema";
+import { decisionCurrentState, vendor } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 
 import {
@@ -37,6 +41,8 @@ const undoneOrder = z.object({
   /** The order's own total and day, to know it again without its number. */
   totalMinor: z.number().nullable(),
   date: z.string().nullable(),
+  /** Identity retained when undo also retires the newly booked Vendor. */
+  seller: z.object({ name: z.string(), domain: z.string() }).optional(),
 });
 type UndoneOrder = z.output<typeof undoneOrder>;
 
@@ -113,14 +119,43 @@ async function undoneOrders(
         or(named, alike),
       ),
     );
+  const orders = rows.map((row) => undoneOrder.parse(row.value));
+  const liveVendors =
+    vendorIds.length && orders.some(({ seller }) => seller)
+      ? await repositoryQueries(tx)
+          .select({
+            name: vendor.name,
+            aliases: vendor.aliases,
+            website: vendor.website,
+          })
+          .from(vendor)
+          .where(
+            and(
+              sql`${vendor.id} = ANY(${textArrayParam(vendorIds)}::uuid[])`,
+              notDeleted(vendor),
+            ),
+          )
+      : [];
   const matches = await Promise.all(
-    rows.map(async (row) => {
-      const order = undoneOrder.parse(row.value);
+    rows.map(async (row, index) => {
+      const order = orders[index]!;
+      const { seller } = order;
       const isNamed = subjects.includes(row.subject);
       return (
         arePurchasersCompatible(order.ledgerPartyId, ledgerPartyId) &&
         (isNamed || (unnumbered && isAlike(order, unnumbered))) &&
         (vendorIds.includes(order.vendorId) ||
+          (isNamed &&
+            seller &&
+            liveVendors.some(
+              (row) =>
+                distinctWebsiteDomain(row.website) === seller.domain &&
+                [row.name, ...row.aliases].some(
+                  (name) =>
+                    statementMerchantKey(name) ===
+                    statementMerchantKey(seller.name),
+                ),
+            )) ||
           vendorIds.includes(
             await resolveCanonicalEntityId(tx, order.vendorId),
           ))

@@ -37,7 +37,7 @@ import {
 } from "~/server/worker/background-jobs";
 
 import type { ShopSyncMode } from "../policy/read";
-import { relinkUnlinkedShopOrdersPage } from "./order-intake";
+import { relinkUnlinkedShopOrdersPage } from "./order-relink";
 
 const STRANDED_HEARTBEAT_STALE_MS = 2 * 60_000;
 const STRANDED_WAIT_OVERDUE_MS = 60_000;

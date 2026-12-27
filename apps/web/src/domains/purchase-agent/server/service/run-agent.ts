@@ -13,6 +13,7 @@ import {
   importRunAgentIdentity,
   importRunAgentManifest,
 } from "@cubby/schemas/import-run-agent";
+import { mailAttemptResult } from "@cubby/schemas/purchase-agent-services";
 import {
   runProgressStamp,
   type RunProgressStamp,
@@ -368,6 +369,7 @@ const STATE_KEYS = {
   includedOnly: "included_only",
   unattended: "unattended",
   savedPage: "saved_page",
+  investigation: "purchase_investigation_mode",
   latestSubmission: "latest_submission",
   firstMailSubmission: "first_mail_submission",
   initialMail: "initial_mail",
@@ -943,22 +945,31 @@ export class PurchaseImportRunAgent
       manifest,
       this.agentEnv.coordinatorModels,
     );
-    const invoke = runMcpClient(
-      () => this.services(),
-      () =>
-        cubbyAgentModel(
-          this.primaryModel ?? manifest.model,
-          this.agentEnv.fixedModel,
-        ).modelId,
-      purpose,
-    );
+    const mode = this.readState(STATE_KEYS.investigation);
+    const receiptRepair = purpose === "purchase_repair" && mode === "repair";
     const attempts =
-      purpose === "mail_import"
+      purpose === "mail_import" || receiptRepair
         ? mailAttempts({
             read: (key) => this.readState(key),
             write: (key, value) => this.writeState(key, value),
           })
         : undefined;
+    const model = () =>
+      cubbyAgentModel(
+        this.primaryModel ?? manifest.model,
+        this.agentEnv.fixedModel,
+      ).modelId;
+    const invoke = runMcpClient(
+      () => this.services(),
+      model,
+      purpose,
+      receiptRepair && attempts
+        ? (work) => {
+            attempts.observeClaim(work);
+            return attempts.source() !== undefined;
+          }
+        : undefined,
+    );
     const mailRequestKey = ({
       mailboxId,
       messageId,
@@ -1019,8 +1030,16 @@ export class PurchaseImportRunAgent
           generation,
         ),
     });
-    const recordAttempt: RunServices["mailAttempt"] = (attempt) =>
-      this.services().mailAttempt(attempt);
+    const recordAttempt: RunServices["mailAttempt"] = async (attempt) =>
+      receiptRepair
+        ? mailAttemptResult.parse(
+            await this.services().receiptWork(
+              { kind: "attempt", attempt, generation: attempt.generation },
+              model(),
+              AbortSignal.timeout(180_000),
+            ),
+          )
+        : this.services().mailAttempt(attempt);
     const reserveExtraction = async (
       call: Pick<
         import("@earendil-works/pi-ai").ToolCall,
@@ -1053,8 +1072,14 @@ export class PurchaseImportRunAgent
       if (admitted.kind === "admitted") return;
       if (admitted.kind === "pending")
         return {
+          block: receiptRepair
+            ? "An earlier write outcome is pending. Read its operation status or replay the same commit with its original operation ID before changing extraction."
+            : "An earlier write outcome is pending. Claim the Email to recover its retained proposal, then replay its exact arguments before changing extraction.",
+        };
+      if (receiptRepair)
+        return {
           block:
-            "An earlier write outcome is pending. Claim the Email to recover its retained proposal, then replay its exact arguments before changing extraction.",
+            "This receipt reached its extraction attempt limit. Report the gap in the investigation findings.",
         };
       // A Luna coordinator settled exhausted Emails without ever asking its
       // escalation question (2026-11-11). Offer that question once per Email
@@ -1281,6 +1306,7 @@ export class PurchaseImportRunAgent
               );
               const mailTimings = {};
               const initial =
+                purpose === "mail_import" &&
                 attempts &&
                 input?.requestId &&
                 api.conversationId === ROOT_CONVERSATION_ID &&
@@ -1322,7 +1348,7 @@ export class PurchaseImportRunAgent
               let settlementRefusal: string | undefined;
               let requestLimitSettled = false;
               const current = attempts?.source();
-              if (current) {
+              if (purpose === "mail_import" && current) {
                 // Attempt budgets only count writer submissions; a model that
                 // keeps re-claiming or retrying blocked calls never spends one.
                 const key = mailRequestKey(current);
@@ -1431,7 +1457,8 @@ export class PurchaseImportRunAgent
         this.installed = runId;
         return;
       }
-      this.registry.install(receiptEndExtension);
+      if (!this.readState(STATE_KEYS.investigation))
+        this.registry.install(receiptEndExtension);
       this.registry.install(
         browserRepairExtension({
           ...options,
@@ -1464,7 +1491,10 @@ export class PurchaseImportRunAgent
       );
     }
     checkpoint("tools.load");
-    const mcpTools = await this.agentEnv.mcpTools(purpose);
+    const mcpTools = await this.agentEnv.mcpTools(
+      purpose,
+      mode === "investigate" || mode === "repair" ? mode : undefined,
+    );
     const readCode =
       manifest.readCode && this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(
@@ -1484,6 +1514,7 @@ export class PurchaseImportRunAgent
         attempts?.source,
         attempts &&
           ((commit, write) => attempts.publish(commit, write, recordAttempt)),
+        purpose === "purchase_repair",
       ),
     );
     this.registry.install(createToolSearchExtension());
@@ -1631,6 +1662,8 @@ export class PurchaseImportRunAgent
         if (scope.includedOnly) this.writeState(STATE_KEYS.includedOnly, "1");
         if (scope.unattended) this.writeState(STATE_KEYS.unattended, "1");
         if (scope.savedPage) this.writeState(STATE_KEYS.savedPage, "1");
+        if (scope.investigation)
+          this.writeState(STATE_KEYS.investigation, scope.investigation);
         if (scope.publicProductResearch)
           this.writeState(STATE_KEYS.publicProductResearch, "1");
       }
@@ -1709,6 +1742,7 @@ export class PurchaseImportRunAgent
           readCode: Boolean(this.agentEnv.readCodeSandbox),
           unattended: this.readState(STATE_KEYS.unattended) === "1",
           savedPage: this.readState(STATE_KEYS.savedPage) === "1",
+          investigation: Boolean(this.readState(STATE_KEYS.investigation)),
         }).instructions,
       },
       context,

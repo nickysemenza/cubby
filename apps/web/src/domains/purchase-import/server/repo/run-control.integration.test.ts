@@ -1,4 +1,5 @@
 import {
+  ledgerPartyId,
   runEntityId,
   vendorAccountShortcode,
 } from "@cubby/schemas/identifiers";
@@ -30,6 +31,7 @@ import {
   updateAgentProgress,
 } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -42,6 +44,7 @@ import { admitMailImport } from "./mail-import-run";
 import {
   readMailImportSettings,
   resumeControlledMailImport,
+  setHouseholdReceiptLookup,
   setMailImport,
 } from "./mail-import-settings";
 import { coordinatorRetired } from "./run-retirement";
@@ -59,6 +62,43 @@ describe("purchase import run admission", () => {
       userId: ctx.actor.userId,
     });
   };
+
+  it("lets only the mailbox owner grant receipt lookup without enabling import", async () => {
+    const member = await createMember();
+    const owner = { userId: ctx.actor.userId, ledgerPartyId: member.id };
+    const input = { mailboxId: "synthetic-receipt-lookup", enabled: true };
+    const connection = {
+      id: crypto.randomUUID(),
+      providerId: "google",
+      accountId: input.mailboxId,
+      userId: owner.userId,
+      scope: GMAIL_READONLY_SCOPE,
+      updatedAt: new Date(),
+    };
+    await getDb(ctx.db).insert(account).values(connection);
+    const before = await readMailImportSettings(ctx.db);
+    await expect(
+      setHouseholdReceiptLookup(ctx.db, input, {
+        ...owner,
+        ledgerPartyId: ledgerPartyId.parse(
+          "00000000-0000-4000-8000-000000000001",
+        ),
+      }),
+    ).rejects.toThrow("not connected");
+    expect(await readMailImportSettings(ctx.db)).toEqual(before);
+
+    await setHouseholdReceiptLookup(ctx.db, input, owner);
+    expect(await readMailImportSettings(ctx.db)).toEqual({
+      ...before,
+      householdReceiptLookupConnections: [connection.id],
+    });
+    await setHouseholdReceiptLookup(
+      ctx.db,
+      { ...input, enabled: false },
+      owner,
+    );
+    expect(await readMailImportSettings(ctx.db)).toEqual(before);
+  });
 
   const startAgentRun = async (
     party: Awaited<ReturnType<typeof createMember>>,
@@ -264,6 +304,7 @@ describe("purchase import run admission", () => {
       enabledMailboxes: [],
       historyEnabledAt: null,
       controlledPauses: [],
+      householdReceiptLookupConnections: [],
     });
     expect(
       await canDispatchRunCoordinator(ctx.db, {

@@ -127,6 +127,9 @@ export const actionVerbs = {
   identify: { label: "Identify product", icon: AiIcon },
   detect: { label: "Detect items", icon: AiIcon },
   regenerate: { label: "Regenerate flow", icon: AiIcon },
+  findReceipt: { label: "Find receipt", icon: AiIcon },
+  findPurchase: { label: "Find purchase", icon: AiIcon },
+  investigateOnly: { label: "Investigate only", icon: AiIcon },
 
   // — immediate ——————————————————————————————————————————————————————
   complete: { label: "Complete", icon: SuccessIcon },

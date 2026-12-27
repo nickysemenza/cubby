@@ -87,10 +87,13 @@ export const freeReceipt = sql`
  )
 `;
 
+export const readableReceipt = sql`
+ "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
+`;
+
 /** The import is done with this mail, and its text is still there to read. */
 export const settledReceipt = sql`
- "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled})
- AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
+ "Email".status IN (${emailStatus.enum.completed},${emailStatus.enum.unsettled}) AND ${readableReceipt}
 `;
 
 // A failed model quote cannot undo a current source link. It cannot

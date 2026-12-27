@@ -224,7 +224,9 @@ export function unifiedRunCommands(
     });
   }
 
-  return commands;
+  return run.dispatch.state === "managed_by_parent"
+    ? commands.filter((command) => command.controlAction === "cancel")
+    : commands;
 }
 
 /** Collects every recorded failure string for one-click issue/chat copy. */
@@ -340,7 +342,11 @@ export function useRunConsoleData(
   const isAgentPurpose = agentImportRunPurpose.safeParse(
     record.purpose,
   ).success;
-  const hasAgent = Boolean(run && (runHasAgent(run) || isAgentPurpose));
+  const hasAgent = Boolean(
+    run &&
+    run.dispatch.state !== "managed_by_parent" &&
+    (runHasAgent(run) || isAgentPurpose),
+  );
   const active = Boolean(run && isActiveRunStatus(run.status));
   const observing = Boolean(
     !paused && run && runPollInterval(run, 2_500) && runHasAgent(run),

@@ -61,12 +61,18 @@ export const PURCHASE_REPAIR_PRODUCTS_ACTION = "repair_products";
 export const PURCHASE_REPAIR_RECEIPT_ACTION = "repair_receipt";
 export const PURCHASE_REPAIR_IMAGE_ACTION = "repair_image";
 export const PURCHASE_REPAIR_SHOP_ACTION = "repair_shop";
+export const INVESTIGATION_MAIL_SEARCH = "investigation_mail_search";
+export const INVESTIGATION_MAIL_ACQUIRE = "investigation_mail_acquire";
 export const PURCHASE_REPAIR_READ_ACTIONS = new Set<string>([
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
+]);
+export const PRIVATE_REPAIR_READ_ACTIONS = new Set([
+  ...PURCHASE_REPAIR_READ_ACTIONS,
+  INVESTIGATION_MAIL_SEARCH,
 ]);
 /** Every write a private repair Run may make, beside its scoped reads. Its
  * catalog, client, gate and Run policy all read this one list. */
@@ -77,6 +83,10 @@ export const PURCHASE_REPAIR_WRITES = [
   "save_order_page",
   "link_products",
   "save_product_cover",
+] as const;
+export const PRIVATE_REPAIR_WRITES = [
+  ...PURCHASE_REPAIR_WRITES,
+  INVESTIGATION_MAIL_ACQUIRE,
 ] as const;
 /** Hosted web search for Vendor and Product identity, capped per Email. */
 const RESEARCH_WEB_TOOL = "research_web";

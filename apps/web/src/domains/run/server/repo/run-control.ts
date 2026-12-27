@@ -34,6 +34,7 @@ import {
   runControlAction as memberAction,
   isExecutedRunPurpose,
   isMemberStartedRun,
+  mailResearchRunInput,
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import {
@@ -131,6 +132,11 @@ export async function scheduleCoordinatorExecution(
   });
 }
 
+const runsOwnCoordinator = sql`NOT (
+  ${runTable.purpose} = 'mail_import'
+  AND coalesce(${runTable.input} ? 'receiptRepair', false)
+)`;
+
 /**
  * Consumer-side fence: only the active event generation may admit the agent.
  */
@@ -151,6 +157,7 @@ export async function acknowledgeRunCoordinator(
         eq(runTable.dispatchEventId, input.eventId),
         eq(runTable.status, "running"),
         isNull(runTable.coordinatorStartedAt),
+        runsOwnCoordinator,
       ),
     )
     .returning({ id: runTable.id });
@@ -177,6 +184,7 @@ export async function canDispatchRunCoordinator(
         eq(runTable.dispatchEventId, input.eventId),
         eq(runTable.status, "running"),
         isNull(runTable.coordinatorStartedAt),
+        runsOwnCoordinator,
       ),
     )
     .limit(1);
@@ -442,6 +450,7 @@ export async function resumeAuthorizedRuns(
           eq(runTable.actorUserId, owner),
           eq(runTable.status, "paused_auth"),
           inArray(runTable.purpose, [...agentImportRunPurpose.options]),
+          runsOwnCoordinator,
           notDeleted(runTable),
           isNull(runTable.retiredAt),
         ),
@@ -467,6 +476,7 @@ export async function resumeAuthorizedRuns(
           eq(runTable.actorUserId, owner),
           eq(runTable.status, "running"),
           inArray(runTable.purpose, [...agentImportRunPurpose.options]),
+          runsOwnCoordinator,
           notDeleted(runTable),
           isNull(runTable.retiredAt),
           isNull(runTable.coordinatorStartedAt),
@@ -505,6 +515,7 @@ const fundingStoppedImports = (
     inArray(runTable.status, ["paused_auth", "needs_review"]),
     eq(runTable.failureCode, "execution_limit"),
     inArray(runTable.purpose, [...agentImportRunPurpose.options]),
+    runsOwnCoordinator,
     lt(runTable.updatedAt, now),
     notDeleted(runTable),
     isNull(runTable.retiredAt),
@@ -765,6 +776,17 @@ export async function controlRun(
       // whose foreign keys share-lock the Run, so a full lock could deadlock.
       .for("no key update");
     if (!locked) throw new Error("Purchase import run was not found");
+    if (
+      locked.purpose === "mail_import" &&
+      mailResearchRunInput.safeParse(locked.input).data?.receiptRepair
+    ) {
+      const refusal = runControlRefusal(input.action, {
+        ...locked,
+        receiptRepair: true,
+        hasSuccessor: false,
+      });
+      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
+    }
     if (locked.vendorAccountId !== scope.vendorAccountId)
       throw new Error("Purchase import control account changed.");
     if (locked.ledgerPartyId !== scope.ledgerPartyId)

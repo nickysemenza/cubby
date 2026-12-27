@@ -6,6 +6,7 @@
 export const REMOTE_RUN_SERVICES = [
   "readRepair",
   "writeRepair",
+  "receiptWork",
   "mcpFetch",
   "claimNextWork",
   "stopForReview",

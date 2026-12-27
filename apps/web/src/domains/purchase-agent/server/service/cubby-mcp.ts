@@ -1,10 +1,11 @@
 import {
   type AgentImportRunPurpose,
+  INVESTIGATION_MAIL_ACQUIRE,
+  PRIVATE_REPAIR_WRITES,
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_RECEIPT_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
-  PURCHASE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
@@ -14,6 +15,9 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import {
   REPAIR_CONTEXT_MAX_BYTES,
+  investigationMailAcquireResult,
+  investigationReceiptCall,
+  isReceiptImportTool,
   purchaseRepairContextMcpResult,
   repairContextRequest,
   repairReceiptResult,
@@ -187,27 +191,83 @@ export function runMcpClient(
   services: () => RunServices,
   model: () => string,
   purpose?: AgentImportRunPurpose,
+  observeReceiptClaim?: (work: unknown) => boolean,
 ) {
   if (purpose === "purchase_repair") {
     return async (name: string, args: JsonObject, signal?: AbortSignal) => {
+      const timeout = AbortSignal.timeout(TOOL_CALL_TIMEOUT_MS);
+      const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      scope.throwIfAborted();
+      if (observeReceiptClaim && isReceiptImportTool(name)) {
+        const execution = isJsonObject(args._runExecution)
+          ? args._runExecution
+          : {};
+        const request = investigationReceiptCall.parse({
+          kind: "call",
+          tool: name,
+          args,
+          operationId: execution.operationId,
+          generation: execution.generation,
+        });
+        return callResult.parse(
+          await services().receiptWork(request, model(), scope),
+        );
+      }
       if (
         name !== PURCHASE_REPAIR_READ_TOOL &&
         !(
           name === PURCHASE_REPAIR_WRITE_TOOL &&
-          ["describe", ...PURCHASE_REPAIR_WRITES].some(
-            (action) => action === args.action,
-          )
+          (args.action === "describe" ||
+            PRIVATE_REPAIR_WRITES.some((action) => action === args.action))
         )
       )
         throw new Error("Unknown private repair tool");
-      const timeout = AbortSignal.timeout(TOOL_CALL_TIMEOUT_MS);
-      const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      scope.throwIfAborted();
-      return callResult.parse(
+      const response = callResult.parse(
         await (name === PURCHASE_REPAIR_WRITE_TOOL
           ? services().writeRepair(args, model(), scope)
           : services().readRepair(args, model(), scope)),
       );
+      if (
+        !observeReceiptClaim ||
+        response.isError ||
+        name !== PURCHASE_REPAIR_WRITE_TOOL ||
+        args.action !== INVESTIGATION_MAIL_ACQUIRE
+      )
+        return response;
+      const retained = investigationMailAcquireResult.safeParse(
+        response.structuredContent,
+      ).data;
+      if (retained?.status !== "import_pending") return response;
+      const { generation } = z
+        .object({ generation: z.string() })
+        .parse(args._runExecution);
+      const original = await services().receiptWork(
+        { kind: "claim", generation },
+        model(),
+        scope,
+      );
+      if (observeReceiptClaim(original))
+        return {
+          content: [],
+          structuredContent: {
+            ...retained,
+            status: "import_claimed",
+            original,
+            instructions: mailWriterInstructions(true),
+          },
+        };
+      const settled = investigationMailAcquireResult.safeParse(original).data;
+      return {
+        content: [],
+        structuredContent:
+          settled && settled.status !== "import_pending"
+            ? settled
+            : {
+                ...retained,
+                status: "import_unresolved",
+                reason: "The acquired original is unavailable to this repair.",
+              },
+      };
     };
   }
   let client: Promise<Client> | undefined;
@@ -679,25 +739,36 @@ function mailCommitSchema() {
 }
 
 /** The forms of delegated Mail; MCP describes the member writers. */
-const mailWriterForms = () => ({
+const mailWriterForms = (repair = false) => ({
   prepare: {
     description:
-      "Prepare all orders from the claimed Email together. Cubby supplies the source, checksum, Run and every ID. Use the sender-proven Vendor only. Put a verbatim quote on every line (including tax and fees) and payment; only orderId, orderedAt and printedGrandTotal go in sourceReferences. Each quote is one contiguous Email excerpt: never add punctuation, skip lines or join sections. Returns each line's Product candidates, so look up no Products first.",
+      (repair
+        ? "Prepare the one order from the acquired Email. "
+        : "Prepare all orders from the claimed Email together. ") +
+      "Cubby supplies the source, checksum, Run and every ID. " +
+      (repair
+        ? "Use the Vendor instructions in the claim. "
+        : "Use the sender-proven Vendor only. ") +
+      "Put a verbatim quote on every line (including tax and fees) and payment; only orderId, orderedAt and printedGrandTotal go in sourceReferences. Each quote is one contiguous Email excerpt: never add punctuation, skip lines or join sections. Returns each line's Product candidates, so look up no Products first.",
     inputSchema: mailPrepareSchema(),
   },
   commit: {
     description:
-      "For one prepared Mail order, supply the preparation's operationId, a default trade for principal lines and one resolution for each line with requiresProductResolution, or resolutions [] when there is none. Cubby binds the order and Run, and claims the next Email after success. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a prepared candidate only when its mailCommitAccepts is true and the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
+      "For one prepared Mail order, supply the preparation's operationId, a default trade for principal lines and one resolution for each line with requiresProductResolution, or resolutions [] when there is none. Cubby binds the order and Run. " +
+      (repair
+        ? "Use existing Products only. Report the verified target link from the commit. "
+        : "Cubby claims the next Email after success. Only for multiple orders, add the matching stableOrderId to each resolution. ") +
+      "Reuse a prepared candidate only when its mailCommitAccepts is true and the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
     inputSchema: mailCommitSchema(),
   },
 });
 
 /** The Mail writer forms as instructions, so no Email spends a turn on them. */
-export const mailWriterInstructions = () =>
+export const mailWriterInstructions = (repair = false) =>
   [
     "## Writer input",
     `Call \`${CUBBY_MCP_TOOL_PREFIX}purchase_import\` with \`action\` and \`input\`. These are the complete import forms, so do not \`describe\` them.`,
-    ...Object.entries(mailWriterForms()).map(
+    ...Object.entries(mailWriterForms(repair)).map(
       ([action, form]) =>
         `### ${action}\n\n${form.description}\n\n\`\`\`json\n${JSON.stringify(form.inputSchema)}\n\`\`\``,
     ),
@@ -940,12 +1011,15 @@ async function commitMailLines(
   decisions: z.infer<typeof lineDecisions>,
   currentMail: () => MailAttemptEvidence | undefined,
   publish: PublishMail,
+  continueAfterCommit: boolean,
 ) {
   // Claiming the next Email changes the current source before this parent
   // task completes. Resume its confirmed result without rebinding against
   // the next Email. A fresh task must still pass the live source check.
   const key = "mail-confirmed:" + (await sha256Hex(JSON.stringify(stamped)));
-  const saved = await api.memo<{ receipt: MemoValue }>(key, context);
+  const saved = continueAfterCommit
+    ? await api.memo<{ receipt: MemoValue }>(key, context)
+    : undefined;
   if (saved)
     return continueMail(api, context, cubbyToolResult(saved.receipt, true));
   const bound = await bindLineDecisions(
@@ -961,6 +1035,7 @@ async function commitMailLines(
   );
   const result = cubbyToolResult(response, true);
   if (
+    !continueAfterCommit ||
     result.isError ||
     !bound.order ||
     !confirmedPurchase(bound.order, response.structuredContent)
@@ -1014,7 +1089,19 @@ async function recordRepairRead(
   }
 }
 
-function toolArguments(name: string, raw: unknown) {
+const MAIL_CLASSIFICATION_WAKES_MS = [10_000, 20_000, 30_000];
+const mailClassificationWake = z.object({
+  recheck: z.number().int().nonnegative(),
+  status: z.enum(["classification_pending", "import_pending"]).optional(),
+});
+
+async function prepareMcpCall(
+  name: string,
+  raw: unknown,
+  api: ToolExecutionApi,
+  context: Context,
+  { privateRepair, runId }: { privateRepair: boolean; runId?: string },
+) {
   // pi validated `raw` against the object schema above.
   if (!isJsonObject(raw))
     throw new Error(`${name} arguments must be an object`);
@@ -1029,7 +1116,107 @@ function toolArguments(name: string, raw: unknown) {
     throw new Error(
       "Initial tab preload and script page sizing are reserved for the Run host.",
     );
-  return raw;
+  let args = raw;
+  const task = await api.getTask(api.taskId, context);
+  const script = task?.owner
+    ? await api.snapshot(ScriptAdmission, task.owner, context)
+    : undefined;
+  if (script && (Date.now() >= script.deadline || script.stopped))
+    throw new Error("Script admission expired");
+  // The operation id is the lookup key here. A derived read id would
+  // query a different receipt even when Pi supplied the correct one.
+  if (
+    name === "purchase_import_read" &&
+    raw.action === "operation_status" &&
+    runId
+  ) {
+    const input = isJsonObject(raw.input) ? raw.input : {};
+    const { operationId, _runExecution, ...rest } = input;
+    const ids = [
+      operationId,
+      ...[raw._runExecution, _runExecution].map((value) =>
+        isJsonObject(value) ? value.operationId : undefined,
+      ),
+    ].filter((value) => value !== undefined);
+    const [id] = ids;
+    if (
+      typeof id !== "string" ||
+      !id.trim() ||
+      ids.some((value) => value !== id)
+    )
+      throw new Error("Supply one original operationId for operation_status.");
+    args = {
+      ...raw,
+      input: rest,
+      _runExecution: { operationId: id },
+    };
+  } else if (script) {
+    args = {
+      ...raw,
+      ...(name === PURCHASE_REPAIR_READ_TOOL &&
+        raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
+        isJsonObject(raw.input) && {
+          input: { ...raw.input, scriptPage: true },
+        }),
+      _runExecution: {
+        operationId: `read:${await sha256Hex(String(api.taskId))}`,
+      },
+    };
+  }
+  const repairWrite = privateRepair && name === PURCHASE_REPAIR_WRITE_TOOL;
+  const receipt =
+    repairWrite &&
+    raw.action === INVESTIGATION_MAIL_ACQUIRE &&
+    isJsonObject(raw.input)
+      ? raw.input
+      : undefined;
+  if (receipt && script)
+    throw new Error("Receipt acquisition is unavailable in Code Mode.");
+  if (receipt?.statusOnly !== undefined)
+    throw new Error("Only the Run host can set statusOnly.");
+  const wake =
+    receipt && api.wake
+      ? mailClassificationWake.parse(api.checkpoint)
+      : undefined;
+  // One receipt per tool call, so a resumed call replays. The writer's
+  // own requestKey decides whether a new call is the same request.
+  if (repairWrite && !script)
+    args = {
+      ...args,
+      ...(receipt && wake && { input: { ...receipt, statusOnly: true } }),
+      _runExecution: {
+        operationId: `${receipt ? "receipt" : "itemize"}:${await sha256Hex(String(api.taskId))}`,
+      },
+    };
+  return { args, script, receipt, wake };
+}
+
+async function pendingReceiptWake(
+  response: z.output<typeof callResult>,
+  wake: z.output<typeof mailClassificationWake> | undefined,
+  api: ToolExecutionApi,
+  context: Context,
+) {
+  if (response.isError) return;
+  const status = investigationMailAcquireResult.safeParse(
+    response.structuredContent,
+  ).data?.status;
+  if (status !== "classification_pending") return;
+  const recheck =
+    (wake && (wake.status ?? "classification_pending") === status
+      ? wake.recheck
+      : -1) + 1;
+  const interval = MAIL_CLASSIFICATION_WAKES_MS[recheck];
+  if (interval === undefined) return;
+  await api.details(
+    { label: "Waiting for the receipt to be classified" },
+    context,
+  );
+  return {
+    kind: "sleep" as const,
+    until: api.now() + interval,
+    checkpoint: { recheck, status },
+  };
 }
 
 /**
@@ -1060,16 +1247,11 @@ export function cubbyMcpExtension(
   currentMail?: () => MailAttemptEvidence | undefined,
   /** Runs one Mail commit behind its attempt's fence (`mail-attempts.ts`). */
   publish: PublishMail = (_commit, write) => write(),
+  privateRepair = false,
 ): Extension {
   // Mail reads its writer receipts even without a Worker Loader.
   const structured = (name: string) =>
     structuredResults || name === "purchase_import";
-  // The private repair catalog is one read tool and one write tool. Their
-  // names are shorter than a namespace.
-  const privateRepair = tools.every(
-    ({ name }) =>
-      name === PURCHASE_REPAIR_READ_TOOL || name === PURCHASE_REPAIR_WRITE_TOOL,
-  );
   return defineExtension({
     name: "cubby.mcp",
     ...(!privateRepair
@@ -1097,69 +1279,23 @@ export function cubbyMcpExtension(
           ? { outputLimits: EMAIL_READ_OUTPUT_LIMITS }
           : tool.name === PURCHASE_REPAIR_READ_TOOL && privateRepair
             ? { outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES } }
-            : {}),
-        execute: async (inputArgs, api, context) => {
-          const raw = toolArguments(tool.name, inputArgs);
-          let args = raw;
-          const task = await api.getTask(api.taskId, context);
-          const script = task?.owner
-            ? await api.snapshot(ScriptAdmission, task.owner, context)
-            : undefined;
-          if (script) {
-            if (Date.now() >= script.deadline || script.stopped)
-              throw new Error("Script admission expired");
-          }
-          // The operation id is the lookup key here. A derived read id would
-          // query a different receipt even when Pi supplied the correct one.
-          if (
-            tool.name === "purchase_import_read" &&
-            raw.action === "operation_status" &&
-            runId
-          ) {
-            const input = isJsonObject(raw.input) ? raw.input : {};
-            const { operationId, _runExecution, ...rest } = input;
-            const ids = [
-              operationId,
-              ...[raw._runExecution, _runExecution].map((value) =>
-                isJsonObject(value) ? value.operationId : undefined,
-              ),
-            ].filter((value) => value !== undefined);
-            const [id] = ids;
-            if (
-              typeof id !== "string" ||
-              !id.trim() ||
-              ids.some((value) => value !== id)
-            )
-              throw new Error(
-                "Supply one original operationId for operation_status.",
-              );
-            args = { ...raw, input: rest, _runExecution: { operationId: id } };
-          } else if (script) {
-            args = {
-              ...raw,
-              ...(tool.name === PURCHASE_REPAIR_READ_TOOL &&
-                raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
-                isJsonObject(raw.input) && {
-                  input: { ...raw.input, scriptPage: true },
-                }),
-              _runExecution: {
-                operationId: `read:${await sha256Hex(String(api.taskId))}`,
-              },
-            };
-          }
-          // One receipt per tool call, so a resumed call replays. The writer's
-          // own requestKey decides whether a new call is the same request.
-          if (
-            tool.name === PURCHASE_REPAIR_WRITE_TOOL &&
-            privateRepair &&
-            !script
-          )
-            args = {
-              ...raw,
-              _runExecution: {
-                operationId: `itemize:${await sha256Hex(String(api.taskId))}`,
-              },
-            };
+            : tool.name === PURCHASE_REPAIR_WRITE_TOOL &&
+                privateRepair &&
+                currentMail
+              ? { outputLimits: { maxBytes: STRUCTURED_READ_MAX_BYTES } }
+              : {}),
+        execute: async (raw, api, context) => {
+          const prepared = await prepareMcpCall(tool.name, raw, api, context, {
+            privateRepair,
+            runId,
+          });
+          let { args } = prepared;
+          const { script, receipt, wake } = prepared;
+          const receiptImport = privateRepair && isReceiptImportTool(tool.name);
+          if (receiptImport && (script || !currentMail?.()))
+            throw new Error(
+              "Acquire the exact receipt before using its import operations.",
+            );
           const mail = currentMail && !script;
           if (mail) args = storeMailQuotes(tool.name, args);
           const compact = mail ? compactCommit(tool.name, args) : undefined;
@@ -1182,12 +1318,22 @@ export function cubbyMcpExtension(
               compact.input,
               currentMail,
               publish,
+              !privateRepair,
             );
           const write = () => invoke(tool.name, stamped, context.abortSignal);
           const response = await (mailWrite === "commit"
             ? publishCommit(publish, stamped, write)
             : write());
           const mcpEndMs = Date.now();
+          if (receipt) {
+            const sleep = await pendingReceiptWake(
+              response,
+              wake,
+              api,
+              context,
+            );
+            if (sleep) return sleep;
+          }
           const result = cubbyToolResult(
             mailWrite === "describe" ? describeMailWriters(response) : response,
             structured(tool.name),

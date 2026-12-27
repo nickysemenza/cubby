@@ -39,6 +39,7 @@ import {
   textPrintsNumber,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
+import { readInvestigationTarget } from "../repo/investigation-target";
 import { billingFillNeverUndone } from "../repo/open-charges";
 import { orderMemoryKey } from "../repo/order-memory";
 import {
@@ -176,7 +177,8 @@ function targetPurchase(
   purchaseShortcode: string,
   ofAccount: boolean,
 ): SQL | null {
-  if (input.targetKind === "product") return null;
+  if (input.targetKind === "product" || input.targetKind === "investigation")
+    return null;
   if (input.targetKind === "saved_page") {
     const own = input.targets.find(
       (target) => target.purchaseShortcode === purchaseShortcode,
@@ -295,6 +297,17 @@ export async function lockRepairTarget(
     byReceipt,
   });
   const { loaded, generation, confirmed } = run;
+  if ("investigation" in loaded.input && loaded.input.investigation) {
+    const current = await readInvestigationTarget(
+      tx,
+      loaded.member,
+      loaded.input.investigation.target,
+    );
+    if (current.purchase !== purchaseShortcode)
+      throw repairUnauthorized(
+        "The investigation target no longer proves this Purchase.",
+      );
+  }
   const isMatched = matched !== undefined && namesNoPurchase(loaded.input);
   const scope = isMatched
     ? eq(purchase.id, matched)

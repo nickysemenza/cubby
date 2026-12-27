@@ -1,3 +1,4 @@
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import {
   decisionActorKind,
   recordScopeKey,
@@ -7,8 +8,9 @@ import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   type AgentToolArguments,
+  INVESTIGATION_MAIL_ACQUIRE,
   PURCHASE_REPAIR_WRITE_TOOL,
-  PURCHASE_REPAIR_WRITES,
+  PRIVATE_REPAIR_WRITES,
   type scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
 import {
@@ -24,6 +26,7 @@ import {
   preparePurchaseImportInput,
   commitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import {
   recordShipmentEvidenceInput,
   type RetainedShipmentEvidence,
@@ -95,7 +98,7 @@ const requireProof = (ok: boolean, detail?: string) => {
 };
 
 const repairWrites = new Set<string>(
-  PURCHASE_REPAIR_WRITES.map((name) => `${PURCHASE_REPAIR_WRITE_TOOL}.${name}`),
+  PRIVATE_REPAIR_WRITES.map((name) => `${PURCHASE_REPAIR_WRITE_TOOL}.${name}`),
 );
 
 /** Whether `phrase` appears in `text` as a whole, case-insensitive phrase. */
@@ -203,6 +206,7 @@ export async function assertPiWriteScope(
       party: run.ledgerPartyId,
       generation: run.dispatchEventId,
       purpose: run.purpose,
+      input: run.input,
     })
     .from(run)
     .where(
@@ -238,12 +242,33 @@ export async function assertPiWriteScope(
       delegation.scope === "purchase_repair" && repairWrites.has(action),
       "a private repair may only make the changes of its own workflow.",
     );
+    if (
+      action === `${PURCHASE_REPAIR_WRITE_TOOL}.${INVESTIGATION_MAIL_ACQUIRE}`
+    ) {
+      const input = purchaseRepairRunInput.safeParse(owner.input).data;
+      requireAssigned(
+        Boolean(
+          input &&
+          input.mode === "repair" &&
+          "investigation" in input &&
+          input.investigation,
+        ),
+      );
+    }
     return;
   }
   if (action === "run.lifecycle" && args.controlAction === "cancel") {
     requireAssigned(args.runId === owner.shortcode);
     return;
   }
+  if (mailResearchRunInput.safeParse(owner.input).data?.receiptRepair)
+    requireAssigned(
+      action === "purchase_import.prepare" ||
+        action === "purchase_import.commit" ||
+        (action === "purchase_import.mail_resolve" &&
+          mailResolveInput.parse(args).disposition.kind === "unresolved"),
+      "this Mail Run can book its selected receipt or leave it unresolved.",
+    );
   const [latest] = await q
     .select({
       id: runOperation.id,
@@ -323,7 +348,16 @@ async function checkMailScope(
     resolveOrderShipmentTargets,
     corroboratesOrderId,
     mailLinkTargets,
+    loadReceiptRepairHandoff,
+    matchesReceiptRepairRef,
   } = await loadPiWriteScopeMailHooks();
+  const repair = await loadReceiptRepairHandoff(db, id);
+  if (repair)
+    requireAssigned(
+      matchesReceiptRepairRef(repair, claimed) &&
+        claimed.checksum === repair.candidate.checksum,
+      "this Mail Run holds only the receipt its investigation selected.",
+    );
   const [source] = await q
     .select({
       id: email.id,
@@ -337,7 +371,8 @@ async function checkMailScope(
     .where(
       and(
         eq(email.runId, id),
-        eq(email.ledgerPartyId, owner.party),
+        eq(email.ledgerPartyId, repair?.original.ledgerPartyId ?? owner.party),
+        repair ? eq(email.id, repair.original.emailId) : undefined,
         inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(email.mailboxId, claimed.mailboxId),
         eq(email.messageId, claimed.messageId),

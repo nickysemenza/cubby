@@ -11,6 +11,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { ProductChromeRefreshAction } from "~/domains/browser-companion/ui/chrome-actions";
+import { ReceiptInvestigationDetailActions } from "~/domains/browser-companion/ui/receipt-investigation";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { EntityIcon } from "~/entity/entity-identity";
 import { entityListFor } from "~/entity/entity-list-query";
@@ -192,6 +193,7 @@ export function ProductHeaderActions({
 }) {
   return (
     <Row gap="xs" wrap className="w-full">
+      <ReceiptInvestigationDetailActions entity="product" record={record} />
       <ProductWishlistToggle productId={record.id} />
       <ProductChromeRefreshAction record={record} />
     </Row>

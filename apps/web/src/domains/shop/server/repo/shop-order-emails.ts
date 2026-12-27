@@ -24,6 +24,7 @@ import {
 import { z } from "zod";
 
 import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
+import { currentOrderKeys } from "~/domains/mail/server/repo/retained-mail";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   normalizeOrderKey,
@@ -43,6 +44,7 @@ import { columnArrayParam, textArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   email as emailTable,
+  emailTrackingRef,
   purchase,
   shipmentObservation,
   shipmentObservationCapture,
@@ -534,7 +536,7 @@ export async function loadEmailsByShopOrderIds(
               subject: emailTable.subject,
               receivedAt: emailTable.receivedAt,
               classification: emailTable.classification,
-              orderKeys: emailTable.orderKeys,
+              orderKeys: currentOrderKeys,
             })
             .from(emailTable)
             .where(
@@ -629,7 +631,7 @@ export async function loadShopOrdersByEmailIds(
       subject: emailTable.subject,
       receivedAt: emailTable.receivedAt,
       classification: emailTable.classification,
-      orderKeys: emailTable.orderKeys,
+      orderKeys: currentOrderKeys,
       trackingKeys: emailTable.trackingKeys,
     })
     .from(emailTable)
@@ -835,14 +837,21 @@ export async function findPurchaseForShopOrderViaEmails(
 
   const [trackingEmails, windowEmails] = await Promise.all([
     trackingNums.length > 0
-      ? q.execute<{ id: string; orderKeys: unknown }>(sql`
-          SELECT DISTINCT e.id, e."orderKeys"
-          FROM "EmailTrackingRef" tr
-          JOIN "Email" e ON e.id = tr."emailId" AND ${notDeleted("e")}
-          WHERE ${emailTrackingRefMatchesSql(sql`tr."normalizedNumber"`, trackingNums)}
-            AND e."ledgerPartyId" = ${input.ledgerPartyId}::uuid
-        `)
-      : Promise.resolve({ rows: [] }),
+      ? q
+          .selectDistinct({ id: emailTable.id, orderKeys: currentOrderKeys })
+          .from(emailTrackingRef)
+          .innerJoin(emailTable, eq(emailTable.id, emailTrackingRef.emailId))
+          .where(
+            and(
+              notDeleted(emailTable),
+              eq(emailTable.ledgerPartyId, input.ledgerPartyId),
+              emailTrackingRefMatchesSql(
+                sql`${emailTrackingRef.normalizedNumber}`,
+                trackingNums,
+              ),
+            ),
+          )
+      : Promise.resolve([]),
     input.placedAt
       ? q
           .select({
@@ -851,7 +860,7 @@ export async function findPurchaseForShopOrderViaEmails(
             subject: emailTable.subject,
             receivedAt: emailTable.receivedAt,
             classification: emailTable.classification,
-            orderKeys: emailTable.orderKeys,
+            orderKeys: currentOrderKeys,
           })
           .from(emailTable)
           .where(
@@ -880,8 +889,8 @@ export async function findPurchaseForShopOrderViaEmails(
     }
   };
 
-  for (const row of trackingEmails.rows) {
-    matchedEmailIds.add(parseEntityId("email", row.id));
+  for (const row of trackingEmails) {
+    matchedEmailIds.add(row.id);
     collectOrderKeys(row.orderKeys);
   }
   for (const row of windowEmails) {

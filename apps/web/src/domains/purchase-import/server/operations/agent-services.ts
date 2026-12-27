@@ -13,6 +13,7 @@ import {
 import {
   AdmissionDatabaseFault,
   enqueueBrowserCommandInput,
+  investigationReceiptWorkInput,
   mailAttemptInput,
   agentProgressReport,
   agentUsageEvent,
@@ -62,6 +63,7 @@ import {
 import type { Database } from "~/server/db";
 import { db, withInvocationDb } from "~/server/db";
 import { warmCaptureCommands } from "~/server/db/freshness/client";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
@@ -83,6 +85,12 @@ import { forwardToPlaced } from "~/server/worker/placed";
 import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
+import { assertMailRunMembership } from "../repo/mail-run-membership";
+import {
+  loadReceiptRepairHandoff,
+  matchesReceiptRepairRef,
+  receiptRepairRefused,
+} from "../repo/receipt-repair-handoff";
 import {
   assertRetirableLegacySession,
   coordinatorRetired,
@@ -692,6 +700,9 @@ export function runServicesFor(
             repair.includedOnly && { includedOnly: true }),
           ...(repair && isUnattended(scope.public) && { unattended: true }),
           ...(repair?.targetKind === "saved_page" && { savedPage: true }),
+          ...(repair &&
+            "investigation" in repair &&
+            repair.investigation && { investigation: repair.mode }),
         };
       }),
 
@@ -747,6 +758,44 @@ export function runServicesFor(
           return writeRepair(principal, args, signal);
         },
       ),
+    receiptWork: (input, model, signal) => {
+      const request = investigationReceiptWorkInput.parse(input);
+      return delegate(
+        model,
+        {
+          kind: "repair",
+          args: {
+            action: "receipt_work",
+            _runExecution: { generation: request.generation },
+          },
+        },
+        async () => {
+          throw new Error("Unauthorized receipt repair");
+        },
+        async (principal) => {
+          const { investigationReceiptWork } =
+            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- loads the receipt repair MCP tools only for this private capability.
+            await import("./investigation-receipt-work");
+          return investigationReceiptWork(
+            principal,
+            request,
+            signal,
+            (childId) =>
+              runServicesFor(env, ctx, childId, {
+                fence:
+                  fence ??
+                  ((db) =>
+                    fenceDispatchOnDb(
+                      db,
+                      runId,
+                      claimToken?.() ?? request.generation,
+                      request.generation,
+                    )),
+              }),
+          );
+        },
+      );
+    },
     mcpFetch: async (request, model) => {
       // Read the agent's request before entering the database scope, so no
       // agent-supplied code runs inside it.
@@ -783,8 +832,8 @@ export function runServicesFor(
     },
     claimNextWork: (input) => {
       const ref = purchaseAgentOperationRef.parse(input);
-      return withAgentDatabase(async (db, service, operation, scope) =>
-        operation.executeLeasedOperation(
+      return withAgentDatabase(async (db, service, operation, scope) => {
+        const result = await operation.executeLeasedOperation(
           db,
           {
             runId,
@@ -826,8 +875,28 @@ export function runServicesFor(
                 return null;
             }
           },
-        ),
-      );
+        );
+        // A leased operation can replay a previously disclosed original.
+        // Check the current authorization even on that path.
+        if (result?.kind === "email")
+          await withTransactionDatabase(db, async (tx) => {
+            const repair = await loadReceiptRepairHandoff(tx, runId);
+            if (!repair) return;
+            if (
+              !matchesReceiptRepairRef(repair, result.email) ||
+              result.email.checksum !== repair.candidate.checksum
+            )
+              throw receiptRepairRefused(
+                "This claim no longer matches the selected receipt.",
+              );
+            await assertMailRunMembership(
+              repositoryQueries(tx),
+              runId,
+              repair.original.orderMailId,
+            );
+          });
+        return result;
+      });
     },
 
     recordAgentUsage: (input) => {
@@ -949,8 +1018,11 @@ export function runServicesFor(
   };
 }
 
-export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {
-  return purchaseAgentToolCatalog(purpose);
+export async function purchaseAgentMcpTools(
+  purpose?: AgentImportRunPurpose,
+  investigation?: "investigate" | "repair",
+) {
+  return purchaseAgentToolCatalog(purpose, investigation);
 }
 
 /**

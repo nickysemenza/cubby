@@ -1,10 +1,13 @@
 import {
   extractedOrderCandidate,
+  type ExtractedOrderCandidate,
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
+
+import { completeAssignment } from "~/domains/purchase-money/server/policy/payment-match";
 
 import { shopLineVariant } from "../../variant";
 import { shopAmount } from "./amount";
@@ -15,6 +18,21 @@ const identifier = z.union([
   z.string().min(1),
   z.int().nonnegative().transform(String),
 ]);
+const totalRow = z.object({ type: z.string(), amount: z.int() });
+
+/** Read retained rows independently and flag competing explicit totals. */
+function readRetainedTotal(value: unknown): number | null | "conflict" {
+  if (!Array.isArray(value)) return null;
+  let total: number | null = null;
+  for (const raw of value) {
+    const row = totalRow.safeParse(raw).data;
+    if (row?.type !== "total") continue;
+    if (total !== null && total !== row.amount) return "conflict";
+    total = row.amount;
+  }
+  return total;
+}
+
 const info = z.object({
   id: identifier,
   source: shopOrderSource,
@@ -35,23 +53,27 @@ const info = z.object({
   placed_at: z.iso.datetime({ offset: true }).nullish(),
   permalink_url: z.string().nullish(),
   currency: z.string().nullish(),
-  totals: z.array(z.object({ type: z.string(), amount: z.int() })).nullish(),
+  totals: z.array(totalRow).nullish(),
+});
+const pricedItem = z.object({
+  item: z.object({
+    title: z.string().min(1),
+    price: z.int(),
+  }),
+  quantity: z.object({ total: z.int().positive() }),
+  totals: info.shape.totals,
 });
 const items = z.array(
-  z.object({
+  pricedItem.extend({
     id: z.union([z.string(), z.number()]).nullish(),
     variant_id: z.union([z.string(), z.number()]).nullish(),
-    item: z.object({
-      title: z.string().min(1),
-      price: z.int(),
+    item: pricedItem.shape.item.extend({
       id: z.string().nullish(),
       image_url: z.string().nullish(),
     }),
-    quantity: z.object({ total: z.int().positive() }),
-    totals: z.array(z.object({ type: z.string(), amount: z.int() })).nullish(),
   }),
 );
-const lineMinor = (entry: z.infer<typeof items>[number]) =>
+const lineMinor = (entry: z.infer<typeof pricedItem>) =>
   BigInt(
     entry.totals?.find((row) => row.type === "total")?.amount ??
       entry.item.price * entry.quantity.total,
@@ -70,6 +92,30 @@ const tokenFromPath = (url?: string | null) =>
         url.split(/[?#]/u, 1)[0] ?? "",
       )?.[1] ?? null)
     : null;
+
+export function shopifyOrderAliases({
+  shopifyOrderId,
+  orderStatusToken,
+}: {
+  shopifyOrderId: string | null;
+  orderStatusToken: string | null;
+}): NonNullable<ExtractedOrderCandidate["orderAliases"]> {
+  const aliases: NonNullable<ExtractedOrderCandidate["orderAliases"]> = [];
+  const platformOrderId = shopifyOrderId?.trim();
+  if (platformOrderId)
+    aliases.push({
+      source: "shopify",
+      kind: "platform_order_id",
+      value: platformOrderId,
+    });
+  if (orderStatusToken)
+    aliases.push({
+      source: "shopify",
+      kind: "order_status_token",
+      value: orderStatusToken,
+    });
+  return aliases;
+}
 
 /**
  * The order number the merchant prints ("#1759198"), when Shop's payload
@@ -113,17 +159,13 @@ const lenientInfo = z.object({
   placed_at: z.iso.datetime({ offset: true }).nullish().catch(null),
   permalink_url: z.string().nullish().catch(null),
   currency: z.string().nullish().catch(null),
-  totals: z
-    .array(z.object({ type: z.string(), amount: z.int() }))
-    .nullish()
-    .catch(null),
 });
 
 function buildShopOrderRow(
   rawPayload: ShopRecord,
-  order: z.infer<typeof info>,
+  order: Omit<z.infer<typeof info>, "totals">,
+  total: number | null,
 ) {
-  const total = order.totals?.find((row) => row.type === "total")?.amount;
   const placedAt = order.placed_at ? new Date(order.placed_at) : null;
   const orderStatusToken = tokenFromPath(order.permalink_url);
   const sellerName = order.seller?.name ?? null;
@@ -133,9 +175,7 @@ function buildShopOrderRow(
     order.shopify_shop_id ?? order.seller?.shopify_shop_id ?? null;
   const status = normalizeStatus(order.status);
   return {
-    total,
     placedAt,
-    orderStatusToken,
     sellerName,
     sellerDomain,
     shopifyShopId,
@@ -157,7 +197,7 @@ function buildShopOrderRow(
         (order.source === "shipment" ? status : null),
       paymentStatus: normalizeStatus(order.payment_status),
       currency: order.currency ?? null,
-      total: total === undefined ? null : BigInt(total),
+      total: total === null ? null : BigInt(total),
       rawPayload,
     },
   };
@@ -178,7 +218,12 @@ export function tryMapSourceOnlyShopOrder(
     standaloneShipment ? { ...rawPayload, source: "shipment" } : rawPayload,
   );
   if (!parsed.success) return null;
-  const { row } = buildShopOrderRow(rawPayload, parsed.data);
+  const total = readRetainedTotal(rawPayload.totals);
+  const { row } = buildShopOrderRow(
+    rawPayload,
+    parsed.data,
+    total === "conflict" ? null : total,
+  );
   return {
     row: {
       ...row,
@@ -217,22 +262,17 @@ export async function mapShopOrder(
   const order = info.parse(
     standaloneShipment ? { ...rawPayload, source: "shipment" } : rawPayload,
   );
-  const {
-    total,
-    placedAt,
-    orderStatusToken,
-    sellerName,
-    sellerDomain,
-    shopifyShopId,
-    row,
-  } = buildShopOrderRow(rawPayload, order);
+  const total =
+    order.totals?.find((row) => row.type === "total")?.amount ?? null;
+  const { placedAt, sellerName, sellerDomain, shopifyShopId, row } =
+    buildShopOrderRow(rawPayload, order, total);
   const priced = items.safeParse(rawPayload.line_items).data;
   if (
     row.source !== "shopify" ||
     !priced?.length ||
     priced.some((entry) => shopLineVariant(entry) === false) ||
     row.total === null ||
-    !row.shopifyOrderId ||
+    !row.shopifyOrderId?.trim() ||
     !placedAt ||
     !sellerName ||
     !row.currency ||
@@ -275,22 +315,7 @@ export async function mapShopOrder(
     });
   const candidate = extractedOrderCandidate.parse({
     orderId: null,
-    orderAliases: [
-      {
-        source: "shopify",
-        kind: "platform_order_id",
-        value: row.shopifyOrderId,
-      },
-      ...(orderStatusToken
-        ? [
-            {
-              source: "shopify",
-              kind: "order_status_token",
-              value: orderStatusToken,
-            },
-          ]
-        : []),
-    ],
+    orderAliases: shopifyOrderAliases(row),
     merchant: sellerName,
     orderedAt: placedAt.toISOString(),
     currency: row.currency,
@@ -330,3 +355,156 @@ export async function mapShopOrder(
   };
 }
 export type MappedShopOrder = Awaited<ReturnType<typeof mapShopOrder>>;
+
+const reversalStatuses = new Set([
+  "canceled",
+  "cancelled",
+  "partially_refunded",
+  "refunded",
+  "returned",
+  "reversed",
+  "voided",
+]);
+const receiptEvidenceFields = z.object({
+  status: info.shape.status.catch(null),
+  payment_status: info.shape.payment_status.catch(null),
+  line_items: z.array(z.unknown()).nullish().catch(null),
+  totals: z.unknown().optional(),
+});
+const retainedItem = pricedItem.extend({
+  item: pricedItem.shape.item
+    .extend({
+      title: pricedItem.shape.item.shape.title.nullish().catch(null),
+      price: pricedItem.shape.item.shape.price.nullish().catch(null),
+    })
+    .nullish()
+    .catch(null),
+  quantity: pricedItem.shape.quantity.nullish().catch(null),
+  totals: z.unknown().optional(),
+});
+
+export function shopOrderAgreesWithReceipt(
+  source: Pick<
+    MappedShopOrder["row"],
+    "status" | "paymentStatus" | "currency"
+  > & {
+    rawPayload: unknown;
+  },
+  receipt: ExtractedOrderCandidate,
+  verified: ExtractedOrderCandidate | undefined,
+): boolean {
+  const payload = receiptEvidenceFields.safeParse(source.rawPayload).data;
+  const statuses = [
+    source.status,
+    source.paymentStatus,
+    payload?.status,
+    payload?.payment_status,
+  ];
+  if (
+    statuses.some((value) =>
+      reversalStatuses.has(
+        normalizeStatus(value)?.replace(/[\s_-]+/gu, "_") ?? "",
+      ),
+    )
+  )
+    return false;
+
+  const currency = source.currency ?? receipt.currency;
+  const orderTotal = readRetainedTotal(payload?.totals);
+  if (
+    orderTotal === "conflict" ||
+    (orderTotal !== null &&
+      shopAmount(BigInt(orderTotal), currency) !== receipt.printedGrandTotal)
+  )
+    return false;
+
+  const principalItems = (candidate: ExtractedOrderCandidate) => {
+    const items: { title: string; quantity: number; amount: number }[] = [];
+    for (const { lineKind, title, quantity, amount } of candidate.lines) {
+      if (lineKind !== "principal") continue;
+      if (amount === null) return null;
+      items.push({
+        title: title.trim().toLowerCase(),
+        quantity: quantity ?? 1,
+        amount,
+      });
+    }
+    return items;
+  };
+  const receiptItems = principalItems(receipt);
+  if (!receiptItems) return false;
+  // Each retained amount needs its own compatible receipt item.
+  const eligible: number[][] = [];
+  for (const raw of payload?.line_items ?? []) {
+    const entry = retainedItem.safeParse(raw).data;
+    if (!entry) continue;
+    const explicit = readRetainedTotal(entry.totals);
+    if (explicit === "conflict") return false;
+    const price = entry.item?.price;
+    const quantity = entry.quantity?.total;
+    const minor =
+      explicit ?? (price == null || quantity == null ? null : price * quantity);
+    if (minor === null) continue;
+    if (!Number.isSafeInteger(minor)) return false;
+    const amount = shopAmount(BigInt(minor), currency);
+    const title = entry.item?.title?.trim().toLowerCase();
+    eligible.push(
+      receiptItems.flatMap((item, index) =>
+        amount === item.amount &&
+        (!title || title === item.title) &&
+        (quantity == null || quantity === item.quantity)
+          ? [index]
+          : [],
+      ),
+    );
+  }
+  if (!completeAssignment(eligible)) return false;
+  if (!verified) return true;
+  // Shop aggregates adjustments, so compare merchandise and the order total.
+  const verifiedItems = principalItems(verified);
+  const sortedKeys = (items: NonNullable<ReturnType<typeof principalItems>>) =>
+    items.map((item) => JSON.stringify(item)).sort();
+  return (
+    verifiedItems !== null &&
+    receipt.currency === verified.currency &&
+    receipt.printedGrandTotal === verified.printedGrandTotal &&
+    JSON.stringify(sortedKeys(receiptItems)) ===
+      JSON.stringify(sortedKeys(verifiedItems))
+  );
+}
+
+/** Recheck the retained identity and financial checksum against the official payload. */
+export async function verifyShopOrderEvidence(
+  source: Pick<
+    MappedShopOrder["row"],
+    | "shopOrderId"
+    | "shopifyOrderId"
+    | "placedAt"
+    | "sellerDomain"
+    | "sellerName"
+    | "shopifyShopId"
+    | "myshopifyDomain"
+    | "financialChecksum"
+  > & { source: string; rawPayload: unknown },
+) {
+  if (source.source !== "shopify" || !source.financialChecksum) return null;
+  const payload = z
+    .record(z.string(), z.json())
+    .safeParse(source.rawPayload).data;
+  const orderNumber = payload && shopPrintedOrderNumber(payload);
+  if (!orderNumber) return null;
+  const mapped = await mapShopOrder(payload).catch(() => null);
+  if (
+    !mapped?.candidate ||
+    mapped.row.shopOrderId !== source.shopOrderId ||
+    mapped.row.shopifyOrderId !== source.shopifyOrderId ||
+    mapped.row.placedAt?.getTime() !== source.placedAt?.getTime() ||
+    mapped.row.sellerDomain !== source.sellerDomain ||
+    mapped.row.sellerName !== source.sellerName ||
+    mapped.row.shopifyShopId !== source.shopifyShopId ||
+    mapped.row.myshopifyDomain !== source.myshopifyDomain ||
+    mapped.row.financialChecksum !== source.financialChecksum
+  )
+    return null;
+  return { candidate: mapped.candidate, orderNumber };
+}

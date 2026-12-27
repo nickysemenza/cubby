@@ -745,12 +745,14 @@ export async function loadPiWriteScopeMailHooks() {
     { normalizeOrderKey },
     { resolveOrderShipmentTargets },
     { corroboratesOrderId, mailLinkTargets },
+    { loadReceiptRepairHandoff, matchesReceiptRepairRef },
   ] = await Promise.all([
     import("~/domains/email/server/repo/email-purchase-associations"),
     import("~/domains/mail/server/repo/retained-mail"),
     import("~/domains/purchase-money/server/policy/order-identity"),
     import("~/domains/shipment/server/repo/delivery-state"),
     import("~/domains/purchase-import/server/policy/mail-order-proof"),
+    import("~/domains/purchase-import/server/repo/receipt-repair-handoff"),
   ]);
   return {
     readEmailPurchaseAssociations,
@@ -759,6 +761,8 @@ export async function loadPiWriteScopeMailHooks() {
     resolveOrderShipmentTargets,
     corroboratesOrderId,
     mailLinkTargets,
+    loadReceiptRepairHandoff,
+    matchesReceiptRepairRef,
   };
 }
 

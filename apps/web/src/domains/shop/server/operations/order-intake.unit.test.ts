@@ -2,7 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import { vendorPair } from "~/domains/vendor/server/policy/vendor-identity";
 
-import { disambiguateShopSeller } from "./order-intake";
+import { disambiguateShopSeller } from "./order-relink";
 
 const seller = {
   id: "seller",

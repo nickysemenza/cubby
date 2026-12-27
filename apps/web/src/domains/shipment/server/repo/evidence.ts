@@ -21,11 +21,7 @@ import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
-import {
-  readRetainedMail,
-  type RetainedMail,
-} from "~/domains/mail/server/repo/retained-mail";
-import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
@@ -116,6 +112,7 @@ import {
   processShipmentPacket,
   prepareSourceCapture,
   purchaseReference,
+  readShipmentEmailOrderKeys,
   retainedRecordInput,
   retainSourceCapture,
   ShipmentLockSetChangedError,
@@ -442,7 +439,7 @@ async function dropParcelNumbersFromOrderKeys(
       SELECT jsonb_agg(k.key ORDER BY k.position) AS keys
       FROM "Email" m
       CROSS JOIN LATERAL jsonb_array_elements_text(m."orderKeys") WITH ORDINALITY k(key, position)
-      WHERE m.id = ${emailId}::uuid AND NOT EXISTS (
+      WHERE m.id = ${emailId}::uuid AND m."mailKeysChecksum" = m.checksum AND NOT EXISTS (
         SELECT FROM "ShipmentTrackingKey" t
         JOIN "Shipment" s ON s.id = t."shipmentId" AND ${notDeleted("s")}
         WHERE t."trackingKey" = k.key AND s.shortcode = ANY(${textArrayParam(shipmentIds)})
@@ -472,37 +469,8 @@ async function recordShipmentOrderId(
         .from(purchase)
         .where(eq(purchase.id, input.purchaseId))
     : [];
-  let orderId = linked?.orderId ?? null;
-  if (!orderId) {
-    const [message] = await database
-      .select({
-        orderMailId: email.orderMailId,
-        ledgerPartyId: email.ledgerPartyId,
-        orderKeys: email.orderKeys,
-        keysChecksum: email.mailKeysChecksum,
-        checksum: email.checksum,
-      })
-      .from(email)
-      .where(eq(email.id, input.emailId));
-    // Keys stored for this checksum need no R2 read under the money lock.
-    const current =
-      message?.orderKeys &&
-      message.keysChecksum !== null &&
-      message.keysChecksum === message.checksum
-        ? message.orderKeys
-        : undefined;
-    const [original] =
-      !current && message?.orderMailId
-        ? await readRetainedMail(db, {
-            ledgerPartyIds: [message.ledgerPartyId],
-            orderMailIds: [message.orderMailId],
-          })
-        : [];
-    const keys =
-      current ??
-      (original ? (await readEmailMailKeys(db, original)).orderKeys : []);
-    orderId = keys.length === 1 ? keys[0]! : null;
-  }
+  const orderId =
+    linked?.orderId ?? (await readShipmentEmailOrderKeys(db, input.emailId))[0];
   if (!orderId) return;
   const recorded = await updateShipmentWhere(
     db,

@@ -43,7 +43,7 @@ import {
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { quotedTable } from "~/server/db/helpers/related";
+import { outer, quotedTable } from "~/server/db/helpers/related";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   entityLink,
@@ -83,6 +83,35 @@ export const expenseAcquisitionPairPredicate = (scope: SQL) =>
 
 /** A live Expense establishes identity even when it records an exit or a plan. */
 const expensePairPredicate = (scope: SQL) => and(scope, notDeleted(expense));
+
+function selectPairTargetIds(
+  direction: "purchase" | "product",
+  ownerId: PurchaseId | ProductId | SQL,
+) {
+  const fromPurchase = direction === "purchase";
+  const expenseOwner = fromPurchase ? expense.purchaseId : expense.productId;
+  const expenseTarget = fromPurchase ? expense.productId : expense.purchaseId;
+  const { fromEntityId, toEntityId } = entityLink;
+  const linkOwner = fromPurchase ? fromEntityId : toEntityId;
+  const linkTarget = fromPurchase ? toEntityId : fromEntityId;
+  return sql`
+    SELECT ${expenseTarget} FROM ${expense}
+      WHERE ${expensePairPredicate(sql`${expenseOwner} = ${ownerId}`)}
+        AND ${expense.productId} IS NOT NULL
+    UNION
+    SELECT ${linkTarget} FROM ${entityLink}
+      WHERE ${liveLinks("purchaseProduct")} AND ${linkOwner} = ${ownerId}
+  `;
+}
+
+/** Whether the outer Purchase has a live Product through either identity source. */
+export function purchaseProductShortcodeWhere(shortcode: ProductShortcode) {
+  return sql`EXISTS (
+    SELECT 1 FROM ${product} item
+      WHERE item.shortcode = ${shortcode} AND ${notDeleted("item")}
+        AND item.id IN (${selectPairTargetIds("purchase", outer(purchase.id))})
+  )`;
+}
 
 const movementEvidenceByPair = (
   rows: readonly {
@@ -425,21 +454,11 @@ async function selectPairPage(
 ) {
   const fromPurchase = direction === "purchase";
   const target = fromPurchase ? product : purchase;
-  const expenseOwner = sql.raw(fromPurchase ? '"purchaseId"' : '"productId"');
-  const expenseTarget = sql.raw(fromPurchase ? '"productId"' : '"purchaseId"');
-  const linkOwner = sql.raw(fromPurchase ? '"fromEntityId"' : '"toEntityId"');
-  const linkTarget = sql.raw(fromPurchase ? '"toEntityId"' : '"fromEntityId"');
-  const ownerTable = sql.raw(fromPurchase ? '"Purchase"' : '"Product"');
+  const ownerTable = fromPurchase ? purchase : product;
   const where = and(
     notDeleted(target),
     sql`EXISTS (SELECT 1 FROM ${ownerTable} owner WHERE owner."id" = ${ownerId} AND ${notDeleted("owner")})`,
-    sql`${target.id} IN (
-      SELECT ${expenseTarget} FROM "Expense"
-        WHERE ${notDeleted("Expense")} AND "productId" IS NOT NULL AND ${expenseOwner} = ${ownerId}
-      UNION
-      SELECT ${linkTarget} FROM "EntityLink"
-        WHERE "kind" = 'purchaseProduct' AND ${notDeleted("EntityLink")} AND ${linkOwner} = ${ownerId}
-    )`,
+    sql`${target.id} IN (${selectPairTargetIds(direction, ownerId)})`,
     page.targetIds ? inArray(target.shortcode, page.targetIds) : undefined,
   );
   const selected = fromPurchase

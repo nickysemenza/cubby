@@ -153,6 +153,10 @@ export function withRemoteRunServices(
       sendsOut()
         ? call("writeRepair", [args, model], signal)
         : local.writeRepair(args, model, signal),
+    receiptWork: (input, model, signal) =>
+      sendsOut()
+        ? call("receiptWork", [input, model], signal)
+        : local.receiptWork(input, model, signal),
     mcpFetch: async (request, model) => {
       if (!sendsOut()) return local.mcpFetch(request, model);
       // A Request's own signal cannot cross, and the services never read it.

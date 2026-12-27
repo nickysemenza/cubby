@@ -12,7 +12,7 @@ import {
   runPurpose,
   type RunPurpose,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -38,9 +38,14 @@ import {
 
 import { assertMailRunMembership } from "./mail-run-membership";
 import { assertMailSourceIdentityReady } from "./mail-source-identity";
+import {
+  loadReceiptRepairHandoff,
+  matchesReceiptRepairRef,
+} from "./receipt-repair-handoff";
 
 export type ImportScope = {
   runId: RunId;
+  receiptRepairParentId?: RunId | null;
   shortcode: string;
   purpose: RunPurpose;
   status: string;
@@ -59,6 +64,9 @@ export async function loadImportScope(
   const [row] = await getDb(db)
     .select({
       runId: runTable.id,
+      receiptRepairParentId: sql<RunId | null>`CASE
+        WHEN ${runTable.purpose} = ${"mail_import"} AND ${runTable.input} ? 'receiptRepair'
+        THEN ${runTable.parentRunId} END`,
       shortcode: runTable.shortcode,
       purpose: runTable.purpose,
       status: runTable.status,
@@ -78,6 +86,7 @@ export async function loadImportScope(
     );
   return {
     runId: row.runId,
+    receiptRepairParentId: row.receiptRepairParentId,
     shortcode: row.shortcode,
     purpose: runPurpose.parse(row.purpose),
     status: row.status,
@@ -107,6 +116,14 @@ export async function assertReviewedPreparationOriginal(
   if (scope.ledgerPartyId !== expectedLedgerPartyId)
     throw new ImportSourceUnavailable(
       "Reviewed preparation must belong to the original source owner.",
+    );
+  const repair =
+    scope.purpose === "mail_import"
+      ? await loadReceiptRepairHandoff(db, scope.runId, lock)
+      : null;
+  if (repair && repair.original.ledgerPartyId !== expectedLedgerPartyId)
+    throw new ImportSourceUnavailable(
+      "The shared original is authorized only for its private receipt repair.",
     );
   const original = await retainedMailSource(
     db,
@@ -210,7 +227,11 @@ export async function canonicalMailSourceKey(
  */
 export async function verifyUnchangedMailRow(
   db: Database,
-  scope: { ledgerPartyId: LedgerPartyId; purpose: RunPurpose | null },
+  scope: {
+    ledgerPartyId: LedgerPartyId;
+    purpose: RunPurpose | null;
+    runId?: RunId;
+  },
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
   lock: boolean,
@@ -238,6 +259,20 @@ export async function verifyUnchangedMailRow(
     throw new ImportSourceUnavailable(
       `A mail source key is (${RETAINED_MAIL_PROVIDERS.join("|")}):<mailboxId>:<messageId>[:attachment:<attachmentId>].`,
     );
+  const repair =
+    scope.purpose === "mail_import" && scope.runId
+      ? await loadReceiptRepairHandoff(db, scope.runId, lock)
+      : null;
+  if (
+    repair &&
+    (provider !== "gmail" ||
+      isAttachment ||
+      !matchesReceiptRepairRef(repair, { mailboxId, messageId }) ||
+      source.checksum !== repair.candidate.checksum)
+  )
+    throw new ImportSourceUnavailable(
+      "This Mail Run imports only the exact receipt selected by its investigation.",
+    );
   const database = getDb(db);
   const query = database
     .select({
@@ -252,7 +287,11 @@ export async function verifyUnchangedMailRow(
     .innerJoin(emailTable, retainedMailJoin)
     .where(
       and(
-        eq(orderMail.ledgerPartyId, scope.ledgerPartyId),
+        eq(
+          orderMail.ledgerPartyId,
+          repair?.original.ledgerPartyId ?? scope.ledgerPartyId,
+        ),
+        repair ? eq(orderMail.id, repair.original.orderMailId) : undefined,
         eq(emailTable.provider, provider),
         notDeleted(emailTable),
         eq(emailTable.mailboxId, mailboxId),
@@ -311,7 +350,11 @@ export async function assertAdmittedMail(
  */
 export async function readUnchangedMailSource(
   db: Database,
-  scope: { ledgerPartyId: LedgerPartyId; purpose: RunPurpose | null },
+  scope: {
+    ledgerPartyId: LedgerPartyId;
+    purpose: RunPurpose | null;
+    runId?: RunId;
+  },
   source: z.infer<typeof importSourceIdentity>,
   evidenceChecksum: string,
   lock = false,
@@ -334,13 +377,14 @@ export async function retainedMailSource(
   evidenceChecksum: string,
   lock = false,
 ): Promise<RetainedMail | null> {
-  const retained = await readUnchangedMailSource(
+  const row = await verifyUnchangedMailRow(
     db,
     scope,
     source,
     evidenceChecksum,
     lock,
   );
-  if (retained) await assertAdmittedMail(db, scope, retained.id);
-  return retained;
+  if (!row) return null;
+  await assertAdmittedMail(db, scope, row.id);
+  return hydrateRetainedMailRow(row);
 }

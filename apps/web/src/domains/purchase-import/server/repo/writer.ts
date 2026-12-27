@@ -392,6 +392,8 @@ export function lineProductResolver(
     actor: ActorContext;
     /** False when the commit only observes: bound Products stay untouched. */
     backfillIdentity?: boolean;
+    /** Booking may bind existing Products while their catalog stays untouched. */
+    bindingOnly?: boolean;
   },
 ) {
   const resolving = requests.filter(
@@ -566,7 +568,16 @@ export function lineProductResolver(
     if (!lineIdentifiers(line).length) return "";
     const known = sources.get(line);
     if (known !== undefined) return known;
-    const source = await lineIdentifierSource(tx, line, vendorId);
+    const source = options.bindingOnly
+      ? ((
+          await lookupProductIdentifierSources(tx, [
+            {
+              url: line.productUrl,
+              vendorId: parseEntityId("vendor", vendorId),
+            },
+          ])
+        )[0]?.source ?? "")
+      : await lineIdentifierSource(tx, line, vendorId);
     sources.set(line, source);
     if (registered) return source;
     registered = true;
@@ -631,6 +642,10 @@ export function lineProductResolver(
   ) => {
     const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
+    if (options.bindingOnly) {
+      await checkExactOwners(productId, line, source);
+      return;
+    }
     if (!locked.has(productId)) {
       await lockProductIdentifierParents(tx, [
         { entityId: productId, entityKind: "product" },
@@ -953,6 +968,7 @@ export async function resolvePreparedImportProducts(
   target: {
     purchaseId: import("@cubby/schemas/identifiers").PurchaseId | null;
     capture: { orderKey: string; input: ImportWriterInput };
+    bindingOnly?: boolean;
   },
 ) {
   return withTransaction(db, async (tx) => {
@@ -1036,6 +1052,11 @@ export async function resolvePreparedImportProducts(
     }[] = [];
     for (const choice of choices) {
       const resolution = choice.resolution;
+      if (target.bindingOnly && resolution.kind === "new")
+        throw createAppError(
+          "MAIL_REQUEST_REFUSED",
+          "This receipt repair can bind an existing Product or leave its identity open.",
+        );
       if (resolution.kind === "expense_only" && hasGoodsEvidence(choice.line))
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -1104,7 +1125,8 @@ export async function resolvePreparedImportProducts(
     // A conflicting capture is only observed, so it backfills nothing.
     const resolver = lineProductResolver(tx, vendorId, requests, {
       actor,
-      backfillIdentity: createAllowed,
+      backfillIdentity: createAllowed && !target.bindingOnly,
+      bindingOnly: target.bindingOnly,
     });
     const products = new Map<number, ProductId>();
     const createdProductIds: ProductId[] = [];

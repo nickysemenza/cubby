@@ -253,6 +253,42 @@ function RunImportSlots({ record }: { record: RunOut }) {
 }
 
 describe("import run slots", () => {
+  it.each(["running", "completed"] as const)(
+    "shows evidence without a separate agent for a %s receipt",
+    async (status) => {
+      detailRun = {
+        ...run,
+        status,
+        endedAt: status === "running" ? null : run.endedAt,
+        restartInputs: null,
+        dispatch: {
+          state: "managed_by_parent",
+          eventId: null,
+          coordinatorStartedAt: null,
+          error: null,
+        },
+      };
+      render(
+        <RunImportSlots record={fromPartial<RunOut>({ ...record, status })} />,
+        {
+          wrapper: harness.wrapper,
+        },
+      );
+      expect(await screen.findByText("Outcome: replayed")).toBeInTheDocument();
+      expect(
+        screen.queryByText(/This terminal run is view-only/),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: /Connect agent|Abort agent|Send prompt|Retry|Start new run/u,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryAllByRole("button", { name: "Stop run" }),
+      ).toHaveLength(status === "running" ? 1 : 0);
+    },
+  );
+
   it("shows only the live agent while a run is active", async () => {
     detailRun = { ...run, status: "running", endedAt: null };
     render(

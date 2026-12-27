@@ -40,6 +40,7 @@ import {
   useChromeBridgeStatus,
   wakeChromeAgentCommands,
 } from "./chrome-bridge";
+import { ReceiptInvestigationDetailActions } from "./receipt-investigation";
 
 function isHttps(value: string | null | undefined): value is string {
   if (!value) return false;
@@ -93,10 +94,10 @@ function StartInvestigationButton({
   if (!publicResearch && (!status?.connected || status.paused)) return null;
   const label = publicResearch
     ? "Search public web by barcode"
-    : "Investigate in Chrome";
+    : "Enrich product in Chrome";
   const errorMessage = publicResearch
     ? "Could not start public product research."
-    : "Could not start Chrome investigation.";
+    : "Could not start Chrome product enrichment.";
 
   const handleInvestigate = async (includedOnly = false) => {
     setStarting(true);
@@ -112,7 +113,7 @@ function StartInvestigationButton({
           ? "Opened the existing investigation."
           : publicResearch
             ? "Started public product research."
-            : "Started Chrome investigation.",
+            : "Started Chrome product enrichment.",
       );
       void navigate({ to: runHref(data.runId) });
     } catch (error) {
@@ -424,6 +425,7 @@ export function PurchaseHeaderActions({
   const orderUrl = isHttps(record.orderUrl) ? record.orderUrl : null;
   return (
     <>
+      <ReceiptInvestigationDetailActions entity="purchase" record={record} />
       <ReconcileNow
         target={{
           purchaseShortcode: record.id,

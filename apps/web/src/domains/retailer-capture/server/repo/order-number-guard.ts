@@ -1,6 +1,9 @@
-import type { BrowserRepairUndoRecord } from "@cubby/schemas/browser-repair";
-import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import {
+  browserRepairApplySummary,
+  type BrowserRepairUndoRecord,
+} from "@cubby/schemas/browser-repair";
+import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 import { repairLineSubject } from "~/domains/expense/server/repo/product-link-hold";
 import { readItemizations } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -9,6 +12,7 @@ import {
   browserOrderLocator,
   browserRepairProposal,
 } from "~/server/db/browser-companion-schema";
+import { isoTimestampSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog, run } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -71,46 +75,67 @@ export async function isOrderTakenBack(
 }
 
 /**
- * The Run whose applied proposal saved the link this order number has now,
- * unless the receipt being undone saved it. A link changed since then is no
- * longer the proposal's to undo, so it does not count.
+ * Every link this order number has now that an applied proposal saved, in a
+ * stable order, or only those at one Purchase or its store. A link changed
+ * since then is no longer the proposal's to undo, so it does not count.
  */
+export async function proposalLinksOn(
+  tx: Database,
+  orderId: string,
+  at?: { purchaseId: PurchaseId; vendorId: VendorId },
+) {
+  const orderKey = orderMemoryKey(orderId);
+  if (!orderKey) return [];
+  const { applied } =
+    browserRepairApplySummary.shape.outcomes.element.shape.status.enum;
+  const verifiedAt = isoTimestampSql(sql`${browserOrderLocator.verifiedAt}`);
+  return repositoryQueries(tx)
+    .select({
+      locatorId: browserOrderLocator.id,
+      verifiedAt: sql<string>`${verifiedAt}`,
+      proposalId: browserRepairProposal.id,
+      run: run.shortcode,
+    })
+    .from(browserOrderLocator)
+    .innerJoin(
+      browserRepairProposal,
+      and(
+        eq(
+          browserRepairProposal.ledgerPartyId,
+          browserOrderLocator.ledgerPartyId,
+        ),
+        sql`${browserRepairProposal.applyResult} @> jsonb_build_object('outcomes', jsonb_build_array(
+          jsonb_build_object('status', ${applied}::text, 'undo', jsonb_build_object(
+            'orderKey', ${browserOrderLocator.orderKey},
+            'after', jsonb_build_object('locatorVerifiedAt', ${verifiedAt})))))`,
+      ),
+    )
+    .innerJoin(run, eq(run.id, browserRepairProposal.runId))
+    .where(
+      and(
+        eq(browserOrderLocator.orderKey, orderKey),
+        isNotNull(browserOrderLocator.verifiedAt),
+        at &&
+          or(
+            eq(browserOrderLocator.purchaseId, at.purchaseId),
+            eq(browserOrderLocator.vendorId, at.vendorId),
+          ),
+      ),
+    )
+    .orderBy(browserOrderLocator.id, browserRepairProposal.id);
+}
+
+/** Names a link of {@link proposalLinksOn}, unless the receipt being undone
+ * saved it. */
 async function proposalLinkOn(
   tx: Database,
   orderId: string,
   ownVerifiedAt: string | null | undefined,
 ) {
-  const orderKey = orderMemoryKey(orderId);
-  if (!orderKey) return undefined;
-  const links = await repositoryQueries(tx)
-    .select({
-      ledgerPartyId: browserOrderLocator.ledgerPartyId,
-      verifiedAt: browserOrderLocator.verifiedAt,
-    })
-    .from(browserOrderLocator)
-    .where(eq(browserOrderLocator.orderKey, orderKey));
-  for (const { ledgerPartyId, verifiedAt } of links) {
-    const locatorVerifiedAt = verifiedAt?.toISOString();
-    if (!locatorVerifiedAt || locatorVerifiedAt === ownVerifiedAt) continue;
-    const saved = {
-      outcomes: [
-        { status: "applied", undo: { orderKey, after: { locatorVerifiedAt } } },
-      ],
-    };
-    const [proposal] = await repositoryQueries(tx)
-      .select({ run: run.shortcode })
-      .from(browserRepairProposal)
-      .innerJoin(run, eq(run.id, browserRepairProposal.runId))
-      .where(
-        and(
-          eq(browserRepairProposal.ledgerPartyId, ledgerPartyId),
-          sql`${browserRepairProposal.applyResult} @> ${JSON.stringify(saved)}::jsonb`,
-        ),
-      )
-      .limit(1);
-    if (proposal) return `the order link saved in ${proposal.run}`;
-  }
-  return undefined;
+  const link = (await proposalLinksOn(tx, orderId)).find(
+    ({ verifiedAt }) => verifiedAt !== ownVerifiedAt,
+  );
+  return link && `the order link saved in ${link.run}`;
 }
 
 /**

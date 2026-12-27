@@ -236,6 +236,11 @@ import {
   assertPurchaserBinding,
   readPurchaserProof,
 } from "../repo/purchaser-evidence";
+import {
+  loadReceiptRepairHandoff,
+  matchesReceiptRepairRef,
+  receiptRepairRefused,
+} from "../repo/receipt-repair-handoff";
 import { ingestGmailMessages } from "../service/gmail/ingest";
 import { prepareMailFinancialEvent } from "../service/mail-financial-event";
 import { carrierNotices, decideMailByRule } from "../service/mail-import-rule";
@@ -267,6 +272,7 @@ async function memberPartyIds(db: Database, userId: UserId) {
 
 type ActorRunRow = {
   id: RunId;
+  receiptRepair: boolean;
   shortcode: string;
   purpose: string;
   status: string;
@@ -283,6 +289,7 @@ async function readActorRunRow(
   const query = getDb(db)
     .select({
       id: runTable.id,
+      receiptRepair: sql<boolean>`coalesce(${runTable.input} ? 'receiptRepair', false)`,
       shortcode: runTable.shortcode,
       purpose: runTable.purpose,
       status: runTable.status,
@@ -365,7 +372,7 @@ async function ownedMail(
   reusedPreloadedContent: boolean;
 }> {
   const tx = getDb(db);
-  const [importRunId, parties] = await Promise.all([
+  const [importRunId, memberParties] = await Promise.all([
     options?.actorRun !== undefined
       ? Promise.resolve(validateMailImportRunRow(options.actorRun))
       : mailImportRun(db, actor.runId),
@@ -373,6 +380,16 @@ async function ownedMail(
       ? Promise.resolve(options.parties)
       : memberPartyIds(db, actor.userId),
   ]);
+  const repair = importRunId
+    ? await loadReceiptRepairHandoff(db, importRunId)
+    : null;
+  if (repair && !matchesReceiptRepairRef(repair, ref))
+    throw receiptRepairRefused(
+      "This Mail Run reads only its selected receipt.",
+    );
+  if (repair && importRunId)
+    await assertMailRunMembership(tx, importRunId, repair.original.orderMailId);
+  const parties = repair ? [repair.original.ledgerPartyId] : memberParties;
   if (parties.length === 0)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -390,6 +407,7 @@ async function ownedMail(
     .where(
       and(
         inArray(emailTable.ledgerPartyId, parties),
+        repair ? eq(orderMail.id, repair.original.orderMailId) : undefined,
         inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         notDeleted(emailTable),
         eq(emailTable.mailboxId, ref.mailboxId),
@@ -2937,10 +2955,15 @@ async function settleWithoutItems(
   settling: Parameters<typeof settleOnChosenCharge>[1],
   offers: readonly PurchaseId[] | null,
   unpriced: Awaited<ReturnType<typeof prepareUnpricedOrder>>,
-  input: { ref: MailMessageRef & { checksum: string }; reason: string },
+  input: {
+    ref: MailMessageRef & { checksum: string };
+    reason: string;
+    repairOnly: boolean;
+  },
   actor: ActorContext,
 ): Promise<ShortcodeFor<"purchase">[] | null> {
-  const { reason } = input;
+  const { reason, repairOnly } = input;
+  if (repairOnly) return null;
   if (await settleOnChosenCharge(db, settling, offers, unpriced, reason, actor))
     return [];
   const { mail } = settling;
@@ -3105,6 +3128,7 @@ export async function resolveMail(
   const ruleRevision = rule?.revision;
   const discovery = rule?.discovery;
   const preLockActorRun = await readActorRunRow(db, actor.runId);
+  const repairOnly = preLockActorRun?.receiptRepair === true;
   const memberSession = preLockActorRun?.purpose === "member_session";
   assertResolveMailPreconditions({
     actor,
@@ -3181,8 +3205,12 @@ export async function resolveMail(
     actor,
     rule?.mail,
   );
-  const unpriced = await prepareUnpricedOrder(db, input, actor);
-  const offers = await answerableCharges(db, input, actor, unpriced);
+  const unpriced = repairOnly
+    ? null
+    : await prepareUnpricedOrder(db, input, actor);
+  const offers = repairOnly
+    ? null
+    : await answerableCharges(db, input, actor, unpriced);
   const namedWait = await readNamedWait(db, input, actor);
   const hasOffers = Boolean(offers?.length);
   const needsRetainedContent =
@@ -3531,7 +3559,7 @@ export async function resolveMail(
         settling,
         offers,
         unpriced,
-        { ref: input, reason: disposition.reason },
+        { ref: input, reason: disposition.reason, repairOnly },
         actor,
       );
       if (purchaseIds)
@@ -3597,6 +3625,22 @@ export async function resolveMail(
         true,
       );
       if (recorded) return { recorded, replayed: true as const };
+    }
+    if (
+      lockedActorRun?.purpose === "mail_import" &&
+      (repairOnly || lockedActorRun.receiptRepair)
+    ) {
+      const repair = await loadReceiptRepairHandoff(tdb, lockedActorRun.id);
+      if (
+        Boolean(repair) !== repairOnly ||
+        (repair &&
+          (disposition.kind !== "unresolved" ||
+            !matchesReceiptRepairRef(repair, input) ||
+            input.checksum !== repair.candidate.checksum))
+      )
+        throw receiptRepairRefused(
+          "This repair may leave only its current original unresolved.",
+        );
     }
     const writeStart = Date.now();
     const written = await writeResolution(tdb, receipt, lockedActorRun);
@@ -3851,6 +3895,7 @@ export async function linkImportedMail(
     actorUserId: UserId;
     runId: RunId;
     newBooking: boolean;
+    learnSender?: boolean;
     attachmentDecisions: PreparedMailAttachmentDecisions;
   },
 ) {
@@ -3903,7 +3948,11 @@ export async function linkImportedMail(
         }),
     ),
   ];
-  if (uniqueVendors.length === 1 && uniqueVendors[0]) {
+  if (
+    input.learnSender !== false &&
+    uniqueVendors.length === 1 &&
+    uniqueVendors[0]
+  ) {
     await learnAcceptedSender(
       db,
       input.mail.sender,
@@ -3950,7 +3999,11 @@ export async function searchMail(
 ) {
   const input = mailSearchInput.parse(rawInput);
   // Before any Gmail fetch or classification spends against the Run.
-  await mailImportRun(db, actor.runId);
+  const importRunId = await mailImportRun(db, actor.runId);
+  if (importRunId && (await loadReceiptRepairHandoff(db, importRunId, false)))
+    throw receiptRepairRefused(
+      "This Mail Run reads only its selected receipt.",
+    );
   const controlled = actor.runId
     ? await controlledMailScopeForRun(db, actor.runId)
     : null;

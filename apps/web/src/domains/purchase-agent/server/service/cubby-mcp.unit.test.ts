@@ -1,4 +1,5 @@
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
+import { investigationReceiptCall } from "@cubby/schemas/purchase-agent-services";
 /** Failure: the cap measurement skips an original attachment's descriptor
  * while the adapter re-emits it as text, so a long filename pushes the
  * agent's text past the cap and Pi cuts the read. */
@@ -2394,6 +2395,14 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
     const extension = cubbyMcpExtension(
       purchaseAgentToolCatalog(purpose),
       vi.fn(),
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      purpose === "purchase_repair",
     );
     const callable =
       extension.tools?.filter((t) => codeCatalogTool(t.name, purpose)) ?? [];
@@ -2465,6 +2474,11 @@ it("tracks a Code Mode account read once without exposing private progress state
     async () => "host",
     "current-run",
     true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    true,
   ).tools?.[0];
   if (!tool) throw Error("Missing repair context tool");
   const doc = {};
@@ -2502,6 +2516,153 @@ it("tracks a Code Mode account read once without exposing private progress state
     },
   });
 });
+
+it.each([
+  {
+    label: "legacy classification wake",
+    importOrder: false,
+    wakeStatus: undefined,
+    nextStatus: "classification_pending",
+    delay: 20_000,
+    nextRecheck: 1,
+    lastRecheck: 2,
+    result: { status: "ready" },
+  },
+  {
+    label: "acquired receipt with an earlier import checkpoint",
+    importOrder: true,
+    wakeStatus: "import_pending",
+    nextStatus: "classification_pending",
+    delay: 10_000,
+    nextRecheck: 0,
+    lastRecheck: 2,
+    result: {
+      status: "import_verified",
+      purchaseId: "PUR-2222",
+      runId: "RUN-2222",
+    },
+  },
+])(
+  "parks receipt acquisition through $label",
+  async ({
+    importOrder,
+    wakeStatus,
+    nextStatus,
+    delay,
+    nextRecheck,
+    lastRecheck,
+    result,
+  }) => {
+    const emailId = "EML-22222";
+    const pending = { emailId, status: "classification_pending" };
+    const nextPending = { emailId, status: nextStatus };
+    const ready = { emailId, ...result };
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ content: [], structuredContent: pending })
+      .mockResolvedValueOnce({ content: [], structuredContent: nextPending })
+      .mockResolvedValueOnce({ content: [], structuredContent: ready })
+      .mockResolvedValueOnce({ content: [], structuredContent: nextPending })
+      .mockResolvedValueOnce({
+        content: [],
+        structuredContent: nextPending,
+        isError: true,
+        _meta: { "cubby/error": { code: "RECEIPT_FAILED", message: "Failed" } },
+      });
+    const tool = cubbyMcpExtension(
+      [
+        {
+          name: "run",
+          description: "Receipt acquisition",
+          inputSchema: { type: "object" },
+        },
+      ],
+      invoke,
+      async () => `generation-${invoke.mock.calls.length}`,
+      "current-run",
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    ).tools?.[0];
+    if (!tool) throw new Error("Missing repair write tool");
+    const input = {
+      action: "investigation_mail_acquire",
+      input: {
+        candidate: "mail_" + "a".repeat(32),
+        ...(importOrder && { importOrder: true }),
+      },
+      _runExecution: { operationId: "model-supplied", generation: "stale" },
+    };
+    const execute = (now: number, recheck?: number, status?: string) =>
+      tool.execute(
+        input,
+        fromPartial<ToolExecutionApi>({
+          taskId: "retain-receipt",
+          getTask: async () => undefined,
+          details: async () => {},
+          now: () => now,
+          ...(recheck !== undefined && {
+            wake: fromPartial({}),
+            checkpoint: { recheck, status },
+          }),
+        }),
+        BACKGROUND_CONTEXT,
+      );
+    await expect(execute(100)).resolves.toMatchObject({
+      kind: "sleep",
+      until: 10_100,
+      checkpoint: { recheck: 0 },
+    });
+    await expect(execute(10_100, 0, wakeStatus)).resolves.toMatchObject({
+      kind: "sleep",
+      until: 10_100 + delay,
+      checkpoint: { recheck: nextRecheck, status: nextStatus },
+    });
+    await expect(
+      execute(10_100 + delay, nextRecheck, nextStatus),
+    ).resolves.toMatchObject({
+      structuredOutput: ready,
+    });
+    await expect(
+      execute(200_000, lastRecheck, nextStatus),
+    ).resolves.toMatchObject({
+      structuredOutput: nextPending,
+    });
+    await expect(execute(300_000, 0, nextStatus)).resolves.toMatchObject({
+      isError: true,
+      diagnostics: [{ code: "cubby:RECEIPT_FAILED" }],
+    });
+    expect(invoke).toHaveBeenCalledTimes(5);
+    const operationId = invoke.mock.calls[0]?.[1]._runExecution.operationId;
+    expect(operationId).toMatch(/^receipt:[a-f\d]{64}$/u);
+    for (const [attempt, [name, args]] of invoke.mock.calls.entries())
+      expect({ name, ...args }).toEqual({
+        name: "run",
+        action: input.action,
+        _runExecution: {
+          operationId,
+          generation: `generation-${attempt}`,
+          runId: "current-run",
+        },
+        input:
+          attempt === 0 ? input.input : { ...input.input, statusOnly: true },
+      });
+    await expect(
+      tool.execute(
+        { ...input, input: { ...input.input, statusOnly: true } },
+        fromPartial<ToolExecutionApi>({
+          taskId: "retain-receipt",
+          getTask: async () => undefined,
+        }),
+        BACKGROUND_CONTEXT,
+      ),
+    ).rejects.toThrow(/Only the Run host can set statusOnly/);
+    expect(invoke).toHaveBeenCalledTimes(5);
+  },
+);
 
 // Run the same compact tool before spending a model turn on a private case.
 it.runIf(
@@ -2585,3 +2746,34 @@ it.runIf(
     });
   }
 });
+
+it.each([
+  ["purchase_import", ["prepare", "commit"], "operation_status"],
+  ["purchase_import_read", ["operation_status"], "commit"],
+] as const)(
+  "publishes only actions %s can execute in a receipt repair",
+  (name, actions, wrongAction) => {
+    const entry = purchaseAgentToolCatalog("purchase_repair", "repair").find(
+      (tool) => tool.name === name,
+    );
+    expect(entry?.description).not.toContain("describe");
+    expect(entry?.inputSchema).toMatchObject({
+      properties: {
+        action: { enum: actions },
+        input: { type: "object" },
+      },
+    });
+
+    const parse = (action: string) =>
+      investigationReceiptCall.safeParse({
+        kind: "call",
+        tool: name,
+        args: { action, input: {} },
+        operationId: "synthetic-operation",
+        generation: "synthetic-generation",
+      }).success;
+    expect(actions.map(parse)).toEqual(actions.map(() => true));
+    expect(parse(wrongAction)).toBe(false);
+    expect(parse("describe")).toBe(false);
+  },
+);

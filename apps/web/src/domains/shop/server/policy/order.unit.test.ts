@@ -2,10 +2,198 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expect, it } from "vite-plus/test";
 
 import { shopLineExpenses, shopFulfillmentLinks } from "../../variant";
-import { mapShopOrder, rawShopRecordIdentity } from "./order";
+import {
+  mapShopOrder,
+  rawShopRecordIdentity,
+  shopOrderAgreesWithReceipt,
+  tryMapSourceOnlyShopOrder,
+} from "./order";
 import { shopOrderFixture } from "./order.fixtures";
 import { scrubRecord, scrubText } from "./scrub";
 import { shopShipmentCaptures } from "./shipments";
+
+it.each([
+  ["one agreeing total", [null, 1500], 1500n, true],
+  ["one different total", [3800, null], 3800n, false],
+  ["two conflicting totals", [1500, null, 3800], null, false],
+  ["a repeated agreeing total", [1500, null, 1500], 1500n, true],
+  ["no usable total", [null], null, true],
+] as const)(
+  "checks a partial Shop order with %s beside a malformed row",
+  async (_, amounts, projected, agrees) => {
+    const raw = shopOrderFixture();
+    const { candidate } = await mapShopOrder(raw);
+    const partial = {
+      ...raw,
+      totals: [
+        { type: "subtotal", amount: 1200 },
+        ...amounts.map((amount) => ({ type: "total", amount })),
+      ],
+    };
+    await expect(mapShopOrder(partial)).rejects.toThrow(/"totals"/u);
+    const mapped = tryMapSourceOnlyShopOrder(partial);
+    expect.soft(mapped).toMatchObject({
+      row: { total: projected, financialChecksum: null },
+      candidate: null,
+    });
+    const stored = { ...mapped!.row, total: null };
+    expect(shopOrderAgreesWithReceipt(stored, candidate!, undefined)).toBe(
+      agrees,
+    );
+  },
+);
+
+it.each([
+  ["a matching explicit total without a unit price", [1200], true],
+  ["a conflicting explicit total without a unit price", [3800], false],
+  ["a malformed sibling beside a conflicting total", [null, 3800], false],
+  ["a malformed sibling beside a matching total", [1200, null], true],
+  ["two conflicting explicit totals", [1200, 3800], false],
+  ["an explicit total that overrides the unit price", [1200], true, 1900],
+  [
+    "a conflicting total despite a matching unit price",
+    [null, 3800],
+    false,
+    600,
+  ],
+  ["a unit price with no valid explicit total", [null], false, 1900],
+  ["a conflicting unit price with no totals field", undefined, false, 1900],
+] as const)(
+  "compares retained Shop item evidence with %s",
+  async (_, amounts, agrees, price?: number) => {
+    const raw = shopOrderFixture();
+    const { row, candidate } = await mapShopOrder(raw);
+    const { item, quantity } = raw.line_items[0]!;
+    const line = {
+      item: { title: item.title, price },
+      quantity,
+      ...(amounts && {
+        totals: amounts.map((amount) => ({ type: "total", amount })),
+      }),
+    };
+    expect(
+      shopOrderAgreesWithReceipt(
+        { ...row, rawPayload: { ...raw, line_items: [line] } },
+        candidate!,
+        undefined,
+      ),
+    ).toBe(agrees);
+  },
+);
+
+it.each([
+  ["a matching explicit total", [1200], true],
+  ["a contradictory explicit total", [3800], false],
+  ["multiple conflicting explicit totals", [1200, 3800], false],
+] as const)(
+  "checks a retained Shop item with %s and no quantity",
+  async (_, amounts, agrees) => {
+    const raw = shopOrderFixture();
+    const { candidate } = await mapShopOrder(raw);
+    const partial = {
+      ...raw,
+      line_items: [
+        {
+          item: { title: raw.line_items[0]!.item.title },
+          totals: amounts.map((amount) => ({ type: "total", amount })),
+        },
+      ],
+    };
+    const mapped = tryMapSourceOnlyShopOrder(partial);
+    expect(mapped?.candidate).toBeNull();
+    expect(shopOrderAgreesWithReceipt(mapped!.row, candidate!, undefined)).toBe(
+      agrees,
+    );
+  },
+);
+
+it("checks contradictory explicit totals even when Shop maps the whole payload", async () => {
+  const raw = shopOrderFixture();
+  const { candidate } = await mapShopOrder(raw);
+  raw.line_items[0]!.totals.push({ type: "total", amount: 3800 });
+  const mapped = await mapShopOrder(raw);
+  expect(mapped.candidate).not.toBeNull();
+  expect(
+    shopOrderAgreesWithReceipt(mapped.row, candidate!, mapped.candidate!),
+  ).toBe(false);
+});
+
+it.each([
+  [{ item: null, totals: [{ type: "total", amount: 3800 }] }, false],
+  [
+    {
+      item: { title: 42 },
+      quantity: { total: 1 },
+      totals: [{ type: "total", amount: 1200 }],
+    },
+    false,
+  ],
+  [{ item: { title: 42, price: 600 }, quantity: { total: 2 } }, true],
+  [{ item: { title: 42, price: 1900 }, quantity: { total: 2 } }, false],
+  [{ item: { price: 1900 }, quantity: { total: "2" } }, true],
+  [
+    {
+      item: { price: 1900 },
+      quantity: { total: "2" },
+      totals: [{ type: "total", amount: 3800 }],
+    },
+    false,
+  ],
+  [
+    {
+      item: { title: "Other synthetic item" },
+      totals: [{ type: "total", amount: 1200 }],
+    },
+    false,
+  ],
+] as const)(
+  "checks the independent fields retained in %j",
+  async (line, agrees) => {
+    const raw = shopOrderFixture();
+    const { row, candidate } = await mapShopOrder(raw);
+    expect(
+      shopOrderAgreesWithReceipt(
+        { ...row, rawPayload: { ...raw, line_items: [line] } },
+        candidate!,
+        undefined,
+      ),
+    ).toBe(agrees);
+  },
+);
+
+it("matches partial Shop lines to distinct compatible receipt items", async () => {
+  const raw = shopOrderFixture(2400);
+  const exact = raw.line_items[0]!;
+  const { row, candidate } = await mapShopOrder({
+    ...raw,
+    line_items: [exact, { ...exact, quantity: { total: 1 } }],
+  });
+  const partial = { item: { title: exact.item.title }, totals: exact.totals };
+  const agrees = (line_items: unknown[]) =>
+    shopOrderAgreesWithReceipt(
+      { ...row, rawPayload: { ...raw, line_items } },
+      candidate!,
+      undefined,
+    );
+  expect(agrees([partial, exact])).toBe(true);
+  expect(agrees([partial, partial])).toBe(true);
+  expect(agrees([partial, partial, exact])).toBe(false);
+  expect(agrees([exact, exact])).toBe(false);
+});
+
+it.each(["Partially Refunded", "partially-refunded", "partially_refunded"])(
+  "refuses the reversal status %s in the retained Shop payload",
+  async (payment_status) => {
+    const { row, candidate } = await mapShopOrder(shopOrderFixture());
+    expect(
+      shopOrderAgreesWithReceipt(
+        { ...row, rawPayload: { payment_status } },
+        candidate!,
+        candidate!,
+      ),
+    ).toBe(false);
+  },
+);
 
 it.each([1000, 1200, 1500])(
   "balances the original item quantities against %i minor units",

@@ -219,7 +219,8 @@ function strictAssignment<Choice extends string | number>(
   return assigned;
 }
 
-function completeAssignment<Choice extends string | number>(
+/** Assign each row a distinct eligible choice, allowing multiple solutions. */
+export function completeAssignment<Choice extends string | number>(
   eligible: readonly (readonly Choice[])[],
 ) {
   const owners = new Map<Choice, number>();

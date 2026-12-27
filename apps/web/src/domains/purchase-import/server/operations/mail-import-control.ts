@@ -11,11 +11,12 @@ import {
   startMailDiscovery,
 } from "~/domains/purchase-import/server/operations/gmail/discovery";
 import { withMailSearchProgress } from "~/domains/purchase-import/server/repo/gmail/search-progress";
-import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
 import {
   readMailImportSettings,
+  receiptLookupConnections,
   resumeControlledMailImport,
   setHistoricalMailImport,
+  setHouseholdReceiptLookup,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
@@ -38,7 +39,7 @@ export async function mailImportStatusFor(
 ): Promise<MailImportStatus> {
   const party = await memberParty(context);
   const [members, settings] = await Promise.all([
-    listMemberMailboxes(context.db),
+    receiptLookupConnections(context.db),
     readMailImportSettings(context.db),
   ]);
   const connected = members.filter(
@@ -51,10 +52,12 @@ export async function mailImportStatusFor(
     mailboxes: await withMailSearchProgress(
       context.db,
       party.id,
-      connected.map(({ mailboxId, name }, index) => ({
+      connected.map(({ mailboxId, name, connectionId }, index) => ({
         mailboxId,
         label: `${name} · Gmail${connected.length > 1 ? ` ${index + 1}` : ""}`,
         enabled: settings.enabledMailboxes.includes(mailboxId),
+        householdReceiptLookup:
+          settings.householdReceiptLookupConnections.includes(connectionId),
       })),
     ),
   };
@@ -84,6 +87,19 @@ export async function changeMailImport(
       ],
       { source: "mail-import-setting" },
     );
+  });
+  return mailImportStatusFor(context);
+}
+
+export async function changeHouseholdReceiptLookup(
+  context: AuthenticatedRequestContext,
+  input: SetMailImportInput,
+): Promise<MailImportStatus> {
+  requireMemberControl(context.actorContext);
+  const party = await memberParty(context);
+  await setHouseholdReceiptLookup(context.db, input, {
+    userId: context.auth.userId,
+    ledgerPartyId: party.id,
   });
   return mailImportStatusFor(context);
 }

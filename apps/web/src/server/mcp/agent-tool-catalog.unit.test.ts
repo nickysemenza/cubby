@@ -1,4 +1,6 @@
 import {
+  INVESTIGATION_MAIL_ACQUIRE,
+  INVESTIGATION_MAIL_SEARCH,
   PURCHASE_REPAIR_READ_ACTIONS,
   PURCHASE_REPAIR_WRITES,
 } from "@cubby/schemas/import-run-agent";
@@ -21,7 +23,9 @@ import {
 
 import { purchaseAgentToolCatalog } from "./agent-tool-catalog";
 import { compileAgentToolCatalog } from "./agent-tool-catalog.compile";
-import { MCP_TOOL_BINDINGS } from "./tool-bindings";
+import { purchaseRepairWriteBinding } from "./agent-tool-catalog.scope";
+import { MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS } from "./tool-bindings";
+import { compiledMcpTools } from "./tools/tool-registration";
 
 describe("agent tool catalog", () => {
   const compiled = compileAgentToolCatalog();
@@ -97,6 +101,49 @@ describe("agent tool catalog", () => {
       "propose_purchase_repair",
     ])
       expect(instructions).toContain(`\`${name}\``);
+  });
+
+  it("offers focused Gmail search only to the investigation and acquisition only in repair mode", () => {
+    const describe = (mode?: "investigate" | "repair") =>
+      purchaseAgentToolCatalog("purchase_repair", mode)
+        .map(({ description }) => description)
+        .join("\n");
+
+    expect(describe()).not.toContain("investigation_mail_search");
+    expect(describe("investigate")).toContain("investigation_mail_search");
+    expect(describe("investigate")).not.toContain("investigation_mail_acquire");
+    expect(describe("repair")).toContain("investigation_mail_acquire");
+    expect(describe("repair")).not.toContain("statusOnly");
+    for (const [tool, action] of [
+      ["mcp__cubby__run_read", INVESTIGATION_MAIL_SEARCH],
+      ["mcp__cubby__run", INVESTIGATION_MAIL_ACQUIRE],
+    ] as const)
+      expect(scriptActionDisposition(tool, action, "purchase_repair")).toBe(
+        "refused",
+      );
+  });
+
+  it("keeps the receipt wake input on transport and marks acquisition as external", () => {
+    const binding = MCP_TOOL_BINDINGS.run;
+    const discovery = purchaseRepairWriteBinding(binding);
+    const investigation = purchaseRepairWriteBinding(binding, "investigation");
+    const transport = purchaseRepairWriteBinding(binding, "transport");
+    expect(discovery.openWorld).toBe(false);
+    expect(discovery.actions[INVESTIGATION_MAIL_ACQUIRE]).toBeUndefined();
+    for (const bound of [investigation, transport]) {
+      expect(bound.openWorld).toBe(true);
+      expect(bound.actions[INVESTIGATION_MAIL_ACQUIRE]?.spec.openWorld).toBe(
+        true,
+      );
+    }
+    const acquireSchema = (run: typeof binding) =>
+      compiledMcpTools({ run }, MCP_TOOL_DECLARATIONS)[0]?.actionInputJson(
+        INVESTIGATION_MAIL_ACQUIRE,
+      );
+    expect(acquireSchema(investigation)?.properties).not.toHaveProperty(
+      "statusOnly",
+    );
+    expect(acquireSchema(transport)?.properties).toHaveProperty("statusOnly");
   });
 
   it("requires verified covers only in private repair", () => {

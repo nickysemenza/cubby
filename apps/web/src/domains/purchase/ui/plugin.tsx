@@ -1,6 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { z } from "zod";
 
+import { receiptInvestigationActions } from "~/domains/browser-companion/ui/receipt-investigation";
 import {
   detailSlot,
   headerAction,
@@ -131,5 +132,8 @@ export const plugin = defineEntityWebPlugin("purchase")({
       purchaseListRenderers["reconciliation-status"],
     ),
   },
-  entityActions: [purchaseMergeEntityActionDefinition],
+  entityActions: [
+    ...receiptInvestigationActions("purchase"),
+    purchaseMergeEntityActionDefinition,
+  ],
 });

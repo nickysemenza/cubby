@@ -31,6 +31,7 @@ import {
   searchRepairProductCandidates,
   loadSavedOrderContext,
   startPurchaseRepairRun,
+  startPurchaseInvestigation,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { fillFromBilling } from "~/domains/retailer-capture/server/operations/fill-from-billing";
 import { itemizePurchase } from "~/domains/retailer-capture/server/operations/itemize-purchase";
@@ -47,6 +48,7 @@ import {
 import { saveProductCover } from "~/domains/retailer-capture/server/operations/save-product-cover";
 import { isUnattended } from "~/domains/retailer-capture/server/policy/unattended-repair";
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
+import { readInvestigationTarget } from "~/domains/retailer-capture/server/repo/investigation-target";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { offeredMails } from "~/domains/retailer-capture/server/repo/order-mail";
 import { isOrderRepair } from "~/domains/retailer-capture/server/repo/purchase-scope";
@@ -137,6 +139,11 @@ import {
   estimateSweep,
   normalizeFieldTargets,
 } from "../service/sweep";
+import {
+  type InvestigationRun,
+  retainInvestigationMail,
+  searchInvestigationMail,
+} from "./investigation-mail";
 import { repairContextPage } from "./repair-context-page";
 
 /** Import runs belong to a household member's ledger party. */
@@ -202,6 +209,53 @@ async function withPrivateRepair<T>(
       auth,
     );
   });
+}
+
+function withInvestigation<T>(
+  context: AuthenticatedRequestContext,
+  repair: boolean,
+  work: (
+    tx: AuthenticatedRequestContext["db"],
+    run: InvestigationRun,
+  ) => Promise<T>,
+) {
+  return withPrivateRepair(
+    context,
+    undefined,
+    async (tx, id, generation, auth) => {
+      const loaded = generation && (await loadRepairRun(tx, id));
+      const input = loaded && loaded.input;
+      if (
+        !generation ||
+        !auth.grantId ||
+        !loaded ||
+        !input ||
+        auth.trigger !== "manual" ||
+        !("investigation" in input) ||
+        !input.investigation ||
+        (repair && input.mode !== "repair")
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "This call requires your current Pi investigation and its authorized mode.",
+        );
+      const scope = await readInvestigationTarget(
+        tx,
+        loaded.member,
+        input.investigation.target,
+        "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
+      );
+      return work(tx, {
+        id,
+        generation,
+        grantId: auth.grantId,
+        member: loaded.member,
+        scope,
+        wasUnlinked: input.targetKind === "investigation",
+      });
+    },
+    "no key update",
+  );
 }
 
 /**
@@ -395,6 +449,25 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
     return { runId: result.runShortcode, created: result.created };
   },
+  startInvestigation: async (context, input) => {
+    const actor = context.actorContext;
+    if (
+      !isDirectMember(actor) ||
+      (actor.channel !== "web" && actor.channel !== "mcp")
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Start an investigation from the member's session.",
+      );
+    const party = await memberParty(context);
+    const result = await startPurchaseInvestigation(
+      context.db,
+      { userId: actor.userId, name: party.name, email: null },
+      party,
+      input,
+    );
+    return { runId: result.runShortcode, created: result.created };
+  },
   browser: async (context, input) => {
     requireMemberControl(context.actorContext);
     return withPrivateRepair(
@@ -561,6 +634,40 @@ export const runHandlers = implementOperationDomain(runContract, {
         }),
       (pdf) => loadMailAttachmentPdfMarkdown(context.db, pdf),
     ),
+  investigationMailSearch: async (context, input) => {
+    const run = await withInvestigation(
+      context,
+      false,
+      async (_tx, run) => run,
+    );
+    return searchInvestigationMail(
+      { db: context.db, userId: run.member.userId },
+      run,
+      input,
+      (write) => withInvestigation(context, false, write),
+    );
+  },
+  investigationMailAcquire: async (
+    context,
+    { candidate, statusOnly, importOrder },
+  ) => {
+    const run = await withInvestigation(context, true, async (_tx, run) => run);
+    return retainInvestigationMail(
+      context.db,
+      run,
+      candidate,
+      statusOnly === true,
+      importOrder === true,
+      async (db) => {
+        await checkPiWriteScope(db);
+        return withInvestigation(
+          { ...context, db },
+          true,
+          async (_tx, current) => current,
+        );
+      },
+    );
+  },
   repairProducts: async (context, { runId, items }) =>
     withPrivateRepair(context, runId, (tx, id) =>
       searchRepairProductCandidates(tx, id, { items }),

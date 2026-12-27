@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 
+import { receiptInvestigationActions } from "~/domains/browser-companion/ui/receipt-investigation";
 import {
   detailSlot,
   headerAction,
@@ -49,7 +50,7 @@ export const plugin = defineEntityWebPlugin("expense")({
     analytics: expenseList("analytics"),
   },
   headerAction: headerAction<"expense">(() =>
-    named(import("~/entity/entity-detail/report-slot"), "ExpenseDetailActions"),
+    named(import("./section-actions"), "ExpenseHeaderActions"),
   ),
   sectionActions: {
     splitExpense: sectionAction(() =>
@@ -81,6 +82,7 @@ export const plugin = defineEntityWebPlugin("expense")({
     })),
   },
   entityActions: [
+    ...receiptInvestigationActions("expense"),
     defineEntityAction({
       verb: "receive",
       entities: ["expense"],

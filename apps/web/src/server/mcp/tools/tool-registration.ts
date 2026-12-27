@@ -3,6 +3,7 @@ import {
   type AgentToolArguments,
   PURCHASE_REPAIR_IMAGE_ACTION,
   PURCHASE_REPAIR_SHOP_ACTION,
+  INVESTIGATION_MAIL_SEARCH,
   scriptOperationScope,
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_WRITE_TOOL,
@@ -285,6 +286,7 @@ function formatToolTitle(name: string): string {
 const TASK_HANDOFF_ACTIONS = new Set([
   "run.sweep",
   "run.start_repair",
+  "run.start_investigation",
   "run.queue_manual",
 ]);
 
@@ -1458,11 +1460,17 @@ function refusesExternalRead(
       !("mcpReq" in caller) &&
       caller.principal.delegation?.scope === "purchase_repair" &&
       tool.name === "run_read" &&
-      shortName(action) === PURCHASE_REPAIR_SHOP_ACTION
+      [PURCHASE_REPAIR_SHOP_ACTION, INVESTIGATION_MAIL_SEARCH].some(
+        (name) => name === shortName(action),
+      )
     )
   );
 }
-type LocalRepair = { principal: Principal; signal: AbortSignal };
+type LocalRepair = {
+  principal: Principal;
+  signal: AbortSignal;
+  authorizeReceipt?: (db: Principal["context"]["db"]) => Promise<void>;
+};
 
 function actionSuccess(
   tool: CompiledTool,
@@ -1608,6 +1616,7 @@ function toolHandler(
           item?: { action: string; args: ToolArguments },
         ) => {
           if (delegation && mutation) {
+            if (!("mcpReq" in caller)) await caller.authorizeReceipt?.(db);
             return assertPiWriteScope(
               db,
               delegation,
@@ -1780,6 +1789,17 @@ export function invokePrivateRepair(
       tool.name !== PURCHASE_REPAIR_WRITE_TOOL)
   )
     throw new Error("Expected private repair delegation");
+  return toolHandler(tool, {})(registeredInput.parse(args), caller);
+}
+
+/** Use the normal action runner with the host's Mail delegation. */
+export function invokeReceiptImport(
+  tool: CompiledTool,
+  args: unknown,
+  caller: LocalRepair,
+) {
+  if (!caller.authorizeReceipt || !caller.principal.delegation)
+    throw new Error("Expected a bound receipt claim");
   return toolHandler(tool, {})(registeredInput.parse(args), caller);
 }
 

@@ -481,6 +481,11 @@ export async function admitSupportingMailSource(
       `Run ${owner.shortcode} is ${owner.retiredAt ? "retired" : owner.status.replaceAll("_", " ")}; only a running Mail import admits another Email. Stop this turn; the Run's controls resume it.`,
     );
   const roster = mailResearchRunInput.parse(owner.input);
+  if (roster.receiptRepair)
+    throw createAppError(
+      "MAIL_SOURCE_ADMISSION_REFUSED",
+      "This Mail Run admits only the receipt its investigation selected.",
+    );
   if (roster.sources.some((source) => source.orderMailId === mail.id)) {
     await assertMailRunMembership(tx, runId, mail.id);
     return;

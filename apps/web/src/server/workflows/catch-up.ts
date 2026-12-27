@@ -30,7 +30,7 @@ import {
   convergeShipmentDeliveriesPage,
   convergeShipmentsPage,
 } from "~/domains/shipment/server/repo/evidence";
-import { relinkUnlinkedShopOrdersPage } from "~/domains/shop/server/operations/order-intake";
+import { relinkUnlinkedShopOrdersPage } from "~/domains/shop/server/operations/order-relink";
 import {
   getPurchaseImportRunAgentNamespace,
   runCoordinator,

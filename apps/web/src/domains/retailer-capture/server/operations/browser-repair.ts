@@ -15,6 +15,8 @@ import {
   productRepairKind,
   purchaseRepairRunInput,
   startPurchaseRepairInput,
+  type PurchaseInvestigation,
+  type StartPurchaseInvestigationInput,
   type AccountReconciliationRequest,
   type BrowserCommandObservation,
   type BrowserInterventionDecisionInput,
@@ -99,6 +101,7 @@ import {
 } from "~/domains/product/server/repo/bulk-candidates";
 import { lookupProductIdentifierSources } from "~/domains/product/server/repo/product-identifier-source";
 import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
+import { closeReceiptRepairRuns } from "~/domains/purchase-import/server/repo/receipt-repair-run";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   normalizeOrderKey,
@@ -210,6 +213,7 @@ import { coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import { provenLeads, searchInput } from "../repo/history-walk";
+import { readInvestigationTarget } from "../repo/investigation-target";
 import {
   BILLING_READING,
   billingFillNeverUndone,
@@ -311,6 +315,7 @@ function reportTarget(
     };
   if (input.targetKind === "product")
     return { ...none, productId: parseEntityId("product", input.productId) };
+  if (input.targetKind === "investigation") return null;
   if (input.targetKind === "saved_page") {
     const named = input.page === "order" ? input.targets[0] : undefined;
     if (!named && !input.vendorAccountId) return null;
@@ -510,6 +515,91 @@ async function insertRepairRun(
     runShortcode: parseShortcodeFor("run", run.shortcode),
     hasPage,
   };
+}
+
+type RepairStartOptions = {
+  beforeWrite?: (tx: Database) => Promise<void>;
+  investigation?: PurchaseInvestigation;
+  targetGrantId?: string;
+  initialObservation?: BrowserCommandObservation;
+  /** Nobody asked for this Run. The key admits it once. */
+  scheduled?: {
+    clientKey: string;
+    admission?: RepairAdmission;
+    search?: OrderSearch;
+  };
+};
+
+function admitRepairRun(
+  db: Database,
+  plan: Omit<
+    Parameters<typeof insertRepairRun>[1],
+    "trigger" | "cause" | "clientKey" | "seeded"
+  >,
+  options?: RepairStartOptions,
+): Promise<StartPurchaseRepairOut> {
+  const { actor, party, vendorAccountId } = plan;
+  const member = { userId: actor.userId, ledgerPartyId: party.id };
+  const scheduled = options?.scheduled;
+  return withTransaction(db, async (tx) => {
+    const txDb = databaseForTransaction(tx);
+    await options?.beforeWrite?.(txDb);
+    const input: PurchaseRepairRunInput =
+      plan.input.targetKind === "investigation"
+        ? plan.input
+        : {
+            ...plan.input,
+            ...(options?.targetGrantId && {
+              targetGrantId: options.targetGrantId,
+            }),
+            ...(scheduled?.admission && { admission: scheduled.admission }),
+            ...(scheduled?.search && { search: scheduled.search }),
+          };
+    if (input.kind === "purchase_repair" && !scheduled) {
+      // A repeat click joins the same grant and selection. Only the creator
+      // seeds the Run. New evidence belongs to an explicit browser_reread.
+      const active = await joinActiveManualRun(tx, member, {
+        ...input,
+        kind: input.kind,
+      });
+      if (active) return active;
+    }
+    if (vendorAccountId) {
+      await advisoryXactLock(tx, "run-vendor-account", vendorAccountId);
+      const active = await tx
+        .select({
+          runPublicId: runTable.shortcode,
+          search: sql<boolean>`${runTable.input}->'search' IS NOT NULL`,
+        })
+        .from(runTable)
+        .where(
+          and(
+            eq(runTable.vendorAccountId, vendorAccountId),
+            inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
+          ),
+        );
+      // A search nobody asked for gives way to its member.
+      if (!scheduled && active.every(({ search }) => search))
+        for (const { runPublicId } of active)
+          await controlRun(txDb, buildActorContext(actor.userId), {
+            runPublicId,
+            action: "cancel",
+          });
+      else if (active.length)
+        throw refused(
+          "Another Run is active on this account. Finish or stop it before changing the scope.",
+        );
+    }
+    const { runId, runShortcode } = await insertRepairRun(tx, {
+      ...plan,
+      input,
+      trigger: scheduled ? runTrigger.enum.scheduled : runTrigger.enum.manual,
+      cause: scheduled ? "scheduled" : "member_request",
+      clientKey: scheduled?.clientKey ?? null,
+      seeded: options?.initialObservation,
+    });
+    return { runId, runShortcode, created: true };
+  });
 }
 
 async function resolveVendorAccountFocusTargets(
@@ -793,17 +883,7 @@ export async function startPurchaseRepairRun(
   },
   party: CurrentParty,
   rawInput: StartPurchaseRepairInput,
-  options?: {
-    beforeWrite?: (tx: Database) => Promise<void>;
-    targetGrantId?: string;
-    initialObservation?: BrowserCommandObservation;
-    /** Nobody asked for this Run. The key admits it once. */
-    scheduled?: {
-      clientKey: string;
-      admission?: RepairAdmission;
-      search?: OrderSearch;
-    };
-  },
+  options?: RepairStartOptions,
 ): Promise<StartPurchaseRepairOut> {
   const input = await resolveRepairTarget(
     db,
@@ -829,7 +909,7 @@ export async function startPurchaseRepairRun(
   };
 
   let runInput: PurchaseRepairRunInput;
-  let runVendorId: typeof vendor.$inferSelect.id | null = null;
+  let runVendorId: VendorId | null;
   let runVendorAccountId: VendorAccountId | null = null;
   let runNotes: string;
 
@@ -943,7 +1023,10 @@ export async function startPurchaseRepairRun(
     ]);
 
     const hint =
-      !initialParsed && !options?.scheduled && target.orderId
+      !initialParsed &&
+      !options?.scheduled &&
+      !options?.investigation &&
+      target.orderId
         ? await receiptStart(db, member, target.id, async (link) => {
             if (!isOriginAllowedForRun(link.hostname, allowedOrigins))
               return null;
@@ -966,6 +1049,7 @@ export async function startPurchaseRepairRun(
       kind: "purchase_repair",
       targetKind: "purchase",
       mode: input.mode,
+      ...(options?.investigation && { investigation: options.investigation }),
       ...(input.reconciliation && { reconciliation: input.reconciliation }),
       ...(input.includedOnly && { includedOnly: true as const }),
       ...(hint &&
@@ -979,73 +1063,70 @@ export async function startPurchaseRepairRun(
     };
   }
 
-  const scheduled = options?.scheduled;
-  const trigger = scheduled
-    ? runTrigger.enum.scheduled
-    : runTrigger.enum.manual;
-
-  const created = await withTransaction(db, async (tx) => {
-    if (options?.beforeWrite) {
-      await options.beforeWrite(databaseForTransaction(tx));
-    }
-    const persistedRunInput: PurchaseRepairRunInput = {
-      ...runInput,
-      ...(options?.targetGrantId && { targetGrantId: options.targetGrantId }),
-      ...(scheduled?.admission && { admission: scheduled.admission }),
-      ...(scheduled?.search && { search: scheduled.search }),
-    };
-    if (persistedRunInput.kind === "purchase_repair" && !scheduled) {
-      // A repeat click joins the same grant and selection. Only the creator
-      // seeds the Run. New evidence belongs to an explicit browser_reread.
-      const active = await joinActiveManualRun(tx, member, {
-        ...persistedRunInput,
-        kind: persistedRunInput.kind,
-      });
-      if (active) return active;
-    }
-    if (runVendorAccountId) {
-      await advisoryXactLock(tx, "run-vendor-account", runVendorAccountId);
-      const active = await tx
-        .select({
-          runPublicId: runTable.shortcode,
-          search: sql<boolean>`${runTable.input}->'search' IS NOT NULL`,
-        })
-        .from(runTable)
-        .where(
-          and(
-            eq(runTable.vendorAccountId, runVendorAccountId),
-            inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
-          ),
-        );
-      // A search nobody asked for gives way to its member.
-      if (!scheduled && active.every(({ search }) => search))
-        for (const { runPublicId } of active)
-          await controlRun(
-            databaseForTransaction(tx),
-            buildActorContext(actor.userId),
-            { runPublicId, action: "cancel" },
-          );
-      else if (active.length)
-        throw refused(
-          "Another Run is active on this account. Finish or stop it before changing the scope.",
-        );
-    }
-    const { runId, runShortcode } = await insertRepairRun(tx, {
+  return admitRepairRun(
+    db,
+    {
       actor,
       party,
       vendorId: runVendorId,
       vendorAccountId: runVendorAccountId,
-      trigger,
-      cause: scheduled ? "scheduled" : "member_request",
-      clientKey: scheduled?.clientKey ?? null,
       notes: runNotes,
-      input: persistedRunInput,
-      seeded: options?.initialObservation,
-    });
-    return { runId, runShortcode, created: true };
-  });
+      input: runInput,
+    },
+    options,
+  );
+}
 
-  return created;
+export async function startPurchaseInvestigation(
+  db: Database,
+  actor: Parameters<typeof startPurchaseRepairRun>[1],
+  party: CurrentParty,
+  { mode, ...investigation }: StartPurchaseInvestigationInput,
+): Promise<StartPurchaseRepairOut> {
+  const member = { userId: actor.userId, ledgerPartyId: party.id };
+  const scope = await readInvestigationTarget(db, member, investigation.target);
+  const lockedScope = async (tx: Database) => {
+    await readInvestigationTarget(
+      tx,
+      member,
+      investigation.target,
+      scope.purchase ?? null,
+    );
+  };
+  if (scope.purchase)
+    return startPurchaseRepairRun(
+      db,
+      actor,
+      party,
+      {
+        purchaseShortcode: scope.purchase,
+        mode,
+      },
+      { investigation, beforeWrite: lockedScope },
+    );
+
+  return admitRepairRun(
+    db,
+    {
+      actor,
+      party,
+      input: {
+        kind: "purchase_repair",
+        targetKind: "investigation",
+        mode,
+        investigation,
+        initialUrl: null,
+        allowedOrigins: [],
+      },
+      vendorId: scope.vendorId,
+      vendorAccountId: null,
+      notes:
+        mode === "repair"
+          ? "Investigate and repair order evidence"
+          : "Investigate order evidence",
+    },
+    { beforeWrite: lockedScope },
+  );
 }
 
 /** The page with only those photos this browser still holds for its member. */
@@ -1514,8 +1595,11 @@ export async function searchRepairProductCandidates(
 ): Promise<z.infer<typeof searchRepairProductCandidatesResult>> {
   const input = searchRepairProductCandidatesInput.parse(rawInput);
   const loaded = await requireRepairRun(db, runId);
-  if (loaded.input.targetKind === "saved_page")
-    throw refused("A Run on a saved page links no Products.");
+  if (
+    loaded.input.targetKind === "saved_page" ||
+    loaded.input.targetKind === "investigation"
+  )
+    throw refused("A Purchase target is required to look up its Products.");
   let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;
   if (
@@ -2057,6 +2141,22 @@ async function savedPagePurchases(
   }));
 }
 
+async function repairInvestigationContext(
+  db: Database,
+  input: PurchaseRepairRunInput,
+  member: CaptureMember,
+) {
+  const investigation = "investigation" in input && input.investigation;
+  if (!investigation) return undefined;
+  const { anchors, purchases } = await readInvestigationTarget(
+    db,
+    member,
+    investigation.target,
+    "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
+  );
+  return { ...investigation, anchors, purchases };
+}
+
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
@@ -2065,6 +2165,23 @@ export async function loadPurchaseRepairContext(
 ): Promise<PurchaseRepairContextResult> {
   const loaded = await requireRepairRun(db, runId);
   const { input, member } = loaded;
+  const investigationContext = await repairInvestigationContext(
+    db,
+    input,
+    member,
+  );
+  if (input.targetKind === "investigation")
+    return {
+      targetKind: "investigation",
+      mode: input.mode,
+      purchase: null,
+      vendorAccount: null,
+      product: null,
+      investigation: investigationContext,
+      allowedOrigins: [],
+      initialUrl: null,
+      hasConnectedBrowser: false,
+    };
   if (
     (selection.afterPurchase ||
       selection.orderNumbers ||
@@ -2224,8 +2341,12 @@ export async function loadPurchaseRepairContext(
     input.receiptStart &&
     (await orderBinding(db, loaded, input.receiptStart.url)) === true
   )
-    return { ...context, initialUrl: input.receiptStart.url };
-  return context;
+    return {
+      ...context,
+      initialUrl: input.receiptStart.url,
+      investigation: investigationContext,
+    };
+  return { ...context, investigation: investigationContext };
 }
 
 export async function loadSavedOrderContext(
@@ -2767,6 +2888,7 @@ export async function saveBrowserRepairProposal(
       throw refused("Run is no longer active for this generation.");
     }
     await authorize?.(txDb);
+    await repairInvestigationContext(txDb, loaded.input, loaded.member);
 
     if (listing)
       await stageListingReview(txDb, listing.shortcode, listing.label);
@@ -4057,12 +4179,14 @@ export async function closeOpenRepairWork(
     );
   const [runRow] = await tx
     .select({
+      investigation: sql<boolean>`${runTable.input}->>'targetKind' = ${"investigation"}`,
       actorUserId: runTable.actorUserId,
       ledgerPartyId: runTable.ledgerPartyId,
     })
     .from(runTable)
     .where(eq(runTable.id, runId))
     .limit(1);
+  if (runRow?.investigation) await closeReceiptRepairRuns(tx, runId);
   if (runRow?.actorUserId && runRow.ledgerPartyId) {
     await releaseUnusedRunStagedMedia(
       databaseForTransaction(tx),

@@ -8,6 +8,7 @@ import { productArtistRefOut } from "@cubby/schemas/product-read-fields";
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
 
+import { receiptInvestigationActions } from "~/domains/browser-companion/ui/receipt-investigation";
 import { ProductOwnerEditor } from "~/domains/inventory/ui/product-owner-editor";
 import {
   collectionAction,
@@ -408,6 +409,7 @@ export const plugin = defineEntityWebPlugin("product")({
   createFromTerm: async (...args) =>
     (await import("./create-from-product-term")).createFromProductTerm(...args),
   entityActions: [
+    ...receiptInvestigationActions("product"),
     defineEntityAction({
       verb: "addToInventory",
       entities: ["product"],

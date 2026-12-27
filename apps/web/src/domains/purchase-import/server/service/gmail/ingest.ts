@@ -820,6 +820,7 @@ async function restoreSearchedOriginal(
           recordHandlingReceipt: false,
         },
         async (tx) => {
+          await input.selectedSearch?.assertCurrent(tx);
           const orderMailId = await restoreMissingOrderMailBody(tx, {
             emailId: prior.id,
             orderMailId: retained.id,
@@ -1022,6 +1023,7 @@ async function acquireEligible(
   if (replay)
     return serialize(() =>
       publishOrDecline(db, publication, async (tx) => {
+        await input.selectedSearch?.assertCurrent(tx);
         await saveMailboxMetadata(tx, metadata);
         if (
           input.searchActor &&
@@ -1226,6 +1228,7 @@ async function acquireEligible(
         db,
         publication,
         async (tx, current, { recordObservation, recordEmail }) => {
+          await input.selectedSearch?.assertCurrent(tx);
           if (
             input.historyFallback &&
             (!current || !(await isHistoryClassificationAvailable(tx, current)))
@@ -1677,6 +1680,11 @@ export async function ingestGmailMessages(
     runId?: RunId;
     /** Retain search acquisitions and atomically queue their classifier Run. */
     searchActor?: ActorContext;
+    /** A verified search hit supplies its original and rechecks permission at publication. */
+    selectedSearch?: {
+      message: GmailMessage;
+      assertCurrent: (tx: Database) => Promise<void>;
+    };
     /**
      * A member's Reclassify: rerun every stage, including the relevance model,
      * and publish through `reclassifyPublication`.
@@ -1718,6 +1726,13 @@ export async function ingestGmailMessages(
   // Model calls overlap; mail-gated writes from one wave queue locally.
   const serialize = serializeGmailPublication();
   const ids = [...new Set(input.messageIds)];
+  if (
+    input.selectedSearch &&
+    (ids.length !== 1 || ids[0] !== input.selectedSearch.message.id)
+  )
+    throw new Error(
+      "A selected Gmail original must match the only message to acquire.",
+    );
   if (
     input.historyAcquisition &&
     !input.triage &&
@@ -1801,12 +1816,9 @@ export async function ingestGmailMessages(
       await reportAcquisitionProgress(input, handled);
       return;
     }
-    const fetched = await fetchObservedMessage(
-      db,
-      provider,
-      identity,
-      input.runId,
-    );
+    const fetched = input.selectedSearch
+      ? { message: input.selectedSearch.message, missing: null }
+      : await fetchObservedMessage(db, provider, identity, input.runId);
     const message = fetched.message;
     if (message && message.id !== messageId)
       throw new Error("Gmail fetched a different message identity");

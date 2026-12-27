@@ -7,7 +7,7 @@ import {
   mailAttemptInput,
   mailAttemptResult,
 } from "@cubby/schemas/purchase-agent-services";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { mailResearchRunInput, runStatus } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   and,
@@ -27,9 +27,19 @@ import {
   setOperationResult,
 } from "~/domains/run/server/repo/run-operation";
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { email, run, runOperation } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+
+import {
+  loadReceiptRepairHandoff,
+  matchesReceiptRepairRef,
+  receiptRepairRefused,
+} from "./receipt-repair-handoff";
 
 const fencedOwnerStatuses = runStatus.extract([
   "completed",
@@ -71,12 +81,37 @@ export async function recordMailAttempt(
         "RUN_CONTROL_REFUSED",
         "Mail attempt generation is no longer active",
       );
+    const roster = mailResearchRunInput.safeParse(owner.input).data;
+    const repairSource = roster?.receiptRepair ? roster.sources[0] : null;
+    if (roster?.receiptRepair && roster.sources.length !== 1)
+      throw receiptRepairRefused(
+        "This Mail Run has no exact receipt to extract.",
+      );
+    const repair =
+      repairSource && input.action === "admit"
+        ? await loadReceiptRepairHandoff(databaseForTransaction(tx), runId)
+        : null;
+    if (
+      repairSource &&
+      input.action === "admit" &&
+      (!repair ||
+        !matchesReceiptRepairRef(repair, input.source) ||
+        input.source.checksum !== repair.candidate.checksum)
+    )
+      throw receiptRepairRefused(
+        "This Mail Run extracts only its selected receipt.",
+      );
     const [source] = await tx
       .select()
       .from(email)
       .where(
         and(
-          eq(email.ledgerPartyId, owner.ledgerPartyId),
+          repairSource
+            ? and(
+                eq(email.orderMailId, repairSource.orderMailId),
+                eq(email.runId, runId),
+              )
+            : eq(email.ledgerPartyId, owner.ledgerPartyId),
           inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
           eq(email.mailboxId, input.source.mailboxId),
           eq(email.messageId, input.source.messageId),
@@ -190,7 +225,9 @@ export async function recordMailAttempt(
       .innerJoin(run, eq(run.id, runOperation.runId))
       .where(
         and(
-          eq(run.ledgerPartyId, owner.ledgerPartyId),
+          repairSource
+            ? eq(run.id, runId)
+            : eq(run.ledgerPartyId, owner.ledgerPartyId),
           eq(run.purpose, "mail_import"),
           // Literal kind matches the partial lookup index on RunOperation.
           sql`${runOperation.kind} = 'mail_extraction_attempt'`,
@@ -317,6 +354,7 @@ export async function readMailAttemptRecovery(
     ledgerPartyId: LedgerPartyId;
     orderMailId: string;
     runId: RunId;
+    receiptRepair?: boolean;
     source: z.infer<typeof mailAttemptInput.shape.source>;
   },
 ) {
@@ -327,7 +365,9 @@ export async function readMailAttemptRecovery(
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(
-        eq(run.ledgerPartyId, input.ledgerPartyId),
+        input.receiptRepair
+          ? eq(run.id, input.runId)
+          : eq(run.ledgerPartyId, input.ledgerPartyId),
         eq(run.purpose, "mail_import"),
         or(
           eq(run.id, input.runId),
@@ -345,7 +385,11 @@ export async function readMailAttemptRecovery(
         sql`/* includes-deleted: Retained replay receipts stay authoritative after their Run is deleted. */
         NOT EXISTS (SELECT 1 FROM "RunOperation" known
         JOIN "Run" known_owner ON known_owner.id = known."runId"
-        WHERE known_owner."ledgerPartyId" = ${input.ledgerPartyId}
+        WHERE ${
+          input.receiptRepair
+            ? sql`known_owner.id = ${input.runId}`
+            : sql`known_owner."ledgerPartyId" = ${input.ledgerPartyId}`
+        }
           AND known.kind = 'mail_extraction_attempt'
           AND md5(known.result #>> '{source,messageId}') = ${messageHash}
           AND known.result->${"source"} = ${runOperation.result}->${"source"}

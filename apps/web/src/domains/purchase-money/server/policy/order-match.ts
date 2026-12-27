@@ -335,6 +335,8 @@ export type OrderMatchInput = {
   payments?: readonly { tender?: string | null; amount: number }[];
   /** Independently proved `chargedAt` / stated shipment invoice anchors bound to their payment amount & tender. */
   provedChargeAnchors?: readonly ProvedChargeAnchor[];
+  /** Additional charge proof required by the receipt's source. */
+  provesBankLump?: (candidate: OrderPurchaseMatchCandidate) => boolean;
   purchaserId: string | null;
   linkedPurchaseId: string | null;
   /**
@@ -756,6 +758,7 @@ export function matchOrderToExistingPurchases(
   const bankLumpMatches = live.filter(
     (c) =>
       c.id !== anchoredOrder?.id &&
+      (effectiveBankInput.provesBankLump?.(c) ?? true) &&
       candidateMatchesBankLump(effectiveBankInput, c, windowDays),
   );
 

@@ -27,6 +27,7 @@ import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  currentOrderKeys,
   readRetainedMail,
   readRetainedMailIdentity,
   type RetainedMail,
@@ -611,7 +612,7 @@ export async function prepareSourceCapture(
   const [message] = await getDb(db)
     .select({
       orderMailId: email.orderMailId,
-      keyed: sql<boolean>`${email.orderKeys} IS NOT NULL AND ${email.mailKeysChecksum} IS NOT DISTINCT FROM ${email.checksum}`,
+      keyed: sql<boolean>`${currentOrderKeys} IS NOT NULL`,
     })
     .from(email)
     .where(and(eq(email.id, emailId), notDeleted(email)))
@@ -2542,7 +2543,8 @@ async function isCarrierNotification(
   return message?.verified === true;
 }
 
-async function readEmailOrderKeysForCapture(
+/** Read a single merchant order number from the Email's current evidence. */
+export async function readShipmentEmailOrderKeys(
   tdb: Database,
   emailId: EmailId,
 ): Promise<string[]> {
@@ -2550,36 +2552,30 @@ async function readEmailOrderKeysForCapture(
     .select({
       orderMailId: email.orderMailId,
       ledgerPartyId: email.ledgerPartyId,
-      orderKeys: email.orderKeys,
-      keysChecksum: email.mailKeysChecksum,
+      orderKeys: currentOrderKeys,
       checksum: email.checksum,
     })
     .from(email)
     .where(and(eq(email.id, emailId), notDeleted(email)))
     .limit(1);
   if (!message) return [];
-  const stored = Array.isArray(message.orderKeys)
-    ? message.orderKeys.filter(
-        (key): key is string => typeof key === "string" && key.length > 0,
-      )
+  // A current index (including an empty one) needs no R2 read under the lock.
+  let keys = message.orderKeys;
+  if (keys === null && message.orderMailId) {
+    const [original] = await readRetainedMail(tdb, {
+      ledgerPartyIds: [message.ledgerPartyId],
+      orderMailIds: [message.orderMailId],
+    });
+    if (
+      original?.emailId === emailId &&
+      original.rawChecksum === message.checksum
+    )
+      keys = (await readEmailMailKeys(tdb, original)).orderKeys;
+  }
+  const key = keys?.[0];
+  return keys?.length === 1 && typeof key === "string" && key.length > 0
+    ? [key]
     : [];
-  // Keys stored for this checksum (`prepareSourceCapture` keys a new capture's
-  // Email before the lock) answer without reading the original from R2.
-  if (
-    stored.length > 0 ||
-    (Array.isArray(message.orderKeys) &&
-      message.keysChecksum !== null &&
-      message.keysChecksum === message.checksum)
-  )
-    return stored.length === 1 ? stored : [];
-  if (!message.orderMailId) return [];
-  const [original] = await readRetainedMail(tdb, {
-    ledgerPartyIds: [message.ledgerPartyId],
-    orderMailIds: [message.orderMailId],
-  });
-  if (!original) return [];
-  const keys = (await readEmailMailKeys(tdb, original)).orderKeys;
-  return keys.length === 1 ? keys : [];
 }
 
 /**
@@ -2628,7 +2624,7 @@ async function convergeShipmentAfterObservations(
     if (row.purchaseAssociationReviewed) return;
     const extraOrderIds =
       context.capture.emailId && !carrierNotice
-        ? await readEmailOrderKeysForCapture(tdb, context.capture.emailId)
+        ? await readShipmentEmailOrderKeys(tdb, context.capture.emailId)
         : [];
     await linkShipmentFromSources(tdb, row, extraOrderIds);
     return;

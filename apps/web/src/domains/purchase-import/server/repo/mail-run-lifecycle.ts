@@ -155,6 +155,7 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
     .where(eq(runTable.id, runId));
   if (!locked?.input) return null;
   const roster = mailResearchRunInput.parse(locked.input);
+  if (roster.receiptRepair) return null;
   const unsettled = (await readMailRunRoster(tx, runId))?.filter(
     (source) =>
       source.owned &&

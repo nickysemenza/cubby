@@ -1824,6 +1824,48 @@ scripted turns and 82.8 MiB with a local trace sink. Before forced garbage
 collection the corresponding readings were 216.5 and 227.7 MiB. These are
 inspector readings. Production reset causality and peak memory remain open.
 
+### One-off order investigation · J1, J5, G1, G8
+
+Local · A scripted tool call that receives a pending classification checks
+the existing classifier result after 10 and 30 seconds on the same tool
+call. The first call acquires the original once. Both wakes send a status
+read. The last read returns the ready Email to Pi. The production wait
+budget allows a final check at 60 seconds and reports a pending result
+when the classifier is still running.
+
+The same Pi session receives the classified original and calls the shared
+MCP prepare and commit actions. A Mail Run keeps the original, its owner
+and the booking receipt for replay and undo. It starts no second coordinator.
+
+Local PostgreSQL tests with synthetic mail cover a lost commit response,
+exact replay, cancellation and revocation of shared access. The importer
+booked orders from an unlinked shipment, a Shop order and a single matching
+charge. A competing charge blocked settlement. The tests read back the
+links and exercised undo.
+
+Concurrent cancellation reproduced PostgreSQL deadlocks during both prepare
+and commit. Both writers now lock the investigation before its Mail Run
+inside the money transaction. When cancellation wins, the writer refuses
+and the Mail Run retains the original for review.
+
+The release replay still needs two separately authorized cases. Start an
+unlinked shipment and let Pi choose the Gmail search terms that lead from
+its tracking number to an order and an independent receipt. Then start
+from a household Shop order linked to another member's Purchase. Verify
+that only the mailbox owners who enabled lookup contribute exact matches.
+Check the final findings for the Purchase, receipt, facts that establish
+the relationship, and the specific gap for any unresolved link. Confirm
+that investigate mode wrote no household records and that any repair used
+the existing writer and undo receipt. For the unlinked shipment, verify
+that Mail imports the proven order once, even on retry. Check the Vendor,
+Vendor account, lines, Email, shipment, Shop order and posted charge
+against their evidence. Leave ambiguous links open. Undo the import and
+verify that pre-existing records and links survive.
+
+The scripted tests do not measure model choices or live Gmail and Chrome
+coverage. Compare coordinator count, latency and cost with the prior flow
+during the installed Pi replay.
+
 ### Deferred Product decisions on one receipt
 
 J1, J14 · Scripted Mail case 6 defers two Product decisions and leaves

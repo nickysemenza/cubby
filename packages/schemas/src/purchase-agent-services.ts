@@ -24,7 +24,7 @@ import {
 import { entityRefSchema } from "./entity-core";
 import { nutrientKey } from "./nutrition";
 import { shopifyVariantId } from "./product";
-import { purchaseShortcode } from "./identifiers";
+import { purchaseShortcode, runShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
 import {
@@ -35,6 +35,9 @@ import {
   browserPageRef,
   browserRepairProposalStatus,
   piRepairReport,
+  investigationAnchor,
+  investigationExactAnchor,
+  purchaseInvestigationContext,
   purchaseRepairMode,
   accountReconciliationRequest,
   orderSearch,
@@ -469,9 +472,111 @@ const historyOrderNumbers = z
   .min(1)
   .max(60);
 
+const investigationCandidate = z.string().regex(/^mail_[0-9a-f]{32}$/u);
+export const investigationMailSearchInput = z.union([
+  z.strictObject({ anchor: investigationAnchor }),
+  z.strictObject({
+    anchor: investigationExactAnchor,
+    candidate: investigationCandidate,
+  }),
+]);
+export const investigationMailSearchResult = z.object({
+  candidates: z.array(
+    z.object({
+      candidate: investigationCandidate,
+      sender: z.string().nullable(),
+      subject: z.string().nullable(),
+      receivedAt: z.string().nullable(),
+      text: z.string().nullable(),
+    }),
+  ),
+  purchases: z.array(
+    z.object({
+      id: purchaseShortcode,
+      order: z.string().nullable(),
+    }),
+  ),
+});
+export const investigationMailAcquireInput = z.strictObject({
+  candidate: investigationCandidate,
+  importOrder: z.literal(true).optional(),
+});
+export const investigationMailAcquireResult = z.union([
+  z.object({
+    emailId: emailShortcode,
+    status: z.enum(["ready", "classification_pending"]),
+  }),
+  z.object({
+    emailId: emailShortcode,
+    status: z.enum(["import_pending", "import_unresolved"]),
+    runId: runShortcode.optional(),
+    reason: z.string().optional(),
+  }),
+  z.object({
+    emailId: emailShortcode,
+    status: z.literal("import_verified"),
+    runId: runShortcode,
+    purchaseId: purchaseShortcode,
+  }),
+  z.object({ status: z.literal("unavailable") }),
+]);
+
+export const receiptImportActions = {
+  purchase_import: ["prepare", "commit"],
+  purchase_import_read: ["operation_status"],
+} as const;
+export type ReceiptImportTool = keyof typeof receiptImportActions;
+
+export function isReceiptImportTool(name: string): name is ReceiptImportTool {
+  return Object.hasOwn(receiptImportActions, name);
+}
+
+export const investigationReceiptCall = z
+  .strictObject({
+    kind: z.literal("call"),
+    tool: z.custom<ReceiptImportTool>(
+      (tool) => typeof tool === "string" && isReceiptImportTool(tool),
+    ),
+    args: z.object({
+      action: z.string(),
+      input: z.record(z.string(), z.json()),
+    }),
+    ...purchaseAgentOperationRef.shape,
+    generation: z.string().min(1),
+  })
+  .refine(
+    ({ tool, args }) =>
+      receiptImportActions[tool].some((action) => action === args.action),
+    {
+      path: ["args", "action"],
+      message: "Use a scoped receipt action for this tool.",
+    },
+  );
+
+/** Private host requests carry the investigation generation, never a Mail Run ID. */
+export const investigationReceiptWorkInput = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("claim"),
+    generation: z.string().min(1),
+  }),
+  z.strictObject({
+    kind: z.literal("attempt"),
+    attempt: mailAttemptInput,
+    generation: z.string().min(1),
+  }),
+  investigationReceiptCall,
+]);
+
 const purchaseRepairContextResult = z.object({
   orderEvidence: vendorOrderEvidence.nullable().optional(),
-  targetKind: z.enum(["purchase", "vendor_account", "product", "saved_page"]),
+  targetKind: z.enum([
+    "purchase",
+    "vendor_account",
+    "product",
+    "saved_page",
+    "investigation",
+  ]),
+  investigation: purchaseInvestigationContext.optional(),
   mode: purchaseRepairMode,
   reconciliation: accountReconciliationRequest.optional(),
   purchase: repairPurchaseSnapshot.nullable(),

@@ -1,5 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { PURCHASE_REPAIR_WRITES } from "@cubby/schemas/import-run-agent";
+import { PRIVATE_REPAIR_WRITES } from "@cubby/schemas/import-run-agent";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -34,7 +34,7 @@ const SELF_GOVERNED_ACTIONS = new Set<string>([
   "product_enrichment.verify_images",
   "run.propose_groups",
   "run.commit_group",
-  ...PURCHASE_REPAIR_WRITES.map((name) => `run.${name}` as const),
+  ...PRIVATE_REPAIR_WRITES.map((name) => `run.${name}` as const),
 ] satisfies CubbyMcpMutationAction[]);
 
 export const purchaseAgentSelfGoverned = (action: string) =>

@@ -5059,6 +5059,82 @@ describe("Shipment retained evidence", () => {
     ).toHaveLength(2);
   });
 
+  it("converges from the current Email index after ignoring a stale order key", async () => {
+    const { party, vendor: merchant } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const checksum = "a".repeat(64);
+    const original = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: merchant.id,
+      messageId: "changed-order-email",
+      checksum,
+      bodyText: "Your parcel is on the way. Tracking SYN-PARCEL-9000.",
+    });
+    const q = getDb(ctx.db);
+    const [message] = await q
+      .select()
+      .from(email)
+      .where(eq(email.orderMailId, original.id));
+    const input: RecordShipmentEvidenceInput = {
+      source: {
+        kind: "email",
+        emailId: parseShortcodeFor("email", message!.shortcode),
+        checksum,
+      },
+      purchaseId: null,
+      shipments: [packet("SYN-PARCEL-9000")],
+    };
+    const { shipmentIds } = await recordShipmentEvidence(
+      ctx.db,
+      input,
+      ctx.actor,
+    );
+    const readParcel = async () => {
+      const [row] = await q
+        .select({ purchaseId: shipment.purchaseId, orderId: shipment.orderId })
+        .from(shipment)
+        .where(eq(shipment.shortcode, shipmentIds[0]!));
+      return row!;
+    };
+    // The parcel may have taken its tracking number as a label. The test
+    // starts with no merchant order number so only Email evidence can link it.
+    await updateShipmentWhere(
+      ctx.db,
+      { orderId: null },
+      eq(shipment.shortcode, shipmentIds[0]!),
+    );
+    const bookReceipt = (orderId: string) =>
+      insertWithShortcode(ctx.db, "purchase", {
+        vendorId: merchant.id,
+        purchaserOverrideId: party.id,
+        orderId,
+        date: "2026-06-03",
+      });
+    const oldOrder = await bookReceipt("SYN-OLD-301");
+    const currentOrder = await bookReceipt("SYN-NEW-302");
+    const index = (orderId: string, mailKeysChecksum: string) =>
+      q
+        .update(email)
+        .set({ orderKeys: [orderId], mailKeysChecksum })
+        .where(eq(email.id, message!.id));
+    await index(oldOrder.orderId!, "b".repeat(64));
+    expect(await convergeShipmentsPage(ctx.db, null)).toMatchObject({
+      linked: false,
+    });
+    expect(await readParcel()).toEqual({ purchaseId: null, orderId: null });
+
+    await index(currentOrder.orderId!, checksum);
+    expect(await convergeShipmentsPage(ctx.db, null)).toMatchObject({
+      linked: true,
+    });
+    expect(await readParcel()).toEqual({
+      purchaseId: currentOrder.id,
+      orderId: currentOrder.orderId,
+    });
+  });
+
   it("links a split shipment through a sibling Shipment's orderId when the Purchase has no orderId yet", async () => {
     const merchant = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Split Merchant",

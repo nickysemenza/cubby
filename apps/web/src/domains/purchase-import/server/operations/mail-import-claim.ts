@@ -63,6 +63,11 @@ import {
   readMailRunSources,
   researchingMailSource,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import {
+  loadReceiptRepairHandoff,
+  type ReceiptRepairHandoff,
+} from "~/domains/purchase-import/server/repo/receipt-repair-handoff";
+import { readNewReceiptSeller } from "~/domains/purchase-import/server/repo/receipt-repair-seller";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   heldOrderKeys,
@@ -1062,6 +1067,7 @@ async function settleByRule(
   source: MailRunSource,
   actor: ActorContext,
   memberSelected: boolean,
+  repair: ReceiptRepairHandoff | null,
 ): Promise<"settled" | UnsettledRuleResult> {
   const [mail] = await readRetainedMail(db, {
     ledgerPartyIds: [source.email.ledgerPartyId],
@@ -1072,9 +1078,16 @@ async function settleByRule(
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
   const emailEntityId = parseEntityId("email", source.email.id);
   const cachedKeys = cachedEmailMailKeys(source.email, mail.rawChecksum);
-  const keysPromise = cachedKeys
+  const printedKeysPromise = cachedKeys
     ? Promise.resolve(cachedKeys)
     : readEmailMailKeys(db, mail);
+  // A repair concerns only the order its investigation proved.
+  const keysPromise = repair
+    ? printedKeysPromise.then((keys) => ({
+        ...keys,
+        orderKeys: [repair.orderKey],
+      }))
+    : printedKeysPromise;
   const printedPromise = keysPromise.then(({ orderKeys }) =>
     orderKeys.length || content.truncated
       ? null
@@ -1085,7 +1098,10 @@ async function settleByRule(
   );
   const proofPromise = mailProofVendor(db, mail).then(
     async (proof) =>
-      proof ?? orderSenderProof(db, mail, text, await orderKeysPromise),
+      proof ??
+      (repair
+        ? null
+        : orderSenderProof(db, mail, text, await orderKeysPromise)),
   );
   const heldKeysPromise = Promise.all([proofPromise, orderKeysPromise]).then(
     ([proof, orderKeys]) =>
@@ -1096,14 +1112,14 @@ async function settleByRule(
     ([proof, orderKeys]) =>
       proof && orderKeys.length
         ? readKeyedOrderTargets(db, {
-            ledgerPartyId: mail.ledgerPartyId,
+            ledgerPartyId: repair?.member.ledgerPartyId ?? mail.ledgerPartyId,
             vendorId: proof.vendor.id,
             orderKeys,
           })
         : [],
   );
   const existingOrdersPromise = proofPromise.then((proof) =>
-    proof
+    proof && !repair
       ? readOrderReviewCandidates(
           db,
           {
@@ -1129,8 +1145,8 @@ async function settleByRule(
   const questionPromise = Promise.all([
     newestPromise,
     proofPromise,
-    keysPromise,
-  ]).then(async ([newest, proof, keys]) => {
+    printedKeysPromise,
+  ]).then(async ([newest, proof, printed]) => {
     if (
       newest?.checksum !== mail.rawChecksum ||
       newest.judgment.kind !== "unresolved" ||
@@ -1139,7 +1155,7 @@ async function settleByRule(
     )
       return null;
     return proof &&
-      (await answeredPurchaseLink(db, mail, proof.vendor.id, keys.orderKeys))
+      (await answeredPurchaseLink(db, mail, proof.vendor.id, printed.orderKeys))
       ? "answered"
       : "pending";
   });
@@ -1230,20 +1246,22 @@ async function settleByRule(
   const knownForCoordinator = async (): Promise<KnownForEmail> => {
     const [context, products, associations] = await Promise.all([
       // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
-      readMailClaimContext(db, {
-        mailboxId: mail.mailboxId,
-        emailId: source.email.id,
-        ledgerPartyId: mail.ledgerPartyId,
-        threadId: mail.threadId,
-        sender: mail.sender,
-        receivedAt: mail.receivedAt,
-        orderKeys: keys.orderKeys,
-        trackingNumbers: keys.trackingKeys.map((key) => key.number),
-        vendorId: proof?.vendor.id ?? null,
-        purchaseIds,
-      }),
+      repair
+        ? Promise.resolve(null)
+        : readMailClaimContext(db, {
+            mailboxId: mail.mailboxId,
+            emailId: source.email.id,
+            ledgerPartyId: mail.ledgerPartyId,
+            threadId: mail.threadId,
+            sender: mail.sender,
+            receivedAt: mail.receivedAt,
+            orderKeys: keys.orderKeys,
+            trackingNumbers: keys.trackingKeys.map((key) => key.number),
+            vendorId: proof?.vendor.id ?? null,
+            purchaseIds,
+          }),
       readMailProductCandidates(db, {
-        ledgerPartyId: mail.ledgerPartyId,
+        ledgerPartyId: repair?.member.ledgerPartyId ?? mail.ledgerPartyId,
         vendorId: proof?.vendor.id ?? null,
         purchaseIds,
         links: content.links,
@@ -1269,6 +1287,7 @@ async function settleByRule(
     mail,
     content,
   });
+  if (repair) return deferToCoordinator();
   // A later page or omitted evidence may reverse an apparent lifecycle notice.
   // The coordinator can page the read; a deterministic link cannot assume it.
   // An Email printing more than one recognised order is the coordinator's
@@ -1470,25 +1489,24 @@ async function withSiblingEvidence(
 
 export async function claimMailImportWork(db: Database, runId: string) {
   const id = runEntityId.parse(runId);
-  const [[current], roster] = await Promise.all([
-    getDb(db)
-      .select({
-        shortcode: runTable.shortcode,
-        status: runTable.status,
-        trigger: runTable.trigger,
-        vendorId: runTable.vendorId,
-        actorUserId: runTable.actorUserId,
-      })
-      .from(runTable)
-      .where(eq(runTable.id, id))
-      .limit(1),
-    readMailRunSources(getDb(db), id),
-  ]);
+  const [current] = await getDb(db)
+    .select({
+      shortcode: runTable.shortcode,
+      status: runTable.status,
+      trigger: runTable.trigger,
+      vendorId: runTable.vendorId,
+      actorUserId: runTable.actorUserId,
+    })
+    .from(runTable)
+    .where(eq(runTable.id, id))
+    .limit(1);
   if (!current) throw new Error("Mail import Run was not found");
   if (current.status !== "running") return { kind: "none" as const };
   const actor = buildActorContext(current.actorUserId, "system", {
     runId: id,
   });
+  const repair = await loadReceiptRepairHandoff(db, id, false);
+  const roster = await readMailRunSources(getDb(db), id);
   const pending = roster.filter(researchingMailSource);
   for (const [index, source] of pending.entries()) {
     const ruled = await settleByRule(
@@ -1496,17 +1514,23 @@ export async function claimMailImportWork(db: Database, runId: string) {
       source,
       actor,
       current.trigger === "foreground",
+      repair,
     );
     if (ruled === "settled") continue;
     const { email } = source;
     const ref = { mailboxId: email.mailboxId, messageId: email.messageId };
     const knownBase = "knownBase" in ruled ? ruled.knownBase : null;
+    const receiptSeller =
+      repair && !knownBase?.senderVendor && !current.vendorId && "mail" in ruled
+        ? await readNewReceiptSeller(db, repair, ruled.mail)
+        : null;
     const evidenceVersion = await sha256Hex(
       JSON.stringify({
         checksum: email.checksum,
         senderVendorId: knownBase?.senderVendor?.id ?? null,
         orderIds: knownBase?.orderIds ?? [],
         acceptedSources: ruled.attemptContext,
+        ...(receiptSeller && { receiptSeller }),
       }),
     );
     const [known, recovery, original] = await Promise.all([
@@ -1515,6 +1539,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
         ledgerPartyId: email.ledgerPartyId,
         orderMailId: source.orderMailId,
         runId: id,
+        receiptRepair: Boolean(repair),
         source: { ...ref, checksum: email.checksum, evidenceVersion },
       }),
       claimedRead(
@@ -1528,6 +1553,14 @@ export async function claimMailImportWork(db: Database, runId: string) {
     ]);
     return {
       kind: "email" as const,
+      ...(repair && {
+        receiptRepair: [
+          "Prepare and commit one complete priced order. Omit shipments and new Products. Report the specific gap in the investigation if the original is incomplete or the writer refuses.",
+          receiptSeller
+            ? `Shop and this receipt verify ${receiptSeller.name}. Omit vendor, vendorId, SKU and productUrl. Cubby will create the Vendor during booking.`
+            : "Use the sender-proven vendorId and omit vendor.",
+        ].join(" "),
+      }),
       evidenceVersion,
       ...("linkOnly" in ruled &&
         ruled.linkOnly && {
@@ -1537,6 +1570,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
       // Delegated preparation cannot provide a seller other than the
       // proven sender. Without a Run default there is no legal fallback.
       ...(known?.senderVendor === null &&
+        !receiptSeller &&
         !current.vendorId &&
         !known.pendingQuestion && {
           orderImportHold:

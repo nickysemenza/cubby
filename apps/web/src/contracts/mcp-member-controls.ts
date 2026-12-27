@@ -16,6 +16,7 @@ const memberControls = new Set<string>([
   "purchase_import.controlled_mail_import",
   "purchase_import.resume_controlled_mail_import",
   "purchase_import.set_mail_import",
+  "purchase_import.set_household_receipt_lookup",
   "purchase_import.email_import",
   "purchase_import.email_reclassify",
   "purchase_import.email_preview_rerun",

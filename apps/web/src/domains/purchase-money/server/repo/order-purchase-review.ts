@@ -1408,6 +1408,17 @@ async function requestedTarget(
   return { id: linked?.id ?? null, memberChooses: linked?.byMember };
 }
 
+export const emptyOrderTargetFingerprint = () =>
+  orderTargetFingerprint({ claim: null, target: null, expenses: [] });
+
+function orderTargetFingerprint(value: {
+  claim: unknown;
+  target: unknown;
+  expenses: readonly unknown[];
+}) {
+  return sha256Hex(JSON.stringify(value));
+}
+
 export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
   const orderId = canonicalOrderId(given.candidate.orderId);
   const { id: requestedId, memberChooses } = await requestedTarget(
@@ -1503,32 +1514,30 @@ export async function reviewOrderTarget(db: Database, given: ReviewOrderInput) {
         .where(and(eq(expense.purchaseId, target.id), notDeleted(expense)))
         .orderBy(asc(expense.id))
     : [];
-  const fingerprint = await sha256Hex(
-    JSON.stringify({
-      claim: claim
-        ? {
-            id: claim.id,
-            checksum: claim.checksum,
-            purchaseId: claim.purchaseId,
-            updatedAt: claim.updatedAt.toISOString(),
-          }
-        : null,
-      target: target
-        ? {
-            ...purchaseDigestRow(target),
-            statedTotal:
-              target.statedTotal === null
-                ? null
-                : minorToMoney(target.statedTotal),
-            updatedAt: target.updatedAt.toISOString(),
-          }
-        : null,
-      expenses: expenses.map((row) => ({
-        id: row.id,
-        updatedAt: row.updatedAt.toISOString(),
-      })),
-    }),
-  );
+  const fingerprint = await orderTargetFingerprint({
+    claim: claim
+      ? {
+          id: claim.id,
+          checksum: claim.checksum,
+          purchaseId: claim.purchaseId,
+          updatedAt: claim.updatedAt.toISOString(),
+        }
+      : null,
+    target: target
+      ? {
+          ...purchaseDigestRow(target),
+          statedTotal:
+            target.statedTotal === null
+              ? null
+              : minorToMoney(target.statedTotal),
+          updatedAt: target.updatedAt.toISOString(),
+        }
+      : null,
+    expenses: expenses.map((row) => ({
+      id: row.id,
+      updatedAt: row.updatedAt.toISOString(),
+    })),
+  });
   if (input.phase === "commit" && fingerprint !== input.targetFingerprint)
     throw createAppError(
       "PURCHASE_IMPORT_PREPARATION_STALE",

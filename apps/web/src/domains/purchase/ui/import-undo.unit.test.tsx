@@ -21,6 +21,7 @@ it("shows the exact impact and only removes the original booking on confirmation
             runId: "RUN-4K7M",
             lineCount: 2,
             totalMinor: "1234",
+            removesPurchase: true,
           },
           repairWrites: [],
           duplicateFold: null,
@@ -51,6 +52,78 @@ it("shows the exact impact and only removes the original booking on confirmation
   }
 });
 
+it.each([
+  {
+    lineCount: 0,
+    totalMinor: "0",
+    effect: /the purchase and its expenses stay/i,
+    confirm: "Undo receipt link",
+    keep: "Keep receipt link",
+  },
+  {
+    lineCount: 2,
+    totalMinor: "1234",
+    effect: /2 expenses added by this receipt.*12\.34.*the purchase stays/i,
+    confirm: "Remove imported expenses",
+    keep: "Keep imported expenses",
+  },
+])(
+  "stays on the existing purchase when undo removes $lineCount expenses",
+  async ({ lineCount, totalMinor, effect, confirm, keep }) => {
+    const purchasePath = "/purchases/PUR-4K7M";
+    const harness = createBrowserTestHarness({ initialPath: purchasePath });
+    const calls: unknown[] = [];
+    const restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "run.importUndoPreview")
+        return {
+          ok: true,
+          data: {
+            receiptImport: {
+              operationId: "op",
+              runId: "RUN-4K7M",
+              lineCount,
+              totalMinor,
+              removesPurchase: false,
+            },
+            repairWrites: [],
+            duplicateFold: null,
+          },
+        };
+      if (operation !== "run.undoPrepared")
+        throw new Error(`Unexpected operation: ${operation}`);
+      calls.push(input);
+      return { ok: true, data: { removed: lineCount } };
+    });
+    try {
+      render(<ImportUndo id="PUR-4K7M" />, { wrapper: harness.wrapper });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Undo receipt import" }),
+      );
+      expect(screen.getByText(effect)).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Remove purchase" }),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: keep }));
+      expect(calls).toEqual([]);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Undo receipt import" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: confirm }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: confirm })).toBeNull(),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(harness.router.state.location.pathname).toBe(purchasePath);
+      expect(calls).toEqual([
+        { purchaseId: "PUR-4K7M", operationId: "op", runId: "RUN-4K7M" },
+      ]);
+    } finally {
+      restore();
+      harness.dispose();
+    }
+  },
+);
+
 it("reuses the cached preview across remounts and refetches immediately on purchase/run invalidation", async () => {
   const harness = createBrowserTestHarness();
   let previewCalls = 0;
@@ -67,6 +140,7 @@ it("reuses the cached preview across remounts and refetches immediately on purch
                 runId: "RUN-4K7M",
                 lineCount: 1,
                 totalMinor: "500",
+                removesPurchase: true,
               }
             : null,
           repairWrites: [],
