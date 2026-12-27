@@ -354,7 +354,7 @@ export function VirtualTableBody<TItem extends RowData>({
           >
             <TableCell
               colSpan={colSpan}
-              className="sticky z-[25] p-0"
+              className="sticky z-[25] h-auto p-0"
               style={{ top: `${columnHeadHeight}px` }}
             >
               <SectionHeader

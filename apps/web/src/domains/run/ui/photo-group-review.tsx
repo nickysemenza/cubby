@@ -37,6 +37,7 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { cn } from "cn";
 import {
   createContext,
   useCallback,
@@ -113,6 +114,7 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { MoreMenuTrigger } from "~/ui/surfaces/more-menu-trigger";
+import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -136,6 +138,7 @@ import {
   PHOTO_APPAREL_FIELDS,
   PhotoReviewDraftSession,
   awaitingDescriptions,
+  brandChoice,
   buildExpectedRevisions,
   bulkApprovalNotice,
   followOwnSaves,
@@ -448,12 +451,6 @@ const splitTags = (value: string) =>
     .split(",")
     .map((tag) => tag.trim())
     .filter(Boolean);
-
-/** The brand choice the proposal carries: its new Product, or its changes. */
-const brandChoice = (proposal: PhotoGroupProposal) =>
-  proposal.product.kind === "create"
-    ? proposal.product.create
-    : proposal.review?.productChanges;
 
 const coverPhoto = representativePhoto;
 const proposalName = proposalDisplayName;
@@ -3856,11 +3853,13 @@ function PhotoRunDestination({
   defaults,
   ownerName,
   disabled,
+  compact = false,
   onChange,
 }: {
   defaults?: PhotoRunDefaults | null;
   ownerName?: string | null;
   disabled: boolean;
+  compact?: boolean;
   onChange: (defaults: PhotoRunDefaults) => void;
 }) {
   defaults ??= { stockIntent: "receive", locationId: null };
@@ -3871,12 +3870,19 @@ function PhotoRunDestination({
     [],
   );
   return (
-    <div className="flex flex-wrap items-center gap-3 border-b border-border pb-3">
-      <div className="min-w-0 flex-1 basis-48">
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-1",
+        !compact && "border-b border-border pb-3",
+      )}
+    >
+      <div className={cn("min-w-0", !compact && "flex-1 basis-48")}>
         <Row gap="xs" align="center" wrap>
           <p className="text-sm font-medium">
             {defaults.stockIntent === "receive"
-              ? "Owned items"
+              ? compact
+                ? "Receive into"
+                : "Owned items"
               : defaults.stockIntent === "historical"
                 ? "Historical photos"
                 : "Reference photos"}
@@ -3887,14 +3893,16 @@ function PhotoRunDestination({
             </Badge>
           ) : null}
         </Row>
-        <p className="text-xs text-muted-foreground">
-          {defaults.stockIntent === "receive"
-            ? "Choose a storage location once. Item-specific choices stay unchanged."
-            : "Photos attach without adding stock. Change Inventory on an item to make an exception."}
-        </p>
+        {!compact ? (
+          <p className="text-xs text-muted-foreground">
+            {defaults.stockIntent === "receive"
+              ? "Choose a storage location once. Item-specific choices stay unchanged."
+              : "Photos attach without adding stock. Change Inventory on an item to make an exception."}
+          </p>
+        ) : null}
       </div>
       {defaults.stockIntent === "receive" ? (
-        <div className="w-full sm:w-64">
+        <div className={compact ? "w-48" : "w-full sm:w-64"}>
           <EntityReferencePicker
             entity="location"
             label="Default storage location"
@@ -4115,6 +4123,74 @@ function PhotoReviewBrowse({
         );
       }}
     />
+  );
+}
+
+function PhotoReviewSurface({
+  caption,
+  layout,
+  active,
+  listControls,
+  destination,
+  status,
+  emptyScope,
+  browse,
+  approvalBar,
+  setLayout,
+}: {
+  caption: string;
+  layout: PhotoLayout;
+  active: boolean;
+  listControls: ReactNode;
+  destination: (compact: boolean) => ReactNode;
+  status: ReactNode;
+  emptyScope: ReactNode;
+  browse: ReactNode;
+  approvalBar: ReactNode;
+  setLayout: (layout: PhotoLayout) => void;
+}) {
+  const table = layout === "table";
+  return (
+    <>
+      {(!table || active) && (
+        <Section headingAs="h2" title="Photo review" caption={caption}>
+          {listControls}
+          {destination(false)}
+          {status}
+        </Section>
+      )}
+      {table ? (
+        <Overlay
+          open={!active}
+          onOpenChange={(open) => {
+            if (!open) setLayout("shelf");
+          }}
+          title="Photo review"
+          description={caption}
+          size="viewport"
+          bodyMode="form"
+          className="overflow-hidden"
+          keepMounted
+        >
+          <div className="shrink-0 space-y-1 border-b border-hairline-soft px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              {listControls}
+              {destination(true)}
+            </div>
+            {status}
+          </div>
+          {emptyScope}
+          {browse}
+          {approvalBar}
+        </Overlay>
+      ) : (
+        <>
+          {emptyScope}
+          <div hidden={active}>{browse}</div>
+          {approvalBar}
+        </>
+      )}
+    </>
   );
 }
 
@@ -4510,6 +4586,112 @@ export function PhotoGroupReview({
   const layoutControl = (
     <PhotoReviewLayoutControl layout={layout} onLayoutChange={setLayout} />
   );
+  const reviewCaption = `${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`;
+  const listControls = (
+    <PhotoReviewListControls
+      scope={reviewView}
+      layout={layout}
+      active={activeKey !== null}
+      layoutControl={layoutControl}
+    />
+  );
+  const destination = (compact: boolean) =>
+    proposed.length > 0 ? (
+      <PhotoRunDestination
+        defaults={query.data.defaults}
+        ownerName={ownerName}
+        disabled={busy}
+        compact={compact}
+        onChange={(defaults) =>
+          defaultsCommand.mutate(
+            operationCommandRequest(photoImportContract, "setDefaults", {
+              runId,
+              defaults,
+            }),
+          )
+        }
+      />
+    ) : null;
+  const reviewStatus = (
+    <>
+      <output className="text-xs text-muted-foreground">
+        {photoDecisionStatus(action, layout, activeKey)}
+      </output>
+      {staleConflict ? (
+        <StaleReviewNotice
+          conflict={staleConflict}
+          session={session}
+          query={query}
+          onSettled={() => setStaleConflict(null)}
+        />
+      ) : null}
+      {proposed.length === 0 ? (
+        settled.length ? (
+          <StatusText tone="muted">
+            Every proposed group has been approved or discarded.
+          </StatusText>
+        ) : (
+          <Stack gap="sm" className="items-start">
+            <StatusText tone="muted">{emptyCopy.title}</StatusText>
+            {images.length ? (
+              <p className="text-xs text-muted-foreground">
+                {emptyCopy.detail}
+              </p>
+            ) : null}
+          </Stack>
+        )
+      ) : null}
+    </>
+  );
+  const emptyScope = (
+    <PhotoReviewEmpty
+      total={review.proposals.length}
+      visible={visibleProposals.length}
+    />
+  );
+  const browse = (
+    <PhotoReviewBrowse
+      scope={reviewView}
+      layout={layout}
+      layoutControl={layoutControl}
+      activeGroupKey={lastOpenedRef.current}
+      imagesById={imagesById}
+      runStatus={review.runStatus}
+      runLocationId={query.data.defaults?.locationId}
+      ownerName={ownerName}
+      busy={busy}
+      selected={draft.selected}
+      onOpen={openGroup}
+      onSelect={(keys) => session.select(keys)}
+      save={saveTable}
+    />
+  );
+  const approvalBar =
+    proposed.length > 0 && activeKey === null ? (
+      <PhotoReviewActionBar
+        readyCount={reviewView.ready.length}
+        heldCount={reviewView.attentionCount}
+        selectedCount={visibleSelected.length}
+        table={layout === "table"}
+        selecting={selecting}
+        applyingBatch={applyingBatch}
+        selectableReadyCount={visibleReady.length}
+        approvingCount={draft.approving ? draft.approving.length : null}
+        busy={busy}
+        defaultsPending={defaultsCommand.isPending}
+        actionPendingNonSave={
+          action.isPending && action.variables?.action !== "save"
+        }
+        bulkNotice={bulkNotice}
+        onSelectAllReady={() =>
+          session.select(visibleReady.map((proposal) => proposal.groupKey))
+        }
+        onClearSelection={() => session.select([])}
+        onApproveBatch={() =>
+          void approve(applyingBatch.map((proposal) => proposal.groupKey))
+        }
+      />
+    ) : null;
   // Result links wait through approval's passive detail-cache eviction.
   const approving = draft.approving !== null;
 
@@ -4582,84 +4764,20 @@ export function PhotoGroupReview({
                 </RecordList>
               </Section>
             ) : null}
-            <Section
-              headingAs="h2"
-              title="Photo review"
-              caption={`${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`}
-            >
-              <PhotoReviewListControls
-                scope={reviewView}
-                layout={layout}
-                active={activeKey !== null}
-                layoutControl={layoutControl}
-              />
-              {proposed.length > 0 ? (
-                <PhotoRunDestination
-                  defaults={query.data.defaults}
-                  ownerName={ownerName}
-                  disabled={busy}
-                  onChange={(defaults) =>
-                    defaultsCommand.mutate(
-                      operationCommandRequest(
-                        photoImportContract,
-                        "setDefaults",
-                        { runId, defaults },
-                      ),
-                    )
-                  }
-                />
-              ) : null}
-              <output className="text-xs text-muted-foreground">
-                {photoDecisionStatus(action, layout, activeKey)}
-              </output>
-              {staleConflict ? (
-                <StaleReviewNotice
-                  conflict={staleConflict}
-                  session={session}
-                  query={query}
-                  onSettled={() => setStaleConflict(null)}
-                />
-              ) : null}
-              {proposed.length === 0 ? (
-                settled.length ? (
-                  <StatusText tone="muted">
-                    Every proposed group has been approved or discarded.
-                  </StatusText>
-                ) : (
-                  <Stack gap="sm" className="items-start">
-                    <StatusText tone="muted">{emptyCopy.title}</StatusText>
-                    {images.length ? (
-                      <p className="text-xs text-muted-foreground">
-                        {emptyCopy.detail}
-                      </p>
-                    ) : null}
-                  </Stack>
-                )
-              ) : null}
-            </Section>
-            <PhotoReviewEmpty
-              total={review.proposals.length}
-              visible={visibleProposals.length}
+            <PhotoReviewSurface
+              caption={reviewCaption}
+              layout={layout}
+              active={activeKey !== null}
+              listControls={listControls}
+              destination={destination}
+              status={reviewStatus}
+              emptyScope={emptyScope}
+              browse={browse}
+              approvalBar={approvalBar}
+              setLayout={setLayout}
             />
             {admitted.length > 0 ? (
-              <div className="min-w-0 space-y-4">
-                <div hidden={activeKey !== null}>
-                  <PhotoReviewBrowse
-                    scope={reviewView}
-                    layout={layout}
-                    layoutControl={layoutControl}
-                    activeGroupKey={lastOpenedRef.current}
-                    imagesById={imagesById}
-                    runStatus={review.runStatus}
-                    runLocationId={query.data.defaults?.locationId}
-                    ownerName={ownerName}
-                    busy={busy}
-                    selected={draft.selected}
-                    onOpen={openGroup}
-                    onSelect={(keys) => session.select(keys)}
-                    save={saveTable}
-                  />
-                </div>
+              <div className="min-w-0 space-y-4" hidden={activeKey === null}>
                 {activeKey !== null ? (
                   <div id="photo-review-detail-top" className="scroll-mt-20">
                     <PhotoReviewDetailNav
@@ -4737,36 +4855,6 @@ export function PhotoGroupReview({
                   ))}
                 </div>
               </div>
-            ) : null}
-
-            {proposed.length > 0 && activeKey === null ? (
-              <PhotoReviewActionBar
-                readyCount={reviewView.ready.length}
-                heldCount={reviewView.attentionCount}
-                selectedCount={visibleSelected.length}
-                table={layout === "table"}
-                selecting={selecting}
-                applyingBatch={applyingBatch}
-                selectableReadyCount={visibleReady.length}
-                approvingCount={draft.approving ? draft.approving.length : null}
-                busy={busy}
-                defaultsPending={defaultsCommand.isPending}
-                actionPendingNonSave={
-                  action.isPending && action.variables?.action !== "save"
-                }
-                bulkNotice={bulkNotice}
-                onSelectAllReady={() =>
-                  session.select(
-                    visibleReady.map((proposal) => proposal.groupKey),
-                  )
-                }
-                onClearSelection={() => session.select([])}
-                onApproveBatch={() =>
-                  void approve(
-                    applyingBatch.map((proposal) => proposal.groupKey),
-                  )
-                }
-              />
             ) : null}
 
             {review.unassignedImageIds.length ? (

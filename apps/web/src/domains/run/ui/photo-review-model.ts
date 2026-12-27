@@ -47,6 +47,12 @@ const DESCRIPTION_BLOCKING = new Set<ImageProcessingJobState>([
   "failed",
 ]);
 
+/** The brand choice the proposal carries: its new Product, or its changes. */
+export const brandChoice = (proposal: PhotoGroupProposal) =>
+  proposal.product.kind === "create"
+    ? proposal.product.create
+    : proposal.review?.productChanges;
+
 export const proposalDisplayName = (proposal: PhotoGroupProposal): string =>
   proposal.product.kind === "create"
     ? proposal.product.create.name

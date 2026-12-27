@@ -16,10 +16,13 @@ import {
 import { BulkEditDialogBody } from "~/entity/actions/bulk-edit-entity-action";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ListBulkActionBar } from "~/entity/hooks/use-list-bulk-actions";
-import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { createPhotoColumns } from "~/entity/table/photo-columns";
 import RTable from "~/entity/table/table";
-import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
+import {
+  CellEditTrigger,
+  renderCellEditDisplay,
+  useCellEditTriggerPresentation,
+} from "~/ui/data-ink/table/cell-edit-trigger";
 import { TableDensityOverrideContext } from "~/ui/data-ink/table/density";
 import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
@@ -27,6 +30,7 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useBulkActions } from "~/ui/data-ink/table/use-bulk-actions";
 import {
   useLocalGrouping,
@@ -38,6 +42,7 @@ import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  brandChoice,
   classifyProposalAttention,
   isStaleGroup,
   proposalDisplayName,
@@ -81,15 +86,30 @@ function PhotoTableCell({
   children: ReactNode;
 }) {
   const actions = useContext(TableActions);
+  const presentation = useCellEditTriggerPresentation();
   if (!actions?.canEdit(proposal, field)) return children;
   const entity =
     field === "locationId" || field === "amount" ? "inventory" : "product";
+  const label = `Edit ${PHOTO_EDIT_LABELS[field]} for ${proposalDisplayName(proposal)}`;
+  const start = () => {
+    if (!actions.busy)
+      actions.edit({ rows: [proposal], entity, fields: [field] });
+  };
+  if (field === "locationId" || field === "brandId")
+    return renderCellEditDisplay(
+      {
+        mode: "pencil-wrap",
+        ref: null,
+        onStartEdit: start,
+        children,
+        pencilLabel: label,
+      },
+      presentation,
+    );
   return (
     <CellEditTrigger
-      onStartEdit={() =>
-        actions.edit({ rows: [proposal], entity, fields: [field] })
-      }
-      aria-label={`Edit ${PHOTO_EDIT_LABELS[field]} for ${proposalDisplayName(proposal)}`}
+      onStartEdit={start}
+      aria-label={label}
       disabled={actions.busy}
     >
       {children}
@@ -164,26 +184,18 @@ const photosOf = (proposal: PhotoGroupProposal, images: ImagesById) =>
 const photoDensity = { density: "photos" } as const;
 
 function BrandName({ proposal }: { proposal: PhotoGroupProposal }) {
-  const chosen =
-    proposal.product.kind === "create"
-      ? proposal.product.create
-      : proposal.review?.productChanges;
-  const match = proposal.brandEvidence
+  const chosen = brandChoice(proposal);
+  const id = chosen?.brandId;
+  if (!id)
+    return (
+      chosen?.brandCreate?.name ??
+      proposal.review?.observedIdentity?.brandCreate?.name ??
+      "—"
+    );
+  const name = proposal.brandEvidence
     ?.flatMap((evidence) => evidence.matches)
-    .find(({ id }) => id === chosen?.brandId);
-  const [brand] = useSelectedPickerItems(
-    "vendor",
-    !match && chosen?.brandId ? [chosen.brandId] : [],
-    [],
-  );
-  return (
-    chosen?.brandCreate?.name ??
-    match?.name ??
-    (chosen?.brandId
-      ? brand?.name || "—"
-      : proposal.review?.observedIdentity?.brandCreate?.name) ??
-    "—"
-  );
+    .find((match) => match.id === id)?.name;
+  return <EntityRefLink entity="vendor" id={id} name={name} />;
 }
 
 function StockDestination({
@@ -194,12 +206,17 @@ function StockDestination({
   runLocationId?: LocationShortcode | null;
 }) {
   const stock = proposal.inventory;
-  if (stock?.locationName)
+  if (stock?.locationId && stock.locationName) {
+    const path = stock.locationName.split(" › ");
+    const name = path.pop();
     return (
       <span className="flex min-w-0 flex-col text-start">
-        <span className="truncate" title={stock.locationName}>
-          {stock.locationName}
-        </span>
+        <EntityRefLink
+          entity="location"
+          id={stock.locationId}
+          name={name}
+          parent={path.join(" › ") || null}
+        />
         {stock.mode === "move" || stock.locationId === runLocationId ? (
           <span className="text-xs text-muted-foreground">
             {stock.mode === "move" ? "Staged move" : "Run destination"}
@@ -207,6 +224,7 @@ function StockDestination({
         ) : null}
       </span>
     );
+  }
   if (stock) return "Location removed";
   const intent = proposal.review?.stockIntent;
   return intent === "receive"
@@ -326,7 +344,15 @@ export function PhotoReviewTable({
           helper.display({
             id: "brand",
             header: "Brand",
-            size: 145,
+            size: 156,
+            meta: attachCubbyColumnMeta<ReviewRow>({
+              entityRefs: ({ proposal }) => {
+                const brandId = brandChoice(proposal)?.brandId;
+                return brandId
+                  ? [{ entityKind: "vendor", entityId: brandId }]
+                  : [];
+              },
+            }),
             cell: ({
               row: {
                 original: { proposal },
@@ -346,7 +372,15 @@ export function PhotoReviewTable({
             {
               id: "location",
               header: "Receive into",
-              size: 207,
+              size: 216,
+              meta: attachCubbyColumnMeta<ReviewRow>({
+                entityRefs: ({ proposal }) => {
+                  const locationId = proposal.inventory?.locationId;
+                  return locationId
+                    ? [{ entityKind: "location", entityId: locationId }]
+                    : [];
+                },
+              }),
               cell: ({
                 row: {
                   original: { proposal },
@@ -516,7 +550,7 @@ export function PhotoReviewTable({
           table={table}
           ariaLabel="Photo review table"
           embedded
-          fillViewport
+          fillContainer
           showColumnMenu
           groupConfig={groups.groupConfig}
           bulkActionBar={
