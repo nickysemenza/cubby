@@ -315,6 +315,50 @@ describe("order clips", () => {
     },
   );
 
+  it("shows what the markup of a held order prints", async () => {
+    const p = ports({ findHold: vi.fn(async () => true) });
+    const out = await run(
+      input({
+        destination: "auto",
+        jsonLd: [
+          {
+            "@type": "Order",
+            orderNumber: "SYN-1001",
+            orderDate: "2026-02-01T10:00:00Z",
+            seller: { name: "Synthetic shop" },
+            totalPaymentDue: { price: "12.50", priceCurrency: "USD" },
+            acceptedOffer: [
+              {
+                price: "5.00",
+                eligibleQuantity: 2,
+                itemOffered: { name: "x" },
+              },
+              { itemOffered: { name: "Unpriced" } },
+            ],
+          },
+        ],
+      }),
+      p,
+    );
+    expect(p.findHold).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: "SYN-1001", orderedAt: "2026-02-01" }),
+    );
+    expect(out).toMatchObject({
+      destination: "order",
+      reviewReasons: ["existing_browser_hold"],
+      preview: {
+        summary: expect.stringMatching(
+          /^Synthetic shop #SYN-1001 · \$12\.50\. /u,
+        ),
+        lines: [
+          { title: "x", quantity: 2, amount: 10 },
+          { title: "Unpriced", quantity: 1, amount: null },
+        ],
+        total: 12.5,
+      },
+    });
+  });
+
   it("holds a recorded address that now shows another order", async () => {
     const p = ports(known({ locatedOrderId: "SYN-2002" }));
     expect(await run(input({ orderId: "SYN-1001" }), p)).toMatchObject({

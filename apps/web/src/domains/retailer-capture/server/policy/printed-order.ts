@@ -22,8 +22,8 @@ import {
   claimAsExtraction,
   conservationRefusal,
   includedDiscount,
-  jsonLdConflicts,
   jsonLdOrderIds,
+  type MarkupOrder,
   orderFromJsonLd,
   pageConflictCues,
 } from "./ai-receipt-extraction";
@@ -771,6 +771,28 @@ export function checkStoredPage(
   return checkPrintedOrder(page, order, pages);
 }
 
+/** Whether a page's complete order markup states another currency, total or
+ * count of items than a claim. Markup that leaves any part out proves nothing
+ * here. Its order numbers and statuses are refused before, complete or not. */
+function contradictsMarkup(
+  markup: MarkupOrder | null,
+  { currency, total, lines }: BrowserExtractedOrder,
+) {
+  if (
+    !markup?.orderId ||
+    !markup.orderedAt ||
+    markup.total === null ||
+    !markup.lines.length ||
+    markup.lines.some(({ amount }) => amount === null)
+  )
+    return false;
+  return (
+    (!!markup.currency && !!currency && markup.currency !== currency) ||
+    (total !== null && toCents(markup.total) !== toCents(total)) ||
+    (lines.length > 0 && markup.lines.length !== lines.length)
+  );
+}
+
 /** A refused claim can be kept for review only if the page prints it. One
  * without an order number can be only if the page names no order either. */
 export function checkPrintedOrder(
@@ -796,8 +818,7 @@ export function checkPrintedOrder(
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");
-  const markup = orderFromJsonLd(jsonLd);
-  if (markup && jsonLdConflicts(markup, claimAsExtraction(order)).length)
+  if (contradictsMarkup(orderFromJsonLd(jsonLd), claimAsExtraction(order)))
     refuse("order_unclear", "The page's own order markup says otherwise.");
 
   if (orderId !== null && !printsNumber(text, orderId))

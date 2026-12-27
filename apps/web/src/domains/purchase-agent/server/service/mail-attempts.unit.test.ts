@@ -806,13 +806,15 @@ describe("publishing a prepared order", () => {
     expect(actions).toEqual(["complete", "pending", "complete"]);
   });
 
-  it("leaves a commit that names no recorded preparation to the writer", async () => {
+  it("requires a recorded preparation before publishing a mail commitment", async () => {
     const { attempts, record } = await setup();
     const unprepared = commitOf();
     unprepared.input.prepareOperationId = "never-prepared";
     const write = vi.fn(async () => published);
-    await attempts.publish(unprepared, write, record);
-    expect(write).toHaveBeenCalledOnce();
+    await expect(attempts.publish(unprepared, write, record)).rejects.toThrow(
+      "prepare",
+    );
+    expect(write).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
   });
 

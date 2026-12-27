@@ -688,6 +688,10 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       proposal({ products: [null] }, "SYN-201"),
       "inv-changed",
     );
+    // Without a reservation in this Run, even a well-formed commit must wait.
+    expect(
+      await record("pending", { commit: commit("PRD-3333", "no-preparation") }),
+    ).toEqual({ kind: "pending" });
     expect(await record("admit", changed)).toEqual({ kind: "pending" });
     expect(await record("admit")).toEqual({ kind: "admitted" });
     // A successful preparation is no verdict on the commit.

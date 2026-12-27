@@ -40,6 +40,7 @@ import {
   productFromJsonLd,
   type BrowserExtractedOuting,
   type LineLinks,
+  type MarkupOrder,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
@@ -389,7 +390,7 @@ function resolveDestination(
 ): Exclude<BrowserClipDestination, "auto"> {
   if (input.destination !== "auto") return input.destination;
   if (input.intent === "enrich" || input.intent === "itemize") return "order";
-  if (input.jsonLd?.length && orderFromJsonLd(input.jsonLd)) return "order";
+  if (orderFromJsonLd(input.jsonLd ?? [])) return "order";
   if (input.jsonLd?.length && outingFromJsonLd(input.jsonLd)) return "outing";
   if (input.recipeHtml) return "recipe";
   return "product";
@@ -876,14 +877,10 @@ function pageOrderIdentity(
   return { orderId: ids[0] ?? null, ids };
 }
 
-/** The day a page's own markup prints, known before anything reads it. */
-const printedDay = (printed: BrowserExtractedOrder | null) =>
-  normalizeExtractedDate(printed?.orderedAt ?? null);
-
 /** An order that waits for its member, with what its own markup prints. */
 const heldBody = (
   reasons: string[],
-  printed: BrowserExtractedOrder | null = null,
+  printed: MarkupOrder | null = null,
 ): ClipBody => ({
   stage: "needs_review",
   entity: null,
@@ -891,19 +888,11 @@ const heldBody = (
     summary: [
       printed &&
         `${printed.merchantName ?? "Order"}${printed.orderId ? ` #${printed.orderId}` : ""}${printed.total !== null ? ` · ${formatCurrency(printed.total, 2, { fixedCents: true })}` : ""}`,
-      heldSentence([
-        ...reasons,
-        ...(printed?.payments ?? []).map(({ tender }) => tender),
-      ]),
+      heldSentence(reasons),
     ]
       .filter(Boolean)
       .join(". "),
-    lines:
-      printed?.lines.map(({ title, quantity, amount }) => ({
-        title,
-        quantity,
-        amount,
-      })) ?? [],
+    lines: printed?.lines ?? [],
     total: printed?.total ?? null,
   },
   attachedMedia: [],
@@ -943,7 +932,7 @@ async function clipOrder(
 ): Promise<ClipBody> {
   const isPassive = input.trigger === "passive";
   const isEnrich = input.intent === "enrich";
-  const printed = input.jsonLd?.length ? orderFromJsonLd(input.jsonLd) : null;
+  const printed = orderFromJsonLd(input.jsonLd ?? []);
   const cues = pageConflictCues(input);
   const { store, vendor, target } = await orderStoreAndTarget(
     ports,
@@ -961,7 +950,8 @@ async function clipOrder(
       printed,
     );
   const pageKey = await orderPageKey(input);
-  const orderedAt = printedDay(printed);
+  // The day its own markup prints, known before anything reads the page.
+  const orderedAt = normalizeExtractedDate(printed?.orderedAt);
   const memory = vendor
     ? await ports.orderMemory({
         vendorIds: vendor.vendorIds,

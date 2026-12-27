@@ -68,6 +68,37 @@ const attemptReceipt = mailAttemptInput.extend({
 /** Charged slots `recordMailAttempt` allows per stage before `exhausted`. */
 const STAGE_SLOTS = { primary: 2, escalation: 1 } as const;
 
+type Receipt = z.infer<typeof attemptReceipt> & {
+  ownerRunId: RunId;
+  updatedAt: Date;
+};
+type Message = Pick<Receipt["source"], "mailboxId" | "messageId" | "checksum">;
+
+// Literal kind and indexed hash narrow the search. The full source decides identity.
+function forMessage(source: Message, ledgerPartyId: LedgerPartyId) {
+  return and(
+    eq(run.ledgerPartyId, ledgerPartyId),
+    eq(run.purpose, "mail_import"),
+    sql`${runOperation.kind} = 'mail_extraction_attempt'`,
+    sql`md5(${runOperation.result} #>> '{source,messageId}') = md5(${source.messageId}::text)`,
+    sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
+    sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
+    sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
+  );
+}
+
+function slots(receipts: readonly Receipt[], stage: Receipt["stage"]) {
+  const used = new Set<string>();
+  for (const row of receipts)
+    if (row.stage === stage && row.charged)
+      used.add(
+        row.rejected && !row.replayedFromRunId
+          ? `invalid:${row.ownerRunId}:${row.invocation}`
+          : `candidate:${row.identity}`,
+      );
+  return Math.min(STAGE_SLOTS[stage], used.size);
+}
+
 /**
  * Receipts of this evidence. An unknown commit is matched by message and
  * checksum alone: applying it changes what the Email's next claim knows, and so
@@ -86,15 +117,15 @@ function matchesEvidence(source: z.infer<typeof mailAttemptInput>["source"]) {
  * Whether a later receipt settled a pending one's facts. A receipt from before
  * an unknown commit only prepared the same facts, so it settles nothing.
  */
-function settledBy(
-  receipts: readonly (z.infer<typeof attemptReceipt> & { updatedAt: Date })[],
-) {
+function settledBy(receipts: readonly Receipt[]) {
   const settled = receipts.filter((row) => row.charged && !row.pending);
   return (row: (typeof receipts)[number]) =>
     settled.some(
       (other) =>
         other.identity === row.identity &&
-        (!row.commit || other.updatedAt > row.updatedAt),
+        (row.commit
+          ? other.updatedAt > row.updatedAt
+          : other.source.evidenceVersion === row.source.evidenceVersion),
     );
 }
 
@@ -128,6 +159,33 @@ async function hasCommitVerdict(
       ),
     );
   return !applied.length || applied.some((call) => isEqual(call, own));
+}
+
+async function matchingExtraction(input: z.infer<typeof mailAttemptInput>) {
+  // A saved proposal identifies the same extraction after a restart, even
+  // when the receipt's digest used a different serialization. Keep its
+  // operation, charged slot and uncertain outcome intact.
+  const proposal = extractedOrderInput.safeParse(input.proposal);
+  const hasCanonicalProposal =
+    proposal.success &&
+    (await extractionProposalIdentity(proposal.data)) === input.identity;
+  // Product decisions belong to the commit. A proposal retained with them is
+  // the same extraction.
+  const facts = (value: SQL) =>
+    sql`((${value}) #- '{extraction,detail}' #- '{products}' #- '{defaultTrade}' #- '{defaultProjectId}' #- '{defaultOutingId}')`;
+  // An ordered batch has the same rule for each of its orders.
+  const batchFacts = (value: SQL) =>
+    sql`(SELECT jsonb_agg(entry #- '{extraction,detail}' ORDER BY place)
+        FROM jsonb_array_elements((${value})->'orders') WITH ORDINALITY AS batch(entry, place))`;
+  return Array.isArray(input.proposal?.orders)
+    ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
+          COALESCE(${batchFacts(sql`${runOperation.result}->'proposal'`)} =
+          ${batchFacts(sql`${JSON.stringify(input.proposal)}::jsonb`)}, false))`
+    : hasCanonicalProposal
+      ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
+          ${facts(sql`${runOperation.result}->'proposal'`)} =
+          ${facts(sql`${JSON.stringify(input.proposal)}::jsonb`)})`
+      : sql`${runOperation.result}->>'identity' = ${input.identity}`;
 }
 
 /** Evidence-scoped receipts survive coordinator retirement and successor Runs. */
@@ -194,30 +252,7 @@ export async function recordMailAttempt(
       .limit(1);
     if (!claim) throw new Error("Mail attempt requires trusted claim evidence");
     const operationId = `mail-attempt:${await sha256Hex(JSON.stringify([input.source, input.identity, input.invocation]))}`;
-    // A saved proposal identifies the same extraction after a restart, even
-    // when the receipt's digest used a different serialization. Keep its
-    // operation, charged slot and uncertain outcome intact.
-    const proposal = extractedOrderInput.safeParse(input.proposal);
-    const hasCanonicalProposal =
-      proposal.success &&
-      (await extractionProposalIdentity(proposal.data)) === input.identity;
-    // Product decisions belong to the commit. A proposal retained with them is
-    // the same extraction.
-    const facts = (value: SQL) =>
-      sql`((${value}) #- '{extraction,detail}' #- '{products}' #- '{defaultTrade}' #- '{defaultProjectId}' #- '{defaultOutingId}')`;
-    // An ordered batch has the same rule for each of its orders.
-    const batchFacts = (value: SQL) =>
-      sql`(SELECT jsonb_agg(entry #- '{extraction,detail}' ORDER BY place)
-        FROM jsonb_array_elements((${value})->'orders') WITH ORDINALITY AS batch(entry, place))`;
-    const matchesAttempt = Array.isArray(input.proposal?.orders)
-      ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
-          COALESCE(${batchFacts(sql`${runOperation.result}->'proposal'`)} =
-          ${batchFacts(sql`${JSON.stringify(input.proposal)}::jsonb`)}, false))`
-      : hasCanonicalProposal
-        ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
-          ${facts(sql`${runOperation.result}->'proposal'`)} =
-          ${facts(sql`${JSON.stringify(input.proposal)}::jsonb`)})`
-        : sql`${runOperation.result}->>'identity' = ${input.identity}`;
+    const matchesAttempt = await matchingExtraction(input);
     if (input.action !== "admit") {
       const aliases = await tx
         .select({
@@ -250,6 +285,8 @@ export async function recordMailAttempt(
               : undefined,
           ),
         );
+      if (input.action === "pending" && !aliases.length)
+        return mailAttemptResult.parse({ kind: "pending" });
       const recorded = aliases.map(({ operationId: id, result }) => ({
         operationId: id,
         receipt: attemptReceipt.parse(result),
@@ -309,7 +346,6 @@ export async function recordMailAttempt(
     // Probe RunOperation through `RunOperation_mail_attempt_message_idx` and
     // PK-join Run; Runs without an attempt for this source contribute nothing
     // to replay, budget or fencing checks.
-    const messageHash = sql`md5(${input.source.messageId}::text)`;
     const receipts = await tx
       .select({
         result: runOperation.result,
@@ -322,18 +358,7 @@ export async function recordMailAttempt(
       })
       .from(runOperation)
       .innerJoin(run, eq(run.id, runOperation.runId))
-      .where(
-        and(
-          eq(run.ledgerPartyId, owner.ledgerPartyId),
-          eq(run.purpose, "mail_import"),
-          // Literal kind matches the partial lookup index on RunOperation.
-          sql`${runOperation.kind} = 'mail_extraction_attempt'`,
-          sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
-          sql`${runOperation.result}->'source'->>'messageId' = ${input.source.messageId}`,
-          sql`${runOperation.result}->'source'->>'mailboxId' = ${input.source.mailboxId}`,
-          sql`${runOperation.result}->'source'->>'checksum' = ${input.source.checksum}`,
-        ),
-      )
+      .where(forMessage(input.source, owner.ledgerPartyId))
       .orderBy(desc(runOperation.updatedAt));
     const history = receipts.map((row) => {
       const receipt = attemptReceipt.parse(row.result);
@@ -397,16 +422,7 @@ export async function recordMailAttempt(
             !row.rejected &&
             (!row.pending || !isSettled(row)),
         );
-    const charged = new Set(
-      saved
-        .filter((row) => row.stage === input.stage && row.charged)
-        .map((row) =>
-          row.rejected && !row.replayedFromRunId
-            ? `invalid:${row.ownerRunId}:${row.invocation}`
-            : `candidate:${row.identity}`,
-        ),
-    );
-    if (!replay && charged.size >= STAGE_SLOTS[input.stage])
+    if (!replay && slots(saved, input.stage) >= STAGE_SLOTS[input.stage])
       return mailAttemptResult.parse({ kind: "exhausted" });
     // A replay keeps the identity its predecessor recorded, so its outcome also
     // settles the predecessor's pending receipt wherever receipts are compared.
@@ -539,12 +555,7 @@ export async function readMailAttemptRecovery(
  */
 export async function readMailAttemptBudget(
   db: Database,
-  source: {
-    ledgerPartyId: LedgerPartyId;
-    mailboxId: string;
-    messageId: string;
-    checksum: string;
-  },
+  source: Message & { ledgerPartyId: LedgerPartyId },
 ) {
   const rows = await getDb(db)
     .select({
@@ -555,18 +566,7 @@ export async function readMailAttemptBudget(
     .from(runOperation)
     // Terminal and erased owners' receipts still count, as in admission.
     .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(
-      and(
-        eq(run.ledgerPartyId, source.ledgerPartyId),
-        eq(run.purpose, "mail_import"),
-        // The literal kind lets generic plans use the partial lookup index.
-        sql`${runOperation.kind} = 'mail_extraction_attempt'`,
-        sql`md5(${runOperation.result} #>> '{source,messageId}') = md5(${source.messageId}::text)`,
-        sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
-        sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
-        sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
-      ),
-    );
+    .where(forMessage(source, source.ledgerPartyId));
   const receipts = rows.flatMap((row) => {
     const receipt = attemptReceipt.safeParse(row.result);
     return receipt.success
@@ -574,23 +574,10 @@ export async function readMailAttemptBudget(
       : [];
   });
   const isSettled = settledBy(receipts);
-  const charged = (stage: keyof typeof STAGE_SLOTS) =>
-    Math.min(
-      STAGE_SLOTS[stage],
-      new Set(
-        receipts
-          .filter((row) => row.stage === stage && row.charged)
-          .map((row) =>
-            row.rejected && !row.replayedFromRunId
-              ? `invalid:${row.ownerRunId}:${row.invocation}`
-              : `candidate:${row.identity}`,
-          ),
-      ).size,
-    );
   return {
-    primaryCharged: charged("primary"),
+    primaryCharged: slots(receipts, "primary"),
     primarySlots: STAGE_SLOTS.primary,
-    escalationCharged: charged("escalation"),
+    escalationCharged: slots(receipts, "escalation"),
     escalationSlots: STAGE_SLOTS.escalation,
     hasPendingCommit: receipts.some((row) => row.pending && !isSettled(row)),
   };

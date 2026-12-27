@@ -212,6 +212,7 @@ You're saving $9.95`;
     pages: BrowserCommandObservation[] = [],
     line: Partial<ItemizedOrderClaim["lines"][number]> = {},
     answers: ItemizedOrderClaim["answers"] = YES,
+    markup?: object,
   ) {
     const order: ItemizedOrderClaim = {
       orderId: "TEST-1001",
@@ -255,6 +256,7 @@ You're saving $9.95`;
       challenge: { detected: false },
       truncated: false,
       observedAt: "2026-03-08T12:00:00.000Z",
+      ...(markup && { jsonLdSummary: JSON.stringify([markup]) }),
     });
     const facts = checkStoredPage(page, order, [page, ...pages]);
     const reading = claimAsExtraction(order);
@@ -422,6 +424,39 @@ You're saving $9.95`;
       { finalUrl: DETAILS, jsonLdSummary: '[{"@type":"Pro' },
     ])
       expect(beside(page)).toEqual(["4242"]);
+  });
+
+  const checkMarkup = (patch: object) =>
+    check(TEXT, [], [], {}, YES, {
+      "@type": "Order",
+      orderNumber: "TEST-1001",
+      orderDate: "2026-03-06",
+      priceCurrency: "USD",
+      price: "26.50",
+      orderedItem: [{ name: "Pine mug", price: "21.00" }],
+      ...patch,
+    });
+  const LAMP = { name: "Oak lamp", price: "4.00" };
+  it.each([
+    ["another currency", { priceCurrency: "EUR" }],
+    ["another total", { price: "30.00" }],
+    ["another item", { acceptedOffer: [LAMP] }],
+    ["another order number", { orderNumber: "TEST-2002" }],
+    ["another order number alone", { orderNumber: "TEST-2002", price: null }],
+  ])("refuses a claim when the page's markup states %s", (_, patch) => {
+    expect(() => checkMarkup(patch)).toThrow(unclear);
+  });
+
+  it.each([
+    ["agrees", {}],
+    ["states no currency", { priceCurrency: undefined }],
+    ["lacks its day", { orderDate: undefined, price: "30.00" }],
+    ["lacks its number", { orderNumber: undefined, price: "30.00" }],
+    ["lacks its total", { price: undefined, acceptedOffer: [LAMP] }],
+    ["lacks its items", { orderedItem: undefined, price: "30.00" }],
+    ["lacks a price", { orderedItem: [{ name: "Mug" }], price: "30.00" }],
+  ])("lets the page's text decide when its markup %s", (_, patch) => {
+    expect(checkMarkup(patch)).toEqual(["4242"]);
   });
 
   it.each(["no", "unsure"] as const)("refuses a claim that says %s", (says) => {

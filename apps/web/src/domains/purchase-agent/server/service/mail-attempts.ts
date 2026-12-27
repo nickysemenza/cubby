@@ -444,7 +444,10 @@ export function mailAttempts(store: EscalationStore) {
       recordAttempt: RecordAttempt,
     ): Promise<McpCallResult> {
       const saved = store.read(preparedKey(commit.input.prepareOperationId));
-      if (!saved) return write();
+      if (!saved)
+        throw new Error(
+          "No recorded preparation. Call prepare again for this Email before committing.",
+        );
       const { orders, ...attempt } = preparedAttempt.parse(JSON.parse(saved));
       const decisions = commitDecisions(commit.input, orders);
       if (!decisions) return write();
