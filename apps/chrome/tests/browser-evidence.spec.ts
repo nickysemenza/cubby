@@ -1485,12 +1485,15 @@ test("a committed parcel remains readable while an image is pending", async () =
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
     trackingDestination("https://tools.usps.com", trackingNumber),
-    `<article><p>${trackingNumber}</p><p>Moving through the network</p><img src="/pending.png"></article>`,
+    `<article><p id="parcel"></p><p>Moving through the network</p><img src="/pending.png"></article>`,
   );
   try {
-    let requested = false;
-    await fixture.harness.context.route("**/pending.png", () => {
-      requested = true;
+    // Reveal the parcel only once the image is pending. Leave the request open.
+    await fixture.harness.context.route("**/pending.png", async (route) => {
+      const parcel = route.request().frame().locator("#parcel");
+      await parcel.evaluate((line, number) => {
+        line.textContent = number;
+      }, trackingNumber);
     });
     await fixture.start();
     await expect
@@ -1498,10 +1501,10 @@ test("a committed parcel remains readable while an image is pending", async () =
       .toEqual([
         expect.objectContaining({
           kind: "parcel_page",
+          trackingNumber,
           excerpt: expect.stringContaining("Moving through the network"),
         }),
       ]);
-    expect(requested).toBe(true);
   } finally {
     await fixture.harness.cleanup();
   }
