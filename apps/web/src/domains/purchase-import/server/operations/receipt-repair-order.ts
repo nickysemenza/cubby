@@ -1,29 +1,45 @@
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
-import type { PurchaseId, VendorId, RunId } from "@cubby/schemas/identifiers";
+import type {
+  PurchaseId,
+  PurchaseShortcode,
+  VendorId,
+  RunId,
+} from "@cubby/schemas/identifiers";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import type {
   PreparePurchaseImportInput,
   commitPurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
+import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
+import { completeAssignment } from "~/domains/purchase-money/server/policy/payment-match";
 import { orderEventKey } from "~/domains/purchase-money/server/repo/order-evidence";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { readOrderReviewCandidates } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import type { readOrderSettlement } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
 import {
   loadItemizationGraph,
   newItemizationRef,
   recordItemization,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
+import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { INVESTIGATION_GMAIL_CANDIDATE } from "~/domains/run/server/repo/run-operation";
 import { linkShipmentFromSources } from "~/domains/shipment/server/repo/evidence-intake";
-import { relinkUnlinkedShopOrder } from "~/domains/shop/server/operations/order-relink";
 import {
+  linkShopOrderPurchase,
+  relinkUnlinkedShopOrder,
+} from "~/domains/shop/server/operations/order-relink";
+import {
+  normalizeEvidenceText,
   orderCitationError,
   printsProvisionalTotal,
 } from "~/lib/evidence-text";
@@ -36,6 +52,7 @@ import {
   entityExternalId,
   expense,
   orderMailEvent,
+  purchase,
   runOperation,
   shipment,
   shopOrder,
@@ -43,10 +60,14 @@ import {
 } from "~/server/db/schema";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { receiptCitationError } from "../policy/mail-order-proof";
+import {
+  printsOrderNumber,
+  receiptCitationError,
+} from "../policy/mail-order-proof";
 import type { PurchaserProof } from "../policy/purchaser-evidence";
 import { mailReadContent } from "../repo/gmail/read-content";
 import type { ImportScope } from "../repo/import-scope";
+import { extractMailKeys } from "../repo/mail-rule-evidence";
 import {
   loadReceiptRepairHandoff,
   receiptRepairRefused,
@@ -68,7 +89,7 @@ export function assertReceiptRepairOrder(
   }: PreparePurchaseImportInput["orders"][number],
   mail: RetainedMail | null | undefined,
 ) {
-  const { candidate, orderKey, scope } = repair;
+  const { candidate, scope } = repair;
   const content = mail ? mailReadContent(mail.content, {}) : null;
   const body = [content?.preheader, content?.bodyText]
     .filter(Boolean)
@@ -87,8 +108,7 @@ export function assertReceiptRepairOrder(
     extraction.status !== "ready" ||
     extraction.browserReviewHold ||
     (scope.vendorId && scope.vendorId !== vendorId) ||
-    !extracted?.orderId ||
-    normalizeOrderKey(extracted.orderId) !== orderKey ||
+    !extracted ||
     (extracted.sourceEvent ?? "confirmation") !== "confirmation" ||
     !extracted.lines.some((line) => line.lineKind === "principal") ||
     extracted.lines.length > 25 ||
@@ -103,6 +123,24 @@ export function assertReceiptRepairOrder(
     throw receiptRepairRefused(
       "This repair requires the complete, priced original of its one verified order.",
     );
+  assertReceiptRepairIdentity(repair, extracted.orderId);
+  if (extracted.orderId && !repair.orderKey) {
+    const number = normalizeOrderKey(extracted.orderId);
+    const keys = extractMailKeys({
+      subject: mail.subject,
+      text: body,
+      links: content.links.map(({ href }) => href),
+    });
+    if (
+      !keys.orderKeys.includes(number) ||
+      !printsOrderNumber(
+        number,
+        [mail.subject, body].join("\n"),
+        keys.trackingKeys,
+      )
+    )
+      throw receiptRepairRefused("Use an order number printed on the receipt.");
+  }
   const citationError = orderCitationError(
     extracted,
     [mail.subject, body].filter(Boolean).join("\n"),
@@ -116,11 +154,20 @@ export function assertReceiptRepairOrder(
  * choices are applied. A distinct choice stores an identity decision on the
  * other Purchase, which this repair's undo cannot take back. */
 export function assertReceiptRepairIdentity(
-  { orderKey }: ReceiptRepairHandoff,
+  { orderKey, scope }: ReceiptRepairHandoff,
   orderId: string | null | undefined,
   distinctFromPurchases: readonly string[] = [],
 ) {
-  if (!orderId || normalizeOrderKey(orderId) !== orderKey)
+  const number = normalizeOrderKey(orderId ?? "") || null;
+  const known = orderKey
+    ? []
+    : scope.anchors.filter(({ kind }) => kind === "order");
+  if (
+    (orderKey && number !== orderKey) ||
+    (!orderKey &&
+      known.length &&
+      !known.some(({ value }) => normalizeOrderKey(value) === number))
+  )
     throw receiptRepairRefused(
       "This order would book under another number than the acquired receipt.",
     );
@@ -135,8 +182,9 @@ export async function assertNoReceiptReversal(
   db: Database,
   repair: ReceiptRepairHandoff,
   vendorId: VendorId | null,
+  number: string | null | undefined,
 ) {
-  const { orderKey } = repair;
+  const orderKey = normalizeOrderKey(number ?? "") || null;
   const vendors = vendorId
     ? [vendorId, ...(await loadSiblingVendorIds(db, vendorId))]
     : [];
@@ -152,12 +200,16 @@ export async function assertNoReceiptReversal(
           eq(runOperation.state, "completed"),
           sql`${runOperation.result}->>'generation' = ${repair.candidate.generation}`,
           sql`${runOperation.result}->>'reversal' = 'true'`,
-          sql`${runOperation.result}#>>'{anchor,kind}' = ${"order"}`,
-          sql`${normalizedOrderIdSql(sql`${runOperation.result}#>>'{anchor,value}'`)} = ${orderKey}`,
+          orderKey
+            ? sql`((${runOperation.result}#>>'{anchor,kind}' = ${"order"}
+               AND ${normalizedOrderIdSql(sql`${runOperation.result}#>>'{anchor,value}'`)} = ${orderKey})
+               OR (${runOperation.result}#>>'{anchor,kind}' = ${"receipt"}
+               AND ${runOperation.result}->>'senderDomain' = ${repair.candidate.senderDomain ?? null}))`
+            : sql`${runOperation.result}->>'senderDomain' = ${repair.candidate.senderDomain ?? null}`,
         ),
       )
       .limit(1),
-    vendors.length
+    orderKey && vendors.length
       ? q
           .select({ id: sourceOrderObservation.id })
           .from(sourceOrderObservation)
@@ -170,27 +222,29 @@ export async function assertNoReceiptReversal(
           )
           .limit(1)
       : [],
-    q
-      .select({ id: orderMailEvent.id })
-      .from(orderMailEvent)
-      .innerJoin(email, eq(email.orderMailId, orderMailEvent.orderMailId))
-      .where(
-        and(
-          inArray(email.ledgerPartyId, [
-            repair.member.ledgerPartyId,
-            repair.original.ledgerPartyId,
-          ]),
-          notDeleted(email),
-          isNull(orderMailEvent.supersededAt),
-          unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
-          inArray(orderMailEvent.event, [
-            mailEvent.enum.cancelled,
-            mailEvent.enum.refunded,
-          ]),
-          sql`${normalizedOrderIdSql(orderMailEvent.orderId)} = ${orderKey}`,
-        ),
-      )
-      .limit(1),
+    orderKey
+      ? q
+          .select({ id: orderMailEvent.id })
+          .from(orderMailEvent)
+          .innerJoin(email, eq(email.orderMailId, orderMailEvent.orderMailId))
+          .where(
+            and(
+              inArray(email.ledgerPartyId, [
+                repair.member.ledgerPartyId,
+                repair.original.ledgerPartyId,
+              ]),
+              notDeleted(email),
+              isNull(orderMailEvent.supersededAt),
+              unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
+              inArray(orderMailEvent.event, [
+                mailEvent.enum.cancelled,
+                mailEvent.enum.refunded,
+              ]),
+              sql`${normalizedOrderIdSql(orderMailEvent.orderId)} = ${orderKey}`,
+            ),
+          )
+          .limit(1)
+      : [],
   ]);
   if (reversals.some((found) => found.length))
     throw receiptRepairRefused(
@@ -198,11 +252,123 @@ export async function assertNoReceiptReversal(
     );
 }
 
+/**
+ * A numberless receipt can reuse a single visible booking only when the live
+ * seller, exact order day, total and priced merchandise agree. The ordinary
+ * writer still checks links, ownership, charges and other pending candidates.
+ */
+export async function numberlessReceiptPurchase(
+  db: Database,
+  repair: ReceiptRepairHandoff,
+  vendorId: VendorId,
+  mail: RetainedMail,
+  receipt: ExtractedOrderCandidate,
+  requested?: PurchaseShortcode | null,
+): Promise<PurchaseShortcode | undefined> {
+  const date = receipt.orderedAt && printedOrderDate(receipt.orderedAt);
+  if (!date || receipt.printedGrandTotal === null)
+    throw receiptRepairRefused(
+      "An order without a number needs a printed date and final total.",
+    );
+  if ((await mailProofVendor(db, mail))?.vendor.id !== vendorId)
+    throw receiptRepairRefused(
+      "The original must verify the seller of an order without a number.",
+    );
+  const totalMinor = moneyToMinor(receipt.printedGrandTotal);
+  const leads = await readOrderReviewCandidates(
+    db,
+    {
+      ledgerPartyId: mail.ledgerPartyId,
+      vendorId,
+      mailboxId: mail.mailboxId,
+      messageId: mail.messageId,
+      threadId: mail.threadId,
+      receivedAt: mail.receivedAt,
+    },
+    {
+      lumpAmount: receipt.printedGrandTotal,
+      receipt: {
+        date,
+        cited: false,
+        orderId: null,
+        totalMinor,
+        lineAmountsMinor: receipt.lines.flatMap(({ amount }) =>
+          amount === null ? [] : [moneyToMinor(amount)],
+        ),
+      },
+    },
+  );
+  const codes = [...new Set(leads.map(({ id }) => id))];
+  if (!codes.length && !requested) return undefined;
+  const ambiguous = () =>
+    receiptRepairRefused(
+      codes.length
+        ? `${codes.join(", ")} may already hold this receipt. Which Purchase does this receipt belong to?`
+        : "The selected Purchase does not match the receipt.",
+    );
+  const [code, rival] = codes;
+  if (!code || rival || (requested && code !== requested)) throw ambiguous();
+
+  const q = getDb(db);
+  const [target] = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.shortcode, code),
+        eq(purchase.vendorId, vendorId),
+        eq(purchase.date, date),
+        notDeleted(purchase),
+        ownedByReceipt(repair.member),
+      ),
+    );
+  if (!target) throw ambiguous();
+  const lines = await q
+    .select({
+      title: expense.name,
+      amount: expense.cost,
+      quantity: expense.productQuantity,
+    })
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, target.id),
+        eq(expense.lineKind, "principal"),
+        eq(expense.future, false),
+        notDeleted(expense),
+      ),
+    );
+  const lineKey = (title: string | null, amount: bigint | null) =>
+    JSON.stringify([
+      normalizeEvidenceText(title ?? "").toLowerCase(),
+      amount?.toString(),
+    ]);
+  const printed = receipt.lines
+    .filter(({ lineKind }) => lineKind === "principal")
+    .map(({ title, amount, quantity }) => ({
+      key: lineKey(title, amount === null ? null : moneyToMinor(amount)),
+      quantity: quantity ?? 1,
+    }));
+  const matches = lines.map(({ title, amount, quantity }) =>
+    printed.flatMap((line, index) =>
+      line.key === lineKey(title, amount) &&
+      (quantity === null || quantity === line.quantity)
+        ? [index]
+        : [],
+    ),
+  );
+  if (lines.length !== printed.length || !completeAssignment(matches))
+    throw ambiguous();
+  return code;
+}
+
 /** Link the initiating record, and return what an undo must put back. */
 async function linkReceiptRepairTarget(
   db: Database,
   repair: ReceiptRepairHandoff,
   purchaseId: PurchaseId,
+  purchaseShortcode: string,
+  orderNumber: string | null,
 ): Promise<ReceiptRepairUndo["before"]> {
   const q = getDb(db);
   const { target } = repair;
@@ -246,7 +412,7 @@ async function linkReceiptRepairTarget(
       .where(and(eq(shipment.shortcode, target.id), notDeleted(shipment)));
     if (row) {
       before = { shipment: row };
-      await linkShipmentFromSources(db, row, [repair.orderKey]);
+      await linkShipmentFromSources(db, row, orderNumber ? [orderNumber] : []);
     }
   } else if (target.entity === "shopOrder") {
     const [row] = await q
@@ -261,7 +427,9 @@ async function linkReceiptRepairTarget(
       );
     if (row) {
       before = { shopOrder: row };
-      await relinkUnlinkedShopOrder(db, row.id, purchaseId);
+      if (repair.orderKey)
+        await relinkUnlinkedShopOrder(db, row.id, purchaseId);
+      else await linkShopOrderPurchase(db, target.id, purchaseShortcode);
     }
   }
   if (!(await targetHasPurchase(db, target, purchaseId)))
@@ -448,7 +616,13 @@ export async function recordReceiptRepair(
     };
   }
   return {
-    before: await linkReceiptRepairTarget(db, repair, reached.id),
+    before: await linkReceiptRepairTarget(
+      db,
+      repair,
+      reached.id,
+      reached.shortcode,
+      observation.extraction.candidate?.orderId ?? null,
+    ),
     emailId: original.emailId,
     observationId: observation.id,
     checksum: candidate.checksum,

@@ -162,7 +162,7 @@ export async function authorizeReceiptRepairSource(
     original.purchaseShortcode !== null ||
     original.actorUserId !== actor ||
     candidate.generation !== seal.generation ||
-    candidate.anchor.kind !== "order" ||
+    candidate.anchor.kind === "merchant" ||
     candidate.reversal ||
     source?.orderMailId !== original.orderMailId ||
     source.checksum !== candidate.checksum
@@ -170,10 +170,14 @@ export async function authorizeReceiptRepairSource(
     throw receiptRepairRefused(
       "The Mail Run has no current, exact acquired receipt.",
     );
-  const orderKey = normalizeOrderKey(candidate.anchor.value);
+  const orderKey =
+    candidate.anchor.kind === "order"
+      ? normalizeOrderKey(candidate.anchor.value) || null
+      : null;
   if (
-    !orderKey ||
-    (candidate.root.kind === "order" &&
+    (candidate.anchor.kind === "order" && !orderKey) ||
+    (orderKey &&
+      candidate.root.kind === "order" &&
       normalizeOrderKey(candidate.root.value) !== orderKey)
   )
     throw receiptRepairRefused(
@@ -182,9 +186,13 @@ export async function authorizeReceiptRepairSource(
   const member = { userId: auth.actorUserId, ledgerPartyId: party };
   const { target } = input.investigation;
   const scope = await readInvestigationTarget(db, member, target);
+  const { clues, purchaseLeads: _purchaseLeads, ...legacyScope } = scope;
   if (
     scope.purchaseCount ||
-    (await sha256Hex(JSON.stringify(scope))) !== original.targetRevision
+    clues.readOnly ||
+    ((await sha256Hex(JSON.stringify(scope))) !== original.targetRevision &&
+      (await sha256Hex(JSON.stringify(legacyScope))) !==
+        original.targetRevision)
   )
     throw receiptRepairRefused(
       "The initiating target changed. Start a fresh repair.",

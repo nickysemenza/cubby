@@ -6,7 +6,6 @@ import type { VendorId } from "@cubby/schemas/identifiers";
 import type {
   MailboxClassification,
   MailboxClassificationStage,
-  MailEvent,
 } from "@cubby/schemas/mailbox-research";
 
 import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
@@ -14,60 +13,15 @@ import type { MailRuleCandidate } from "~/domains/purchase-money/server/repo/ord
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import { senderAddress } from "~/lib/vendor/domains";
 
+import {
+  mailHasReversal,
+  mailLifecycleEvent,
+  normalizeMailLifecycleText,
+} from "../policy/mail-lifecycle";
+
 export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-12-26.1";
 
-type RuleLifecycleEvent = Extract<
-  MailEvent,
-  "confirmation" | "shipped" | "delivered"
->;
-
-// The subject names the lifecycle state; any reversal, failure or exception
-// word leaves the notice to the coordinator.
-const EXCLUDED_SUBJECT =
-  /\b(?:refund\w*|return\w*|cancel\w*|exchange\w*|replacement|reversal|chargeback|dispute\w*|undeliver\w*|delay\w*|attempt\w*|exception|problem|issue|fail\w*|unable|missed|lost|damaged|stopped)\b/u;
-// Past-tense reversals in the body; footer policy text ("Returns are free",
-// "non-refundable") names no event and does not count.
-const BODY_REVERSAL =
-  /\b(?:refunded|cancell?ed)\b|\brefund (?:has|have|was|were) (?:been )?(?:issued|processed|initiated|sent|credited)\b|\bissued (?:a|your) refund\b|\b(?:been|was|were|is) returned\b|\border cancell?ation\b|\b(?:return|returns) (?:has been |was )?(?:received|processed)\b|\breceived your return\b/u;
-const DELIVERED =
-  /\bdelivered\b|\bdelivery (?:complete|completed|confirmed|confirmation)\b/u;
-const NOT_YET_DELIVERED =
-  /\b(?:will be|to be|be|being|expected|estimated|scheduled|arriving|arrives|out for)\b/u;
-const SHIPPED =
-  /\b(?:shipped|shipping confirmation|shipment (?:confirmation|notification)|on (?:its|their|the) way|out for delivery|in transit|arriving|will be delivered)\b/u;
-const CONFIRMATION =
-  /\border (?:confirmation|confirmed|received|placed)\b|\bthanks?(?: you)? for (?:your )?(?:order|purchase)\b|\bwe(?:'ve| have)? received your order\b|\byour order (?:is|has been) (?:confirmed|placed|received)\b|\breceipt for your (?:order|purchase)\b/u;
-
-const normalized = (value: string) =>
-  value.toLowerCase().replaceAll("’", "'").replace(/\s+/gu, " ");
-
-/**
- * The one lifecycle event a notice's subject names, or null when it names
- * none, several, or any reversal; a body that reports a reversal is null too.
- */
-export function mailLifecycleEvent(
-  subject: string | null,
-  text: string,
-): RuleLifecycleEvent | null {
-  if (!subject) return null;
-  const line = normalized(subject);
-  if (EXCLUDED_SUBJECT.test(line) || BODY_REVERSAL.test(normalized(text)))
-    return null;
-  const events: RuleLifecycleEvent[] = [];
-  if (DELIVERED.test(line) && !NOT_YET_DELIVERED.test(line))
-    events.push("delivered");
-  if (SHIPPED.test(line)) events.push("shipped");
-  if (CONFIRMATION.test(line)) events.push("confirmation");
-  return events.length === 1 ? events[0]! : null;
-}
-
-/** Whether the subject or body reports a reversal, failure or exception. */
-export function mailHasReversal(subject: string | null, text: string) {
-  return (
-    EXCLUDED_SUBJECT.test(normalized(subject ?? "")) ||
-    BODY_REVERSAL.test(normalized(text))
-  );
-}
+export { mailHasReversal, mailLifecycleEvent } from "../policy/mail-lifecycle";
 
 /**
  * The USPS expected-delivery subject from senders outside the carrier feeds
@@ -317,7 +271,7 @@ export function decideMailByRule(evidence: MailRuleEvidence): MailRuleDecision {
   // A carrier's own delay notice is the delay: its subject says so.
   const notices = evidence.carrierNotices ?? [];
   const delay = notices.some((notice) => notice.kind === "delayed");
-  const subject = normalized(evidence.subject ?? "").replace(
+  const subject = normalizeMailLifecycleText(evidence.subject ?? "").replace(
     delay ? /\bdelay\w*\b/gu : /$^/u,
     "",
   );

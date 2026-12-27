@@ -207,10 +207,11 @@ describe("one-off investigation receipts", () => {
     scenario: string,
     sharedShop: boolean,
   ) {
+    const numberless = scenario.includes("numberless");
     const shopEvidence = shopEvidenceCases.get(scenario);
     const fixture = shopOrderFixture(2000);
     const mapped =
-      sharedShop || shopEvidence
+      sharedShop || shopEvidence || numberless
         ? await mapShopOrder({
             ...fixture,
             source: "shopify",
@@ -220,8 +221,10 @@ describe("one-off investigation receipts", () => {
             status: shopEvidence?.cancelled ? "Cancelled" : fixture.status,
             payment_status: shopEvidence?.refunded ? "Refunded" : null,
             label:
-              scenario === "shared book Shop" ? "Your Synthetic Order" : ORDER,
-            order_number: ORDER,
+              scenario === "shared book Shop" || numberless
+                ? "Your Synthetic Order"
+                : ORDER,
+            ...(numberless ? {} : { order_number: ORDER }),
             placed_at: RECEIPT_TIME,
             seller: {
               ...fixture.seller,
@@ -466,10 +469,220 @@ describe("one-off investigation receipts", () => {
     ).toEqual(proved ? [{ purchaseId: record.id }] : []);
   }
 
+  async function seedInvestigation(
+    home: Awaited<ReturnType<typeof household>>,
+    scenario: string,
+  ) {
+    const numberless = scenario.includes("numberless");
+    const shared = scenario.startsWith("shared ");
+    const sharedShopScenarios = [
+      "shared book Shop",
+      "shared email-derived Shop",
+      "shared Shop financial conflict",
+      "shared Shop financial conflict with purchaser decision",
+    ];
+    const sharedShop = sharedShopScenarios.includes(scenario);
+    const shopEvidence = shopEvidenceCases.get(scenario);
+    const laterShop = laterShopCases.get(scenario);
+    const shop = [
+      "book numberless Shop",
+      "reuse Shop numberless",
+      "ambiguous numberless Shop",
+      "book Shop",
+      "reuse Shop",
+      "Shop total conflict without financial checksum",
+      ...sharedShopScenarios,
+      ...shopEvidenceCases.keys(),
+      "reuse Shop with unsupported receipt",
+      ...laterChangeCases.keys(),
+      ...laterShopCases.keys(),
+    ].includes(scenario);
+    const charge =
+      scenario.startsWith("book charge") ||
+      scenario.startsWith("ambiguous charge");
+    const printedPayment = charge || printedPaymentScenarios.has(scenario);
+    const member = await actorRow();
+    const otherUser = testUserId("synthetic-shared-handoff-mail-owner");
+    const other = shared
+      ? await addMember(
+          otherUser,
+          "Other synthetic member",
+          "shared-handoff@example.test",
+        )
+      : null;
+    const mailboxOwner = other
+      ? { userId: otherUser, ledgerPartyId: other.id }
+      : { userId: ctx.actor.userId, ledgerPartyId: home.party.id };
+    const parcel = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic shipment",
+      purpose: "incoming",
+      orderId:
+        scenario === "numberless shipment without a bridge" ? null : ORDER,
+      resolvedSellerVendorId: home.vendor.id,
+    });
+    const target = await (async () => {
+      if (shop) return seedShop(home, scenario, sharedShop);
+      if (charge) {
+        await q()
+          .update(financialAccount)
+          .set({ identity: { kind: "credit_card", network: "visa" } })
+          .where(eq(financialAccount.id, home.card.id));
+        const row = await seedReceiptCharge(home);
+        if (scenario.startsWith("ambiguous charge"))
+          await seedReceiptCharge(home);
+        return {
+          entity: "financialTransaction" as const,
+          id: parseShortcodeFor("financialTransaction", row.shortcode),
+        };
+      }
+      return {
+        entity: "shipment" as const,
+        id: parseShortcodeFor("shipment", parcel.shortcode),
+      };
+    })();
+    const prior =
+      scenario.startsWith("reuse Shop") ||
+      scenario === "ambiguous numberless Shop"
+        ? await (async () => {
+            const [storeAccount] = await q()
+              .select()
+              .from(vendorAccount)
+              .where(eq(vendorAccount.vendorId, home.vendor.id));
+            const existing = await insertWithShortcode(ctx.db, "purchase", {
+              vendorId: home.vendor.id,
+              vendorAccountId: storeAccount!.id,
+              statedTotal: 2000n,
+              orderId: numberless ? null : ORDER,
+              date: DAY,
+            });
+            await Promise.all(
+              [
+                ["Pine mug", 1200n],
+                ["Oak tray", 800n],
+              ].map(([name, cost]) =>
+                insertWithShortcode(ctx.db, "expense", {
+                  name: name as string,
+                  cost: cost as bigint,
+                  date: DAY,
+                  purchaseId: existing.id,
+                  lineKind: "principal",
+                  costType: "materials",
+                  trade: "other",
+                }),
+              ),
+            );
+            return existing;
+          })()
+        : null;
+    const rival =
+      scenario === "ambiguous numberless Shop"
+        ? await insertWithShortcode(ctx.db, "purchase", {
+            vendorId: home.vendor.id,
+            vendorAccountId: prior!.vendorAccountId,
+            statedTotal: 2000n,
+            date: DAY,
+          })
+        : null;
+    return {
+      numberless,
+      shared,
+      shopEvidence,
+      laterShop,
+      shop,
+      charge,
+      printedPayment,
+      member,
+      otherUser,
+      other,
+      mailboxOwner,
+      parcel,
+      target,
+      prior,
+      rival,
+    };
+  }
+
+  async function verifyCompetingBookings(
+    response: Awaited<ReturnType<ReturnType<typeof syntheticAgent>>>,
+    prior: typeof purchase.$inferSelect,
+    rival: typeof purchase.$inferSelect,
+    bookings: () => Promise<unknown[]>,
+  ) {
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(response.content)).toContain(prior.shortcode);
+    expect(JSON.stringify(response.content)).toContain(rival.shortcode);
+    expect(await bookings()).toHaveLength(2);
+    expect(
+      await q().select({ linked: shopOrder.linkedPurchaseId }).from(shopOrder),
+    ).toEqual([{ linked: null }]);
+  }
+
+  async function receiptMailbox(
+    home: Awaited<ReturnType<typeof household>>,
+    scenario: string,
+    {
+      mailboxOwner,
+      member,
+      numberless,
+      shared,
+      printedPayment,
+    }: Awaited<ReturnType<typeof seedInvestigation>>,
+  ) {
+    const mailboxId = "synthetic-receipt-handoff";
+    const connectionId = await connectMailbox(mailboxId, mailboxOwner.userId);
+    const share = (enabled: boolean) =>
+      setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
+    if (shared) await share(true);
+    const mail = (id: string, subject: string, text: string) =>
+      storeReceiptMessage(id, subject, text, {
+        sender: home.vendor.name,
+        to:
+          scenario === "mailbox with no buyer proof"
+            ? undefined
+            : shared
+              ? "shared-handoff@example.test"
+              : member.email,
+      });
+    const receiptText = printedPayment
+      ? pageText()
+      : pageText().split("\nPayment method\n")[0]!;
+    const original = mail(
+      "exact-receipt",
+      "Your order receipt",
+      numberless ? receiptText.replace(`Order # ${ORDER}\n`, "") : receiptText,
+    );
+
+    const cancellation = mail(
+      "order-reversal",
+      "Your order was cancelled",
+      `Order # ${ORDER} was cancelled.`,
+    );
+    const messages =
+      scenario === "cancelled order" ? [original, cancellation] : [original];
+    const sibling = mail(
+      "same-mailbox-sibling",
+      "Unrelated synthetic order",
+      "Unrelated order # 123777.",
+    );
+    const provider = syntheticGmail(
+      async () => ({ messages }),
+      async (id) =>
+        id === sibling.id
+          ? sibling
+          : messages.find((message) => message.id === id)!,
+      member.email,
+    );
+    return { mailboxId, connectionId, original, sibling, provider, share };
+  }
+
   it.each([
     "book",
     "edited booking",
     "book Shop",
+    "book numberless Shop",
+    "numberless shipment without a bridge",
+    "reuse Shop numberless",
+    "ambiguous numberless Shop",
     "Shop total conflict without financial checksum",
     ...shopEvidenceCases.keys(),
     "reuse Shop",
@@ -477,7 +690,9 @@ describe("one-off investigation receipts", () => {
     ...laterChangeCases.keys(),
     ...laterShopCases.keys(),
     "book charge",
+    "book charge numberless",
     "ambiguous charge",
+    "ambiguous charge numberless",
     "cancelled order",
     "revoked mailbox",
     "mailbox with no buyer proof",
@@ -504,136 +719,25 @@ describe("one-off investigation receipts", () => {
         await q()
           .delete(vendorAccount)
           .where(eq(vendorAccount.vendorId, home.vendor.id));
-      const shared = scenario.startsWith("shared ");
-      const sharedShopScenarios = [
-        "shared book Shop",
-        "shared email-derived Shop",
-        "shared Shop financial conflict",
-        "shared Shop financial conflict with purchaser decision",
-      ];
-      const sharedShop = sharedShopScenarios.includes(scenario);
-      const shopEvidence = shopEvidenceCases.get(scenario);
-      const laterShop = laterShopCases.get(scenario);
-      const shop = [
-        "book Shop",
-        "reuse Shop",
-        "Shop total conflict without financial checksum",
-        ...sharedShopScenarios,
-        ...shopEvidenceCases.keys(),
-        "reuse Shop with unsupported receipt",
-        ...laterChangeCases.keys(),
-        ...laterShopCases.keys(),
-      ].includes(scenario);
-      const charge = ["book charge", "ambiguous charge"].includes(scenario);
-      const printedPayment = printedPaymentScenarios.has(scenario);
-      const member = await actorRow();
-      const otherUser = testUserId("synthetic-shared-handoff-mail-owner");
-      const other = shared
-        ? await addMember(
-            otherUser,
-            "Other synthetic member",
-            "shared-handoff@example.test",
-          )
-        : null;
-      const mailboxOwner = other
-        ? { userId: otherUser, ledgerPartyId: other.id }
-        : { userId: ctx.actor.userId, ledgerPartyId: home.party.id };
-      const parcel = await insertWithShortcode(ctx.db, "shipment", {
-        name: "Synthetic shipment",
-        purpose: "incoming",
-        orderId: ORDER,
-        resolvedSellerVendorId: home.vendor.id,
-      });
-      const target = await (async () => {
-        if (shop) return seedShop(home, scenario, sharedShop);
-        if (charge) {
-          await q()
-            .update(financialAccount)
-            .set({ identity: { kind: "credit_card", network: "visa" } })
-            .where(eq(financialAccount.id, home.card.id));
-          const row = await seedReceiptCharge(home);
-          if (scenario === "ambiguous charge") await seedReceiptCharge(home);
-          return {
-            entity: "financialTransaction" as const,
-            id: parseShortcodeFor("financialTransaction", row.shortcode),
-          };
-        }
-        return {
-          entity: "shipment" as const,
-          id: parseShortcodeFor("shipment", parcel.shortcode),
-        };
-      })();
-      const prior = scenario.startsWith("reuse Shop")
-        ? await (async () => {
-            const [storeAccount] = await q()
-              .select()
-              .from(vendorAccount)
-              .where(eq(vendorAccount.vendorId, home.vendor.id));
-            const existing = await insertWithShortcode(ctx.db, "purchase", {
-              vendorId: home.vendor.id,
-              vendorAccountId: storeAccount!.id,
-              statedTotal: 2000n,
-              orderId: ORDER,
-              date: DAY,
-            });
-            await Promise.all(
-              [
-                ["Pine mug", 1200n],
-                ["Oak tray", 800n],
-              ].map(([name, cost]) =>
-                insertWithShortcode(ctx.db, "expense", {
-                  name: name as string,
-                  cost: cost as bigint,
-                  date: DAY,
-                  purchaseId: existing.id,
-                  lineKind: "principal",
-                  costType: "materials",
-                  trade: "other",
-                }),
-              ),
-            );
-            return existing;
-          })()
-        : null;
-      const mailboxId = "synthetic-receipt-handoff";
-      const connectionId = await connectMailbox(mailboxId, mailboxOwner.userId);
-      const share = (enabled: boolean) =>
-        setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
-      if (shared) await share(true);
-      const mail = (id: string, subject: string, text: string) =>
-        storeReceiptMessage(id, subject, text, {
-          sender: home.vendor.name,
-          to:
-            scenario === "mailbox with no buyer proof"
-              ? undefined
-              : shared
-                ? "shared-handoff@example.test"
-                : member.email,
-        });
-      const receiptText = printedPayment
-        ? pageText()
-        : pageText().split("\nPayment method\n")[0]!;
-      const original = mail("exact-receipt", "Your order receipt", receiptText);
-      const cancellation = mail(
-        "order-reversal",
-        "Your order was cancelled",
-        `Order # ${ORDER} was cancelled.`,
-      );
-      const messages =
-        scenario === "cancelled order" ? [original, cancellation] : [original];
-      const sibling = mail(
-        "same-mailbox-sibling",
-        "Unrelated synthetic order",
-        "Unrelated order # 123777.",
-      );
-      const provider = syntheticGmail(
-        async () => ({ messages }),
-        async (id) =>
-          id === sibling.id
-            ? sibling
-            : messages.find((message) => message.id === id)!,
-        member.email,
-      );
+      const seed = await seedInvestigation(home, scenario);
+      const {
+        numberless,
+        shopEvidence,
+        laterShop,
+        shop,
+        charge,
+        printedPayment,
+        member,
+        otherUser,
+        other,
+        mailboxOwner,
+        parcel,
+        target,
+        prior,
+        rival,
+      } = seed;
+      const { mailboxId, connectionId, original, sibling, provider, share } =
+        await receiptMailbox(home, scenario, seed);
       const gmailAccess = vi
         .spyOn(gmail, "gmailProviderForUser")
         .mockResolvedValue(provider);
@@ -661,21 +765,33 @@ describe("one-off investigation receipts", () => {
         });
       const find = (input: z.input<typeof investigationMailSearchInput>) =>
         invoke("run_read", "investigation_mail_search", input);
-      const merchantLead = charge
-        ? await find({
-            anchor: { kind: "merchant", value: home.vendor.name, date: DAY },
-          })
-        : null;
-      const search = await find({
-        anchor: { kind: "order", value: ORDER },
-        ...(merchantLead && {
-          candidate: (
-            merchantLead.structuredContent as {
-              candidates: [{ candidate: string }];
+      const merchantLead =
+        charge && !numberless
+          ? await find({
+              anchor: { kind: "merchant", value: home.vendor.name, date: DAY },
+            })
+          : null;
+      const search = await find(
+        numberless
+          ? {
+              anchor: {
+                kind: "receipt",
+                terms: ["Pine mug"],
+                from: DAY,
+                to: DAY,
+              },
             }
-          ).candidates[0].candidate,
-        }),
-      });
+          : {
+              anchor: { kind: "order", value: ORDER },
+              ...(merchantLead && {
+                candidate: (
+                  merchantLead.structuredContent as {
+                    candidates: [{ candidate: string }];
+                  }
+                ).candidates[0].candidate,
+              }),
+            },
+      );
       expect(search.isError).not.toBe(true);
       const {
         candidates: [{ candidate }],
@@ -874,17 +990,24 @@ describe("one-off investigation receipts", () => {
       };
       const attempt =
         scenario === "shared book" ? await verifySharedAccess() : null;
+      const extracted = receiptCandidate(home.vendor.name, printedPayment);
+      if (numberless) {
+        extracted.orderId = null;
+        extracted.sourceReferences!.orderId = null;
+      }
       const prepare = await importCall("purchase_import", {
         action: "prepare",
         input: receiptPreparation(mailboxId, original.id, mailRow!.checksum, {
           stableOrderId: "synthetic-order",
           itemOperationId: "synthetic-receipt",
           vendorId: home.vendor.shortcode,
-          candidate: receiptCandidate(home.vendor.name, printedPayment),
+          candidate: extracted,
         }),
         _runExecution: execute("prepare-synthetic-receipt"),
       });
       const bookings = () => livePurchases(home.vendor.id);
+      if (rival)
+        return verifyCompetingBookings(prepare, prior!, rival, bookings);
       const commit = () =>
         importCall("purchase_import", {
           action: "commit",
@@ -941,7 +1064,9 @@ describe("one-off investigation receipts", () => {
         await saveOtherStoreLink(home, "Synthetic earlier store");
       const booked = await commit();
       const blocked = [
+        "numberless shipment without a bridge",
         "ambiguous charge",
+        "ambiguous charge numberless",
         "revoked mailbox",
         "mailbox with no buyer proof",
         "shared revoked before commit",
@@ -962,7 +1087,7 @@ describe("one-off investigation receipts", () => {
       const [record] = await bookings();
       expect(record).toMatchObject({
         shortcode: code,
-        orderId: ORDER,
+        orderId: numberless ? null : ORDER,
         statedTotal: 2000n,
         vendorAccountId: expect.any(String),
       });

@@ -2,9 +2,10 @@ import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { printedOrderDate } from "~/domains/purchase-money/server/policy/order-booking";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { purchaseForOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
@@ -12,10 +13,12 @@ import { printsName } from "~/domains/purchase-money/server/repo/sender-vendors"
 import { senderDoubt } from "~/domains/retailer-capture/server/policy/mail-authentication";
 import {
   shopifyOrderAliases,
+  shopOrderItemTitles,
   shopOrderAgreesWithReceipt,
   verifyShopOrderEvidence,
 } from "~/domains/shop/server/policy/order";
 import { readShopSellerIdentifiers } from "~/domains/shop/server/repo/shop-seller-identifiers";
+import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { householdLocalDate } from "~/lib/household-date";
 import {
   distinctSenderDomain,
@@ -25,6 +28,7 @@ import {
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { householdDaySql } from "~/server/db/helpers/query";
 import { shopOrder } from "~/server/db/schema";
 
 import type { PurchaserProof } from "../policy/purchaser-evidence";
@@ -86,13 +90,17 @@ async function readReceiptShop(
   if (!source) return null;
   const evidence = await verifyShopOrderEvidence(source);
   const verified =
-    evidence && normalizeOrderKey(evidence.orderNumber) === repair.orderKey
+    evidence &&
+    (!repair.orderKey ||
+      normalizeOrderKey(evidence.orderNumber ?? "") === repair.orderKey)
       ? evidence.candidate
       : null;
   return {
     source,
     verified,
-    sender: verified && shopReceiptSender(repair, mail, source.sellerDomain),
+    sender:
+      (verified || !repair.orderKey) &&
+      shopReceiptSender(repair, mail, source.sellerDomain),
   };
 }
 
@@ -126,12 +134,62 @@ export async function verifyReceiptShop(
       (receipt.printedGrandTotal === null ||
         moneyToMinor(receipt.printedGrandTotal) !== source.total)) ||
     (source.placedAt !== null &&
-      receipt.orderedAt !== householdLocalDate(source.placedAt)) ||
+      (!receipt.orderedAt ||
+        printedOrderDate(receipt.orderedAt) !==
+          householdLocalDate(source.placedAt))) ||
     !shopOrderAgreesWithReceipt(source, receipt, verified ?? undefined)
   )
     throw receiptRepairRefused(
       `The ${verified ? "verified " : ""}Shop order and Gmail receipt disagree on the date, currency, total or priced items.`,
     );
+  // Without the exact order anchor, the sender, order day, full total and
+  // merchandise must tie the original to one saved Shop order.
+  if (!input.repair.orderKey) {
+    const key = (name: string) => normalizeEvidenceText(name).toLowerCase();
+    const titles = shopOrderItemTitles(source.rawPayload).map(key).sort();
+    const received = receipt.lines
+      .filter(({ lineKind }) => lineKind === "principal")
+      .map(({ title }) => key(title))
+      .sort();
+    if (
+      !shop.sender ||
+      !source.placedAt ||
+      !source.sellerName ||
+      source.total === null ||
+      source.currency !== "USD" ||
+      !titles.length ||
+      JSON.stringify(titles) !== JSON.stringify(received) ||
+      receipt.orderAliases?.length
+    )
+      throw receiptRepairRefused(
+        "The authenticated receipt and Shop need the same seller, order date, final total and items.",
+      );
+    const near = await getDb(db)
+      .select({
+        shortcode: shopOrder.shortcode,
+        payload: shopOrder.rawPayload,
+      })
+      .from(shopOrder)
+      .where(
+        and(
+          ne(shopOrder.id, source.id),
+          notDeleted(shopOrder),
+          eq(shopOrder.ledgerPartyId, source.ledgerPartyId),
+          eq(shopOrder.total, source.total),
+          eq(shopOrder.currency, source.currency),
+          sql`lower(${shopOrder.sellerDomain}) = lower(${source.sellerDomain})`,
+          sql`${householdDaySql(sql`${shopOrder.placedAt}`)} = ${householdLocalDate(source.placedAt)}::date`,
+        ),
+      );
+    const rivals = near.filter(({ payload }) => {
+      const items = shopOrderItemTitles(payload).map(key).sort();
+      return !items.length || JSON.stringify(items) === JSON.stringify(titles);
+    });
+    if (rivals.length)
+      throw receiptRepairRefused(
+        `${[source, ...rivals].map(({ shortcode }) => shortcode).join(", ")} match the receipt's seller, day and total. Which Shop order does the receipt cover?`,
+      );
+  }
   const owner =
     verified &&
     (await purchaseForOrderAliases(db, shopifyOrderAliases(source)));
@@ -152,7 +210,7 @@ export async function readNewReceiptSeller(
 ) {
   if (repair.scope.vendorId) return null;
   const shop = lockedShop ?? (await readReceiptShop(db, repair, mail));
-  if (!shop?.sender) return null;
+  if (!shop?.sender || !shop.verified) return null;
   const { source } = shop;
   const { domain, address, text } = shop.sender;
   const name = source.sellerName?.trim();

@@ -582,6 +582,7 @@ async function checkMailScope(
       verifyLine,
       permittedOrderTarget,
       !!known?.orderIds?.length,
+      !!repair && !repair.orderKey,
     );
   if (action === "purchase_import.mail_resolve")
     return checkMailDisposition(
@@ -1069,6 +1070,7 @@ async function checkCommit(
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
   indexed: boolean,
+  numberlessReceiptRepair: boolean,
 ) {
   const q = getDb(db);
   const input = commitPurchaseImportInput.parse(args);
@@ -1084,6 +1086,7 @@ async function checkCommit(
       key: importPreparedOrder.sourceExternalKey,
       checksum: importPreparedOrder.sourceChecksum,
       target: purchase.shortcode,
+      numberless: sql<boolean>`${importPreparedOrder.extraction}#>'{candidate,orderId}' = 'null'::jsonb`,
     })
     .from(importPreparedOrder)
     .leftJoin(
@@ -1104,10 +1107,14 @@ async function checkCommit(
         (row) => row.key === externalKey && row.checksum === claimed.checksum,
       ),
   );
-  // Prepare finds the Purchase that has the order's number. A number that only
-  // Pi cites does not prove that this Email is of the same order.
+  // Ordinary Mail uses its claimed order keys. For a sealed receipt's
+  // numberless target, the writer proved the match during preparation and
+  // checks it again under the commit money lock.
   const held = rows.find(
-    ({ target }) => target && !permittedOrderTarget(target),
+    ({ target, numberless }) =>
+      target &&
+      !permittedOrderTarget(target) &&
+      !(numberlessReceiptRepair && numberless),
   );
   requireProof(
     !held,

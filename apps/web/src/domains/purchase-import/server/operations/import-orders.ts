@@ -249,6 +249,7 @@ import {
   assertReceiptRepairOrder,
   assertReceiptRepairPurchaser,
   assertReceiptRepairUndo,
+  numberlessReceiptPurchase,
   readReceiptRepairReuse,
   receiptRepairForImport,
   recordReceiptRepair,
@@ -296,6 +297,108 @@ async function importRunScope(
  * (`resolveImportVendor`), else the import Run's own. A named seller also
  * returns the candidates it was matched against, read before any creation.
  */
+type ActiveReceiptRepair = NonNullable<
+  Awaited<ReturnType<typeof receiptRepairForImport>>
+>;
+type ImportOrderCandidate = NonNullable<
+  PreparePurchaseImportInput["orders"][number]["extraction"]["candidate"]
+>;
+
+async function reviewReceiptRepairPreparation(
+  db: Database,
+  {
+    repair,
+    vendorId,
+    candidate,
+    mail,
+    distinctFrom,
+    requested,
+  }: {
+    repair: ActiveReceiptRepair;
+    vendorId: VendorId | null;
+    candidate: ImportOrderCandidate;
+    mail?: RetainedMail | null;
+    distinctFrom: readonly string[];
+    requested?: PreparePurchaseImportInput["orders"][number]["targetPurchaseId"];
+  },
+) {
+  assertReceiptRepairIdentity(repair, candidate.orderId, distinctFrom);
+  if (repair.orderKey || !mail) return requested;
+  const target =
+    !candidate.orderId && vendorId
+      ? await numberlessReceiptPurchase(
+          db,
+          repair,
+          vendorId,
+          mail,
+          candidate,
+          requested,
+        )
+      : requested;
+  await verifyReceiptShop(db, {
+    repair,
+    mail,
+    receipt: candidate,
+    targetPurchaseId: target
+      ? await resolveOrThrow(db, "purchase", target)
+      : null,
+  });
+  return target;
+}
+
+async function verifyPreparedReceipt(
+  db: Database,
+  actor: ActorContext,
+  {
+    repair,
+    mail,
+    receipt,
+    vendorId,
+    order,
+    distinctFrom,
+  }: {
+    repair: ActiveReceiptRepair | null;
+    mail: RetainedMail | null;
+    receipt: ImportOrderCandidate;
+    vendorId: VendorId | null;
+    order: Pick<
+      typeof importPreparedOrder.$inferSelect,
+      "vendorId" | "targetPurchaseId"
+    >;
+    distinctFrom?: readonly string[];
+  },
+) {
+  if (!repair || !mail) return { shop: null, vendorId };
+  const { targetPurchaseId } = order;
+  assertReceiptRepairIdentity(repair, receipt.orderId, distinctFrom);
+  await assertNoReceiptReversal(db, repair, vendorId, receipt.orderId);
+  const shop = await verifyReceiptShop(db, {
+    repair,
+    mail,
+    receipt,
+    targetPurchaseId,
+  });
+  if (vendorId && !receipt.orderId) {
+    const code = await numberlessReceiptPurchase(
+      db,
+      repair,
+      vendorId,
+      mail,
+      receipt,
+    );
+    const target = code ? await resolveOrThrow(db, "purchase", code) : null;
+    if (target !== targetPurchaseId)
+      throw receiptRepairRefused(
+        "The matching Purchase changed. Prepare the receipt again.",
+      );
+  }
+  if (vendorId) return { shop, vendorId };
+  const seller = await requireNewReceiptSeller(db, repair, mail, receipt, shop);
+  const created = await createReceiptImportVendor(db, actor, seller);
+  order.vendorId = created;
+  return { shop, vendorId: created };
+}
+
 async function preparedOrderVendor(
   db: Database,
   order: PreparePurchaseImportInput["orders"][number],
@@ -1744,7 +1847,12 @@ async function prepareInRun(
               order,
               retainedMail.get(order),
             );
-            await assertNoReceiptReversal(transactionDb, repair, vendorId);
+            await assertNoReceiptReversal(
+              transactionDb,
+              repair,
+              vendorId,
+              order.extraction.candidate?.orderId,
+            );
           }
           const printed = order.extraction.candidate;
           if (vendorId && printed?.orderId && retainedMail.get(order)) {
@@ -1807,12 +1915,16 @@ async function prepareInRun(
             "prepare",
             order.distinctFromPurchases,
           );
-          if (repair)
-            assertReceiptRepairIdentity(
-              repair,
-              candidate.orderId,
-              distinctFrom,
-            );
+          const requestedPurchase = repair
+            ? await reviewReceiptRepairPreparation(transactionDb, {
+                repair,
+                vendorId,
+                candidate,
+                mail: retainedMail.get(order),
+                distinctFrom,
+                requested: order.targetPurchaseId,
+              })
+            : order.targetPurchaseId;
           distinctNamed.set(order.stableOrderId, distinctFrom);
           const {
             targetPurchaseId,
@@ -1827,7 +1939,7 @@ async function prepareInRun(
                 vendorId,
                 sourceKind: order.source.kind,
                 sourceExternalKey: order.source.externalKey,
-                requestedPurchase: order.targetPurchaseId,
+                requestedPurchase,
                 memberChooses: !actor.runId,
                 candidate,
                 mail: retainedMail.get(order) ?? null,
@@ -2630,41 +2742,18 @@ async function commitInRun(
                 "Prepared purchase import order has no candidate",
               );
             const preparedVendorId = order.vendorId ?? scope.vendorId;
-            let vendorId = preparedVendorId;
-            let shop: Awaited<ReturnType<typeof verifyReceiptShop>> = null;
-            if (repair && mail) {
-              const { candidate: receipt } = extraction;
-              assertReceiptRepairIdentity(
-                repair,
-                receipt.orderId,
-                reviewed?.distinctFromPurchases,
-              );
-              await assertNoReceiptReversal(database, repair, vendorId);
-              const { targetPurchaseId } = order;
-              shop = await verifyReceiptShop(database, {
+            const { vendorId, shop } = await verifyPreparedReceipt(
+              database,
+              actor,
+              {
                 repair,
                 mail,
-                receipt,
-                targetPurchaseId,
-              });
-              // Downstream writers share this resolved order. The stored
-              // preparation names no Vendor and never acquires one.
-              if (!vendorId) {
-                const seller = await requireNewReceiptSeller(
-                  database,
-                  repair,
-                  mail,
-                  receipt,
-                  shop,
-                );
-                vendorId = await createReceiptImportVendor(
-                  database,
-                  actor,
-                  seller,
-                );
-                order.vendorId = vendorId;
-              }
-            }
+                receipt: extraction.candidate,
+                vendorId: preparedVendorId,
+                order,
+                distinctFrom: reviewed?.distinctFromPurchases,
+              },
+            );
             if (!vendorId)
               throw new Error("Prepared purchase import order has no Vendor");
             const [[liveVendor], exactReplayResult] = await Promise.all([

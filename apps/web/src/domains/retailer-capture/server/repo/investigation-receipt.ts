@@ -2,6 +2,7 @@ import {
   investigationAnchor,
   investigationExactAnchor,
 } from "@cubby/schemas/browser-repair";
+import { investigationReceiptQuery } from "@cubby/schemas/purchase-agent-services";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -25,14 +26,17 @@ export const storedInvestigationCandidate = z.object({
   connectionId: z.string(),
   checksum: z.string(),
   anchor: investigationAnchor.or(
-    investigationExactAnchor.extend({
-      senderDomains: z.array(z.string()).optional(),
-      ownOnly: z.literal(true).optional(),
-    }),
+    investigationReceiptQuery.or(
+      investigationExactAnchor.extend({
+        senderDomains: z.array(z.string()).optional(),
+        ownOnly: z.literal(true).optional(),
+      }),
+    ),
   ),
   generation: z.string(),
-  root: investigationAnchor,
+  root: investigationAnchor.or(investigationReceiptQuery),
   reversal: z.boolean().optional(),
+  senderDomain: z.string().nullable().optional(),
   // Search and status polling confer no access to a repair receipt.
   acquired: z
     .object({
@@ -56,14 +60,17 @@ type InvestigationAnchor = z.output<typeof investigationAnchor>;
 
 export function hasInvestigationAnchor(
   scope: { anchors: readonly InvestigationAnchor[] },
-  root: InvestigationAnchor,
+  root: z.output<typeof storedInvestigationCandidate>["root"],
 ) {
-  return scope.anchors.some(
-    (anchor) =>
-      anchor.kind === root.kind &&
-      anchor.value === root.value &&
-      (anchor.kind !== "merchant" ||
-        (root.kind === "merchant" && anchor.date === root.date)),
+  return (
+    root.kind === "receipt" ||
+    scope.anchors.some(
+      (anchor) =>
+        anchor.kind === root.kind &&
+        anchor.value === root.value &&
+        (anchor.kind !== "merchant" ||
+          (root.kind === "merchant" && anchor.date === root.date)),
+    )
   );
 }
 

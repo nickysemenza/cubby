@@ -717,9 +717,30 @@ export const investigationAnchor = z.union([
     date: z.iso.date(),
   }),
 ]);
+export const investigationPurchaseLead = z.object({
+  id: purchaseShortcode,
+  order: z.string().nullable(),
+  vendor: z.string().nullish(),
+  date: z.iso.date().nullish(),
+  amount: z.number().nullish(),
+  items: z.array(z.string()).optional(),
+  readOnly: z.boolean().optional(),
+});
+export const investigationClues = z.object({
+  merchant: z.string().nullish(),
+  senderDomain: z.string().nullish(),
+  aliases: z.array(z.string()).optional(),
+  date: z.iso.date().nullish(),
+  amount: z.number().nullish(),
+  currency: z.string().nullish(),
+  items: z.array(z.string()),
+  readOnly: z.boolean(),
+});
 export const purchaseInvestigationContext = purchaseInvestigation.extend({
   anchors: z.array(investigationAnchor),
   purchases: z.array(purchaseShortcode),
+  clues: investigationClues.optional(),
+  purchaseLeads: z.array(investigationPurchaseLead).optional(),
 });
 
 export const reconciliationRequest = z.strictObject({

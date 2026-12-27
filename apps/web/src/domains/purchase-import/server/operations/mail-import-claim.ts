@@ -508,7 +508,7 @@ async function settleByRule(
   const keysPromise = repair
     ? printedKeysPromise.then((keys) => ({
         ...keys,
-        orderKeys: [repair.orderKey],
+        orderKeys: repair.orderKey ? [repair.orderKey] : keys.orderKeys,
       }))
     : printedKeysPromise;
   const printedPromise = keysPromise.then(({ orderKeys }) =>
@@ -931,7 +931,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
       kind: "email" as const,
       ...(repair && {
         receiptRepair: [
-          "Prepare and commit one complete priced order. Omit shipments and new Products. Report the specific gap in the investigation if the original is incomplete or the writer refuses.",
+          "Prepare and commit one complete priced order. Use null for an order number the original does not print. Omit shipments and new Products. Report the specific gap in the investigation if the original is incomplete or the writer refuses.",
           receiptSeller
             ? `Shop and this receipt verify ${receiptSeller.name}. Omit vendor, vendorId, SKU and productUrl. Cubby will create the Vendor during booking.`
             : "Use the sender-proven vendorId and omit vendor.",
