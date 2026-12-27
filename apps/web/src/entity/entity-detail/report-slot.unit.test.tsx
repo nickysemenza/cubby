@@ -118,8 +118,7 @@ describe("EntityReportSlot records", () => {
     };
     restoreDispatch();
     restoreDispatch = overrideOperationDispatch(async (operation) => {
-      if (operation !== "entity.connectedRecords")
-        throw new Error(operation);
+      if (operation !== "entity.connectedRecords") throw new Error(operation);
       return {
         ok: true,
         data: {
