@@ -33,6 +33,7 @@ import {
   isHouseholdGateRefusal,
   isPgDeadlock,
 } from "~/server/errors/db-errors";
+import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
   ringDeviceWorkAt,
@@ -434,6 +435,8 @@ export async function deferImageProcessingJob(
       const [row] = await tx
         .select({
           id: imageProcessingJob.id,
+          shortcode: imageProcessingJob.shortcode,
+          imageId: imageProcessingJob.imageId,
           lane: imageProcessingJob.lane,
         })
         .from(imageProcessingJob)
@@ -489,6 +492,19 @@ export async function deferImageProcessingJob(
         level: "info",
         source: "server",
         details: { waitReason: input.waitReason, until: input.until },
+      });
+      const [source] = await tx
+        .select({ shortcode: image.shortcode })
+        .from(image)
+        .where(eq(image.id, row.imageId));
+      await recordChange(tx, {
+        kind: "projection",
+        categories: ["imageJob", "imageStatus"],
+        ringFromBackground: true,
+        changes: {
+          imageJob: [row.shortcode],
+          imageStatus: source ? [source.shortcode] : null,
+        },
       });
       return true;
     });

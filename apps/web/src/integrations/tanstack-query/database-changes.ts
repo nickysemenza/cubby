@@ -3,6 +3,7 @@ import type { Query, QueryClient } from "@tanstack/react-query";
 import {
   doorbellFrame,
   doorbellUrl,
+  isImageProcessingOnlyChanges,
   type DatabaseChanges,
   type DoorbellGreeting,
 } from "~/lib/doorbell";
@@ -20,7 +21,7 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { localWriteCoverage } from "./mutation-origin";
 import {
-  matchesDatabaseChanges,
+  databaseChangeUrgency,
   matchesTags,
   rereadQueries,
   resyncOperationQueries,
@@ -32,6 +33,8 @@ import {
  */
 const RESUME_VERIFY_AFTER_MS = 60_000;
 const HANDSHAKE_GRACE_MS = 3000;
+/** Longest a jobs, Run or count view trails a draining image queue. */
+const IMAGE_WORK_REREAD_MS = 5_000;
 
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
@@ -54,18 +57,51 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let resync = false;
   let fullRing = false;
   let pending = new Set<Query>();
+  /** Views of image work as a whole: reread at once, then at most once per interval. */
+  const imageWork = new Set<Query>();
 
   let scheduled: ReturnType<typeof setTimeout> | undefined;
   let badgeTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastRingRefresh: number | undefined;
+  let lastImageWorkReread = -Infinity;
   let lastRecovery = Date.now();
 
   // Match each publication separately. Combining record ids across unrelated
   // writes can obscure dependency changes, such as a rename on a linked record.
-  function queueChanges(changes: DatabaseChanges) {
-    const predicate = matchesDatabaseChanges(changes);
-    for (const query of client.getQueryCache().findAll({ predicate }))
-      pending.add(query);
+  function queueChanges(
+    changes: DatabaseChanges,
+    reconciled: (query: Query) => boolean = () => false,
+  ) {
+    const urgency = databaseChangeUrgency(changes);
+    for (const query of client.getQueryCache().getAll()) {
+      const when = urgency(query);
+      if (!when || reconciled(query)) continue;
+      if (when === "landing") {
+        const recheck = () => {
+          if (stopped || urgency(query) !== "now") return;
+          pending.add(query);
+          // Every ring waiting on this read shares one reread.
+          queueMicrotask(requestRefresh);
+        };
+        void query.promise?.then(recheck, recheck);
+      } else (when === "now" ? pending : imageWork).add(query);
+    }
+  }
+
+  function takeDueImageWork() {
+    if (!imageWork.size) return;
+    const delay = lastImageWorkReread + IMAGE_WORK_REREAD_MS - Date.now();
+    if (delay > 0) {
+      scheduled ??= setTimeout(() => {
+        scheduled = undefined;
+        requestRefresh();
+      }, delay);
+      return;
+    }
+    clearTimeout(scheduled);
+    scheduled = undefined;
+    lastImageWorkReread = Date.now();
+    for (const query of imageWork) pending.add(query);
+    imageWork.clear();
   }
 
   function scheduleBadgeRefresh() {
@@ -95,29 +131,16 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     if (refreshing || stopped) return;
     // A hidden tab spends no reads; it keeps what rang for `resume` to reread.
     if (document.visibilityState === "hidden") return;
-    const recovery = resync;
-    const full = recovery || fullRing;
+    const full = resync || fullRing;
+    if (full) imageWork.clear();
+    else takeDueImageWork();
     if (!full && !pending.size) return;
-    const delay =
-      lastRingRefresh === undefined
-        ? 0
-        : Math.max(0, lastRingRefresh + 5_000 - Date.now());
-    if (!recovery && delay > 0) {
-      if (scheduled === undefined)
-        scheduled = setTimeout(() => {
-          scheduled = undefined;
-          requestRefresh();
-        }, delay);
-      return;
-    }
-    if (scheduled !== undefined) clearTimeout(scheduled);
-    scheduled = undefined;
     const queued = pending;
+    // This pass already covers what these were waiting for.
+    for (const query of queued) imageWork.delete(query);
     pending = new Set();
     resync = false;
     fullRing = false;
-    // Recovery reads bypass the ring throttle; the next ring still has a leading edge.
-    lastRingRefresh = recovery ? undefined : Date.now();
     refreshing = true;
     try {
       if (full) {
@@ -128,7 +151,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
       }
     } finally {
       refreshing = false;
-      if (!stopped && (resync || fullRing || pending.size)) requestRefresh();
+      if (!stopped && (resync || fullRing || pending.size || imageWork.size))
+        requestRefresh();
     }
   }
 
@@ -153,7 +177,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     revision = greeting?.revision;
     if (initial) return;
     if (greeting?.changes && !Object.keys(greeting.changes).length) return;
-    noteBadgeWrite();
+    if (!greeting?.changes || !isImageProcessingOnlyChanges(greeting.changes))
+      noteBadgeWrite();
     if (greeting?.changes) queueChanges(greeting.changes);
     else resync = true;
     requestRefresh();
@@ -205,21 +230,22 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         // A skipped live publication invalidates the whole baseline.
         if (revision && ring.previous !== revision) resync = true;
         revision = ring.revision;
-        noteBadgeWrite();
+        if (
+          resync ||
+          !ring.changes ||
+          !isImageProcessingOnlyChanges(ring.changes)
+        )
+          noteBadgeWrite();
         if (resync) {
           requestRefresh();
           return;
         }
         const covered = localWriteCoverage(ring.origin);
         if (covered && ring.changes) {
-          const changed = matchesDatabaseChanges(ring.changes);
+          const { changes } = ring;
           void covered.then((tags) => {
             if (stopped) return;
-            const reconciled = matchesTags(tags);
-            for (const query of client.getQueryCache().findAll({
-              predicate: (query) => changed(query) && !reconciled(query),
-            }))
-              pending.add(query);
+            queueChanges(changes, matchesTags(tags));
             requestRefresh();
           });
           return;

@@ -325,7 +325,7 @@ describe("durable image representations", () => {
         .where(eq(imageProcessingJob.id, row.jobId));
       expect(messages).toContainEqual({
         imageJob: [jobIdentity?.shortcode],
-        image: [row.shortcode],
+        imageStatus: [row.shortcode],
       });
     } finally {
       setCfEnv(undefined);
@@ -1221,5 +1221,205 @@ describe("durable image representations", () => {
       .from(imageDerivative)
       .where(eq(imageDerivative.imageId, eligibleImg.id));
     expect(persisted?.maskMetrics).toEqual(maskMetrics);
+  });
+
+  it("announces imageStatus on claims, releases, skips and descriptions, and imagePicture only when a cutout changes pixels", async () => {
+    const row = await source();
+    const imageId = parseEntityId("image", row.id);
+    const describeJobId = await createImageProcessingJob(ctx.db, {
+      imageId,
+      kind: "describe_image",
+      sourceContentHash: hash,
+      processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+    });
+    if (!describeJobId) throw new Error("Expected describe job");
+    const [liftJobRow] = await getDb(ctx.db)
+      .select({ shortcode: imageProcessingJob.shortcode })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, row.jobId));
+    const [describeJobRow] = await getDb(ctx.db)
+      .select({ shortcode: imageProcessingJob.shortcode })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, describeJobId));
+
+    const messages: DatabaseChanges[] = [];
+    setCfEnv(
+      fromPartial<Env>({
+        DB_FRESHNESS: {
+          getByName: () => ({
+            publishChanges: async (changes: DatabaseChanges) => {
+              messages.push(changes);
+            },
+          }),
+        },
+      }),
+    );
+    try {
+      // 1. Describe claim and completion emit imageJob + imageStatus only.
+      const describeLease = await claimImageProcessingJob(ctx.db, {
+        jobId: describeJobId,
+        kinds: ["describe_image"],
+        leaseMs: 60_000,
+      });
+      if (!describeLease) throw new Error("Expected describe lease");
+      expect(messages.at(-1)).toEqual({
+        imageJob: [describeJobRow?.shortcode],
+        imageStatus: [row.shortcode],
+      });
+
+      const describeDone = await completeImageProcessingJob(ctx.db, {
+        result: {
+          jobId: describeJobId,
+          attemptId: describeLease.attemptId,
+          completedAt: new Date().toISOString(),
+          outcome: {
+            kind: "describe_image",
+            status: "completed",
+            description: {
+              description: "Synthetic ceramic bowl on a table",
+              claims: [
+                { text: "Ceramic bowl", evidenceKind: "visual" as const },
+              ],
+              cutoutEligibility: "eligible",
+            },
+            runtime: {
+              platform: "cloud",
+              model: "synthetic-model",
+            },
+          },
+        },
+        cloudAnalysis: {
+          provider: "openai",
+          model: "synthetic-model",
+          promptRevision: IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
+          resultSchemaRevision: IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION,
+          inputFingerprint: imageDescriptionInputFingerprint({
+            sourceContentHash: hash,
+            contentType: "image/jpeg",
+            provider: "openai",
+            model: "synthetic-model",
+          }),
+        },
+      });
+      expect(describeDone.adopted).toBe(true);
+      expect(messages.at(-1)).toEqual({
+        imageJob: [describeJobRow?.shortcode],
+        imageStatus: [row.shortcode],
+      });
+
+      // 2. Subject-lift claim and release emit imageJob + imageStatus (no imagePicture).
+      const firstLift = await claimImageProcessingJob(ctx.db, {
+        jobId: row.jobId,
+        kinds: ["subject_lift"],
+        leaseMs: 60_000,
+      });
+      if (!firstLift) throw new Error("Expected subject-lift lease");
+      expect(messages.at(-1)).toEqual({
+        imageJob: [liftJobRow?.shortcode],
+        imageStatus: [row.shortcode],
+      });
+
+      await releaseImageFixture(ctx.db, row.jobId);
+      expect(messages.at(-1)).toEqual({
+        imageJob: [liftJobRow?.shortcode],
+        imageStatus: [row.shortcode],
+      });
+
+      // 3. Subject-lift completion writes a ready cutout and adds imagePicture.
+      const secondLift = await claimImageProcessingJob(ctx.db, {
+        jobId: row.jobId,
+        kinds: ["subject_lift"],
+        leaseMs: 60_000,
+      });
+      if (!secondLift) throw new Error("Expected second subject-lift lease");
+      const liftDone = await completeImageProcessingJob(ctx.db, {
+        verifiedDerivative: {
+          contentType: "image/png",
+          sha256: "f".repeat(64),
+          width: 128,
+          height: 128,
+        },
+        result: {
+          jobId: row.jobId,
+          attemptId: secondLift.attemptId,
+          completedAt: new Date().toISOString(),
+          outcome: {
+            kind: "subject_lift",
+            status: "completed",
+            contentType: "image/png",
+            sha256: "f".repeat(64),
+            width: 128,
+            height: 128,
+          },
+        },
+      });
+      expect(liftDone.adopted).toBe(true);
+      expect(messages.at(-1)).toEqual({
+        imageJob: [liftJobRow?.shortcode],
+        imageStatus: [row.shortcode],
+        imagePicture: [row.shortcode],
+      });
+
+      // 4. Negative subject-lift skip on another image emits imageStatus only.
+      const skippedRow = await source();
+      const [skippedJobRow] = await getDb(ctx.db)
+        .select({ shortcode: imageProcessingJob.shortcode })
+        .from(imageProcessingJob)
+        .where(eq(imageProcessingJob.id, skippedRow.jobId));
+      const skippedLease = await claimImageProcessingJob(ctx.db, {
+        jobId: skippedRow.jobId,
+        kinds: ["subject_lift"],
+        leaseMs: 60_000,
+      });
+      if (!skippedLease) throw new Error("Expected skipped lease");
+      const skipDone = await completeImageProcessingJob(ctx.db, {
+        result: {
+          jobId: skippedRow.jobId,
+          attemptId: skippedLease.attemptId,
+          completedAt: new Date().toISOString(),
+          outcome: {
+            kind: "subject_lift",
+            status: "skipped",
+            reason: "no_subject",
+          },
+        },
+      });
+      expect(skipDone.adopted).toBe(true);
+      expect(messages.at(-1)).toEqual({
+        imageJob: [skippedJobRow?.shortcode],
+        imageStatus: [skippedRow.shortcode],
+      });
+
+      // 5. Direct description analysis save emits imageStatus only.
+      await saveImageDescriptionAnalysis(ctx.db, {
+        imageId,
+        provider: "apple",
+        model: "synthetic-apple",
+        promptRevision: IMAGE_DESCRIPTION_PROMPT_REVISION,
+        resultSchemaRevision: IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
+        inputFingerprint: imageDescriptionInputFingerprint({
+          sourceContentHash: hash,
+          contentType: "image/jpeg",
+          provider: "apple",
+          model: "synthetic-apple",
+        }),
+        result: {
+          description: "Synthetic ceramic bowl",
+          claims: [{ text: "Ceramic bowl", evidenceKind: "visual" as const }],
+          cutoutEligibility: "eligible",
+        },
+      });
+      expect(messages.at(-1)).toEqual({
+        imageStatus: [row.shortcode],
+      });
+
+      // None of the processing-only notifications emit broad image or relatedData.
+      for (const change of messages) {
+        expect(change).not.toHaveProperty("image");
+        expect(change).not.toHaveProperty("relatedData");
+      }
+    } finally {
+      setCfEnv(undefined);
+    }
   });
 });

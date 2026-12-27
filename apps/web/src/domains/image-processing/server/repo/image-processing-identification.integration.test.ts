@@ -8,6 +8,7 @@ import {
   imageIdentificationResult,
 } from "@cubby/schemas/image-identification";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -23,7 +24,9 @@ import {
 } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-identification";
+import type { DatabaseChanges } from "~/lib/doorbell";
 import { identifyMedia } from "~/server/ai/run-feature";
+import { setCfEnv } from "~/server/cf-env";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getDb } from "~/server/db/helpers/core";
 import { aiAnalysis, image, imageProcessingJob } from "~/server/db/schema";
@@ -128,22 +131,42 @@ describe("independent durable image identification", () => {
   }
 
   it("claims Clef independently of the cloud description", async () => {
-    const { identification, cloud } = await setup();
+    const { row, identification, cloud } = await setup();
     expect(identification.processorRevision).toBe(
       IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
     );
     expect(await readImageExecutions(ctx.db, identification.id)).toMatchObject([
       { kind: "cloud" },
     ]);
-    const claimed = await lease(identification.id);
-    expect(
-      (
-        await completeImageProcessingJob(
-          ctx.db,
-          completion(identification.id, claimed.attemptId),
-        )
-      ).adopted,
-    ).toBe(true);
+    const messages: DatabaseChanges[] = [];
+    setCfEnv(
+      fromPartial<Env>({
+        DB_FRESHNESS: {
+          getByName: () => ({
+            publishChanges: async (changes: DatabaseChanges) => {
+              messages.push(changes);
+            },
+          }),
+        },
+      }),
+    );
+    try {
+      const claimed = await lease(identification.id);
+      expect(
+        (
+          await completeImageProcessingJob(
+            ctx.db,
+            completion(identification.id, claimed.attemptId),
+          )
+        ).adopted,
+      ).toBe(true);
+      expect(messages.at(-1)).toEqual({
+        imageJob: [identification.shortcode],
+        imageStatus: [row.shortcode],
+      });
+    } finally {
+      setCfEnv(undefined);
+    }
     const rows = await getDb(ctx.db)
       .select()
       .from(imageProcessingJob)

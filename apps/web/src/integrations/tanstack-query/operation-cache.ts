@@ -122,12 +122,19 @@ export const resyncOperationQueries = (queryClient: QueryClient) =>
 
 const operationKeyPayload = z.object({ input: z.unknown() });
 const detailRecordInput = z.object({ shortcode: z.string() });
+const imageProcessingInput = z.object({ id: z.string() });
+const entityInput = z.object({ entity: z.string() });
+
+function operationQueryInput(query: Query): unknown {
+  const payload = operationKeyPayload.safeParse(
+    query.queryKey[2] === "infinite" ? query.queryKey[3] : query.queryKey[2],
+  );
+  return payload.success ? payload.data.input : undefined;
+}
 
 /** Only these reads belong to a single record; list/selection reports stay broad. */
 function queryRecord(query: Query) {
-  const payload = operationKeyPayload.safeParse(query.queryKey[2]);
-  if (!payload.success) return null;
-  const input = payload.data.input;
+  const input = operationQueryInput(query);
   let id: string | undefined;
   switch (query.meta?.operation) {
     case "entity.detail": {
@@ -146,6 +153,12 @@ function queryRecord(query: Query) {
       if (parsed.success) id = parsed.data.id;
       break;
     }
+    case "imageProcessing.status":
+    case "imageProcessing.analyses": {
+      const parsed = imageProcessingInput.safeParse(input);
+      if (parsed.success) id = parsed.data.id;
+      break;
+    }
     default:
       break;
   }
@@ -158,7 +171,7 @@ function queryRecord(query: Query) {
  * record; id-scoped categories do not, because their ripples reach every
  * record that displays them (an `image` ring would refetch every Image job).
  */
-export function matchesDatabaseChanges(changes: DatabaseChanges) {
+function matchesRecordChanges(changes: DatabaseChanges) {
   const categories = Object.keys(changes);
   const matches = matchesTags(
     combineRippleTags(...categories.map(entityRipple)),
@@ -185,6 +198,133 @@ export function matchesDatabaseChanges(changes: DatabaseChanges) {
     return matches(query);
   };
 }
+
+/** Stands in for a picture whose payload names no image, so any picture change may be it. */
+const UNNAMED_IMAGE = "unnamed-image";
+
+/** Loaded data is replaced on every fetch, so each snapshot is walked once. */
+const shownImages = new WeakMap<object, Set<string>>();
+
+function collectShownImages(value: unknown, shown: Set<string>) {
+  if (typeof value === "string") {
+    if (parseShortcode(value)?.type === "image") shown.add(value);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  if (
+    "representations" in value &&
+    value.representations &&
+    !("id" in value && typeof value.id === "string")
+  )
+    shown.add(UNNAMED_IMAGE);
+  for (const child of Object.values(value)) collectShownImages(child, shown);
+}
+
+function showsImage(query: Query, ids: readonly string[] | null) {
+  if (ids === null) return true;
+  const { data } = query.state;
+  if (!data || typeof data !== "object") return false;
+  let shown = shownImages.get(data);
+  if (!shown) {
+    shown = new Set<string>();
+    collectShownImages(data, shown);
+    shownImages.set(data, shown);
+  }
+  return ids.some((id) => shown.has(id));
+}
+
+const IMAGE_WORK_ENTITIES = new Set(["image", "imageJob", "run", "device"]);
+
+/** Reads of other records: image work reaches them only through what they show. */
+function readsOtherRecords(query: Query) {
+  const operation = query.meta?.operation ?? "";
+  if (operation === "entityMedia.displayImages") return true;
+  if (!operation.startsWith("entity.")) return false;
+  const input = entityInput.safeParse(operationQueryInput(query));
+  const entity = query.meta?.entity ?? (input.success && input.data.entity);
+  return Boolean(entity) && !IMAGE_WORK_ENTITIES.has(String(entity));
+}
+
+/**
+ * `now` rereads at once; `soon` joins the next bounded pass over image work;
+ * `landing` asks again once the read in flight lands, which may bring the image.
+ */
+export type ChangeUrgency = "now" | "soon" | "landing";
+
+function whenShown(
+  query: Query,
+  ids: readonly string[] | null | undefined,
+): ChangeUrgency | undefined {
+  if (ids === undefined) return undefined;
+  if (showsImage(query, ids)) return "now";
+  return query.state.fetchStatus === "fetching" ? "landing" : undefined;
+}
+
+const unionIds = (
+  ...sets: readonly (readonly string[] | null | undefined)[]
+): string[] | null =>
+  sets.includes(null) ? null : [...new Set(sets.flatMap((ids) => ids ?? []))];
+
+/**
+ * Image work announces far more often than anything else, so it is split:
+ * what shows the image rereads now, other records' reads stay quiet, and
+ * everything else that can depend on it (jobs, Runs, counts, graphs) goes
+ * `soon`. An unrecognized read falls to `soon`, never to nothing.
+ */
+export function databaseChangeUrgency(
+  changes: DatabaseChanges,
+): (query: Query) => ChangeUrgency | undefined {
+  const { imageJob, imageStatus, imagePicture, ...ordinary } = changes;
+  const matchesOrdinary = Object.keys(ordinary).length
+    ? matchesRecordChanges(ordinary)
+    : () => false;
+  if (
+    imageJob === undefined &&
+    imageStatus === undefined &&
+    imagePicture === undefined
+  )
+    return (query) => (matchesOrdinary(query) ? "now" : undefined);
+  const pictures = imagePicture && [...imagePicture, UNNAMED_IMAGE];
+  const images = unionIds(imageStatus, pictures);
+  // A job's own identity is authoritative over the categories beside it.
+  const matchesJob = matchesRecordChanges({
+    ...ordinary,
+    ...(imageJob === undefined ? {} : { imageJob }),
+  });
+  // Another job on the same image can change the picture this job's page shows.
+  const sourcePicture = (query: Query) =>
+    query.meta?.operation === "entity.detail"
+      ? whenShown(query, pictures)
+      : undefined;
+  const dependsOnImageWork = matchesRecordChanges({
+    relatedData: null,
+    image: images,
+    ...(imageJob === undefined ? {} : { imageJob }),
+  });
+  return (query) => {
+    const record = queryRecord(query);
+    if (record?.type === "imageJob" && imageJob !== undefined)
+      return matchesJob(query) ? "now" : sourcePicture(query);
+    if (matchesOrdinary(query)) return "now";
+    if (record?.type === "image")
+      return images === null || images.includes(record.shortcode)
+        ? "now"
+        : undefined;
+    if (record?.type === "imageJob") return sourcePicture(query);
+    if (!dependsOnImageWork(query)) return undefined;
+    if (readsOtherRecords(query))
+      // Lists show only pictures; a record's own page can also show the analysis.
+      return whenShown(query, record ? images : pictures);
+    const isList = query.meta?.operation?.startsWith("entity.");
+    const shown = isList ? pictures : images;
+    return shown && showsImage(query, shown) ? "now" : "soon";
+  };
+}
+
+export const matchesDatabaseChanges = (changes: DatabaseChanges) => {
+  const urgency = databaseChangeUrgency(changes);
+  return (query: Query) => urgency(query) !== undefined;
+};
 
 export const invalidateDatabaseChanges = (
   client: QueryClient,

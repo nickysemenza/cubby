@@ -1,7 +1,8 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver, type Query } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { MUTATION_ORIGIN_HEADER } from "~/lib/doorbell";
+import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
+import { MUTATION_ORIGIN_HEADER, type DatabaseChanges } from "~/lib/doorbell";
 import {
   badgeFreshReadAfter,
   noteBadgeRead,
@@ -12,6 +13,7 @@ import { entityRipple } from "./cache-tags";
 import { subscribeDatabaseChanges } from "./database-changes";
 import { beginLocalWrite, claimLocalWrite } from "./mutation-origin";
 import {
+  databaseChangeUrgency,
   invalidateDatabaseChanges,
   matchesDatabaseChanges,
 } from "./operation-cache";
@@ -22,13 +24,41 @@ function cached(
   operation: string,
   input: unknown,
   tags: OperationCacheTag[],
+  options?: { data?: unknown; entity?: string; infinite?: boolean },
 ) {
-  const queryKey = ["operation", operation, { input }];
-  client.setQueryDefaults(queryKey, { meta: { operation, cacheTags: tags } });
-  client.setQueryData(queryKey, { retained: true });
+  const queryKey = options?.infinite
+    ? ["operation", operation, "infinite", { input }]
+    : ["operation", operation, { input }];
+  client.setQueryDefaults(queryKey, {
+    meta: {
+      operation,
+      ...(options?.entity ? { entity: options.entity } : {}),
+      cacheTags: tags,
+    },
+  });
+  client.setQueryData(queryKey, options?.data ?? { retained: true });
   const query = client.getQueryCache().find({ queryKey });
   if (!query) throw new Error("Missing synthetic query");
   return query;
+}
+
+function observeCached<T>(
+  client: QueryClient,
+  operation: string,
+  input: unknown,
+  tags: OperationCacheTag[],
+  data: T,
+  options?: { entity?: string; infinite?: boolean },
+) {
+  const query = cached(client, operation, input, tags, { ...options, data });
+  const read = vi.fn(async () => data);
+  const observer = new QueryObserver(client, {
+    queryKey: query.queryKey,
+    staleTime: Infinity,
+    queryFn: read,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  return { query, read, unsubscribe };
 }
 
 const initial = crypto.randomUUID();
@@ -194,7 +224,7 @@ describe("household change invalidation", () => {
     client.clear();
   });
 
-  it("refreshes at the leading edge, at most every five seconds, and once after the final ring", async () => {
+  it("keeps one reread in flight and produces one trailing read for rings arriving meanwhile", async () => {
     vi.useFakeTimers();
     stubBrowser("visible");
     const client = new QueryClient();
@@ -210,13 +240,39 @@ describe("household change invalidation", () => {
       { entity: "imageJob", shortcode: "IPR-B4G3" },
       [["imageJob"]],
     );
+    const readsA: PromiseWithResolvers<{ retained: boolean }>[] = [];
+    const readA = vi.fn(() => {
+      const deferred = Promise.withResolvers<{ retained: boolean }>();
+      readsA.push(deferred);
+      return deferred.promise;
+    });
+    const readsB: PromiseWithResolvers<{ retained: boolean }>[] = [];
+    const readB = vi.fn(() => {
+      const deferred = Promise.withResolvers<{ retained: boolean }>();
+      readsB.push(deferred);
+      return deferred.promise;
+    });
+    const obsA = new QueryObserver(client, {
+      queryKey: queryA.queryKey,
+      staleTime: Infinity,
+      queryFn: readA,
+    });
+    const obsB = new QueryObserver(client, {
+      queryKey: queryB.queryKey,
+      staleTime: Infinity,
+      queryFn: readB,
+    });
+    const unsubA = obsA.subscribe(() => undefined);
+    const unsubB = obsB.subscribe(() => undefined);
+
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const stop = subscribeDatabaseChanges(client);
     Socket.current.dispatchEvent(new Event("open"));
     await vi.advanceTimersByTimeAsync(0);
     expect(invalidate).not.toHaveBeenCalled();
-    expect(queryA.state.isInvalidated).toBe(false);
-    expect(queryB.state.isInvalidated).toBe(false);
+    expect(readA).not.toHaveBeenCalled();
+    expect(readB).not.toHaveBeenCalled();
+
     // The socket can beat the receipt. Only the tags reconciled by this
     // mutation are covered; an extra audit category still reaches the tab.
     const audit = cached(client, "auditLog.list", {}, [["auditLog"]]);
@@ -230,57 +286,662 @@ describe("household change invalidation", () => {
     finishWrite?.(receipt);
     claimLocalWrite({ result: { receipt } })?.(entityRipple("imageJob"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(queryA.state.isInvalidated).toBe(false);
+    expect(readA).not.toHaveBeenCalled();
     expect(audit.state.isInvalidated).toBe(true);
     invalidate.mockClear();
+
+    // Reconnect with unknown gap triggers one full resync immediately.
     Socket.current.dispatchEvent(new Event("close"));
     await vi.advanceTimersByTimeAsync(1000);
     Socket.current.dispatchEvent(new Event("open"));
-    // This tab never learned a revision, so the gap is unknown.
     Socket.current.greet(initial);
     await vi.advanceTimersByTimeAsync(0);
     expect(invalidate).toHaveBeenCalledTimes(1);
+    readsA.shift()?.resolve({ retained: true });
+    readsB.shift()?.resolve({ retained: true });
+    await vi.advanceTimersByTimeAsync(0);
+    readA.mockClear();
+    readB.mockClear();
+    invalidate.mockClear();
+
+    // Ring 1 starts immediately (no 5s throttle). Multiple rings arriving while
+    // read #1 is in flight coalesce into exactly one trailing read.
     Socket.current.ring({ imageJob: ["IPR-A3F2"] });
     await vi.advanceTimersByTimeAsync(0);
-    expect(invalidate).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1000);
+    expect(readA).toHaveBeenCalledTimes(1);
+    expect(readB).toHaveBeenCalledTimes(0);
+
     Socket.current.ring({ imageJob: ["IPR-B4G3"] });
-    await vi.advanceTimersByTimeAsync(1000);
     Socket.current.ring({ imageJob: ["IPR-A3F2"] });
-    await vi.advanceTimersByTimeAsync(2999);
-    expect(invalidate).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(invalidate).toHaveBeenCalledTimes(3);
-    const trailing = invalidate.mock.calls[2]?.[0]?.predicate;
-    expect(trailing?.(queryA)).toBe(true);
-    expect(trailing?.(queryB)).toBe(true);
-    await vi.advanceTimersByTimeAsync(1000);
     Socket.current.ring({ imageJob: ["IPR-B4G3"] });
-    await vi.advanceTimersByTimeAsync(4000);
-    expect(invalidate).toHaveBeenCalledTimes(4);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(invalidate).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(0);
+    // Still single-flight: no second read started while read #1 is in flight.
+    expect(readA).toHaveBeenCalledTimes(1);
+    expect(readB).toHaveBeenCalledTimes(0);
+
+    readsA.shift()?.resolve({ retained: true });
+    await vi.advanceTimersByTimeAsync(0);
+    // Exactly one trailing pass holding both A and B from all queued rings.
+    expect(readA).toHaveBeenCalledTimes(2);
+    expect(readB).toHaveBeenCalledTimes(1);
+    readsA.shift()?.resolve({ retained: true });
+    readsB.shift()?.resolve({ retained: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readA).toHaveBeenCalledTimes(2);
+    expect(readB).toHaveBeenCalledTimes(1);
+
+    // Next ring starts immediately once idle (no 5s cooldown).
+    Socket.current.ring({ imageJob: ["IPR-B4G3"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readB).toHaveBeenCalledTimes(2);
+    readsB.shift()?.resolve({ retained: true });
+    await vi.advanceTimersByTimeAsync(0);
+
     // A committed change whose notification was lost is recovered on use;
     // an idle tab makes no requests even after the recovery age expires.
+    invalidate.mockClear();
     await vi.advanceTimersByTimeAsync(60_000);
     window.dispatchEvent(new Event("pointerdown"));
     await vi.advanceTimersByTimeAsync(240_000);
-    expect(invalidate).toHaveBeenCalledTimes(4);
+    expect(invalidate).not.toHaveBeenCalled();
     window.dispatchEvent(new Event("pointerdown"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(invalidate).toHaveBeenCalledTimes(5);
-    expect(queryA.state.isInvalidated).toBe(true);
-    expect(queryB.state.isInvalidated).toBe(true);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    readsA.shift()?.resolve({ retained: true });
+    readsB.shift()?.resolve({ retained: true });
+    await vi.advanceTimersByTimeAsync(0);
     window.dispatchEvent(new Event("keydown"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(invalidate).toHaveBeenCalledTimes(5);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    // Stopping the subscription prevents any trailing pass from running.
     Socket.current.ring({ imageJob: ["IPR-A3F2"] });
     await vi.advanceTimersByTimeAsync(0);
-    expect(invalidate).toHaveBeenCalledTimes(6);
+    expect(readA).toHaveBeenCalledTimes(4);
     Socket.current.ring({ imageJob: ["IPR-B4G3"] });
     stop();
+    readsA.shift()?.resolve({ retained: true });
     await vi.advanceTimersByTimeAsync(5000);
-    expect(invalidate).toHaveBeenCalledTimes(6);
+    expect(readB).toHaveBeenCalledTimes(3);
+    unsubA();
+    unsubB();
+    client.clear();
+  });
+
+  it("keeps other lists and badges quiet on describe completions and claims", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const productList = observeCached(
+      client,
+      "entity.list",
+      { entity: "product" },
+      [["entity", "list"], ["product"]],
+      {
+        data: [
+          {
+            id: "PRD-A3F2",
+            displayCover: {
+              image: { id: "IMG-A3F2", url: "https://example.test/a.jpg" },
+              count: 1,
+            },
+          },
+        ],
+      },
+      { entity: "product" },
+    );
+    const imageList = observeCached(
+      client,
+      "entity.list",
+      { entity: "image" },
+      [["entity", "list"], ["image"]],
+      { data: [{ id: "IMG-A3F2", filename: "a.jpg" }] },
+      { entity: "image" },
+    );
+    const dashboard = observeCached(
+      client,
+      "dashboard.counts",
+      undefined,
+      [["dashboard"]],
+      { product: 1 },
+    );
+    const needsYou = observeCached(
+      client,
+      "machinery.needsYou",
+      { summary: true },
+      [...ENTITY_ROOT_TAGS],
+      { alertCount: 0 },
+    );
+    const displayMedia = observeCached(
+      client,
+      "entityMedia.displayImages",
+      { refs: [{ entity: "product", id: "PRD-A3F2" }] },
+      [["relatedData"], ...ENTITY_ROOT_TAGS],
+      { "product:PRD-A3F2": { url: "https://example.test/a.jpg" } },
+    );
+    const statusA = observeCached(
+      client,
+      "imageProcessing.status",
+      { id: "IMG-A3F2" },
+      [["image"]],
+      { id: "IMG-A3F2" },
+    );
+    const statusB = observeCached(
+      client,
+      "imageProcessing.status",
+      { id: "IMG-B4G3" },
+      [["image"]],
+      { id: "IMG-B4G3" },
+    );
+    const analysesA = observeCached(
+      client,
+      "imageProcessing.analyses",
+      { id: "IMG-A3F2", limit: 20 },
+      [["image"]],
+      { pages: [{ items: [] }], pageParams: [null] },
+      { infinite: true },
+    );
+    const imageDetailA = observeCached(
+      client,
+      "entity.detail",
+      { entity: "image", shortcode: "IMG-A3F2" },
+      [["entity", "detail"], ["image"]],
+      { id: "IMG-A3F2" },
+      { entity: "image" },
+    );
+    const imageDetailB = observeCached(
+      client,
+      "entity.detail",
+      { entity: "image", shortcode: "IMG-B4G3" },
+      [["entity", "detail"], ["image"]],
+      { id: "IMG-B4G3" },
+      { entity: "image" },
+    );
+    const operatorReportA = observeCached(
+      client,
+      "entityReport.get",
+      { slot: "image.operator", scope: { kind: "record", id: "IMG-A3F2" } },
+      [["image"]],
+      { blocks: [] },
+    );
+    const photoRunMatch = observeCached(
+      client,
+      "photoImport.review",
+      { runId: "RUN-A3F2" },
+      [["run"]],
+      { images: [{ id: "IMG-A3F2" }] },
+    );
+    const photoRunOther = observeCached(
+      client,
+      "photoImport.review",
+      { runId: "RUN-B4G3" },
+      [["run"]],
+      { images: [{ id: "IMG-B4G3" }] },
+    );
+    const jobDetailA = observeCached(
+      client,
+      "entity.detail",
+      { entity: "imageJob", shortcode: "IPR-A3F2" },
+      [["entity", "detail"], ["imageJob"]],
+      { id: "IPR-A3F2" },
+      { entity: "imageJob" },
+    );
+
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    vi.setSystemTime(Math.max(Date.now(), badgeFreshReadAfter()) + 1_000);
+    const badgeBefore = badgeFreshReadAfter();
+
+    // Claim or describe completion rings imageJob + imageStatus only.
+    Socket.current.ring({
+      imageJob: ["IPR-A3F2"],
+      imageStatus: ["IMG-A3F2"],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(badgeFreshReadAfter()).toBe(badgeBefore);
+    expect(productList.read).not.toHaveBeenCalled();
+    expect(displayMedia.read).not.toHaveBeenCalled();
+    expect(statusB.read).not.toHaveBeenCalled();
+    expect(imageDetailB.read).not.toHaveBeenCalled();
+
+    expect(statusA.read).toHaveBeenCalledTimes(1);
+    expect(analysesA.read).toHaveBeenCalledTimes(1);
+    expect(imageDetailA.read).toHaveBeenCalledTimes(1);
+    expect(operatorReportA.read).toHaveBeenCalledTimes(1);
+    expect(photoRunMatch.read).toHaveBeenCalledTimes(1);
+    expect(jobDetailA.read).toHaveBeenCalledTimes(1);
+
+    stop();
+    for (const sub of [
+      productList,
+      imageList,
+      dashboard,
+      needsYou,
+      displayMedia,
+      statusA,
+      statusB,
+      analysesA,
+      imageDetailA,
+      imageDetailB,
+      operatorReportA,
+      photoRunMatch,
+      photoRunOther,
+      jobDetailA,
+    ])
+      sub.unsubscribe();
+    client.clear();
+  });
+
+  it("refetches active lists showing a completed cutout, skips unrelated lists, and marks inactive ones stale", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const listWithCover = observeCached(
+      client,
+      "entity.list",
+      { entity: "product", page: 1 },
+      [["entity", "list"], ["product"]],
+      {
+        data: [
+          {
+            id: "PRD-A3F2",
+            displayCover: {
+              image: { id: "IMG-A3F2", url: "https://example.test/a.jpg" },
+              count: 1,
+            },
+          },
+        ],
+      },
+      { entity: "product" },
+    );
+    const listWithoutImage = observeCached(
+      client,
+      "entity.list",
+      { entity: "product", page: 2 },
+      [["entity", "list"], ["product"]],
+      {
+        data: [
+          {
+            id: "PRD-B4G3",
+            fields: {
+              displayImages: {
+                value: [{ id: "IMG-B4G3", url: "https://example.test/b.jpg" }],
+              },
+            },
+          },
+        ],
+      },
+      { entity: "product" },
+    );
+    const productDetailWithImage = observeCached(
+      client,
+      "entity.detail",
+      { entity: "product", shortcode: "PRD-A3F2" },
+      [["entity", "detail"], ["product"]],
+      {
+        id: "PRD-A3F2",
+        fields: {
+          displayImages: {
+            value: [{ id: "IMG-A3F2", url: "https://example.test/a.jpg" }],
+          },
+        },
+      },
+      { entity: "product" },
+    );
+    const inactiveWithImage = observeCached(
+      client,
+      "entity.list",
+      { entity: "inventory", page: 1 },
+      [["entity", "list"], ["inventory"]],
+      {
+        data: [
+          {
+            id: "INV-A3F2",
+            displayImages: [
+              { id: "IMG-A3F2", url: "https://example.test/a.jpg" },
+            ],
+          },
+        ],
+      },
+      { entity: "inventory" },
+    );
+    // Unmount observer so the inventory list is cached but inactive.
+    inactiveWithImage.unsubscribe();
+    const dashboard = observeCached(
+      client,
+      "dashboard.counts",
+      undefined,
+      [["dashboard"]],
+      { product: 2 },
+    );
+
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    vi.setSystemTime(Math.max(Date.now(), badgeFreshReadAfter()) + 1_000);
+    const badgeBefore = badgeFreshReadAfter();
+
+    Socket.current.ring({
+      imageJob: ["IPR-A3F2"],
+      imageStatus: ["IMG-A3F2"],
+      imagePicture: ["IMG-A3F2"],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(badgeFreshReadAfter()).toBe(badgeBefore);
+    expect(listWithCover.read).toHaveBeenCalledTimes(1);
+    expect(productDetailWithImage.read).toHaveBeenCalledTimes(1);
+    expect(listWithoutImage.read).not.toHaveBeenCalled();
+    // Inactive query showing the image is marked stale without fetching.
+    expect(inactiveWithImage.query.state.isInvalidated).toBe(true);
+    expect(inactiveWithImage.read).not.toHaveBeenCalled();
+
+    stop();
+    listWithCover.unsubscribe();
+    listWithoutImage.unsubscribe();
+    productDetailWithImage.unsubscribe();
+    dashboard.unsubscribe();
+    client.clear();
+  });
+
+  it("rereads thumbnails that name no image when any picture changes", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const url = "https://example.test/a.jpg";
+    const thumbnails = observeCached(
+      client,
+      "entityMedia.displayImages",
+      { refs: [{ entity: "product", id: "PRD-A3F2" }] },
+      [["relatedData"], ...ENTITY_ROOT_TAGS],
+      {
+        "product:PRD-A3F2": {
+          url,
+          representations: {
+            original: url,
+            transparent: null,
+            preferred: url,
+            preferredKind: "original",
+          },
+        },
+      },
+    );
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    Socket.current.ring({ imageStatus: ["IMG-A3F2"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(thumbnails.read).not.toHaveBeenCalled();
+    Socket.current.ring({ imagePicture: ["IMG-A3F2"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(thumbnails.read).toHaveBeenCalledTimes(1);
+
+    stop();
+    thumbnails.unsubscribe();
+    client.clear();
+  });
+
+  it("rereads work views at once, then at most every five seconds, without losing the last ring", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const jobs = observeCached(
+      client,
+      "entity.list",
+      { entity: "imageJob" },
+      [["entity", "list"], ["imageJob"]],
+      { data: [] },
+      { entity: "imageJob" },
+    );
+    const work = observeCached(
+      client,
+      "machinery.backgroundWork",
+      {},
+      [...ENTITY_ROOT_TAGS],
+      { groups: [] },
+    );
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    const ring = (n: number) =>
+      Socket.current.ring({
+        imageJob: [`IPR-00${n + 20}`],
+        imageStatus: [`IMG-00${n + 20}`],
+      });
+    // Rings that never go quiet still reach both views on a fixed bound.
+    for (let n = 0; n < 11; n += 1) {
+      ring(n);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(jobs.read).toHaveBeenCalledTimes(3);
+    expect(work.read).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(jobs.read).toHaveBeenCalledTimes(4);
+
+    // A read already in flight when the ring lands may be too old, so it rereads.
+    ring(12);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(jobs.read).toHaveBeenCalledTimes(5);
+    void client.refetchQueries({ queryKey: jobs.query.queryKey });
+    ring(13);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(jobs.read).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(jobs.read).toHaveBeenCalledTimes(7);
+
+    // An ordinary write never waits for the image queue.
+    ring(14);
+    Socket.current.ring({ run: null });
+    const before = work.read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.read.mock.calls.length).toBeGreaterThan(before);
+
+    stop();
+    jobs.unsubscribe();
+    work.unsubscribe();
+    client.clear();
+  });
+
+  it("keeps every reader of image work reachable while other lists stay quiet", () => {
+    const client = new QueryClient();
+    const roots = [...ENTITY_ROOT_TAGS];
+    const work = { imageJob: ["IPR-A3F2"], imageStatus: ["IMG-A3F2"] };
+    const picture = { ...work, imagePicture: ["IMG-A3F2"] };
+    const read = (
+      operation: string,
+      input: unknown,
+      tags: OperationCacheTag[],
+      data: unknown = { data: [] },
+    ) => cached(client, operation, input, tags, { data });
+    const urgency = (changes: DatabaseChanges, query: Query) =>
+      databaseChangeUrgency(changes)(query);
+
+    // Membership and counts can change without the image being on screen yet.
+    for (const query of [
+      read("entity.list", { entity: "image" }, [["image"]]),
+      read("entity.list", { entity: "run" }, roots),
+      read("machinery.backgroundWork", {}, roots),
+      read("dashboard.counts", {}, [["dashboard"]]),
+      read(
+        "entityGraph.connectedRecordsPreview",
+        { source: { entityKind: "device", entityId: "DEV-A3F2" } },
+        [["relatedData"], ...roots],
+      ),
+    ])
+      expect(urgency(work, query)).toBe("soon");
+
+    // A label report names the image it describes.
+    const labels = read(
+      "entityReport.get",
+      { slot: "product.labels", scope: { kind: "record", id: "PRD-A3F2" } },
+      [["product"]],
+      { rows: [{ image: { id: "IMG-A3F2" } }] },
+    );
+    expect(urgency(work, labels)).toBe("now");
+
+    const products = read("entity.list", { entity: "product" }, [["product"]]);
+    expect(urgency(work, products)).toBeUndefined();
+    expect(urgency(picture, products)).toBeUndefined();
+    // A refetch that started before the cutout may land with the old picture.
+    products.setState({ fetchStatus: "fetching" });
+    expect(urgency(picture, products)).toBe("landing");
+    expect(urgency(work, products)).toBeUndefined();
+    client.clear();
+  });
+
+  it("rereads a read in flight only when it lands with the changed image", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const { query, read, unsubscribe } = observeCached<unknown>(
+      client,
+      "entity.list",
+      { entity: "product" },
+      [["product"]],
+      { data: [] },
+      { entity: "product" },
+    );
+    const reads: PromiseWithResolvers<unknown>[] = [];
+    read.mockImplementation(() => {
+      const next = Promise.withResolvers<unknown>();
+      reads.push(next);
+      return next.promise;
+    });
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    const land = async (ids: string[]) => {
+      reads.shift()?.resolve({ data: ids.map((id) => ({ image: { id } })) });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    Socket.current.ring({ product: null });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const id of ["IMG-B4G3", "IMG-C5H4"])
+      Socket.current.ring({ imagePicture: [id] });
+    await vi.advanceTimersByTimeAsync(0);
+    await land(["IMG-A3F2"]);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    Socket.current.ring({ product: null });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let ring = 0; ring < 3; ring += 1)
+      Socket.current.ring({ imagePicture: ["IMG-D6J5"] });
+    await vi.advanceTimersByTimeAsync(0);
+    await land(["IMG-D6J5"]);
+    expect(read).toHaveBeenCalledTimes(3);
+    await land(["IMG-D6J5"]);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(query.state.fetchStatus).toBe("idle");
+
+    stop();
+    unsubscribe();
+    client.clear();
+  });
+
+  it("drops a delayed reread that an immediate one already covers", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const images = observeCached(
+      client,
+      "entity.list",
+      { entity: "image" },
+      [["image"]],
+      { data: [{ id: "IMG-A3F2" }] },
+      { entity: "image" },
+    );
+    const siblingJob = observeCached(
+      client,
+      "entity.detail",
+      { entity: "imageJob", shortcode: "IPR-B4G3" },
+      [["imageJob"]],
+      { image: { id: "IMG-A3F2" } },
+    );
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    Socket.current.ring({ imageStatus: ["IMG-B4G3"] });
+    await vi.advanceTimersByTimeAsync(0);
+    Socket.current.ring({ imageStatus: ["IMG-B4G3"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(images.read).toHaveBeenCalledTimes(1);
+    expect(siblingJob.read).not.toHaveBeenCalled();
+    Socket.current.ring({
+      imageJob: ["IPR-A3F2"],
+      imagePicture: ["IMG-A3F2"],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(images.read).toHaveBeenCalledTimes(2);
+    // Another job's cutout changed the picture this job's page shows.
+    expect(siblingJob.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(images.read).toHaveBeenCalledTimes(2);
+
+    stop();
+    images.unsubscribe();
+    siblingJob.unsubscribe();
+    client.clear();
+  });
+
+  it("preserves ordinary refetches and badge resets on mixed rings and null overflows", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const productList = observeCached(
+      client,
+      "entity.list",
+      { entity: "product" },
+      [["entity", "list"], ["product"]],
+      { data: [{ id: "PRD-A3F2", displayImages: [] }] },
+      { entity: "product" },
+    );
+    const statusA = observeCached(
+      client,
+      "imageProcessing.status",
+      { id: "IMG-A3F2" },
+      [["image"]],
+      { id: "IMG-A3F2" },
+    );
+    const dashboard = observeCached(
+      client,
+      "dashboard.counts",
+      undefined,
+      [["dashboard"]],
+      { product: 1 },
+    );
+
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    vi.setSystemTime(Math.max(Date.now(), badgeFreshReadAfter()) + 1_000);
+    const badgeBefore = badgeFreshReadAfter();
+
+    // Mixed ring carrying both ordinary and processing categories.
+    Socket.current.ring({
+      product: ["PRD-A3F2"],
+      imageStatus: ["IMG-A3F2"],
+      imageJob: ["IPR-A3F2"],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(badgeFreshReadAfter()).toBeGreaterThan(badgeBefore);
+    expect(productList.read).toHaveBeenCalledTimes(1);
+    expect(statusA.read).toHaveBeenCalledTimes(1);
+    expect(dashboard.read).toHaveBeenCalledTimes(1);
+
+    // Null overflow on imageStatus still skips unrelated lists.
+    productList.read.mockClear();
+    statusA.read.mockClear();
+    Socket.current.ring({ imageStatus: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(productList.read).not.toHaveBeenCalled();
+    expect(statusA.read).toHaveBeenCalledTimes(1);
+
+    // Null overflow on imagePicture rereads active image-bearing lists.
+    Socket.current.ring({ imagePicture: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(productList.read).toHaveBeenCalledTimes(1);
+    expect(statusA.read).toHaveBeenCalledTimes(2);
+
+    stop();
+    productList.unsubscribe();
+    statusA.unsubscribe();
+    dashboard.unsubscribe();
     client.clear();
   });
 
