@@ -91,6 +91,7 @@ export function Overlay({
   size = "sm",
   placement = "dialog",
   finalFocus,
+  keepMounted,
   trigger,
   primary,
   pending = false,
@@ -111,6 +112,8 @@ export function Overlay({
   size?: ComponentProps<typeof DialogContent>["size"];
   placement?: "dialog" | "panel";
   finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
+  /** Retain dialog contents while temporarily showing another surface. */
+  keepMounted?: boolean;
   trigger?: ReactNode;
   primary?: OverlayAction;
   /** Whole-body writes without a primary button also block user dismissal. */
@@ -157,7 +160,7 @@ export function Overlay({
     }
   };
   const phoneActions = isMobile && primary != null;
-  const isDesktopDialog = !isMobile && placement === "dialog";
+  const sheet = size !== "viewport" && (isMobile || placement === "panel");
   const submitLabel = busy
     ? (primary?.pendingLabel ?? "Saving…")
     : primary?.label;
@@ -167,8 +170,7 @@ export function Overlay({
     onClick: primary?.form ? undefined : run,
     disabled: submitDisabled,
   };
-  const Content =
-    isMobile || placement === "panel" ? SheetContent : DialogContent;
+  const Content = sheet ? SheetContent : DialogContent;
   return (
     <Dialog
       open={open}
@@ -180,9 +182,9 @@ export function Overlay({
     >
       {trigger}
       <Content
-        {...(isMobile || placement === "panel"
+        {...(sheet
           ? { side: isMobile ? ("bottom" as const) : ("right" as const) }
-          : { size })}
+          : { size, keepMounted, instant: size === "viewport" })}
         finalFocus={finalFocus}
         data-theme={theme}
         showCloseButton={!phoneActions}
@@ -212,7 +214,7 @@ export function Overlay({
           <header
             className={cn(
               "shrink-0 space-y-1 border-b border-hairline-soft py-3 pr-16 pl-4",
-              isDesktopDialog && "rounded-t-sheet",
+              !sheet && "rounded-t-sheet",
             )}
           >
             <DialogTitle>{title}</DialogTitle>
@@ -256,7 +258,7 @@ export function Overlay({
             data-slot="overlay-actions"
             className={cn(
               "flex shrink-0 items-center justify-end gap-2 border-t border-hairline-soft px-4 py-2",
-              isDesktopDialog && !footer && "rounded-b-sheet",
+              !sheet && !footer && "rounded-b-sheet",
             )}
           >
             <Button

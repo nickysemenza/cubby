@@ -4,6 +4,7 @@ import { authClient } from "~/lib/auth-client";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { SettingsIcon } from "~/ui/icons/settings.gen";
 import { SignOutIcon } from "~/ui/icons/sign-out.gen";
+import { SystemIcon } from "~/ui/icons/system.gen";
 import { Description } from "~/ui/primitives/description";
 import {
   DropdownMenu,
@@ -18,7 +19,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 
 /** The account trigger's footprint until the session and menu load. */
 export function AccountPlaceholder() {
-  return <Skeleton className="size-10 rounded-full md:size-7" />;
+  return <Skeleton className="size-11 rounded-full md:size-7" />;
 }
 
 type AvatarToneResolver = (user: {
@@ -59,7 +60,7 @@ export function UserAvatarMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="flex size-10 items-center justify-center rounded-control border border-border bg-sheet transition-colors outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:size-7"
+        className="flex size-11 items-center justify-center rounded-control border-border transition-colors outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:size-7 md:border md:bg-sheet"
         aria-label="Account menu"
       >
         <PersonAvatar
@@ -90,6 +91,10 @@ export function UserAvatarMenu({
               <span>Settings</span>
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem render={<Link to="/system/pipelines" />}>
+            <SystemIcon />
+            <span>System tools</span>
+          </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={onSignOut} variant="destructive">

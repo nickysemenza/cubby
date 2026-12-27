@@ -1,5 +1,6 @@
 import { backgroundWork } from "@cubby/schemas/background-work";
 import {
+  needsYouDomainSchema,
   needsYouListResponseSchema,
   needsYouUrgencySchema,
 } from "@cubby/schemas/needs-you";
@@ -86,13 +87,14 @@ export const machineryContract = defineContract(
       native: true,
       exposure: "capability",
       description:
-        "Open Needs you questions in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), and world anomalies. Pass questionId for one open, visible question. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount always count every open question. Pass urgency to read one band. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
+        "Open Needs you questions, shared or the signed-in member's own (shared only without a linked member), in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), and world anomalies. Pass questionId for one open, visible question. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount count every open question in both bands. Pass urgency to read one band. Pass domain to read only questions whose primary record belongs to it; it narrows every count, group and page, with or without clusterKey. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
         questionId: z.uuid().optional(),
         clusterKey: z.string().min(1).optional(),
         urgency: needsYouUrgencySchema.optional(),
+        domain: needsYouDomainSchema.optional(),
         summary: z.literal(true).optional(),
       }),
       output: needsYouListResponseSchema,
@@ -101,7 +103,7 @@ export const machineryContract = defineContract(
     decide: mutation({
       native: true,
       description:
-        "Answer one open Needs you question with one of its offered action ids. A question with parts takes one id for each part in actionIds, and saves all of them or none. Records the member decision and an AuditLog entry, then closes the question.",
+        "Answer one open Needs you question, shared or the member's own, with one of its offered action ids. A question with parts takes one id for each part in actionIds, and saves all of them or none. Records the member decision and an AuditLog entry, then closes the question. Other questions in its cluster are not answered.",
       input: z.strictObject({
         questionId: z.uuid(),
         actionId: z.string().min(1),
@@ -122,11 +124,12 @@ export const machineryContract = defineContract(
     decideCluster: mutation({
       native: true,
       description:
-        "Answer open questions in one Needs you cluster with the same action id: the selected questionIds, or the oldest 100 open questions when omitted. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges stay per card. With saveAsStandingRule, a classification answer also saves the matching active standing rule (RUL-…) in the same transaction, optionally named by ruleLabel.",
+        "Answer the selected questionIds of one Needs you cluster with the same action id. Each must be open, visible to the member, in the cluster (and in domain, when given) and offer that exact action id; the rest are left unchanged and counted in skipped. Refuses when none qualifies. remaining counts the open questions left in the cluster in the same scope. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges stay per card. With saveAsStandingRule, a classification answer also saves the matching active standing rule (RUL-…) in the same transaction, optionally named by ruleLabel.",
       input: z.strictObject({
         clusterKey: z.string().min(1),
         actionId: z.string().min(1),
-        questionIds: z.array(z.uuid()).min(1).max(100).optional(),
+        questionIds: z.array(z.uuid()).min(1).max(100),
+        domain: needsYouDomainSchema.optional(),
         saveAsStandingRule: z.boolean().optional(),
         ruleLabel: z.string().min(1).max(200).optional(),
       }),

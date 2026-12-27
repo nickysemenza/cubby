@@ -28,7 +28,7 @@ export function HandledRoutePage() {
 const workRoute = getRouteApi("/_authenticated/work/");
 
 export function WorkRoutePage() {
-  const { from, cluster, question, tab, piRecord, piRun } =
+  const { from, cluster, question, tab, domain, piRecord, piRun, focus } =
     workRoute.useSearch();
   const navigate = workRoute.useNavigate();
   return (
@@ -40,7 +40,11 @@ export function WorkRoutePage() {
     >
       {question || cluster ? (
         <>
-          <Link to="/work" search={{}} className="text-link hover:underline">
+          <Link
+            to="/work"
+            search={domain ? { domain } : {}}
+            className="text-link hover:underline"
+          >
             Back to Needs you
           </Link>
           {question ? (
@@ -48,23 +52,54 @@ export function WorkRoutePage() {
               key={question}
               question={question}
               cluster={cluster}
+              domain={domain}
             />
           ) : (
-            cluster && <ClusterRecords key={cluster} cluster={cluster} />
+            cluster && (
+              <ClusterRecords
+                key={`${cluster}:${domain ?? "all"}`}
+                cluster={cluster}
+                domain={domain}
+              />
+            )
           )}
         </>
       ) : (
         <WorkPage
           piRecord={piRecord}
           piRun={piRun}
+          domain={domain}
+          setDomain={(next) =>
+            void navigate({
+              search: (previous) => ({
+                ...previous,
+                domain: next,
+                cluster: undefined,
+                question: undefined,
+              }),
+            })
+          }
           onStarted={(run) =>
             void navigate({ search: { piRun: runShortcode.parse(run) } })
           }
           fromRetiredJobs={from === "jobs"}
+          focus={focus}
+          onFocusChange={(next) =>
+            void navigate({
+              replace: true,
+              search: (previous) => ({
+                ...previous,
+                focus: next ?? undefined,
+              }),
+            })
+          }
           tab={tab ?? "decide"}
           setTab={(next) =>
             void navigate({
-              search: { tab: next === "decide" ? undefined : next },
+              search: {
+                tab: next === "decide" ? undefined : next,
+                ...(next === "decide" && domain ? { domain } : {}),
+              },
             })
           }
         />

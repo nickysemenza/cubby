@@ -114,6 +114,134 @@ describe("garden schedule", () => {
     expect(rows[1]?.segments[0]?.variant).toBe("milestone");
     expect(rows[3]?.segments[0]?.variant).toBe("reference");
   });
+
+  it("keeps multi-year plantings visible in straddled years and separates planned transplants from recorded milestones", () => {
+    const overwintered = fromPartial<PlantingOut>({
+      fields: {
+        expectedHarvest: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvest,
+          null,
+        ),
+        status: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          "growing",
+        ),
+        expectedHarvestStart: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
+            "expectedHarvestStart"
+          ],
+          null,
+        ),
+      },
+      id: testShortcode("planting", "overwinter"),
+      displayName: "Example garlic",
+      locationId: testShortcode("location", "bed"),
+      locationName: "Example bed",
+      plannedWindow: null,
+      season: { start: "2025-10-15", end: "2027-06-01" },
+      plannedTransplantOn: null,
+      transplantedOn: null,
+    });
+    const plannedCommitment = fromPartial<PlantingOut>({
+      fields: {
+        expectedHarvest: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvest,
+          null,
+        ),
+        status: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          "planned",
+        ),
+        expectedHarvestStart: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
+            "expectedHarvestStart"
+          ],
+          null,
+        ),
+      },
+      id: testShortcode("planting", "planned-tx"),
+      displayName: "Example pepper",
+      locationId: testShortcode("location", "bed"),
+      locationName: "Example bed",
+      plannedWindow: null,
+      season: null,
+      plannedTransplantOn: "2026-04-20",
+      transplantedOn: null,
+    });
+    const finishedLastYear = fromPartial<PlantingOut>({
+      fields: {
+        expectedHarvest: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvest,
+          null,
+        ),
+        status: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          "finished",
+        ),
+        expectedHarvestStart: fieldValueFixture(
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
+            "expectedHarvestStart"
+          ],
+          null,
+        ),
+      },
+      id: testShortcode("planting", "old"),
+      displayName: "Old crop",
+      locationId: testShortcode("location", "bed"),
+      locationName: "Example bed",
+      plannedWindow: null,
+      season: { start: "2025-03-01", end: "2025-09-01" },
+      plannedTransplantOn: null,
+      transplantedOn: null,
+    });
+
+    const transplanted = {
+      ...plannedCommitment,
+      transplantedOn: "2026-04-22",
+    };
+    const current = plantingScheduleRows(
+      [transplanted],
+      2026,
+      undefined,
+      "2026-05-01",
+    );
+    expect(current[1]?.segments.map((segment) => segment.label)).toEqual([
+      "Transplanted · 2026-04-22",
+      "In the ground · since 2026-04-22",
+    ]);
+    expect(current[1]?.segments.at(-1)?.endDate).toBe("2026-05-01");
+    expect(
+      plantingScheduleRows([transplanted], 2027, undefined, "2026-05-01"),
+    ).toEqual([]);
+
+    const rows = plantingScheduleRows(
+      [overwintered, plannedCommitment, finishedLastYear],
+      2026,
+    );
+    expect(rows.map((row) => row.name)).toEqual([
+      "Example bed",
+      "Example garlic",
+      "Example pepper",
+    ]);
+    expect(
+      rows[1]?.segments.some(
+        (segment) =>
+          segment.variant === "range" &&
+          segment.startDate === "2025-10-15" &&
+          segment.endDate === "2027-06-01",
+      ),
+    ).toBe(true);
+    expect(rows[2]?.segments).toEqual([
+      expect.objectContaining({
+        startDate: "2026-04-20",
+        variant: "reference",
+        label: "Planned transplant · 2026-04-20",
+      }),
+    ]);
+  });
 });
 
 type PlantingOut = DetailRecordOf<"planting">;

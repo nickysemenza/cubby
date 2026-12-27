@@ -31,7 +31,7 @@ import { MARCH_BUCKET, series } from "./plot-readout.fixtures";
 
 const CAT_GROCERY = "CAT-2222" as SpendingCategoryShortcode;
 const VND_MARKET = "VND-2222" as VendorShortcode;
-const VND_CARRIER = "VND-2223" as VendorShortcode;
+const VND_CARRIER = "VEN-2223" as VendorShortcode;
 
 function makeSeries(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
   return series({

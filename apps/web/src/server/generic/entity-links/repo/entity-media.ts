@@ -25,6 +25,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   entityHiddenImage,
+  entityIdentity,
   entityImagePreference,
   imageSubject,
   ledgerParty,
@@ -160,17 +161,27 @@ async function lockCuratedEntityId(
   ref: EntityRef,
 ): Promise<string> {
   const entityId = await resolvePublicEntityId(tx, ref);
-  if (ref.entityKind !== "product") return entityId;
-  const [locked] = await unwrapDb(tx)
-    .select({ id: product.id })
-    .from(product)
-    .where(
-      and(
-        eq(product.id, parseEntityId("product", entityId)),
-        notDeleted(product),
-      ),
-    )
-    .for("update");
+  // Hide and pin use separate tables. Serialize both on the same root
+  // before testing eligibility, even if neither preference exists yet.
+  const [locked] =
+    ref.entityKind !== "product"
+      ? await unwrapDb(tx)
+          .select({ id: entityIdentity.id })
+          .from(entityIdentity)
+          .where(
+            and(eq(entityIdentity.id, entityId), notDeleted(entityIdentity)),
+          )
+          .for("no key update")
+      : await unwrapDb(tx)
+          .select({ id: product.id })
+          .from(product)
+          .where(
+            and(
+              eq(product.id, parseEntityId("product", entityId)),
+              notDeleted(product),
+            ),
+          )
+          .for("update");
   if (!locked) {
     throw createAppError(
       "REFERENCED_RECORD_MISSING",

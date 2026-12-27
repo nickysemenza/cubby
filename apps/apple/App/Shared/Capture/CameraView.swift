@@ -25,6 +25,17 @@ struct CameraView: View {
         // Camera runs in a full-screen cover on iPhone: Undo for its photos shows here.
         .photoCommitToast()
         .navigationTitle(AppSection.capture.title)
+        .toolbar {
+            if let camera {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Photos", systemImage: CubbyIcon.photos.systemName) {
+                        camera.showsLibrary = true
+                    }
+                    .accessibilityHint("Opens your photo library to assign or import photos")
+                    .accessibilityIdentifier("capture.photos")
+                }
+            }
+        }
         .task(id: model.sessionGeneration) {
             loaded = false
             let camera = CameraModel(

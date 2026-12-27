@@ -4,9 +4,20 @@ import type {
   PlotMetricDescriptor,
   PlotMetricId,
   PlotQueryOutput,
+  PlotShipmentRowsInput,
 } from "@cubby/schemas/plot";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { testShortcode } from "@cubby/schemas/testing";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
+
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import {
   ExploreInspector,
@@ -680,6 +691,143 @@ describe("resolveRequestExclusions", () => {
 });
 
 describe("ExploreInspector UI", () => {
+  it("expands a row's records in place without changing its total, one row at a time", async () => {
+    const carriers = ["VND-AAA", "VND-BBB"].map((seed, index) => {
+      const key = testShortcode("vendor", seed);
+      return makeSeries({
+        id: `s0:${key}`,
+        requestId: "s0",
+        metric: "shipment.order_to_delivery_p50_days",
+        label: `Carrier ${index + 1}`,
+        unit: "days",
+        aggregation: "p50",
+        additive: false,
+        breakdownKey: key,
+        breakdownLabel: `Carrier ${index + 1}`,
+        path: [{ dimension: "carrier", key, label: `Carrier ${index + 1}` }],
+        total: 3 + index,
+        drill: null,
+      });
+    });
+    const panel = makePanel("p1", "shipment.order_to_delivery_p50_days", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "shipment.order_to_delivery_p50_days",
+          groupBy: "carrier",
+        },
+      ],
+    });
+    const plotData = makePlotData(carriers);
+    const requests: PlotShipmentRowsInput[] = [];
+    const harness = createBrowserTestHarness();
+    const restoreDispatch = overrideOperationDispatch(
+      async (operationId, input) => {
+        if (operationId !== "plot.shipmentRows")
+          throw new Error(`Unexpected operation: ${operationId}`);
+        const typed = input as PlotShipmentRowsInput;
+        requests.push(typed);
+        return {
+          ok: true,
+          data: {
+            basis: typed.basis,
+            unit: "days",
+            dateFrom: typed.dateFrom,
+            dateTo: typed.dateTo,
+            totalCohort: 0,
+            eligibleCount: 0,
+            excludedCount: 0,
+            legacyTimeBasisCount: 0,
+            p50: null,
+            p90: null,
+            exclusions: [],
+            filteredTotal: 0,
+            page: typed.page,
+            pageSize: typed.pageSize,
+            rows: [],
+          },
+        };
+      },
+    );
+    const onWindowKeyDown = vi.fn();
+    window.addEventListener("keydown", onWindowKeyDown);
+    try {
+      const Wrapper = harness.wrapper;
+      render(
+        <Wrapper>
+          <ExploreInspector
+            view="rows"
+            onViewChange={vi.fn()}
+            panels={[panel]}
+            activePanel={panel}
+            dataByPanelId={new Map([["p1", plotData]])}
+            dateFrom={plotData.dateFrom}
+            dateTo={plotData.dateTo}
+            granularity="month"
+            presets={[]}
+            metricById={PLOT_METRIC_BY_ID}
+            highlight={null}
+            filterPreview={{
+              filter: null,
+              matchingPanelIds: [],
+              unaffectedPanelIds: [],
+              reason: "",
+            }}
+            filters={[]}
+            onApplyHighlightFilter={vi.fn()}
+            onClearHighlight={vi.fn()}
+            onInspectHighlight={vi.fn()}
+            onSelectSeriesRow={vi.fn()}
+          />
+        </Wrapper>,
+      );
+      const toggles = await screen.findAllByRole("button", {
+        name: "Inspect",
+      });
+      const rowText = () =>
+        toggles.map((toggle) => toggle.closest("li > div")!.textContent);
+      const before = rowText();
+
+      fireEvent.click(toggles[0]!);
+      const firstRow = toggles[0]!.closest("li")!;
+      expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true");
+      expect(
+        within(firstRow).getByRole("region", { name: "Selected slice" }),
+      ).toBeTruthy();
+      await waitFor(() =>
+        expect(requests).toEqual([
+          expect.objectContaining({
+            carrier: carriers[0]!.breakdownKey,
+            dateFrom: plotData.dateFrom,
+            dateTo: plotData.dateTo,
+          }),
+        ]),
+      );
+      expect(rowText()).toEqual(before);
+
+      fireEvent.click(toggles[1]!);
+      expect(
+        screen.getAllByRole("region", { name: "Selected slice" }),
+      ).toHaveLength(1);
+      expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
+
+      // Escape closes the records and stays out of the desk's own shortcuts.
+      fireEvent.keyDown(
+        screen.getByRole("region", { name: "Selected slice" }),
+        { key: "Escape" },
+      );
+      expect(
+        screen.queryByRole("region", { name: "Selected slice" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(toggles[1]);
+      expect(onWindowKeyDown).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", onWindowKeyDown);
+      restoreDispatch();
+      harness.dispose();
+    }
+  });
+
   it("renders indexed per-bucket sample count and enables Inspect for timing and Other series", () => {
     const timingSeries = makeSeries({
       id: "timing:carrier-a",
@@ -775,7 +923,6 @@ describe("ExploreInspector UI", () => {
         onClearHighlight={vi.fn()}
         onInspectHighlight={vi.fn()}
         onSelectSeriesRow={vi.fn()}
-        onInspectTarget={vi.fn()}
       />,
     );
 
@@ -893,7 +1040,6 @@ describe("ExploreInspector UI", () => {
         onClearHighlight={vi.fn()}
         onInspectHighlight={vi.fn()}
         onSelectSeriesRow={vi.fn()}
-        onInspectTarget={vi.fn()}
       />,
     );
 
@@ -981,7 +1127,6 @@ describe("ExploreInspector UI", () => {
         onClearHighlight={vi.fn()}
         onInspectHighlight={vi.fn()}
         onSelectSeriesRow={vi.fn()}
-        onInspectTarget={vi.fn()}
       />,
     );
 
@@ -1091,7 +1236,6 @@ describe("ExploreInspector UI", () => {
         onClearHighlight={vi.fn()}
         onInspectHighlight={vi.fn()}
         onSelectSeriesRow={vi.fn()}
-        onInspectTarget={vi.fn()}
       />,
     );
 
@@ -1165,7 +1309,6 @@ describe("ExploreInspector UI", () => {
       onClearHighlight: vi.fn(),
       onInspectHighlight: vi.fn(),
       onSelectSeriesRow: vi.fn(),
-      onInspectTarget: vi.fn(),
     };
 
     // 1. Compatible mounted report: count is (2/2), notice shows report title + will filter.
@@ -1348,7 +1491,6 @@ describe("ExploreInspector UI", () => {
         onClearHighlight={vi.fn()}
         onInspectHighlight={vi.fn()}
         onSelectSeriesRow={vi.fn()}
-        onInspectTarget={vi.fn()}
       />,
     );
 

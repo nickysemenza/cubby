@@ -36,6 +36,7 @@ import {
   type PhotoGroupProposalOrigin,
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
+import { runStatus } from "@cubby/schemas/purchase-import";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
@@ -60,7 +61,7 @@ import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
 import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
 import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
@@ -100,6 +101,7 @@ import {
   type PhotoFactSource,
 } from "~/domains/photo-import/server/repo/run/photo-evidence-recheck";
 import { photoBrandEvidence } from "~/domains/photo-import/server/repo/run/photo-review-evidence";
+import { handOffPausedPhotoRun } from "~/domains/photo-import/server/repo/run/photo-run-handoff";
 import {
   loadPhotoRun as loadRun,
   loadRunImages,
@@ -2033,6 +2035,7 @@ export async function proposePhotoGroups(
       .select({
         dispatchEventId: runTable.dispatchEventId,
         input: runTable.input,
+        status: runTable.status,
       })
       .from(runTable)
       .where(eq(runTable.id, run.id))
@@ -2048,8 +2051,12 @@ export async function proposePhotoGroups(
         locked?.dispatchEventId !== coordinatorGeneration)
     )
       throw new Error(
-        `Photo run ${run.shortcode} was regrouped after new photos arrived; this coordinator generation is no longer active`,
+        `Photo run ${run.shortcode} was regrouped or handed off; this coordinator generation is no longer active`,
       );
+    // A pause or handoff can commit while this write waits for the lock.
+    if (locked) run.status = runStatus.parse(locked.status);
+    if (input.takeOverPausedRun)
+      await handOffPausedPhotoRun(txDb, run, origin, actor);
     const [runImages, existing] = await Promise.all([
       loadRunImages(txDb, run.id),
       loadProposalRows(txDb, run.id),
@@ -3133,15 +3140,15 @@ async function loadPhotoRunImages(
         job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION,
     )
     .map((job) => job.id);
+  const receipts = imageExecutionReceiptsForJobs(descriptionJobIds);
   const descriptionAttempts = descriptionJobIds.length
     ? await getDb(db)
         .select({
-          jobId: imageExecutionReceipts.jobId,
-          startedAt: imageExecutionReceipts.startedAt,
-          completedAt: imageExecutionReceipts.completedAt,
+          jobId: receipts.jobId,
+          startedAt: receipts.startedAt,
+          completedAt: receipts.completedAt,
         })
-        .from(imageExecutionReceipts)
-        .where(inArray(imageExecutionReceipts.jobId, descriptionJobIds))
+        .from(receipts)
     : [];
   const locallyAnalyzed = new Set(localAnalyses.map((entry) => entry.imageId));
   const hashById = new Map(rows.map((row) => [row.imageId, row.sha256]));

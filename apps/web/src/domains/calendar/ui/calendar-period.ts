@@ -36,8 +36,30 @@ function householdCalendarDate(plainDate: string) {
   );
 }
 
-/** Default planning window: 4 rolling weeks with the current week on row 1. */
-export const DEFAULT_CALENDAR_PERIOD: CalendarPeriod = "4-weeks";
+/** Default desktop planning window: 4 rolling weeks with the current week on row 1. */
+const DEFAULT_CALENDAR_PERIOD: CalendarPeriod = "4-weeks";
+
+/** Default phone planning window: Week first, with Month available. */
+const DEFAULT_PHONE_CALENDAR_PERIOD: CalendarPeriod = "week";
+
+/** The default calendar period for the active viewport. */
+export function defaultCalendarPeriod(isMobile: boolean): CalendarPeriod {
+  return isMobile ? DEFAULT_PHONE_CALENDAR_PERIOD : DEFAULT_CALENDAR_PERIOD;
+}
+
+/**
+ * Resolves the requested URL period for the active viewport:
+ * phones open on Week by default and fall long look-back periods back to Month;
+ * desktop opens on 4 weeks.
+ */
+export function resolveCalendarPeriod(
+  requested: CalendarViewPeriod | undefined,
+  isMobile: boolean,
+): CalendarViewPeriod {
+  if (!isMobile) return requested ?? DEFAULT_CALENDAR_PERIOD;
+  if (requested === undefined) return DEFAULT_PHONE_CALENDAR_PERIOD;
+  return isLongCalendarPeriod(requested) ? "month" : requested;
+}
 
 /** Weeks a period covers when it is week-aligned; month and schedule are not. */
 export const WEEK_ALIGNED_SPAN: ReadonlyMap<CalendarViewPeriod, number> =

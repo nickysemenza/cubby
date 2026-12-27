@@ -1,3 +1,4 @@
+import { listPresentationLabel } from "@cubby/schemas/entity-definitions/definition-constants";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   ImageShortcode,
@@ -16,6 +17,7 @@ import type {
   PhotoGroupRevisions,
   PhotoFieldCrossCheck,
   PhotoRunImage,
+  PhotoRunReview,
   ReviewPhotoGroupsAction,
   ReviewPhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
@@ -35,8 +37,10 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { cn } from "cn";
 import {
   createContext,
+  useCallback,
   useContext,
   useSyncExternalStore,
   useEffect,
@@ -70,6 +74,12 @@ import { Picker } from "~/entity/picker/picker";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { CategoryLabel } from "~/entity/presentation/category-label";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import {
+  DisplayLayout,
+  DisplayMenu,
+  ListDisplaySectionsContext,
+} from "~/entity/table/display-menu";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -78,7 +88,9 @@ import { Facts } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { GridIcon } from "~/ui/icons/grid.gen";
 import { MergeIcon } from "~/ui/icons/merge.gen";
+import { TableIcon } from "~/ui/icons/table.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -102,6 +114,7 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { MoreMenuTrigger } from "~/ui/surfaces/more-menu-trigger";
+import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -117,6 +130,7 @@ import {
   FieldCrossChecks,
   FieldMark,
   GroupEvidence,
+  LabelPhotoText,
   PurchaseLineRow,
   SelectedProductEvidence,
 } from "./photo-review-evidence";
@@ -124,6 +138,7 @@ import {
   PHOTO_APPAREL_FIELDS,
   PhotoReviewDraftSession,
   awaitingDescriptions,
+  brandChoice,
   buildExpectedRevisions,
   bulkApprovalNotice,
   followOwnSaves,
@@ -152,6 +167,13 @@ import {
   PhotoReviewShelf,
   representativePhoto,
 } from "./photo-review-shelf";
+import { PhotoReviewTable } from "./photo-review-table";
+import {
+  editPhotoTableGroup,
+  PHOTO_REVIEW_BATCH_SIZE,
+  PartialPhotoSave,
+  type PhotoTableEdit,
+} from "./photo-review-table-edit";
 import { loadPhotoRunCandidateChunks } from "./photo-run-candidates";
 import { PhotoTable, PhotoThumb, photoTile } from "./photo-run-photos";
 
@@ -430,12 +452,6 @@ const splitTags = (value: string) =>
     .map((tag) => tag.trim())
     .filter(Boolean);
 
-/** The brand choice the proposal carries: its new Product, or its changes. */
-const brandChoice = (proposal: PhotoGroupProposal) =>
-  proposal.product.kind === "create"
-    ? proposal.product.create
-    : proposal.review?.productChanges;
-
 const coverPhoto = representativePhoto;
 const proposalName = proposalDisplayName;
 
@@ -700,7 +716,7 @@ function GroupPhotos({
     <div className="min-w-0 space-y-2">
       <PhotoGrid
         imageUrl={(image) => image.url}
-        className="grid-cols-2 sm:grid-cols-3 md:grid-cols-3 [&>div:first-child]:col-span-2"
+        className="grid-cols-2 [&>div:only-child]:col-span-2"
         images={tiles}
         tileClassName="max-sm:max-h-48"
         fit="contain"
@@ -814,6 +830,57 @@ function GroupPhotos({
   );
 }
 
+const HoldFoldOpen = createContext<
+  ((inputId: string, held: boolean) => void) | null
+>(null);
+
+/**
+ * Optional corrections, folded until wanted. An unsaved edit inside holds the
+ * fold open: a rejected save must stay visible, and approval focuses the field.
+ */
+function CorrectionFold({
+  summary,
+  meta,
+  defaultOpen = false,
+  children,
+}: {
+  summary: string;
+  meta?: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  // Latched, so settling the reason it opened never closes it mid-edit.
+  if (defaultOpen && chosen === null) setChosen(true);
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const holdParent = useContext(HoldFoldOpen);
+  const hold = useCallback(
+    (inputId: string, next: boolean) => {
+      holdParent?.(inputId, next);
+      setHeld((current) => {
+        if (current.has(inputId) === next) return current;
+        const updated = new Set(current);
+        if (next) updated.add(inputId);
+        else updated.delete(inputId);
+        return updated;
+      });
+    },
+    [holdParent],
+  );
+  return (
+    <Disclosure
+      summary={summary}
+      meta={meta}
+      open={held.size > 0 || chosen === true}
+      onOpenChange={setChosen}
+      keepFolded
+      keepMounted
+    >
+      <HoldFoldOpen value={hold}>{children}</HoldFoldOpen>
+    </Disclosure>
+  );
+}
+
 /** A text field that saves when it loses focus (or on Enter) and only when changed. */
 function CommitInput({
   label,
@@ -850,6 +917,11 @@ function CommitInput({
     [session, inputId, value],
   );
   useEffect(() => () => session.forget(inputId), [session, inputId]);
+  const holdFoldOpen = useContext(HoldFoldOpen);
+  useEffect(() => {
+    holdFoldOpen?.(inputId, hasDraft);
+    return () => holdFoldOpen?.(inputId, false);
+  }, [holdFoldOpen, inputId, hasDraft]);
   // Someone else saved this group since the edit started. Leaving the field must
   // not write over what the reviewer has not seen; they choose below.
   const savedChangedUnderDraft =
@@ -858,6 +930,10 @@ function CommitInput({
       groupKey,
       updatedAt: entry.revision,
     }) !== revision;
+  const comparison =
+    crossCheck && (crossCheck.labelValue || crossCheck.mark !== "unknown")
+      ? crossCheck
+      : null;
   const commit = () => {
     if (
       (type === "number" && !/^[1-9]\d*$/.test(draft.trim())) ||
@@ -873,14 +949,14 @@ function CommitInput({
   return (
     <div
       data-photo-field
-      className={`min-w-0 gap-1 text-xs ${crossCheck ? "grid grid-cols-1 sm:grid-cols-[6rem_minmax(0,1fr)] sm:gap-2" : "flex flex-col"} ${className ?? ""}`}
+      className={`min-w-0 gap-1 text-xs ${comparison ? "grid grid-cols-1 sm:grid-cols-[6rem_minmax(0,1fr)] sm:gap-2" : "flex flex-col"} ${className ?? ""}`}
     >
       <label htmlFor={inputId} className="text-muted-foreground">
         {label}
       </label>
       <div
         className={
-          crossCheck
+          comparison
             ? "grid grid-cols-1 items-center gap-2 sm:grid-cols-2"
             : undefined
         }
@@ -907,18 +983,15 @@ function CommitInput({
             if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
-        {crossCheck &&
-        (crossCheck.labelValue || crossCheck.mark !== "unknown") ? (
+        {comparison ? (
           <div className="min-w-0 space-y-1">
             <p className="text-muted-foreground">
-              <FieldMark check={crossCheck} />{" "}
-              {crossCheck.mark === "agree"
+              <FieldMark check={comparison} />{" "}
+              {comparison.mark === "agree"
                 ? "Matches label"
-                : crossCheck.labelValue
-                  ? `Label: ${crossCheck.labelValue}`
-                  : crossCheck.mark === "unknown"
-                    ? "Not shown on label"
-                    : "Label differs"}
+                : comparison.labelValue
+                  ? `Label: ${comparison.labelValue}`
+                  : "Label differs"}
             </p>
             {actions ? (
               <Row gap="xs" wrap>
@@ -1026,8 +1099,16 @@ function IdentityDecision({
           Size conflict: {sizeConflict}
         </p>
       ) : null}
-      {concern ? <p className="text-xs">Agent's concern: {concern}</p> : null}
-      <label htmlFor={replyId} className="flex flex-col gap-1 text-xs">
+      {concern ? (
+        <p className="text-sm">
+          <span className="font-medium">Agent's concern:</span>{" "}
+          <ShortcodeProse>{concern}</ShortcodeProse>
+        </p>
+      ) : null}
+      <label
+        htmlFor={replyId}
+        className="flex flex-col gap-1 text-xs text-muted-foreground"
+      >
         Reply (optional)
         <Input
           id={replyId}
@@ -1042,6 +1123,7 @@ function IdentityDecision({
       <Button
         size="sm"
         variant="outline"
+        className="min-h-11 self-start sm:min-h-0"
         disabled={busy || resolve.isPending}
         onClick={() =>
           resolve.mutate({
@@ -1194,14 +1276,7 @@ function ExistingProductChanges({
   const product = current.data;
   const categoryChanged = Object.hasOwn(changes, "categoryId");
   return (
-    <section
-      aria-label="Proposed Product changes"
-      className="border-t border-border pt-2 text-xs"
-    >
-      <h4 className="mb-2 font-medium">
-        Product changes ·{" "}
-        {countLabel(photoProductChangeCount(changes), "selected field")}
-      </h4>
+    <section aria-label="Proposed Product changes" className="text-xs">
       <Description className="mb-2">
         Only selected fields change when you attach the photos. Added text is
         green; removed text is red and struck through.
@@ -1558,6 +1633,7 @@ function PhotoBrandEvidence({
             </Row>
             {choice && matching.length > 1 ? (
               <Disclosure
+                keepFolded
                 summary={`Use ${item.name} for ${matching.length} matching items`}
               >
                 <Description className="mb-2">
@@ -1638,7 +1714,7 @@ function PhotoBrandControl({
           />
         )}
       </WithBrandSearch>
-      <Disclosure summary="Brand not listed?" keepMounted>
+      <CorrectionFold summary="Brand not listed?">
         <CommitInput
           label="New brand name"
           value={chosen?.brandCreate?.name ?? ""}
@@ -1658,7 +1734,7 @@ function PhotoBrandControl({
           Propose a brand now; create it only when you approve this item. An
           exact existing name is reused.
         </Description>
-      </Disclosure>
+      </CorrectionFold>
     </Stack>
   );
 }
@@ -1711,32 +1787,44 @@ function ProductChoiceControl({
   busy: boolean;
 }) {
   const product = proposal.product;
+  // Choosing "Existing" only asks which one; nothing saves until a pick.
+  const [choosing, setChoosing] = useState(false);
+  const existing = product.kind === "existing" || choosing;
   return (
     <Stack gap="sm">
       <Picker
         mode="segmented"
         label="Product choice"
-        value={product.kind}
+        value={existing ? "existing" : "create"}
         disabled={busy}
         options={[
           { value: "existing", label: "Existing" },
           { value: "create", label: "New" },
         ]}
         onValueChange={(kind) => {
+          setChoosing(kind === "existing" && product.kind !== "existing");
           if (kind === "create" && product.kind !== "create")
             void saveProduct(observedCreateDraft(proposal));
         }}
       />
-      <EntityReferencePicker
-        entity="product"
-        label="existing product"
-        value={null}
-        setValue={(item) => {
-          if (item) void saveProduct({ kind: "existing", existingId: item.id });
-        }}
-        disabled={busy}
-        placeholder="Choose an existing product"
-      />
+      {existing ? (
+        <EntityReferencePicker
+          entity="product"
+          label="existing product"
+          value={null}
+          setValue={(item) => {
+            if (item)
+              void saveProduct({
+                kind: "existing",
+                existingId: item.id,
+              }).then((saved) => {
+                if (saved) setChoosing(false);
+              });
+          }}
+          disabled={busy}
+          placeholder="Choose an existing product"
+        />
+      ) : null}
     </Stack>
   );
 }
@@ -1749,6 +1837,7 @@ function ProductPanel({
   saveProduct,
   busy,
   labelText,
+  match,
   onShowEvidence,
 }: {
   runId: string;
@@ -1758,6 +1847,8 @@ function ProductPanel({
   saveProduct: SaveProduct;
   busy: boolean;
   labelText: string;
+  /** A match question worth answering before the draft's own fields. */
+  match: ReactNode;
   onShowEvidence?: () => void;
 }) {
   const saveGroup = groupSaver(save);
@@ -1825,11 +1916,9 @@ function ProductPanel({
             : undefined
         }
         className={
-          field === "model"
-            ? "flex-1"
-            : field === "materialComposition" || field === "careInstructions"
-              ? "sm:col-span-2"
-              : undefined
+          field === "materialComposition" || field === "careInstructions"
+            ? "sm:col-span-2"
+            : undefined
         }
         disabled={busy}
         onCommit={(next, onSaved) =>
@@ -1847,9 +1936,28 @@ function ProductPanel({
       />
     );
   };
-  const observedFacts = useMemo(() => {
+  const selectedChangeCount = photoProductChangeCount(
+    proposal.review?.productChanges,
+  );
+  const draftDetails = createFields
+    ? [
+        createFields.model,
+        ...PHOTO_APPAREL_FIELDS.map((key) => createFields[key]),
+        createFields.notes,
+        ...(createFields.tags ?? []),
+      ].flatMap((value) => value?.trim() || [])
+    : [];
+  const labelDisagrees = checks.some(
+    (check) =>
+      check.mark === "disagree-or-missing" &&
+      (check.field === "model" ||
+        check.field === "size" ||
+        check.field === "color"),
+  );
+  const observedFacts = (() => {
     const observed = proposal.review?.observedIdentity;
-    if (!observed) return [];
+    // Without the Product there is nothing to compare against yet.
+    if (!observed || currentProduct.isPending) return [];
     const entries: {
       key: PhotoApparelFieldKey;
       label: string;
@@ -1857,7 +1965,12 @@ function ProductPanel({
     }[] = [];
     for (const key of PHOTO_APPAREL_FIELDS) {
       const value = observed[key];
-      if (typeof value === "string" && value.trim()) {
+      if (
+        typeof value === "string" &&
+        value.trim() &&
+        value.trim().toLowerCase() !==
+          (currentApparel[key] ?? "").trim().toLowerCase()
+      ) {
         entries.push({
           key,
           label: APPAREL_FIELD_FALLBACK_LABEL[key],
@@ -1866,7 +1979,7 @@ function ProductPanel({
       }
     }
     return entries;
-  }, [proposal.review]);
+  })();
   const productIdentifiers = currentProduct.data ? (
     currentProduct.data.externalIds.length ? (
       <ProductExternalIds identifiers={currentProduct.data.externalIds} />
@@ -1892,6 +2005,7 @@ function ProductPanel({
   return (
     <Stack gap="sm" className="min-w-0">
       <IdentityDecision runId={runId} proposal={proposal} busy={busy} />
+      {match}
       <PhotoBrandEvidence
         proposal={proposal}
         save={save}
@@ -1971,28 +2085,30 @@ function ProductPanel({
                 }
               />
             </div>
-            <Stack gap="sm" className="min-w-0">
-              {renderCreateField("brandId")}
-              {renderCreateField("model")}
-            </Stack>
-            <fieldset className="grid min-w-0 grid-cols-1 gap-2 border-t border-border pt-2 sm:grid-cols-2">
-              <legend className="text-xs font-medium text-muted-foreground">
-                Size, color, material & care
-              </legend>
-              {renderCreateField("color")}
+            {renderCreateField("brandId")}
+          </Stack>
+          <CorrectionFold
+            summary="More details"
+            // Approval saves these values, so the fold still names them.
+            meta={
+              <span className="line-clamp-2">
+                {draftDetails.join(" · ") || "Size, color, material, notes"}
+              </span>
+            }
+            defaultOpen={Boolean(proposal.sizeConflict) || labelDisagrees}
+          >
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               {renderCreateField("size")}
+              {renderCreateField("color")}
+              {renderCreateField("model")}
               {renderCreateField("sizeSystem")}
               {renderCreateField("fit")}
               {renderCreateField("materialComposition")}
               {renderCreateField("careInstructions")}
-            </fieldset>
-          </Stack>
-          <Disclosure summary="Notes and tags" className="text-xs" keepMounted>
-            <Stack gap="xs">
               {renderCreateField("notes")}
               {renderCreateField("tags")}
-            </Stack>
-          </Disclosure>
+            </div>
+          </CorrectionFold>
         </>
       ) : (
         <>
@@ -2025,19 +2141,12 @@ function ProductPanel({
               <p className="font-medium text-foreground">
                 Observed from photos
               </p>
-              <Description size="2xs">
-                Photo observations stay separate from the existing Product
-                unless you select a field under Product changes.
-              </Description>
               <div className="space-y-1">
                 {observedFacts.map((fact) => {
                   const currentChanges = proposal.review?.productChanges ?? {};
                   const alreadyProposed =
                     Object.hasOwn(currentChanges, fact.key) &&
                     currentChanges[fact.key] === fact.value;
-                  const matchesCurrent =
-                    (currentApparel[fact.key] ?? "").trim().toLowerCase() ===
-                    fact.value.toLowerCase();
                   return (
                     <Row
                       key={fact.key}
@@ -2052,7 +2161,7 @@ function ProductPanel({
                         </span>
                         <span>{fact.value}</span>
                       </span>
-                      {!matchesCurrent && !alreadyProposed ? (
+                      {!alreadyProposed ? (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -2118,26 +2227,33 @@ function ProductPanel({
             >
               Not this one…
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={batch.isFetching}
-              onClick={() => void batch.refetch(proposal.groupKey)}
-            >
-              {batch.isFetching ? "Refreshing…" : "Refresh"}
-            </Button>
           </Row>
-          <ExistingProductChanges
-            proposal={proposal}
-            current={currentProduct}
-            currentApparel={currentApparel}
-            save={saveGroup}
-            busy={busy}
-          />
+          <CorrectionFold
+            summary="Product changes"
+            meta={
+              selectedChangeCount
+                ? countLabel(selectedChangeCount, "selected field")
+                : null
+            }
+            // Selected changes apply on approval, so they start in view.
+            defaultOpen={selectedChangeCount > 0}
+          >
+            <ExistingProductChanges
+              proposal={proposal}
+              current={currentProduct}
+              currentApparel={currentApparel}
+              save={saveGroup}
+              busy={busy}
+            />
+          </CorrectionFold>
         </>
       )}
       {proposal.evidence ? (
-        <Disclosure summary="Why the agent proposed this" className="text-xs">
+        <Disclosure
+          summary="Why the agent proposed this"
+          className="text-xs"
+          keepFolded
+        >
           <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {proposal.evidence}
           </p>
@@ -2166,44 +2282,104 @@ function SettledPhotoProductSuggestions({
   );
 }
 
+function usePhotoMatch(proposal: PhotoGroupProposal) {
+  const suggestions = usePhotoCandidates();
+  const group = suggestions.data.groups.find(
+    (item) => item.groupKey === proposal.groupKey,
+  );
+  const closest = group?.candidates[0];
+  return {
+    suggestions,
+    group,
+    closest,
+    failed: suggestions.isError || group?.status === "failed",
+    strongDuplicate:
+      proposal.product.kind === "create" &&
+      closest?.duplicateStrength === "strong",
+  };
+}
+
+/**
+ * Only a likely duplicate or a failed check interrupts the draft. Each save
+ * rechecks matches, so the notice keeps its place until the new answer lands.
+ */
+function useMatchNeedsAnswer(proposal: PhotoGroupProposal) {
+  const { failed, group, strongDuplicate } = usePhotoMatch(proposal);
+  const [needsAnswer, setNeedsAnswer] = useState(false);
+  const next = failed || strongDuplicate;
+  if ((failed || group) && next !== needsAnswer) setNeedsAnswer(next);
+  return needsAnswer;
+}
+
+/** Every way to change the match, in one place, with the check's outcome. */
+function ProductMatchFold({
+  proposal,
+  saveProduct,
+  busy,
+  children,
+}: {
+  proposal: PhotoGroupProposal;
+  saveProduct: SaveProduct;
+  busy: boolean;
+  children: ReactNode;
+}) {
+  const { failed, group } = usePhotoMatch(proposal);
+  const outcome = !group
+    ? "Checking…"
+    : group.candidates.length
+      ? `${group.candidates.length} to compare`
+      : "No matches found";
+  return (
+    <Disclosure
+      summary="Choose a different Product"
+      meta={failed ? null : outcome}
+      keepFolded
+    >
+      <Stack gap="sm">
+        <ProductChoiceControl
+          proposal={proposal}
+          saveProduct={saveProduct}
+          busy={busy}
+        />
+        {children}
+      </Stack>
+    </Disclosure>
+  );
+}
+
 function PhotoProductSuggestions({
   proposal,
   onPick,
   busy,
   settled = false,
+  listed = false,
 }: {
   proposal: PhotoGroupProposal;
   onPick?: (id: ProductShortcode) => void;
   busy?: boolean;
   settled?: boolean;
+  /** Already inside an opened fold: show the list without a second toggle. */
+  listed?: boolean;
 }) {
-  const suggestions = usePhotoCandidates();
-  const group = suggestions.data?.groups.find(
-    (item) => item.groupKey === proposal.groupKey,
-  );
-  const closest = group?.candidates[0];
-  const strongDuplicate =
-    proposal.product.kind === "create" &&
-    closest?.duplicateStrength === "strong";
-  const [open, setOpen] = useState(false);
-  if (suggestions.isError || group?.status === "failed")
+  const { suggestions, group, closest, failed, strongDuplicate } =
+    usePhotoMatch(proposal);
+  const [comparing, setOpen] = useState(false);
+  const open = listed || comparing;
+  // The stored error is a server diagnostic (it can carry SQL); only Retry helps.
+  if (failed)
     return (
-      <Stack gap="xs">
-        <Row gap="xs">
-          <span className="text-xs">Couldn't check ·</span>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={suggestions.isFetching}
-            onClick={() => void suggestions.refetch(proposal.groupKey)}
-          >
-            Retry
-          </Button>
-        </Row>
-        <StatusText tone="destructive">
-          {group?.error ?? suggestions.error?.message}
-        </StatusText>
-      </Stack>
+      <Row gap="xs" align="center" wrap className="text-xs">
+        <output>Couldn't check for matching Products.</output>
+        <Button
+          size="sm"
+          variant="outline"
+          className="min-h-11 sm:min-h-0"
+          disabled={suggestions.isFetching}
+          onClick={() => void suggestions.refetch(proposal.groupKey)}
+        >
+          {suggestions.isFetching ? "Checking…" : "Retry"}
+        </Button>
+      </Row>
     );
   const selectedClosest =
     proposal.product.kind === "existing" &&
@@ -2228,7 +2404,7 @@ function PhotoProductSuggestions({
             {open ? "Hide" : "Compare"}
           </Button>
         </Panel>
-      ) : closest ? (
+      ) : closest && listed ? null : closest ? (
         // Weak lexical neighbours are not evidence; offer the list without naming one.
         <Button
           size="sm"
@@ -3229,6 +3405,7 @@ function ProposalCard({
   discard: (proposal: PhotoGroupProposal) => void;
 }) {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const matchNeedsAnswer = useMatchNeedsAnswer(proposal);
   const currentProduct = useSelectedPhotoProduct(runId, proposal.product);
   const stockAlreadyCounted =
     currentProduct.data?.stockReceiptAllowed === false;
@@ -3253,6 +3430,16 @@ function ProposalCard({
   const saveProduct: SaveProduct = (next, onSaved) =>
     saveGroup(() => selectPhotoProduct(proposal, next), onSaved);
   const changeCount = photoProductChangeCount(proposal.review?.productChanges);
+  const suggestions = (listed = false) => (
+    <PhotoProductSuggestions
+      proposal={proposal}
+      busy={busy}
+      listed={listed}
+      onPick={(existingId) =>
+        void saveProduct({ kind: "existing", existingId })
+      }
+    />
+  );
   const inventoryView = proposal.inventory;
   const isStagedMove = inventoryView?.mode === "move";
   return (
@@ -3355,14 +3542,7 @@ function ProposalCard({
       }}
     >
       <div className="@container/photo-editor">
-        <PhotoProductSuggestions
-          proposal={proposal}
-          busy={busy}
-          onPick={(existingId) =>
-            void saveProduct({ kind: "existing", existingId })
-          }
-        />
-        <div className="grid min-w-0 gap-4 @xl/photo-editor:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-4 @xl/photo-editor:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <div className="min-w-0 space-y-3">
             <GroupPhotos
               proposal={proposal}
@@ -3373,25 +3553,19 @@ function ProposalCard({
               editable
               busy={busy}
             />
+            <LabelPhotoText proposal={proposal} imagesById={imagesById} />
             <div id={`photo-evidence-${proposal.groupKey}`}>
               <Disclosure
-                summary="Photo evidence and label text"
+                keepFolded
+                summary="Photo evidence"
                 open={evidenceOpen}
                 onOpenChange={setEvidenceOpen}
-                keepMounted
               >
                 <GroupEvidence proposal={proposal} imagesById={imagesById} />
               </Disclosure>
             </div>
           </div>
           <div className="min-w-0 space-y-4">
-            <Disclosure summary="Choose a different Product" keepMounted>
-              <ProductChoiceControl
-                proposal={proposal}
-                saveProduct={saveProduct}
-                busy={busy}
-              />
-            </Disclosure>
             <section aria-label="Product details" className="min-w-0">
               <ProductPanel
                 runId={runId}
@@ -3400,6 +3574,7 @@ function ProposalCard({
                 save={save}
                 saveProduct={saveProduct}
                 busy={busy}
+                match={matchNeedsAnswer ? suggestions() : null}
                 onShowEvidence={() => {
                   setEvidenceOpen(true);
                   revealAfterCommit(
@@ -3413,10 +3588,14 @@ function ProposalCard({
                   .join("\n")}
               />
             </section>
-            <section
-              aria-label="Inventory decision"
-              className="border-t border-border pt-3"
+            <ProductMatchFold
+              proposal={proposal}
+              saveProduct={saveProduct}
+              busy={busy}
             >
+              {matchNeedsAnswer ? null : suggestions(true)}
+            </ProductMatchFold>
+            <section aria-label="Inventory decision">
               <InventoryFields
                 proposal={proposal}
                 currentProduct={currentProduct}
@@ -3674,11 +3853,13 @@ function PhotoRunDestination({
   defaults,
   ownerName,
   disabled,
+  compact = false,
   onChange,
 }: {
   defaults?: PhotoRunDefaults | null;
   ownerName?: string | null;
   disabled: boolean;
+  compact?: boolean;
   onChange: (defaults: PhotoRunDefaults) => void;
 }) {
   defaults ??= { stockIntent: "receive", locationId: null };
@@ -3689,12 +3870,19 @@ function PhotoRunDestination({
     [],
   );
   return (
-    <div className="flex flex-wrap items-center gap-3 border-b border-border pb-3">
-      <div className="min-w-0 flex-1 basis-48">
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-1",
+        !compact && "border-b border-border pb-3",
+      )}
+    >
+      <div className={cn("min-w-0", !compact && "flex-1 basis-48")}>
         <Row gap="xs" align="center" wrap>
           <p className="text-sm font-medium">
             {defaults.stockIntent === "receive"
-              ? "Owned items"
+              ? compact
+                ? "Receive into"
+                : "Owned items"
               : defaults.stockIntent === "historical"
                 ? "Historical photos"
                 : "Reference photos"}
@@ -3705,14 +3893,16 @@ function PhotoRunDestination({
             </Badge>
           ) : null}
         </Row>
-        <p className="text-xs text-muted-foreground">
-          {defaults.stockIntent === "receive"
-            ? "Choose a storage location once. Item-specific choices stay unchanged."
-            : "Photos attach without adding stock. Change Inventory on an item to make an exception."}
-        </p>
+        {!compact ? (
+          <p className="text-xs text-muted-foreground">
+            {defaults.stockIntent === "receive"
+              ? "Choose a storage location once. Item-specific choices stay unchanged."
+              : "Photos attach without adding stock. Change Inventory on an item to make an exception."}
+          </p>
+        ) : null}
       </div>
       {defaults.stockIntent === "receive" ? (
-        <div className="w-full sm:w-64">
+        <div className={compact ? "w-48" : "w-full sm:w-64"}>
           <EntityReferencePicker
             entity="location"
             label="Default storage location"
@@ -3743,6 +3933,8 @@ function PhotoRunDestination({
 
 function photoDecisionStatus(
   action: ReturnType<typeof useReviewAction>,
+  layout: PhotoLayout,
+  activeKey: string | null,
 ): string {
   const saving = action.variables?.action === "save";
   if (action.isPending)
@@ -3753,7 +3945,9 @@ function photoDecisionStatus(
     return saving
       ? "Proposal saved · records change only on approval"
       : "Decision applied";
-  return "Proposal edits save when you leave a field. Approve to apply them.";
+  return layout === "table" && activeKey === null
+    ? "Edits save to proposals. Approve to apply them."
+    : "Proposal edits save when you leave a field. Approve to apply them.";
 }
 
 /** A regroup dialog keeps the drafts it opened on, not what later refreshes bring. */
@@ -3833,6 +4027,173 @@ function StaleReviewNotice({
   );
 }
 
+type PhotoLayout = "shelf" | "table";
+const photoLayoutChoices = [
+  {
+    value: "shelf",
+    label: listPresentationLabel("shelf") ?? "Cards",
+    icon: GridIcon,
+  },
+  {
+    value: "table",
+    label: listPresentationLabel("table") ?? "List",
+    icon: TableIcon,
+  },
+];
+
+function PhotoReviewLayoutControl({
+  layout,
+  onLayoutChange,
+}: {
+  layout: PhotoLayout;
+  onLayoutChange: (layout: PhotoLayout) => void;
+}) {
+  return (
+    <DisplayLayout
+      label="Photo review"
+      options={photoLayoutChoices}
+      selected={layout}
+      onValueChange={(value) => {
+        if (value === "shelf" || value === "table") onLayoutChange(value);
+      }}
+    />
+  );
+}
+
+function PhotoReviewListControls({
+  scope,
+  layout,
+  active,
+  layoutControl,
+}: {
+  scope: ReturnType<typeof usePhotoReviewScope>;
+  layout: PhotoLayout;
+  active: boolean;
+  layoutControl: ReactNode;
+}) {
+  const displayHere =
+    scope.admitted.length > 0 &&
+    !active &&
+    (layout === "shelf" || !scope.visible.length);
+  return (
+    <Row justify="between" align="center" gap="sm" wrap>
+      <PhotoReviewScopeControls review={scope} />
+      {displayHere ? (
+        <DisplayMenu customized={layout === "table"}>
+          {layoutControl}
+        </DisplayMenu>
+      ) : null}
+    </Row>
+  );
+}
+
+function PhotoReviewBrowse({
+  scope,
+  layout,
+  layoutControl,
+  activeGroupKey,
+  ...tableProps
+}: Omit<Parameters<typeof PhotoReviewTable>[0], "proposals"> & {
+  scope: ReturnType<typeof usePhotoReviewScope>;
+  layout: PhotoLayout;
+  layoutControl: ReactNode;
+  activeGroupKey: string | null;
+}) {
+  if (layout === "table")
+    return scope.visible.length ? (
+      <ListDisplaySectionsContext value={layoutControl}>
+        <PhotoReviewTable {...tableProps} proposals={scope.visible} />
+      </ListDisplaySectionsContext>
+    ) : null;
+  return (
+    <PhotoReviewShelf
+      exceptions={scope.visibleExceptions}
+      ready={scope.visibleReady}
+      settled={scope.visibleSettled}
+      imagesById={tableProps.imagesById}
+      runStatus={tableProps.runStatus}
+      selected={tableProps.selected}
+      activeGroupKey={activeGroupKey}
+      busy={tableProps.busy}
+      onOpen={tableProps.onOpen}
+      onToggleSelect={(key, checked) => {
+        const current = [...tableProps.selected];
+        tableProps.onSelect(
+          checked ? [...current, key] : current.filter((item) => item !== key),
+        );
+      }}
+    />
+  );
+}
+
+function PhotoReviewSurface({
+  caption,
+  layout,
+  active,
+  listControls,
+  destination,
+  status,
+  emptyScope,
+  browse,
+  approvalBar,
+  setLayout,
+}: {
+  caption: string;
+  layout: PhotoLayout;
+  active: boolean;
+  listControls: ReactNode;
+  destination: (compact: boolean) => ReactNode;
+  status: ReactNode;
+  emptyScope: ReactNode;
+  browse: ReactNode;
+  approvalBar: ReactNode;
+  setLayout: (layout: PhotoLayout) => void;
+}) {
+  const table = layout === "table";
+  return (
+    <>
+      {(!table || active) && (
+        <Section headingAs="h2" title="Photo review" caption={caption}>
+          {listControls}
+          {destination(false)}
+          {status}
+        </Section>
+      )}
+      {table ? (
+        <Overlay
+          open={!active}
+          onOpenChange={(open) => {
+            if (!open) setLayout("shelf");
+          }}
+          title="Photo review"
+          description={caption}
+          size="viewport"
+          bodyMode="form"
+          className="overflow-hidden"
+          keepMounted
+        >
+          <div className="shrink-0 space-y-1 border-b border-hairline-soft px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              {listControls}
+              {destination(true)}
+            </div>
+            {status}
+          </div>
+          {emptyScope}
+          {browse}
+          {approvalBar}
+        </Overlay>
+      ) : (
+        <>
+          {emptyScope}
+          <div hidden={active}>{browse}</div>
+          {approvalBar}
+        </>
+      )}
+    </>
+  );
+}
+
 export function PhotoGroupReview({
   runId,
   query,
@@ -3862,9 +4223,7 @@ export function PhotoGroupReview({
   const {
     admitted,
     visible: visibleProposals,
-    visibleExceptions,
     visibleReady,
-    visibleSettled,
     selectable,
   } = reviewView;
   const draft = useSyncExternalStore(
@@ -3873,10 +4232,16 @@ export function PhotoGroupReview({
     session.getSnapshot,
   );
   useEffect(
-    () => session.retainSelection(selectable.map((item) => item.groupKey)),
-    [session, selectable, draft.selected],
+    () =>
+      session.retainSelection(
+        visibleProposals
+          .filter((item) => item.state === "proposed")
+          .map((item) => item.groupKey),
+      ),
+    [session, visibleProposals, draft.selected],
   );
   const queryClient = useQueryClient();
+  const [layout, setLayout] = useState<PhotoLayout>("shelf");
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const lastOpenedRef = useRef<string | null>(null);
   const regroup = useHeldRegroup(proposals ?? NO_PROPOSALS, draft.ownSaves);
@@ -3984,6 +4349,66 @@ export function PhotoGroupReview({
   const save: Save = (build, onSaved) =>
     saveAgainst(proposals ?? NO_PROPOSALS, build, onSaved);
 
+  const saveTable = async (
+    seen: readonly PhotoGroupProposal[],
+    edit: PhotoTableEdit,
+  ) => {
+    await session.flushSaves();
+    const current = queryClient.getQueryData<PhotoRunReview>(
+      photoImport.review.queryKey({ runId }),
+    );
+    const latest = new Map(
+      current?.review.proposals.map((entry) => [entry.groupKey, entry]),
+    );
+    const currentImages = new Map(
+      current?.images.map((image) => [image.id, image]),
+    );
+    for (const entry of seen) {
+      const saved = latest.get(entry.groupKey);
+      if (
+        !saved ||
+        saved.state !== "proposed" ||
+        saved.updatedAt !== entry.updatedAt
+      )
+        throw new Error(
+          "A selected proposal changed. Review the latest values and reopen the editor.",
+        );
+      if (isStaleGroup(saved, currentImages, current?.review.runStatus ?? ""))
+        throw new Error(
+          "Photos changed. Open the item review before editing this proposal.",
+        );
+    }
+    const keys = new Set(seen.map(({ groupKey }) => groupKey));
+    if (
+      [...session.getSnapshot().drafts.values()].some(({ groupKey }) =>
+        keys.has(groupKey),
+      )
+    )
+      throw new Error(
+        "Save or clear the unfinished item edits before editing these proposals.",
+      );
+    const inputs = seen.map((entry) => editPhotoTableGroup(entry, edit));
+    let saved = 0;
+    await session.save(async () => {
+      for (
+        let offset = 0;
+        offset < inputs.length;
+        offset += PHOTO_REVIEW_BATCH_SIZE
+      ) {
+        const batch = inputs.slice(offset, offset + PHOTO_REVIEW_BATCH_SIZE);
+        if (!(await saveAgainst(seen, () => groupEdit(...batch)))) {
+          if (saved > 0)
+            session.settleSelection(
+              inputs.slice(0, saved).map(({ groupKey }) => groupKey),
+              [],
+            );
+          throw new PartialPhotoSave(saved, inputs.length);
+        }
+        saved += batch.length;
+      }
+    });
+  };
+
   const confirmRegroup = async (mergeStockMode?: MergeStockMode) => {
     const current = regroup.action;
     if (!current) return;
@@ -4015,61 +4440,76 @@ export function PhotoGroupReview({
   };
 
   const approve = (groupKeys: string[]) =>
-    session.approve(groupKeys, async () => {
-      // What the reviewer saw when they clicked. The saves awaited below can
-      // also bring in other people's changes, which this approval must not cover.
-      const reviewed = (proposals ?? NO_PROPOSALS).filter((proposal) =>
-        groupKeys.includes(proposal.groupKey),
-      );
-      try {
-        // Blur joins the focused input to the session's save barrier.
-        if (document.activeElement instanceof HTMLElement)
-          document.activeElement.blur();
-        await session.flushSaves();
-        await Promise.resolve();
-        const unsaved = [...session.getSnapshot().drafts].find(([, field]) =>
-          groupKeys.includes(field.groupKey),
-        );
-        if (unsaved) {
-          // Approval's finally re-enables the field before focus can land.
-          requestAnimationFrame(() =>
-            document.getElementById(unsaved[0])?.focus(),
+    groupKeys.length === 0
+      ? Promise.resolve()
+      : session.approve(groupKeys, async () => {
+          // What the reviewer saw when they clicked. The saves awaited below can
+          // also bring in other people's changes, which this approval must not cover.
+          const reviewed = (proposals ?? NO_PROPOSALS).filter((proposal) =>
+            groupKeys.includes(proposal.groupKey),
           );
-          throw new Error(
-            "Save or correct the edited field before applying this group",
-          );
-        }
-        const { ownSaves } = session.getSnapshot();
-        const expectedRevisions = reviewed.map((proposal) => ({
-          groupKey: proposal.groupKey,
-          updatedAt: followOwnSaves(ownSaves, proposal),
-        }));
-        if (expectedRevisions.length !== groupKeys.length)
-          throw new Error(
-            "Photo group review changed; reload before approving",
-          );
-        const result = await action.mutateAsync({
-          action: "approve",
-          groupKeys,
-          expectedRevisions,
+          try {
+            // Blur joins the focused input to the session's save barrier.
+            if (document.activeElement instanceof HTMLElement)
+              document.activeElement.blur();
+            await session.flushSaves();
+            await Promise.resolve();
+            const unsaved = [...session.getSnapshot().drafts].find(
+              ([, field]) => groupKeys.includes(field.groupKey),
+            );
+            if (unsaved) {
+              // Approval's finally re-enables the field before focus can land.
+              requestAnimationFrame(() =>
+                document.getElementById(unsaved[0])?.focus(),
+              );
+              throw new Error(
+                "Save or correct the edited field before applying this group",
+              );
+            }
+            const { ownSaves } = session.getSnapshot();
+            const expectedRevisions = reviewed.map((proposal) => ({
+              groupKey: proposal.groupKey,
+              updatedAt: followOwnSaves(ownSaves, proposal),
+            }));
+            if (expectedRevisions.length !== groupKeys.length)
+              throw new Error(
+                "Photo group review changed; reload before approving",
+              );
+            const multipleBatches = groupKeys.length > PHOTO_REVIEW_BATCH_SIZE;
+            if (multipleBatches)
+              session.select(
+                new Set([...session.getSnapshot().selected, ...groupKeys]),
+              );
+            for (
+              let offset = 0;
+              offset < expectedRevisions.length;
+              offset += PHOTO_REVIEW_BATCH_SIZE
+            ) {
+              const batch = expectedRevisions.slice(
+                offset,
+                offset + PHOTO_REVIEW_BATCH_SIZE,
+              );
+              const keys = batch.map(({ groupKey }) => groupKey);
+              const result = await action.mutateAsync({
+                action: "approve",
+                groupKeys: keys,
+                expectedRevisions: batch,
+              });
+              const failed = result.results.filter(
+                (item) =>
+                  item.outcome === "failed" || item.outcome === "conflict",
+              );
+              session.settleSelection(
+                keys,
+                failed.map((item) => item.groupKey),
+              );
+              if (failed.length && multipleBatches) break;
+            }
+          } catch (error) {
+            offerReloadIfStale(error, groupKeys);
+            showErrorToast(error);
+          }
         });
-        session.settleSelection(
-          groupKeys,
-          result.results
-            .filter(
-              (item) =>
-                item.outcome === "failed" &&
-                !result.proposals.some(
-                  (row) => row.groupKey === item.groupKey && row.blockedReason,
-                ),
-            )
-            .map((item) => item.groupKey),
-        );
-      } catch (error) {
-        offerReloadIfStale(error, groupKeys);
-        showErrorToast(error);
-      }
-    });
 
   if (query.isLoading && !query.data)
     return <LoadingLine label="Loading proposed groups…" />;
@@ -4119,8 +4559,12 @@ export function PhotoGroupReview({
       productsById.set(proposal.committedProduct.id, proposal);
   }
   const resultProducts = [...productsById.values()];
-  const selectedBatch = selectable.filter((proposal) =>
+  const visibleSelected = visibleProposals.filter((proposal) =>
     draft.selected.has(proposal.groupKey),
+  );
+  const selectableKeys = new Set(selectable.map(({ groupKey }) => groupKey));
+  const selectedBatch = visibleSelected.filter(({ groupKey }) =>
+    selectableKeys.has(groupKey),
   );
   const selecting = draft.selected.size > 0 || draft.selectionEmptied;
   const applyingBatch = selecting ? selectedBatch : visibleReady;
@@ -4139,6 +4583,115 @@ export function PhotoGroupReview({
     defaultsCommand.isPending ||
     draft.saves.size > 0 ||
     draft.approving !== null;
+  const layoutControl = (
+    <PhotoReviewLayoutControl layout={layout} onLayoutChange={setLayout} />
+  );
+  const reviewCaption = `${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`;
+  const listControls = (
+    <PhotoReviewListControls
+      scope={reviewView}
+      layout={layout}
+      active={activeKey !== null}
+      layoutControl={layoutControl}
+    />
+  );
+  const destination = (compact: boolean) =>
+    proposed.length > 0 ? (
+      <PhotoRunDestination
+        defaults={query.data.defaults}
+        ownerName={ownerName}
+        disabled={busy}
+        compact={compact}
+        onChange={(defaults) =>
+          defaultsCommand.mutate(
+            operationCommandRequest(photoImportContract, "setDefaults", {
+              runId,
+              defaults,
+            }),
+          )
+        }
+      />
+    ) : null;
+  const reviewStatus = (
+    <>
+      <output className="text-xs text-muted-foreground">
+        {photoDecisionStatus(action, layout, activeKey)}
+      </output>
+      {staleConflict ? (
+        <StaleReviewNotice
+          conflict={staleConflict}
+          session={session}
+          query={query}
+          onSettled={() => setStaleConflict(null)}
+        />
+      ) : null}
+      {proposed.length === 0 ? (
+        settled.length ? (
+          <StatusText tone="muted">
+            Every proposed group has been approved or discarded.
+          </StatusText>
+        ) : (
+          <Stack gap="sm" className="items-start">
+            <StatusText tone="muted">{emptyCopy.title}</StatusText>
+            {images.length ? (
+              <p className="text-xs text-muted-foreground">
+                {emptyCopy.detail}
+              </p>
+            ) : null}
+          </Stack>
+        )
+      ) : null}
+    </>
+  );
+  const emptyScope = (
+    <PhotoReviewEmpty
+      total={review.proposals.length}
+      visible={visibleProposals.length}
+    />
+  );
+  const browse = (
+    <PhotoReviewBrowse
+      scope={reviewView}
+      layout={layout}
+      layoutControl={layoutControl}
+      activeGroupKey={lastOpenedRef.current}
+      imagesById={imagesById}
+      runStatus={review.runStatus}
+      runLocationId={query.data.defaults?.locationId}
+      ownerName={ownerName}
+      busy={busy}
+      selected={draft.selected}
+      onOpen={openGroup}
+      onSelect={(keys) => session.select(keys)}
+      save={saveTable}
+    />
+  );
+  const approvalBar =
+    proposed.length > 0 && activeKey === null ? (
+      <PhotoReviewActionBar
+        readyCount={reviewView.ready.length}
+        heldCount={reviewView.attentionCount}
+        selectedCount={visibleSelected.length}
+        table={layout === "table"}
+        selecting={selecting}
+        applyingBatch={applyingBatch}
+        selectableReadyCount={visibleReady.length}
+        approvingCount={draft.approving ? draft.approving.length : null}
+        busy={busy}
+        defaultsPending={defaultsCommand.isPending}
+        actionPendingNonSave={
+          action.isPending && action.variables?.action !== "save"
+        }
+        bulkNotice={bulkNotice}
+        onSelectAllReady={() =>
+          session.select(visibleReady.map((proposal) => proposal.groupKey))
+        }
+        onClearSelection={() => session.select([])}
+        onApproveBatch={() =>
+          void approve(applyingBatch.map((proposal) => proposal.groupKey))
+        }
+      />
+    ) : null;
   // Result links wait through approval's passive detail-cache eviction.
   const approving = draft.approving !== null;
 
@@ -4211,82 +4764,20 @@ export function PhotoGroupReview({
                 </RecordList>
               </Section>
             ) : null}
-            <Section
-              headingAs="h2"
-              title="Photo review"
-              caption={`${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`}
-            >
-              <PhotoReviewScopeControls review={reviewView} />
-              {proposed.length > 0 ? (
-                <PhotoRunDestination
-                  defaults={query.data.defaults}
-                  ownerName={ownerName}
-                  disabled={busy}
-                  onChange={(defaults) =>
-                    defaultsCommand.mutate(
-                      operationCommandRequest(
-                        photoImportContract,
-                        "setDefaults",
-                        { runId, defaults },
-                      ),
-                    )
-                  }
-                />
-              ) : null}
-              <output className="text-xs text-muted-foreground">
-                {photoDecisionStatus(action)}
-              </output>
-              {staleConflict ? (
-                <StaleReviewNotice
-                  conflict={staleConflict}
-                  session={session}
-                  query={query}
-                  onSettled={() => setStaleConflict(null)}
-                />
-              ) : null}
-              {proposed.length === 0 ? (
-                settled.length ? (
-                  <StatusText tone="muted">
-                    Every proposed group has been approved or discarded.
-                  </StatusText>
-                ) : (
-                  <Stack gap="sm" className="items-start">
-                    <StatusText tone="muted">{emptyCopy.title}</StatusText>
-                    {images.length ? (
-                      <p className="text-xs text-muted-foreground">
-                        {emptyCopy.detail}
-                      </p>
-                    ) : null}
-                  </Stack>
-                )
-              ) : null}
-            </Section>
-            <PhotoReviewEmpty
-              total={review.proposals.length}
-              visible={visibleProposals.length}
+            <PhotoReviewSurface
+              caption={reviewCaption}
+              layout={layout}
+              active={activeKey !== null}
+              listControls={listControls}
+              destination={destination}
+              status={reviewStatus}
+              emptyScope={emptyScope}
+              browse={browse}
+              approvalBar={approvalBar}
+              setLayout={setLayout}
             />
             {admitted.length > 0 ? (
-              <div className="min-w-0 space-y-4">
-                <div hidden={activeKey !== null}>
-                  <PhotoReviewShelf
-                    exceptions={visibleExceptions}
-                    ready={visibleReady}
-                    settled={visibleSettled}
-                    imagesById={imagesById}
-                    runStatus={review.runStatus}
-                    selected={draft.selected}
-                    activeGroupKey={lastOpenedRef.current}
-                    busy={busy}
-                    onOpen={openGroup}
-                    onToggleSelect={(groupKey, checked) =>
-                      session.select(
-                        checked
-                          ? [...draft.selected, groupKey]
-                          : [...draft.selected].filter((k) => k !== groupKey),
-                      )
-                    }
-                  />
-                </div>
+              <div className="min-w-0 space-y-4" hidden={activeKey === null}>
                 {activeKey !== null ? (
                   <div id="photo-review-detail-top" className="scroll-mt-20">
                     <PhotoReviewDetailNav
@@ -4364,35 +4855,6 @@ export function PhotoGroupReview({
                   ))}
                 </div>
               </div>
-            ) : null}
-
-            {proposed.length > 0 && activeKey === null ? (
-              <PhotoReviewActionBar
-                readyCount={reviewView.ready.length}
-                heldCount={reviewView.attentionCount}
-                selectedCount={selectedBatch.length}
-                selecting={selecting}
-                applyingBatch={applyingBatch}
-                selectableReadyCount={visibleReady.length}
-                approvingCount={draft.approving ? draft.approving.length : null}
-                busy={busy}
-                defaultsPending={defaultsCommand.isPending}
-                actionPendingNonSave={
-                  action.isPending && action.variables?.action !== "save"
-                }
-                bulkNotice={bulkNotice}
-                onSelectAllReady={() =>
-                  session.select(
-                    visibleReady.map((proposal) => proposal.groupKey),
-                  )
-                }
-                onClearSelection={() => session.select([])}
-                onApproveBatch={() =>
-                  void approve(
-                    applyingBatch.map((proposal) => proposal.groupKey),
-                  )
-                }
-              />
             ) : null}
 
             {review.unassignedImageIds.length ? (

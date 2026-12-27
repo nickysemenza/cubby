@@ -9,6 +9,7 @@
 //! - [`isbn`] — ISBN normalization, scan-code GTIN-14 identity, and search terms
 //! - [`display`] — currency, FX, micro-dollar cost, number, amount, and estimate labels
 //! - [`scaling`] — scale-factor anchors, per-amount/batched scaling, scaled counts
+//! - [`portion_plan`] — dividing a cooked batch between diners
 //! - [`photo_hash`] — separable 2D DCT perceptual hashing and exact MIH lookup
 
 uniffi::setup_scaffolding!();
@@ -18,6 +19,7 @@ mod food;
 mod ingredient;
 mod isbn;
 mod photo_hash;
+mod portion_plan;
 mod recipe_portion;
 mod scaling;
 mod servings;
@@ -27,6 +29,7 @@ pub use food::*;
 pub use ingredient::*;
 pub use isbn::*;
 pub use photo_hash::*;
+pub use portion_plan::*;
 pub use recipe_portion::*;
 pub use scaling::*;
 pub use servings::*;

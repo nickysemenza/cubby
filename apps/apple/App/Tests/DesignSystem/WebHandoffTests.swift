@@ -34,4 +34,32 @@ struct WebHandoffTests {
         #expect(RecordCopyText.text(key: .product, id: "PRD-4K7M", title: "Cedar shelf") == "PRD-4K7M")
         #expect(RecordCopyText.text(key: .usdaFood, id: "12345", title: "Oats, rolled") == "Oats, rolled")
     }
+
+    @Test func workspacePageStripsNativeWorkspaceAndPreservesEditedQueryAndFragment() throws {
+        let edited = try #require(
+            URL(
+                string:
+                    "https://cubby.example.invalid/explore?nativeWorkspace=explore&v=2&formula=a%2Bb&series=one&series=two&report=carrier-volume#panel-2"
+            ))
+        #expect(
+            url(.workspacePage(edited))
+                == "https://cubby.example.invalid/explore?v=2&formula=a%2Bb&series=one&series=two&report=carrier-volume#panel-2"
+        )
+
+        let bare = try #require(
+            URL(string: "https://cubby.example.invalid/explore?nativeWorkspace=explore"))
+        #expect(url(.workspacePage(bare)) == "https://cubby.example.invalid/explore")
+
+        let duplicateFlag = try #require(
+            URL(
+                string:
+                    "https://cubby.example.invalid/explore?nativeWorkspace=explore&nativeWorkspace=work&preset=spending"
+            ))
+        #expect(url(.workspacePage(duplicateFlag)) == "https://cubby.example.invalid/explore?preset=spending")
+
+        let customServer = WebHandoff(baseURL: try #require(URL(string: "https://cubby.example.com:8443/")))
+        #expect(
+            customServer.url(.workspacePage(duplicateFlag)).absoluteString
+                == "https://cubby.example.com:8443/explore?preset=spending")
+    }
 }

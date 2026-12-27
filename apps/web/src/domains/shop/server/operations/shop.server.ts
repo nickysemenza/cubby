@@ -12,7 +12,12 @@ import {
   memberShopConnectionStatus,
 } from "./member-account";
 import { linkShopOrderPurchase } from "./order-intake";
-import { startShopSync } from "./sync";
+import {
+  pauseShopSyncsForDisconnect,
+  recoverStrandedShopBackfills,
+  resumeAuthPausedShopSyncs,
+  startShopSync,
+} from "./sync";
 
 async function liveResult(read: Promise<ShopRead<ShopOrders>>) {
   const result = await read;
@@ -63,17 +68,29 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     readShopOrderRawPayload(context.db, id),
   status: (context) => memberShopConnectionStatus(context),
   clearRateLimit: (context) =>
-    memberShopConnectionStatus(context, async (account) => {
+    memberShopConnectionStatus(context, async (account, party) => {
       await account.clearRateLimit();
+      await recoverStrandedShopBackfills(context.db, party.id, { force: true });
       return account.status();
     }),
   startDevice: (context) =>
     memberShopConnectionStatus(context, (account) => account.startDevice()),
   pollDevice: (context) =>
-    memberShopConnectionStatus(context, (account) => account.pollDevice()),
+    memberShopConnectionStatus(context, async (account, party) => {
+      const next = await account.pollDevice();
+      if (next.connected) {
+        await resumeAuthPausedShopSyncs(
+          context.db,
+          party.id,
+          "device_reconnected",
+        );
+      }
+      return next;
+    }),
   disconnect: (context) =>
-    memberShopConnectionStatus(context, async (account) => {
+    memberShopConnectionStatus(context, async (account, party) => {
       await account.disconnect();
+      await pauseShopSyncsForDisconnect(context.db, party.id);
       return account.status();
     }),
 });

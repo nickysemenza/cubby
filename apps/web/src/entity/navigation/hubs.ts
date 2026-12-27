@@ -1,12 +1,16 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
+import {
+  type CatalogueDestination,
+  type NavRootId,
+  navDestinationsIn,
+} from "@cubby/schemas/sidebar-manifest";
 import type { LinkProps } from "@tanstack/react-router";
 
 import { entityIdentity } from "~/entity/entity-identity";
+import { navIcons } from "~/entity/navigation/nav-icons";
 import type { Icon } from "~/ui/icon";
 import { AppearanceIcon } from "~/ui/icons/appearance.gen";
 import { CardsIcon } from "~/ui/icons/cards.gen";
-import { CashFlowIcon } from "~/ui/icons/cash-flow.gen";
-import { ContributionsIcon } from "~/ui/icons/contributions.gen";
 import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
 import { EmailIcon } from "~/ui/icons/email.gen";
 import { FileImportIcon } from "~/ui/icons/file-import.gen";
@@ -21,16 +25,13 @@ import { IntegrationIcon } from "~/ui/icons/integration.gen";
 import { MaintenanceIcon } from "~/ui/icons/maintenance.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
-import { PointsIcon } from "~/ui/icons/points.gen";
 import { QualityIcon } from "~/ui/icons/quality.gen";
 import { RulesIcon } from "~/ui/icons/rules.gen";
 import { SchemaIcon } from "~/ui/icons/schema.gen";
 import { SecurityIcon } from "~/ui/icons/security.gen";
 import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
-import { SourcesIcon } from "~/ui/icons/sources.gen";
 import { TableIcon } from "~/ui/icons/table.gen";
 import { WhatCanIMakeIcon } from "~/ui/icons/what-can-i-make.gen";
-import { WorkIcon } from "~/ui/icons/work.gen";
 
 /**
  * One page of a hub. `label` is the short tab text; `name` is how the page is
@@ -38,6 +39,7 @@ import { WorkIcon } from "~/ui/icons/work.gen";
  */
 export type HubTab = {
   to: NonNullable<LinkProps["to"]>;
+  search?: Readonly<Record<string, string>>;
   label: string;
   name: string;
   icon: Icon;
@@ -46,15 +48,10 @@ export type HubTab = {
   aliases?: readonly string[];
 };
 
-/**
- * Sibling pages shown as one sidebar row and one row of URL tabs. `prefix`
- * owns every path under it (detail and create pages included) for sidebar
- * highlighting; the tab row itself appears only on an exact tab path.
- */
+/** Sibling pages shown as one row of URL tabs, on an exact tab path only. */
 export type Hub = {
   id: string;
   label: string;
-  prefix: string;
   tabs: readonly [HubTab, ...HubTab[]];
 };
 
@@ -72,18 +69,39 @@ function entityList(
   };
 }
 
+function destinationTab(destination: CatalogueDestination): HubTab {
+  const { label, route, search, entity, icon, aliases } = destination;
+  return {
+    to: route,
+    label,
+    name: label,
+    icon: entity ? entityIdentity[entity].icon : navIcons[icon],
+    ...(search ? { search } : {}),
+    ...(entity ? { entity } : {}),
+    ...(aliases ? { aliases } : {}),
+  };
+}
+
+/** A root's tabs: its own page, then the rest of its catalogue. */
+function rootTabs(root: NavRootId): Hub["tabs"] {
+  const [first, ...rest] = navDestinationsIn(root).map(destinationTab);
+  if (!first) throw new Error(`${root} has no destinations`);
+  return [first, ...rest];
+}
+
+const [workTab, ...workDestinationTabs] = rootTabs("work");
+
 /**
- * Web-only grouping over the shared sidebar manifest. Native clients keep the
- * manifest's individual destinations; the web sidebar collapses each hub's
- * destinations into its first tab's row.
+ * Web-only tab rows. Work, Plan and Explore list their manifest destinations;
+ * the others group one list with its views. A route in two hubs shows the
+ * first one's tabs, so a list's own hub comes before the root that links to it.
  */
 export const HUBS: readonly Hub[] = [
   {
     id: "work",
     label: "Work",
-    prefix: "/work",
     tabs: [
-      { to: "/work", label: "Needs you", name: "Needs you", icon: WorkIcon },
+      { ...workTab, label: "Needs you", name: "Needs you" },
       {
         to: "/work/handled",
         label: "Changes",
@@ -96,12 +114,12 @@ export const HUBS: readonly Hub[] = [
         name: "Standing rules",
         icon: RulesIcon,
       },
+      ...workDestinationTabs,
     ],
   },
   {
     id: "inventory",
     label: "Inventory",
-    prefix: "/inventory",
     tabs: [
       entityList("inventory", "/inventory"),
       {
@@ -116,7 +134,6 @@ export const HUBS: readonly Hub[] = [
   {
     id: "meals",
     label: "Meals",
-    prefix: "/meals",
     tabs: [
       entityList("meal", "/meals"),
       {
@@ -136,7 +153,6 @@ export const HUBS: readonly Hub[] = [
   {
     id: "recipes",
     label: "Recipes",
-    prefix: "/recipes",
     tabs: [
       entityList("recipe", "/recipes"),
       {
@@ -163,7 +179,6 @@ export const HUBS: readonly Hub[] = [
   {
     id: "projects",
     label: "Projects",
-    prefix: "/projects",
     tabs: [
       entityList("project", "/projects"),
       {
@@ -184,7 +199,6 @@ export const HUBS: readonly Hub[] = [
   {
     id: "garden",
     label: "Garden",
-    prefix: "/garden",
     tabs: [
       { to: "/garden", label: "Overview", name: "Garden", icon: GardenIcon },
       entityList("planting", "/garden/plantings", "Plantings"),
@@ -195,7 +209,6 @@ export const HUBS: readonly Hub[] = [
   {
     id: "shipments",
     label: "Shipments",
-    prefix: "/shipments",
     tabs: [
       entityList("shipment", "/shipments"),
       {
@@ -210,7 +223,6 @@ export const HUBS: readonly Hub[] = [
   {
     id: "categories",
     label: "Categories",
-    prefix: "/categories",
     tabs: [
       {
         to: "/categories",
@@ -238,13 +250,6 @@ export const HUBS: readonly Hub[] = [
         icon: GridIcon,
         aliases: ["Category allocation matrix", "Category pivot"],
       },
-      {
-        to: "/categories/suggested",
-        label: "Suggested",
-        name: "Suggested categories",
-        icon: HandledIcon,
-        aliases: ["Uncategorized expenses", "Review categories by seller"],
-      },
       entityList("productCategory", "/product-categories", "Item categories"),
       entityList(
         "spendingCategory",
@@ -254,54 +259,8 @@ export const HUBS: readonly Hub[] = [
     ],
   },
   {
-    id: "finance",
-    label: "Finance",
-    prefix: "/finance",
-    tabs: [
-      entityList("expense", "/finance/expenses", "Expenses"),
-      {
-        to: "/finance/spending",
-        label: "Spending",
-        name: "Spending",
-        icon: InsightsIcon,
-        aliases: ["Insights", "Spending by category", "Spending analytics"],
-      },
-      {
-        to: "/finance/points",
-        label: "Points",
-        name: "Points",
-        icon: PointsIcon,
-        aliases: ["Points and miles", "Miles used", "Points by program"],
-      },
-      entityList(
-        "transactionImport",
-        "/transaction-imports",
-        "Transaction imports",
-      ),
-      {
-        to: "/finance/cash-flow",
-        label: "Cash flow",
-        name: "Cash flow",
-        icon: CashFlowIcon,
-      },
-      {
-        to: "/finance/contributions",
-        label: "Contributions",
-        name: "Contributions",
-        icon: ContributionsIcon,
-      },
-      {
-        to: "/finance/triage",
-        label: "Triage",
-        name: "Finance triage",
-        icon: RulesIcon,
-      },
-    ],
-  },
-  {
     id: "settings",
     label: "Settings",
-    prefix: "/settings",
     tabs: [
       {
         to: "/settings/account",
@@ -349,15 +308,8 @@ export const HUBS: readonly Hub[] = [
   },
   {
     id: "system",
-    label: "System",
-    prefix: "/system",
+    label: "System tools",
     tabs: [
-      {
-        to: "/system/sources",
-        label: "Sources",
-        name: "Sources",
-        icon: SourcesIcon,
-      },
       {
         to: "/system/pipelines",
         label: "Pipelines",
@@ -407,58 +359,57 @@ export const HUBS: readonly Hub[] = [
       },
     ],
   },
+  { id: "plan", label: "Plan", tabs: rootTabs("plan") },
+  { id: "explore", label: "Explore", tabs: rootTabs("explore") },
 ];
 
-function segmentMatches(pathname: string, prefix: string) {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
+const hubByTab = new Map<string, Hub>();
+for (const hub of HUBS)
+  for (const tab of hub.tabs) {
+    const to = String(tab.to);
+    if (!hubByTab.has(to)) hubByTab.set(to, hub);
+  }
 
-function normalize(pathname: string) {
-  return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-}
-
-const hubByTab = new Map<string, Hub>(
-  HUBS.flatMap((hub) => hub.tabs.map((tab) => [String(tab.to), hub] as const)),
-);
-
-/** The hub whose prefix owns this path, at any depth. */
-export function hubForPath(pathname: string): Hub | undefined {
-  const path = normalize(pathname);
-  return HUBS.find(
-    (hub) =>
-      segmentMatches(path, hub.prefix) ||
-      hub.tabs.some((tab) => segmentMatches(path, String(tab.to))),
+/**
+ * Of the pages sharing a path, the one whose own search is in the URL;
+ * otherwise the first.
+ */
+export function pageForSearch<
+  T extends { search?: Readonly<Record<string, string>> },
+>(
+  pages: readonly T[],
+  search: Readonly<Record<string, unknown>>,
+): T | undefined {
+  return (
+    pages.find(
+      (page) =>
+        page.search &&
+        Object.entries(page.search).every(
+          ([key, value]) => search[key] === value,
+        ),
+    ) ?? pages[0]
   );
 }
 
-/** The hub and tab when the path is exactly one of its tabs; detail and create pages are not. */
+/**
+ * The hub and tab when the path is exactly one of its tabs; detail and create
+ * pages are not.
+ */
 export function hubTabForPath(
   pathname: string,
+  search: Readonly<Record<string, unknown>> = {},
 ): { hub: Hub; tab: HubTab } | undefined {
-  const path = normalize(pathname);
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const hub = hubByTab.get(path);
-  const tab = hub?.tabs.find((entry) => entry.to === path);
-  return hub && tab ? { hub, tab } : undefined;
+  if (!hub) return undefined;
+  const tab = pageForSearch(
+    hub.tabs.filter((entry) => entry.to === path),
+    search,
+  );
+  return tab ? { hub, tab } : undefined;
 }
 
-/** The deepest tab whose path owns this one: a planting record's tab is Plantings. */
-export function owningHubTab(pathname: string): HubTab | undefined {
-  const path = normalize(pathname);
-  let best: HubTab | undefined;
-  for (const hub of HUBS) {
-    for (const tab of hub.tabs) {
-      const to = String(tab.to);
-      if (
-        segmentMatches(path, to) &&
-        (best === undefined || to.length > String(best.to).length)
-      ) {
-        best = tab;
-      }
-    }
-  }
-  return best;
-}
-
+/** The hub whose tab row shows on this route. */
 export function hubForRoute(route: string): Hub | undefined {
   return hubByTab.get(route);
 }

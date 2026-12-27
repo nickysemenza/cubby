@@ -577,12 +577,17 @@ describe("settling receipts ingested over MCP", () => {
     await ingest(order(home, "TEST-1"));
     const [card] = await q().select().from(needsYouQuestion);
     const answer = () =>
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card!.id,
-        actionId: card!.actions.find(({ label }) =>
-          label.includes(target.shortcode),
-        )!.id,
-      });
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card!.id,
+          actionId: card!.actions.find(({ label }) =>
+            label.includes(target.shortcode),
+          )!.id,
+        },
+        { memberPartyId: card!.memberPartyId },
+      );
     const copy = {
       ...order(home, "TEST-1"),
       source: { externalKey: "synthetic:other" },

@@ -344,6 +344,7 @@ export const photoImportContract = defineContract(
     candidates: query({
       exposure: "view",
       note: "Agents read candidates through run_read.product_candidates",
+      modelBacked: true,
       input: z.object({
         runId: runShortcode,
         groupKey: z.string().min(1).max(200),
@@ -363,6 +364,7 @@ export const photoImportContract = defineContract(
     candidatesBatch: query({
       exposure: "view",
       note: "Agents can read individual photo candidates",
+      modelBacked: true,
       input: z.object({
         runId: runShortcode,
         /** Partition large Runs across Worker invocations; omitted reads every group. */
@@ -511,7 +513,8 @@ export const photoImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     saveGroups: mutation({
-      description: "Save the run page's reviewed group edits in one call.",
+      description:
+        "Save member-requested draft corrections, including member-reviewed groups, without approving inventory. In a member session read run_read.proposals (full), send complete affected groups with expectedRevisions, then reread before resolving concerns.",
       command: { label: "Save photo group edits", confirmation: null },
       input: saveGroupsAction
         .omit({ action: true })
@@ -686,7 +689,7 @@ export const photoImportContract = defineContract(
     /** Upsert proposed groups for human review; writes no Product or Inventory. */
     proposeGroups: mutation({
       description:
-        "Propose how a run's images group into items, for a human to review and approve on the run page — nothing is written to Products or Inventory until approval, which runs run.commit_group with each group's payload. Each group has commit_group's shape (minus runId) plus optional `evidence` (why these photos are one item, and why this Product). Upserts by groupKey: a still-`proposed` group is replaced; a `committed` or `discarded` groupKey is left untouched and returned in `frozenGroupKeys`. `removeGroupKeys` drops proposed groups. Every image must be a `pending` target of the run and, across the run's proposed groups after this call, appear in exactly one group (attached or skipped) — otherwise the whole call is refused. For paged grouping, save the last provisional group too and set `boundaryGroupKey` to its key in this same mutation; null closes the boundary on the final page. The boundary must name a mutable agent proposal. Returns every proposal plus the pending images no group mentions yet.",
+        "Group pending photos for review. Member-reviewed groups and their photos are protected here. For member-requested corrections in a member session use run.save_groups. Products and Inventory change only on approval. Each group has commit_group's shape (minus runId) plus optional `evidence` (why these photos are one item, and why this Product). Upserts by groupKey: a still-`proposed` group is replaced; a `committed` or `discarded` groupKey is left untouched and returned in `frozenGroupKeys`. `removeGroupKeys` drops proposed groups. Every image must be a `pending` target of the run and, across the run's proposed groups after this call, appear in exactly one group (attached or skipped) — otherwise the whole call is refused. For paged grouping, save the last provisional group too and set `boundaryGroupKey` to its key in this same mutation; null closes the boundary on the final page. The boundary must name a mutable agent proposal. Returns every proposal plus the pending images no group mentions yet.",
       input: proposePhotoGroupsInput,
       output: proposePhotoGroupsOutput,
       invalidates: ["runOnly"],

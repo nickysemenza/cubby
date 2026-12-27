@@ -1,21 +1,28 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import { AGENT_AUTHORIZATION_WAIT } from "@cubby/schemas/import-run-agent";
-import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import type {
+  NeedsYouDomain,
+  NeedsYouQuestionWire,
+} from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { capitalize, sentenceCase } from "@cubby/schemas/values/text-case";
 import type { WorkStatus } from "@cubby/schemas/work-status";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { Fragment, type RefObject, useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { z } from "zod";
 
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
 import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
 import { ResearchPickupControls } from "~/domains/run/ui/research-pickup-controls";
+import {
+  recoveryDestinationForGroup,
+  sourceDisplayLabel,
+  sourceIdForDiagnosticKind,
+} from "~/domains/system/ui/sources/source-recovery-model";
 import { StuckWork } from "~/domains/system/ui/stuck-work";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entityLabel } from "~/entity/entity-identity";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
@@ -42,12 +49,13 @@ import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { StageGlyph } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -60,6 +68,12 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 
 import { MemberPi } from "./member-pi";
+import {
+  QueueList,
+  QueueStepper,
+  showsShipmentChecks,
+  useNeedsYouQueue,
+} from "./needs-you-queue";
 import { NutritionRepair } from "./nutrition-repair";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
@@ -72,9 +86,14 @@ const statusQueryOptions = () => ({
 });
 /** Load the first screen independently of the rest of the inbox. */
 const GROUPS_PER_PAGE = 50;
-function inboxOptions(band: NeedsYouBand) {
+function inboxOptions(band: NeedsYouBand, domain?: NeedsYouDomain) {
+  const urgency = bandUrgency(band);
   return machinery.needsYou.infiniteQueryOptions(
-    { limit: GROUPS_PER_PAGE, urgency: bandUrgency(band) },
+    {
+      limit: GROUPS_PER_PAGE,
+      ...(urgency ? { urgency } : {}),
+      ...(domain ? { domain } : {}),
+    },
     {
       pageParamSchema: z.number().int().nonnegative(),
       initialPageParam: 0,
@@ -87,9 +106,14 @@ function inboxOptions(band: NeedsYouBand) {
   );
 }
 
+const DOMAIN_FILTER_OPTIONS = [
+  { value: "all", label: "Everything" },
+  { value: "finance", label: "Finance" },
+] as const;
+
 /** Re-read live work only while something is running. */
 const RUNNING_REFRESH_MS = 15_000;
-/** Below `lg` the panes stack, so choosing a row scrolls its sheet into view. */
+/** Below `lg` the inbox leads with one question and offers a jump list. */
 const STACKED_QUERY = "(max-width: 1023px)";
 
 type WorkGroup = BackgroundWork["groups"][number];
@@ -195,7 +219,15 @@ function BackgroundStatus() {
           )}
           {health && (health.stuckCount > 0 || !healthPartial) ? (
             <Link
-              to="/system/pipelines"
+              to={
+                stuckGroups.some(
+                  (group) =>
+                    group.type !== "integrity" &&
+                    sourceIdForDiagnosticKind(group.kind) !== null,
+                )
+                  ? "/system/sources"
+                  : "/system/pipelines"
+              }
               className={cn(
                 "hover:underline",
                 health.stuckCount > 0 && "text-warning-ink",
@@ -287,31 +319,49 @@ function BackgroundDetails({
         {groups.map((group) => (
           <BackgroundGroupRow key={group.id} group={group} />
         ))}
-        {stuckGroups.map((group) => (
-          <li
-            key={`${group.type}:${group.kind}:${group.reason}`}
-            className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 @xl:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
-          >
-            <span className="font-medium text-foreground">
-              {STUCK_LABELS[group.type]}
-            </span>
-            <span className="font-mono text-xs text-warning-ink tabular-nums">
-              {formatCount(group.count)}{" "}
-              {group.reason === "provider_blocked" ? "blocked" : "stuck"}
-            </span>
-            <span className="col-span-full min-w-0 text-xs text-muted-foreground @xl:col-auto">
-              {/* Stuck reasons are stored keys (`retry_exhausted`). */}
-              {sentenceCase(group.reason)}
-            </span>
-          </li>
-        ))}
+        {stuckGroups.map((group) => {
+          const destination = recoveryDestinationForGroup(group);
+          const groupLabel = destination.sourceId
+            ? `${sourceDisplayLabel(destination.sourceId)} · ${STUCK_LABELS[group.type]}`
+            : STUCK_LABELS[group.type];
+          return (
+            <li
+              key={`${group.type}:${group.kind}:${group.reason}`}
+              className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 @xl:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
+            >
+              <Link
+                to={destination.to}
+                search={destination.search as never}
+                className="font-medium text-link hover:underline"
+              >
+                {groupLabel}
+              </Link>
+              <span className="font-mono text-xs text-warning-ink tabular-nums">
+                {formatCount(group.count)}{" "}
+                {group.reason === "provider_blocked" ? "blocked" : "stuck"}
+              </span>
+              <span className="col-span-full min-w-0 text-xs text-muted-foreground @xl:col-auto">
+                {/* Stuck reasons are stored keys (`retry_exhausted`). */}
+                {sentenceCase(group.reason)}
+              </span>
+            </li>
+          );
+        })}
       </ul>
-      <Link
-        to="/system/pipelines"
-        className="text-xs text-link hover:underline"
-      >
-        Open Pipelines
-      </Link>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Link
+          to="/system/sources"
+          className="text-xs text-link hover:underline"
+        >
+          Open Sources
+        </Link>
+        <Link
+          to="/system/pipelines"
+          className="text-xs text-link hover:underline"
+        >
+          Open Pipelines
+        </Link>
+      </div>
     </DisclosureBody>
   );
 }
@@ -339,61 +389,59 @@ const EMPTY_BAND: Record<NeedsYouBand, string> = {
   missing_fact: "No missing facts. Cubby books its best guess meanwhile.",
 };
 
+const EMPTY_FINANCE_BAND: Record<NeedsYouBand, string> = {
+  all: "No finance questions need you.",
+  alert: "No finance alerts. Anything odd in the world shows here.",
+  missing_fact: "No finance missing facts are waiting on you.",
+};
+
 /**
- * Needs you as a split inbox in two bands: loud Alerts (real-world anomalies,
- * listed first) and quiet Missing facts, filterable with their counts. A
- * compact queue on the left (J/K to move), the chosen question's decision
- * sheet on the right (A approves, S skips for this session, E opens the
- * record). Nothing applies on a timer; every answer is a member's keypress or
- * click.
+ * Needs you in two bands: loud Alerts (real-world anomalies, listed first) and
+ * quiet Missing facts, filterable by band and domain (`Everything` / `Finance`)
+ * with server-scoped counts. Desktop keeps the backlog queue beside the chosen
+ * decision sheet (J/K to move, A approves, S skips for this session, E opens
+ * the record). Phone leads with one question and opens the jump list on demand.
+ * Nothing applies on a timer; every answer is a member's keypress or click.
  */
-function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
+function NeedsYouInbox({
+  domain,
+  setDomain,
+  onStarted,
+}: {
+  domain?: NeedsYouDomain;
+  setDomain: (next: NeedsYouDomain | undefined) => void;
+  onStarted: (run: string) => void;
+}) {
   const hydrated = useHydrated();
   const now = useDisplayNow();
+  const compact = useMediaQuery(STACKED_QUERY);
   const [band, setBand] = useState<NeedsYouBand>("all");
-  const needs = useInfiniteQuery(inboxOptions(band));
+  const needs = useInfiniteQuery(inboxOptions(band, domain));
   useLoadAllPages(needs);
   const first = needs.data?.pages[0];
   const decision = useNeedsYouDecision();
-  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [lastIndex, setLastIndex] = useState(0);
   const inboxRef = useRef<HTMLElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const decisionHeadingRef = useRef<HTMLHeadingElement>(null);
   const repairApproveRef = useRef<(() => void) | null>(null);
-
-  const groups = new Map<string, NeedsYouQuestionWire>();
-  for (const page of needs.data?.pages ?? []) {
-    for (const item of page.items) {
-      if (!decision.answered.has(item.id) && !skipped.has(item.clusterKey)) {
-        groups.set(item.clusterKey, item);
-      }
-    }
-  }
-  const queue = needs.isPlaceholderData ? [] : Array.from(groups.values());
-  const found = queue.findIndex((item) => item.clusterKey === selectedKey);
-  // An answered or skipped row hands its place to the next one.
-  const index = found === -1 ? Math.min(lastIndex, queue.length - 1) : found;
-  const current = index >= 0 ? queue[index] : undefined;
-
-  const select = (next: NeedsYouQuestionWire | undefined, focus = false) => {
-    if (!next) return;
-    const nextIndex = queue.indexOf(next);
-    setSelectedKey(next.clusterKey);
-    setLastIndex(nextIndex);
-    if (focus)
-      inboxRef.current
-        ?.querySelector<HTMLElement>(`[data-queue-index="${nextIndex}"]`)
-        ?.focus({ preventScroll: false });
-  };
-  const move = (step: number) =>
-    select(queue[Math.min(queue.length - 1, Math.max(0, index + step))], true);
-  const skip = () => {
-    if (!current) return;
-    setSkipped((previous) => new Set(previous).add(current.clusterKey));
-    setLastIndex(index);
-    setSelectedKey(null);
-  };
+  const {
+    queue,
+    index,
+    current,
+    skippedCount,
+    select,
+    move,
+    skip,
+    showSkipped,
+    restart,
+  } = useNeedsYouQueue({
+    items: needs.isPlaceholderData
+      ? []
+      : (needs.data?.pages.flatMap((page) => page.items) ?? []),
+    answered: decision.answered,
+    inboxRef,
+    headingRef: decisionHeadingRef,
+  });
   const approve = () => {
     if (needs.isPlaceholderData || !current || decision.pendingKey) return;
     if (current.clusterKey.startsWith("nutrition-repair:")) {
@@ -433,10 +481,11 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
     { scopeRef: inboxRef },
   );
 
+  const shipmentChecks = showsShipmentChecks(band, domain);
   if (
     hydrated &&
-    band === "all" &&
-    skipped.size === 0 &&
+    shipmentChecks &&
+    skippedCount === 0 &&
     needs.isSuccess &&
     !needs.isPlaceholderData &&
     !needs.isFetching &&
@@ -444,7 +493,6 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
   ) {
     return (
       <>
-        {" "}
         <RecentShipmentChecks />
         <section
           ref={inboxRef}
@@ -464,8 +512,26 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
   }
 
   const alerts = first?.alertCount;
-  const lastPriority = queue.findLastIndex(isNeedsYouAlert);
   const switching = needs.isPending || needs.isPlaceholderData;
+  const emptyMessage = domain ? EMPTY_FINANCE_BAND[band] : EMPTY_BAND[band];
+
+  const countSummary =
+    hydrated && first
+      ? `${countLabel(first.totalCount, "question", { formatted: true })} in ${countLabel(first.clusterCount, "group", { formatted: true })}`
+      : undefined;
+
+  const nextPageStatus = needs.isFetchNextPageError ? (
+    <ErrorDisplay
+      error={needs.error}
+      title="Couldn’t load more questions"
+      onRetry={() => void needs.fetchNextPage()}
+    />
+  ) : needs.isFetchingNextPage ? (
+    <output className="text-xs text-muted-foreground">
+      Loading more questions…
+    </output>
+  ) : null;
+
   return (
     <section
       ref={inboxRef}
@@ -473,7 +539,9 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
       aria-keyshortcuts="J K A S E"
       className={cn(
         "grid min-w-0 grid-cols-1 items-start gap-3",
-        current && "lg:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]",
+        !compact &&
+          current &&
+          "lg:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]",
       )}
     >
       <div className="flex min-w-0 flex-col gap-2">
@@ -495,35 +563,50 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
               {countLabel(alerts, "alert", { formatted: true })}
             </Badge>
           ) : null}
-          {skipped.size > 0 ? (
+          {skippedCount > 0 ? (
             <Button
               size="xs"
               variant="ghost"
               className="ml-auto"
-              onClick={() => setSkipped(new Set())}
+              onClick={showSkipped}
             >
-              Show {formatCount(skipped.size)} skipped
+              Show {formatCount(skippedCount)} skipped
             </Button>
           ) : null}
+          <Picker
+            mode="segmented"
+            compact
+            label="Needs you scope"
+            value={domain ?? "all"}
+            options={DOMAIN_FILTER_OPTIONS}
+            onValueChange={(next) => {
+              const nextDomain = next === "finance" ? "finance" : undefined;
+              if (nextDomain === domain) return;
+              setDomain(nextDomain);
+              restart();
+            }}
+          />
           <NeedsYouBandFilter
             value={band}
             counts={hydrated ? first : undefined}
             onValueChange={(next) => {
               setBand(next);
-              setSelectedKey(null);
-              setLastIndex(0);
+              restart();
             }}
           />
         </div>
-        {hydrated && first && band === "all" && lastPriority < 0 && (
-          <RecentShipmentChecks />
-        )}
-        {hydrated && first ? (
-          <p className="text-xs text-muted-foreground">
-            {countLabel(first.totalCount, "question", { formatted: true })} in{" "}
-            {countLabel(first.clusterCount, "group", { formatted: true })}
-          </p>
-        ) : null}
+        {shipmentChecks &&
+          hydrated &&
+          first &&
+          !queue.some(isNeedsYouAlert) && <RecentShipmentChecks />}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {countSummary ? <p className="tabular-nums">{countSummary}</p> : null}
+          {domain === "finance" ? (
+            <Link to="/finance/triage" className="text-link hover:underline">
+              Finance triage &amp; drain
+            </Link>
+          ) : null}
+        </div>
         {needs.isError && !first ? (
           <QueryError query={needs} title="Needs you" />
         ) : !hydrated || switching ? (
@@ -533,67 +616,62 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
             className="grid gap-px p-1"
             aria-busy="true"
           >
-            {Array.from({ length: 5 }, (_, row) => (
-              <Skeleton key={row} className="h-11 w-full" />
+            {Array.from({ length: compact ? 1 : 5 }, (_, row) => (
+              <Skeleton
+                key={row}
+                className={compact ? "h-32 w-full" : "h-11 w-full"}
+              />
             ))}
           </Panel>
         ) : queue.length === 0 ? (
           <Panel
             tone="default"
             flush
-            className="px-3 py-3 text-sm text-muted-foreground"
+            className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 text-sm text-muted-foreground"
           >
-            {skipped.size > 0
-              ? `${countLabel(skipped.size, "skipped group")} for later`
-              : EMPTY_BAND[band]}
+            <span>
+              {skippedCount > 0
+                ? `${countLabel(skippedCount, "skipped group")} for later`
+                : emptyMessage}
+            </span>
+            {domain ? (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setDomain(undefined);
+                  restart();
+                }}
+              >
+                Show everything
+              </Button>
+            ) : null}
           </Panel>
+        ) : compact ? (
+          <QueueStepper
+            queue={queue}
+            index={index}
+            now={now}
+            shipmentChecks={shipmentChecks}
+            countSummary={countSummary}
+            pageStatus={nextPageStatus}
+            headingRef={decisionHeadingRef}
+            onMove={move}
+            onPick={select}
+          />
         ) : (
           <Panel tone="default" flush className="overflow-hidden">
-            <ul
-              aria-label="Needs you queue"
+            <QueueList
+              queue={queue}
+              activeIndex={index}
+              now={now}
+              shipmentChecks={shipmentChecks}
               className="max-h-[70vh] overflow-y-auto"
-            >
-              {queue.map((item, row) => (
-                <Fragment key={item.clusterKey}>
-                  {(!row || queue[row - 1]?.urgency !== item.urgency) && (
-                    <li className="sticky top-0 z-10 border-b border-hairline-soft bg-background px-3 py-2 text-xs font-semibold text-muted-foreground">
-                      {isNeedsYouAlert(item)
-                        ? "Priority"
-                        : "Optional questions"}
-                    </li>
-                  )}
-                  <QueueRow
-                    item={item}
-                    index={row}
-                    active={row === index}
-                    now={now}
-                    onSelect={() => {
-                      select(item);
-                      if (window.matchMedia(STACKED_QUERY).matches)
-                        sheetRef.current?.scrollIntoView({ block: "nearest" });
-                    }}
-                  />
-                  {band === "all" && row === lastPriority && (
-                    <li className="px-3">
-                      <RecentShipmentChecks />
-                    </li>
-                  )}
-                </Fragment>
-              ))}
-            </ul>
+              onPick={select}
+            />
           </Panel>
         )}
-        {needs.isFetchNextPageError ? (
-          <ErrorDisplay
-            error={needs.error}
-            title="Couldn’t load more questions"
-            onRetry={() => void needs.fetchNextPage()}
-          />
-        ) : needs.isFetchingNextPage ? (
-          <output className="text-xs text-muted-foreground">
-            Loading more questions…
-          </output>
-        ) : null}
+        {nextPageStatus}
       </div>
       <div ref={sheetRef} className="min-w-0 scroll-mt-4">
         {current && !switching ? (
@@ -601,8 +679,10 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
             <DecisionSheet
               key={current.id}
               item={current}
+              domain={domain}
               now={now}
               decision={decision}
+              headingRef={decisionHeadingRef}
               onSkip={skip}
               onOpenRecord={openRecord}
               repairApproveRef={repairApproveRef}
@@ -624,80 +704,21 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
   );
 }
 
-function QueueRow({
-  item,
-  index,
-  active,
-  now,
-  onSelect,
-}: {
-  item: NeedsYouQuestionWire;
-  index: number;
-  active: boolean;
-  now: number | undefined;
-  onSelect: () => void;
-}) {
-  return (
-    <li className="border-b border-hairline-soft last:border-b-0">
-      <button
-        type="button"
-        data-queue-index={index}
-        aria-current={active ? "true" : undefined}
-        onClick={onSelect}
-        className={cn(
-          "flex w-full min-w-0 scroll-mt-10 flex-col gap-0.5 px-3 py-2 text-left outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          active && "bg-well",
-        )}
-      >
-        <span
-          className={cn(
-            "line-clamp-2 text-sm text-foreground",
-            active && "font-medium text-foreground-strong",
-          )}
-        >
-          {item.prompt}
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          {isNeedsYouAlert(item) ? (
-            <Badge variant="destructive" size="xs" radius="full">
-              Alert
-            </Badge>
-          ) : null}
-          <span className="min-w-0 truncate">
-            {entityLabel(item.primaryRef.entity)}
-          </span>
-          {item.clusterCount > 1 ? (
-            <span className="shrink-0 font-mono tabular-nums">
-              ×{formatCount(item.clusterCount)}
-            </span>
-          ) : null}
-          <time
-            dateTime={item.createdAt}
-            title={formatInstant(item.createdAt, "timestampExact")}
-            className="ml-auto shrink-0 font-mono tabular-nums"
-          >
-            {now === undefined
-              ? formatInstant(item.createdAt, "monthDay")
-              : formatCompactRelative(item.createdAt, now)}
-          </time>
-        </span>
-      </button>
-    </li>
-  );
-}
-
 /** A record or native handoff must never silently advance to a different decision. */
 export function WorkQuestion({
   question,
   cluster,
+  domain,
 }: {
   question: string;
   cluster?: string;
+  domain?: NeedsYouDomain;
 }) {
   const read = useQuery(
     machinery.needsYou.queryOptions({
       questionId: question,
       clusterKey: cluster,
+      ...(domain ? { domain } : {}),
     }),
   );
   const decision = useNeedsYouDecision();
@@ -713,6 +734,7 @@ export function WorkQuestion({
     <div ref={sheet} className="mx-auto w-full max-w-3xl">
       <DecisionSheet
         item={item}
+        domain={domain}
         now={now}
         decision={decision}
         onOpenRecord={() =>
@@ -735,15 +757,19 @@ export function WorkQuestion({
  */
 function DecisionSheet({
   item,
+  domain,
   now,
   decision,
+  headingRef,
   onSkip,
   onOpenRecord,
   repairApproveRef,
 }: {
   item: NeedsYouQuestionWire;
+  domain?: NeedsYouDomain;
   now: number | undefined;
   decision: ReturnType<typeof useNeedsYouDecision>;
+  headingRef?: RefObject<HTMLHeadingElement | null>;
   onSkip?: () => void;
   onOpenRecord: () => void;
   repairApproveRef?: RefObject<(() => void) | null>;
@@ -780,16 +806,21 @@ function DecisionSheet({
         </Button>
       ))}
       {(actions.length === 0 && !parts.length) || many ? (
-        <Button
-          size="sm"
-          variant={actions.length === 0 ? "default" : "outline"}
-          nativeButton={false}
-          render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
+        <Link
+          to="/work"
+          search={{
+            cluster: item.clusterKey,
+            ...(domain ? { domain } : {}),
+          }}
+          className={buttonVariants({
+            size: "sm",
+            variant: actions.length === 0 ? "default" : "outline",
+          })}
         >
           {many
             ? `Review all ${formatCount(item.clusterCount)}`
             : "Open review group"}
-        </Button>
+        </Link>
       ) : null}
       {onSkip && (
         <Button
@@ -852,8 +883,10 @@ Recheck the question before reporting. Return a supported answer or the remainin
         </span>
       </div>
       <h3
+        ref={headingRef}
         id="work-decision-title"
-        className="text-base leading-snug font-semibold tracking-[-0.01em] text-foreground-strong"
+        tabIndex={-1}
+        className="text-base leading-snug font-semibold tracking-[-0.01em] text-foreground-strong outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {item.prompt}
       </h3>
@@ -960,18 +993,31 @@ export function WorkPage({
   fromRetiredJobs,
   piRecord,
   piRun,
+  domain: controlledDomain,
+  setDomain: controlledSetDomain,
   onStarted,
+  focus,
+  onFocusChange,
   tab,
   setTab,
 }: {
   fromRetiredJobs: boolean;
   piRecord?: string;
   piRun?: string;
+  domain?: NeedsYouDomain;
+  setDomain?: (next: NeedsYouDomain | undefined) => void;
   onStarted: (run: string) => void;
+  focus?: string;
+  onFocusChange?: (next: string | null) => void;
   tab: WorkTab;
   setTab: (next: WorkTab) => void;
 }) {
   const now = useDisplayNow();
+  const [localDomain, setLocalDomain] = useState<NeedsYouDomain | undefined>(
+    controlledDomain,
+  );
+  const domain = controlledSetDomain ? controlledDomain : localDomain;
+  const setDomain = controlledSetDomain ?? setLocalDomain;
   return (
     <div className="flex min-w-0 flex-col gap-3 pb-6">
       {fromRetiredJobs ? (
@@ -1007,7 +1053,11 @@ export function WorkPage({
             />
           </>
         ) : (
-          <NeedsYouInbox onStarted={onStarted} />
+          <NeedsYouInbox
+            domain={domain}
+            setDomain={setDomain}
+            onStarted={onStarted}
+          />
         ))}
       {tab === "decide" && !piRecord && !piRun && <WorkChecks />}
       <BackgroundStatus />
@@ -1031,7 +1081,7 @@ export function WorkPage({
       {tab === "engineering" && (
         <>
           <RetailerSessions lane="engineering" />
-          <StuckWork now={now} />
+          <StuckWork now={now} focus={focus} onFocusChange={onFocusChange} />
         </>
       )}
     </div>

@@ -37,6 +37,17 @@ export function memberOwnsPurchase(
         AND ${notDeleted("owner")})))`;
 }
 
+/** Nothing on the Purchase says whose it is. */
+export const isUnclaimed = sql`(${purchase.purchaserOverrideId} IS NULL AND ${purchase.vendorAccountId} IS NULL)`;
+
+/** Of `(id, deletedAt)` Purchases, those whose linked mails all came to the
+ * member's own mailboxes. */
+export const mailedOnlyTo = (
+  member: CaptureMember | { ledgerPartyId: SQL },
+  purchases: SQL,
+) => sql`SELECT mail."purchaseId" FROM (${purchaseMailPartiesSql(purchases)}) mail
+  GROUP BY 1 HAVING array_agg(mail."ledgerPartyId") = ARRAY[${member.ledgerPartyId}]::uuid[]`;
+
 /**
  * Whether a repair from a receipt may take this Purchase as the member's: also
  * when nothing says whose it is and every mail linked to it came to the
@@ -46,9 +57,10 @@ export function memberOwnsPurchase(
 export const ownedByReceipt = (
   member: CaptureMember | { ledgerPartyId: SQL },
 ): SQL => sql`(${memberOwnsPurchase(member)}
-    OR (${purchase.purchaserOverrideId} IS NULL AND ${purchase.vendorAccountId} IS NULL
-      AND ARRAY[${member.ledgerPartyId}]::uuid[] = (SELECT array_agg(mail."ledgerPartyId")
-        FROM (${purchaseMailPartiesSql(sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`)}) mail)))`;
+    OR (${isUnclaimed} AND EXISTS (${mailedOnlyTo(
+      member,
+      sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`,
+    )})))`;
 
 /** A Run on saved orders. Only such a Run reads their mails and Shop orders. */
 export type OrderRepairInput = Exclude<

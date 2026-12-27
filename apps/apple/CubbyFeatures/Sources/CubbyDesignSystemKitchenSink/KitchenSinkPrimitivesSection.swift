@@ -3,7 +3,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// Layer 2 — Primitives specimens (`CubbyButton`, `StatusPill`, `ActionChip`, `ChipCluster`,
-/// `ChoiceStrip`, `NativeCountBadge`, `cubbyField`).
+/// `ChoiceStrip`, `NativeCountBadge`, `ProductFamilyIndicator`, `cubbyField`).
 enum KitchenSinkPrimitivesSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -59,6 +59,13 @@ enum KitchenSinkPrimitivesSection {
             files: ["Primitives/NativeCountBadge.swift"],
             summary: "Plain, muted, monospaced-digit trailing record counts with no badge box."
         ) { NativeCountBadgeSpecimen(config: $0) },
+        .rendered(
+            "productFamilyIndicator",
+            layer: .primitives,
+            title: "ProductFamilyIndicator",
+            files: ["Primitives/ProductFamilyIndicator.swift"],
+            summary: "A folded product family's count capsule and chevron; the parent owns the tap."
+        ) { ProductFamilyIndicatorSpecimen(config: $0) },
         .nonVisual(
             "cubbyIcon",
             layer: .primitives,
@@ -344,6 +351,17 @@ private struct ChoiceStripSpecimen: View {
             Text("Selected: mode=\(mode), yield=\(scale)")
                 .font(.caption.monospaced())
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+private struct ProductFamilyIndicatorSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        WellInset {
+            ProductFamilyIndicator(label: config.worstCase ? "128 versions" : "3 sizes", expanded: false)
+            ProductFamilyIndicator(label: config.worstCase ? "128 versions" : "3 sizes", expanded: true)
         }
     }
 }

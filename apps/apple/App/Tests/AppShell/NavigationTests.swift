@@ -38,7 +38,7 @@ struct NavigationTests {
             if let entity = destination.entity {
                 #expect(EntityCatalog.all.contains { $0.key == entity })
                 if EntityCatalog.browsable.contains(where: { $0.key == entity }),
-                    entity.nativeActions.contains(.list)
+                    entity.nativeActions.contains(.list), destination.query.isEmpty
                 {
                     #expect(destination.nativeDestination == .entity(entity))
                     continue
@@ -51,12 +51,99 @@ struct NavigationTests {
                 #expect(url.host == server.host)
                 #expect(url.port == server.port)
                 #expect(url.path == destination.route)
+                if !destination.query.isEmpty {
+                    let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+                    let expected = destination.query.sorted { $0.key < $1.key }.map {
+                        URLQueryItem(name: $0.key, value: $0.value)
+                    }
+                    #expect(parts.queryItems == expected)
+                }
             }
         }
-        #expect(destinations.first { $0.route == "/" }?.nativeDestination == .section(.today))
-        #expect(destinations.first { $0.route == "/work" }?.nativeDestination == .section(.activity))
-        #expect(destinations.first { $0.route == "/graph" }?.nativeDestination == .section(.graph))
-        #expect(destinations.first { $0.route == "/calendar" }?.nativeDestination == .section(.calendar))
+        #expect(SidebarManifest.destination(.today).nativeDestination == .section(.today))
+        #expect(SidebarManifest.destination(.work).nativeDestination == .section(.activity))
+        #expect(SidebarManifest.destination(.calendar).nativeDestination == .section(.calendar))
+        #expect(SidebarManifest.destination(.explore).nativeDestination == .section(.explore))
+        #expect(SidebarManifest.destination(.graph).nativeDestination == .section(.graph))
+        #expect(SidebarManifest.destination(.garden).label == "Garden year")
+        #expect(
+            WebHandoff(baseURL: server).url(SidebarManifest.destination(.garden).webTarget).absoluteString
+                == "https://cubby.example.com:8443/garden?mode=plan")
+        // Maintenance is one view of Tasks, so it must not open the plain native Task list.
+        let maintenance = SidebarManifest.destination(.maintenance)
+        #expect(maintenance.route == SidebarManifest.destination(.tasks).route)
+        #expect(maintenance.nativeDestination == nil)
+    }
+
+    /// Mac screens drop their own copies of these links, so the sidebar has to carry all of them.
+    @Test func sidebarLinksCoverEveryRootDestinationTheMacScreensDrop() {
+        for root in [SidebarManifest.Root.work, .plan, .explore] {
+            let owned = SidebarManifest.destinations(in: root).filter {
+                $0.nativeDestination != .section(root.section)
+            }
+            #expect(Set(root.links.map(\.id)) == Set(owned.map(\.id)))
+        }
+        #expect(SidebarManifest.Root.today.links.isEmpty)
+    }
+
+    /// Two rows with one selection value would both highlight, and a list can select only one.
+    @Test func sidebarRowsNeverShareASelection() {
+        let navigator = Navigator()
+        for root in SidebarManifest.Root.allCases {
+            navigator.macDestination = .section(root.section)
+            var rows: [SidebarDestination] = [
+                .section(.capture), .section(.photos), .section(.search),
+            ]
+            for listed in SidebarManifest.Root.allCases {
+                rows.append(.section(listed.section))
+                rows += navigator.sidebarLinks(in: listed).compactMap(\.nativeDestination)
+            }
+            #expect(Set(rows).count == rows.count)
+        }
+    }
+
+    @Test func sidebarShowsEveryRootsVisibleLinksAndTheOpenRootsRest() {
+        let navigator = Navigator()
+        for root in SidebarManifest.Root.allCases {
+            navigator.macDestination = .section(root.section)
+            #expect(navigator.sidebarRoot == root)
+            for other in SidebarManifest.Root.allCases {
+                #expect(
+                    navigator.sidebarLinks(in: other) == (other == root ? other.links : other.visibleLinks))
+            }
+            #expect(Array(root.links.prefix(root.visibleLinks.count)) == root.visibleLinks)
+        }
+    }
+
+    @Test func sidebarRootFollowsTheOpenListAndStaysForDeviceTools() {
+        let navigator = Navigator()
+        navigator.macDestination = .entity(.task)
+        #expect(navigator.section == .browse)
+        #expect(navigator.sidebarRoot == .plan)
+
+        for section in [AppSection.search, .photos, .capture] {
+            navigator.section = section
+            #expect(navigator.sidebarRoot == .plan)
+        }
+
+        // A list with no link of its own is added under its root while it is open.
+        #expect(!SidebarManifest.Root.records.links.contains { $0.id == .locations })
+        navigator.macDestination = .entity(.location)
+        #expect(navigator.sidebarRoot == .records)
+        #expect(navigator.sidebarLinks(in: .records).last?.id == .locations)
+        navigator.macDestination = .section(.browse)
+        #expect(navigator.sidebarLinks(in: .records) == SidebarManifest.Root.records.links)
+    }
+
+    @Test func sharedRootsMatchManifestOrder() {
+        #expect(SidebarManifest.Root.allCases == [.today, .work, .plan, .records, .explore])
+        #expect(AppSection.tabs == [.today, .activity, .calendar, .browse, .explore])
+        #expect(SidebarManifest.destination(.inventory).nativeDestination == .entity(.inventory))
+        #expect(SidebarManifest.destination(.sources).nativeDestination == nil)
+        #expect(SidebarManifest.destination(.sources).webTarget == .route(path: "/system/sources"))
+        #expect(SidebarManifest.destination(.explore).matchesSearch("Plot"))
+        #expect(SidebarManifest.destination(.health).matchesSearch("Sleep"))
+        #expect(SidebarManifest.destination(.garden).matchesSearch("Garden plan"))
     }
 
     /// A sidebar entity opens natively only when the app can browse and list it; any other entity
@@ -65,12 +152,13 @@ struct NavigationTests {
         for destination in SidebarManifest.sections.flatMap(\.destinations) {
             guard let entity = destination.entity else { continue }
             let native =
-                EntityCatalog.browsable.contains { $0.key == entity } && entity.nativeActions.contains(.list)
+                EntityCatalog.browsable.contains { $0.key == entity }
+                && entity.nativeActions.contains(.list) && destination.query.isEmpty
             if native {
                 #expect(destination.nativeDestination == .entity(entity))
             } else {
                 #expect(destination.nativeDestination == nil)
-                #expect(destination.webTarget == .route(path: destination.route))
+                #expect(destination.webTarget == .route(path: destination.route, query: destination.query))
             }
         }
     }
@@ -112,6 +200,39 @@ struct NavigationTests {
         restored.restore(section: original.section.rawValue, navigation: data)
         #expect(restored.section == .capture)
         #expect(restored.paths[.capture] == [])
+    }
+
+    @Test func legacyRestorationResetsTransientPathsOnceWhilePreservingSavedViews() throws {
+        // A v1 snapshot omits `version` and may hold obsolete transient paths alongside a durable
+        // saved-view route.
+        let v1 = Navigator.Restoration(
+            version: 1,
+            browseKey: .product,
+            paths: [
+                .browse: [
+                    .entityDetail(.location, id: "LOC-STALE"),
+                    .entityList(.task, savedView: "my-tasks"),
+                ],
+                .today: [.auditHistory],
+            ],
+            selectedRecords: [.browse: record(.product, "PRD-2345")],
+            selectedActivity: nil)
+        let v1Data = try JSONEncoder().encode(v1)
+
+        let migrated = Navigator()
+        migrated.restore(section: AppSection.browse.rawValue, navigation: v1Data)
+        #expect(migrated.browseKey == .product)
+        #expect(migrated.selectedRecords[.browse] == record(.product, "PRD-2345"))
+        #expect(migrated.paths[.browse] == [.entityList(.task, savedView: "my-tasks")])
+        #expect(migrated.paths[.today] == nil)
+        #expect(migrated.restoration.version == Navigator.Restoration.currentVersion)
+
+        // Subsequent saves encode v2, so transient paths restore normally after the one-time reset.
+        migrated.paths[.browse]?.append(.entityDetail(.product, id: "PRD-2345"))
+        let v2Data = try JSONEncoder().encode(migrated.restoration)
+        let second = Navigator()
+        second.restore(section: migrated.section.rawValue, navigation: v2Data)
+        #expect(second.paths[.browse] == migrated.paths[.browse])
     }
 
     @Test func initialRecordSelectionFillsDetailWithoutDiscardingHistory() {
@@ -277,18 +398,108 @@ struct NavigationTests {
         #expect(navigator.takeCameraRequest() == CameraRequest(mode: .identify, count: nil, location: nil))
 
         navigator.open(.search)
-        #expect(navigator.section == .search)
-        #expect(navigator.paths[.search] == [])
+        #if os(iOS)
+            #expect(navigator.showsSearch)
+        #else
+            #expect(navigator.section == .search)
+            #expect(navigator.paths[.search] == [])
+        #endif
 
         navigator.open(.today)
         #expect(navigator.section == .today)
         #expect(navigator.paths[.today] == [])
+        #expect(!navigator.showsSearch)
 
-        // A calendar link selects Calendar and leaves its period and day for the screen to take once.
+        // A calendar link selects Plan and leaves its period and day for the screen to take once.
         navigator.open(.calendar(period: .month, date: "2026-03-14"))
         #expect(navigator.section == .calendar)
         #expect(navigator.takeCalendarRequest() == CalendarRequest(period: .month, date: "2026-03-14"))
         #expect(navigator.takeCalendarRequest() == nil)
+
+        // An Explore link selects Explore and passes saved-report parameters once.
+        navigator.open(.explore(query: ["report": "carrier-volume", "v": "2"]))
+        #expect(navigator.section == .explore)
+        #expect(navigator.paths[.explore] == [])
+        #expect(navigator.takeExploreRequest()?.query == ["report": "carrier-volume", "v": "2"])
+        #expect(navigator.takeExploreRequest() == nil)
+    }
+
+    @Test func exploreLinksIssueDistinctReloadTokensAndPreservePlainTabSwitch() throws {
+        let navigator = Navigator()
+
+        // Navigating to Explore without a link query (for example from Search) leaves any open
+        // report intact rather than queuing a forced reload.
+        navigator.openExplore()
+        #expect(navigator.section == .explore)
+        #expect(navigator.takeExploreRequest() == nil)
+
+        navigator.open(.explore(query: ["report": "carrier-volume", "v": "2"]))
+        let first = try #require(navigator.takeExploreRequest())
+        #expect(first.query == ["report": "carrier-volume", "v": "2"])
+
+        // Reopening the same Explore link gets a fresh token so edits in the web view are reset.
+        navigator.open(.explore(query: ["report": "carrier-volume", "v": "2"]))
+        let repeated = try #require(navigator.takeExploreRequest())
+        #expect(repeated.query == first.query)
+        #expect(repeated.token != first.token)
+
+        // Opening a different Explore link replaces the target query with its own fresh token.
+        navigator.open(.explore(query: ["preset": "spending"]))
+        let different = try #require(navigator.takeExploreRequest())
+        #expect(different.query == ["preset": "spending"])
+        #expect(different.token != repeated.token)
+
+        // Opening a bare `cubby://explore` link still issues a fresh request to reset the query.
+        navigator.open(.explore(query: [:]))
+        let bare = try #require(navigator.takeExploreRequest())
+        #expect(bare.query.isEmpty)
+        #expect(bare.token != different.token)
+    }
+
+    @Test func exploreOpenOnWebPrefersLiveEditedURLMinusNativeWorkspace() throws {
+        let handoff = WebHandoff(baseURL: try #require(URL(string: "https://cubby.example.invalid")))
+        let openingQuery = ["report": "carrier-volume"]
+
+        let fallbackTarget = ExploreWorkspaceView.webTarget(currentURL: nil, query: openingQuery)
+        #expect(
+            handoff.url(fallbackTarget).absoluteString
+                == "https://cubby.example.invalid/explore?report=carrier-volume")
+
+        let editedURL = try #require(
+            URL(
+                string:
+                    "https://cubby.example.invalid/explore?nativeWorkspace=explore&report=carrier-volume&granularity=week&formula=a%2Bb"
+            ))
+        let editedTarget = ExploreWorkspaceView.webTarget(currentURL: editedURL, query: openingQuery)
+        #expect(
+            handoff.url(editedTarget).absoluteString
+                == "https://cubby.example.invalid/explore?report=carrier-volume&granularity=week&formula=a%2Bb"
+        )
+    }
+
+    @Test func workExposesSharedManifestDestinationsEvenWithoutOpenReviews() throws {
+        let server = try #require(URL(string: "https://cubby.example.com:8443/"))
+        let handoff = WebHandoff(baseURL: server)
+        let destinations = ActivityView.manifestDestinations
+
+        #expect(
+            destinations == SidebarManifest.destinations(in: .work).filter { $0.id != .work })
+        #expect(!destinations.contains { $0.id == .work })
+        #expect(
+            destinations.map(\.id)
+                == [.suggestedCategories, .transactionImports, .financeTriage, .sources])
+
+        for (id, expectedPath) in [
+            (SidebarManifest.DestinationID.suggestedCategories, "/categories/suggested"),
+            (.transactionImports, "/transaction-imports"),
+            (.financeTriage, "/finance/triage"),
+            (.sources, "/system/sources"),
+        ] {
+            let destination = SidebarManifest.destination(id)
+            #expect(destination.nativeDestination == nil)
+            let target = destination.webTarget
+            #expect(handoff.url(target).absoluteString == "https://cubby.example.com:8443\(expectedPath)")
+        }
     }
 
     @Test func pendingValuesAreConsumedOnce() {
@@ -304,32 +515,32 @@ struct NavigationTests {
 
     @Test func developerDestinationFollowsPlatformShell() {
         let navigator = Navigator()
-        navigator.section = .photos
+        navigator.section = .browse
 
         navigator.open(.dev)
 
         #if os(iOS)
-            #expect(navigator.section == .photos)
-            #expect(navigator.paths[.photos] == [.dev])
+            #expect(navigator.section == .browse)
+            #expect(navigator.paths[.browse] == [.dev])
             #expect(!AppSection.tabs.contains(.dev))
         #else
             #expect(navigator.section == .dev)
             #expect(navigator.paths[.dev] == [])
-            // ⌘0 is Dev's own command; it is not numbered beside the sidebar's sections.
+            // ⌘0 is Dev's own command; it is not numbered beside the sidebar's roots.
             #expect(!AppSection.tabs.contains(.dev))
         #endif
     }
 
     @Test func designSystemDeepLinkAndHelperFollowPlatformShell() {
         let navigator = Navigator()
-        navigator.section = .photos
+        navigator.section = .browse
 
         navigator.open(.designSystem(layer: "machinery"))
 
         #expect(navigator.launchLinkApplied)
         #if os(iOS)
-            #expect(navigator.section == .photos)
-            #expect(navigator.paths[.photos] == [.designSystem(layer: "machinery")])
+            #expect(navigator.section == .browse)
+            #expect(navigator.paths[.browse] == [.designSystem(layer: "machinery")])
         #else
             #expect(navigator.section == .dev)
             #expect(navigator.paths[.dev] == [.designSystem(layer: "machinery")])
@@ -337,7 +548,7 @@ struct NavigationTests {
 
         navigator.openDesignSystem()
         #if os(iOS)
-            #expect(navigator.paths[.photos]?.last == .designSystem(layer: nil))
+            #expect(navigator.paths[.browse]?.last == .designSystem(layer: nil))
         #else
             #expect(navigator.section == .dev)
             #expect(navigator.paths[.dev] == [.designSystem(layer: nil)])
@@ -399,66 +610,58 @@ struct NavigationTests {
             #expect(navigator.paths[.today] == [.activityList, .settings, .dev])
         }
 
-        @Test func compactCalendarPushesOnTheTabItWasOpenedFrom() {
-            let navigator = Navigator()
-            navigator.paths[.today] = [.activityList]
-            navigator.openCalendar(CalendarRequest(period: .week, date: "2026-03-14"))
-
-            navigator.adaptCalendarToCompactNavigation(from: .today)
-
-            #expect(navigator.phoneTab == .today)
-            #expect(
-                navigator.paths[.today] == [
-                    .activityList, .calendar(CalendarRequest(period: .week, date: "2026-03-14")),
-                ])
-            #expect(navigator.pendingCalendar == nil)
-
-            // From a tab with no stack of its own, Library holds it.
-            navigator.openCalendar()
-            navigator.adaptCalendarToCompactNavigation(from: .settings)
-            #expect(navigator.phoneTab == .library)
-            #expect(navigator.paths[.browse] == [.calendar(CalendarRequest())])
-        }
-
         @Test func phoneTabsKeepIndependentNavigationPaths() {
             let navigator = Navigator()
-            let work = navigator.path(for: PhoneTab.today)
-            let library = navigator.path(for: PhoneTab.library)
-            let photos = navigator.path(for: PhoneTab.photos)
-            work.wrappedValue = [.activityList]
-            library.wrappedValue = [.auditHistory]
-            photos.wrappedValue = [.entityDetail(.image, id: "IMG-4K7M")]
+            let today = navigator.path(for: PhoneTab.today)
+            let records = navigator.path(for: PhoneTab.records)
+            let explore = navigator.path(for: PhoneTab.explore)
+            today.wrappedValue = [.activityList]
+            records.wrappedValue = [.photos, .entityDetail(.image, id: "IMG-4K7M")]
+            explore.wrappedValue = [.entityDetail(.product, id: "PRD-4K7M")]
 
-            navigator.phoneTab = .find
-            #expect(navigator.phoneTab == .find)
-            #expect(work.wrappedValue == [.activityList])
-            #expect(library.wrappedValue == [.auditHistory])
-            #expect(photos.wrappedValue == [.entityDetail(.image, id: "IMG-4K7M")])
+            navigator.phoneTab = .plan
+            #expect(navigator.phoneTab == .plan)
+            #expect(today.wrappedValue == [.activityList])
+            #expect(records.wrappedValue == [.photos, .entityDetail(.image, id: "IMG-4K7M")])
+            #expect(explore.wrappedValue == [.entityDetail(.product, id: "PRD-4K7M")])
         }
 
-        @Test func legacyLinksLandInVisiblePhoneDestinations() {
+        @Test func legacyLinksAndGlobalSearchLandInConsolidatedPhoneDestinations() {
             let navigator = Navigator()
 
-            #expect(PhoneTab.primary == [.today, .library, .photos, .work, .find])
+            #expect(PhoneTab.primary == [.today, .work, .plan, .records, .explore])
             #expect(AppSection.tabs == PhoneTab.primary.map(\.rootSection))
             #expect(PhoneTab.today.title == "Today")
             #expect(PhoneTab.today.symbol == .today)
-            #expect(PhoneTab.photos.title == "Photos")
-            #expect(PhoneTab.photos.symbol == .photos)
-            #expect(PhoneTab.find.title == "Search")
             #expect(PhoneTab.work.title == "Work")
+            #expect(PhoneTab.plan.title == "Plan")
+            #expect(PhoneTab.records.title == "Records")
+            #expect(PhoneTab.explore.title == "Explore")
 
-            // Photos is its own tab: a link selects it at its root and leaves Library alone.
-            navigator.paths[.browse] = [.auditHistory]
-            navigator.paths[.photos] = [.entityDetail(.image, id: "IMG-4K7M")]
+            // Photos lives first in Records: a link selects Records and pushes Photos at its root.
+            navigator.paths[.today] = [.auditHistory]
             navigator.open(.photos)
-            #expect(navigator.phoneTab == .photos)
-            #expect(navigator.section == .photos)
-            #expect(navigator.path(for: PhoneTab.photos).wrappedValue == [])
-            #expect(navigator.path(for: PhoneTab.library).wrappedValue == [.auditHistory])
+            #expect(navigator.phoneTab == .records)
+            #expect(navigator.section == .browse)
+            #expect(navigator.path(for: PhoneTab.records).wrappedValue == [.photos])
+            #expect(navigator.path(for: PhoneTab.today).wrappedValue == [.auditHistory])
+
+            // Calendar opens the primary Plan tab directly on both iPhone and iPad.
+            navigator.open(.calendar(period: .week, date: "2026-03-14"))
+            #expect(navigator.phoneTab == .plan)
+            #expect(navigator.section == .calendar)
+            #expect(navigator.takeCalendarRequest() == CalendarRequest(period: .week, date: "2026-03-14"))
+
+            // Global Search overlays the active root without leaving it, and dismisses Capture.
+            navigator.openCamera(mode: .code)
+            #expect(navigator.phoneTab == .capture)
+            navigator.open(.search)
+            #expect(navigator.showsSearch)
+            #expect(navigator.phoneTab == .plan)
 
             navigator.open(.activity(run: "RUN-4K7M"))
             #expect(navigator.phoneTab == .work)
+            #expect(!navigator.showsSearch)
             #expect(navigator.path(for: PhoneTab.work).wrappedValue == [])
             #expect(navigator.selectedActivity == .serverRun("RUN-4K7M"))
 
@@ -466,7 +669,18 @@ struct NavigationTests {
             #expect(navigator.phoneTab == .capture)
         }
 
-        @Test func everyHomeScreenQuickActionIsALinkAndPhotosSelectsThePhotosTab() throws {
+        @Test func legacyStoredPhoneSectionsMigrateToConsolidatedRoots() {
+            let photosNav = Navigator()
+            photosNav.restore(section: AppSection.photos.rawValue, navigation: nil)
+            #expect(photosNav.phoneTab == .records)
+            #expect(photosNav.paths[.browse] == [.photos])
+
+            let searchNav = Navigator()
+            searchNav.restore(section: AppSection.search.rawValue, navigation: nil)
+            #expect(searchNav.phoneTab == .today)
+        }
+
+        @Test func everyHomeScreenQuickActionIsALinkAndPhotosOpensPhotosInRecords() throws {
             let items = try #require(
                 Bundle.main.object(forInfoDictionaryKey: "UIApplicationShortcutItems") as? [[String: Any]])
             let links = try items.map { item in
@@ -476,10 +690,10 @@ struct NavigationTests {
             #expect(links.contains(.photos))
 
             let navigator = Navigator()
-            navigator.section = .search
+            navigator.section = .today
             navigator.open(try #require(CubbyLink(url: URL(string: "cubby://photos")!)))
-            #expect(navigator.phoneTab == .photos)
-            #expect(navigator.paths[.browse, default: []].isEmpty)
+            #expect(navigator.phoneTab == .records)
+            #expect(navigator.paths[.browse] == [.photos])
         }
     #endif
 

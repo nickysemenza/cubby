@@ -19,6 +19,7 @@ import {
   setAsideImage,
   toGroupInput,
 } from "./photo-review-model";
+import { editPhotoTableGroup } from "./photo-review-table-edit";
 
 const img = (code: string) => parseShortcodeFor("image", code);
 const loc = (code: string) => parseShortcodeFor("location", code);
@@ -606,6 +607,22 @@ describe("attention classification and bulk approval guards", () => {
     ["IMG-BBB2", photo("IMG-BBB2")],
   ]);
 
+  it.each([
+    ["A tag exists in IMG-AAA2 but cannot be read.", "Check label"],
+    ["Compare the similar shirts before counting another copy.", "Check count"],
+    ["Confirm the visible brand on this bag.", "Check brand"],
+    ["Choose a location for this pair.", "Check location"],
+    ["Unclear which accessory is pictured in IMG-AAA2.", "Review item"],
+  ])("keeps the full issue behind a short %s badge", (blockedReason, badge) => {
+    expect(
+      classifyProposalAttention(
+        proposal("blocked", ["IMG-AAA2"], "proposed", { blockedReason }),
+        images,
+        "needs_review",
+      ),
+    ).toMatchObject({ badge, issue: blockedReason, selectable: false });
+  });
+
   it("separates true blocked exceptions, failed retryable items, ready groups, and settled items", () => {
     expect(
       classifyProposalAttention(
@@ -880,4 +897,49 @@ describe("photo review draft session", () => {
     expect(session.hasDraftsForGroup("a")).toBe(false);
     expect(session.hasDraftsForGroup("b")).toBe(true);
   });
+});
+
+it("changes a draft destination without resetting ownership or count", () => {
+  const destination = loc("LOC-4K7N");
+  const draft = proposal("receive", ["IMG-4K7M"], "proposed", {
+    inventory: {
+      locationId: loc("LOC-4K7M"),
+      locationName: "Fixture closet",
+      quantity: 3,
+      mode: "create",
+      ownershipMode: "explicit",
+      ownerPartyId: null,
+    },
+  });
+  expect(
+    editPhotoTableGroup(draft, { locationId: destination }).inventory,
+  ).toEqual({
+    locationId: destination,
+    quantity: 3,
+    mode: "create",
+    ownershipMode: "explicit",
+    ownerPartyId: null,
+  });
+  expect(() =>
+    editPhotoTableGroup(
+      {
+        ...draft,
+        inventory: {
+          ...draft.inventory!,
+          mode: "move",
+          existingEntryId: inv("INV-4K7M"),
+        },
+      },
+      { locationId: destination },
+    ),
+  ).toThrow("Open the item review");
+  expect(() =>
+    editPhotoTableGroup(
+      {
+        ...draft,
+        missingImageCount: 1,
+      },
+      { size: "M" },
+    ),
+  ).toThrow("Open the item review");
 });

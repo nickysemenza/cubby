@@ -63,6 +63,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       questionId: input.questionId,
       clusterKey: input.clusterKey ?? null,
       urgency: input.urgency ?? null,
+      domain: input.domain ?? null,
       limit: input.limit ?? (input.summary ? SUMMARY_LIMIT : undefined),
       offset: input.offset,
     });
@@ -102,6 +103,12 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       throw memberRequired(
         "A household member must answer a Needs you cluster.",
       );
-    return answerNeedsYouCluster(context.db, context.actorContext, input);
+    const { domain, ...answer } = input;
+    return answerNeedsYouCluster(
+      context.db,
+      context.actorContext,
+      { memberPartyId: party.id, domain },
+      answer,
+    );
   },
 });

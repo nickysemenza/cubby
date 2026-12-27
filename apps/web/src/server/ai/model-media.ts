@@ -6,6 +6,7 @@ import { z } from "zod";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 
 import type { ModelInput } from "./model-ask-spec";
+import type { AiChatRequest } from "./policy/feature-identity";
 
 export const storedDecisionImage = z.object({
   key: z.string().startsWith("ai-input/"),
@@ -19,6 +20,33 @@ export type ResolvedMedia = { content: ImageContent; sha256: string };
 
 /** Media the structured runner already read and checked, by request part. */
 export const resolvedMedia = new WeakMap<object, Promise<ResolvedMedia>>();
+
+/** Padded base64 of bytes read in place: `Buffer.from(bytes)` would copy them. */
+export const mediaBase64 = (bytes: Uint8Array): string =>
+  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+    "base64",
+  );
+
+/**
+ * Hand the runner bytes the caller already read, checked and stored under the
+ * request's one image URL, so it does not download and encode them again. The
+ * request keeps its URL; the runner keys media by these bytes either way.
+ */
+export function withResolvedImage(
+  request: AiChatRequest,
+  media: ResolvedMedia,
+): AiChatRequest {
+  const images = request.messages.flatMap(({ content }) =>
+    Array.isArray(content)
+      ? content.filter((part) => part.type === "image")
+      : [],
+  );
+  const [image] = images;
+  if (!image || images.length !== 1)
+    throw new Error("Resolved media needs a request with exactly one image");
+  resolvedMedia.set(image, Promise.resolve(media));
+  return request;
+}
 
 const mediaKey = (sha256: string) => ({ key: `ai-input/${sha256}`, sha256 });
 

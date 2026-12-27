@@ -409,10 +409,15 @@ describe("order source retraction and revision", () => {
         const action = card.actions.find((a) =>
           a.label.includes(selected.shortcode),
         )!;
-        await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-          questionId: card.id,
-          actionId: action.id,
-        });
+        await answerNeedsYouQuestion(
+          ctx.db,
+          ctx.actor,
+          {
+            questionId: card.id,
+            actionId: action.id,
+          },
+          { memberPartyId: card.memberPartyId },
+        );
       }
       await w.converge();
       expect(

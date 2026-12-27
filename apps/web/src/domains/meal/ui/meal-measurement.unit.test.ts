@@ -9,7 +9,7 @@ import {
   mealMeasureNotes,
   mealMeasureText,
   preparationYieldText,
-  supportedNutritionPoint,
+  supportedNutritionBounds,
 } from "./meal-measurement";
 
 const range = (lower: number, upper: number | null): MeasureEstimate => ({
@@ -89,7 +89,7 @@ describe("meal measurements", () => {
     expect(mealEstimateText(estimate, "macro", "g").text).toBe(
       "4 g · Includes USDA estimate · FDC 1234",
     );
-    expect(supportedNutritionPoint(estimate)).toBeNull();
+    expect(supportedNutritionBounds(estimate)).toBeNull();
   });
 
   it("flags a proxy point with complete contributor coverage and withholds automatic decisions", () => {
@@ -113,9 +113,15 @@ describe("meal measurements", () => {
       status: "Goal status uncertain",
       headroom: null,
     });
-    expect(supportedNutritionPoint(proxy)).toBeNull();
-    expect(supportedNutritionPoint(range(80, 120))).toBeNull();
-    expect(supportedNutritionPoint(range(0, null))).toBe(0);
+    expect(supportedNutritionBounds(proxy)).toBeNull();
+    expect(supportedNutritionBounds(range(80, 120))).toEqual({
+      lower: 80,
+      upper: 120,
+    });
+    expect(supportedNutritionBounds(range(0, null))).toEqual({
+      lower: 0,
+      upper: null,
+    });
   });
 
   it("keeps ranges in the figures and says shared qualifiers once", () => {

@@ -95,16 +95,15 @@ struct PlotCatalogCacheAndBatchTests {
                 requestPaths.withLock { $0.append(path) }
                 #expect(
                     path
-                        == "/api/operations/batch~entityReport.get,calendar.range,meal.getNutrition,machinery.needsYou,auditLog.list,dashboard.counts,plot.catalog"
+                        == "/api/operations/batch~entityReport.get,calendar.range,meal.getNutrition,machinery.needsYou,dashboard.counts,plot.catalog"
                 )
                 let lines = [
                     #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"blocks":[]}}}}"#,
                     #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"items":[],"days":{}}}}}"#,
                     #"{"i":2,"r":{"ok":true,"value":{"ok":false,"error":{"code":"SERVICE_UNAVAILABLE","message":"Nutrition offline"}}}}"#,
                     #"{"i":3,"r":{"ok":true,"value":{"ok":true,"data":{"totalCount":1,"clusterCount":1,"alertCount":1,"missingFactCount":0,"items":[],"groups":[]}}}}"#,
-                    #"{"i":4,"r":{"ok":true,"value":{"ok":true,"data":{"entries":[],"nextCursor":null}}}}"#,
-                    #"{"i":5,"r":{"ok":true,"value":{"ok":true,"data":{"product":15,"task":4}}}}"#,
-                    #"{"i":6,"r":{"ok":true,"value":{"ok":true,"data":\#(Self.sampleCatalogJSON)}}}"#,
+                    #"{"i":4,"r":{"ok":true,"value":{"ok":true,"data":{"product":15,"task":4}}}}"#,
+                    #"{"i":5,"r":{"ok":true,"value":{"ok":true,"data":\#(Self.sampleCatalogJSON)}}}"#,
                 ]
                 return StubResponse(
                     200, Data((lines.joined(separator: "\n") + "\n").utf8),
@@ -118,8 +117,7 @@ struct PlotCatalogCacheAndBatchTests {
             day: "2026-12-17",
             calendarDay: day,
             includeCounts: true,
-            includePlotCatalog: true,
-            orders: .mine)
+            includePlotCatalog: true)
 
         #expect(requestPaths.withLock { $0.count } == 1)
         if case .success(let report) = batch.tasks {

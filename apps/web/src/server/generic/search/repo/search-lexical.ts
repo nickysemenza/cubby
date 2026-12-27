@@ -2,7 +2,10 @@ import {
   fuzzyExcludedEntityKinds,
   searchableEntitySchema,
   searchMatchFieldSchema,
+  searchMatchKindSchema,
   type SearchableEntity,
+  type SearchMatchField,
+  type SearchMatchKind,
 } from "@cubby/schemas/search";
 import { type AnyColumn, sql, type SQL } from "drizzle-orm";
 
@@ -10,6 +13,11 @@ import { normalizeSearchText } from "~/lib/search-normalization";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
+
+export const searchMatchKindSql = (kind: SearchMatchKind) =>
+  sqlEnumConstant(searchMatchKindSchema, kind);
+export const searchMatchFieldSql = (field: SearchMatchField) =>
+  sqlEnumConstant(searchMatchFieldSchema, field);
 
 export const fuzzyEntityKindSql = (entityKind: SQL | AnyColumn): SQL =>
   sql`${entityKind} NOT IN (${sqlEnumList(searchableEntitySchema, fuzzyExcludedEntityKinds)})`;
@@ -27,6 +35,17 @@ export const searchTerms = (query: string): string[] =>
   normalizeSearchText(query)
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
+
+/** The query's terms as the `text[]` every hit carries for highlighting. */
+export const searchTermsSql = (query: string): SQL => {
+  const terms = searchTerms(query);
+  return terms.length === 0
+    ? sql`ARRAY[]::text[]`
+    : sql`ARRAY[${sql.join(
+        terms.map((term) => sql`${term}`),
+        sql`, `,
+      )}]::text[]`;
+};
 
 export const buildPrefixTsQuery = (query: string): string =>
   searchTerms(query)
@@ -46,21 +65,89 @@ export function dualSearchVector(value: SQL): SQL {
   return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
 }
 
-// Keep fuzzy at 5. Within text hits prefer entity content, then literal prefixes.
+const photoCaptionOnlySql = sql`(sd."imageText" <> ''
+  AND ts_filter(sd."searchVector", '{D}') @@ q.query
+  AND NOT (ts_filter(sd."searchVector", '{A,B,C}') @@ q.query))`;
+
+/** Title arm of the candidate scan; LIKE wildcards keep the equality branch. */
+export const titlePrefixMatch = (normalized: string): SQL =>
+  /[%_\\]/u.test(normalized)
+    ? sql`(lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`})`
+    : sql`lower(sd.title) LIKE ${`${normalized}%`}`;
+
+const nameMatch = (
+  values: SQL,
+  normalized: string,
+  match: "exact" | "prefix" | "exact-or-prefix",
+) => textArrayMatchSql({ values, query: normalized, match });
+const allNames = sql`sd.aliases || sd.keywords`;
+
+/*
+ * Match tiers: 0 shortcode, 1 title, 2 alias or keyword, 3 prefix, 4 full text,
+ * 5 fuzzy. The arm tiers below score rows that arm already admitted;
+ * `lexicalTierSql` scores any row.
+ */
+export const titleTierSql = (normalized: string): SQL =>
+  sql`CASE WHEN lower(sd.title) = ${normalized} THEN 1 ELSE 3 END`;
+export const nameTierSql = (normalized: string): SQL =>
+  sql`CASE WHEN ${nameMatch(allNames, normalized, "exact")} THEN 2 ELSE 3 END`;
+// Within text hits prefer entity content, then literal prefixes.
+export const textTierSql = sql`(4 + CASE WHEN ${photoCaptionOnlySql} THEN 0.2 ELSE 0 END
+      + CASE WHEN sd."searchVector" @@ q.prefix THEN 0 ELSE 0.1 END)`;
+
 export const lexicalTierSql = (normalized: string): SQL => sql`CASE
   WHEN ${exactCodeMatch(normalized)} THEN 0
   WHEN lower(sd.title) = ${normalized} THEN 1
-  WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
+  WHEN ${nameMatch(allNames, normalized, "exact")} THEN 2
   WHEN lower(sd.title) LIKE ${`${normalized}%`}
-    OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
-  WHEN sd."searchVector" @@ q.query THEN
-    4 + CASE WHEN ${photoCaptionOnlySql} THEN 0.2 ELSE 0 END
-      + CASE WHEN sd."searchVector" @@ q.prefix THEN 0 ELSE 0.1 END
+    OR ${nameMatch(allNames, normalized, "prefix")} THEN 3
+  WHEN sd."searchVector" @@ q.query THEN ${textTierSql}
   ELSE 5 END`;
 
-export const photoCaptionOnlySql = sql`(sd."imageText" <> ''
-  AND ts_filter(sd."searchVector", '{D}') @@ q.query
-  AND NOT (ts_filter(sd."searchVector", '{A,B,C}') @@ q.query))`;
+/**
+ * How a ranked row (`r.tier`) matched: its kind, field and reason columns.
+ * Flat and grouped search both select these, so a hit reads the same in each.
+ */
+export const matchClassificationSql = (normalized: string): SQL => {
+  const aliases = sql`sd.aliases`;
+  const keywords = sql`sd.keywords`;
+  const titleText = sql`${dualSearchVector(sql`sd.title`)} @@ q.query`;
+  const aliasText = sql`${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query`;
+  const keywordText = sql`${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query`;
+  return sql`CASE
+      WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
+      WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
+      WHEN r.tier < 5 THEN ${searchMatchKindSql("text")}
+      ELSE ${searchMatchKindSql("fuzzy")}
+    END AS "matchKind",
+    CASE
+      WHEN r.tier = 0 THEN ${searchMatchFieldSql("shortcode")}
+      WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
+      WHEN ${nameMatch(aliases, normalized, "exact-or-prefix")} THEN ${searchMatchFieldSql("alias")}
+      WHEN ${nameMatch(keywords, normalized, "exact-or-prefix")} THEN ${searchMatchFieldSql("keyword")}
+      WHEN ${titleText} THEN ${searchMatchFieldSql("title")}
+      WHEN ${aliasText} THEN ${searchMatchFieldSql("alias")}
+      WHEN ${keywordText} THEN ${searchMatchFieldSql("keyword")}
+      WHEN ${photoCaptionOnlySql} THEN ${searchMatchFieldSql("imageCaption")}
+      WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
+      ELSE ${searchMatchFieldSql("title")}
+    END AS "matchField",
+    CASE
+      WHEN r.tier = 0 THEN 'Exact shortcode match'
+      WHEN r.tier = 1 THEN 'Exact title match'
+      WHEN ${nameMatch(aliases, normalized, "exact")} THEN 'Exact alias match'
+      WHEN ${nameMatch(keywords, normalized, "exact")} THEN 'Exact identifier match'
+      WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
+      WHEN ${nameMatch(aliases, normalized, "prefix")} THEN 'Alias prefix match'
+      WHEN ${nameMatch(keywords, normalized, "prefix")} THEN 'Identifier prefix match'
+      WHEN ${titleText} THEN 'Title text match'
+      WHEN ${aliasText} THEN 'Alias text match'
+      WHEN ${keywordText} THEN 'Identifier text match'
+      WHEN ${photoCaptionOnlySql} THEN 'Photo caption match'
+      WHEN sd."searchVector" @@ q.query THEN 'Body text match'
+      ELSE 'Title typo match'
+    END AS "matchReason"`;
+};
 
 export function cleanSnippet(raw: string | null | undefined): string | null {
   return (
@@ -71,13 +158,13 @@ export function cleanSnippet(raw: string | null | undefined): string | null {
   );
 }
 
-export const matchSnippetSql = sql`CASE WHEN c."matchField" IN (${sqlEnumConstant(searchMatchFieldSchema, "body")}, ${sqlEnumConstant(searchMatchFieldSchema, "imageCaption")}) THEN
+export const matchSnippetSql = sql`CASE WHEN c."matchField" IN (${searchMatchFieldSql("body")}, ${searchMatchFieldSql("imageCaption")}) THEN
   ts_headline(CASE WHEN to_tsvector('simple', snippet.text) @@ q.prefix THEN 'simple'::regconfig ELSE 'english'::regconfig END,
     snippet.text, q.query, 'MaxWords=16, MinWords=6, MaxFragments=1, StartSel=<<, StopSel=>>')
   ELSE NULL END`;
 
 export const snippetTextSql = sql`CROSS JOIN LATERAL (SELECT left(
-  CASE WHEN c."matchField" = ${sqlEnumConstant(searchMatchFieldSchema, "imageCaption")} THEN c."imageText" ELSE c.body END,
+  CASE WHEN c."matchField" = ${searchMatchFieldSql("imageCaption")} THEN c."imageText" ELSE c.body END,
   ${SEARCH_VECTOR_PART_CHARS}) AS text) snippet`;
 
 /**

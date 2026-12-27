@@ -20,8 +20,8 @@ import {
   RuleCode,
   UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
-import type { NavGroup } from "~/entity/navigation/nav-items";
-import { SidebarRailGroup } from "~/entity/navigation/sidebar-rail-group";
+import { currentSidebarItem, navSections } from "~/entity/navigation/nav-items";
+import { SidebarNav } from "~/entity/navigation/sidebar-nav";
 import { RelatedRecordRow } from "~/entity/relatedness/related-record-row";
 import {
   AiProposalCard,
@@ -42,13 +42,6 @@ import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { RecordList } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
-import { CookIcon } from "~/ui/icons/cook.gen";
-import { FinanceIcon } from "~/ui/icons/finance.gen";
-import { MealIcon } from "~/ui/icons/meal.gen";
-import { PantryIcon } from "~/ui/icons/pantry.gen";
-import { ProductIcon } from "~/ui/icons/product.gen";
-import { PurchaseIcon } from "~/ui/icons/purchase.gen";
-import { RecipeIcon } from "~/ui/icons/recipe.gen";
 import { Button } from "~/ui/primitives/button";
 import { PageHeader } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
@@ -269,57 +262,19 @@ function EntityIdentityMarksSpecimen() {
   );
 }
 
-const SAMPLE_NAV_GROUPS: readonly NavGroup[] = [
-  {
-    id: "cook",
-    label: "Cook",
-    icon: CookIcon,
-    domain: "cook",
-    defaultFolded: false,
-    children: [
-      { to: "/recipes", entity: "recipe", label: "Recipes", icon: RecipeIcon },
-      { to: "/meals", entity: "meal", label: "Meals", icon: MealIcon },
-    ],
-  },
-  {
-    id: "pantry",
-    label: "Pantry",
-    icon: PantryIcon,
-    domain: "pantry",
-    defaultFolded: false,
-    children: [
-      {
-        to: "/products",
-        entity: "product",
-        label: "Products",
-        icon: ProductIcon,
-      },
-    ],
-  },
-  {
-    id: "finance",
-    label: "Finance",
-    icon: FinanceIcon,
-    domain: "finance",
-    defaultFolded: false,
-    children: [
-      {
-        to: "/purchases",
-        entity: "purchase",
-        label: "Purchases",
-        icon: PurchaseIcon,
-      },
-    ],
-  },
-];
+/** Without Work, whose badge reads live status. */
+const specimenSections = navSections.filter(
+  (section) => section.root.root !== "work",
+);
 
-function SidebarRailSpecimen() {
+function SidebarNavSpecimen() {
   const countFor = (item: { entity?: string }) =>
-    item.entity === "product"
+    item.entity === "inventory"
       ? { count: 418 }
       : item.entity === "recipe"
         ? { count: 64 }
         : {};
+  const current = currentSidebarItem("/inventory");
   return (
     <div
       className="flex flex-wrap items-start gap-6"
@@ -327,27 +282,22 @@ function SidebarRailSpecimen() {
     >
       <Demo label="Collapsed rail (48px)">
         <div className="flex flex-col items-center rounded-tray border border-border bg-tray p-2">
-          {SAMPLE_NAV_GROUPS.map((group) => (
-            <SidebarRailGroup
-              key={group.id}
-              group={group}
-              activeTo="/products"
-              countFor={countFor}
-            />
-          ))}
+          <SidebarNav
+            sections={specimenSections}
+            expanded={false}
+            current={current}
+            countFor={countFor}
+          />
         </div>
       </Demo>
-      <Demo label="Expanded rail (168px)">
-        <div className="w-44 rounded-tray border border-border bg-tray p-2">
-          {SAMPLE_NAV_GROUPS.map((group) => (
-            <SidebarRailGroup
-              key={group.id}
-              group={group}
-              activeTo="/products"
-              expanded
-              countFor={countFor}
-            />
-          ))}
+      <Demo label="Expanded sidebar">
+        <div className="w-[var(--app-sidebar-expanded-width)] rounded-tray border border-border bg-tray p-2">
+          <SidebarNav
+            sections={specimenSections}
+            expanded
+            current={current}
+            countFor={countFor}
+          />
         </div>
       </Demo>
     </div>
@@ -787,7 +737,7 @@ export const entityChromeSpecimens: SpecimenRenderers<"entity-chrome"> = {
   "entity-cover": EntityCoverSpecimen,
   "page-header-chrome": PageHeaderChromeSpecimen,
   "entity-identity-marks": EntityIdentityMarksSpecimen,
-  "sidebar-rail": SidebarRailSpecimen,
+  "sidebar-nav": SidebarNavSpecimen,
   "list-totals-evidence": ListTotalsEvidenceSpecimen,
   "table-footer-bar": TableFooterBarSpecimen,
   "entity-empty-states": EntityEmptyStatesSpecimen,

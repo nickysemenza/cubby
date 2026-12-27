@@ -1,4 +1,5 @@
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { needsYouDomainSchema } from "@cubby/schemas/needs-you";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
@@ -23,15 +24,20 @@ export const Route = createFileRoute("/_authenticated/work/")({
       .enum(["decide", "laptop", "engineering"])
       .optional()
       .catch(undefined),
+    /** Filter Needs you (and its group detail) to one entity domain. */
+    domain: needsYouDomainSchema.optional().catch(undefined),
     /** A Needs you cluster key to review question by question. */
     question: z.uuid().optional(),
     cluster: z.string().min(1).max(512).optional().catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
+    /** Deep-linked Impact Ledger item key on the Engineering tab. */
+    focus: z.string().max(200).optional().catch(undefined),
   }),
   loaderDeps: ({ search }) => ({
     cluster: search.cluster,
     question: search.question,
+    domain: search.domain,
     decide:
       !search.piRecord &&
       !search.piRun &&
@@ -45,7 +51,10 @@ export const Route = createFileRoute("/_authenticated/work/")({
           ? [
               context.queryClient.prefetchInfiniteQuery(
                 machinery.needsYou.infiniteQueryOptions(
-                  { limit: GROUPS_PER_PAGE },
+                  {
+                    limit: GROUPS_PER_PAGE,
+                    ...(deps.domain ? { domain: deps.domain } : {}),
+                  },
                   {
                     pageParamSchema: z.number().int().nonnegative(),
                     initialPageParam: 0,

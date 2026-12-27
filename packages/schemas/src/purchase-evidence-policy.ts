@@ -89,3 +89,80 @@ export const financialTransactionCoverage = z.object({
 export type FinancialTransactionCoverage = z.infer<
   typeof financialTransactionCoverage
 >;
+
+export type EvidenceCoverageOptionValue =
+  | z.output<typeof financialTransactionCoverage.shape.booking>
+  | z.output<typeof coverageStatus>;
+
+export type EvidenceCoverageOption<
+  Value extends EvidenceCoverageOptionValue = EvidenceCoverageOptionValue,
+> = Readonly<{
+  value: Value;
+  label: string;
+  color: "destructive" | "warning" | "positive" | "neutral-status";
+  glyph?: "unknown";
+}>;
+
+/**
+ * Shared option vocabulary for Purchase and FinancialTransaction coverage
+ * fields. Callers pick only the values their own validator allows via
+ * `evidenceCoverageOptionsFor` so neither entity widens the other's enum.
+ */
+export const evidenceCoverageOptionMeta: {
+  readonly [
+    Value in EvidenceCoverageOptionValue
+  ]: EvidenceCoverageOption<Value>;
+} = {
+  missing: {
+    value: "missing",
+    label: "Missing",
+    color: "destructive",
+  },
+  partial: {
+    value: "partial",
+    label: "Partial",
+    color: "warning",
+  },
+  recorded: {
+    value: "recorded",
+    label: "Recorded",
+    color: "positive",
+  },
+  present: {
+    value: "present",
+    label: "Present",
+    color: "positive",
+  },
+  not_expected: {
+    value: "not_expected",
+    label: "Not expected",
+    color: "neutral-status",
+  },
+  not_applicable: {
+    value: "not_applicable",
+    label: "Not applicable",
+    color: "neutral-status",
+  },
+  unknown: {
+    value: "unknown",
+    label: "Unclassified",
+    color: "neutral-status",
+    glyph: "unknown",
+  },
+  unclassified: {
+    value: "unclassified",
+    label: "Unclassified",
+    color: "neutral-status",
+    glyph: "unknown",
+  },
+};
+
+export function evidenceCoverageOptionsFor<
+  const Value extends EvidenceCoverageOptionValue,
+>(schema: {
+  readonly options: readonly Value[];
+}): EvidenceCoverageOption<Value>[] {
+  return schema.options.map((value) => ({
+    ...evidenceCoverageOptionMeta[value],
+  }));
+}

@@ -88,6 +88,8 @@ export function isNativeWorkspacePage(
       return pathname === "/graph";
     case "work":
       return pathname === "/work";
+    case "explore":
+      return pathname === "/explore";
     case "records":
       return pathname === HOSTED_RECORDS_START || isHostedRecordsPath(pathname);
     default:
@@ -320,10 +322,11 @@ export function NativeWorkspaceBridge() {
       const next = new URL(target.href);
       if (blockNavigation(next)) {
         // Native has no hosted page for another list or a tool yet; say so.
+        const current = new URL(window.location.href);
         if (
-          isHostedRecords() &&
+          (isHostedRecords() || current.pathname === "/explore") &&
           !recordDestination(next) &&
-          !returnsToList(new URL(window.location.href), next)
+          !returnsToList(current, next)
         )
           toast.info("Open this page from Cubby's navigation.");
         event.preventDefault();

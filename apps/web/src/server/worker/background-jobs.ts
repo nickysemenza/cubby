@@ -8,7 +8,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
 import { getBackgroundQueue } from "~/server/cf-env";
-import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
+import { LIVE_SCHEDULED_JOB_KEYS } from "~/server/machinery/schedule-descriptors";
 import { createLogger } from "~/server/observability/log";
 
 export const BACKGROUND_JOB_MESSAGE_VERSION = 4 as const;
@@ -27,21 +27,7 @@ export const hostedRunStepPurposeSchema = z.enum([
 ]);
 export type HostedRunStepPurpose = z.infer<typeof hostedRunStepPurposeSchema>;
 
-const scheduledJobKeySchema = z.enum([
-  "mailbox-discovery",
-  "tracking-link-poll",
-  "parcel-sync",
-  "calendar-sync",
-  "shop-sync",
-  "oauth-client-prune",
-  "product-cover-lookup",
-  "daily-maintenance",
-  "retention",
-  "purchase-discovery",
-  "embedding-sync",
-  "photo-embedding-sync",
-  "derived-rebuild",
-] as const satisfies readonly CronGateJobKey[]);
+const scheduledJobKeySchema = z.enum(LIVE_SCHEDULED_JOB_KEYS);
 
 /** A step sent past the queue, which holds its twin. Only the twin retries. */
 export const DIRECT_RUN_STEP_REASON = "member_direct";

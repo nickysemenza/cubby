@@ -28,7 +28,11 @@ package enum Route: Hashable, Codable {
     /// The household calendar pushed on a stack (iPhone Library › Plan, Today's week strip, an
     /// entity calendar). On Mac and regular-width iPad it is a sidebar section instead.
     case calendar(CalendarRequest)
-    /// Standalone Catalog home across the `ProductCategory` tree (Library › Inventory › Catalog).
+    /// Photos library pushed inside Records on iPhone and iPad.
+    case photos
+    /// Embedded shared Explore web report pushed with optional saved-report query parameters.
+    case explore(query: [String: String] = [:])
+    /// Standalone Catalog home across the `ProductCategory` tree (Records › Inventory › Catalog).
     case catalogHome
 }
 
@@ -50,39 +54,43 @@ package struct CalendarRequest: Hashable, Codable {
 /// Stable iOS destinations. Their paths live on root sections so a deep link into a workflow
 /// selects a visible tab without replacing another tab's navigation history.
 package enum PhoneTab: String, CaseIterable, Identifiable {
-    case today, library, photos, find, work, capture, settings, calendar
+    case today, work, plan, records, explore, capture, settings
 
     package var id: String { rawValue }
 
-    package var title: String {
+    package var manifestRoot: SidebarManifest.Root? {
         switch self {
-        case .today: "Today"
-        case .library: "Library"
-        case .photos: "Photos"
-        case .find: "Search"
-        case .work: "Work"
-        case .capture: "Capture"
-        case .settings: "Settings"
-        case .calendar: "Calendar"
+        case .today: .today
+        case .work: .work
+        case .plan: .plan
+        case .records: .records
+        case .explore: .explore
+        case .capture, .settings: nil
+        }
+    }
+
+    package var title: String {
+        if let manifestRoot { return manifestRoot.label }
+        switch self {
+        case .capture: return "Capture"
+        case .settings: return "Settings"
+        default: return ""
         }
     }
 
     package var symbol: CubbyIcon {
+        if let manifestRoot { return manifestRoot.icon }
         switch self {
-        case .today: .today
-        case .library: .grid
-        case .photos: .photos
-        case .find: .search
-        case .work: .work
-        case .capture: .camera
-        case .settings: .settings
-        case .calendar: .calendar
+        case .capture: return .camera
+        case .settings: return .settings
+        default: return .today
         }
     }
 
-    /// The five Liquid Glass tabs on iPhone, in tab-bar order (Search carries the trailing search
-    /// role). Capture opens from the toolbar, and Settings and Calendar are sidebar destinations.
-    package static var primary: [PhoneTab] { [.today, .library, .photos, .work, .find] }
+    /// The five Liquid Glass tabs on iPhone and iPad, in shared manifest order
+    /// (`Today · Work · Plan · Records · Explore`). Search and Create live globally in the
+    /// toolbar, Capture opens from the toolbar, and Settings is a sidebar-only destination on iPad.
+    package static var primary: [PhoneTab] { [.today, .work, .plan, .records, .explore] }
 
     /// UIKit validates selection before SwiftUI can push a sidebar destination on resize.
     /// The tab behind Capture can itself be a sidebar tab from the wider window.
@@ -95,73 +103,88 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
     package var rootSection: AppSection {
         switch self {
         case .today: .today
-        case .library: .browse
-        case .photos: .photos
-        case .find: .search
         case .work: .activity
+        case .plan: .calendar
+        case .records: .browse
+        case .explore: .explore
         case .capture: .capture
         case .settings: .settings
-        case .calendar: .calendar
         }
     }
 }
 
-/// Top-level sections. iOS maps them into `PhoneTab`. On Mac, `browse` has no sidebar row of its
-/// own: it holds the entity lists that the sidebar's manifest rows open.
+/// Top-level sections. iOS maps them into `PhoneTab`. On Mac, `browse` shows the Records list
+/// chooser when `browseKey` is nil and the selected entity list when a record type is active.
 package enum AppSection: String, CaseIterable, Identifiable, Codable {
-    case today, activity, capture, photos, browse, search, graph, dev, settings, calendar
+    case today, activity, capture, photos, browse, search, graph, dev, settings, calendar, explore
 
     package var id: String { rawValue }
 
-    package var title: String {
+    package var manifestRoot: SidebarManifest.Root? {
         switch self {
-        case .today: "Today"
-        case .activity: "Work"
+        case .today: .today
+        case .activity: .work
+        case .calendar: .plan
+        case .browse: .records
+        case .explore: .explore
+        case .capture, .photos, .search, .graph, .dev, .settings: nil
+        }
+    }
+
+    package var title: String {
+        if let manifestRoot { return manifestRoot.label }
+        switch self {
         case .capture:
             // Mac has no camera: the same surface runs on typed codes and chosen photos.
             #if os(macOS)
-                "Scan & count"
+                return "Scan & count"
             #else
-                "Camera"
+                return "Camera"
             #endif
-        case .photos: "Photos"
-        case .browse: "Browse"
-        case .search: "Search"
-        case .dev: "Dev"
-        case .settings: "Settings"
-        case .graph: "Graph"
-        case .calendar: "Calendar"
+        case .photos: return "Photos"
+        case .search: return "Search"
+        case .dev: return "Dev"
+        case .settings: return "Settings"
+        case .graph: return "Graph"
+        default: return ""
         }
     }
 
     package var symbol: CubbyIcon {
+        if let manifestRoot { return manifestRoot.icon }
         switch self {
-        case .today: .today
-        case .activity: .history
         case .capture:
             #if os(macOS)
-                .scanBarcode
+                return .scanBarcode
             #else
-                .scan
+                return .scan
             #endif
-        case .photos: .photos
-        case .browse: .grid
-        case .search: .search
-        case .dev: .maintenance
-        case .settings: .settings
-        case .graph: .graph
-        case .calendar: .calendar
+        case .photos: return .photos
+        case .search: return .search
+        case .dev: return .maintenance
+        case .settings: return .settings
+        case .graph: return .graph
+        default: return .today
         }
     }
 
-    /// Numbered top-level destinations: the phone tabs, or the Mac Go menu in sidebar order. Dev
-    /// (⌘0) and Settings (⌘,) have their own commands, so neither takes a number.
+    /// Numbered top-level destinations across iPhone, iPad, and Mac, in shared manifest order
+    /// (`Today · Work · Plan · Records · Explore`). Dev (⌘0) and Settings (⌘,) keep their own
+    /// commands.
     package static var tabs: [AppSection] {
-        #if os(iOS)
-            [.today, .browse, .photos, .activity, .search]
-        #else
-            [.today, .activity, .capture, .photos, .search, .graph, .calendar]
-        #endif
+        SidebarManifest.Root.allCases.map(\.section)
+    }
+}
+
+package extension SidebarManifest.Root {
+    var section: AppSection {
+        switch self {
+        case .today: .today
+        case .work: .activity
+        case .plan: .calendar
+        case .records: .browse
+        case .explore: .explore
+        }
     }
 }
 

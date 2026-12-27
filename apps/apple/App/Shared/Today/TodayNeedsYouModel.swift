@@ -10,10 +10,16 @@ import Observation
 final class TodayNeedsYouModel {
     enum Scope { case today, work }
 
-    private(set) var digest: NeedsYouListResponse?
+    private(set) var digest: NeedsYouListResponse? {
+        didSet { if domain == nil, let digest { householdBadgeCount = digest.badgeCount } }
+    }
     private(set) var groups: [NeedsYouListResponseGroupsItem] = []
+    /// The one domain Work's queue is narrowed to; every count then covers only that domain.
+    private(set) var domain: NeedsYouDomainFilter?
     private(set) var error: String?
     private(set) var isRefreshing = false
+    /// Where the next page starts, always whole pages on: the server drops a group it can't show
+    /// from its page, so a short page doesn't mean the last one.
     private(set) var nextOffset = 0
     private(set) var hasMore = false
     private var loadingMore = false
@@ -27,9 +33,12 @@ final class TodayNeedsYouModel {
         self.scope = scope
     }
 
-    /// Open alerts: the only count a badge (Today heading, Work tab, Mac sidebar) may show.
-    /// Missing facts stay quiet and never raise it.
+    /// Open alerts in the shown domain: the only count a heading badge may show. Missing facts
+    /// stay quiet and never raise it.
     var badgeCount: Int? { digest?.badgeCount }
+    /// Alerts across every domain, for the Work tab and Mac sidebar. While one domain is shown,
+    /// each refresh reads it separately, so the app badge never takes the narrowed count.
+    private(set) var householdBadgeCount: Int?
 
     var showsAlertsOrStatus: Bool { digest == nil || error != nil || (badgeCount ?? 0) > 0 }
     var hasMissingFacts: Bool { (digest?.missingFactCount ?? 0) > 0 }
@@ -49,10 +58,35 @@ final class TodayNeedsYouModel {
         }
     }
 
+    func show(_ domain: NeedsYouDomainFilter?) async {
+        guard domain != self.domain else { return }
+        self.domain = domain
+        digest = nil
+        groups = []
+        nextOffset = 0
+        hasMore = false
+        error = nil
+        await refresh()
+    }
+
     func refresh() async {
-        isRefreshing = true
         revision += 1
         let activeRevision = revision
+        await refreshQueue(activeRevision)
+        guard domain != nil, revision == activeRevision else { return }
+        do {
+            let household = try await client.todayNeedsYou()
+            guard revision == activeRevision else { return }
+            householdBadgeCount = household.badgeCount
+        } catch {
+            // The queue on screen is unaffected; the badge keeps its last household count.
+            guard !error.isCancellation else { return }
+            Diagnostics.report(error, context: "machinery.needsYou.householdBadge")
+        }
+    }
+
+    private func refreshQueue(_ activeRevision: Int) async {
+        isRefreshing = true
         loadingMore = false
         defer { if revision == activeRevision { isRefreshing = false } }
         do {
@@ -64,21 +98,25 @@ final class TodayNeedsYouModel {
                 groups = page.groups
             } else {
                 // Start at zero after an answer. Removing an earlier group shifts all later offsets.
-                let prefixCount = max(Self.pageSize, nextOffset)
-                var page = try await client.needsYouGroups(limit: Self.pageSize, offset: 0)
+                let prefixEnd = max(Self.pageSize, nextOffset)
+                var offset = Self.pageSize
+                var page = try await client.needsYouGroups(
+                    limit: Self.pageSize, offset: 0, domain: domain)
                 var prefix = page.groups
-                while prefix.count < prefixCount, Self.hasNextPage(page, offset: prefix.count) {
+                while offset < prefixEnd, offset < page.clusterCount {
                     try Task.checkCancellation()
                     guard revision == activeRevision else { return }
-                    page = try await client.needsYouGroups(limit: Self.pageSize, offset: prefix.count)
+                    page = try await client.needsYouGroups(
+                        limit: Self.pageSize, offset: offset, domain: domain)
                     prefix.append(contentsOf: page.groups)
+                    offset += Self.pageSize
                 }
                 try Task.checkCancellation()
                 guard revision == activeRevision else { return }
                 digest = page
                 groups = Self.uniqueGroups(prefix)
-                nextOffset = prefix.count
-                hasMore = Self.hasNextPage(page, offset: nextOffset)
+                nextOffset = offset
+                hasMore = nextOffset < page.clusterCount
             }
             error = nil
         } catch is CancellationError {
@@ -95,23 +133,20 @@ final class TodayNeedsYouModel {
         loadingMore = true
         defer { if revision == activeRevision { loadingMore = false } }
         do {
-            let page = try await client.needsYouGroups(limit: Self.pageSize, offset: nextOffset)
+            let page = try await client.needsYouGroups(
+                limit: Self.pageSize, offset: nextOffset, domain: domain)
             try Task.checkCancellation()
             guard revision == activeRevision else { return }
             digest = page
             groups = Self.uniqueGroups(groups + page.groups)
-            nextOffset += page.groups.count
-            hasMore = Self.hasNextPage(page, offset: nextOffset)
+            nextOffset += Self.pageSize
+            hasMore = nextOffset < page.clusterCount
         } catch is CancellationError {
             return
         } catch {
             guard revision == activeRevision else { return }
             report(error)
         }
-    }
-
-    private static func hasNextPage(_ page: NeedsYouListResponse, offset: Int) -> Bool {
-        page.groups.count == pageSize && offset < page.clusterCount
     }
 
     private static func uniqueGroups(_ groups: [NeedsYouListResponseGroupsItem])

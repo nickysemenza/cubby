@@ -306,7 +306,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   run: {
     description:
-      "Control Runs (Mail import, photo inventory, or a member's import); read one with run_read.work_snapshot. A photo-inventory Run's item grouping is proposed for human review (propose_groups) or committed when the user asks to skip review (commit_group). Continue an existing prepared import with commit_prepared and its original operation IDs when its resolutions are known. approve/reject require the member's explicit instruction.",
+      "Control Runs (Mail import, photo inventory, or a member's import); read one with run_read.work_snapshot. For photo inventory, use propose_groups for initial grouping. In a member session, read run_read.proposals and use save_groups for requested edits, including member-reviewed drafts. Resolve answered concerns with resolve_concern. Only on explicit instruction use approve_groups to finish review or commit_group to skip it. Continue an existing prepared import with commit_prepared and its original operation IDs when its resolutions are known. approve/reject require the member's explicit instruction.",
   },
   search: {
     description:

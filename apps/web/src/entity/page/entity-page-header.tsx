@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/entity-detail-summary";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 import { z } from "zod";
@@ -21,8 +21,11 @@ import {
 import { useRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import { hubForRoute, hubTabForPath } from "~/entity/navigation/hubs";
-import { getEntityNavGroup } from "~/entity/navigation/nav-items";
+import { hubForRoute } from "~/entity/navigation/hubs";
+import {
+  entityTopicLabel,
+  useHubRowVisibility,
+} from "~/entity/navigation/nav-items";
 import { RecordTitle } from "~/entity/page/record-title";
 import { readPathValue } from "~/entity/read-path";
 import { householdLocalDate } from "~/lib/household-date";
@@ -140,9 +143,7 @@ function DetailBreadcrumb({
   const listIsHubRoot = hub?.tabs[0].to === def.routes.list;
   const rawLeadingLabel =
     wayfinding?.label ??
-    (domain
-      ? domainWayfinding(domain).label
-      : getEntityNavGroup(entity)?.label);
+    (domain ? domainWayfinding(domain).label : entityTopicLabel(entity));
   const leadingLabel =
     !hub && rawLeadingLabel === def.pluralLabel ? undefined : rawLeadingLabel;
   const NavIcon = listIsHubRoot ? hub.tabs[0].icon : def.icon;
@@ -513,13 +514,16 @@ export function ListPageHeader({
       : undefined;
   // On a hub tab the shell's hub row names the hub; the page keeps its own
   // title as a visually hidden H1.
-  const onHubTab = useLocation({
-    select: (location) => hubTabForPath(location.pathname) !== undefined,
-  });
+  const hubRow = useHubRowVisibility();
+  const onHubTab = hubRow === "always";
+  // Where the labelled sidebar replaces that row, the page shows its title.
+  const titleWithSidebar = hubRow === "unlabelled";
+  const titleClass =
+    titleWithSidebar && "[&_h1]:sr-only sidebar-labelled:[&_h1]:not-sr-only";
   const heading = onHubTab ? undefined : title;
   const hiddenHeading = onHubTab ? <h1 className="sr-only">{title}</h1> : null;
   const breadcrumb =
-    eyebrow != null && !onHubTab ? <span>{eyebrow}</span> : undefined;
+    eyebrow != null && hubRow === "never" ? <span>{eyebrow}</span> : undefined;
   if (chrome === "workbench") {
     // The list's saved-view tabs; collapsed when the entity declares none.
     // Under a hub row they lead the tools row instead of adding a third row.
@@ -547,6 +551,7 @@ export function ListPageHeader({
         <PageHeader
           layout="inline"
           title={heading}
+          className={cn(titleClass)}
           status={status}
           breadcrumb={breadcrumb}
           facts={facts}
@@ -594,6 +599,7 @@ export function ListPageHeader({
         facts={facts}
         actions={actions}
         className={cn(
+          titleClass,
           !mobileTitleVisible &&
             "max-md:[&_[data-slot=page-header-identity]]:sr-only",
         )}
@@ -602,9 +608,26 @@ export function ListPageHeader({
   );
   // The hub row is already the title row; its facts and actions sit below it.
   if (onHubTab) return <div className="px-2 pt-2 pb-3 md:px-4">{header}</div>;
+  // Only the hidden title is left under the row, so the band draws no box.
+  if (titleWithSidebar && !actions && !facts)
+    return (
+      <>
+        <PageBand className="contents md:contents sidebar-labelled:flex">
+          {header}
+        </PageBand>
+        <div
+          aria-hidden="true"
+          className="h-3 max-md:hidden sidebar-labelled:hidden"
+        />
+      </>
+    );
   return (
     <PageBand
-      className={!mobileTitleVisible && !actions ? "max-md:hidden" : undefined}
+      className={
+        !mobileTitleVisible && !actions && !titleWithSidebar
+          ? "max-md:hidden"
+          : undefined
+      }
     >
       {header}
     </PageBand>

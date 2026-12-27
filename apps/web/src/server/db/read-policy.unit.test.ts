@@ -11,6 +11,7 @@ import { financialTransactionContract } from "~/domains/finance/finance.contract
 import { inventoryContract } from "~/domains/inventory/inventory.contract";
 import { locationContract } from "~/domains/location/location.contract";
 import { mealContract } from "~/domains/meal/meal.contract";
+import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
 import { purchaseContract } from "~/domains/purchase/purchase.contract";
 import { searchContract } from "~/domains/search/search.contract";
 
@@ -50,6 +51,17 @@ describe("shared read policy", () => {
       [searchContract, "global"],
     ] as const)
       expect(policy(contract, member)).toBe("strong");
+  });
+
+  // Regression: photo review compared Products on the read-only cached login,
+  // so saving each new variant Answer failed and the group could not be checked.
+  it("keeps every photo candidate query that saves variant Answers authoritative", () => {
+    for (const member of [
+      "candidates",
+      "candidatesBatch",
+      "productCandidates",
+    ] as const)
+      expect(policy(photoImportContract, member)).toBe("strong");
   });
 
   it("keeps generic reads of financial entities and reports authoritative", () => {

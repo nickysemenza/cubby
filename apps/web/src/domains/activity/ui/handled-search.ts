@@ -1,6 +1,7 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
+import { ORDER_SCOPES } from "@cubby/schemas/values/filter";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -17,8 +18,9 @@ export function parseRecordParam(value: string | undefined) {
 }
 
 /**
- * `/work/handled`: who changed what, scoped by domain, record kind, one
- * record, and `since`, the instant Today's receipts count from.
+ * `/work/handled`: who changed what, scoped by orders (`mine`/`everyone`),
+ * domain, record kind, one record, and `since`, the instant Today's receipts
+ * count from.
  */
 export const handledSearchSchema = z.object({
   /** `automatic` (or the legacy `applied_automatically`) shows Cubby's changes. */
@@ -26,6 +28,8 @@ export const handledSearchSchema = z.object({
     .enum(["applied_automatically", "automatic"])
     .optional()
     .catch(undefined),
+  /** Whose orders to include; omitted opens on `mine`. */
+  orders: z.enum(ORDER_SCOPES).optional().catch(undefined),
   /** `<entityKind>:<SHORTCODE>`. */
   record: z
     .string()

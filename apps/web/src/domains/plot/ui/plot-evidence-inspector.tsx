@@ -149,6 +149,30 @@ function clampBucket(
  * PlotCanvas or PlotLedger target plus the plotted query output so whole-series,
  * cumulative, and reproducible `Other` drills retain full window and sibling context.
  */
+/** What one plotted mark or row covers, within the window its data was read for. */
+export function buildPlotEvidenceSelection(
+  target: PlotInspectTarget,
+  plotted: PlotEvidencePlottedInput,
+  options?: PlotEvidenceInspectOptions,
+): PlotEvidenceSelection {
+  const windowRange = { start: plotted.dateFrom, end: plotted.dateTo };
+  return {
+    series: target.series,
+    bucket: target.bucket,
+    bucketIndex: target.bucketIndex,
+    value: target.value,
+    range: clampBucket(target.bucket, windowRange),
+    windowRange,
+    granularity: plotted.granularity,
+    siblingSeries: plotted.series?.filter(
+      (candidate) => candidate.requestId === target.series.requestId,
+    ),
+    requestFilters:
+      options?.requestFilters ??
+      findRequestFiltersForSeries(options?.requests, target.series.requestId),
+  };
+}
+
 export function usePlotEvidence() {
   const [selection, setSelection] = useState<PlotEvidenceSelection | null>(
     null,
@@ -158,26 +182,7 @@ export function usePlotEvidence() {
       target: PlotInspectTarget,
       plotted: PlotEvidencePlottedInput,
       options?: PlotEvidenceInspectOptions,
-    ) => {
-      const windowRange = { start: plotted.dateFrom, end: plotted.dateTo };
-      const siblingSeries = plotted.series?.filter(
-        (candidate) => candidate.requestId === target.series.requestId,
-      );
-      const requestFilters =
-        options?.requestFilters ??
-        findRequestFiltersForSeries(options?.requests, target.series.requestId);
-      setSelection({
-        series: target.series,
-        bucket: target.bucket,
-        bucketIndex: target.bucketIndex,
-        value: target.value,
-        range: clampBucket(target.bucket, windowRange),
-        windowRange,
-        granularity: plotted.granularity,
-        siblingSeries,
-        requestFilters,
-      });
-    },
+    ) => setSelection(buildPlotEvidenceSelection(target, plotted, options)),
     [],
   );
   const close = useCallback(() => setSelection(null), []);

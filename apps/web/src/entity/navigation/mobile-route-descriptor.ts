@@ -1,23 +1,18 @@
+import type { NavRootId } from "@cubby/schemas/sidebar-manifest";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import type { LinkProps } from "@tanstack/react-router";
 
 import { entityIdentity } from "~/entity/entity-identity";
 
-import { hubTabForPath, owningHubTab } from "./hubs";
-import { completeNavLeaves, findActiveTo } from "./nav-items";
-
-type MobileTabId = "today" | "inventory" | "search" | "more";
+import { hubTabForPath } from "./hubs";
+import { navLeafForPath, navRootForPath, navRoots } from "./nav-items";
 
 export interface MobileRouteDescriptor {
   label: string;
+  /** Null on a root, which the tab bar already reaches. */
   parentTo: LinkProps["to"] | null;
-  tab: MobileTabId;
-}
-
-const INVENTORY_PREFIXES = ["/inventory", "/products", "/locations"] as const;
-
-function segmentMatches(pathname: string, prefix: string) {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+  /** The highlighted tab; none on Search, Settings and System tools. */
+  root: NavRootId | undefined;
 }
 
 function titleFromPath(pathname: string) {
@@ -26,54 +21,27 @@ function titleFromPath(pathname: string) {
   return segment.split("-").map(capitalize).join(" ");
 }
 
-function labelForPath(pathname: string) {
-  // A hub's tabs share its name; its records name their owning tab.
-  const hubTab = hubTabForPath(pathname);
-  if (hubTab) return hubTab.hub.label;
-  const owner = owningHubTab(pathname);
-  if (owner) return owner.name;
-  const activeTo = findActiveTo(pathname);
-  const item = completeNavLeaves.find((entry) => entry.to === activeTo);
-  return item?.entity
-    ? entityIdentity[item.entity].pluralLabel
-    : (item?.label ?? titleFromPath(pathname));
-}
-
-function parentForPath(pathname: string): LinkProps["to"] | null {
-  if (pathname === "/") return null;
-  if (hubTabForPath(pathname)) return "/";
-  const owner = owningHubTab(pathname);
-  if (owner) return owner.to;
-
-  const activeTo = findActiveTo(pathname);
-  const activeItem = completeNavLeaves.find((item) => item.to === activeTo);
-  if (activeItem && pathname !== activeTo) return activeItem.to;
-  return "/";
-}
-
 /**
  * Resolve phone chrome from URL semantics instead of component ancestry. Every
  * authenticated route receives a descriptor, including direct deep links and
- * utility routes that are intentionally grouped under More.
+ * utility routes no root owns.
  */
 export function resolveMobileRoute(pathname: string): MobileRouteDescriptor {
-  const inventoryOwned = INVENTORY_PREFIXES.some((prefix) =>
-    segmentMatches(pathname, prefix),
-  );
+  const root = navRootForPath(pathname);
+  const rootItem = navRoots.find((item) => item.root === root);
+  if (rootItem && pathname === rootItem.to)
+    return { label: rootItem.label, parentTo: null, root };
 
-  if (pathname === "/") {
-    return {
-      label: "Today",
-      parentTo: null,
-      tab: "today",
-    };
-  }
-  if (segmentMatches(pathname, "/search")) {
-    return { label: "Search", parentTo: "/", tab: "search" };
-  }
+  const rootTo = rootItem?.to ?? "/";
+  // A hub's tabs share its name; its records name their owning tab.
+  const hubTab = hubTabForPath(pathname);
+  if (hubTab) return { label: hubTab.hub.label, parentTo: rootTo, root };
+
+  const leaf = navLeafForPath(pathname);
+  if (!leaf) return { label: titleFromPath(pathname), parentTo: "/", root };
   return {
-    label: labelForPath(pathname),
-    parentTo: parentForPath(pathname),
-    tab: inventoryOwned ? "inventory" : "more",
+    label: leaf.entity ? entityIdentity[leaf.entity].pluralLabel : leaf.label,
+    parentTo: pathname === leaf.to ? rootTo : leaf.to,
+    root,
   };
 }

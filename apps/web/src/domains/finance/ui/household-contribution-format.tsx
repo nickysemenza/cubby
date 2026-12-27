@@ -296,33 +296,29 @@ export function ContributionGapsTable({
   };
 
   return (
-    <>
-      <RTable
-        table={table}
-        embedded
-        showColumnMenu
-        ariaLabel="Reconciliation gaps"
-        groupConfig={grouping.groupConfig}
-        additionalToolbarContent={grouping.control}
-        error={records.error}
-        currentRowId={
-          inspection.preview
-            ? rows.find(
-                (row) => row.targetIds[0] === inspection.preview?.rowKey,
-              )?.key
-            : undefined
-        }
-        onRowClick={(row) => {
-          const preview = previewOf(row.original);
-          if (preview) inspection.inspectRow(preview);
-        }}
-        inspector={{
-          content: inspection.floatingInspector,
-          title: "Record inspector",
-          onClose: inspection.closePreview,
-        }}
-      />
-      <inspection.PreviewSheet />
-    </>
+    <RTable
+      table={table}
+      embedded
+      showColumnMenu
+      ariaLabel="Reconciliation gaps"
+      groupConfig={grouping.groupConfig}
+      additionalToolbarContent={grouping.control}
+      error={records.error}
+      currentRowId={
+        inspection.preview
+          ? rows.find((row) => row.targetIds[0] === inspection.preview?.rowKey)
+              ?.key
+          : undefined
+      }
+      onRowClick={(row) => {
+        const preview = previewOf(row.original);
+        if (preview) inspection.inspectRow(preview);
+      }}
+      inspector={{
+        content: inspection.floatingInspector,
+        title: "Record inspector",
+        onClose: inspection.closePreview,
+      }}
+    />
   );
 }

@@ -70,8 +70,11 @@ export function useListFieldInspector({
   steps,
 }: {
   rows: () => readonly InspectedRow[];
-  /** The list puts its record preview away for the field. */
-  onOpen: () => void;
+  /**
+   * The list puts its record preview away for the field, then invokes
+   * `proceed` once any unsaved docked editor has cleared or been discarded.
+   */
+  onOpen: (proceed: () => void) => void;
   /** Whether J/K can walk the host's rows. */
   steps: boolean;
 }) {
@@ -92,28 +95,29 @@ export function useListFieldInspector({
       setHeld(true);
       return;
     }
-    current.onOpen();
     const clickedRowId =
       opener.closest<HTMLElement>("[data-row-id]")?.dataset.rowId ?? null;
-    const matchedRow =
-      (clickedRowId
-        ? current.rows().find((row) => row.id === clickedRowId)
-        : undefined) ??
-      current
-        .rows()
-        .find(
+    const columnId =
+      opener.closest<HTMLElement>("[data-column-id]")?.dataset.columnId ?? null;
+    const scope = opener.closest("table");
+    current.onOpen(() => {
+      const latestRows = latest.current.rows();
+      const matchedRow =
+        (clickedRowId
+          ? latestRows.find((row) => row.id === clickedRowId)
+          : undefined) ??
+        latestRows.find(
           (row) =>
             row.original.id === target.id && !foldedGroupRowOf(row.original),
         ) ??
-      current.rows().find((row) => row.original.id === target.id);
-    setInspecting({
-      target,
-      rowId: matchedRow?.id ?? null,
-      columnId:
-        opener.closest<HTMLElement>("[data-column-id]")?.dataset.columnId ??
-        null,
-      opener,
-      scope: opener.closest("table"),
+        latestRows.find((row) => row.original.id === target.id);
+      setInspecting({
+        target,
+        rowId: matchedRow?.id ?? null,
+        columnId,
+        opener,
+        scope,
+      });
     });
   }, []);
 

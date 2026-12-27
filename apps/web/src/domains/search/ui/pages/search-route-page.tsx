@@ -9,7 +9,11 @@ export function SearchRoutePage() {
   const search = route.useSearch();
   return (
     <Page variant="list" title="Search">
-      <SearchPage query={search.q} type={search.type ?? "all"} />
+      <SearchPage
+        query={search.q}
+        type={search.type ?? "all"}
+        selected={search.selected}
+      />
     </Page>
   );
 }

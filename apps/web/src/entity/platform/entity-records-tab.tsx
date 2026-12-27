@@ -478,7 +478,6 @@ export function EntityRecordsTab({
           />
         }
       />
-      <inspection.PreviewSheet />
     </Stack>
   );
 }

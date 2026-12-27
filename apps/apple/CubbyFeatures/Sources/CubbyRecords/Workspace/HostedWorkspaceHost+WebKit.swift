@@ -88,7 +88,10 @@ extension HostedWorkspaceHost: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let status = responseFailureStatus else { return }
+        guard let status = responseFailureStatus else {
+            recordCurrentURL(webView.url)
+            return
+        }
         let attempt = attempt
         Task { [weak self] in
             guard let self, await authorized(attempt) else { return }
@@ -103,7 +106,10 @@ extension HostedWorkspaceHost: WKNavigationDelegate {
         }
     }
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { documentCommitted = current }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        documentCommitted = current
+        recordCurrentURL(webView.url)
+    }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         navigationFailed(error)

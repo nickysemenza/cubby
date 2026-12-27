@@ -6,10 +6,12 @@ import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 import type { Icon } from "~/ui/icon";
 
 import { hubTabForPath, type Hub } from "./hubs";
+import { useHubRowVisibility } from "./nav-items";
 import { StuckTabStatus, WorkTabStatus } from "./work-nav-status";
 
 type RouteTab = {
   to: NonNullable<LinkProps["to"]>;
+  search?: Readonly<Record<string, string>>;
   label: string;
   icon: Icon;
   /** A count or problem glyph after the label, with its own screen-reader text. */
@@ -29,12 +31,12 @@ function RouteTabs({
 }: {
   label: string;
   tabs: readonly RouteTab[];
-  /** The selected tab's `to`: the location being shown or being loaded. */
-  current: string | undefined;
+  /** The tab of the location being shown or being loaded. */
+  current: RouteTab;
   pending: boolean;
 }) {
   const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
-    current,
+    current.label,
     { scrollActiveIntoView: true },
   );
   return (
@@ -44,15 +46,23 @@ function RouteTabs({
       className="relative flex min-w-0 [scrollbar-width:none] items-stretch gap-1 overflow-x-auto overscroll-x-contain"
     >
       {tabs.map((tab) => {
-        const active = String(tab.to) === current;
+        const active = tab.label === current.label;
         const TabIcon = tab.icon;
         return (
           <Link
-            key={String(tab.to)}
+            key={tab.label}
             to={tab.to}
+            {...(tab.search ? { search: tab.search } : {})}
             preload="intent"
             preloadDelay={40}
-            activeOptions={{ exact: true, includeSearch: false }}
+            // Link marks its own current page. Tabs that share a path (Tasks,
+            // Maintenance) must compare search too, or both would claim it.
+            activeOptions={{
+              exact: true,
+              includeSearch: tabs.some(
+                (other) => other !== tab && other.to === tab.to,
+              ),
+            }}
             aria-current={active ? "page" : undefined}
             data-indicator-active={active ? "" : undefined}
             data-pending={active && pending ? "" : undefined}
@@ -91,6 +101,7 @@ function RouteTabs({
 function tabsFor(hub: Hub): RouteTab[] {
   return hub.tabs.map((tab) => ({
     to: tab.to,
+    ...(tab.search ? { search: tab.search } : {}),
     label: tab.label,
     icon: tab.icon,
     adornment:
@@ -106,22 +117,26 @@ function tabsFor(hub: Hub): RouteTab[] {
  * The hub's name and its sibling pages, rendered once by the shell above the
  * route outlet so it stays mounted (indicator, focus, scroll) across tab
  * switches. It appears only on an exact tab path; records and create pages
- * under a hub keep their own header.
+ * under a hub keep their own header. It steps aside where the labelled sidebar
+ * lists the same pages.
  */
 export function HubRow() {
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
+  const match = useRouterState({
+    select: ({ location }) => hubTabForPath(location.pathname, location.search),
   });
   const pending = useRouterState({
     select: (state) => state.status === "pending",
   });
-  const match = hubTabForPath(pathname);
+  const visibility = useHubRowVisibility();
   if (!match) return null;
   const { hub, tab } = match;
   return (
     <div
       data-hub-row={hub.id}
-      className="flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:min-h-(--app-sidebar-header-height) md:bg-sidebar md:px-4 print:hidden"
+      className={cn(
+        "flex min-w-0 items-stretch gap-4 border-b border-border bg-card px-2 md:min-h-(--app-sidebar-header-height) md:bg-sidebar md:px-4 print:hidden",
+        visibility === "unlabelled" && "sidebar-labelled:hidden",
+      )}
     >
       {/* Phones name the hub in the top bar. The page's own title stays its
           H1 (visually hidden), so the hub name is not a second heading. */}
@@ -132,7 +147,7 @@ export function HubRow() {
         key={hub.id}
         label={`${hub.label} pages`}
         tabs={tabsFor(hub)}
-        current={String(tab.to)}
+        current={tab}
         pending={pending}
       />
     </div>

@@ -1,6 +1,7 @@
 import type { AuditEntityKind, AuditLogListOut } from "@cubby/schemas/audit";
 import type { AuditChannel } from "@cubby/schemas/context";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import type { OrderScope } from "@cubby/schemas/values/filter";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
 import { Fragment, type ReactNode, useMemo } from "react";
@@ -144,6 +145,10 @@ interface AuditLogListProps {
   /** Everything one Run wrote (a RUN- shortcode). */
   runId?: string;
   channel?: AuditChannel;
+  /** Whose orders to include (`mine` or `everyone`); omitted is `everyone`. */
+  orders?: OrderScope;
+  /** Inclusive lower bound on `createdAt`, e.g. Today's member watermark. */
+  createdAtFrom?: string;
   showEntityLink?: boolean;
   /** Number of entries per page (default 20) */
   limit?: number;
@@ -222,6 +227,8 @@ export function AuditLogList({
   entityId,
   runId,
   channel,
+  orders,
+  createdAtFrom,
   showEntityLink = true,
   limit = 20,
   operations = productionOperations,
@@ -258,6 +265,8 @@ export function AuditLogList({
       // A fixed channel already names the writer, so its writer chips are hidden.
       channel: channel ?? query.channel,
       action: query.action,
+      orders,
+      createdAtFrom,
       limit,
     }),
     enabled: session.isAuthenticated,

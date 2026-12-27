@@ -110,6 +110,7 @@ export const taskCaptureRequest = (input?: {
   projectId?: ProjectShortcode | null;
   trade?: Trade;
   date?: string;
+  completedOn?: string | null;
   name?: string;
   subjectProductId?: ProductShortcode | null;
 }): DialogRequest<"task"> => {
@@ -118,6 +119,7 @@ export const taskCaptureRequest = (input?: {
   if (input?.projectId !== undefined) seed.projectId = input.projectId;
   if (input?.trade) seed.trade = input.trade;
   if (input?.date) seed.due = { start: input.date, end: null };
+  if (input?.completedOn !== undefined) seed.completedOn = input.completedOn;
   if (input?.name) seed.name = input.name;
   if (input?.subjectProductId !== undefined) {
     seed.subjectProductId = input.subjectProductId;

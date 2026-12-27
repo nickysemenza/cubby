@@ -344,11 +344,19 @@ public actor CubbyClient {
     /// Audit entries, newest first: the household's, or the member's own plus what belongs to
     /// nobody. The opaque cursor is passed back unchanged.
     public func auditHistory(
-        cursor: String? = nil, limit: Int = 50, orders: OrderScope = .everyone
+        cursor: String? = nil, limit: Int = 50, orders: OrderScope = .everyone,
+        createdAtFrom: Date? = nil
     ) async throws -> AuditLogListOut {
+        let fromString = try createdAtFrom.map { try LenientISO8601DateTranscoder().encode($0) }
         return try await native_auditLog_list(
             body: .init(
-                orders: .init(rawValue: orders.rawValue), limit: Double(limit), cursor: cursor))
+                orders: .init(rawValue: orders.rawValue), createdAtFrom: fromString,
+                limit: Double(limit), cursor: cursor))
+    }
+
+    /// Advances the signed-in member's household activity watermark to now.
+    public func markActivitySeen() async throws -> ActivitySeenOut {
+        try await request("observability.markActivitySeen", body: EmptyOperationBody())
     }
 
     /// The device-run local analysis persisted at import time (`photo-local-analysis`), or `nil`
@@ -640,3 +648,14 @@ public struct LocationChoice: Identifiable, Sendable, Hashable {
         self.imageURL = imageURL
     }
 }
+
+/// Wire output of `observability.markActivitySeen`.
+public struct ActivitySeenOut: Decodable, Hashable, Sendable {
+    public let activitySeenAt: Date
+
+    public init(activitySeenAt: Date) {
+        self.activitySeenAt = activitySeenAt
+    }
+}
+
+private struct EmptyOperationBody: Encodable, Sendable {}

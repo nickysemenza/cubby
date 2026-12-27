@@ -5,7 +5,9 @@ Call `mcp__cubby__playbook` with action `get` and input name
 `photo-inventory-import`. Use action `read` for referenced sections and apply its product identity,
 grouping, ownership, and location rules.
 
-1. In the hosted import agent, call `claim_next_import_work`.
+1. In the hosted import agent, call `claim_next_import_work` once. The claim
+   covers every page; claiming again makes the current page unwritable until it
+   is reloaded. Claim again only when a refused write asks for it.
    An external Claude/Codex session uses the available MCP reads and proposals;
    it does not need hosted-only claim tool. Pass `{{runId}}` as the
    public run code to `run_read.run_context`. It returns the owner, structured
@@ -39,7 +41,10 @@ grouping, ownership, and location rules.
    Hold label-only or ambiguous photos in their own unresolved groups.
 3. Cover every pending image once with `run.propose_groups` (`resultDetail: "compact"`).
    In external sessions include `_runExecution: { run: "{{runId}}", operationId }`
-   and structured `review` decisions. Read `run_read.proposals` (`resultDetail: "compact"`)
+   and structured `review` decisions. A Run the member paused refuses proposals.
+   Only when they ask this session to group it, add `takeOverPausedRun: true` to
+   the first call: it stops the Run for review, retires the hosted coordinator,
+   and needs a sealed upload with every pending photo described. Read `run_read.proposals` (`resultDetail: "compact"`)
    for conflicts and uncovered photos. Hosted Runs stop at proposals. Only a
    direct member session can commit a group on request.
 4. Account for every pending photo. Read back saved proposals or committed

@@ -7,7 +7,8 @@ import {
   type BrowserLiveState,
   type BrowserRepairProposalPayload,
 } from "@cubby/schemas/browser-repair";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { purchaseId, type RunId } from "@cubby/schemas/identifiers";
+import { runPurpose } from "@cubby/schemas/run-fields";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -27,7 +28,7 @@ import type { CaptureMember } from "./grants";
 import { currentRepairTarget } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 import { completedObservations } from "./repair-receipt";
-import { waitingForChrome } from "./repair-retry";
+import { waitingForChromeFor } from "./repair-retry";
 import { readRunRepairWrites } from "./repair-writes";
 import { checkImportOffers } from "./unassigned-orders";
 
@@ -245,11 +246,24 @@ export async function reviewedProposal(
   generation: string,
   proposal: BrowserRepairProposalPayload,
 ): Promise<BrowserRepairProposalPayload> {
-  const [away] = await repositoryQueries(db)
-    .select({ reason: sql<string>`waiting.reason` })
-    .from(sql`${waitingForChrome} waiting`)
-    .where(sql`waiting."lastRun" = ${runId}`);
-  if (away) return { ...proposal, summary: away.reason.trim() };
+  const [scoped] = await repositoryQueries(db)
+    .select({ purchaseId: sql<string | null>`${run.input}->>'purchaseId'` })
+    .from(run)
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.purpose, runPurpose.enum.purchase_repair),
+        notDeleted(run),
+      ),
+    );
+  const scopedPurchaseId = purchaseId.safeParse(scoped?.purchaseId);
+  if (scopedPurchaseId.success) {
+    const [away] = await repositoryQueries(db)
+      .select({ reason: sql<string>`waiting.reason` })
+      .from(sql`${waitingForChromeFor(scopedPurchaseId.data)} waiting`)
+      .where(sql`waiting."lastRun" = ${runId}`);
+    if (away) return { ...proposal, summary: away.reason.trim() };
+  }
   if (!proposal.findings.some((f) => f.missingOrder && f.sourceUrl))
     return proposal;
   const observations = await completedObservations(db, runId, generation);

@@ -355,10 +355,17 @@ export function BulkEditDialogBody({
   isPending,
   searchProviderFor,
   skipped = [],
+  itemNoun = entityLabel(entity),
+  description,
+  suggestions = true,
 }: {
   entity: Entity;
   items: readonly BulkEditRow[];
   fieldKeys?: readonly string[];
+  itemNoun?: string;
+  description?: string;
+  /** Draft projections have no saved record to suggest edits for. */
+  suggestions?: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: (data: Readonly<BulkEditDraft>) => Promise<void | boolean>;
   isPending: boolean;
@@ -452,7 +459,7 @@ export function BulkEditDialogBody({
   // (bulk edit's fields start untouched, not tied to any one row's value).
   const singleItem = items.length === 1 ? items[0] : null;
   const suggestionStaticBasis = useMemo(() => {
-    if (!singleItem) return null;
+    if (!singleItem || !suggestions) return null;
     // SAFETY: bulk edit only ever mounts for `bulkEditEntities`, all of which
     // carry a shortcode prefix (the generic browser CRUD roster).
     const shortcodeEntity = entity as ShortcodeEntity;
@@ -463,7 +470,7 @@ export function BulkEditDialogBody({
       singleItem,
     );
     // oxlint-disable-next-line react/exhaustive-deps -- `fieldKeys` is a stable per-entity roster; `entity` is a stable prop.
-  }, [queryClient, singleItem]);
+  }, [queryClient, singleItem, suggestions]);
 
   const handleSubmit = form.handleSubmit(async (values) => {
     const data: BulkEditDraft = {};
@@ -565,8 +572,11 @@ export function BulkEditDialogBody({
         outcome="change"
         actionLabel="Update"
         pendingLabel="Updating..."
-        itemNoun={entityLabel(entity)}
-        description={`Update ${countLabel(items.length, entityLabel(entity).toLowerCase())}. Only the fields you change are written.`}
+        itemNoun={itemNoun}
+        description={
+          description ??
+          `Update ${countLabel(items.length, itemNoun.toLowerCase())}. Only the fields you change are written.`
+        }
         renderItem={(item) => item.name}
         effect={(item) => {
           // A pristine form has no pending mutation. Keeping its rows quiet
@@ -620,12 +630,13 @@ export function BulkEditDialogBody({
         }
         submissionDisabled={dirtyKeys.length === 0}
       >
-        {suggestionStaticBasis ? (
+        {suggestionStaticBasis || !suggestions ? (
           <FieldSuggestionProvider
             // SAFETY: see the `suggestionStaticBasis` cast above.
             entity={entity as ShortcodeEntity}
             mode="edit"
-            staticBasis={suggestionStaticBasis}
+            staticBasis={suggestionStaticBasis ?? undefined}
+            disabled={!suggestions}
             record={singleItem}
             fieldKeys={fieldKeys}
           >

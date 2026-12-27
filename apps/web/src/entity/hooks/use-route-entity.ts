@@ -16,7 +16,7 @@ const ENTITY_BY_BASEPATH: ReadonlyArray<readonly [string, Entity]> =
  * pathname (`/products/$id` → "product", `/recipes/$id/export` →
  * "recipe"). Segment-boundary check so `/recipes-foo` can't match
  * `/recipes`. `undefined` for non-entity routes (settings, search, ask, …).
- * Mirrors `findActiveTo`'s longest-prefix match in nav-items.
+ * Mirrors `navLeafForPath`'s longest-prefix match in nav-items.
  */
 function entityForPath(pathname: string): Entity | undefined {
   let best: Entity | undefined;

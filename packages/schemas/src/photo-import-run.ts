@@ -427,6 +427,12 @@ export const proposePhotoGroupsInput = z
     groups: z.array(photoGroupProposalGroup).max(200).default([]),
     /** Persist the last provisional item atomically with this page; null closes it. */
     boundaryGroupKey: z.string().trim().min(1).max(200).nullable().optional(),
+    takeOverPausedRun: z
+      .boolean()
+      .optional()
+      .describe(
+        "Direct Claude/Codex sessions only, when the member asks this session to group a Run they paused. Stops the Run for review and retires its Cubby coordinator in the same write; needs a sealed upload with every pending photo described. Later chunks may omit it.",
+      ),
     /** Proposed groups to drop entirely (their images become unassigned). */
     removeGroupKeys: z
       .array(z.string().trim().min(1).max(200))

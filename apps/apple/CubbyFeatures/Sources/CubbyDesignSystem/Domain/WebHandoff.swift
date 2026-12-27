@@ -15,6 +15,9 @@ package struct WebHandoff {
         case record(key: EntityKey, id: String, section: String? = nil)
         /// A web route (`/work/handled`), optionally with search parameters and a fragment.
         case route(path: String, query: [String: String] = [:], fragment: String? = nil)
+        /// A live hosted-workspace URL stripped of `nativeWorkspace`, preserving its edited query
+        /// parameters (including percent-encoding and repeated keys) and fragment on `baseURL`.
+        case workspacePage(URL)
     }
 
     package let baseURL: URL
@@ -48,6 +51,18 @@ package struct WebHandoff {
             }
             components?.fragment = fragment
             return components?.url ?? page
+        case .workspacePage(let liveURL):
+            guard let source = URLComponents(url: liveURL, resolvingAgainstBaseURL: false),
+                var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+            else { return baseURL }
+            components.percentEncodedPath =
+                source.percentEncodedPath.isEmpty ? "/" : source.percentEncodedPath
+            let items = (source.percentEncodedQueryItems ?? []).filter { item in
+                (item.name.removingPercentEncoding ?? item.name) != "nativeWorkspace"
+            }
+            components.percentEncodedQueryItems = items.isEmpty ? nil : items
+            components.percentEncodedFragment = source.percentEncodedFragment
+            return components.url ?? baseURL
         }
     }
 }

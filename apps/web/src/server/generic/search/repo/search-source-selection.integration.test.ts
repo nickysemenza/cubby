@@ -217,6 +217,57 @@ describe("search source selection", () => {
     expect(stopword.map((hit) => hit.title)).toContain(content[0]!.name);
   });
 
+  it("classifies a hit the same way in flat and grouped search", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Calibrated wrench",
+        aliases: ["Torque spanner"],
+      }),
+      ctx.actor,
+    );
+    const prepared = await prepareSearchDocuments(ctx.db, [
+      { entityKind: "product", entityId: product.entityId },
+    ]);
+    await publishPreparedSearchDocuments(ctx.db, {
+      ...prepared,
+      entries: prepared.entries.map((entry) => ({
+        ...entry,
+        body: "stored beside a lantern",
+        imageText: "a turquoise handle",
+      })),
+    });
+    for (const [query, tier, kind, field, reason] of [
+      [product.id, 0, "exact", "shortcode", "Exact shortcode match"],
+      ["calibrated wrench", 1, "exact", "title", "Exact title match"],
+      ["torque spanner", 2, "exact", "alias", "Exact alias match"],
+      ["calibrat", 3, "prefix", "title", "Title prefix match"],
+      ["torq", 3, "prefix", "alias", "Alias prefix match"],
+      ["wrench", 4, "text", "title", "Title text match"],
+      ["lantern", 4, "text", "body", "Body text match"],
+      ["lanterns", 4.1, "text", "body", "Body text match"],
+      ["turquoise", 4.2, "text", "imageCaption", "Photo caption match"],
+      ["calibratd wrench", 5, "fuzzy", "title", "Title typo match"],
+    ] as const) {
+      const [flat] = await findLexicalSearchCandidates(ctx.db, {
+        query,
+        limit: 5,
+      });
+      const [group] = (await findGroupedSearchHits(ctx.db, { query, limit: 5 }))
+        .groups;
+      const grouped =
+        group?.kind === "product" ? group.bestMatch : group?.primary;
+      for (const hit of [flat, grouped])
+        expect([
+          query,
+          hit?.scores?.tier,
+          hit?.matchKind,
+          hit?.matchField,
+          hit?.matchReason,
+        ]).toEqual([query, tier, kind, field, reason]);
+    }
+  });
+
   it("typo-matches names but never identifier-like queries", async () => {
     // Short documents, so one wrong character stays above the trigram threshold.
     const indexed = async (name: string) => {

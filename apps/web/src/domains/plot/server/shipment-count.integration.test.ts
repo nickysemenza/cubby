@@ -1,3 +1,4 @@
+import { PLOT_PRESETS } from "@cubby/schemas/plot";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -151,6 +152,52 @@ describe("shipment.count", () => {
       "missing_purchase_link",
       "missing_purchase_link",
     ]);
+    expect(detail.rows.map((row) => row.shipmentId).sort()).toEqual(
+      [...captures[0]!.shipmentIds, ...captures[2]!.shipmentIds].sort(),
+    );
+
+    // The carrier report uses activity dates. The in-transit record belongs
+    // here even though it has no delivery, and May stays outside April.
+    const preset = PLOT_PRESETS.find(
+      (p) => p.id === "shipments-carrier-volume",
+    )!;
+    const activity = await executePlotQuery(
+      context,
+      {
+        dateFrom,
+        dateTo,
+        granularity: "month",
+        compare: "previous_period",
+        exactPivot: true,
+        series: [...preset.series],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    expect(activity.series.find((s) => s.role === "rollup")?.count).toBe(3);
+    for (const [carrierId, expected] of [
+      [carrier.shortcode, captures.slice(0, 2)],
+      [other.shortcode, captures.slice(2, 3)],
+    ] as const) {
+      const bucket = activity.series.find((s) => s.breakdownKey === carrierId);
+      expect(bucket?.count).toBe(expected.length);
+      expect(bucket?.drill).toMatchObject({
+        dateFilterId: "activityDate",
+        filters: [{ id: "carrierId", value: [carrierId] }],
+      });
+      const evidence = await shipmentScaffold.read(ctx.db, {
+        filters: {
+          activityDateFrom: dateFrom,
+          activityDateTo: dateTo,
+          carrierId: [carrierId],
+        },
+        pagination: { pageIndex: 0, pageSize: 20 },
+        sorts: [],
+        readIntent: "page",
+      });
+      expect(evidence.data.map((row) => row.id).sort()).toEqual(
+        expected.flatMap((capture) => capture.shipmentIds).sort(),
+      );
+    }
     const split = await executePlotQuery(
       context,
       {

@@ -16,7 +16,6 @@ import {
   and,
   asc,
   eq,
-  exists,
   inArray,
   isNotNull,
   isNull,
@@ -62,9 +61,13 @@ import { signedInSince } from "./browser-evidence";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { orderLeads, searchFacts, searchInput } from "./history-walk";
 import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
-import { billingFillNeverUndone } from "./open-charges";
+import { undoneBillingFillPurchaseIdsSql } from "./open-charges";
 import { orderConfirmation } from "./order-mail";
-import { memberOwnsPurchase, ownedByReceipt } from "./purchase-scope";
+import {
+  isUnclaimed,
+  mailedOnlyTo,
+  memberOwnsPurchase,
+} from "./purchase-scope";
 import { repairReceiptSourcesSql } from "./repair-receipt";
 import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
 import { resolveStoreVendor } from "./store-resolver";
@@ -197,6 +200,131 @@ export function purchasesToRepair(
     .orderBy(sql`${purchase.date} DESC`, asc(purchase.id));
 }
 
+/** One Purchase, and the Run whose own items it may already hold. */
+type ReceiptScope = { purchaseId: PurchaseId; runId?: RunId };
+
+type ReceiptToReadRow = {
+  id: PurchaseId;
+  shortcode: string;
+  mails: string[] | null;
+  /** Its charge and the cents, or null when it was paid in parts. */
+  paid: string | null;
+  taken: boolean;
+};
+
+/** SQL for {@link receiptsToRead}. Evaluates lacking purchases once in a
+ * MATERIALIZED CTE, reads billing undos and repair Runs once as sets, and checks
+ * receipt-only ownership once for unowned purchases that have a receipt. */
+function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
+  const manualRepair = and(
+    ne(run.trigger, runTrigger.enum.scheduled),
+    sql`${run.input}->>'mode' = ${"repair"}`,
+    eq(run.status, runStatus.enum.completed),
+  );
+  const lackingWhere = and(
+    scope && eq(purchase.id, scope.purchaseId),
+    purchaseMissesItems(
+      scope?.runId ? itemizedByRun(purchase.id, scope.runId) : undefined,
+    ),
+    isNull(purchase.sourceCurrency),
+    or(memberOwnsPurchase(member), isUnclaimed),
+  );
+  return sql`
+    WITH base_lacking AS MATERIALIZED (
+      SELECT ${purchase.id} AS id,
+        ${purchase.shortcode} AS shortcode,
+        ${purchase.date} AS date,
+        (${memberOwnsPurchase(member)}) IS TRUE AS "isMemberOwned"
+      FROM ${purchase}
+      WHERE ${lackingWhere}
+    ),
+    paid_allocs AS MATERIALIZED (
+      SELECT a."purchaseId",
+        count(*) AS n,
+        max(a."transactionId"::text) || ':' || max(a."amountMinor") AS paid,
+        max(a."createdAt") AS "lastAt"
+      FROM ${financialTransactionAllocation} a
+      WHERE ${notDeleted("a")}
+        AND EXISTS (SELECT 1 FROM base_lacking)
+        ${scope ? sql`AND a."purchaseId" = ${scope.purchaseId}` : sql``}
+      GROUP BY 1
+    ),
+    paid_lacking AS MATERIALIZED (
+      SELECT b.*,
+        alloc.n AS "allocCount",
+        alloc.paid,
+        alloc."lastAt"
+      FROM base_lacking b
+      JOIN paid_allocs alloc ON alloc."purchaseId" = b.id
+    ),
+    undone_billing_fills AS MATERIALIZED (
+      SELECT u."purchaseId"
+      FROM (${undoneBillingFillPurchaseIdsSql}) u
+      WHERE EXISTS (SELECT 1 FROM paid_lacking)
+    ),
+    lacking AS MATERIALIZED (
+      SELECT b.*
+      FROM paid_lacking b
+      WHERE NOT EXISTS (SELECT 1 FROM undone_billing_fills u WHERE u."purchaseId" = b.id::text)
+        AND ${itemizationNeverUndone(sql`b.id`)}
+    ),
+    receipt AS MATERIALIZED (
+      SELECT source."purchaseId",
+        array_agg(source.checksum ORDER BY source.checksum) AS checksums,
+        max(source."emailCreatedAt") AS "cameAt"
+      FROM (${repairReceiptSourcesSql(sql`SELECT id FROM lacking`, member, "navigate")}) source
+      WHERE EXISTS (SELECT 1 FROM lacking)
+      GROUP BY 1
+    ),
+    unowned_with_receipt AS MATERIALIZED (
+      SELECT l.id
+      FROM lacking l
+      JOIN receipt r ON r."purchaseId" = l.id
+      WHERE NOT l."isMemberOwned"
+    ),
+    receipt_owned AS MATERIALIZED (
+      ${mailedOnlyTo(member, sql`SELECT id, NULL::timestamp AS "deletedAt" FROM unowned_with_receipt`)}
+    ),
+    repair_runs AS MATERIALIZED (
+      SELECT ${run.input}->>'purchaseId' AS "purchaseId",
+        bool_or(${openRun} AND ${isNull(run.retiredAt)}) AS "hasOpen",
+        max(${run.createdAt}) FILTER (WHERE ${manualRepair}) AS "lastManualRepairAt"
+      FROM ${run}
+      WHERE ${notDeleted(run)}
+        AND ${eq(run.purpose, runPurpose.enum.purchase_repair)}
+        AND ${run.input}->>'purchaseId' IS NOT NULL
+        AND EXISTS (SELECT 1 FROM lacking)
+        ${scope ? sql`AND ${run.input}->>'purchaseId' = ${scope.purchaseId}::text` : sql``}
+      GROUP BY 1
+    )
+    SELECT
+      l.id,
+      l.shortcode,
+      receipt.checksums AS mails,
+      CASE WHEN l."allocCount" = 1 THEN l.paid END AS paid,
+      coalesce(
+        CASE
+          WHEN rr."hasOpen" THEN true
+          WHEN rr."lastManualRepairAt" > greatest(receipt."cameAt", l."lastAt")
+            THEN rr."lastManualRepairAt" > coalesce(
+              (SELECT max(link."createdAt")
+               FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT l.id AS id`)} link
+               WHERE link.active),
+              '-infinity'::timestamp
+            )
+          ELSE false
+        END,
+        false
+      ) AS taken
+    FROM lacking l
+    LEFT JOIN receipt ON receipt."purchaseId" = l.id
+    LEFT JOIN repair_runs rr ON rr."purchaseId" = l.id::text
+    WHERE l."isMemberOwned"
+      OR (receipt."purchaseId" IS NOT NULL AND EXISTS (SELECT 1 FROM receipt_owned ro WHERE ro."purchaseId" = l.id))
+    ORDER BY l.date DESC NULLS LAST, l.id ASC
+  `;
+}
+
 /**
  * The purchases a receipt in the member's own mailbox may itemize without a
  * browser, newest first. Nothing links a mail to one with null `mails`, which
@@ -205,72 +333,15 @@ export function purchasesToRepair(
  * it is open, or once its member had it repaired after the same mails and
  * payment were there.
  */
-export function receiptsToRead(
+export async function receiptsToRead(
   db: Database,
   member: CaptureMember,
-  own?: { runId: RunId; purchaseId: PurchaseId },
-) {
-  const id = outer(purchase.id);
-  const lacks = and(
-    own && eq(purchase.id, own.purchaseId),
-    purchaseMissesItems(own && itemizedByRun(purchase.id, own.runId)),
-    isNull(purchase.sourceCurrency),
-    paid,
-    itemizationNeverUndone(purchase.id),
-    billingFillNeverUndone,
+  scope?: ReceiptScope,
+): Promise<ReceiptToReadRow[]> {
+  const { rows } = await repositoryQueries(db).execute<ReceiptToReadRow>(
+    receiptsToReadSql(member, scope),
   );
-  const lacking = sql`SELECT ${id} AS id FROM ${purchase} WHERE ${lacks}`;
-  return repositoryQueries(db)
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      mails: sql<string[] | null>`receipt.checksums`,
-      /** Its charge and the cents, or null when it was paid in parts. */
-      paid: sql<
-        string | null
-      >`(SELECT max(a."transactionId"::text) || ':' || max(a."amountMinor")
-        FROM ${financialTransactionAllocation} a
-        WHERE a."purchaseId" = ${id} AND ${notDeleted("a")} HAVING count(*) = 1)`,
-      taken: sql<boolean>`${exists(
-        repositoryQueries(db)
-          .select({ id: run.id })
-          .from(run)
-          .where(
-            and(
-              notDeleted(run),
-              eq(run.purpose, runPurpose.enum.purchase_repair),
-              sql`${run.input}->>'purchaseId' = ${id}::text`,
-              or(
-                and(openRun, isNull(run.retiredAt)),
-                and(
-                  ne(run.trigger, runTrigger.enum.scheduled),
-                  sql`${run.input}->>'mode' = ${"repair"}`,
-                  eq(run.status, runStatus.enum.completed),
-                  sql`${run.createdAt} > greatest(receipt."cameAt",
-                    (SELECT max(link."createdAt") FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${id} AS id`)} link WHERE link.active),
-                    (SELECT max(a."createdAt") FROM ${financialTransactionAllocation} a WHERE a."purchaseId" = ${id} AND ${notDeleted("a")}))`,
-                ),
-              ),
-            ),
-          ),
-      )}`,
-    })
-    .from(purchase)
-    .leftJoin(
-      sql`(SELECT source."purchaseId", array_agg(source.checksum ORDER BY source.checksum) AS checksums, max(mail."createdAt") AS "cameAt"
-        FROM (${repairReceiptSourcesSql(lacking, member, "navigate")}) source JOIN "Email" mail ON mail.id = source."emailId" GROUP BY 1) receipt`,
-      sql`receipt."purchaseId" = ${id}`,
-    )
-    .where(
-      and(
-        lacks,
-        or(
-          memberOwnsPurchase(member),
-          and(sql`receipt."purchaseId" IS NOT NULL`, ownedByReceipt(member)),
-        ),
-      ),
-    )
-    .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id));
+  return rows;
 }
 
 /**

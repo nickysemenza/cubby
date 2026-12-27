@@ -1,41 +1,27 @@
-import {
-  WAYFINDING_DOMAINS,
-  WAYFINDING_DOMAIN_PRESENTATION,
-} from "@cubby/schemas/entity-definitions/definition-constants";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
-import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
-import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
-import { mapRecord } from "@cubby/schemas/values/record";
+import {
+  type CatalogueDestination,
+  NAV_CONTEXT,
+  NAV_ROOTS,
+  NAV_VISIBLE,
+  type NavRootId,
+  navDestination,
+  SIDEBAR_SECTIONS,
+} from "@cubby/schemas/sidebar-manifest";
 import { type LinkProps, useLocation } from "@tanstack/react-router";
-import { uniq } from "es-toolkit";
 
 import { entityIdentity } from "~/entity/entity-identity";
 import {
   HUBS,
   type Hub,
-  hubForPath,
-  hubForRoute,
+  hubTabForPath,
+  pageForSearch,
 } from "~/entity/navigation/hubs";
+import { navIcons } from "~/entity/navigation/nav-icons";
 import type { Icon } from "~/ui/icon";
-import { ActivityIcon } from "~/ui/icons/activity.gen";
-import { CalendarIcon } from "~/ui/icons/calendar.gen";
-import { CookIcon } from "~/ui/icons/cook.gen";
 import { DocsIcon } from "~/ui/icons/docs.gen";
-import { FinanceIcon } from "~/ui/icons/finance.gen";
-import { GardenIcon } from "~/ui/icons/garden.gen";
-import { GraphIcon } from "~/ui/icons/graph.gen";
-import { HouseIcon } from "~/ui/icons/house.gen";
-import { InsightsIcon } from "~/ui/icons/insights.gen";
-import { LabelsIcon } from "~/ui/icons/labels.gen";
-import { LayoutIcon } from "~/ui/icons/layout.gen";
-import { PantryIcon } from "~/ui/icons/pantry.gen";
-import { PlanIcon } from "~/ui/icons/plan.gen";
-import { PurchasesIcon } from "~/ui/icons/purchases.gen";
-import { RecordsIcon } from "~/ui/icons/records.gen";
-import { SearchIcon } from "~/ui/icons/search.gen";
 import { SettingsIcon } from "~/ui/icons/settings.gen";
-import { SystemIcon } from "~/ui/icons/system.gen";
 import { TodayIcon } from "~/ui/icons/today.gen";
 import {
   domainForEntity,
@@ -44,260 +30,270 @@ import {
 } from "~/ui/surfaces/domain-wayfinding";
 
 export type NavItem = {
-  to: LinkProps["to"];
+  to: NonNullable<LinkProps["to"]>;
+  /** Search the destination opens with (Garden year's plan mode). */
+  search?: Readonly<Record<string, string>>;
   entity?: BrowserRoutedEntity;
   label: string;
   icon: Icon;
   domain?: WayfindingDomain | null;
-  /** Set on a hub's sidebar row and its other pages. */
-  hub?: string;
-  /** Other names search matches, such as a hub row's first page (Finance: Expenses). */
+  /** The root that owns it; absent for Settings and System tools. */
+  root?: NavRootId;
+  /** Other names search matches. */
   aliases?: readonly string[];
 };
-export type NavGroup = {
+/** A list in the Records chooser, with the actions that belong to it. */
+type RecordList = { item: NavItem; actions: NavItem[] };
+export type RecordTopic = {
   id: string;
   label: string;
-  icon: Icon;
-  children: NavItem[];
   domain: WayfindingDomain | null;
-  defaultFolded: boolean;
-  to?: LinkProps["to"];
+  lists: RecordList[];
 };
-
-/**
- * Components for the icon names the sidebar manifest and wayfinding domains
- * declare. Hub rows draw their tabs' icons and entities bring their own, so
- * only names a sidebar row can reach directly are listed.
- */
-const navIcons: Partial<Record<CrossPlatformIconName, Icon>> = {
-  today: TodayIcon,
-  calendar: CalendarIcon,
-  labels: LabelsIcon,
-  graph: GraphIcon,
-  plan: PlanIcon,
-  cook: CookIcon,
-  pantry: PantryIcon,
-  garden: GardenIcon,
-  house: HouseIcon,
-  purchases: PurchasesIcon,
-  finance: FinanceIcon,
-  records: RecordsIcon,
-  system: SystemIcon,
-};
-const navIcon = (name: CrossPlatformIconName): Icon =>
-  navIcons[name] ?? LayoutIcon;
-const sectionIconNames: Record<
-  (typeof SIDEBAR_SECTIONS)[number]["id"],
-  CrossPlatformIconName
-> = {
-  top: "today",
-  ...mapRecord(
-    WAYFINDING_DOMAINS,
-    (domain) => WAYFINDING_DOMAIN_PRESENTATION[domain].icon,
-  ),
-  records: "records",
-  system: "system",
-};
-
-function hubRow(hub: Hub, domain: WayfindingDomain | null): NavItem {
-  const [first] = hub.tabs;
-  return {
-    to: first.to,
-    label: hub.label,
-    icon: first.icon,
-    domain,
-    hub: hub.id,
-    ...(first.name !== hub.label ? { aliases: [first.name] } : {}),
-    ...(first.entity ? { entity: first.entity } : {}),
-  };
-}
 
 function destinationItem(
-  destination: (typeof SIDEBAR_SECTIONS)[number]["destinations"][number],
+  { route, label, search, entity, icon, root, aliases }: CatalogueDestination,
   domain: WayfindingDomain | null,
 ): NavItem {
   return {
-    to: destination.route,
-    label: destination.label,
+    to: route,
+    label,
     domain,
-    ...("entity" in destination
-      ? {
-          entity: destination.entity,
-          icon: entityIdentity[destination.entity].icon,
-        }
-      : { icon: navIcon(destination.icon) }),
+    icon: entity ? entityIdentity[entity].icon : navIcons[icon],
+    ...(search ? { search } : {}),
+    ...(entity ? { entity } : {}),
+    ...(root ? { root } : {}),
+    ...(aliases ? { aliases } : {}),
   };
 }
 
-/**
- * Web adds glyph components and collapses each hub's destinations into one row
- * at its first member's position, even across sections; ordering, labels, membership and defaults
- * stay shared with native, which keeps every destination. Native-only rows stay
- * off the web sidebar but remain search destinations.
- */
-const seenHubs = new Set<string>();
-export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => {
-  const children: NavItem[] = [];
-  for (const destination of section.destinations) {
-    if ("nativeOnly" in destination) continue;
-    const hub = hubForRoute(destination.route);
-    if (hub) {
-      if (!seenHubs.has(hub.id)) children.push(hubRow(hub, section.domain));
-      seenHubs.add(hub.id);
-      continue;
-    }
-    children.push(destinationItem(destination, section.domain));
-  }
-  if (section.id === "top")
-    children.push({
-      to: "/explore",
-      label: "Explore",
-      icon: InsightsIcon,
-      domain: null,
-      aliases: ["Plot", "Charts", "Analytics", "Compare"],
-    });
-  if (section.id === "plan")
-    children.push({
-      to: "/health",
-      label: "Health",
-      icon: ActivityIcon,
-      domain: section.domain,
-      aliases: ["Apple Health", "Measurements", "Nutrition trends", "Sleep"],
-    });
+const catalogue = SIDEBAR_SECTIONS.flatMap((section) =>
+  section.destinations.map((destination: CatalogueDestination) => ({
+    destination,
+    item: destinationItem(destination, section.domain),
+  })),
+);
+const itemFor = (id: string): NavItem => {
+  const found = catalogue.find(({ destination }) => destination.id === id);
+  if (!found) throw new Error(`No navigation destination ${id}`);
+  return found.item;
+};
+
+/** The five main destinations, on the desktop rail and the phone tab bar. */
+export const navRoots: (NavItem & { root: NavRootId })[] = NAV_ROOTS.map(
+  ({ id, label, icon, opens }) => ({
+    to: navDestination(opens).route,
+    label,
+    icon: navIcons[icon],
+    domain: null,
+    root: id,
+  }),
+);
+/** The Records chooser: every record list by topic. */
+export const recordTopics: RecordTopic[] = SIDEBAR_SECTIONS.map((section) => {
+  const rows = section.destinations
+    .map((destination: CatalogueDestination) => destination)
+    .filter(({ id, root }) => root === "records" && id !== "records");
   return {
     id: section.id,
     label: section.label,
     domain: section.domain,
-    defaultFolded: section.defaultFolded,
-    icon: navIcon(sectionIconNames[section.id]),
-    children,
+    lists: rows
+      .filter((row) => !row.actionOf)
+      .map((row) => ({
+        item: itemFor(row.id),
+        actions: rows
+          .filter((action) => action.actionOf === row.id)
+          .map((action) => itemFor(action.id)),
+      })),
   };
-});
-export const navGroups = sidebarSections.filter(
-  (section) => section.id !== "top",
-);
-export const topNavItems = sidebarSections
-  .filter((section) => section.id === "top")
-  .flatMap((section) => section.children);
-const todayNavItem: NavItem = { to: "/", label: "Today", icon: TodayIcon };
+}).filter((topic) => topic.lists.length > 0);
+
 export const settingsNavItem: NavItem = {
   to: "/settings/account",
   label: "Settings",
   icon: SettingsIcon,
-  hub: "settings",
 };
-/** Hub pages beyond each hub's first tab, so search still finds every page. */
-export const hubPageLeaves: NavItem[] = HUBS.flatMap((hub) => {
-  const domain =
-    sidebarSections.find((section) =>
-      section.children.some((item) => item.hub === hub.id),
-    )?.domain ?? null;
-  return hub.tabs.slice(1).map((tab): NavItem => ({
-    to: tab.to,
-    label: tab.name,
-    icon: tab.icon,
-    domain,
-    hub: hub.id,
-    ...(tab.entity ? { entity: tab.entity } : {}),
-    ...(tab.aliases ? { aliases: tab.aliases } : {}),
-  }));
-});
-/** Rows native keeps and the web reaches from System, record links and search. */
-const offSidebarLeaves: NavItem[] = SIDEBAR_SECTIONS.flatMap((section) =>
-  section.destinations
-    .filter((destination) => "nativeOnly" in destination)
-    .map((destination) => destinationItem(destination, section.domain)),
-);
-export const completeNavLeaves = [
-  ...sidebarSections.flatMap((section) => section.children),
-  ...hubPageLeaves,
-  ...offSidebarLeaves,
-  settingsNavItem,
+
+function segmentMatches(pathname: string, prefix: string) {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+/** The leaf whose path is the longest segment prefix of the pathname. */
+function longestPrefix(
+  leaves: readonly NavItem[],
+  pathname: string,
+): NavItem | undefined {
+  let best: NavItem | undefined;
+  for (const leaf of leaves)
+    if (
+      segmentMatches(pathname, String(leaf.to)) &&
+      (!best || String(leaf.to).length > String(best.to).length)
+    )
+      best = leaf;
+  return best;
+}
+
+const catalogueItems = catalogue.map(({ item }) => item);
+const cataloguePaths = new Set(catalogueItems.map((item) => item.to));
+
+/**
+ * Every page search can find: the catalogue, then the hub pages it leaves out.
+ * A hub page belongs to the destination above it, so Project matrix is Plan's.
+ */
+export const completeNavLeaves: NavItem[] = [
+  ...catalogueItems,
+  ...HUBS.flatMap((hub) =>
+    hub.tabs
+      .filter((tab) => !cataloguePaths.has(tab.to))
+      .map((tab): NavItem => {
+        const above = longestPrefix(catalogueItems, String(tab.to));
+        return {
+          to: tab.to,
+          label: tab.name,
+          icon: tab.icon,
+          domain: above?.domain ?? null,
+          ...(above?.root ? { root: above.root } : {}),
+          ...(tab.entity ? { entity: tab.entity } : {}),
+          ...(tab.aliases ? { aliases: tab.aliases } : {}),
+        };
+      }),
+  ),
 ];
-export function navIconClass(node: NavItem | NavGroup): string {
+
+export type NavSection = {
+  root: NavItem & { root: NavRootId };
+  /** Always listed, so they never move. */
+  visible: readonly NavItem[];
+  /** Listed after them while the section holds the current page. */
+  more: readonly NavItem[];
+};
+
+/**
+ * The desktop sidebar: each root over its links. A root's own web-only pages
+ * (Work's Changes and Standing rules) come from its hub, not the manifest.
+ */
+export const navSections: NavSection[] = navRoots.map((root) => {
+  const own = new Set(
+    HUBS.find((hub) => hub.id === root.root)
+      ?.tabs.map((tab) => tab.to)
+      .filter((to) => !cataloguePaths.has(to)),
+  );
+  const visible = NAV_VISIBLE[root.root];
+  return {
+    root,
+    visible: visible.map(itemFor),
+    more: [
+      ...completeNavLeaves.filter((leaf) => own.has(leaf.to)),
+      ...NAV_CONTEXT[root.root]
+        .filter((id) => !visible.includes(id))
+        .map(itemFor),
+    ],
+  };
+});
+
+/** The page a path belongs to: a planting record's is Plantings. */
+export const navLeafForPath = (pathname: string): NavItem | undefined =>
+  longestPrefix(completeNavLeaves, pathname);
+
+export const navRootForPath = (pathname: string): NavRootId | undefined =>
+  navLeafForPath(pathname)?.root;
+
+const sectionForPath = (pathname: string): NavSection | undefined => {
+  const root = navRootForPath(pathname);
+  return navSections.find((section) => section.root.root === root);
+};
+
+/**
+ * The one current sidebar row: the link that owns the page, otherwise its
+ * root. Only the page's own section counts, so it always matches the phone tab.
+ */
+export function currentSidebarItem(
+  pathname: string,
+  search: Readonly<Record<string, unknown>> = {},
+): NavItem | undefined {
+  if (segmentMatches(pathname, "/settings")) return settingsNavItem;
+  const section = sectionForPath(pathname);
+  if (!section) return undefined;
+  const links = [...section.visible, ...section.more];
+  const owner = longestPrefix(links, pathname);
+  if (!owner) return section.root;
+  return pageForSearch(
+    links.filter((link) => link.to === owner.to),
+    search,
+  );
+}
+
+/** Reactive {@link currentSidebarItem} for the current location. */
+export function useCurrentSidebarItem(): NavItem | undefined {
+  return useLocation({
+    select: ({ pathname, search }) => currentSidebarItem(pathname, search),
+  });
+}
+
+/**
+ * Whether the page's hub shows its tab row. `unlabelled` hubs show it only
+ * where the sidebar is not spelled out (phones, narrow and collapsed desktop):
+ * the full sidebar already lists every one of their tabs.
+ */
+export type HubRowVisibility = "always" | "unlabelled" | "never";
+
+function listsEveryTab({ root, visible, more }: NavSection, hub: Hub) {
+  const paths = new Set([root, ...visible, ...more].map((item) => item.to));
+  return hub.tabs.every((tab) => paths.has(tab.to));
+}
+
+export function hubRowVisibility(pathname: string): HubRowVisibility {
+  const hub = hubTabForPath(pathname)?.hub;
+  if (!hub) return "never";
+  const section = sectionForPath(pathname);
+  return section && listsEveryTab(section, hub) ? "unlabelled" : "always";
+}
+
+export function useHubRowVisibility(): HubRowVisibility {
+  return useLocation({
+    select: (location) => hubRowVisibility(location.pathname),
+  });
+}
+
+export function navIconClass(node: NavItem): string {
   const domain =
     node.domain !== undefined
       ? node.domain
-      : "children" in node
-        ? null
-        : node.entity
-          ? domainForEntity(node.entity)
-          : domainForRoute(node.to ?? "/");
+      : node.entity
+        ? domainForEntity(node.entity)
+        : domainForRoute(node.to);
   return domainIconClass(domain) || "text-muted-foreground";
 }
 /**
- * The current destination in the rail, its flyouts and the More navigator: a
- * solid primary row. Drop `navIconClass` on that row so the icon, label and
- * count all take `primary-foreground`; a domain hue on the fill falls below
- * contrast. Hover keeps the fill, so the you-are-here cue never flickers.
- * Inactive rows keep their domain-hued icon as the wayfinding cue.
+ * The current destination in the rail: a solid primary row. Drop
+ * `navIconClass` on that row so the icon, label and count all take
+ * `primary-foreground`; a domain hue on the fill falls below contrast. Hover
+ * keeps the fill, so the you-are-here cue never flickers.
  */
 export const navCurrentClass =
   "bg-primary font-semibold text-primary-foreground hover:bg-primary hover:text-primary-foreground";
 export function navItemLinkProps(item: NavItem, active: boolean) {
   return {
-    to: item.to,
+    // Widened: a typed route would demand its own search type for `search`.
+    to: String(item.to),
+    ...(item.search ? { search: item.search } : {}),
     preload: "intent" as const,
     preloadDelay: 40,
     "aria-current": active ? ("page" as const) : undefined,
   };
 }
-export const bottomNavItems: NavItem[] = [
-  { to: "/", label: "Today", icon: TodayIcon },
-  {
-    to: "/inventory",
-    entity: "inventory",
-    label: "Inventory",
-    icon: entityIdentity.inventory.icon,
-  },
-  { to: "/search", label: "Search", icon: SearchIcon },
-];
 export const publicNavItems: NavItem[] = [
-  todayNavItem,
+  { to: "/", label: "Today", icon: TodayIcon },
   { to: "/docs", label: "Docs", icon: DocsIcon },
 ];
-export function getEntityNavGroup(
+/** The catalogue topic that lists an entity, for records outside every domain. */
+export function entityTopicLabel(
   entity: BrowserRoutedEntity,
-): NavGroup | undefined {
-  const hub = HUBS.find((entry) =>
-    entry.tabs.some((tab) => tab.entity === entity),
-  );
-  return sidebarSections.find((section) =>
-    section.children.some(
-      (item) => item.entity === entity || (hub && item.hub === hub.id),
+): string | undefined {
+  return SIDEBAR_SECTIONS.find((section) =>
+    section.destinations.some(
+      (destination: CatalogueDestination) => destination.entity === entity,
     ),
-  );
-}
-/** Every reachable nav target, deduped — the universe active matching resolves over. */
-const allTargets: string[] = uniq(
-  [...completeNavLeaves, ...bottomNavItems, ...publicNavItems].map((leaf) =>
-    String(leaf.to),
-  ),
-);
-
-/**
- * A path a hub owns activates the hub's row, whichever tab or record it shows.
- * Otherwise the active target is the longest *segment* prefix of the pathname. The
- * `to === path || path.startsWith(`${to}/`)` test makes `/` exact for free
- * (`"/" + "/"` never prefixes a subpath), so no per-leaf match logic is needed.
- * Returns the matching `to`; consumers compare their own `to` against it.
- */
-export function findActiveTo(pathname: string): string | undefined {
-  const hub = hubForPath(pathname);
-  if (hub) return String(hub.tabs[0].to);
-  let best: string | undefined;
-  for (const to of allTargets) {
-    if (
-      (pathname === to || pathname.startsWith(`${to}/`)) &&
-      (best === undefined || to.length > best.length)
-    ) {
-      best = to;
-    }
-  }
-  return best;
-}
-
-/** Reactive {@link findActiveTo} keyed on the current pathname. */
-export function useActiveTo(): string | undefined {
-  return useLocation({ select: (location) => findActiveTo(location.pathname) });
+  )?.label;
 }

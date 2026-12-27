@@ -4,8 +4,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { formatPlainDate } from "~/lib/plain-date";
 
 import {
+  defaultCalendarPeriod,
   formatCalendarPeriodTitle,
   getCalendarPeriodRange,
+  resolveCalendarPeriod,
   shiftCalendarPeriod,
 } from "./calendar-period";
 
@@ -180,6 +182,19 @@ describe("calendar period", () => {
         new TZDate(2026, 8, 13, 0, 0, 0, zone),
       ),
     ).toBe("Aug 30–Sep 12, 2026");
+  });
+
+  it("opens Week first on phones while keeping Month available and 4-weeks on desktop", () => {
+    expect(defaultCalendarPeriod(true)).toBe("week");
+    expect(defaultCalendarPeriod(false)).toBe("4-weeks");
+    expect(resolveCalendarPeriod(undefined, true)).toBe("week");
+    expect(resolveCalendarPeriod("month", true)).toBe("month");
+    expect(resolveCalendarPeriod("4-weeks", true)).toBe("4-weeks");
+    expect(resolveCalendarPeriod("schedule", true)).toBe("schedule");
+    expect(resolveCalendarPeriod("year", true)).toBe("month");
+    expect(resolveCalendarPeriod("quarter", true)).toBe("month");
+    expect(resolveCalendarPeriod(undefined, false)).toBe("4-weeks");
+    expect(resolveCalendarPeriod("year", false)).toBe("year");
   });
 });
 

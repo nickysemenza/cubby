@@ -1,6 +1,7 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vite-plus/test";
 
@@ -8,6 +9,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { shopSyncWindowReceipt, user } from "~/server/db/retained-tables";
+import { run as runTable } from "~/server/db/schema";
 import { externalAccountName } from "~/server/generic/external-account/client";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import { systemPrincipal } from "~/server/http/authenticate";
@@ -15,6 +17,7 @@ import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { shopHandlers } from "./shop.server";
+import { startShopSync } from "./sync";
 
 const ctx = withTestDb();
 afterEach(() => setCfEnv(undefined));
@@ -71,13 +74,13 @@ const stub = (
   });
 };
 
-it("scopes per-mode Shop receipts and gate counters per member, including on connect", async () => {
+async function createMemberPair(tag: string) {
   const db = getDb(ctx.db);
-  const betaUid = testUserId("synthetic-shop-beta");
+  const betaUid = testUserId(tag);
   await db.insert(user).values({
     id: betaUid,
     name: "Synthetic Beta",
-    email: "beta@example.test",
+    email: `${tag}@example.test`,
     emailVerified: true,
   });
   const member = (name: string, userId: typeof ctx.actor.userId) =>
@@ -90,6 +93,23 @@ it("scopes per-mode Shop receipts and gate counters per member, including on con
     member("Synthetic Alpha", ctx.actor.userId),
     member("Synthetic Beta", betaUid),
   ]);
+  const req = (userId: typeof ctx.actor.userId) => ({
+    data: undefined,
+    request: {
+      principal: systemPrincipal(
+        requireActor(createTestRequestContext(ctx.db, { auth: { userId } })),
+      ),
+      headers: new Headers(),
+      signal: new AbortController().signal,
+    },
+  });
+  return { db, betaUid, alphaParty, betaParty, req };
+}
+
+it("scopes per-mode Shop receipts and gate counters per member, including on connect", async () => {
+  const { db, betaUid, alphaParty, betaParty, req } = await createMemberPair(
+    "synthetic-shop-beta",
+  );
 
   await db
     .insert(shopSyncWindowReceipt)
@@ -108,16 +128,6 @@ it("scopes per-mode Shop receipts and gate counters per member, including on con
         name === externalAccountName("shop", alphaParty.id)
           ? alphaRpc
           : betaRpc,
-    },
-  });
-  const req = (userId: typeof ctx.actor.userId) => ({
-    data: undefined,
-    request: {
-      principal: systemPrincipal(
-        requireActor(createTestRequestContext(ctx.db, { auth: { userId } })),
-      ),
-      headers: new Headers(),
-      signal: new AbortController().signal,
     },
   });
 
@@ -171,6 +181,336 @@ it("scopes per-mode Shop receipts and gate counters per member, including on con
           localDeferralCount: 7,
           latestIncremental: { completedAt: at(24, 34).toISOString() },
           latestBackfill: { windowTo: at(10).toISOString() },
+          backfill: null,
+        },
+      },
+    });
+  });
+});
+
+it("reports member-scoped backfill progress/status/oldest, preserves dated scope, and pauses/resumes across disconnect and reconnect", async () => {
+  const { db, betaUid, alphaParty, betaParty, req } = await createMemberPair(
+    "synthetic-shop-backfill-beta",
+  );
+
+  let alphaConnected = true;
+  const queued: unknown[] = [];
+  const alphaStatusObj = () => ({
+    connected: alphaConnected,
+    authMode: alphaConnected ? ("device" as const) : null,
+    accountEmail: alphaConnected ? "alpha@example.test" : null,
+    issue: null,
+    retryAfterMs: 0,
+    device: null,
+  });
+  const alphaRpc = fromPartial<ExternalAccountRpc>({
+    status: async () => alphaStatusObj(),
+    disconnect: async () => {
+      alphaConnected = false;
+      return {
+        provider: "shop",
+        connected: false,
+        hasCredentials: false,
+        accountLabel: null,
+        meta: null,
+        updatedAt: null,
+      };
+    },
+    pollDevice: async () => {
+      alphaConnected = true;
+      return alphaStatusObj();
+    },
+    gateState: async () => ({
+      provider: "shop",
+      connected: alphaConnected,
+      status: alphaConnected ? "open" : "disconnected",
+      retryAt: null,
+      streak: 0,
+      upstream429Count: 0,
+      localDeferralCount: 0,
+      lastErrorDetail: null,
+      updatedAt: null,
+    }),
+  });
+  const betaRpc = stub("beta@example.test", 0, 0, 0);
+  const env = fromPartial<Env>({
+    EXTERNAL_ACCOUNT: {
+      getByName: (name: string) =>
+        name === externalAccountName("shop", alphaParty.id)
+          ? alphaRpc
+          : betaRpc,
+    },
+    BACKGROUND_QUEUE: {
+      send: async (body: unknown) => {
+        queued.push(body);
+      },
+      sendBatch: async (batch: Iterable<{ body: unknown }>) => {
+        for (const item of batch) queued.push(item.body);
+      },
+    },
+  });
+
+  await withCfEnv(env, async () => {
+    // Alpha starts a full-history backfill; Beta has a legacy dated backfill.
+    const alphaRunId = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      alphaParty.id,
+      "backfill",
+    );
+    await db
+      .update(runTable)
+      .set({
+        progress: {
+          attempt: 1,
+          shopStepSeq: 2,
+          shopSummary: {
+            pagesFetched: 4,
+            nativeOrders: 32,
+            emailOrders: 3,
+            standaloneShipments: 1,
+            upstream429Count: 0,
+            localDeferralCount: 0,
+            unresolvedOrders: 1,
+            oldestPlacedAt: "2023-05-11T10:00:00.000Z",
+            lastPageAt: "2026-12-26T18:00:00.000Z",
+          },
+        },
+      })
+      .where(eq(runTable.id, alphaRunId));
+
+    const betaActor = { ...ctx.actor, userId: betaUid };
+    const betaRunId = await startShopSync(
+      ctx.db,
+      betaActor,
+      betaParty.id,
+      "backfill",
+      false,
+      "2026-01-01",
+    );
+    await db
+      .update(runTable)
+      .set({
+        status: "completed",
+        endedAt: at(22),
+      })
+      .where(eq(runTable.id, betaRunId));
+
+    const [alphaStatus, betaStatus] = await Promise.all([
+      shopHandlers.operations.status(req(ctx.actor.userId)),
+      shopHandlers.operations.status(req(betaUid)),
+    ]);
+
+    expect(alphaStatus).toMatchObject({
+      ok: true,
+      data: {
+        syncHealth: {
+          backfill: {
+            scope: "all",
+            status: "running",
+            from: null,
+            to: null,
+            pagesFetched: 4,
+            nativeOrders: 32,
+            emailOrders: 3,
+            standaloneShipments: 1,
+            unresolvedOrders: 1,
+            oldestPlacedAt: "2023-05-11T10:00:00.000Z",
+          },
+        },
+      },
+    });
+    expect(betaStatus).toMatchObject({
+      ok: true,
+      data: {
+        syncHealth: {
+          backfill: {
+            scope: "dated",
+            status: "completed",
+            from: "2026-01-01",
+          },
+        },
+      },
+    });
+
+    // Disconnecting Alpha pauses Alpha's running backfill to paused_auth and
+    // still surfaces the paused backfill progress so auth loss never hides it.
+    const disconnected = await shopHandlers.operations.disconnect(
+      req(ctx.actor.userId),
+    );
+    expect(disconnected).toMatchObject({
+      ok: true,
+      data: {
+        connected: false,
+        syncHealth: {
+          backfill: {
+            scope: "all",
+            status: "paused_auth",
+            failureCode: "shop_disconnected",
+            pagesFetched: 4,
+            nativeOrders: 32,
+            oldestPlacedAt: "2023-05-11T10:00:00.000Z",
+          },
+        },
+      },
+    });
+    const [alphaPaused] = await db
+      .select({ status: runTable.status, failureCode: runTable.failureCode })
+      .from(runTable)
+      .where(eq(runTable.id, alphaRunId));
+    expect(alphaPaused).toEqual({
+      status: "paused_auth",
+      failureCode: "shop_disconnected",
+    });
+
+    // Reconnecting Alpha via pollDevice automatically resumes the paused_auth backfill.
+    queued.length = 0;
+    const reconnected = await shopHandlers.operations.pollDevice(
+      req(ctx.actor.userId),
+    );
+    expect(reconnected).toMatchObject({
+      ok: true,
+      data: {
+        connected: true,
+        syncHealth: {
+          backfill: {
+            scope: "all",
+            status: "running",
+            oldestPlacedAt: "2023-05-11T10:00:00.000Z",
+          },
+        },
+      },
+    });
+    expect(queued).toContainEqual(
+      expect.objectContaining({
+        kind: "run_step",
+        runId: alphaRunId,
+        purpose: "shop_sync",
+        reason: "device_reconnected",
+      }),
+    );
+  });
+});
+
+it("combines completed receipts and current in-progress window counts for legacy dated backfills without shopSummary", async () => {
+  const { db, alphaParty, req } = await createMemberPair(
+    "synthetic-shop-legacy-dated",
+  );
+  const alphaRpc = stub("legacy@example.test", 0, 0, 0);
+  const env = fromPartial<Env>({
+    EXTERNAL_ACCOUNT: { getByName: () => alphaRpc },
+  });
+
+  await withCfEnv(env, async () => {
+    const runId = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      alphaParty.id,
+      "backfill",
+      false,
+      "2026-01-01",
+    );
+    // Two completed prior windows in ShopSyncWindowReceipt (3 pages, 12 orders total)
+    await db.insert(shopSyncWindowReceipt).values([
+      {
+        ...receipt(alphaParty.id, "backfill", at(10), at(14)),
+        runId,
+        windowFrom: at(1),
+        windowTo: at(15),
+        pagesFetched: 2,
+        nativeOrders: 8,
+        emailOrders: 1,
+        standaloneShipments: 1,
+      },
+      {
+        ...receipt(alphaParty.id, "backfill", at(12), at(28)),
+        runId,
+        windowFrom: at(15),
+        windowTo: at(29),
+        pagesFetched: 1,
+        nativeOrders: 4,
+        emailOrders: 0,
+        standaloneShipments: 0,
+      },
+    ]);
+    // Current in-progress window on shopCursor (no shopSummary yet): +2 pages, +5 orders
+    await db
+      .update(runTable)
+      .set({
+        progress: {
+          attempt: 1,
+          shopCursor: {
+            from: "2026-01-29",
+            to: "2026-02-11",
+            cursor: "cur-mid",
+            counts: {
+              pagesFetched: 2,
+              nativeOrders: 5,
+              emailOrders: 2,
+              standaloneShipments: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+            },
+          },
+        },
+      })
+      .where(eq(runTable.id, runId));
+
+    const inProgressStatus = await shopHandlers.operations.status(
+      req(ctx.actor.userId),
+    );
+    expect(inProgressStatus).toMatchObject({
+      ok: true,
+      data: {
+        syncHealth: {
+          backfill: {
+            scope: "dated",
+            status: "running",
+            pagesFetched: 5,
+            nativeOrders: 17,
+            emailOrders: 3,
+            standaloneShipments: 1,
+          },
+        },
+      },
+    });
+
+    // When cursor.done is true (receipt already written for that window), never double-count it.
+    await db
+      .update(runTable)
+      .set({
+        progress: {
+          attempt: 1,
+          shopCursor: {
+            from: "2026-01-15",
+            to: "2026-01-28",
+            done: true,
+            counts: {
+              pagesFetched: 1,
+              nativeOrders: 4,
+              emailOrders: 0,
+              standaloneShipments: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+            },
+          },
+        },
+      })
+      .where(eq(runTable.id, runId));
+
+    const doneCursorStatus = await shopHandlers.operations.status(
+      req(ctx.actor.userId),
+    );
+    expect(doneCursorStatus).toMatchObject({
+      ok: true,
+      data: {
+        syncHealth: {
+          backfill: {
+            pagesFetched: 3,
+            nativeOrders: 12,
+            emailOrders: 1,
+            standaloneShipments: 1,
+          },
         },
       },
     });

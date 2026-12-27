@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
+import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -60,18 +61,50 @@ export interface EntityEditDialogProps<E extends EditableEntity> {
    * a popover beside it instead of a dialog over the page.
    */
   anchor?: Element | null;
+  /**
+   * Render inside an existing docked responsive surface (the record inspector)
+   * so list context remains visible instead of covering it with a modal dialog.
+   */
+  presentation?: "dialog" | "docked";
+}
+
+function DockedEditorPending({
+  onCancel,
+  children,
+}: {
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-docked-editor-loading=""
+      className="flex flex-col gap-3 py-2 text-sm text-muted-foreground"
+    >
+      <div>{children}</div>
+      <div className="flex items-center justify-end border-t border-hairline-soft pt-2">
+        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 export function EntityEditDialog<E extends EditableEntity>(
   props: EntityEditDialogProps<E>,
 ) {
   if (!props.open || import.meta.env.SSR) return null;
+  const docked = props.anchor === undefined && props.presentation === "docked";
   // Loading overlays hand focus to the next editor. Returning it to the
   // launcher on unmount would take it away from the new dialog's input.
   return (
     <Suspense
       fallback={
-        props.anchor !== undefined ? null : (
+        props.anchor !== undefined ? null : docked ? (
+          <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
+            <output>Loading editor…</output>
+          </DockedEditorPending>
+        ) : (
           <Overlay
             finalFocus={false}
             open={props.open}
@@ -116,7 +149,19 @@ function OpenEntityEditDialog<E extends EditableEntity>(
   // Code and metadata start together only after the dialog opens.
   void loadEditorContent();
   const metadata = useQuery(entityMetadataQueryOptions(props.request.entity));
-  if (!metadata.data)
+  const docked = props.anchor === undefined && props.presentation === "docked";
+  if (!metadata.data) {
+    if (docked) {
+      return (
+        <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
+          {metadata.error ? (
+            <QueryError query={metadata} />
+          ) : (
+            <output>Loading editor…</output>
+          )}
+        </DockedEditorPending>
+      );
+    }
     return (
       <Overlay
         finalFocus={false}
@@ -131,6 +176,7 @@ function OpenEntityEditDialog<E extends EditableEntity>(
         )}
       </Overlay>
     );
+  }
   preloadEditDialogModules(metadata.data, props.request);
   // A scoped correction owns its reviewed field projection, not a full baseline.
   if (
@@ -176,6 +222,24 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
   }, [baseline, query.isSuccess, query.fetchStatus, query.data]);
   if (baseline)
     return <DeferredEntityEditDialogContent {...props} baseline={baseline} />;
+  const body = query.error ? (
+    <QueryError query={query} />
+  ) : query.isSuccess && !query.data ? (
+    <ErrorDisplay error={new Error("This record no longer exists.")} />
+  ) : (
+    <output>
+      {query.fetchStatus === "paused"
+        ? "Waiting for a connection to load current values…"
+        : "Loading current values…"}
+    </output>
+  );
+  if (props.anchor === undefined && props.presentation === "docked") {
+    return (
+      <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
+        {body}
+      </DockedEditorPending>
+    );
+  }
   return (
     <Overlay
       finalFocus={false}
@@ -183,17 +247,7 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
       onOpenChange={props.onOpenChange}
       title="Loading current values…"
     >
-      {query.error ? (
-        <QueryError query={query} />
-      ) : query.isSuccess && !query.data ? (
-        <ErrorDisplay error={new Error("This record no longer exists.")} />
-      ) : (
-        <output>
-          {query.fetchStatus === "paused"
-            ? "Waiting for a connection to load current values…"
-            : "Loading current values…"}
-        </output>
-      )}
+      {body}
     </Overlay>
   );
 }

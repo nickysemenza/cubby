@@ -91,6 +91,40 @@ describe("EditableCell component", () => {
     });
     expect(onSave).not.toHaveBeenCalled();
   });
+
+  it("preserves the draft and recovers input focus when a text save rejects", async () => {
+    const onSave = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Temporary save error"))
+      .mockResolvedValueOnce(undefined);
+    render(
+      <EditableCell
+        value="Original"
+        onSave={onSave}
+        config={{ type: "text" }}
+        renderValue={(v) => <span data-testid="display">{v}</span>}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button"));
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "Failed draft" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Temporary save error",
+    );
+    expect(input).toHaveValue("Failed draft");
+    await waitFor(() => {
+      expect(input).toHaveFocus();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(2);
+      expect(onSave).toHaveBeenLastCalledWith("Failed draft");
+    });
+  });
 });
 
 describe("EditableCell currency editor (clearable)", () => {

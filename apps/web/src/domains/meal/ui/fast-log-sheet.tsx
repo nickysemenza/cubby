@@ -2905,8 +2905,7 @@ function LeftoversQuickPanel({
   return (
     <Stack gap="xs">
       <Description size="xs">
-        Open prepared batches from the last 21 days. Pick one to portion
-        leftovers against both daily budgets.
+        Choose a batch from the last 21 days to divide leftovers among diners.
       </Description>
       <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
         {visibleBatches.map((batch) => {

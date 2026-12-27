@@ -2193,11 +2193,16 @@ export async function getCalendarSchedule(
     (a, b) =>
       (
         a.season?.start ??
+        a.plannedTransplantOn ??
         a.transplantedOn ??
         a.season?.end ??
         "9999-12-31"
       ).localeCompare(
-        b.season?.start ?? b.transplantedOn ?? b.season?.end ?? "9999-12-31",
+        b.season?.start ??
+          b.plannedTransplantOn ??
+          b.transplantedOn ??
+          b.season?.end ??
+          "9999-12-31",
       ) || a.displayName.localeCompare(b.displayName),
   );
   return { tasks, plantings };
@@ -2668,11 +2673,16 @@ export async function getCalendarTimeline(
     (a, b) =>
       (
         a.season?.start ??
+        a.plannedTransplantOn ??
         a.transplantedOn ??
         a.season?.end ??
         "9999-12-31"
       ).localeCompare(
-        b.season?.start ?? b.transplantedOn ?? b.season?.end ?? "9999-12-31",
+        b.season?.start ??
+          b.plannedTransplantOn ??
+          b.transplantedOn ??
+          b.season?.end ??
+          "9999-12-31",
       ) || a.displayName.localeCompare(b.displayName),
   );
   return { tasks, plantings };

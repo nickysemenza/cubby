@@ -142,10 +142,7 @@ type LabelField = {
 };
 
 /** Load only the public field vocabulary for mixed-entity activity. */
-export function useAuditFieldLabels(
-  entity: Entity | undefined,
-  enabled: boolean,
-) {
+function useAuditFieldLabels(entity: Entity | undefined, enabled: boolean) {
   const client = useQueryClient();
   const admitted = entity
     ? peekEntityMetadata(client, entity)?.fields.fields
@@ -168,7 +165,7 @@ export function useAuditFieldLabels(
   return admitted ?? read.data;
 }
 
-export function auditChangeFieldLabel(
+function auditChangeFieldLabel(
   field: string,
   fields?: readonly LabelField[],
 ): string {
@@ -237,7 +234,7 @@ function formatLedgerValue(
  * were left out — the omitted count is the disclosure that keeps a one-line
  * renderer honest about being a projection of the full diff.
  */
-export function summarizeChanges(
+function summarizeChanges(
   changes: AuditLogEntry["changes"],
 ): { shown: LedgerField[]; omitted: number } | null {
   if (!changes) return null;

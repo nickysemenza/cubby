@@ -54,7 +54,10 @@ const receiptColumns = {
     .as("completedAt"),
 };
 
-/** Member/device history projected from append-only execution receipts, not a work queue. */
+/**
+ * Member/device history projected from append-only execution receipts, not a work queue.
+ * It reads every receipt ever kept; outside tests use `imageExecutionReceiptsForJobs`.
+ */
 export const imageExecutionReceipts = new QueryBuilder()
   .selectDistinctOn([text("id")], receiptColumns)
   .from(imageProcessingEvent)

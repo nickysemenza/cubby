@@ -93,6 +93,16 @@ final class HouseholdPulseCoordinator {
         }
     }
 
+    /// Shares an `observability.householdPulse` read already performed by Today so the Home Screen
+    /// widget and delivery Live Activity stay current without issuing a second request.
+    func ingest(_ result: Result<HouseholdPulse, any Error>, now: Date = .now) async {
+        guard model?.phase == .signedIn else { return }
+        lastRead = now
+        let previous = await Self.loadSnapshot(from: store)
+        let outcome = HouseholdPulseRefresh.resolve(result, previous: previous, now: now)
+        await apply(outcome, previous: previous)
+    }
+
     private func armObservation() {
         withObservationTracking {
             _ = model?.phase

@@ -1,13 +1,17 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import { vendorShortcode } from "@cubby/schemas/identifiers";
-import type { PlotShipmentRowsInput } from "@cubby/schemas/plot";
+import { isValidCalendarDate } from "@cubby/schemas/plot-primitives";
+import {
+  OTHER_CARRIER_KEY,
+  plotShipmentRowsInputSchema,
+  UNKNOWN_CARRIER_KEY,
+} from "@cubby/schemas/plot-shipment-rows";
 import { z } from "zod";
 
 import type { BreakdownDisplayMode } from "~/domains/plot/ui/plot-canvas";
 import { ALL_TIME_SEARCH_VALUE } from "~/domains/plot/ui/plot-window";
 
-const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_EXCLUDE_CARRIERS = 20;
+/** The saved link repeats the rows a server read accepts, so it checks them the same way. */
+const rowsShape = plotShipmentRowsInputSchema.shape;
 
 /**
  * Validate and deduplicate an `excludeCarriers` list (comma-separated string or
@@ -18,88 +22,30 @@ const MAX_EXCLUDE_CARRIERS = 20;
 export function normalizeValidatedExcludeCarriers(
   raw: unknown,
 ): string[] | undefined {
-  if (raw === undefined) return undefined;
-  let items: readonly string[];
-  if (typeof raw === "string") {
-    if (raw.length === 0) return undefined;
-    items = raw.split(",");
-  } else if (Array.isArray(raw)) {
-    if (raw.length === 0) return undefined;
-    if (!raw.every((entry): entry is string => typeof entry === "string")) {
-      return undefined;
-    }
-    items = raw;
-  } else {
-    return undefined;
-  }
-
-  if (items.length > MAX_EXCLUDE_CARRIERS) return undefined;
-
-  const deduped: string[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (!vendorShortcode.safeParse(item).success) return undefined;
-    if (seen.has(item)) continue;
-    seen.add(item);
-    deduped.push(item);
-  }
-  return deduped.length > 0 ? deduped : undefined;
-}
-
-const EXCLUSION_REASONS = [
-  "missing_purchase_link",
-  "multiple_order_dates",
-  "notification_only_delivery",
-  "conflicting_delivery_dates",
-  "conflicting_delivery_times",
-  "undatable_delivery",
-  "coarse_delivery_time",
-  "label_only",
-  "missing_dispatch_notice",
-  "missing_carrier_possession",
-  "conflicting_possession_time",
-  "coarse_possession_time",
-  "negative_duration",
-] as const satisfies readonly NonNullable<
-  PlotShipmentRowsInput["exclusionReason"]
->[];
-
-function isValidPlainDate(value: string): boolean {
-  if (!PLAIN_DATE_RE.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number);
-  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
+  const items =
+    typeof raw === "string" ? (raw ? raw.split(",") : undefined) : raw;
+  const parsed = rowsShape.excludeCarriers.safeParse(items);
+  if (!parsed.success || !parsed.data?.length) return undefined;
+  return [...new Set(parsed.data)];
 }
 
 const optionalPlainDate = z
   .string()
-  .refine(isValidPlainDate)
+  .refine(isValidCalendarDate)
   .optional()
   .catch(undefined);
 
 const optionalWindowFrom = z
   .string()
-  .refine((v) => v === ALL_TIME_SEARCH_VALUE || isValidPlainDate(v))
+  .refine((v) => v === ALL_TIME_SEARCH_VALUE || isValidCalendarDate(v))
   .optional()
   .catch(undefined);
 
 const optionalCarrier = z
-  .string()
-  .min(1)
-  .max(64)
-  .refine(
-    (v) =>
-      v === "__unknown_carrier__" ||
-      v === FILTER_NONE ||
-      v === "__other__" ||
-      vendorShortcode.safeParse(v).success,
+  .preprocess(
+    (key) => (key === FILTER_NONE ? UNKNOWN_CARRIER_KEY : key),
+    rowsShape.carrier.unwrap(),
   )
-  .transform((v) => (v === FILTER_NONE ? "__unknown_carrier__" : v))
   .optional()
   .catch(undefined);
 
@@ -113,14 +59,7 @@ const optionalExcludeCarriers = z
 const shipmentsInsightsSearchSchema = z.object({
   from: optionalWindowFrom,
   to: optionalPlainDate,
-  view: z
-    .enum([
-      "order",
-      "notice",
-      "carrier",
-    ] as const satisfies readonly PlotShipmentRowsInput["basis"][])
-    .optional()
-    .catch(undefined),
+  view: rowsShape.basis.unwrap().optional().catch(undefined),
   breakdown: z
     .enum([
       "amount",
@@ -135,32 +74,10 @@ const shipmentsInsightsSearchSchema = z.object({
   deliveryTo: optionalPlainDate,
   activityFrom: optionalPlainDate,
   activityTo: optionalPlainDate,
-  inclusion: z
-    .enum([
-      "all",
-      "eligible",
-      "excluded",
-    ] as const satisfies readonly PlotShipmentRowsInput["inclusion"][])
-    .optional()
-    .catch(undefined),
-  exclusion: z.enum(EXCLUSION_REASONS).optional().catch(undefined),
-  sortBy: z
-    .enum([
-      "date",
-      "elapsed",
-      "carrier",
-      "merchant",
-      "status",
-    ] as const satisfies readonly PlotShipmentRowsInput["sortBy"][])
-    .optional()
-    .catch(undefined),
-  sortDir: z
-    .enum([
-      "asc",
-      "desc",
-    ] as const satisfies readonly PlotShipmentRowsInput["sortDir"][])
-    .optional()
-    .catch(undefined),
+  inclusion: rowsShape.inclusion.unwrap().optional().catch(undefined),
+  exclusion: rowsShape.exclusionReason.catch(undefined),
+  sortBy: rowsShape.sortBy.unwrap().optional().catch(undefined),
+  sortDir: rowsShape.sortDir.unwrap().optional().catch(undefined),
   page: z.coerce.number().int().min(1).optional().catch(undefined),
 });
 
@@ -198,9 +115,12 @@ export function compactShipmentsInsightsSearch(
   }
   if (search.carrier) {
     next.carrier =
-      search.carrier === FILTER_NONE ? "__unknown_carrier__" : search.carrier;
+      search.carrier === FILTER_NONE ? UNKNOWN_CARRIER_KEY : search.carrier;
   }
-  if (next.carrier === "__other__" && search.excludeCarriers !== undefined) {
+  if (
+    next.carrier === OTHER_CARRIER_KEY &&
+    search.excludeCarriers !== undefined
+  ) {
     const validatedExcluded = normalizeValidatedExcludeCarriers(
       search.excludeCarriers,
     );

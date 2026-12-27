@@ -383,6 +383,12 @@ describe("diary entries over MCP", () => {
     const copied = (await liveFoods()).find((food) => food.id !== id)!;
     const { localTime: _time, ...repeated } = original;
     expect(copied.evidence).toEqual(repeated);
+    // A copy is a plan, even of food that was logged as eaten.
+    expect(moved.intakeIntent).toBe("logged");
+    expect(copied).toMatchObject({
+      intakeIntent: "planned",
+      intakeUpdatedAt: null,
+    });
   });
 
   it("relinks reviewed entries, keeps the original, and refuses a stale review", async () => {

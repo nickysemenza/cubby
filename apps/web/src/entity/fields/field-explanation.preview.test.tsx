@@ -439,7 +439,7 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
 function SyntheticList({ rows }: { rows: readonly InspectedRow[] }) {
   const inspector = useListFieldInspector({
     rows: () => rows,
-    onOpen: () => {},
+    onOpen: (proceed) => proceed(),
     steps: false,
   });
   const { currentRowId, inspector: shown } = inspector.over({

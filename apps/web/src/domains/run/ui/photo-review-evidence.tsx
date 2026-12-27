@@ -87,6 +87,25 @@ function ClampedText({ children }: { children: string }) {
   );
 }
 
+/** The label photos' own words, readable without opening the evidence. */
+export function LabelPhotoText({
+  proposal,
+  imagesById,
+}: {
+  proposal: PhotoGroupProposal;
+  imagesById: ImagesById;
+}) {
+  const text = proposal.images
+    .filter((entry) => entry.purpose === "label")
+    .flatMap((entry) => imagesById.get(entry.id)?.recognizedText ?? [])
+    .join("\n");
+  return text.trim() ? (
+    <div className="line-clamp-4">
+      <LabelText text={text} />
+    </div>
+  ) : null;
+}
+
 export function GroupEvidence({
   proposal,
   imagesById,
@@ -127,7 +146,7 @@ export function GroupEvidence({
               </div>
             ) : null}
             {photo.descriptionEvidence?.correction ? (
-              <Disclosure summary="Correction evidence">
+              <Disclosure summary="Correction evidence" keepFolded>
                 <p>
                   Applied from your confirmed description for identical image
                   content.
@@ -144,7 +163,7 @@ export function GroupEvidence({
               </Disclosure>
             ) : null}
             {claims.length ? (
-              <Disclosure summary="Claims" meta={claims.length}>
+              <Disclosure summary="Claims" meta={claims.length} keepFolded>
                 <ul className="space-y-0.5 text-muted-foreground">
                   {claims.map((claim) => (
                     <li key={`${claim.evidenceKind}-${claim.text}`}>
@@ -356,7 +375,7 @@ function PurchaseLines({
     <div className="space-y-1">
       <PurchaseLineRow line={latest} />
       {rest.length || hidden > 0 ? (
-        <Disclosure summary="More purchases" meta={total - 1}>
+        <Disclosure summary="More purchases" meta={total - 1} keepFolded>
           <div className="space-y-1">
             {rest.map((line) => (
               <PurchaseLineRow key={line.expenseId} line={line} />

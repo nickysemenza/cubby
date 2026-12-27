@@ -1,4 +1,5 @@
 import { fkEdge } from "./edges";
+import { evidenceCoverageFields } from "./evidence-coverage-fields";
 import { galleryWriteFields } from "./image-fields";
 import {
   defaultVal,
@@ -549,169 +550,14 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
-      {
-        key: "bookingCoverage",
-        kind: "enum",
+      ...evidenceCoverageFields({
+        coverage: purchaseEvidenceCoverage.shape,
         provenance: {
           kind: "derived",
           sources: [{ label: "Source evidence and booked expenses" }],
         },
-        control: {
-          kind: "select",
-          options: [
-            {
-              value: "missing",
-              label: "Missing",
-              color: "destructive",
-            },
-            {
-              value: "partial",
-              label: "Partial",
-              color: "warning",
-            },
-            {
-              value: "recorded",
-              label: "Recorded",
-              color: "positive",
-            },
-          ],
-        },
-        display: {
-          columnGroup: "Evidence",
-          columnLabel: "Booked",
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: readOnly(purchaseEvidenceCoverage.shape.booking),
-      },
-      {
-        key: "documentCoverage",
-        kind: "enum",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Source evidence and booked expenses" }],
-        },
-        control: {
-          kind: "select",
-          options: [
-            {
-              value: "missing",
-              label: "Missing",
-              color: "destructive",
-            },
-            {
-              value: "present",
-              label: "Present",
-              color: "positive",
-            },
-            {
-              value: "not_expected",
-              label: "Not expected",
-              color: "neutral-status",
-            },
-            {
-              value: "unknown",
-              label: "Unclassified",
-              color: "neutral-status",
-              glyph: "unknown",
-            },
-          ],
-        },
-        display: {
-          columnGroup: "Evidence",
-          columnLabel: "Documented",
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: readOnly(purchaseEvidenceCoverage.shape.document),
-      },
-      {
-        key: "itemizationCoverage",
-        kind: "enum",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Source evidence and booked expenses" }],
-        },
-        control: {
-          kind: "select",
-          options: [
-            {
-              value: "missing",
-              label: "Missing",
-              color: "destructive",
-            },
-            {
-              value: "present",
-              label: "Present",
-              color: "positive",
-            },
-            {
-              value: "not_expected",
-              label: "Not expected",
-              color: "neutral-status",
-            },
-            {
-              value: "unknown",
-              label: "Unclassified",
-              color: "neutral-status",
-              glyph: "unknown",
-            },
-          ],
-        },
-        display: {
-          columnGroup: "Evidence",
-          columnLabel: "Itemized",
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: readOnly(purchaseEvidenceCoverage.shape.itemization),
-      },
-      {
-        key: "productsCoverage",
-        kind: "enum",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Source evidence and booked expenses" }],
-        },
-        control: {
-          kind: "select",
-          options: [
-            {
-              value: "missing",
-              label: "Missing",
-              color: "destructive",
-            },
-            {
-              value: "partial",
-              label: "Partial",
-              color: "warning",
-            },
-            {
-              value: "present",
-              label: "Present",
-              color: "positive",
-            },
-            {
-              value: "not_expected",
-              label: "Not expected",
-              color: "neutral-status",
-            },
-            {
-              value: "unknown",
-              label: "Unclassified",
-              color: "neutral-status",
-              glyph: "unknown",
-            },
-          ],
-        },
-        display: {
-          columnGroup: "Evidence",
-          columnLabel: "Product links",
-          optionRole: "status",
-          optionColor: "neutral-status",
-        },
-        validation: readOnly(purchaseEvidenceCoverage.shape.products),
-      },
+        columnLabels: { products: "Product links" },
+      }),
       hiddenField("coverage", "json", purchaseEvidenceCoverage, {
         provenance: {
           kind: "derived",

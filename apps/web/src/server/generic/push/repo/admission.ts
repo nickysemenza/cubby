@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -30,6 +30,19 @@ import {
 const backgroundRunPurposes = Object.entries(RUN_KINDS)
   .filter(([, kind]) => kind.trigger === "scheduled")
   .map(([purpose]) => purpose);
+
+/** Recursive Run ancestry CTE over `parentRunId` and `predecessorRunId` seeded by `(rootKey, runId)`. */
+export const runLineageSql = (seed: SQL) => sql`
+  -- includes-deleted: Run ancestry retains attribution after retirement.
+  WITH RECURSIVE lineage AS (
+    SELECT seed."rootKey", r.id, r.purpose, r.trigger, r."ledgerPartyId", r."parentRunId", r."predecessorRunId"
+    FROM (${seed}) seed
+    JOIN "Run" r ON r.id = seed."runId"
+    UNION
+    SELECT l."rootKey", r.id, r.purpose, r.trigger, r."ledgerPartyId", r."parentRunId", r."predecessorRunId"
+    FROM "Run" r
+    JOIN lineage l ON r.id = l."parentRunId" OR r.id = l."predecessorRunId"
+  )`;
 
 /**
  * Admit committed creation receipts in the writer's transaction, never by a time cursor.
@@ -55,14 +68,9 @@ export async function admitBackgroundAlerts(
       AND a."entityKind" = ANY(${textArrayParam(backgroundResultAlertEntities)})
       AND ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts" AND di."pushRegistration" IS NOT NULL
       AND (
-        -- includes-deleted: Run ancestry retains attribution after retirement.
         a.provenance IS NULL AND EXISTS (
-          WITH RECURSIVE lineage AS (
-            SELECT id, purpose, trigger, "parentRunId", "predecessorRunId" FROM "Run" WHERE id = a."runId"
-            UNION
-            SELECT r.id, r.purpose, r.trigger, r."parentRunId", r."predecessorRunId" FROM "Run" r JOIN lineage l
-              ON r.id = l."parentRunId" OR r.id = l."predecessorRunId"
-          ) SELECT 1 FROM lineage
+          ${runLineageSql(sql`SELECT 1 AS "rootKey", a."runId" AS "runId"`)}
+          SELECT 1 FROM lineage
           -- A manual launch of a declared background workflow retains its background origin.
           HAVING bool_or(trigger IN (${runTrigger.enum.discovery}, ${runTrigger.enum.scheduled})
               OR (trigger = ${runTrigger.enum.manual} AND purpose = ANY(${textArrayParam(backgroundRunPurposes)})))

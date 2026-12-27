@@ -612,6 +612,13 @@ struct BatchNutrition: Hashable, Sendable {
         return "\(unit.capitalized) (\(weight.label))"
     }
 
+    /// How much of the batch one amount is, as bounds on a fraction.
+    func share(of amount: DiaryAmount) -> MeasuredBounds? {
+        factor(for: .init(unit: amount.unit, value: amount.value)).map {
+            MeasuredBounds(lower: $0.lower, upper: $0.upper)
+        }
+    }
+
     /// One portion's share of the batch. Nil when nothing says how much of the batch it is.
     func portion(_ value: Double, unit: String, upperValue: Double? = nil) -> MacroRollup? {
         guard let factor = factor(for: .init(unit: unit, value: value, upperValue: upperValue))

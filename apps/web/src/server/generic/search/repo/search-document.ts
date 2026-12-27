@@ -17,10 +17,6 @@ import {
   type SearchPlacementSummary,
   searchableEntities,
   searchableEntitySchema,
-  searchMatchKindSchema,
-  searchMatchFieldSchema,
-  type SearchMatchKind,
-  type SearchMatchField,
 } from "@cubby/schemas/search";
 import {
   DEFAULT_EMBEDDING_MODEL,
@@ -104,10 +100,6 @@ async function getEmbeddingTextsForRefs(
 /** Schema constants for search SQL; services reach them here, not in db/. */
 export const searchEntitySql = (kind: SearchableEntity) =>
   sqlEnumConstant(searchableEntitySchema, kind);
-export const searchMatchKindSql = (kind: SearchMatchKind) =>
-  sqlEnumConstant(searchMatchKindSchema, kind);
-export const searchMatchFieldSql = (field: SearchMatchField) =>
-  sqlEnumConstant(searchMatchFieldSchema, field);
 const imageEntity = sqlEnumConstant(entitySchema, entitySchema.enum.image);
 
 interface SearchDocumentSource {

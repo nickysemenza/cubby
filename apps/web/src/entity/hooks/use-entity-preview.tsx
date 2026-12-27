@@ -14,6 +14,10 @@ import {
 import { z } from "zod";
 
 import {
+  DockedEditorHostProvider,
+  useCreateDockedEditorHost,
+} from "~/entity/editing/docked-editor-guard";
+import {
   browserEntityDetailLink,
   entityLabel,
   isBrowserRoutedEntity,
@@ -168,7 +172,7 @@ export interface UseEntityPreviewOptions {
 }
 
 /** Which continuum level shows the open record. */
-type ContinuumLevel = "peek" | "sheet";
+type ContinuumLevel = "peek" | "sheet" | "docked";
 
 // Module-level so its identity never changes across renders — a component
 // defined inside the hook body would get a fresh identity on every host
@@ -316,6 +320,19 @@ export function useEntityPreview(
     options?.renderInspector === undefined &&
     responsiveInspector &&
     presentation === "float";
+  const continuumRef = useRef(continuum);
+  continuumRef.current = continuum;
+  const {
+    host: dockedEditorHost,
+    clearEditing,
+    guardAction,
+  } = useCreateDockedEditorHost({
+    // Default desktop lists dock into the modeless floating inspector as soon
+    // as full record editing begins, keeping the list usable alongside it.
+    onEditingStart: () => {
+      if (continuumRef.current) setLevel("docked");
+    },
+  });
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const router = useRouter();
@@ -348,6 +365,10 @@ export function useEntityPreview(
   const intentRef = useRef<PreviewIntent | null>(null);
   const openPreviewRef = useRef<PreviewState | null>(null);
   openPreviewRef.current = isInspectorOpen ? preview : null;
+  const isInspectorOpenRef = useRef(isInspectorOpen);
+  isInspectorOpenRef.current = isInspectorOpen;
+  const levelRef = useRef(level);
+  levelRef.current = level;
   // A click or J/K on another row re-targets the open level; a closed
   // continuum always reopens at the peek.
   const openAt = useCallback((next?: ContinuumLevel) => {
@@ -464,20 +485,30 @@ export function useEntityPreview(
         );
         return;
       }
-      const intent = intentRef.current;
-      if (
-        intent?.preview.entityKind === resolved.entityKind &&
-        intent.preview.id === resolved.id
-      ) {
-        stopIntent(intent, false);
+      const open = openPreviewRef.current;
+      if (open?.entityKind === resolved.entityKind && open.id === resolved.id) {
+        return;
       }
-      // Start the record beside its lazy code, rather than after it mounts.
-      if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
-      setPreview(resolved);
-      openAt();
+      guardAction(() => {
+        const intent = intentRef.current;
+        if (
+          intent?.preview.entityKind === resolved.entityKind &&
+          intent.preview.id === resolved.id
+        ) {
+          stopIntent(intent, false);
+        }
+        // Start the record beside its lazy code, rather than after it mounts.
+        if (renderInspector === renderDefaultInspector)
+          prefetchPreview(resolved);
+        clearEditing();
+        setPreview(resolved);
+        openAt();
+      });
     },
     [
       browserOperations,
+      clearEditing,
+      guardAction,
       openAt,
       prefetchPreview,
       renderInspector,
@@ -493,11 +524,30 @@ export function useEntityPreview(
       if (isHostedRecords()) return;
       const resolved = resolveRow(row);
       if (!resolved || !isBrowserRoutedEntity(resolved.entityKind)) return;
-      if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
-      setPreview(resolved);
-      openAt("sheet");
+      const open = openPreviewRef.current;
+      if (
+        open?.entityKind === resolved.entityKind &&
+        open.id === resolved.id &&
+        levelRef.current === "docked"
+      ) {
+        return;
+      }
+      guardAction(() => {
+        if (renderInspector === renderDefaultInspector)
+          prefetchPreview(resolved);
+        clearEditing();
+        setPreview(resolved);
+        openAt("sheet");
+      });
     },
-    [openAt, prefetchPreview, renderInspector, resolveRow],
+    [
+      clearEditing,
+      guardAction,
+      openAt,
+      prefetchPreview,
+      renderInspector,
+      resolveRow,
+    ],
   );
 
   /**
@@ -518,20 +568,34 @@ export function useEntityPreview(
           presentation === "mobile" &&
           mobileBehavior === "navigate")
       ) {
-        void browserOperations.navigateToDetail(
-          resolved.entityKind,
-          resolved.id,
-          resolved.name,
-        );
+        guardAction(() => {
+          clearEditing();
+          void browserOperations.navigateToDetail(
+            resolved.entityKind,
+            resolved.id,
+            resolved.name,
+          );
+        });
         return;
       }
 
-      if (renderInspector === renderDefaultInspector) prefetchPreview(resolved);
-      setPreview(resolved);
-      openAt();
+      const open = openPreviewRef.current;
+      if (open?.entityKind === resolved.entityKind && open.id === resolved.id) {
+        return;
+      }
+
+      guardAction(() => {
+        if (renderInspector === renderDefaultInspector)
+          prefetchPreview(resolved);
+        clearEditing();
+        setPreview(resolved);
+        openAt();
+      });
     },
     [
       browserOperations,
+      clearEditing,
+      guardAction,
       mobileBehavior,
       openAt,
       presentation,
@@ -597,26 +661,70 @@ export function useEntityPreview(
 
   // Closing the presentation must not discard the selected record: the row
   // remains current and the table toolbar can reopen it without another click.
-  const closePreview = useCallback(() => {
-    setInspectorOpen(false);
-    setLevel("peek");
-  }, []);
-  const toggleInspector = useCallback(
-    () => setInspectorOpen((open) => !open),
-    [],
+  const closePreviewFor = useCallback(
+    (afterClose: () => void) => {
+      guardAction(() => {
+        clearEditing();
+        setInspectorOpen(false);
+        setLevel("peek");
+        afterClose();
+      });
+    },
+    [clearEditing, guardAction],
   );
+  const closePreview = useCallback(() => {
+    closePreviewFor(() => undefined);
+  }, [closePreviewFor]);
+  const toggleInspector = useCallback(() => {
+    if (isInspectorOpenRef.current) {
+      guardAction(() => {
+        clearEditing();
+        setInspectorOpen(false);
+      });
+      return;
+    }
+    setInspectorOpen(true);
+  }, [clearEditing, guardAction]);
   const expandPreview = useCallback(() => openAt("sheet"), [openAt]);
   const openDossier = useCallback(() => {
     const open = openPreviewRef.current;
     if (!open) return;
-    setInspectorOpen(false);
-    setLevel("peek");
-    void browserOperations.navigateToDetail(
-      open.entityKind,
-      open.id,
-      open.name,
-    );
-  }, [browserOperations]);
+    guardAction(() => {
+      clearEditing();
+      setInspectorOpen(false);
+      setLevel("peek");
+      void browserOperations.navigateToDetail(
+        open.entityKind,
+        open.id,
+        open.name,
+      );
+    });
+  }, [browserOperations, clearEditing, guardAction]);
+  const setPreviewGuarded = useCallback(
+    (
+      next:
+        | PreviewState
+        | null
+        | ((current: PreviewState | null) => PreviewState | null),
+    ) => {
+      const current = openPreviewRef.current;
+      const resolved = typeof next === "function" ? next(current) : next;
+      if (
+        current &&
+        resolved &&
+        current.entityKind === resolved.entityKind &&
+        current.id === resolved.id
+      ) {
+        setPreview(resolved);
+        return;
+      }
+      guardAction(() => {
+        clearEditing();
+        setPreview(resolved);
+      });
+    },
+    [clearEditing, guardAction],
+  );
 
   // Space peeks the current row, or puts an open peek away. Keys typed into
   // a field, a control or a dialog stay theirs.
@@ -632,8 +740,12 @@ export function useEntityPreview(
 
   const inspector = useMemo(
     () =>
-      preview ? renderInspector({ preview, onClose: closePreview }) : null,
-    [preview, renderInspector, closePreview],
+      preview ? (
+        <DockedEditorHostProvider value={dockedEditorHost}>
+          {renderInspector({ preview, onClose: closePreview })}
+        </DockedEditorHostProvider>
+      ) : null,
+    [preview, dockedEditorHost, renderInspector, closePreview],
   );
 
   // Stable identity as long as preview/closePreview haven't changed, so a
@@ -651,9 +763,11 @@ export function useEntityPreview(
   );
 
   // The record in the floating inspector: its card from tablet up, its phone
-  // sheet where the host opted in. Continuum lists peek instead.
+  // sheet where the host opted in. Continuum lists peek instead, and dock into
+  // the floating inspector once full record editing begins so the list stays live.
+  const dockedInFloating = continuum && level === "docked";
   const floatingInspector =
-    !continuum &&
+    (!continuum || dockedInFloating) &&
     responsiveInspector &&
     isInspectorOpen &&
     (presentation === "float" || mobileBehavior === "sheet")
@@ -686,7 +800,7 @@ export function useEntityPreview(
           onClose={closePreview}
           onOpenFull={canOpenFull ? openDossier : undefined}
         >
-          {inspector}
+          {isInspectorOpen && level === "sheet" ? inspector : null}
         </NestedSheet>
       </>
     ) : null;
@@ -726,8 +840,9 @@ export function useEntityPreview(
     floatingInspector,
     inspectorToggle,
     preview,
-    setPreview,
+    setPreview: setPreviewGuarded,
     closePreview,
+    closePreviewFor,
     isInspectorOpen,
     presentation,
   };

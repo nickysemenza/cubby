@@ -100,6 +100,51 @@ struct NativeWorkspaceTests {
                 )!, surface: surface))
     }
 
+    @Test func exploreWorkspacePreservesReportQueryAndRestrictsTheDocument() throws {
+        let policy = NativeWorkspacePolicy(baseURL: base)
+        let surface = NativeWorkspaceSurface.explore(query: [
+            "report": "carrier-volume", "v": "2", "nativeWorkspace": "work",
+        ])
+        let url = policy.workspaceURL(surface)
+        let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(parts.path == "/explore")
+        #expect(
+            parts.queryItems == [
+                URLQueryItem(name: "nativeWorkspace", value: "explore"),
+                URLQueryItem(name: "report", value: "carrier-volume"),
+                URLQueryItem(name: "v", value: "2"),
+            ])
+        #expect(policy.isWorkspaceEntry(url, surface: surface))
+        #expect(
+            policy.isWorkspaceDocument(
+                URL(string: "https://example.invalid/explore?nativeWorkspace=explore&preset=spending")!,
+                surface: surface))
+        #expect(
+            !policy.isWorkspaceDocument(
+                URL(string: "https://example.invalid/explore")!, surface: surface))
+        #expect(
+            !policy.isWorkspaceDocument(
+                URL(
+                    string:
+                        "https://example.invalid/explore?nativeWorkspace=explore&nativeWorkspace=work"
+                )!, surface: surface))
+        #expect(
+            !policy.isWorkspaceDocument(
+                URL(string: "https://example.invalid/settings?nativeWorkspace=explore")!,
+                surface: surface))
+        #expect(
+            !policy.isWorkspaceDocument(
+                URL(string: "https://evil.test/explore?nativeWorkspace=explore")!, surface: surface))
+    }
+
+    @Test func offlineErrorClassificationMatchesConnectivityFailuresOnly() {
+        #expect(NativeWorkspaceError.isOfflineError(URLError(.notConnectedToInternet)))
+        #expect(NativeWorkspaceError.isOfflineError(URLError(.networkConnectionLost)))
+        #expect(NativeWorkspaceError.isOfflineError(URLError(.cannotConnectToHost)))
+        #expect(!NativeWorkspaceError.isOfflineError(URLError(.cancelled)))
+        #expect(!NativeWorkspaceError.isOfflineError(NativeWorkspaceError.bootstrap(500, "boom")))
+    }
+
     @Test func workWorkspacePreservesTheClusterAndRestrictsTheDocument() {
         let policy = NativeWorkspacePolicy(baseURL: base)
         let cluster = "00000000000000000000000000000001"
@@ -132,6 +177,20 @@ struct NativeWorkspaceTests {
             ])
         #expect(parts.percentEncodedQuery?.contains("%2B") == true)
         #expect(policy.isWorkspaceEntry(url, surface: surface))
+    }
+
+    @Test func workWorkspaceKeepsTheFinanceDomain() {
+        let policy = NativeWorkspacePolicy(baseURL: base)
+        let cases: [(NativeWorkspaceSurface, String)] = [
+            (.work(cluster: "group-a", domain: .finance), "&cluster=group-a&domain=finance"),
+            (.work(cluster: nil, domain: .finance), "&domain=finance"),
+            (.work(cluster: nil), ""),
+        ]
+        for (surface, query) in cases {
+            let url = policy.workspaceURL(surface)
+            #expect(url.absoluteString == "https://example.invalid/work?nativeWorkspace=work\(query)")
+            #expect(policy.isWorkspaceEntry(url, surface: surface))
+        }
     }
 
     @Test func recordsWorkspaceHostsOnlyTheProductListAndRecords() throws {

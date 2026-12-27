@@ -1,4 +1,5 @@
 import { browserCommandStatus } from "@cubby/schemas/browser-repair";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -54,7 +55,9 @@ const today = householdDaySql(sql`(now() AT TIME ZONE 'UTC')`);
 /** Each purchase with a lost Run. Cubby tries it again twice, `due` at the next
  * poll and then on a later day. After that, or once its member started one that
  * was not lost, it is `over`. Only a browser those Runs named may try. */
-export const lostRepairs = sql`(SELECT r.input->>'purchaseId' AS "purchaseId",
+const lostRepairsSql = (
+  purchaseId?: PurchaseId,
+) => sql`(SELECT r.input->>'purchaseId' AS "purchaseId",
     count(*) FILTER (WHERE r.lost)::int AS runs,
     count(*) FILTER (WHERE r.lost) = 1
       OR NOT bool_or(r.lost AND ${householdDaySql(sql`r."endedAt"`)} = ${today}) AS due,
@@ -67,12 +70,18 @@ export const lostRepairs = sql`(SELECT r.input->>'purchaseId' AS "purchaseId",
     (array_agg(r.lost ORDER BY r."createdAt" DESC, r.id DESC))[1] AS waits,
     (array_agg(r."ledgerPartyId" ORDER BY r."createdAt" DESC, r.id DESC))[1] AS member
   FROM (SELECT r.*, ${lost} AS lost FROM ${run} r
-    WHERE r.purpose = ${runPurpose.enum.purchase_repair} AND ${notDeleted("r")}) r
+    WHERE r.purpose = ${runPurpose.enum.purchase_repair} AND ${notDeleted("r")}
+      ${purchaseId ? sql`AND r.input->>'purchaseId' = ${purchaseId} OFFSET 0` : sql``}) r
   GROUP BY 1 HAVING bool_or(r.lost))`;
 
+export const lostRepairs = lostRepairsSql();
+
 /** The purchases whose last repair was lost, and what its member is told: when
- * Cubby tries again, or that it will not. */
-export const waitingForChrome = sql`(SELECT ${outer(purchase.id)}, tried."lastRun",
+ * Cubby tries again, or that it will not. Pass a purchase id to evaluate only
+ * that purchase's repair Runs while keeping the household sample counts. */
+export const waitingForChromeFor = (
+  purchaseId?: PurchaseId,
+) => sql`(SELECT ${outer(purchase.id)}, tried."lastRun",
     CASE WHEN NOT tried.over AND sample.total < ${TOTAL_LIMIT}
       AND ${unattendedSwitchHint(sql`tried.member`)} AND (${paid} OR tried.confirmed)
       AND (tried.found OR ${outer(purchase.orderId)} IS NOT NULL)
@@ -86,9 +95,12 @@ export const waitingForChrome = sql`(SELECT ${outer(purchase.id)}, tried."lastRu
       || 'To go sooner, open Chrome and choose Reconcile now on this purchase. '
     ELSE 'Chrome was away. No items were saved, and Cubby will not try again by itself. Open Chrome, then choose Reconcile now on this purchase. '
     END AS reason
-  FROM ${lostRepairs} tried
+  FROM ${lostRepairsSql(purchaseId)} tried
   JOIN ${purchase} ON ${outer(purchase.id)}::text = tried."purchaseId"
+    ${purchaseId ? sql`AND ${outer(purchase.id)} = ${purchaseId}::uuid` : sql``}
   CROSS JOIN (SELECT count(*) AS total,
       count(*) FILTER (WHERE ${householdDaySql(run.createdAt)} = ${today}) AS today
     FROM ${run} WHERE ${sampleRuns}) sample
   WHERE tried.waits AND NOT ${purchaseListsItemsSql("Purchase")})`;
+
+export const waitingForChrome = waitingForChromeFor();

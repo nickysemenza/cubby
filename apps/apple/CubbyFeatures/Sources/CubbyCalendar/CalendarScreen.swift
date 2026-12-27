@@ -139,6 +139,7 @@ private struct CalendarContent: View {
             } else {
                 CalendarHeader(
                     model: model, periods: periods, isRegular: isRegular,
+                    isPlanSection: host == .section,
                     showsCardToggle: usesCard, isCardShown: detail != nil,
                     onPeriod: { show(period: $0) }, onToggleCard: toggleCard
                 )
@@ -167,7 +168,11 @@ private struct CalendarContent: View {
             .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cardAlignment)
         }
         .background(CubbyTokens.canvas)
-        .navigationTitle(usesBarHeader ? CalendarStyle.title(model.range, period: model.period) : "Calendar")
+        .navigationTitle(
+            usesBarHeader
+                ? CalendarStyle.title(model.range, period: model.period)
+                : host == .section ? SidebarManifest.Root.plan.label : "Calendar"
+        )
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -198,9 +203,13 @@ private struct CalendarContent: View {
             apply(request)
         }
         .onChange(of: isRegular) { _, regular in
-            // Periods a phone does not offer fall back to the nearest it does.
+            // Periods a phone does not offer fall back to the nearest it does, preserving the
+            // selected day and any open record across iPad resizing.
             if !regular, !periods.contains(model.period) {
                 model.show(period: model.period.months == nil && model.period != .year ? .week : .month)
+            }
+            if !regular, !detailPath.isEmpty {
+                detent = .large
             }
         }
         .onAppear { gridFocused = true }
@@ -314,7 +323,9 @@ private struct CalendarContent: View {
         Binding(
             get: { !usesCard && detail != nil },
             set: { presented in
-                if !presented {
+                // Only clear selection when the user dismisses the sheet in compact width; when
+                // an iPad widens to regular, `usesCard` takes over with the same day and record.
+                if !presented, !usesCard {
                     detail = nil
                     detailPath = []
                 }
@@ -463,40 +474,84 @@ private struct CalendarContent: View {
     }
 }
 
-/// Title, totals, ‹ Today ›, the period control and the kinds filter.
+/// Title, totals, ‹ Today ›, the period control, Plan destinations and the kinds filter.
 private struct CalendarHeader: View {
     @Bindable var model: CalendarModel
     let periods: [CalendarViewPeriod]
     let isRegular: Bool
+    let isPlanSection: Bool
     let showsCardToggle: Bool
     let isCardShown: Bool
     let onPeriod: (CalendarViewPeriod) -> Void
     let onToggleCard: () -> Void
+    @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: CubbyTokens.Space.md) {
-                titleBlock
-                Spacer(minLength: CubbyTokens.Space.sm)
-                stepper
-                periodPicker.fixedSize()
-                tools
-            }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                HStack(spacing: CubbyTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            #if os(iOS)
+                if isPlanSection, !isRegular {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Text(SidebarManifest.Root.plan.label)
+                            .font(.cubbyHeadline)
+                            .foregroundStyle(CubbyTokens.foreground)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: CubbyTokens.Space.xs)
+                        globalControls
+                    }
+                }
+            #endif
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: CubbyTokens.Space.md) {
                     titleBlock
                     Spacer(minLength: CubbyTokens.Space.sm)
+                    stepper
+                    periodPicker.fixedSize()
                     tools
                 }
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    periodPicker
-                    stepper
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        titleBlock
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        tools
+                    }
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        periodPicker
+                        stepper
+                    }
                 }
             }
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
     }
+
+    #if os(iOS)
+        @ViewBuilder
+        private var globalControls: some View {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Button {
+                    appModel.navigator.openSearch()
+                } label: {
+                    Label("Search", icon: .search)
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("global.search")
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+                GlobalCreateMenu()
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+                Button {
+                    appModel.navigator.openCamera(mode: nil)
+                } label: {
+                    Label("Capture", icon: .camera)
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityHint("Opens the camera to scan, count, or photograph")
+                .accessibilityIdentifier("capture.toolbar")
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+            }
+        }
+    #endif
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -533,6 +588,14 @@ private struct CalendarHeader: View {
     @ViewBuilder
     private var tools: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
+            #if os(iOS)
+                if isPlanSection, isRegular {
+                    globalControls
+                }
+                if isPlanSection {
+                    PlanDestinationsMenu()
+                }
+            #endif
             if model.lockedKinds == nil { CalendarFilterMenu(model: model) }
             if model.supportsGoogleCalendars {
                 GoogleCalendarsMenu(model: model, showsYearLayout: isRegular && model.period == .year)
@@ -550,6 +613,43 @@ private struct CalendarHeader: View {
         }
     }
 }
+
+#if os(iOS)
+    /// Keeps Garden year and the rest of Plan's shared manifest destinations (Meals, Outings,
+    /// Projects, Tasks, What can I make?, Shopping list) directly reachable from Plan's
+    /// calendar. On Mac the sidebar nests them under Plan.
+    private struct PlanDestinationsMenu: View {
+        @Environment(AppModel.self) private var appModel
+
+        private var destinations: [SidebarManifest.Destination] {
+            SidebarManifest.destinations(in: .plan).filter { $0.id != .calendar }
+        }
+
+        var body: some View {
+            Menu {
+                ForEach(destinations) { destination in
+                    if let entity = destination.entity, destination.nativeDestination != nil {
+                        Button(destination.label, systemImage: EntityCatalog[entity].icon.systemName) {
+                            appModel.navigator.openEntityList(entity)
+                        }
+                    } else {
+                        OpenOnWebButton(
+                            target: destination.webTarget,
+                            label: "Open \(destination.label) on web"
+                        )
+                    }
+                }
+            } label: {
+                Label("Plan", icon: .garden)
+            }
+            .labelStyle(.iconOnly)
+            .help("Garden year and Plan views")
+            .accessibilityLabel("Garden year and Plan views")
+            .accessibilityIdentifier("plan.destinations")
+            .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+        }
+    }
+#endif
 
 /// ‹ Today ›: steps by the period.
 private struct CalendarStepper: View {

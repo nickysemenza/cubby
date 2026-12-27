@@ -295,10 +295,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     );
     expect(reconcileAction).toBeDefined();
 
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: card!.id,
-      actionId: reconcileAction!.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: card!.id,
+        actionId: reconcileAction!.id,
+      },
+      { memberPartyId: card!.memberPartyId },
+    );
 
     // Both Vendors remain live and separate; allocation carries confirmsMerchant: false.
     const liveVendors = await db
@@ -540,10 +545,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       (a) => a.kind === "keep_distinct" && a.label === "Keep all distinct",
     )!;
     await expect(
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card!.id,
-        actionId: keepDistinctAction.id,
-      }),
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card!.id,
+          actionId: keepDistinctAction.id,
+        },
+        { memberPartyId: card!.memberPartyId },
+      ),
     ).rejects.toThrow(/duplicate-settlement candidates changed/u);
 
     // Answering the refreshed card with "Keep all distinct" persists DecisionCurrentState and survives replay.
@@ -563,10 +573,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const refreshedDistinct = refreshedCard!.actions.find(
       (a) => a.kind === "keep_distinct" && a.label === "Keep all distinct",
     )!;
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: refreshedCard!.id,
-      actionId: refreshedDistinct.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: refreshedCard!.id,
+        actionId: refreshedDistinct.id,
+      },
+      { memberPartyId: refreshedCard!.memberPartyId },
+    );
     expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
   });
 
@@ -785,10 +800,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const multiReconcile = card!.actions.find(
       (action) => action.kind === "merge_same",
     )!;
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: card!.id,
-      actionId: multiReconcile.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: card!.id,
+        actionId: multiReconcile.id,
+      },
+      { memberPartyId: card!.memberPartyId },
+    );
 
     // Order is now fully settled ($40 + $25 + $35 = $100) and both lump Purchases are retired.
     const settledAllocs = await db
@@ -1127,10 +1147,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .where(eq(financialTransactionAllocation.purchaseId, legB.id));
 
     await expect(
-      answerNeedsYouQuestion(ctx.db, ctx.actor, {
-        questionId: card!.id,
-        actionId: reconcileAction.id,
-      }),
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: card!.id,
+          actionId: reconcileAction.id,
+        },
+        { memberPartyId: card!.memberPartyId },
+      ),
     ).rejects.toThrow(/duplicate-settlement candidates changed/u);
 
     // Order must remain untouched with 0 allocations.
@@ -1458,10 +1483,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
         a.kind === "keep_distinct" && a.label.includes(plusOneLump.shortcode),
     );
     expect(perGroupDistinct).toBeDefined();
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: orderCard!.id,
-      actionId: perGroupDistinct!.id,
-    });
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: orderCard!.id,
+        actionId: perGroupDistinct!.id,
+      },
+      { memberPartyId: member.id },
+    );
 
     const afterPerGroup = await readNeedsYouQuestions(ctx.db, {
       memberPartyId: member.id,
@@ -1485,10 +1515,15 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const receiptAction = remainingCard!.actions.find(
       (a) => a.kind === "upload_evidence",
     )!;
-    const receiptResult = await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: remainingCard!.id,
-      actionId: receiptAction.id,
-    });
+    const receiptResult = await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: remainingCard!.id,
+        actionId: receiptAction.id,
+      },
+      { memberPartyId: member.id },
+    );
     expect(receiptResult.notice).toMatch(/Created task TSK-/u);
     const createdTasks = await db.select().from(task).where(notDeleted(task));
     expect(

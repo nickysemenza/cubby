@@ -37,7 +37,7 @@ import {
 import * as externalFetch from "~/server/external-fetch";
 
 import { structuredModelInput } from "./model-ask-spec";
-import { retainModelMedia } from "./model-media";
+import { retainModelMedia, withResolvedImage } from "./model-media";
 import {
   RECIPE_FLOW_PRIMARY_FEATURE,
   LOCATION_DESCRIPTION_FEATURE,
@@ -279,6 +279,51 @@ it("reads and checks each image once across its hashes and tiers", async () => {
     expect(calls).toHaveLength(2);
     expect(fetch).toHaveBeenCalledOnce();
     expect(inspect).toHaveBeenCalledOnce();
+  } finally {
+    fetch.mockRestore();
+    inspect.mockRestore();
+  }
+});
+
+it("keys an image its caller already read as the same bytes downloaded, without a fetch", async () => {
+  const fetch = vi
+    .spyOn(externalFetch, "fetchExternalResponse")
+    .mockImplementation(async () => new Response(syntheticPng));
+  const inspect = vi.spyOn(imageIntegrity, "inspectImageFile");
+  const imageRequest = (): AiChatRequest => ({
+    systemPrompts: ["frame"],
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            source: { type: "url", value: "https://example.com/shelf.png" },
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const downloaded = await identifyMedia(imageRequest());
+    fetch.mockClear();
+    inspect.mockClear();
+    const resolved = withResolvedImage(imageRequest(), {
+      content: {
+        type: "image",
+        data: syntheticPng.toString("base64"),
+        mimeType: "image/png",
+      },
+      sha256: "unused-by-the-cache-key",
+    });
+    // The request still names its stored URL.
+    expect(resolved).toEqual(imageRequest());
+    expect(await identifyMedia(resolved)).toEqual(downloaded);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(() => withResolvedImage(request, fromPartial({}))).toThrow(
+      "exactly one image",
+    );
   } finally {
     fetch.mockRestore();
     inspect.mockRestore();

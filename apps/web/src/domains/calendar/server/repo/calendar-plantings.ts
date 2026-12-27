@@ -32,6 +32,7 @@ import { location, plant, planting } from "~/server/db/schema";
  * `mapPlantingItems`'s per-milestone emission. */
 const MILESTONE_COLUMNS = {
   sowed: planting.sowedOn,
+  planned_transplant: planting.plannedTransplantOn,
   transplanted: planting.transplantedOn,
   finished: planting.finishedOn,
 } as const satisfies Record<CalendarPlantingMilestone, AnyColumn>;
@@ -84,6 +85,7 @@ export const loadCalendarPlantings = async (
       locationName: location.name,
       plannedWindow: planting.plannedWindow,
       sowedOn: planting.sowedOn,
+      plannedTransplantOn: planting.plannedTransplantOn,
       transplantedOn: planting.transplantedOn,
       finishedOn: planting.finishedOn,
     })
@@ -156,6 +158,7 @@ export const loadTimelinePlantings = async (
       locationName: location.name,
       plannedWindow: planting.plannedWindow,
       sowedOn: planting.sowedOn,
+      plannedTransplantOn: planting.plannedTransplantOn,
       transplantedOn: planting.transplantedOn,
       finishedOn: planting.finishedOn,
     })
@@ -186,6 +189,7 @@ export const loadTimelinePlantings = async (
       row.sowedOn === null && row.finishedOn === null
         ? null
         : { start: row.sowedOn, end: row.finishedOn },
+    plannedTransplantOn: row.plannedTransplantOn,
     transplantedOn: row.transplantedOn,
   }));
 };
@@ -202,22 +206,25 @@ export interface CalendarPlantingRow {
   locationName: string | null;
   plannedWindow: string | null;
   sowedOn: string | null;
+  plannedTransplantOn?: string | null;
   transplantedOn: string | null;
   finishedOn: string | null;
 }
 
 const MILESTONE_DATE = {
   sowed: "sowedOn",
+  planned_transplant: "plannedTransplantOn",
   transplanted: "transplantedOn",
   finished: "finishedOn",
 } satisfies Record<CalendarPlantingMilestone, keyof CalendarPlantingRow>;
 
 /**
  * One `CalendarItem` per populated, in-range milestone — a planting sowed and
- * transplanted within the same queried range emits two items. Re-checks each
- * milestone against `input`'s range independently of how the row was
- * fetched, so a milestone outside the range (even on an in-range row) is
- * skipped rather than emitted.
+ * transplanted within the same queried range emits two items. An open
+ * `plannedTransplantOn` date emits as a dated commitment until `transplantedOn`
+ * is recorded. Re-checks each milestone against `input`'s range independently
+ * of how the row was fetched, so a milestone outside the range (even on an
+ * in-range row) is skipped rather than emitted.
  */
 export const mapPlantingItems = (
   rows: readonly CalendarPlantingRow[],
@@ -225,6 +232,9 @@ export const mapPlantingItems = (
 ): CalendarItem[] =>
   rows.flatMap((row) =>
     MILESTONES.flatMap((milestone) => {
+      if (milestone === "planned_transplant" && row.transplantedOn) {
+        return [];
+      }
       const date = row[MILESTONE_DATE[milestone]];
       if (!date || date < input.startDate || date >= input.endDateExclusive) {
         return [];

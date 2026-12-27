@@ -16,6 +16,10 @@ import { type ReactNode } from "react";
 import { z } from "zod";
 
 import { EntityFilterLink } from "~/entity/components/entity-ref-link";
+import {
+  allowGroupOnlyReferenceField,
+  isInlineEditableListField,
+} from "~/entity/editing/field-edit-policy";
 import { referenceScopeFor } from "~/entity/editing/reference-scope";
 import {
   fieldQualityChecks,
@@ -721,16 +725,6 @@ type EditableField = Pick<
   control: NonNullable<DisplayField["control"]>;
 };
 
-const editableControlKinds = new Set([
-  "text",
-  "textarea",
-  "number",
-  "date",
-  "dateRange",
-  "select",
-  "checkbox",
-]);
-
 function isMoneyField(
   field: Pick<DisplayField, "display" | "control">,
 ): boolean {
@@ -1014,9 +1008,7 @@ export function editableFieldOverrides<TRecord extends { id: string }, TResult>(
         isReferencePickerEntity(field.reference.entity)
       ) {
         const target = field.reference.entity;
-        const allowGroupOnly =
-          (entity === "productCategory" || entity === "spendingCategory") &&
-          key === "parentId";
+        const allowGroupOnly = allowGroupOnlyReferenceField(entity, key);
         const item = readReferenceField(record, field)?.items[0];
         const value = item ? { id: item.id, name: item.name ?? item.id } : null;
         return [
@@ -1142,8 +1134,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
   const { only, skipSpecialized, onSaveField } = options;
   const { summary } = entityMetadata(queryClient, entity);
   const titleField = summary.titleField;
-  const updateFields: readonly string[] = entityMetadata(queryClient, entity)
-    .fields.update;
   const listFields = orderedListFields(queryClient, entity);
   // Two-line rows draw these under the title, so their columns step aside.
   const secondLineFields = new Set(
@@ -1160,7 +1150,6 @@ export function createEntityDisplayColumns<TRecord extends object>(
             throw new Error(`${entity}.${id} is not a list column`);
           return [field];
         });
-  // oxlint-disable-next-line complexity -- one exhaustive manifest control dispatcher preserves column metadata and clipboard ownership together.
   return createCubbyColumnCollection<TRecord>((addColumn) => {
     const usedOverrides = new Set<string>();
     for (const field of selected) {
@@ -1276,7 +1265,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
       if (field.kind === "dateRange") {
         const valueOf = (row: TRecord) => readDateRange(row, field);
         const save =
-          onSaveField && updateFields.includes(field.key)
+          onSaveField && isInlineEditableListField(queryClient, entity, field)
             ? (row: TRecord, value: CalendarDateRange | null) =>
                 onSaveField(row, field.key, value)
             : undefined;
@@ -1402,20 +1391,15 @@ export function createEntityDisplayColumns<TRecord extends object>(
         onSaveField?.(row, field.key, value) ?? Promise.resolve();
       const referenceEditable =
         field.reference !== null &&
-        !field.reference.multiple &&
-        field.readKey !== null &&
         onSaveField !== undefined &&
-        updateFields.includes(field.key) &&
-        isReferencePickerEntity(field.reference.entity);
+        isInlineEditableListField(queryClient, entity, field);
       if (
         referenceEditable &&
         field.reference !== null &&
         isReferencePickerEntity(field.reference.entity)
       ) {
         const referenceEntity = field.reference.entity;
-        const allowGroupOnly =
-          (entity === "productCategory" || entity === "spendingCategory") &&
-          field.key === "parentId";
+        const allowGroupOnly = allowGroupOnlyReferenceField(entity, field.key);
         const getItem = (row: TRecord) => {
           const [item] = readReferenceField(row, field)?.items ?? [];
           return item ? { id: item.id, name: item.name ?? item.id } : null;
@@ -1553,8 +1537,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
       if (
         onSaveField !== undefined &&
         control !== null &&
-        updateFields.includes(field.key) &&
-        editableControlKinds.has(control.kind)
+        isInlineEditableListField(queryClient, entity, field)
       ) {
         const editableField = { ...field, control };
         const read = (row: TRecord): EditableFieldValue => {

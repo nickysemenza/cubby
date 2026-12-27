@@ -29,6 +29,7 @@ import type {
 } from "~/server/machinery/cron-gate/rpc";
 import {
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
+  LIVE_SCHEDULED_JOB_KEYS,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
   type ScheduledJobDescriptor,
 } from "~/server/machinery/schedule-descriptors";
@@ -529,7 +530,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     return latest ? runProgress(latest) : null;
   };
 
-  const live = new Set(LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key));
+  const live = new Set<string>(LIVE_SCHEDULED_JOB_KEYS);
   // An admission whose delivery never reported back no longer holds Run now.
   const staleRunning = (projected: JobProjection) =>
     projected.lastStartedAt !== null &&

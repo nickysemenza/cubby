@@ -18,6 +18,7 @@
 //! - [`availability`] — ingredient pantry availability evaluation
 //! - [`display_format`] — currency, bare-number, and compact nutrition cell text shared with native
 //! - [`isbn`] — ISBN-10/ISBN-13 validation and GTIN-14 normalization
+//! - [`portion_plan`] — dividing a cooked batch between diners, shared with native
 //! - [`title_size`] — product title unit-size extraction
 //!
 //! Heavy Worker-only codecs and HTML parsers live in sibling crates
@@ -51,6 +52,7 @@ mod food_mappings;
 mod isbn;
 mod needs;
 mod parse;
+mod portion_plan;
 mod quantity;
 mod recipe_portion;
 mod reconcile;
@@ -69,6 +71,7 @@ pub use food_mappings::*;
 pub use isbn::*;
 pub use needs::*;
 pub use parse::*;
+pub use portion_plan::*;
 pub use recipe_portion::*;
 pub use scaling::*;
 pub use servings::*;

@@ -13,8 +13,8 @@ import SwiftUI
 /// View › Refresh ⌘R; Edit › Find ⌘F (the visible list's filter, else global Search) and Search
 /// Everything ⌥⌘F; Edit › Edit Record ⌘E and Delete Record… ⌘⌫ (confirmed) for the open record;
 /// an Actions menu of that record's placed verbs, unavailable ones dimmed with the server's
-/// reason; and a Go menu numbering the sidebar's sections under the sidebar's names. Settings…
-/// (⌘,) is the `Settings` scene's own app-menu item, not a command here. On iOS: ⌘1…⌘N select the
+/// reason; and a Go menu numbering the sidebar's roots, with a submenu of each root's links.
+/// Settings… (⌘,) is the `Settings` scene's own app-menu item, not a command here. On iOS: ⌘1…⌘N select the
 /// tabs, ⌘F jumps to Search, and ⌘0 opens Dev, which is off the tab bar there.
 ///
 /// `Commands` runs outside any window's view hierarchy, so it cannot read `@Environment(AppModel
@@ -69,11 +69,31 @@ struct CubbyCommands: Commands {
             }
             CommandMenu("Actions") { recordActionCommands }
             CommandMenu("Go") {
-                ForEach(Array(AppSection.tabs.enumerated()), id: \.element) { index, section in
-                    Button(Self.sidebarTitle(section)) {
-                        AppModel.active?.navigator.section = section
+                ForEach(Array(SidebarManifest.Root.allCases.enumerated()), id: \.element) { index, root in
+                    Button(root.label) {
+                        AppModel.active?.navigator.macDestination = .section(root.section)
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
+                Divider()
+                // Every root's links, whichever is open, so menu positions never move. The
+                // sidebar's arrow keys skip web links; this is their keyboard path.
+                ForEach(SidebarManifest.Root.allCases) { root in
+                    if !root.links.isEmpty {
+                        Menu("More in \(root.label)") {
+                            ForEach(root.links) { goButton($0) }
+                        }
+                    }
+                }
+                Divider()
+                ForEach([AppSection.capture, .photos, .search, .graph]) { section in
+                    Button(section.title) {
+                        if section == .search {
+                            openSearch()
+                        } else {
+                            AppModel.active?.navigator.macDestination = .section(section)
+                        }
+                    }
                 }
                 Divider()
                 devButton
@@ -93,19 +113,21 @@ struct CubbyCommands: Commands {
                 refreshButton
                 Button("Search") { openSearch() }
                     .keyboardShortcut("f", modifiers: .command)
+                Button("New Task") {
+                    AppModel.active?.navigator.creatingRecord = .taskDueToday()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                Button("Photos") {
+                    AppModel.active?.navigator.open(.photos)
+                }
+                .keyboardShortcut("p", modifiers: [.shift, .command])
+                Button("Capture") {
+                    AppModel.active?.navigator.openCamera(mode: nil)
+                }
                 devButton
             }
         #endif
     }
-
-    #if os(macOS)
-        /// The sidebar's own name for a section (the shared manifest's label), so the Go menu
-        /// never calls a row something the sidebar does not; native-only sections keep theirs.
-        private static func sidebarTitle(_ section: AppSection) -> String {
-            SidebarManifest.sections.lazy.flatMap(\.destinations)
-                .first { $0.nativeDestination == .section(section) }?.label ?? section.title
-        }
-    #endif
 
     private var refreshButton: some View {
         Button("Refresh") { refresh?.run() }
@@ -121,12 +143,24 @@ struct CubbyCommands: Commands {
     }
 
     private func openSearch() {
-        guard let model = AppModel.active else { return }
-        model.navigator.section = .search
-        model.navigator.focusSearchRequest += 1
+        AppModel.active?.navigator.openSearch()
     }
 
     #if os(macOS)
+        private func goButton(_ destination: SidebarManifest.Destination) -> some View {
+            Button(
+                destination.nativeDestination == nil
+                    ? "Open \(destination.label) on Web" : destination.label
+            ) {
+                guard let model = AppModel.active else { return }
+                if let native = destination.nativeDestination {
+                    model.navigator.macDestination = native
+                } else {
+                    NSWorkspace.shared.open(model.webHandoff.url(destination.webTarget))
+                }
+            }
+        }
+
         private var focusedURL: URL? {
             guard let target = scene?.target, let model = AppModel.active else { return nil }
             return model.webHandoff.url(target.webTarget)

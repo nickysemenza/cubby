@@ -1,70 +1,40 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
-import * as React from "react";
+import type { ReactNode } from "react";
 
 import { useVirtualKeyboard } from "~/lib/hooks/use-virtual-keyboard";
-import { useNavAuthed } from "~/lib/use-nav-authed";
-import type { Icon } from "~/ui/icon";
-import { MoreIcon } from "~/ui/icons/more.gen";
 import { SignInIcon } from "~/ui/icons/sign-in.gen";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Row } from "~/ui/surfaces/row";
 
 import { resolveMobileRoute } from "./mobile-route-descriptor";
 import {
-  bottomNavItems,
-  publicNavItems,
+  type NavItem,
   navIconClass,
-  useActiveTo,
+  navRoots,
+  publicNavItems,
 } from "./nav-items";
-import { WorkspaceNavigator } from "./workspace-navigator";
+import { WorkTabStatus } from "./work-nav-status";
 
-type BottomNavItemProps = {
-  icon?: Icon;
-  iconClassName?: string;
-  label: string;
-  active?: boolean;
-  /**
-   * Element to render. Defaults to `Link` (the common nav-link case). Pass
-   * `as="button"` for the handler-driven trigger (e.g. the "More" sheet).
-   */
-  as?: React.ElementType;
-  className?: string;
-  to?: string;
-  params?: Readonly<Record<string, string>>;
-  type?: "button" | "submit" | "reset";
-  onClick?: React.MouseEventHandler<HTMLElement>;
-  "aria-label"?: string;
-};
-
-interface LinkPreloadProps {
-  preload?: "intent";
-  preloadDelay?: number;
-}
-
-/**
- * The shared bottom-nav tab shape (icon over label, 48px touch target). Renders
- * a `Link` by default; `as="button"` covers the handler/trigger case. Extra
- * props (`to`/`search`/`params`/`aria-*`, or trigger props injected by a base-ui
- * `render` slot) forward straight to the rendered element.
- */
+/** A phone tab: icon over label, at least 48px each way. */
 function BottomNavItem({
-  icon: Icon,
-  iconClassName,
-  label,
+  item,
+  params,
   active = false,
-  as: Comp = Link,
-  className,
-  ...rest
-}: BottomNavItemProps) {
-  const linkPreloadProps: LinkPreloadProps = {};
-  if (Comp === Link) {
-    linkPreloadProps.preload = "intent";
-    linkPreloadProps.preloadDelay = 0;
-  }
-
+  badge,
+}: {
+  item: NavItem;
+  params?: Readonly<Record<string, string>>;
+  active?: boolean;
+  badge?: ReactNode;
+}) {
+  const Icon = item.icon;
   return (
-    <Comp
+    <Link
+      to={String(item.to)}
+      {...(params ? { params } : {})}
+      preload="intent"
+      preloadDelay={0}
       className={cn(
         // A quiet Field Guide tab: cobalt identifies the current route;
         // color never substitutes for the visible label or aria-current state.
@@ -72,44 +42,49 @@ function BottomNavItem({
         active
           ? "text-primary before:absolute before:inset-x-2 before:top-0 before:h-0.5 before:bg-primary"
           : "text-muted-foreground hover:text-foreground",
-        className,
       )}
       aria-current={active ? "page" : undefined}
-      {...linkPreloadProps}
-      {...rest}
     >
-      {Icon && (
-        <span
-          className={cn(
-            "inline-flex items-center justify-center rounded-full px-3 py-0.5 transition-colors",
-            active && "bg-action-create-surface",
-          )}
-        >
-          <Icon
-            className={cn("size-5", !active && iconClassName)}
-            weight={active ? "fill" : "regular"}
-            aria-hidden="true"
-          />
-        </span>
+      <span
+        className={cn(
+          "relative inline-flex items-center justify-center rounded-full px-3 py-0.5 transition-colors",
+          active && "bg-action-create-surface",
+        )}
+      >
+        <Icon
+          className={cn("size-5", !active && navIconClass(item))}
+          weight={active ? "fill" : "regular"}
+          aria-hidden="true"
+        />
+      </span>
+      <span className="text-2xs font-medium">{item.label}</span>
+      {badge && (
+        <span className="absolute top-0.5 left-1/2 ml-1.5">{badge}</span>
       )}
-      <span className="text-2xs font-medium">{label}</span>
-    </Comp>
+    </Link>
   );
 }
 
-export function BottomNav() {
-  const activeTo = useActiveTo();
-  const activeTab = useLocation({
-    select: (location) => resolveMobileRoute(location.pathname).tab,
-  });
-  const keyboardOpen = useVirtualKeyboard();
-  const [isOpen, setIsOpen] = React.useState(false);
-  const [moreMounted, setMoreMounted] = React.useState(false);
-  // SSR-accurate auth (see useNavAuthed): the tab bar renders the right state
-  // on the first paint instead of flashing the authed tabs and collapsing.
-  const authed = useNavAuthed();
+const signInItem: NavItem = {
+  to: "/auth/$authView",
+  label: "Sign in",
+  icon: SignInIcon,
+};
 
-  const isMoreActive = activeTab === "more";
+/**
+ * The phone tab bar: the five roots inside the workspace, the public links on
+ * a public page (signed in or not).
+ */
+export function BottomNav({
+  authed,
+  workspace,
+}: {
+  authed: boolean;
+  workspace: boolean;
+}) {
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const keyboardOpen = useVirtualKeyboard();
+  const { root } = resolveMobileRoute(pathname);
 
   return (
     <nav
@@ -119,67 +94,38 @@ export function BottomNav() {
       )}
       aria-label="Main navigation"
     >
-      {authed && (
+      {workspace && (
         <span className="absolute top-1 right-1">
           <BackgroundRefreshStatus />
         </span>
       )}
       <Row align="center" justify="around" className="h-14">
-        {authed ? (
-          <>
-            {bottomNavItems.map((item) => (
-              <BottomNavItem
-                key={item.to}
-                to={item.to}
-                icon={item.icon}
-                iconClassName={navIconClass(item)}
-                label={item.label}
-                active={
-                  (item.to === "/" && activeTab === "today") ||
-                  (item.to === "/inventory" && activeTab === "inventory") ||
-                  (item.to === "/search" && activeTab === "search")
-                }
-              />
-            ))}
-
+        {workspace ? (
+          navRoots.map((item) => (
             <BottomNavItem
-              as="button"
-              type="button"
-              icon={MoreIcon}
-              label="More"
-              active={isMoreActive}
-              aria-label="More options"
-              onClick={() => {
-                setMoreMounted(true);
-                setIsOpen(true);
-              }}
+              key={item.root}
+              item={item}
+              active={item.root === root}
+              badge={item.root === "work" ? <WorkTabStatus /> : undefined}
             />
-            {moreMounted && (
-              <WorkspaceNavigator
-                activeTo={activeTo}
-                open={isOpen}
-                onOpenChange={setIsOpen}
-              />
-            )}
-          </>
+          ))
         ) : (
           <>
             {publicNavItems.map((item) => (
               <BottomNavItem
                 key={item.to}
-                to={item.to}
-                icon={item.icon}
-                iconClassName={navIconClass(item)}
-                label={item.label}
-                active={item.to === activeTo}
+                item={item}
+                active={
+                  pathname === item.to || pathname.startsWith(`${item.to}/`)
+                }
               />
             ))}
-            <BottomNavItem
-              to="/auth/$authView"
-              params={{ authView: "sign-in" }}
-              icon={SignInIcon}
-              label="Sign In"
-            />
+            {!authed && (
+              <BottomNavItem
+                item={signInItem}
+                params={{ authView: "sign-in" }}
+              />
+            )}
           </>
         )}
       </Row>

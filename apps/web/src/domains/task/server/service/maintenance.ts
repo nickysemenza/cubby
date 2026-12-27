@@ -5,6 +5,7 @@ import { rawTaskListItemOut } from "@cubby/schemas/work-raw-read";
 import { z } from "zod";
 
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { resolveMaintenanceScope } from "~/domains/task/maintenance-scope";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { maintenanceHistory } from "~/domains/task/server/repo/maintenance";
 import type { Database } from "~/server/db";
@@ -14,35 +15,33 @@ export async function getMaintenanceHistory(
   db: Database,
   filters: z.infer<typeof taskFiltersSchema>,
 ): Promise<z.infer<typeof maintenanceHistoryOut>> {
+  const resolved = resolveMaintenanceScope(filters);
   const projects = (
     await listAll((pagination) =>
       projectScaffold.read(db, {
-        filters: { search: filters.maintenanceProjectSearch ?? "maintenance" },
+        filters:
+          resolved.mode === "explicit-projects"
+            ? { ids: resolved.explicitProjectIds }
+            : { search: resolved.projectSearch },
         sorts: [{ orderBy: "name", direction: "asc" }],
         pagination,
       }),
     )
   ).data;
-  const projectIds = projects
-    .map((row) =>
-      z.object({ id: projectShortcode, name: z.string() }).parse(row),
-    )
-    .filter((row) =>
-      row.name
-        .toLowerCase()
-        .includes(
-          (filters.maintenanceProjectSearch ?? "maintenance").toLowerCase(),
-        ),
-    )
-    .map((row) => row.id);
+  const parsedProjects = projects.map((row) =>
+    z.object({ id: projectShortcode, name: z.string() }).parse(row),
+  );
+  const projectIds = (
+    resolved.mode === "explicit-projects"
+      ? parsedProjects
+      : parsedProjects.filter((row) =>
+          row.name.toLowerCase().includes(resolved.projectSearch.toLowerCase()),
+        )
+  ).map((row) => row.id);
   const tasks = (
     await listAll((pagination) =>
       taskScaffold.read(db, {
-        filters: {
-          ...filters,
-          maintenanceProjectSearch:
-            filters.maintenanceProjectSearch ?? "maintenance",
-        },
+        filters: resolved.taskFilters,
         pagination,
         sorts: [{ orderBy: "name", direction: "asc" }],
       }),

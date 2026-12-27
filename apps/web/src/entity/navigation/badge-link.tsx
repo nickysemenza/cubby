@@ -6,7 +6,6 @@ import {
   badgeMayBeStale,
   subscribeBadgeFreshness,
 } from "~/lib/read-consistency";
-import { WarningIcon } from "~/ui/icons/warning.gen";
 import {
   Tooltip,
   TooltipContent,
@@ -25,24 +24,6 @@ export function useBadgeMayBeStale(key: QueryKey) {
     subscribeBadgeFreshness,
     () => badgeMayBeStale(cache.get(hash)),
     () => false,
-  );
-}
-
-export function BadgeWarning({
-  label = "May be out of date",
-}: {
-  label?: string;
-}) {
-  return (
-    <>
-      {/* On the current row's primary fill the warning hue loses contrast,
-          so the glyph takes the row's ink; the label still says why. */}
-      <WarningIcon
-        aria-hidden
-        className="size-3.5 shrink-0 text-warning-ink in-[[aria-current=page]]:text-primary-foreground"
-      />
-      <span className="sr-only">{label}</span>
-    </>
   );
 }
 

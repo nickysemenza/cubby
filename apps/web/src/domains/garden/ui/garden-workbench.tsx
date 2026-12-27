@@ -367,6 +367,72 @@ function TimingView({
   );
 }
 
+export function gardenPlanRows({
+  year,
+  crop,
+  location,
+  plantings,
+  plants,
+}: {
+  year: number;
+  crop?: GardenCropKey;
+  location?: string;
+  plantings: readonly AllEntityRecords<"planting">["records"][number][];
+  plants: readonly Pick<
+    AllEntityRecords<"plant">["records"][number],
+    "id" | "gardenGuideKey"
+  >[];
+}): ScheduleRow[] {
+  const keyByPlant = new Map(
+    plants.map((plant) => [plant.id, plant.gardenGuideKey]),
+  );
+  const selected = plantings.filter(
+    (planting) =>
+      (!location || planting.locationId === location) &&
+      (!crop || keyByPlant.get(planting.plantId) === crop),
+  );
+  const recorded = plantingScheduleRows(selected, year);
+  const guideKeys = crop
+    ? [crop]
+    : [
+        ...new Set(
+          selected.flatMap((planting) => {
+            const key = keyByPlant.get(planting.plantId);
+            return key ? [key] : [];
+          }),
+        ),
+      ];
+  // Keep cited growing guides available even in an empty garden with zero plantings.
+  const guide =
+    guideKeys.length > 0
+      ? guideKeys.flatMap((key) => guideScheduleRows(year, key))
+      : crop
+        ? []
+        : guideScheduleRows(year);
+  return [
+    ...(guide.length > 0
+      ? [
+          {
+            id: "section:guide",
+            name: "Cited guide windows",
+            depth: 0,
+            group: true,
+            segments: [],
+          } satisfies ScheduleRow,
+          ...guide.map((row) => ({ ...row, depth: row.depth + 1 })),
+        ]
+      : []),
+    {
+      id: "section:recorded",
+      name: "Household plantings by current location",
+      depth: 0,
+      group: true,
+      segments: [],
+    } satisfies ScheduleRow,
+    ...recorded.map((row) => ({ ...row, depth: row.depth + 1 })),
+  ];
+}
+
 function PlanView({
   year,
   crop,
@@ -384,50 +450,17 @@ function PlanView({
   onCropChange: (crop?: GardenCropKey) => void;
   onLocationChange: (location?: string) => void;
 }) {
-  const rows = useMemo(() => {
-    const keyByPlant = new Map(
-      plants.records.map((plant) => [plant.id, plant.gardenGuideKey]),
-    );
-    const selected = plantings.records.filter(
-      (planting) =>
-        (!location || planting.locationId === location) &&
-        (!crop || keyByPlant.get(planting.plantId) === crop),
-    );
-    const recorded = plantingScheduleRows(selected, year);
-    const guideKeys = crop
-      ? [crop]
-      : [
-          ...new Set(
-            selected.flatMap((planting) => {
-              const key = keyByPlant.get(planting.plantId);
-              return key ? [key] : [];
-            }),
-          ),
-        ];
-    const guide = guideKeys.flatMap((key) => guideScheduleRows(year, key));
-    return [
-      ...(guide.length > 0
-        ? [
-            {
-              id: "section:guide",
-              name: "Cited guide windows",
-              depth: 0,
-              group: true,
-              segments: [],
-            } satisfies ScheduleRow,
-            ...guide.map((row) => ({ ...row, depth: row.depth + 1 })),
-          ]
-        : []),
-      {
-        id: "section:recorded",
-        name: "Household plantings by current location",
-        depth: 0,
-        group: true,
-        segments: [],
-      } satisfies ScheduleRow,
-      ...recorded.map((row) => ({ ...row, depth: row.depth + 1 })),
-    ];
-  }, [crop, location, plantings.records, plants.records, year]);
+  const rows = useMemo(
+    () =>
+      gardenPlanRows({
+        year,
+        crop,
+        location,
+        plantings: plantings.records,
+        plants: plants.records,
+      }),
+    [crop, location, plantings.records, plants.records, year],
+  );
   const window = useMemo(() => yearWindow(year), [year]);
   const baseScheduleLabel = usePlantingScheduleLabel(rows, plantings.records);
   const scheduleLabel = (row: ScheduleRow) => {

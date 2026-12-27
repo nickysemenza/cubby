@@ -519,9 +519,9 @@ const SPECIMEN_SPECS = {
       },
     ],
     [
-      "sidebar-rail",
-      "Sidebar rail groups",
-      { sourceFiles: ["entity/navigation/sidebar-rail-group.tsx"] },
+      "sidebar-nav",
+      "Sidebar sections",
+      { sourceFiles: ["entity/navigation/sidebar-nav.tsx"] },
     ],
     [
       "list-totals-evidence",

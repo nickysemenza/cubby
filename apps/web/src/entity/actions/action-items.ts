@@ -130,7 +130,7 @@ function verbAction(
  * generated route capabilities, so adding a generic create route cannot be
  * forgotten in this menu.
  */
-export const actionItems: ActionItem[] = [
+const actionItems: ActionItem[] = [
   // `home-quick` is deliberately only the recurring household verbs.
   // Home is an operate surface, not an alternate create menu; new records
   // remain available from their lists, the command palette, and the masthead.

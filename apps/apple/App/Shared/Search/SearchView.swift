@@ -52,6 +52,10 @@ struct SearchContent: View {
     @Bindable var search: SearchModel
     @Environment(AppModel.self) private var model
     @Environment(\.dismissSearch) private var dismissSearch
+    @Environment(\.openURL) private var openURL
+    #if os(macOS)
+        @Environment(\.openSettings) private var openSettings
+    #endif
     #if os(iOS)
         @State private var scanning = false
     #endif
@@ -155,7 +159,11 @@ struct SearchContent: View {
                     resultsGrid(groups, density: presentation)
                 }
             case .empty:
-                ContentUnavailableView.search(text: search.query)
+                if matchingDestinations.isEmpty {
+                    ContentUnavailableView.search(text: search.query)
+                } else {
+                    resultsList([])
+                }
             case .failed(let message):
                 LoadFailureView(title: "Couldn't search Cubby", message: message) { search.retry() }
             }
@@ -218,6 +226,119 @@ struct SearchContent: View {
         }
     }
 
+    private enum DestinationMatch: Identifiable {
+        case manifest(SidebarManifest.Destination)
+        case photos
+        case capture
+        case nutrition
+        case settings
+
+        var id: String {
+            switch self {
+            case .manifest(let destination): "manifest:\(destination.id.rawValue)"
+            case .photos: "native:photos"
+            case .capture: "native:capture"
+            case .nutrition: "native:nutrition"
+            case .settings: "native:settings"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .manifest(let destination): destination.label
+            case .photos: "Photos"
+            case .capture: AppSection.capture.title
+            case .nutrition: "Nutrition diary"
+            case .settings: "Settings"
+            }
+        }
+
+        var icon: CubbyIcon {
+            switch self {
+            case .manifest(let destination):
+                destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .openInBrowser
+            case .photos: .photos
+            case .capture: AppSection.capture.symbol
+            case .nutrition: .food
+            case .settings: .settings
+            }
+        }
+
+        var isWebOnly: Bool {
+            if case .manifest(let destination) = self {
+                return destination.nativeDestination == nil && destination.id != .health
+            }
+            return false
+        }
+    }
+
+    private var matchingDestinations: [DestinationMatch] {
+        let needle = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard search.scope == nil, needle.count >= 2 else { return [] }
+        var matches: [DestinationMatch] = []
+        if "Photos Library Camera Roll".localizedCaseInsensitiveContains(needle) {
+            matches.append(.photos)
+        }
+        if "Capture Camera Scan Barcode Count".localizedCaseInsensitiveContains(needle) {
+            matches.append(.capture)
+        }
+        if "Nutrition Diary Food Log".localizedCaseInsensitiveContains(needle) {
+            matches.append(.nutrition)
+        }
+        if "Settings Preferences Server".localizedCaseInsensitiveContains(needle) {
+            matches.append(.settings)
+        }
+        for section in SidebarManifest.sections {
+            for destination in section.destinations where destination.matchesSearch(needle) {
+                matches.append(.manifest(destination))
+            }
+        }
+        return Array(matches.prefix(8))
+    }
+
+    private func openDestination(_ match: DestinationMatch) {
+        dismissSearch()
+        switch match {
+        case .photos:
+            model.navigator.open(.photos)
+        case .capture:
+            model.navigator.openCamera(mode: nil)
+        case .nutrition:
+            model.navigator.push(.nutrition(day: HouseholdDay.string(for: .now)))
+        case .settings:
+            #if os(iOS)
+                model.navigator.push(.settings)
+            #else
+                openSettings()
+            #endif
+        case .manifest(let destination):
+            if destination.id == .health {
+                #if os(macOS)
+                    model.navigator.macDestination = .section(.browse)
+                #endif
+                model.navigator.push(.healthArchive)
+            } else if let entity = destination.entity, destination.nativeDestination != nil {
+                model.navigator.openEntityList(entity)
+            } else if let native = destination.nativeDestination {
+                switch native {
+                case .section(.today): model.navigator.open(.today)
+                case .section(.activity): model.navigator.openActivity(nil)
+                case .section(.calendar): model.navigator.openCalendar()
+                case .section(.explore): model.navigator.openExplore()
+                case .section(.graph): model.navigator.openGraph()
+                case .section(let section):
+                    model.navigator.showsSearch = false
+                    model.navigator.section = section
+                case .entity(let key):
+                    model.navigator.openEntityList(key)
+                }
+            } else {
+                model.navigator.showsSearch = false
+                openURL(model.webHandoff.url(destination.webTarget))
+            }
+        }
+    }
+
     private func resultsList(_ groups: [SearchModel.ResultGroup]) -> some View {
         List(
             selection: Binding<RecordSelection?>(
@@ -225,6 +346,34 @@ struct SearchContent: View {
                 set: { model.navigator.selectRecord($0, in: .search) }
             )
         ) {
+            if !matchingDestinations.isEmpty {
+                Section("Go to") {
+                    ForEach(matchingDestinations) { match in
+                        Button {
+                            openDestination(match)
+                        } label: {
+                            HStack(spacing: CubbyTokens.Space.sm) {
+                                Image(match.icon)
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                    .cubbyIconSlot()
+                                Text(match.label)
+                                    .foregroundStyle(CubbyTokens.foreground)
+                                Spacer(minLength: CubbyTokens.Space.sm)
+                                if match.isWebOnly {
+                                    Image(.open).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(
+                                maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .recordListRowInsets()
+                        .accessibilityIdentifier("search.destination.\(match.id)")
+                    }
+                }
+            }
             ForEach(groups) { group in
                 Section(group.heading ?? EntityCatalog[group.key].plural) {
                     ForEach(group.entries) { entry in
@@ -313,31 +462,10 @@ struct SearchContent: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Text(label)
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(CubbyTokens.interaction)
-                    .padding(.horizontal, CubbyTokens.Space.sm)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(CubbyTokens.positiveSurface)
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            CubbyTokens.interaction.opacity(0.25),
-                            lineWidth: CubbyTokens.hairlineWidth
-                        )
-                    )
-                Image(expanded ? .chevronDown : .chevronRight)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(
-                        expanded ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary
-                    )
-                    .frame(width: 24)
-            }
-            .frame(minHeight: CubbyTokens.touchTarget)
-            .padding(.leading, CubbyTokens.Space.xs)
-            .contentShape(Rectangle())
+            ProductFamilyIndicator(label: label, expanded: expanded)
+                .frame(minHeight: CubbyTokens.touchTarget)
+                .padding(.leading, CubbyTokens.Space.xs)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(

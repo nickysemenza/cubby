@@ -1,5 +1,7 @@
 import type { ProviderGateStatus } from "@cubby/schemas/provider-gate";
 
+import type { LiveScheduledJobKey } from "~/server/machinery/schedule-descriptors";
+
 export type CronGateProviderKey = string;
 
 export type CronGateAdmission =
@@ -49,20 +51,7 @@ export type CronGateSlotOptions = {
   progress?: CronGateSweepProgressInput;
 };
 
-export type CronGateJobKey =
-  | "mailbox-discovery"
-  | "tracking-link-poll"
-  | "parcel-sync"
-  | "calendar-sync"
-  | "shop-sync"
-  | "oauth-client-prune"
-  | "product-cover-lookup"
-  | "daily-maintenance"
-  | "retention"
-  | "purchase-discovery"
-  | "embedding-sync"
-  | "photo-embedding-sync"
-  | "derived-rebuild";
+export type CronGateJobKey = LiveScheduledJobKey;
 
 export type CronGateJobRecord = {
   jobKey: CronGateJobKey;

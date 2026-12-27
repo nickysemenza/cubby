@@ -1,7 +1,10 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
 import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
 import { runShortcode } from "@cubby/schemas/identifiers";
-import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
+import {
+  runTargetDeviceWorkState,
+  storedPhotoRunInput,
+} from "@cubby/schemas/photo-import-run";
 import {
   runTargetState,
   RUN_TARGET_BUCKET,
@@ -34,6 +37,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { readPhotoRunProgress } from "~/domains/photo-import/server/repo/run/photo-run-progress";
 import { runPauseHold, runWaitSql } from "~/domains/run/server/repo/run-health";
 import { runPageStartedAt } from "~/domains/run/server/repo/run-page";
 import { readRunProgressTargets } from "~/domains/run/server/repo/run-targets";
@@ -277,6 +281,101 @@ function checkpointWorkItems(
   return items;
 }
 
+/**
+ * Where a chosen-processor photo Run stands, in lifecycle order: upload,
+ * descriptions, grouping coverage, then the member's review. Counts are of
+ * roster photos, so a photo named by several proposals counts once.
+ */
+function photoStageItems({
+  lifecycle,
+  images,
+  proposals,
+}: Awaited<ReturnType<typeof readPhotoRunProgress>>) {
+  const total = images.length;
+  const pending = images.filter((entry) => entry.state === "pending").length;
+  const failures = lifecycle.failedImageIds.length;
+  if (lifecycle.openBatchCount > 0)
+    return {
+      phase: "upload_images",
+      label: "Uploading photos",
+      processed: total,
+      total: Math.max(total, lifecycle.plannedImageCount ?? 0),
+      failures: 0,
+    };
+  // A description that is ready, from this Run or an earlier one, or failed.
+  if (
+    lifecycle.phase === "describing" ||
+    (lifecycle.phase === "needs_attention" && failures > 0)
+  )
+    return {
+      phase: "describe_images",
+      label:
+        lifecycle.phase === "describing"
+          ? "Describing photos"
+          : "Photo descriptions need attention",
+      processed: total - (pending - lifecycle.describedImageCount - failures),
+      total,
+      failures,
+    };
+  if (
+    lifecycle.phase === "grouping" ||
+    lifecycle.phase === "ready_for_handoff" ||
+    (lifecycle.phase === "needs_attention" && pending > 0)
+  ) {
+    const proposed = new Set(
+      proposals
+        .filter((group) => group.state !== "discarded")
+        .flatMap((group) =>
+          [...group.images, ...group.skip].map((entry) => entry.imageId),
+        ),
+    );
+    return {
+      phase: "group_images",
+      label: {
+        grouping: "Grouping photos",
+        ready_for_handoff: "Ready for handoff",
+        needs_attention: "Grouping needs attention",
+      }[lifecycle.phase],
+      processed: images.filter(
+        (entry) => entry.state !== "pending" || proposed.has(entry.imageId),
+      ).length,
+      total,
+      failures: 0,
+    };
+  }
+  return {
+    phase: "review_images",
+    label: "Member review",
+    processed: images.filter((entry) =>
+      processedTargetStates.includes(entry.state),
+    ).length,
+    total,
+    failures: 0,
+  };
+}
+
+export function usesPhotoLifecycle(
+  owner: Pick<typeof run.$inferSelect, "input"> & { purpose: string },
+) {
+  return (
+    owner.purpose === runPurpose.enum.photo_inventory &&
+    Boolean(storedPhotoRunInput.safeParse(owner.input).data?.processor)
+  );
+}
+
+/**
+ * A chosen-processor photo Run's current stage; null for other Runs. Its
+ * lifecycle never waits on device analysis, so those reports don't apply.
+ */
+async function readPhotoStage(
+  db: Database,
+  owner: Pick<typeof run.$inferSelect, "input"> & { purpose: string },
+  shortcode: string,
+) {
+  if (!usesPhotoLifecycle(owner)) return null;
+  return photoStageItems(await readPhotoRunProgress(db, shortcode));
+}
+
 /** Step receipts use one calculation in detail snapshots and batched list reads. */
 export function readRunStepWorkProgress(
   steps: RunStepRow[],
@@ -400,6 +499,25 @@ export async function getRunWorkProgress(
     hold,
   );
   if (stepProgress) return stepProgress;
+  const stage = await readPhotoStage(db, owner, shortcode);
+  // Nothing times these stages, so they report counts without a pace or ETA.
+  // Earlier stages count the same roster, so none are kept as completed.
+  if (stage)
+    return {
+      current: readRunWorkPhase(
+        {
+          ...stage,
+          unit: "images",
+          ratePerSecond: null,
+          sampledAt: (owner.endedAt ?? owner.updatedAt).toISOString(),
+          finished: runStatusEnded(status) && !hold,
+        },
+        status,
+        now,
+        hold,
+      ),
+      completed: [],
+    };
   const photos = photoCounts.parse(owner.photos);
   const source = countSourceOf(purpose);
   const missingMailRoster = purpose === "mail_import" && owner.input === null;

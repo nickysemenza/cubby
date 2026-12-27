@@ -1,5 +1,7 @@
 /** A charge meets an order whose mails print a number but no total. One order
  * must stay one Purchase, and a wrong join must be easy to take back for good. */
+import type { EmailPurchaseDecisionValue } from "@cubby/schemas/email-fields";
+import { entitySchema } from "@cubby/schemas/entity";
 import {
   financialBookingInput,
   financialSettlementAllocationInput,
@@ -8,14 +10,17 @@ import {
   parseShortcodeFor,
   type PurchaseId,
   type PurchaseShortcode,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { emailLinkDecisionsForEmailsSql } from "~/domains/email/server/repo/email-decision-sql";
 import {
   publishEmailLinkDecision,
   retractAutomaticEmailLinks,
@@ -46,6 +51,8 @@ import { acceptStatementHistory } from "~/domains/transaction-import/server/repo
 import { shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   email,
   entityAttachment,
@@ -84,6 +91,8 @@ import {
   previewFinancialBookingBatch,
 } from "./financial-booking-batch";
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
+import { refusedPurchases } from "./open-order-charge";
+import { mailFitsVendorSql, normalizedOrderIdSql } from "./order-identity-sql";
 import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
 
 const ORDERED = "2026-10-01";
@@ -532,10 +541,15 @@ describe("a charge beside an order without a total", () => {
     question: Awaited<ReturnType<typeof openQuestions>>[number],
     kind: "merge_same" | "keep_distinct",
   ) =>
-    answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: question.id,
-      actionId: question.actions.find((action) => action.kind === kind)!.id,
-    });
+    answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: question.id,
+        actionId: question.actions.find((action) => action.kind === kind)!.id,
+      },
+      { memberPartyId: question.memberPartyId },
+    );
 
   it.each([
     ["the household's card", null, true],
@@ -1895,6 +1909,350 @@ describe("a charge beside an order without a total", () => {
       );
       expect(await w.drain()).toMatchObject({ accepted: 0 });
       expect(await w.charge("ride")).toEqual(before);
+    });
+  });
+
+  describe("refusedPurchases", () => {
+    const seedRefusedMail = async (
+      w: World,
+      opts: {
+        messageId: string;
+        checksum: string;
+        vendorId?: VendorId | null;
+        orderKeys?: string[];
+        rawOrderKeysSql?: ReturnType<typeof sql>;
+        eventOrderId?: string | null;
+        deleted?: boolean;
+        refusedPurchaseIds: readonly PurchaseId[];
+        linkedPurchaseIds?: readonly PurchaseId[];
+        automaticRefusedPurchaseIds?: readonly PurchaseId[];
+      },
+    ) => {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: w.party.id,
+        vendorId: opts.vendorId === undefined ? w.vendor.id : opts.vendorId,
+        messageId: opts.messageId,
+        checksum: opts.checksum,
+        ...(opts.orderKeys !== undefined && { orderKeys: opts.orderKeys }),
+      });
+      const [owner] = await getDb(ctx.db)
+        .select({ id: email.id })
+        .from(email)
+        .where(eq(email.orderMailId, mail.id));
+      if (opts.rawOrderKeysSql) {
+        await getDb(ctx.db).execute(
+          sql`UPDATE "Email" SET "orderKeys" = ${opts.rawOrderKeysSql} WHERE id = ${owner!.id}`,
+        );
+      }
+      const [event] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: mail.id,
+          event: "shipped",
+          orderId: opts.eventOrderId ?? null,
+          sourceKey: `${opts.messageId}-event`,
+          payload: {},
+        })
+        .returning();
+      const decide = (
+        purchaseId: PurchaseId,
+        choice: EmailPurchaseDecisionValue,
+        authority: "automatic" | "member",
+        evidenceChecksum = mail.rawChecksum,
+      ) =>
+        publishEmailLinkDecision(
+          ctx.db,
+          {
+            eventId: event!.id,
+            purchaseId,
+            decision: choice,
+            evidenceChecksum,
+            decidedByUserId: ctx.actor.userId,
+            proposedBy: authority === "member" ? "member" : "agent",
+          },
+          authority,
+        );
+      for (const id of opts.automaticRefusedPurchaseIds ?? [])
+        await decide(id, "distinct", "automatic");
+      for (const id of opts.refusedPurchaseIds)
+        await decide(id, "distinct", "member");
+      for (const id of opts.linkedPurchaseIds ?? [])
+        await decide(id, "linked", "member");
+      if (opts.deleted) {
+        await getDb(ctx.db)
+          .update(email)
+          .set({ deletedAt: new Date("2026-10-05T00:00:00Z") })
+          .where(eq(email.id, owner!.id));
+      }
+      return { mail, owner: owner!, event: event! };
+    };
+
+    it("returns refused purchases across mail-numbered, event-numbered, deleted, null/non-array orderKeys, vendor scoping, and multiple purchases", async () => {
+      const w = await world();
+      const otherVendor = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic rival vendor",
+      });
+
+      const orderMailNum = await w.order("Order #synth-mail-1");
+      const orderEventNum = await w.order("SYNTH-EVENT-2");
+      const orderBoth = await w.order("SYNTH-BOTH-3");
+      const orderDeleted = await w.order("SYNTH-DEL-4");
+      const orderNonArray = await w.order("SYNTH-NONARR-5");
+      const orderOtherVendor = await w.order("SYNTH-OTHER-6");
+      const orderNullId = await w.order(null);
+
+      const refusedA = await w.order(null, { statedTotal: 1100n });
+      const linkedA = await w.order(null, { statedTotal: 1200n });
+      const autoRefusedA = await w.order(null, { statedTotal: 1300n });
+      const refusedB = await w.order(null, { statedTotal: 1500n });
+      const refusedC1 = await w.order(null, { statedTotal: 1600n });
+      const refusedC2 = await w.order(null, { statedTotal: 1700n });
+      const refusedDeleted = await w.order(null, { statedTotal: 1800n });
+      const refusedNonArray = await w.order(null, { statedTotal: 1900n });
+      const refusedNonArrayEvent = await w.order(null, { statedTotal: 2000n });
+      const refusedOtherVendor = await w.order(null, { statedTotal: 2100n });
+
+      // 1. Mail-numbered via orderKeys array (plus linked and automatic ignored)
+      await seedRefusedMail(w, {
+        messageId: "synth-mail-num",
+        checksum: "a".repeat(64),
+        orderKeys: ["SYNTH-MAIL-1", "SYNTH-UNRELATED"],
+        eventOrderId: null,
+        refusedPurchaseIds: [refusedA.id],
+        linkedPurchaseIds: [linkedA.id],
+        automaticRefusedPurchaseIds: [autoRefusedA.id],
+      });
+
+      // 2. Event-numbered (with normalization on event.orderId), empty orderKeys
+      await seedRefusedMail(w, {
+        messageId: "synth-event-num",
+        checksum: "b".repeat(64),
+        orderKeys: [],
+        eventOrderId: "Order #synth-event-2",
+        refusedPurchaseIds: [refusedB.id],
+      });
+
+      // 3. Both mail-numbered and event-numbered (deduped), plus a second null-vendor mail
+      await seedRefusedMail(w, {
+        messageId: "synth-both-1",
+        checksum: "c".repeat(64),
+        orderKeys: ["SYNTH-BOTH-3"],
+        eventOrderId: "SYNTH-BOTH-3",
+        refusedPurchaseIds: [refusedC1.id],
+      });
+      await seedRefusedMail(w, {
+        messageId: "synth-both-null-vendor",
+        checksum: "d".repeat(64),
+        vendorId: null,
+        orderKeys: ["SYNTH-BOTH-3"],
+        eventOrderId: null,
+        refusedPurchaseIds: [refusedC2.id],
+      });
+
+      // 4. Deleted mail matching both orderKeys and event must be excluded
+      await seedRefusedMail(w, {
+        messageId: "synth-deleted",
+        checksum: "e".repeat(64),
+        orderKeys: ["SYNTH-DEL-4"],
+        eventOrderId: "SYNTH-DEL-4",
+        deleted: true,
+        refusedPurchaseIds: [refusedDeleted.id],
+      });
+
+      // 5. SQL NULL and non-array jsonb orderKeys must not match or error; event branch still works
+      const nonArrayPayloads = [
+        ["null-sql", sql`NULL`],
+        ["null-json", sql`'null'::jsonb`],
+        ["object-json", sql`'{"SYNTH-NONARR-5": true}'::jsonb`],
+        ["string-json", sql`'"SYNTH-NONARR-5"'::jsonb`],
+        ["number-json", sql`'123'::jsonb`],
+      ] as const;
+      for (const [
+        index,
+        [label, rawOrderKeysSql],
+      ] of nonArrayPayloads.entries()) {
+        await seedRefusedMail(w, {
+          messageId: `synth-nonarr-${label}`,
+          checksum: String(index + 1).repeat(64),
+          rawOrderKeysSql,
+          eventOrderId: null,
+          refusedPurchaseIds: [refusedNonArray.id],
+        });
+      }
+      await seedRefusedMail(w, {
+        messageId: "synth-nonarr-with-event",
+        checksum: "9".repeat(64),
+        rawOrderKeysSql: sql`'{}'::jsonb`,
+        eventOrderId: "SYNTH-NONARR-5",
+        refusedPurchaseIds: [refusedNonArrayEvent.id],
+      });
+
+      // 6. Another vendor's mail must not match
+      await seedRefusedMail(w, {
+        messageId: "synth-other-vendor",
+        checksum: "f".repeat(64),
+        vendorId: otherVendor.id,
+        orderKeys: ["SYNTH-OTHER-6"],
+        eventOrderId: "SYNTH-OTHER-6",
+        refusedPurchaseIds: [refusedOtherVendor.id],
+      });
+
+      expect(await refusedPurchases(ctx.db, [])).toEqual(new Map());
+
+      const actual = await refusedPurchases(ctx.db, [
+        orderMailNum.id,
+        orderEventNum.id,
+        orderBoth.id,
+        orderDeleted.id,
+        orderNonArray.id,
+        orderOtherVendor.id,
+        orderNullId.id,
+      ]);
+
+      expect(actual).toEqual(
+        new Map([
+          [orderMailNum.id, new Set([refusedA.id])],
+          [orderEventNum.id, new Set([refusedB.id])],
+          [orderBoth.id, new Set([refusedC1.id, refusedC2.id])],
+          [orderNonArray.id, new Set([refusedNonArrayEvent.id])],
+        ]),
+      );
+    });
+
+    it("probes Email_live_orderKeys_gin_idx from wanted keys with far fewer buffers than full Email expansion", async () => {
+      const w = await world();
+      const targetOrder = await w.order("SYNTH-GIN-TARGET-1");
+      const refusedTarget = await w.order(null, { statedTotal: 2500n });
+      await seedRefusedMail(w, {
+        messageId: "synth-gin-target",
+        checksum: "a".repeat(64),
+        orderKeys: ["SYNTH-GIN-TARGET-1"],
+        eventOrderId: null,
+        refusedPurchaseIds: [refusedTarget.id],
+      });
+
+      // Populate live, deleted, and non-array Email rows so Postgres plans realistically.
+      await getDb(ctx.db).execute(sql`
+        WITH series AS (
+          SELECT g, gen_random_uuid() AS id,
+            'EML-SYN' || lpad(g::text, 5, '0') AS shortcode
+          FROM generate_series(1, 2000) g
+        ),
+        ins_entity AS (
+          INSERT INTO "Entity" (id, kind, shortcode)
+          SELECT id, ${entitySchema.enum.email}, shortcode FROM series
+        )
+        INSERT INTO "Email" (
+          id, shortcode, "ledgerPartyId", "mailboxId", "messageId",
+          sender, subject, checksum, status, "orderKeys", "deletedAt"
+        )
+        SELECT
+          id,
+          shortcode,
+          ${w.party.id}::uuid,
+          'synthetic-mailbox',
+          'synth-noise-' || g,
+          'orders@shop.example',
+          'Order ' || g,
+          md5('synth-noise-' || g) || md5('pad-' || g),
+          ${"completed"},
+          CASE
+            WHEN g % 20 = 0 THEN '{}'::jsonb
+            WHEN g % 20 = 1 THEN NULL
+            ELSE jsonb_build_array('SYNTH-NOISE-' || g, 'SYNTH-EXTRA-' || g)
+          END,
+          CASE WHEN g % 15 = 0 THEN now() ELSE NULL END
+        FROM series
+      `);
+      await getDb(ctx.db).execute(
+        sql`ANALYZE "Email", "Purchase", "OrderMailEvent", "OrderMail"`,
+      );
+
+      const orderIds = [targetOrder.id];
+      const newQuery = sql`
+        WITH wanted AS MATERIALIZED (
+          SELECT id, "vendorId", ${normalizedOrderIdSql(sql`"orderId"`)} AS key
+          FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)}) AND "orderId" IS NOT NULL
+        ), matched AS (
+          SELECT wanted.id AS "order", wanted."vendorId", mail.id, mail.checksum, mail."orderMailId"
+          FROM wanted
+          JOIN "Email" mail ON ${notDeleted("mail")}
+            AND jsonb_typeof(mail."orderKeys") = 'array'
+            AND mail."orderKeys" ? wanted.key
+          UNION
+          SELECT wanted.id AS "order", wanted."vendorId", mail.id, mail.checksum, mail."orderMailId"
+          FROM wanted
+          JOIN "OrderMailEvent" event ON ${normalizedOrderIdSql(sql`event."orderId"`)} = wanted.key
+          JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
+            AND ${notDeleted("mail")}
+        ), mails AS MATERIALIZED (
+          SELECT matched."order", matched.id, matched.checksum
+          FROM matched
+          LEFT JOIN "OrderMail" original ON original.id = matched."orderMailId"
+          WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`matched."vendorId"`)}
+        )
+        SELECT DISTINCT mails."order", refused."purchaseId" AS id
+        FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM mails)`)} refused
+        JOIN mails ON mails.id = refused."emailId" AND mails.checksum = refused."evidenceChecksum"
+        WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
+          AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`;
+
+      const legacyQuery = sql`
+        WITH wanted AS MATERIALIZED (
+          SELECT id, "vendorId", ${normalizedOrderIdSql(sql`"orderId"`)} AS key
+          FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)})
+        ), numbered AS (
+          SELECT mail.id, printed.key FROM "Email" mail
+          CROSS JOIN LATERAL jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(mail."orderKeys") = 'array' THEN mail."orderKeys" ELSE '[]' END) printed(key)
+          UNION
+          SELECT mail.id, ${normalizedOrderIdSql(sql`event."orderId"`)} FROM "OrderMailEvent" event
+          JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
+        ), mails AS MATERIALIZED (
+          SELECT wanted.id AS "order", mail.id, mail.checksum
+          FROM wanted JOIN numbered USING (key)
+          JOIN "Email" mail ON mail.id = numbered.id AND ${notDeleted("mail")}
+          LEFT JOIN "OrderMail" original ON original.id = mail."orderMailId"
+          WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`wanted."vendorId"`)}
+        )
+        SELECT DISTINCT mails."order", refused."purchaseId" AS id
+        FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM mails)`)} refused
+        JOIN mails ON mails.id = refused."emailId" AND mails.checksum = refused."evidenceChecksum"
+        WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
+          AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`;
+
+      type PlanNode = {
+        "Node Type": string;
+        "Index Name"?: string;
+        "Shared Hit Blocks"?: number;
+        "Shared Read Blocks"?: number;
+        Plans?: PlanNode[];
+      };
+      const collectIndexes = (node: PlanNode): string[] => [
+        ...(node["Index Name"] ? [node["Index Name"]] : []),
+        ...(node.Plans ?? []).flatMap(collectIndexes),
+      ];
+      const sharedBuffers = (node: PlanNode) =>
+        (node["Shared Hit Blocks"] ?? 0) + (node["Shared Read Blocks"] ?? 0);
+
+      const [{ rows: newExplain }, { rows: legacyExplain }] = await Promise.all(
+        [
+          getDb(ctx.db).execute<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
+            sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${newQuery}`,
+          ),
+          getDb(ctx.db).execute<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
+            sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${legacyQuery}`,
+          ),
+        ],
+      );
+      const newPlan = newExplain[0]!["QUERY PLAN"][0].Plan;
+      const legacyPlan = legacyExplain[0]!["QUERY PLAN"][0].Plan;
+
+      expect(collectIndexes(newPlan)).toContain("Email_live_orderKeys_gin_idx");
+      expect(sharedBuffers(newPlan)).toBeLessThan(sharedBuffers(legacyPlan));
+      expect(await refusedPurchases(ctx.db, orderIds)).toEqual(
+        new Map([[targetOrder.id, new Set([refusedTarget.id])]]),
+      );
     });
   });
 });

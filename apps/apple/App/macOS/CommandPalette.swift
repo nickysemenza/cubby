@@ -10,6 +10,7 @@ import SwiftUI
 struct CommandPalette: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.openWindow) private var openWindow
     @State private var search: SearchModel?
     @State private var query = ""
@@ -17,21 +18,25 @@ struct CommandPalette: View {
     @FocusState private var fieldFocused: Bool
 
     enum Item: Identifiable, Hashable {
-        case go(label: String, symbol: CubbyIcon, destination: SidebarDestination)
+        case go(label: String, aliases: [String], symbol: CubbyIcon, destination: SidebarDestination)
+        case health(label: String, aliases: [String], symbol: CubbyIcon)
+        case web(SidebarManifest.Destination)
         case designSystem
         case hit(RecordSelection, SearchHit)
         case recent(RecordSelection, EntityRow)
 
         var isRecord: Bool {
             switch self {
-            case .go, .designSystem: false
+            case .go, .health, .web, .designSystem: false
             case .hit, .recent: true
             }
         }
 
         var id: String {
             switch self {
-            case .go(let label, _, _): "go:\(label)"
+            case .go(let label, _, _, _): "go:\(label)"
+            case .health: "go:health"
+            case .web(let destination): "web:\(destination.id.rawValue)"
             case .designSystem: "action:designSystem"
             case .hit(let record, _), .recent(let record, _): "record:\(record.id)"
             }
@@ -103,8 +108,16 @@ struct CommandPalette: View {
     private func row(_ item: Item) -> some View {
         Group {
             switch item {
-            case .go(let label, let symbol, _):
+            case .go(let label, _, let symbol, _):
                 Label(label, icon: symbol)
+            case .health(let label, _, let symbol):
+                Label(label, icon: symbol)
+            case .web(let destination):
+                HStack {
+                    Label(destination.label, icon: destination.icon ?? .openInBrowser)
+                    Spacer(minLength: 4)
+                    Image(.open).foregroundStyle(.secondary)
+                }
             case .designSystem:
                 Label("Design System", icon: .appearance)
             case .hit(let record, let hit):
@@ -132,30 +145,76 @@ struct CommandPalette: View {
         items.first { $0.id == selected } ?? items.first
     }
 
-    /// Sidebar order: the unlabeled top section, then Scan & count, Photos and Search (which the
-    /// sidebar lists inside that top section), then each domain.
+    /// The five shared roots, the links the sidebar nests under them, native device tools,
+    /// then the rest of the shared manifest catalogue (with alias search) and Design System.
     private var goItems: [Item] {
-        let native: [Item] = [AppSection.capture, .photos, .search].map {
-            .go(label: $0.title, symbol: $0.symbol, destination: .section($0))
+        var seenDestinations = Set<SidebarDestination>()
+        var seenWebIDs = Set<SidebarManifest.DestinationID>()
+        var all: [Item] = []
+
+        func appendNative(
+            label: String, aliases: [String], symbol: CubbyIcon, destination: SidebarDestination
+        ) {
+            guard seenDestinations.insert(destination).inserted else { return }
+            all.append(.go(label: label, aliases: aliases, symbol: symbol, destination: destination))
         }
-        let ordered: [Item] = SidebarManifest.sections.flatMap { section -> [Item] in
-            let rows: [Item] = section.destinations.compactMap { destination in
-                guard let native = destination.nativeDestination else { return nil }
-                let symbol =
-                    destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .link
-                return .go(label: destination.label, symbol: symbol, destination: native)
+
+        for root in SidebarManifest.Root.allCases {
+            let rootAliases: [String] =
+                switch root {
+                case .today: SidebarManifest.destination(.today).aliases
+                case .work: SidebarManifest.destination(.work).aliases
+                case .plan: ["Calendar"] + SidebarManifest.destination(.calendar).aliases
+                case .records: ["All lists", "Browse"]
+                case .explore: SidebarManifest.destination(.explore).aliases
+                }
+            appendNative(
+                label: root.label, aliases: rootAliases, symbol: root.icon,
+                destination: .section(root.section))
+        }
+
+        func append(_ destination: SidebarManifest.Destination) {
+            if destination.id == .health {
+                guard !all.contains(where: { $0.id == "go:health" }) else { return }
+                all.append(
+                    .health(
+                        label: destination.label, aliases: destination.aliases,
+                        symbol: destination.icon ?? .activity))
+            } else if let native = destination.nativeDestination {
+                let symbol = destination.entity.map { EntityCatalog[$0].icon } ?? destination.icon ?? .link
+                appendNative(
+                    label: destination.label, aliases: destination.aliases, symbol: symbol,
+                    destination: native)
+            } else if seenWebIDs.insert(destination.id).inserted {
+                all.append(.web(destination))
             }
-            return section.label.isEmpty ? rows + native : rows
         }
-        let all =
-            (SidebarManifest.sections.contains { $0.label.isEmpty } ? ordered : ordered + native)
-            + [.designSystem]
+
+        for root in SidebarManifest.Root.allCases {
+            for link in model.navigator.sidebarLinks(in: root) { append(link) }
+        }
+
+        for section in [AppSection.capture, .photos, .search] {
+            appendNative(
+                label: section.title, aliases: [], symbol: section.symbol,
+                destination: .section(section))
+        }
+
+        for section in SidebarManifest.sections {
+            for destination in section.destinations { append(destination) }
+        }
+
+        all.append(.designSystem)
+
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return all }
         return all.filter {
             switch $0 {
-            case .go(let label, _, _):
+            case .go(let label, let aliases, _, _), .health(let label, let aliases, _):
                 return label.localizedCaseInsensitiveContains(needle)
+                    || aliases.contains { $0.localizedCaseInsensitiveContains(needle) }
+            case .web(let destination):
+                return destination.matchesSearch(needle)
             case .designSystem:
                 return "Design System Kitchen Sink UI".localizedCaseInsensitiveContains(needle)
             case .hit, .recent:
@@ -193,8 +252,13 @@ struct CommandPalette: View {
     private func open(_ item: Item?, inNewWindow: Bool) {
         guard let item else { return }
         switch item {
-        case .go(_, _, let destination):
+        case .go(_, _, _, let destination):
             model.navigator.macDestination = destination
+        case .health:
+            model.navigator.macDestination = .section(.browse)
+            model.navigator.push(.healthArchive)
+        case .web(let destination):
+            openURL(model.webHandoff.url(destination.webTarget))
         case .designSystem:
             model.navigator.openDesignSystem()
         case .hit(let record, _), .recent(let record, _):

@@ -29,6 +29,7 @@ import {
   pinnedColumnPosition,
   columnWidthValue,
   pinnedColumnWidthVariables,
+  usePhotoGalleryPinning,
   spacerWidthValue,
 } from "~/ui/data-ink/table/column-layout";
 import { ColumnMarkContext } from "~/ui/data-ink/table/column-presentation";
@@ -110,6 +111,7 @@ import TableHeaderLayout from "./table-header-layout";
 const DENSITY_OPTIONS = [
   { value: "comfortable", label: "Comfortable" },
   { value: "dense", label: "Compact" },
+  { value: "photos", label: "Photos" },
 ] as const;
 
 /**
@@ -127,7 +129,7 @@ function TableDensityToggle() {
       options={DENSITY_OPTIONS}
       value={density}
       onValueChange={(next) => {
-        if (next === "comfortable" || next === "dense") {
+        if (next === "comfortable" || next === "dense" || next === "photos") {
           (override?.setDensity ?? setTableDensity)(next);
         }
       }}
@@ -283,6 +285,8 @@ export interface RTableProps<TItem extends RowData> {
    * the viewport's bottom edge instead of the stacked 60vh cap.
    */
   fillViewport?: boolean;
+  /** Fill a height-bounded flex workbench. Only the table rows scroll. */
+  fillContainer?: boolean;
   /**
    * Keep the column-visibility menu (and therefore the toolbar) on an
    * `embedded` table. Opt-in: it only earns its row of chrome when the table
@@ -469,6 +473,7 @@ function DesktopTableToolbar<TItem extends RowData>({
   // at both densities, never folded into a menu a caller would have to open
   // to read it. Only the interactive `inspectorToggle`/nested-list toggle
   // move into the page-mode `Actions ▾` menu; embedded keeps them inline too.
+  const densityOverride = useContext(TableDensityOverrideContext);
   const inlineExtras = (
     <div className="flex flex-wrap items-center gap-2">
       {additionalToolbarContent}
@@ -505,7 +510,10 @@ function DesktopTableToolbar<TItem extends RowData>({
       additionalContent={inlineExtras}
       actionsMenuExtra={actionsMenuExtra || undefined}
       densityControl={
-        !embedded || fillViewport ? <TableDensityToggle /> : undefined
+        (!densityOverride || densityOverride.setDensity) &&
+        (!embedded || fillViewport) ? (
+          <TableDensityToggle />
+        ) : undefined
       }
       actions={
         embedded && inspectorToggle ? (
@@ -945,6 +953,7 @@ function DesktopTableView<TItem extends RowData>({
   entity,
   embedded = false,
   fillViewport = false,
+  fillContainer = false,
   externalToolbar,
   desktopToolbar,
   infiniteScroll,
@@ -963,6 +972,7 @@ function DesktopTableView<TItem extends RowData>({
   | "entity"
   | "embedded"
   | "fillViewport"
+  | "fillContainer"
   | "infiniteScroll"
   | "timing"
   | "ariaLabel"
@@ -995,12 +1005,14 @@ function DesktopTableView<TItem extends RowData>({
   // scrollport stop short of it, so no column ever runs underneath.
   const trailingRoom = useInFloatingInspectorHost();
 
-  const paneStyle = desktopPaneStyle({
-    embedded,
-    fillViewport,
-    paneMaxHeight,
-    entity,
-  });
+  const paneStyle = fillContainer
+    ? undefined
+    : desktopPaneStyle({
+        embedded,
+        fillViewport,
+        paneMaxHeight,
+        entity,
+      });
   const showPager = !infiniteScroll && showPagination;
   // A page list always carries its footer; an embedded table only when it has
   // something to say, so a short relation table spends no row on chrome.
@@ -1033,12 +1045,13 @@ function DesktopTableView<TItem extends RowData>({
         ref={paneWrapperRef}
         data-slot="table-pane"
         // Swaps styles.css's comfortable row/head pair for the 28px/28px pair.
-        data-table-density={density === "dense" ? "dense" : undefined}
+        data-table-density={density}
         className={cn(
           // Inline-size containment: however wide its columns, the table
           // scrolls inside this pane and never widens a parent track.
           "relative flex flex-col bg-card [contain:inline-size]",
           !embedded && "border-r border-b border-[var(--border)]",
+          fillContainer && "min-h-0 flex-1",
         )}
         style={paneStyle}
       >
@@ -1211,6 +1224,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     verticalAlign = "middle",
     embedded = false,
     fillViewport = false,
+    fillContainer = false,
     showColumnMenu = false,
     toolbarMode = "auto",
     emptyState,
@@ -1219,6 +1233,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     filterOptionHints,
     footerContent,
   } = props;
+  usePhotoGalleryPinning(table, embedded);
   const workbenchTarget = usePageWorkbenchTarget();
   const controller = useDataTableController({
     workbenchTarget,
@@ -1301,7 +1316,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       externalToolbar={externalToolbar}
       isTransitioning={isTransitioning}
       embedded={embedded}
-      fillViewport={fillViewport}
+      fillViewport={fillViewport || fillContainer}
       showColumnMenu={showColumnMenu}
     />
   ) : null;
@@ -1322,7 +1337,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             : undefined
         }
       >
-        <Stack>
+        <Stack className={fillContainer ? "min-h-0 flex-1" : undefined}>
           {/* Without a toolbar, header Filter… opens beside the header. */}
           {showToolbar ? null : (
             <HeaderFilterEditor
@@ -1339,6 +1354,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             entity={entity}
             embedded={embedded}
             fillViewport={fillViewport}
+            fillContainer={fillContainer}
             externalToolbar={externalToolbar}
             desktopToolbar={desktopToolbar}
             infiniteScroll={infiniteScroll}

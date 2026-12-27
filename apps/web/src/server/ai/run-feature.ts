@@ -118,6 +118,7 @@ import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
 import { isGatewayAdmissionWait } from "./gateway-egress-client";
 import { modelAskSpecFor, structuredModelInput } from "./model-ask-spec";
 import {
+  mediaBase64,
   type ResolvedMedia,
   resolvedMedia,
   retainModelMedia,
@@ -347,7 +348,7 @@ async function readMedia(
   return {
     content: {
       type: "image",
-      data: Buffer.from(bytes).toString("base64"),
+      data: mediaBase64(bytes),
       mimeType,
     },
     sha256: inspected.sha256,

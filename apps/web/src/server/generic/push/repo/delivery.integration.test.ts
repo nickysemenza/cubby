@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 
-import { userId, type LedgerPartyId } from "@cubby/schemas/identifiers";
+import { entityRefKey } from "@cubby/schemas/entity";
+import {
+  parseShortcodeFor,
+  userId,
+  type LedgerPartyId,
+  type PurchaseId,
+  type RunId,
+  type ShipmentId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -10,11 +19,20 @@ import {
   createPurchaseEventRecord,
   updatePurchaseEventRecords,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { loadRecordParties } from "~/domains/ledger-party/server/repo/record-party";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { session, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { deviceAlertDelivery, deviceInstall } from "~/server/db/schema";
+import {
+  deviceAlertDelivery,
+  deviceInstall,
+  shipmentObservation,
+  shipmentObservationCapture,
+  shipmentSourceCapture,
+  shipmentSourcePackage,
+  shipmentTrackingLink,
+} from "~/server/db/schema";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
 import { SHIPMENT_MILESTONE_KEY_PREFIX } from "./admission";
@@ -25,6 +43,146 @@ const ctx = withTestDb();
 
 const SHOP = "Synthetic lantern shop";
 const ITEM = "Synthetic brass lantern";
+
+type MemberPhone = Awaited<ReturnType<typeof memberWithPhone>>;
+type SentPush = {
+  to: "buyer" | "other" | "third";
+  collapseId: string;
+  body: string;
+};
+
+const alertTitle = (pushes: readonly SentPush[]) =>
+  pushes[0] ? JSON.parse(pushes[0].body).aps.alert.title : null;
+const alertEntityId = (pushes: readonly SentPush[]) =>
+  pushes[0] ? JSON.parse(pushes[0].body).entityId : null;
+
+function expectDigest(
+  pushes: readonly SentPush[],
+  title: string,
+  includes: readonly string[],
+  excludes: readonly string[] = [],
+) {
+  expect(pushes).toHaveLength(1);
+  expect(alertTitle(pushes)).toBe(title);
+  for (const text of includes) expect(pushes[0]!.body).toContain(text);
+  for (const text of excludes) expect(pushes[0]!.body).not.toContain(text);
+}
+
+function expectGenericDelivered(
+  pushes: readonly SentPush[],
+  recipient: string,
+  secrets: readonly string[],
+) {
+  expect(pushes).toHaveLength(1);
+  expect(JSON.parse(pushes[0]!.body)).toEqual({
+    aps: {
+      alert: {
+        title: "Delivered",
+        body: `A package for ${recipient} was delivered`,
+      },
+      sound: "default",
+    },
+  });
+  for (const secret of secrets)
+    expect(pushes[0]!.body + pushes[0]!.collapseId).not.toContain(secret);
+}
+
+const STAMP = new Date("2026-12-01T12:00:00Z");
+
+async function addShopEvidence(
+  shipmentId: ShipmentId,
+  owner: MemberPhone,
+  withScan = false,
+) {
+  const so = await insertFieldsFixture(ctx.db, "shopOrder", {
+    ledgerPartyId: owner.party.id,
+    shopOrderId: `syn-shop-${randomUUID().slice(0, 8)}`,
+    source: "shopify",
+    displayName: "#SYN",
+    rawPayload: {},
+  });
+  const sourceKey = `shop_order:${so.shortcode}`;
+  const [cap] = await getDb(ctx.db)
+    .insert(shipmentSourceCapture)
+    .values({
+      sourceKey,
+      checksum: randomUUID().replaceAll("-", "").repeat(2),
+      source: {
+        kind: "shop_order",
+        shopOrderId: parseShortcodeFor("shopOrder", so.shortcode),
+        capturedAt: STAMP.toISOString(),
+        trackingNumber: "SYNTRACK001",
+        carrierName: "Synthetic carrier",
+        content: "{}",
+      },
+      shopOrderId: so.id,
+      actorUserId: owner.userId,
+    })
+    .returning();
+  const [pkg] = await getDb(ctx.db)
+    .insert(shipmentSourcePackage)
+    .values({
+      shipmentId,
+      sourceKey,
+      packageKey: `pkg-${randomUUID().slice(0, 8)}`,
+    })
+    .returning();
+  if (!withScan) return null;
+  const [obs] = await getDb(ctx.db)
+    .insert(shipmentObservation)
+    .values({
+      shipmentId,
+      sourceCaptureId: cap!.id,
+      sourceKey,
+      sourcePackageId: pkg!.id,
+      occurrenceKey: `occ-${randomUUID()}`,
+      fingerprint: randomUUID(),
+      event: {
+        sourceEventKey: null,
+        kind: "in_transit",
+        time: { kind: "instant", value: STAMP.toISOString() },
+        timeBasis: "stated_event",
+        rawStatus: "In transit",
+        location: null,
+        carrierName: "Synthetic carrier",
+        carrierId: null,
+        trackingNumber: "SYNTRACK001",
+      },
+      firstSeenAt: STAMP,
+      lastSeenAt: STAMP,
+    })
+    .returning();
+  return obs!;
+}
+
+async function addEmailCapture(owner: MemberPhone) {
+  const checksum = randomUUID().replaceAll("-", "").repeat(2);
+  const message = await insertFieldsFixture(ctx.db, "email", {
+    ledgerPartyId: owner.party.id,
+    provider: "gmail",
+    mailboxId: "synthetic-mailbox",
+    messageId: `syn-msg-${randomUUID().slice(0, 8)}`,
+    checksum,
+    classification: "related",
+    status: "completed",
+    receivedAt: STAMP,
+  });
+  const [capture] = await getDb(ctx.db)
+    .insert(shipmentSourceCapture)
+    .values({
+      sourceKey: `email:${message.id}`,
+      checksum,
+      source: {
+        kind: "email",
+        emailId: parseShortcodeFor("email", message.shortcode),
+        checksum,
+      },
+      emailId: message.id,
+      actorUserId: owner.userId,
+    })
+    .returning();
+  return { message, capture: capture! };
+}
 
 async function memberWithPhone(name: string, login: string, token: string) {
   const memberUserId = userId.parse(login);
@@ -72,18 +230,31 @@ async function memberWithPhone(name: string, login: string, token: string) {
       },
     })
     .where(eq(deviceInstall.id, install.id));
-  return { party, installId: install.id, generation, pushToken };
+  return {
+    party,
+    userId: memberUserId,
+    installId: install.id,
+    generation,
+    pushToken,
+  };
 }
 
 async function household() {
   const buyer = await memberWithPhone("Robin Synthetic", ctx.actor.userId, "a");
   const other = await memberWithPhone("Sam Synthetic", "synthetic-other", "b");
   const shop = await insertFieldsFixture(ctx.db, "vendor", { name: SHOP });
-  const runId = await ensureRun(ctx.db, ctx.actor, {
-    purpose: "maintenance",
-    trigger: "manual",
-    execution: false,
-  });
+  const runOf = (
+    purpose: Parameters<typeof ensureRun>[2]["purpose"],
+    trigger: Parameters<typeof ensureRun>[2]["trigger"],
+    extra: Partial<Parameters<typeof ensureRun>[2]> = {},
+  ) =>
+    ensureRun(ctx.db, ctx.actor, {
+      purpose,
+      trigger,
+      execution: false,
+      ...extra,
+    });
+  const runId = await runOf("maintenance", "manual");
   const order = (displayLabel: string, purchaser: LedgerPartyId | null) =>
     createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: shop.id,
@@ -91,6 +262,16 @@ async function household() {
       date: "2026-12-01",
       statedTotal: moneyToMinor(42),
       purchaserOverrideId: purchaser,
+    });
+  const box = (
+    name: string,
+    purchaseId: PurchaseId | null = null,
+    carrierId?: VendorId,
+  ) =>
+    insertFieldsFixture(ctx.db, "shipment", {
+      name,
+      purchaseId,
+      ...(carrierId ? { carrierId } : {}),
     });
   const assign = (id: string, purchaserOverrideId: LedgerPartyId) =>
     updatePurchaseEventRecords(
@@ -102,16 +283,33 @@ async function household() {
   const admit = (
     entityKind: "purchase" | "expense" | "shipment" | "task",
     ids: readonly string[],
+    sourceRunId: RunId = runId,
   ) =>
     logAuditEntries(
       ctx.db,
-      { ...ctx.actor, runId },
+      { ...ctx.actor, runId: sourceRunId },
       ids.map((entityId) => ({
         entityKind,
         entityId,
         action: "create" as const,
       })),
     );
+  const queueMilestone = (
+    shipmentId: string,
+    kind: "out_for_delivery" | "delayed" | "delivered",
+    members: readonly MemberPhone[] = [buyer, other],
+  ) =>
+    getDb(ctx.db)
+      .insert(deviceAlertDelivery)
+      .values(
+        members.map((member) => ({
+          deviceId: member.installId,
+          auditId: randomUUID(),
+          creationKey: `${SHIPMENT_MILESTONE_KEY_PREFIX}${shipmentId}:${kind}`,
+          registration: member.generation,
+          batchId: randomUUID(),
+        })),
+      );
 
   const key = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -131,11 +329,15 @@ async function household() {
     await getDb(ctx.db)
       .update(deviceAlertDelivery)
       .set({ availableAt: new Date(0) });
-    const sent: { to: "buyer" | "other"; collapseId: string; body: string }[] =
-      [];
+    const sent: SentPush[] = [];
     const transport: ApnsTransport = async (request) => {
       sent.push({
-        to: request.pushToken === buyer.pushToken ? "buyer" : "other",
+        to:
+          request.pushToken === buyer.pushToken
+            ? "buyer"
+            : request.pushToken === other.pushToken
+              ? "other"
+              : "third",
         collapseId: request.headers["apns-collapse-id"]!,
         body: request.body,
       });
@@ -145,6 +347,7 @@ async function household() {
     return {
       buyer: sent.filter((push) => push.to === "buyer"),
       other: sent.filter((push) => push.to === "other"),
+      third: sent.filter((push) => push.to === "third"),
     };
   };
   const unsettled = async () =>
@@ -153,7 +356,18 @@ async function household() {
         .select({ acceptedAt: deviceAlertDelivery.acceptedAt })
         .from(deviceAlertDelivery)
     ).filter((row) => row.acceptedAt === null).length;
-  return { buyer, other, order, assign, admit, dispatch, unsettled };
+  return {
+    buyer,
+    other,
+    runOf,
+    order,
+    box,
+    assign,
+    admit,
+    queueMilestone,
+    dispatch,
+    unsettled,
+  };
 }
 
 it("tells only the buyer about an order, and both when nobody knows whose it is", async () => {
@@ -220,14 +434,13 @@ it("counts and names only the kept records of a mixed batch, on each attempt", a
     aps: { alert: { title: "Added Purchase" } },
     entityId: mine.shortcode,
   });
-  expect(JSON.parse(retried.other[0]!.body).aps.alert.title).toBe(
-    "Cubby added 2 results",
-  );
+  expect(alertTitle(retried.other)).toBe("Cubby added 2 results");
   expect(await unsettled()).toBe(0);
 });
 
 it("tells the other member only that the buyer's package was delivered", async () => {
-  const { buyer, other, order, dispatch, unsettled } = await household();
+  const { buyer, order, box, queueMilestone, dispatch, unsettled } =
+    await household();
   const carrier = await insertFieldsFixture(ctx.db, "vendor", {
     name: "Synthetic carrier",
   });
@@ -243,26 +456,10 @@ it("tells the other member only that the buyer's package was delivered", async (
     lineBasis: "item_line",
     lineKind: "principal",
   });
-  const box = await insertFieldsFixture(ctx.db, "shipment", {
-    name: "Synthetic box",
-    purchaseId: bought.id,
-    carrierId: carrier.id,
-  });
-  const milestone = (kind: "out_for_delivery" | "delayed" | "delivered") =>
-    getDb(ctx.db)
-      .insert(deviceAlertDelivery)
-      .values(
-        [buyer, other].map((member) => ({
-          deviceId: member.installId,
-          auditId: randomUUID(),
-          creationKey: `${SHIPMENT_MILESTONE_KEY_PREFIX}${box.id}:${kind}`,
-          registration: member.generation,
-          batchId: randomUUID(),
-        })),
-      );
+  const parcel = await box("Synthetic box", bought.id, carrier.id);
 
   for (const kind of ["out_for_delivery", "delayed"] as const) {
-    await milestone(kind);
+    await queueMilestone(parcel.id, kind);
     const sent = await dispatch();
     expect(sent.buyer).toHaveLength(1);
     expect(sent.buyer[0]!.body).toContain(ITEM);
@@ -270,36 +467,22 @@ it("tells the other member only that the buyer's package was delivered", async (
     expect(await unsettled()).toBe(0);
   }
 
-  await milestone("delivered");
+  await queueMilestone(parcel.id, "delivered");
   const sent = await dispatch();
   expect(JSON.parse(sent.buyer[0]!.body)).toMatchObject({
     entity: "shipment",
-    entityId: box.shortcode,
+    entityId: parcel.shortcode,
   });
   for (const detail of [SHOP, ITEM])
     expect(sent.buyer[0]!.body).toContain(detail);
-  expect(sent.other).toHaveLength(1);
-  // The whole payload: nothing beyond whose package it is.
-  expect(JSON.parse(sent.other[0]!.body)).toEqual({
-    aps: {
-      alert: {
-        title: "Delivered",
-        body: "A package for Robin was delivered",
-      },
-      sound: "default",
-    },
-  });
-  for (const secret of [
+  expectGenericDelivered(sent.other, "Robin", [
     SHOP,
     ITEM,
     carrier.name,
-    box.shortcode,
+    parcel.shortcode,
     bought.shortcode,
-    box.id,
-  ])
-    expect(sent.other[0]!.body + sent.other[0]!.collapseId).not.toContain(
-      secret,
-    );
+    parcel.id,
+  ]);
 });
 
 it("tells a task's assignee, and both members when it has none", async () => {
@@ -318,4 +501,235 @@ it("tells a task's assignee, and both members when it has none", async () => {
   const second = await dispatch();
   expect(second.buyer).toHaveLength(1);
   expect(second.other).toHaveLength(1);
+});
+
+it("routes Shop backfill and Gmail results to the originating member without changing general Mine", async () => {
+  const { buyer, other, runOf, order, box, admit, dispatch, unsettled } =
+    await household();
+  const backfillRun = await runOf("shop_sync", "manual", {
+    input: {
+      kind: "shop_sync",
+      mode: "backfill",
+      from: "2026-01-01",
+      to: "2026-12-01",
+    },
+  });
+  const scanned = await box("Synthetic backfill scanned box");
+  const noScan = await box("Synthetic backfill no-scan box");
+  await addShopEvidence(scanned.id, buyer, true);
+  await addShopEvidence(noScan.id, buyer);
+
+  await admit("shipment", [scanned.id, noScan.id], backfillRun);
+  expect(await unsettled()).toBe(4);
+  const mine = await loadRecordParties(ctx.db, [
+    { entityKind: "shipment", entityId: scanned.id },
+    { entityKind: "shipment", entityId: noScan.id },
+  ]);
+  expect(mine.get(entityRefKey("shipment", scanned.id))).toBeNull();
+  expect(mine.get(entityRefKey("shipment", noScan.id))).toBeNull();
+
+  const sent = await dispatch();
+  expectDigest(sent.buyer, "Cubby added 2 results", [
+    "Synthetic backfill scanned box",
+    "Synthetic backfill no-scan box",
+  ]);
+  expect(sent.other).toEqual([]);
+  expect(await unsettled()).toBe(0);
+
+  // Mixed batch: Gmail lineage fallback + shared maintenance task + other's known purchase.
+  const discoveryRun = await runOf("mail_discovery", "scheduled");
+  const mailImportRun = await runOf("mail_import", "discovery", {
+    parentRunId: discoveryRun,
+  });
+  const gmailOrder = await order("Synthetic gmail order", null);
+  const otherOrder = await order("Synthetic other order", other.party.id);
+  const sharedTask = await insertFieldsFixture(ctx.db, "task", {
+    name: "Synthetic shared task",
+    trade: "other",
+    assigneeId: null,
+  });
+  await admit("purchase", [gmailOrder.id], mailImportRun);
+  await admit("purchase", [otherOrder.id]);
+  await admit("task", [sharedTask.id]);
+
+  const mixed = await dispatch();
+  expectDigest(
+    mixed.buyer,
+    "Cubby added 2 results",
+    ["Synthetic gmail order", "Synthetic shared task"],
+    ["Synthetic other order"],
+  );
+  expectDigest(
+    mixed.other,
+    "Cubby added 2 results",
+    ["Synthetic other order", "Synthetic shared task"],
+    ["Synthetic gmail order"],
+  );
+});
+
+it("respects known purchaser over Shop/Gmail evidence and routes no-scan vs unknown maintenance records", async () => {
+  const {
+    buyer,
+    other,
+    runOf,
+    order,
+    box,
+    admit,
+    queueMilestone,
+    dispatch,
+    unsettled,
+  } = await household();
+  const shopSyncRun = await runOf("shop_sync", "scheduled");
+  const othersOrder = await order("Synthetic other purchaser", other.party.id);
+  const linkedBox = await box("Synthetic known-buyer box", othersOrder.id);
+  await addShopEvidence(linkedBox.id, buyer, true);
+  await admit("purchase", [othersOrder.id], shopSyncRun);
+  await admit("shipment", [linkedBox.id], shopSyncRun);
+
+  const known = await dispatch();
+  expect(known.buyer).toEqual([]);
+  expectDigest(known.other, "Cubby added 2 results", [
+    "Synthetic other purchaser",
+    "Synthetic known-buyer box",
+  ]);
+
+  await queueMilestone(linkedBox.id, "delivered");
+  const knownDelivered = await dispatch();
+  expect(alertEntityId(knownDelivered.other)).toBe(linkedBox.shortcode);
+  expectGenericDelivered(knownDelivered.buyer, "Sam", [
+    "Synthetic known-buyer box",
+    linkedBox.shortcode,
+  ]);
+
+  // Under buyer's maintenance run: no-scan source package (other), no-scan tracking link (buyer),
+  // and unknown shipment/purchase (shared — maintenance actor never implies ownership).
+  const pkgBox = await box("Synthetic no-scan package box");
+  await addShopEvidence(pkgBox.id, other);
+  const linkBox = await box("Synthetic no-scan link box");
+  const buyerEmail = await addEmailCapture(buyer);
+  await getDb(ctx.db)
+    .insert(shipmentTrackingLink)
+    .values({
+      emailId: buyerEmail.message.id,
+      shipmentId: linkBox.id,
+      url: `https://tracking.example.test/${randomUUID()}`,
+      portalKind: "shopify_order_status",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+  const unknownBox = await box("Synthetic unknown maintenance box");
+  const unknownOrder = await order("Synthetic unknown maintenance order", null);
+
+  await admit("shipment", [pkgBox.id, linkBox.id, unknownBox.id]);
+  await admit("purchase", [unknownOrder.id]);
+  const maint = await dispatch();
+  expectDigest(
+    maint.buyer,
+    "Cubby added 3 results",
+    ["Synthetic no-scan link box", "Synthetic unknown maintenance box"],
+    ["Synthetic no-scan package box"],
+  );
+  expectDigest(
+    maint.other,
+    "Cubby added 3 results",
+    ["Synthetic no-scan package box", "Synthetic unknown maintenance box"],
+    ["Synthetic no-scan link box"],
+  );
+  expect(await unsettled()).toBe(0);
+});
+
+it("handles shared evidence, unlinked milestones, run-fallback milestones, and unknown milestone regressions", async () => {
+  const {
+    buyer,
+    other,
+    runOf,
+    box,
+    admit,
+    queueMilestone,
+    dispatch,
+    unsettled,
+  } = await household();
+  const third = await memberWithPhone("Alex Synthetic", "synthetic-third", "c");
+  const carrier = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Synthetic stealth carrier",
+  });
+
+  // Shared Shop + Gmail evidence routes to both evidenced members and hides details from third.
+  const sharedBox = await box("Synthetic shared box", null, carrier.id);
+  const obs = await addShopEvidence(sharedBox.id, buyer, true);
+  const otherMail = await addEmailCapture(other);
+  await getDb(ctx.db)
+    .insert(shipmentObservationCapture)
+    .values({
+      observationId: obs!.id,
+      captureId: otherMail.capture.id,
+      firstSeenAt: new Date("2026-12-01T13:00:00Z"),
+      lastSeenAt: new Date("2026-12-01T13:00:00Z"),
+    });
+  await admit("shipment", [sharedBox.id]);
+  const sharedRes = await dispatch();
+  expect([
+    sharedRes.buyer.length,
+    sharedRes.other.length,
+    sharedRes.third.length,
+  ]).toEqual([1, 1, 0]);
+
+  await queueMilestone(sharedBox.id, "out_for_delivery", [buyer, other, third]);
+  const sharedOfd = await dispatch();
+  expect([
+    sharedOfd.buyer.length,
+    sharedOfd.other.length,
+    sharedOfd.third.length,
+  ]).toEqual([1, 1, 0]);
+
+  await queueMilestone(sharedBox.id, "delivered", [buyer, other, third]);
+  const sharedDel = await dispatch();
+  expect([sharedDel.buyer.length, sharedDel.other.length]).toEqual([1, 1]);
+  expectGenericDelivered(sharedDel.third, "Robin and Sam", [
+    "Synthetic shared box",
+    carrier.name,
+    sharedBox.shortcode,
+    sharedBox.id,
+  ]);
+
+  // Unlinked single-owner shipment (no scans) hides out_for_delivery/delayed and strips delivered details.
+  const stealthBox = await box("Synthetic stealth parcel", null, carrier.id);
+  await addShopEvidence(stealthBox.id, buyer);
+  for (const kind of ["out_for_delivery", "delayed"] as const) {
+    await queueMilestone(stealthBox.id, kind);
+    const sent = await dispatch();
+    expect([sent.buyer.length, sent.other.length]).toEqual([1, 0]);
+  }
+  await queueMilestone(stealthBox.id, "delivered");
+  const stealthDel = await dispatch();
+  expect(alertEntityId(stealthDel.buyer)).toBe(stealthBox.shortcode);
+  expectGenericDelivered(stealthDel.other, "Robin", [
+    "Synthetic stealth parcel",
+    carrier.name,
+    stealthBox.shortcode,
+    stealthBox.id,
+  ]);
+
+  // Run-member fallback for milestones on an unlinked shop_sync shipment with no evidence rows.
+  const runOnlyBox = await box("Synthetic run-fallback parcel");
+  await admit("shipment", [runOnlyBox.id], await runOf("shop_sync", "manual"));
+  await dispatch();
+  await queueMilestone(runOnlyBox.id, "out_for_delivery");
+  expect((await dispatch()).other).toEqual([]);
+  await queueMilestone(runOnlyBox.id, "delivered");
+  expectGenericDelivered((await dispatch()).other, "Robin", [
+    "Synthetic run-fallback parcel",
+    runOnlyBox.shortcode,
+  ]);
+
+  // Truly unknown maintenance shipment still alerts both members.
+  const unknownBox = await box("Synthetic unknown shared parcel");
+  await admit("shipment", [unknownBox.id]);
+  await dispatch();
+  await queueMilestone(unknownBox.id, "delivered");
+  const unknownDel = await dispatch();
+  expect([
+    alertEntityId(unknownDel.buyer),
+    alertEntityId(unknownDel.other),
+  ]).toEqual([unknownBox.shortcode, unknownBox.shortcode]);
+  expect(await unsettled()).toBe(0);
 });

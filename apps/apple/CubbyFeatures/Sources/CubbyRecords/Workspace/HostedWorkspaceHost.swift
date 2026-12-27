@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
+import Foundation
 import SwiftUI
 import WebKit
 
@@ -17,6 +18,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         var navigate: (RecordSelection, _ replace: Bool) -> Void = { _, _ in }
         var pickPhotos: (RecordSelection) -> Void = { _ in }
         var close: () -> Void = {}
+        var urlChanged: (URL) -> Void = { _ in }
     }
 
     let webView: WKWebView
@@ -26,8 +28,12 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     /// The page is readable: the bridge is up and, for a hosted record, its content has rendered.
     private(set) var ready = false
     private(set) var error: String?
+    /// True when the last load failed because the device could not reach the server.
+    private(set) var isOfflineError = false
     /// The hosted record page's own title.
     private(set) var title: String?
+    /// The last committed workspace document URL, updated across in-page edits and navigations.
+    private(set) var currentURL: URL?
     private(set) var isDirty = false
     /// The hosted record page the screen asked for; nil on every other surface.
     private(set) var requested: HostedRecordPath?
@@ -35,11 +41,12 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     /// Tells the pool about anything that changes what it may keep. `shown` marks a page's arrival.
     @ObservationIgnored var onRetentionChange: ((_ shown: Bool) -> Void)?
 
-    @ObservationIgnored private let documentURL: URL
+    @ObservationIgnored let documentURL: URL
     @ObservationIgnored let baseURL: URL
     @ObservationIgnored private let credentials: CredentialProvider
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var readinessTask: Task<Void, Never>?
+    @ObservationIgnored private var urlObservation: NSKeyValueObservation?
     @ObservationIgnored private var credentialRevision: Int?
     @ObservationIgnored private var lease: NativeWorkspaceContext.Lease?
     @ObservationIgnored private(set) var isStopped = false
@@ -86,10 +93,35 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
             ClientIdentity.currentApp(
                 product: "cubby-apple", installationID: AppInstallationID.current
             ).userAgent
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, change in
+            let next = change.newValue ?? nil
+            Task { @MainActor [weak self] in
+                self?.recordCurrentURL(next)
+            }
+        }
         #if os(iOS)
             if requested != nil { addPullToRefresh() }
         #endif
         model.nativeWorkspaces.register(self)
+    }
+
+    /// Updates `currentURL` for committed workspace documents, including SPA history edits.
+    func recordCurrentURL(_ url: URL?) {
+        guard current, documentCommitted, responseFailureStatus == nil,
+            let url, policy.isWorkspaceDocument(url, surface: surface)
+        else { return }
+        guard currentURL != url else { return }
+        currentURL = url
+        handlers.urlChanged(url)
+    }
+
+    /// The last committed workspace URL safe to resume if this view returns to the same surface.
+    var resumeDocumentURL: URL? {
+        let candidate = (documentCommitted ? webView.url : nil) ?? currentURL
+        guard let candidate, responseFailureStatus == nil,
+            policy.isWorkspaceEntry(candidate, surface: surface)
+        else { return nil }
+        return candidate
     }
 
     var isHostedRecord: Bool { requested != nil }
@@ -122,6 +154,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         documentRequested = false
         documentCommitted = false
         responseFailureStatus = nil
+        currentURL = nil
         bridgeReady = false
         processEnded = false
         isDirty = false
@@ -186,6 +219,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         attempt = UUID()
         ready = false
         error = nil
+        isOfflineError = false
         title = nil
         return attempt
     }
@@ -206,6 +240,8 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         attempt = UUID()
         loadTask?.cancel()
         readinessTask?.cancel()
+        urlObservation?.invalidate()
+        urlObservation = nil
         handlers = Handlers()
         onRetentionChange = nil
         webView.stopLoading()
@@ -222,6 +258,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
         readinessTask?.cancel()
         ready = false
         error = failure.userMessage
+        isOfflineError = NativeWorkspaceError.isOfflineError(failure)
         Diagnostics.report(failure, context: "nativeWorkspaces.load")
         onRetentionChange?(false)
     }

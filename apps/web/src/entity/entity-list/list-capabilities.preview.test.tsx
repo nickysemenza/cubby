@@ -21,6 +21,7 @@ import { listPage } from "~/entity/routing/list-page";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
+import { setTableDensity } from "~/ui/data-ink/table/density";
 const productListItem = getEntityListItemSchema("product");
 const taskListItem = getEntityListItemSchema("task");
 
@@ -402,6 +403,40 @@ it.each([1440, 402])(
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   },
 );
+
+it("uses the Photos density and the shared selection on an ordinary entity list", async () => {
+  await page.viewport(1440, 900);
+  await mount("/products", false, true);
+  try {
+    const pane = await screen.findByRole("region", { name: "Products table" });
+    await userEvent.click(
+      await within(pane).findByRole("checkbox", {
+        name: /Select row .*blue storage box/i,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Display" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Photos$/ }),
+    );
+    await userEvent.keyboard("{Escape}");
+    const rendered = () =>
+      screen.getByRole("region", { name: "Products table" });
+    await waitFor(() => {
+      const row = rendered().querySelector("tbody tr[data-row-id]");
+      expect(row?.getBoundingClientRect().height).toBe(112);
+    });
+    expect(
+      within(rendered()).getByText("More photos", { exact: true }),
+    ).toBeInTheDocument();
+    expect(
+      within(rendered()).getByRole("checkbox", {
+        name: /Select row .*blue storage box/i,
+      }),
+    ).toBeChecked();
+  } finally {
+    setTableDensity("dense");
+  }
+});
 
 it.each([1440, 402])(
   "changes temporary card and contact sheet layouts at %ipx",

@@ -10,63 +10,48 @@ import CubbyRecords
 import SwiftUI
 
 @MainActor @Observable
-final class WorkHighlightsModel {
-    private(set) var entries: [AuditLogEntryOut] = []
-    private(set) var error: String?
-    /// Whose changes `entries` are.
-    private(set) var orders = OrderScope.mine
-    /// Counts scope switches, so a read begun before one never lands after it.
-    private(set) var visit = 0
-
-    init(entries: [AuditLogEntryOut] = [], error: String? = nil) {
-        self.entries = entries
-        self.error = error
-    }
-
-    func apply(_ result: Result<AuditLogListOut, any Error>, visit: Int) {
-        guard visit == self.visit else { return }
-        switch result {
-        case .success(let page):
-            entries = page.entries
-            error = nil
-        case .failure(let error):
-            guard !error.isCancellation else { return }
-            self.error = error.userMessage
-            Diagnostics.report(error, context: "work.highlights")
-        }
-    }
-
-    /// Drops the other scope's changes at once, then reads this one's.
-    func show(_ orders: OrderScope, client: CubbyClient) {
-        guard orders != self.orders else { return }
-        self.orders = orders
-        visit += 1
-        entries = []
-        error = nil
-        let visit = visit
-        Task {
-            do {
-                apply(.success(try await client.auditHistory(limit: 6, orders: orders)), visit: visit)
-            } catch {
-                apply(.failure(error), visit: visit)
-            }
-        }
-    }
-}
-
-@MainActor @Observable
 final class AuditHistoryModel {
     private(set) var entries: [AuditLogEntryOut] = []
     private(set) var cursor: String?
     private(set) var loading = false
     private(set) var error: String?
+    /// Whose orders this audit log includes (`mine` or `everyone`).
+    private(set) var orders = OrderScope.mine
+    /// When true, narrows the log to entries at or after the member's activity watermark.
+    private(set) var sinceOnly = false
+    private(set) var isMarkingCaughtUp = false
+    private(set) var markCaughtUpError: String?
+    /// Counts scope switches, so a read begun before one never lands after it.
+    private var visit = 0
 
-    func load(client: CubbyClient, reset: Bool = false) async {
-        guard !loading else { return }
+    func show(_ orders: OrderScope, client: CubbyClient, sinceAt: Date?) async {
+        guard orders != self.orders else { return }
+        self.orders = orders
+        await load(client: client, reset: true, sinceAt: sinceAt)
+    }
+
+    func setSinceOnly(_ enabled: Bool, client: CubbyClient, sinceAt: Date?) async {
+        guard enabled != sinceOnly else { return }
+        sinceOnly = enabled
+        await load(client: client, reset: true, sinceAt: sinceAt)
+    }
+
+    func load(client: CubbyClient, reset: Bool = false, sinceAt: Date? = nil) async {
+        if !reset, loading { return }
+        if reset {
+            visit += 1
+            entries = []
+            cursor = nil
+            error = nil
+        }
+        let activeVisit = visit
         loading = true
-        defer { loading = false }
+        defer { if visit == activeVisit { loading = false } }
+        let createdAtFrom = sinceOnly ? sinceAt : nil
         do {
-            let page = try await client.auditHistory(cursor: reset ? nil : cursor)
+            let page = try await client.auditHistory(
+                cursor: reset ? nil : cursor, orders: orders, createdAtFrom: createdAtFrom)
+            guard visit == activeVisit else { return }
             if reset {
                 entries = page.entries
             } else {
@@ -75,9 +60,34 @@ final class AuditHistoryModel {
             }
             cursor = page.nextCursor
             error = nil
+        } catch is CancellationError {
+            return
         } catch {
+            guard visit == activeVisit else { return }
             self.error = error.userMessage
             Diagnostics.report(error, context: "audit.history")
+        }
+    }
+
+    func markCaughtUp(
+        client: CubbyClient, host: String, watermark: ActivityWatermarkState = .shared
+    ) async {
+        guard !isMarkingCaughtUp else { return }
+        isMarkingCaughtUp = true
+        markCaughtUpError = nil
+        defer { isMarkingCaughtUp = false }
+        do {
+            let seen = try await client.markActivitySeen()
+            watermark.record(seenAt: seen.activitySeenAt, host: host)
+            if sinceOnly {
+                sinceOnly = false
+                await load(client: client, reset: true, sinceAt: seen.activitySeenAt)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            markCaughtUpError = error.userMessage
+            Diagnostics.report(error, context: "observability.markActivitySeen")
         }
     }
 }
@@ -86,16 +96,50 @@ struct AuditHistoryView: View {
     @Environment(AppModel.self) private var appModel
     @State private var history = AuditHistoryModel()
 
+    private var sinceAt: Date? {
+        ActivityWatermarkState.shared.seenAt(for: appModel.host)
+    }
+
     var body: some View {
         List {
+            Section {
+                OrderScopePicker(
+                    selection: Binding(
+                        get: { history.orders },
+                        set: { next in
+                            Task {
+                                await history.show(
+                                    next, client: appModel.client, sinceAt: sinceAt)
+                            }
+                        }))
+                if let sinceAt {
+                    Toggle(
+                        "Since \(DatePresentation.format(sinceAt, as: .monthDayTime))",
+                        isOn: Binding(
+                            get: { history.sinceOnly },
+                            set: { enabled in
+                                Task {
+                                    await history.setSinceOnly(
+                                        enabled, client: appModel.client, sinceAt: sinceAt)
+                                }
+                            })
+                    )
+                    .accessibilityIdentifier("auditHistory.sinceToggle")
+                }
+                if let markError = history.markCaughtUpError {
+                    ActionFailureNotice(title: "Couldn’t mark caught up", message: markError)
+                }
+            }
             if let error = history.error {
                 if history.entries.isEmpty {
                     LoadFailureView(title: "Couldn’t load changes", message: error) {
-                        await history.load(client: appModel.client, reset: true)
+                        await history.load(
+                            client: appModel.client, reset: true, sinceAt: sinceAt)
                     }
                 } else {
                     InlineLoadFailure(message: error, isRetrying: history.loading) {
-                        await history.load(client: appModel.client, reset: true)
+                        await history.load(
+                            client: appModel.client, reset: true, sinceAt: sinceAt)
                     }
                 }
             }
@@ -104,14 +148,32 @@ struct AuditHistoryView: View {
                 ContentUnavailableView("No changes yet", systemImage: CubbyIcon.pending.systemName)
             }
             if history.cursor != nil {
-                Button("Load more") { Task { await history.load(client: appModel.client) } }
-                    .disabled(history.loading)
+                Button("Load more") {
+                    Task { await history.load(client: appModel.client, sinceAt: sinceAt) }
+                }
+                .disabled(history.loading)
             }
         }
         .recordListStyle()
         .navigationTitle("Changes")
-        .task(id: appModel.host) { await history.load(client: appModel.client, reset: true) }
-        .refreshable { await history.load(client: appModel.client, reset: true) }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(history.isMarkingCaughtUp ? "Marking…" : "Mark caught up") {
+                    Task {
+                        await history.markCaughtUp(
+                            client: appModel.client, host: appModel.host)
+                    }
+                }
+                .disabled(history.isMarkingCaughtUp)
+                .accessibilityIdentifier("auditHistory.markCaughtUp")
+            }
+        }
+        .task(id: appModel.host) {
+            await history.load(client: appModel.client, reset: true, sinceAt: sinceAt)
+        }
+        .refreshable {
+            await history.load(client: appModel.client, reset: true, sinceAt: sinceAt)
+        }
     }
 }
 
@@ -246,14 +308,17 @@ struct TodayView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var today: TodayModel?
     @State private var nutrition: MealNutritionModel?
-    @State private var highlights = WorkHighlightsModel()
-    /// Whose orders This week and Recent changes show, for as long as Today is open.
+    @State private var pulse: TodayPulseModel?
+    /// Whose orders This week and Arriving show, for as long as Today is open.
     @State private var orders = OrderScope.mine
     @State private var needsYou: TodayNeedsYouModel?
     @State private var trends: TodayTrendsModel?
-    /// The host `today`, `nutrition`, `needsYou` and `trends` were built for.
+    /// The host `today`, `nutrition`, `pulse`, `needsYou` and `trends` were built for.
     @State private var loadedHost: String?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
@@ -269,7 +334,7 @@ struct TodayView: View {
                     nutritionDay: householdDay,
                     onRefresh: { await synchronizeDay(trigger: .explicit) },
                     orders: $orders,
-                    highlights: highlights,
+                    pulse: pulse,
                     browseCounts: model.browseCounts,
                     needsYou: needsYou,
                     trends: trends,
@@ -280,34 +345,6 @@ struct TodayView: View {
             }
         }
         .navigationTitle("Today")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("New task", systemImage: CubbyIcon.task.systemName) { creation = .task }
-                    Button("Log meal", systemImage: CubbyIcon.food.systemName) { creation = .meal }
-                    #if os(macOS)
-                        Button("Camera", systemImage: CubbyIcon.camera.systemName) {
-                            model.navigator.section = .capture
-                        }
-                    #endif
-                    let more = TodayCreation.additionalCreatable
-                    if !more.isEmpty {
-                        Divider()
-                        Menu("New record", systemImage: CubbyIcon.add.systemName) {
-                            ForEach(more, id: \.key) { descriptor in
-                                Button(descriptor.singular, systemImage: descriptor.icon.systemName) {
-                                    creation = TodayCreation(key: descriptor.key)
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(.add)
-                }
-                .accessibilityLabel("Add")
-                .accessibilityIdentifier("today.add")
-            }
-        }
         .sheet(item: $creation) { creation in
             EntityEditorSheet(
                 key: creation.key,
@@ -323,13 +360,15 @@ struct TodayView: View {
             // A large "Today" title with the household date as its subtitle leads the canvas.
             .toolbarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Image(.settings)
+                if horizontalSizeClass == .compact {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Image(.settings)
+                        }
+                        .accessibilityLabel("Settings")
                     }
-                    .accessibilityLabel("Settings")
                 }
             }
         #endif
@@ -343,10 +382,10 @@ struct TodayView: View {
                 lastSyncCompleted = nil
                 today = nil
                 nutrition = nil
+                pulse = nil
                 needsYou = nil
                 trends = nil
                 orders = .mine
-                highlights = WorkHighlightsModel()
                 loadedHost = model.host
             }
             await synchronizeDay(trigger: hostChanged ? .initial : .pulse)
@@ -358,9 +397,6 @@ struct TodayView: View {
                 }
                 await synchronizeDay(trigger: .pulse)
             }
-        }
-        .onChange(of: orders) { _, orders in
-            highlights.show(orders, client: model.client)
         }
         .onChange(of: model.navigator.section) { _, section in
             // A tab keeps this view, and any record pushed over it, while another shows; the next
@@ -415,6 +451,7 @@ struct TodayView: View {
 
         if needsYou == nil { needsYou = TodayNeedsYouModel(client: model.client) }
         if trends == nil { trends = TodayTrendsModel(client: model.client) }
+        if pulse == nil { pulse = TodayPulseModel(client: model.client, host: model.host) }
         if today == nil {
             let today = TodayModel(client: model.client)
             // A briefing command (a task's Done) can settle a Needs you row.
@@ -428,13 +465,9 @@ struct TodayView: View {
         if nutrition == nil || dayChanged {
             nutrition = MealNutritionModel(query: .day(currentDay), client: model.client)
         }
-        #if os(iOS)
-            // The Home Screen pulse and delivery Live Activities follow Today's refreshes.
-            HouseholdPulseCoordinator.shared.refresh(force: trigger != .pulse)
-        #endif
 
         guard dayChanged || trigger != .pulse,
-            let today, let nutrition, let needsYou, let trends
+            let today, let nutrition, let pulse, let needsYou, let trends
         else { return }
 
         let host = model.host
@@ -456,9 +489,6 @@ struct TodayView: View {
         let calendarDay = CalendarDays.householdToday(now)
         let reloadCatalog = trigger == .explicit
         let includeCounts = trigger == .explicit || model.browseCounts.needsLoad(for: host)
-        let highlights = self.highlights
-        let orders = highlights.orders
-        let visit = highlights.visit
         let browseCounts = model.browseCounts
 
         let task = Task { @MainActor in
@@ -469,6 +499,9 @@ struct TodayView: View {
                 includePlotCatalog = !(await client.hasFreshPlotCatalog(HealthScope()))
             }
             async let mealsRefresh: Void = today.refreshMeals()
+            // Dedicated pulse read (never batched) so quiet-hours auth keeps Neon asleep,
+            // then shared with the Home Screen widget and delivery Live Activity on iOS.
+            async let pulseOutcome: Result<HouseholdPulse, any Error> = pulse.refresh()
             let batchOutcome: Result<TodayBatchResult, any Error>
             do {
                 batchOutcome = .success(
@@ -476,8 +509,7 @@ struct TodayView: View {
                         day: currentDay,
                         calendarDay: calendarDay,
                         includeCounts: includeCounts,
-                        includePlotCatalog: includePlotCatalog,
-                        orders: orders))
+                        includePlotCatalog: includePlotCatalog))
             } catch {
                 batchOutcome = .failure(error)
             }
@@ -489,7 +521,6 @@ struct TodayView: View {
                     tasks: batch.tasks, events: batch.events, calendarDay: calendarDay)
                 nutrition.apply(batch.nutrition)
                 needsYou.apply(batch.needsYou)
-                highlights.apply(batch.highlights, visit: visit)
                 if let countsOutcome = batch.counts {
                     browseCounts.apply(countsOutcome, host: host)
                 }
@@ -499,11 +530,19 @@ struct TodayView: View {
                     tasks: .failure(error), events: .failure(error), calendarDay: calendarDay)
                 nutrition.apply(.failure(error))
                 needsYou.apply(.failure(error))
-                highlights.apply(.failure(error), visit: visit)
                 if includeCounts {
                     browseCounts.apply(.failure(error), host: host)
                 }
             }
+
+            let settledPulse = await pulseOutcome
+            #if os(iOS)
+                if !Task.isCancelled {
+                    await HouseholdPulseCoordinator.shared.ingest(settledPulse, now: now)
+                }
+            #else
+                _ = settledPulse
+            #endif
 
             // `fetchTodayBatch` already seeded `plotCatalogCache` when `plot.catalog` ran, so
             // `trends.refresh(reloadCatalog: false)` proceeds directly to `plot.query`.
@@ -520,13 +559,15 @@ struct TodayView: View {
 }
 
 struct TodayContent: View {
+    private static let todayPriorityLimit = 3
+
     let dateText: String
     let today: TodayModel
     let nutrition: MealNutritionModel?
     let nutritionDay: String
     let onRefresh: @Sendable () async -> Void
     @Binding var orders: OrderScope
-    var highlights: WorkHighlightsModel?
+    var pulse: TodayPulseModel?
     var browseCounts: BrowseCountsModel?
     var needsYou: TodayNeedsYouModel?
     /// The last 30 days' trend strip; nil (previews) leaves it out.
@@ -540,6 +581,7 @@ struct TodayContent: View {
     #endif
     @State private var macDashboardWidth: CGFloat = 0
     @State private var selectedEvent: CalendarEntry?
+    @State private var showingUpdateStatus = false
 
     private let pinned = EntityCatalog.pinnedSavedViews(surface: "home")
     private let browseEntities: [EntityDescriptor] = {
@@ -556,7 +598,7 @@ struct TodayContent: View {
             if let message = TodayModel.failureMessage(
                 tasks: today.tasks.state, meals: today.meals.state,
                 nutrition: nutrition?.load.state ?? .loading,
-                changesError: highlights?.entries.isEmpty == true ? highlights?.error : nil,
+                pulseError: pulse?.failureForOutage,
                 events: today.events.state)
             {
                 LoadFailureView(title: "Couldn’t load Today", message: message, retry: onRefresh)
@@ -584,6 +626,14 @@ struct TodayContent: View {
         .navigationSubtitle(dateText)
     }
 
+    private func openWork() {
+        #if os(macOS)
+            model.navigator.section = .activity
+        #else
+            model.navigator.push(.activityList)
+        #endif
+    }
+
     #if os(iOS)
         /// The iPhone and iPad Today: each section is a titled group on the warm canvas holding one
         /// flat sheet of hairline-parted rows. No tray wraps the sheets, so a section reads as one
@@ -591,24 +641,39 @@ struct TodayContent: View {
         private var iOSList: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                    if let pulse { statusLine(pulse) }
                     CalendarWeekGlance(orders: $orders)
                     if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
+                    eventsSection
                     TodayGroup(section: .tasks) { taskContent }
                     if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
-                        TodayNeedsYouRows(model: needsYou, style: .cards)
+                        TodayNeedsYouRows(
+                            model: needsYou, style: .cards,
+                            maxPriorityGroups: Self.todayPriorityLimit,
+                            onOpenWork: openWork)
                     }
-                    eventsSection
-                    if let trends {
-                        TodayGroup(section: .trends) { TodayTrendRows(model: trends) }
+                    if let pulse, pulse.hasArrivals {
+                        TodayGroup(
+                            section: .arriving,
+                            orders: pulse.hasOtherArrivals ? $orders : nil
+                        ) { arrivingContent(pulse) }
+                    }
+                    if let pulse {
+                        TodayGroup(section: .handled) { handledContent(pulse) }
+                        if let update = pulse.data?.whereIsMyUpdate {
+                            whereIsMyUpdateCard(update)
+                        }
                     }
                     TodayGroup(section: .meals) { mealContent }
                     TodayGroup(section: .nutrition) { nutritionContent }
-                    if !browseEntities.isEmpty {
-                        TodayGroup(section: .browse) { browseRecordsContent }
-                    }
-                    TodayGroup(section: .changes, orders: $orders) { recentChanges }
                     if !pinned.isEmpty {
                         TodayGroup(section: .views) { pinnedViewLinks }
+                    }
+                    if let trends {
+                        TodayGroup(section: .trends) { TodayTrendRows(model: trends) }
+                    }
+                    if !browseEntities.isEmpty {
+                        TodayGroup(section: .browse) { browseRecordsContent }
                     }
                     TodayGroup(section: .work) { workLinks }
                 }
@@ -623,8 +688,7 @@ struct TodayContent: View {
             .accessibilityIdentifier("today.sections")
         }
 
-        /// Needs you: one flat action card per cluster under the heading, which carries the one
-        /// live count in citron.
+        /// Needs you: a few priority action cards under the heading, with the full queue in Work.
         private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 TodayGroupHeader(title: TodaySection.needsYou.rawValue) {
@@ -632,10 +696,301 @@ struct TodayContent: View {
                         LiveCountBadge(count: count, attention: true)
                     }
                 }
-                TodayNeedsYouRows(model: needsYou, style: .cards)
+                TodayNeedsYouRows(
+                    model: needsYou, style: .cards,
+                    maxPriorityGroups: Self.todayPriorityLimit,
+                    onOpenWork: openWork)
             }
         }
     #endif
+
+    @ViewBuilder private func statusLine(_ pulse: TodayPulseModel) -> some View {
+        if let data = pulse.data {
+            let retained = pulse.error != nil || pulse.meta?.fromCache == true
+            let dotColor: Color =
+                if retained {
+                    CubbyTokens.graphiteSecondary
+                } else {
+                    switch data.statusTone {
+                    case .ok, .unrecognized: CubbyTokens.positive
+                    case .warn: CubbyTokens.warning
+                    case .quiet: CubbyTokens.graphiteSecondary
+                    }
+                }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(data.caughtUpSentence)
+                        .font(.footnote)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if retained, let computedAt = pulse.meta?.computedAt {
+                    Text("Observed \(DatePresentation.format(computedAt, as: .monthDayTime))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if pulse.error != nil {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        Text("Refresh failed")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Retry") { Task { _ = await pulse.refresh() } }
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .accessibilityIdentifier("today.statusLine")
+        } else if pulse.isQuietNightWithoutData {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                Circle()
+                    .fill(CubbyTokens.graphiteSecondary)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text("Quiet hours · Cubby catches up at \(pulse.quietHoursWakeText)")
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .accessibilityIdentifier("today.statusLine")
+        } else if pulse.error != nil {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                Circle()
+                    .fill(CubbyTokens.graphiteSecondary)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text("Household status unavailable")
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                Button("Retry") { Task { _ = await pulse.refresh() } }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.borderless)
+            }
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .accessibilityIdentifier("today.statusLine")
+        }
+    }
+
+    @ViewBuilder private func arrivingContent(_ pulse: TodayPulseModel) -> some View {
+        let visible = pulse.arriving(for: orders)
+        if visible.isEmpty {
+            emptyStateText(
+                "No packages of yours arriving. Switch to Everyone to see the household’s.")
+        } else {
+            ForEach(visible, id: \.shipmentShortcode) { item in
+                NavigationLink(value: Route.entityDetail(.shipment, id: item.shipmentShortcode)) {
+                    arrivalRow(item)
+                }
+                .navigationLinkIndicatorVisibility(.hidden)
+                .todayRowStyle()
+            }
+        }
+        NavigationLink(value: Route.entityList(.shipment)) {
+            TodayLinkLabel(title: "All shipments", symbol: .shipment)
+        }
+        .todayRowStyle()
+        .accessibilityIdentifier("today.arriving.all")
+    }
+
+    private func arrivalRow(_ item: HouseholdPulseDataArrivingItem) -> some View {
+        let tone: StatusPill.Tone =
+            switch TodayPulseModel.arrivalStatusTone(for: item) {
+            case .live, .done: .positive
+            case .warn: .warning
+            case .neutral: .neutral
+            }
+        let etaText: String? =
+            if item.convergence.delivered {
+                nil
+            } else if let etaWindow = item.etaWindow, !etaWindow.isEmpty {
+                "ETA \(etaWindow)"
+            } else if let etaDate = item.etaDate,
+                let formatted = DatePresentation.format(day: etaDate, as: .weekdayMonthDay)
+            {
+                "ETA \(formatted)"
+            } else {
+                nil
+            }
+        let subtitleParts = [item.carrier, etaText].compactMap { $0 }.filter { !$0.isEmpty }
+        let evidence = [
+            item.convergence.hasEmail ? "Email" : nil,
+            item.convergence.hasShop ? "Shop" : nil,
+            item.convergence.hasCharge ? "Charge" : nil,
+        ].compactMap { $0 }
+        return HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+            Image(.shipment)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .cubbyIconSlot()
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.itemSummary ?? item.vendorName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(2)
+                if item.itemSummary != nil {
+                    Text(item.vendorName)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    StatusPill(text: TodayPulseModel.arrivalStatusLabel(for: item), tone: tone)
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                if !evidence.isEmpty {
+                    Text(evidence.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: CubbyTokens.Space.xs)
+            Image(.chevronRight)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .todayRowFrame()
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Single outcome digest on Today: what Cubby handled this week, member watermark
+    /// ("since you last looked"), Mark caught up, and the link to Work › Changes.
+    @ViewBuilder private func handledContent(_ pulse: TodayPulseModel) -> some View {
+        if pulse.isLoading && pulse.pulse == nil {
+            loadingRow("Loading what Cubby handled")
+        } else if pulse.data == nil {
+            emptyStateText("Not available right now.")
+        } else if pulse.handledItems.isEmpty {
+            emptyStateText("Nothing handled this week.")
+        } else {
+            ForEach(pulse.handledItems, id: \.key) { item in
+                let sinceCount = pulse.sinceLastSeenCount(for: item)
+                let row = HStack(spacing: CubbyTokens.Space.sm) {
+                    Text(TodayPulseModel.receiptText(verbLabel: item.verbLabel, count: item.count))
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    if sinceCount > 0 {
+                        Text("\(ValueFormat.count(sinceCount)) since you last looked")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.interaction)
+                    }
+                    if TodayPulseModel.digestDestination(for: item.key) != nil {
+                        Image(.chevronRight)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .todayRowFrame()
+                .accessibilityElement(children: .combine)
+
+                if let entity = TodayPulseModel.digestDestination(for: item.key) {
+                    NavigationLink(value: Route.entityList(entity)) { row }
+                        .todayRowStyle()
+                } else {
+                    row
+                }
+            }
+        }
+        if pulse.freshHandledCount > 0 {
+            Button {
+                Task { await pulse.markCaughtUp() }
+            } label: {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Label(
+                        pulse.isMarkingCaughtUp ? "Marking…" : "Mark caught up",
+                        icon: .approve
+                    )
+                    .foregroundStyle(CubbyTokens.interaction)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Text("\(ValueFormat.count(pulse.freshHandledCount)) new")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .todayRowFrame()
+            }
+            .todayRowStyle()
+            .disabled(pulse.isMarkingCaughtUp)
+            .accessibilityIdentifier("today.handled.markCaughtUp")
+        }
+        NavigationLink(value: Route.auditHistory) {
+            TodayLinkLabel(title: "All changes", symbol: .pending)
+        }
+        .todayRowStyle()
+        .accessibilityIdentifier("today.handled.allChanges")
+        if let markError = pulse.markCaughtUpError {
+            ActionFailureNotice(title: "Couldn’t mark caught up", message: markError)
+        }
+        if let error = pulse.error {
+            InlineLoadFailure(message: error) { _ = await pulse.refresh() }
+        }
+    }
+
+    private func whereIsMyUpdateCard(_ update: HouseholdPulseDataWhereIsMyUpdate) -> some View {
+        DisclosureGroup("Where is my update?", isExpanded: $showingUpdateStatus) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                if let photoRun = update.photoRun {
+                    NavigationLink(value: Route.entityDetail(.run, id: photoRun.shortcode)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Label("Photos", icon: .run)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: CubbyTokens.Space.xs)
+                                Text(DatePresentation.relativeInstant(photoRun.updatedAt, compact: true))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("\(photoRun.label) · \(photoRun.stateSummary)")
+                                .font(.subheadline)
+                                .foregroundStyle(CubbyTokens.foreground)
+                            Text("Next: \(photoRun.nextActor)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .todayRowStyle()
+                } else {
+                    LabeledContent("Photos", value: "No photo import yet")
+                        .font(.subheadline)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Calendar", icon: .calendar)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(update.calendarFeed.statusLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.foreground)
+                }
+            }
+            .padding(.top, CubbyTokens.Space.xs)
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.sm)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                .fill(CubbyTokens.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+        )
+        .accessibilityIdentifier("today.whereIsMyUpdate")
+    }
 
     @ViewBuilder private var taskContent: some View {
         switch today.tasks.state {
@@ -793,19 +1148,6 @@ struct TodayContent: View {
         }
     }
 
-    @ViewBuilder private var recentChanges: some View {
-        ForEach(AuditEntryFolding.fold(highlights?.entries ?? [])) { group in
-            AuditEntryRow(group: group)
-        }
-        NavigationLink(value: Route.auditHistory) {
-            TodayLinkLabel(title: "All changes", symbol: .pending)
-        }
-        .todayRowStyle()
-        if let error = highlights?.error {
-            InlineLoadFailure(message: error, retry: onRefresh)
-        }
-    }
-
     private var problemsLink: some View {
         OpenOnWebButton(
             target: .route(path: "/system/pipelines")
@@ -870,34 +1212,54 @@ struct TodayContent: View {
 
         private var macLeftColumn: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                if let pulse { statusLine(pulse) }
                 if let needsYou, needsYou.showsAlertsOrStatus {
                     MacTodayGroup(title: TodaySection.needsYou.rawValue) {
-                        TodayNeedsYouRows(model: needsYou)
+                        TodayNeedsYouRows(
+                            model: needsYou,
+                            maxPriorityGroups: Self.todayPriorityLimit,
+                            onOpenWork: openWork)
                     }
                 }
+                eventsSection
                 MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
                 if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
-                    TodayNeedsYouRows(model: needsYou)
+                    MacTodayGroup(title: TodaySection.needsYou.rawValue) {
+                        TodayNeedsYouRows(
+                            model: needsYou,
+                            maxPriorityGroups: Self.todayPriorityLimit,
+                            onOpenWork: openWork)
+                    }
                 }
-                if !browseEntities.isEmpty {
-                    MacTodayGroup(title: TodaySection.browse.rawValue) { browseRecordsContent }
+                if let pulse, pulse.hasArrivals {
+                    MacTodayGroup(
+                        title: TodaySection.arriving.rawValue,
+                        orders: pulse.hasOtherArrivals ? $orders : nil
+                    ) { arrivingContent(pulse) }
                 }
                 MacTodayGroup(title: TodaySection.work.rawValue) { workLinks }
-                if !pinned.isEmpty {
-                    MacTodayGroup(title: TodaySection.views.rawValue) { pinnedViewLinks }
+                if !browseEntities.isEmpty {
+                    MacTodayGroup(title: TodaySection.browse.rawValue) { browseRecordsContent }
                 }
             }
         }
 
         private var macRightColumn: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                eventsSection
-                if let trends {
-                    MacTodayGroup(title: TodaySection.trends.rawValue) { TodayTrendRows(model: trends) }
+                if let pulse {
+                    MacTodayGroup(title: TodaySection.handled.rawValue) { handledContent(pulse) }
+                    if let update = pulse.data?.whereIsMyUpdate {
+                        whereIsMyUpdateCard(update)
+                    }
+                }
+                if !pinned.isEmpty {
+                    MacTodayGroup(title: TodaySection.views.rawValue) { pinnedViewLinks }
                 }
                 MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
                 MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
-                MacTodayGroup(title: "Recent changes", orders: $orders) { recentChanges }
+                if let trends {
+                    MacTodayGroup(title: TodaySection.trends.rawValue) { TodayTrendRows(model: trends) }
+                }
             }
         }
 
