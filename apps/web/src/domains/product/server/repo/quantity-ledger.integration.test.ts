@@ -1,10 +1,17 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { type ExpenseCreateInput } from "@cubby/schemas/project";
+import {
+  expenseCreateInput,
+  type ExpenseCreateInput,
+} from "@cubby/schemas/project";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  createExpense,
+  deleteExpenses,
+} from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -195,6 +202,65 @@ describe("loadProductQuantityLedgers", () => {
     });
 
     expect((await ledgerFor(prod.entityId))?.expectedQuantity).toBe(-1);
+  });
+
+  it("nets an undated, unpriced acquisition against a confirmed sale without receiving stock", async () => {
+    const product = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic sold lamp" }),
+      ctx.actor,
+    );
+    const acquisition = await createExpense(
+      ctx.db,
+      expenseCreateInput.parse({
+        name: "Historical acquisition",
+        costType: "tools",
+        trade: "other",
+        cost: null,
+        date: null,
+        productId: product.id,
+        productQuantity: 1,
+      }),
+      ctx.actor,
+    );
+    const sale = await createExpense(
+      ctx.db,
+      expenseCreateInput.parse({
+        name: "Confirmed sale",
+        costType: "tools",
+        trade: "other",
+        cost: -15,
+        date: "2024-02-01",
+        productId: product.id,
+        productQuantity: -1,
+      }),
+      ctx.actor,
+    );
+
+    expect(acquisition.output).toMatchObject({ cost: null, date: null });
+    expect(sale.output).toMatchObject({ productQuantity: -1 });
+    expect(
+      (await loadProductQuantitySummaries(ctx.db, [product.entityId])).get(
+        product.entityId,
+      ),
+    ).toMatchObject({
+      quantityLedger: {
+        acquiredUnits: 1,
+        exitedUnits: 1,
+        expectedQuantity: 0,
+        unknownAcquisitionLines: 0,
+        unknownExitLines: 0,
+        locationCount: 0,
+      },
+      onHandUnits: null,
+    });
+
+    await deleteExpenses(
+      ctx.db,
+      [sale.output.id, acquisition.output.id],
+      ctx.actor,
+    );
+    expect(await ledgerFor(product.entityId)).toBeUndefined();
   });
 
   it("ignores planned spend — `future` rows are not on any shelf yet", async () => {

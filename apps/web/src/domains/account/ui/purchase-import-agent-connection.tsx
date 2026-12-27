@@ -19,16 +19,15 @@ export function PurchaseImportAgentConnection({
   return (
     <div className="space-y-3">
       <Description size="xs">
-        Lets the private import agent finish interactive vendor imports for you.
+        The private import agent can finish interactive vendor imports and group
+        photos into items for your review.
       </Description>
 
       {feedback === "authorized" ? (
-        <StatusText tone="positive">
-          Purchase import agent authorized.
-        </StatusText>
+        <StatusText tone="positive">Import agent authorized.</StatusText>
       ) : feedback === "denied" ? (
         <StatusText tone="destructive">
-          Purchase import authorization was not completed.
+          Import agent authorization was not completed.
         </StatusText>
       ) : feedback === "failed" ? (
         <StatusText tone="destructive">
@@ -42,7 +41,7 @@ export function PurchaseImportAgentConnection({
         </StatusText>
       ) : null}
       <QuerySection
-        title="Purchase import agent access"
+        title="Import agent access"
         fallback={
           <Row
             align="center"
@@ -66,7 +65,7 @@ function AgentAccess() {
   const { data: access } = useSuspenseQuery(run.agentConnection.queryOptions());
   const disconnect = useMutation(
     run.disconnectAgent.mutationOptions({
-      onSuccess: () => toast.success("Purchase import agent disconnected"),
+      onSuccess: () => toast.success("Import agent disconnected"),
     }),
   );
   return (
@@ -92,8 +91,8 @@ function AgentAccess() {
             nativeButton={false}
             render={
               <a
+                aria-label="Authorize agent"
                 href="/api/import/agent/oauth/start"
-                aria-label="Authorize purchase import agent"
               />
             }
           >

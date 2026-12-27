@@ -128,6 +128,56 @@ const photoImportStageOutputSchema = z.object({
   items: z.array(photoImportStageItemSchema),
 });
 
+// File uploads have no Photos library or device identity. Keep their
+// run-scoped staging contract separate from native manifest staging.
+const uploadFile = stagedPhotoSchema
+  .pick({
+    clientId: true,
+    filename: true,
+    contentType: true,
+    size: true,
+    width: true,
+    height: true,
+    sha256: true,
+  })
+  .strict();
+
+const photoRunStageUploadInput = z.strictObject({
+  runId: runShortcode,
+  clientBatchId: z.uuid(),
+  items: z.array(uploadFile).min(1).max(20),
+});
+
+const photoRunFinalizeUploadInput = z.strictObject({
+  runId: runShortcode,
+  clientBatchId: z.uuid(),
+  images: z
+    .array(
+      uploadFile
+        .pick({ clientId: true, width: true, height: true, sha256: true })
+        .extend({
+          imageId: imageShortcode,
+          position: z.int().nonnegative(),
+          expectedCapture: z
+            .strictObject({
+              capturedAt: z.iso.datetime({ offset: true }),
+              capturedAtOffsetMinutes: z.int().min(-840).max(840),
+            })
+            .optional(),
+        })
+        .strict(),
+    )
+    .min(1)
+    .max(20),
+});
+
+export type PhotoRunStageUploadInput = z.output<
+  typeof photoRunStageUploadInput
+>;
+export type PhotoRunFinalizeUploadInput = z.output<
+  typeof photoRunFinalizeUploadInput
+>;
+
 const photoImportReconcileInputSchema = z.object({
   imageIds: z.array(imageShortcode).min(1).max(100),
 });
@@ -486,7 +536,7 @@ export const photoImportContract = defineContract(
     }),
     approveGroups: mutation({
       description:
-        "Approve proposed groups (all when groupKeys is omitted), committing each as commit_group would; expectedRevisions refuses groups changed since review. Only on the member's instruction.",
+        "Approve reviewed groups only on the member’s instruction. Omitting groupKeys targets all proposed groups. Each request attempts up to eight writes. Send deferred groupKeys in the next request with their original expectedRevisions. Read current proposals after conflicts or an interrupted reply.",
       command: { label: "Approve photo groups", confirmation: null },
       input: z.object({
         runId: runShortcode,
@@ -514,7 +564,7 @@ export const photoImportContract = defineContract(
     }),
     saveGroups: mutation({
       description:
-        "Save member-requested draft corrections, including member-reviewed groups, without approving inventory. In a member session read run_read.proposals (full), send complete affected groups with expectedRevisions, then reread before resolving concerns.",
+        "Save member-requested draft corrections, including member-reviewed groups, without approving inventory. In a member session read run_read.proposals (full), send complete affected groups with expectedRevisions, then reread before resolving concerns. If saveConflicts is present, no edits were saved. Reload the listed keys before retrying.",
       command: { label: "Save photo group edits", confirmation: null },
       input: saveGroupsAction
         .omit({ action: true })
@@ -541,23 +591,26 @@ export const photoImportContract = defineContract(
         method: "createPhotoRun",
         doc: "Starts a native-tagged photo-inventory run (`PhotoImportRunUploader`'s bulk-upload entry point). Distinct from the manifest-based `stage`/`commit` pair: a run has no per-photo destination, only ordered positions finalized in chunks.",
       },
-      exposure: "view",
-      note: "Native photo import run creation",
+      exposure: "capability",
+      description:
+        "Start a photo inventory Run and admit its first upload batch at position offset zero. Reuse the first batch UUID and the same input on retry. Choose external for grouping in this session, or cubby for automatic Pi grouping with an active connection.",
       input: photoImportCreateRunInputSchema,
       output: photoImportCreateRunOutputSchema,
     }),
     admitBatch: mutation({
       native: { method: "admitPhotoImportBatch" },
-      exposure: "view",
-      note: "Native upload batch admission",
+      exposure: "capability",
+      description:
+        "Admit another photo upload batch to a Run you started before staging its files. Keep the clientBatchId and imageCount on retry, and add the returned positionOffset to each zero-based file index.",
       input: photoImportAdmitBatchInput,
       output: photoImportAdmitBatchOutput,
       invalidates: ["runOnly"],
     }),
     sealBatch: mutation({
       native: { method: "sealPhotoImportBatch" },
-      exposure: "view",
-      note: "Native upload batch close from the review screen",
+      exposure: "capability",
+      description:
+        "Close an admitted upload batch in a photo Run you started, after finalizing its files or giving up on the rest. Omit clientBatchId only to close every open batch. Automatic grouping waits for all batches to close.",
       command: {
         label: "Finish with uploaded photos",
         confirmation: null,
@@ -633,6 +686,21 @@ export const photoImportContract = defineContract(
       input: photoImportFinalizeInputSchema,
       output: photoImportFinalizeOutputSchema,
     }),
+    stageUpload: mutation({
+      exposure: "capability",
+      description:
+        "Stage up to 20 local image files in an open batch of a photo Run you started. PUT each raw file to its returned uploadUrl with the declared Content-Type. Retry with the same clientId and file details to refresh an expired URL. Then use run.finalize_upload.",
+      input: photoRunStageUploadInput,
+      output: photoImportStageOutputSchema,
+    }),
+    finalizeUpload: mutation({
+      exposure: "capability",
+      description:
+        "Finalize up to 20 images after their direct PUTs succeed. Send the same clientId, imageId, SHA-256 and dimensions, plus the batch's positionOffset and each file's zero-based index as position. Cubby verifies the uploaded bytes and reads embedded EXIF. Supply expectedCapture only when you know the file's embedded capture instant and UTC offset. Replay the same payload after a transport failure, then seal the batch.",
+      input: photoRunFinalizeUploadInput,
+      output: photoImportFinalizeOutputSchema,
+      invalidates: ["runOnly"],
+    }),
     reconcile: mutation({
       native: {
         method: "reconcilePhotoImport",
@@ -682,7 +750,7 @@ export const photoImportContract = defineContract(
     }),
     proposals: query({
       description:
-        "A photo-inventory run's proposed, committed and discarded item groups, including any name-collision `conflict` or `lastError` from a failed approval, and the pending images no proposed group mentions yet.",
+        "Read photo groups, approval conflicts and unassigned images. For full details pass groupKeys or a small pageSize and repeat with cursor from nextCursor until null. Omit both for the whole Run. Unassigned images always cover the whole Run.",
       input: listPhotoGroupProposalsInput,
       output: photoGroupProposalList,
     }),

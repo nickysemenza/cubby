@@ -570,6 +570,7 @@ describe("photo import finalize", () => {
   it("refuses a non-photo-inventory run", async () => {
     const party = await createMember();
     const otherRun = await insertWithShortcode(ctx.db, "run", {
+      purpose: "account_sync",
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
       actorName: "Finalize test actor",
@@ -598,7 +599,7 @@ describe("photo import finalize", () => {
         },
         ctx.actor,
       ),
-    ).rejects.toThrow("not a photo-inventory run");
+    ).rejects.toThrow("account_sync forbids photo_commit");
   });
 
   it("refuses photo-only run_read actions on a purchase_repair Run with typed errors", async () => {

@@ -24,6 +24,10 @@ import type {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
+import {
+  bookedLinesByObservation,
+  hasRequiredItemBindings,
+} from "~/domains/purchase-money/server/repo/booked-lines";
 import type { Database } from "~/server/db";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -57,7 +61,11 @@ type ObservationSummaryRow = {
   extraction: {
     status: string;
     reason?: string;
-    candidate?: { orderId?: string | null };
+    candidate?: {
+      orderId?: string | null;
+      sourceEvent?: string | null | undefined;
+      lines?: readonly { lineKind: string }[];
+    };
   };
   createdAt: Date;
 };
@@ -65,6 +73,7 @@ type ObservationSummaryRow = {
 function classifyConvergenceRow(
   row: ObservationSummaryRow,
   lookup: {
+    bookings: Awaited<ReturnType<typeof bookedLinesByObservation>>;
     purchaseById: ReadonlyMap<
       string,
       { id: PurchaseId; shortcode: string; lifecycleDisposition: string | null }
@@ -96,7 +105,13 @@ function classifyConvergenceRow(
     ? (lookup.settledByPurchase.get(resolvedPurchaseId) ?? 0n)
     : 0n;
   const netSpendMinor = exp ? BigInt(exp.netSpendMinor) : 0n;
-  const itemized = Boolean(exp?.itemized);
+  const itemized = Boolean(
+    exp?.itemized &&
+    hasRequiredItemBindings(
+      row.extraction.candidate,
+      lookup.bookings.get(row.id),
+    ),
+  );
   const expenseCount = exp?.expenseCount ?? 0;
   const lifecycleDisposition = purchaseRow?.lifecycleDisposition ?? null;
 
@@ -139,7 +154,7 @@ function classifyConvergenceRow(
     status = "pending_reconcile";
   } else if (isCancelledZeroNet) {
     status = "cancelled_zero_net";
-  } else if (isSettled) {
+  } else if (itemized && isSettled) {
     status = "converged_settled";
   } else {
     status = "materialized_unsettled";
@@ -304,7 +319,7 @@ export async function readCaptureConvergenceReceipt(
               linkedProductLines: sql<number>`count(${product.id}) filter (where ${productLine})::int`,
               identifiedLines: sql<number>`count(*) filter (where ${productLine} and ${qualitySnapshot.checks}->>'product_external_id' = ${sqlEnumConstant(entityQualityCheckState, entityQualityCheckState.enum.pass)})::int`,
               expenseCount: sql<number>`count(*)::int`,
-              itemized: sql<boolean>`bool_or(${expense.lineBasis} = ${itemLineBasis})`,
+              itemized: sql<boolean>`bool_or(${expense.lineBasis} = ${itemLineBasis}) AND NOT bool_or(${expense.lineBasis} = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)})`,
               netSpendMinor: sql<string>`coalesce(sum(${expense.cost}), 0)::text`,
             })
             .from(expense)
@@ -382,6 +397,10 @@ export async function readCaptureConvergenceReceipt(
   const unresolvedExternalKeys = [...missing];
   const items: CaptureConvergenceItemOut[] = [];
   const lookup = {
+    bookings: await bookedLinesByObservation(
+      db,
+      latest.filter((row) => row.purchaseId).map((row) => row.id),
+    ),
     purchaseById,
     expensesByPurchase,
     settledByPurchase,
@@ -408,7 +427,7 @@ export async function readCaptureConvergenceReceipt(
       cancelledZeroNetCount++;
     } else {
       settledCount++;
-      if (!classified.itemized || classified.item.openGapCount > 0)
+      if (classified.item.openGapCount > 0)
         unresolvedExternalKeys.push(classified.key);
     }
     if (input.includeItems) items.push(classified.item);

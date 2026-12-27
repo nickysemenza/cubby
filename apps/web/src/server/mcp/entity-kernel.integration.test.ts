@@ -28,6 +28,7 @@ import { sourceTransactionRecord } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
+import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
@@ -621,6 +622,61 @@ describe("MCP entity kernel boundary", () => {
     expect(
       vendorSummaryResultSchema.parse(survivor.structuredContent).item.name,
     ).toBe("MCP list filter vendor");
+  });
+
+  it("lists known IDs within the page budget and follows cursors without gaps or duplicates", async () => {
+    const entityKernel = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const rows = await insertManyWithShortcode(
+      ctx.db,
+      "ingredient",
+      Array.from({ length: 50 }, (_, index) => ({
+        name: `Known ID probe ${String(index).padStart(2, "0")}`,
+      })),
+    );
+    const ids = rows.map(({ shortcode }) => shortcode);
+    const command = {
+      action: "list",
+      entity: "ingredient",
+      filters: { ids: [...ids].reverse() },
+      sort: [{ orderBy: "name", direction: "asc" }],
+      resultDetail: "compact",
+    };
+    const pageSchema = z.object({
+      items: z.array(z.object({ id: z.string() })),
+      nextCursor: z.string().nullable(),
+      pageSize: z.number(),
+      truncated: z.boolean().optional(),
+    });
+    const page = async (paging: ToolArguments = {}) => {
+      const reply = await callKernel({ ...command, ...paging }, entityKernel);
+      expect(reply.isError).not.toBe(true);
+      return pageSchema.parse(reply.structuredContent);
+    };
+
+    const complete = await page();
+    expect(complete.items.map(({ id }) => id)).toEqual(ids);
+    expect(complete).toMatchObject({ pageSize: 50, nextCursor: null });
+    expect(complete.truncated).toBeUndefined();
+
+    const first = await page({ pageSize: 13 });
+    const pagedIds: string[] = [];
+    let current = first;
+    for (const count of [13, 13, 13, 11]) {
+      expect(current.pageSize).toBe(13);
+      expect(current.items).toHaveLength(count);
+      pagedIds.push(...current.items.map(({ id }) => id));
+      expect(Boolean(current.nextCursor)).toBe(count === 13);
+      if (current.nextCursor)
+        current = await page({ pageSize: 13, cursor: current.nextCursor });
+    }
+    expect(pagedIds).toEqual(ids);
+
+    if (!first.nextCursor) throw new Error("Expected continuation cursor");
+    const rest = await page({ cursor: first.nextCursor });
+    expect(rest.items.map(({ id }) => id)).toEqual(ids.slice(13));
+    expect(rest.nextCursor).toBeNull();
   });
 
   it("answers a summary list with the full list's projection without loading enrichment", async () => {

@@ -1672,7 +1672,8 @@ describe("photo group proposals", () => {
       );
       expect(failed.results[0]).toMatchObject({
         outcome: "failed",
-        error: expect.stringContaining("PhotoGroupProposal"),
+        error:
+          "Cubby couldn't save this group. Check its status before retrying.",
       });
       expect((await readRow(run.id, "settlement"))?.state).toBe("proposed");
       expect(
@@ -1782,32 +1783,231 @@ describe("photo group proposals", () => {
     ).rejects.toThrow(`Import run ${run.shortcode} was not found`);
   });
 
-  it("rejects a stale selected batch before committing any group", async () => {
-    const { run, codes } = await seedRun(2);
-    await proposePhotoGroups(ctx.db, buildCrudServices, {
+  it("settles only the still-current selected keys and reports stale and missing keys", async () => {
+    const { run, codes } = await seedRun(3);
+    const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
       runId: run.shortcode,
       groups: [
         createGroup("shirt", [codes[0]!]),
         createGroup("hat", [codes[1]!]),
+        createGroup("unselected", [codes[2]!]),
       ],
+    });
+    const [shirt, hat] = ["shirt", "hat"].map((key) =>
+      saved.proposals.find((row) => row.groupKey === key)!,
+    );
+    const oldRevision = "2000-01-01T00:00:00.000Z";
+    await expect(
+      proposePhotoGroups(
+        ctx.db,
+        buildCrudServices,
+        {
+          runId: run.shortcode,
+          groups: [
+            createGroup("shirt", [codes[0]!], "Synthetic renamed shirt"),
+          ],
+          removeGroupKeys: ["hat"],
+        },
+        "member",
+        undefined,
+        ctx.actor,
+        [{ groupKey: "hat", updatedAt: oldRevision }],
+      ),
+    ).rejects.toMatchObject({
+      name: "PhotoGroupSaveConflictError",
+      conflicts: [
+        {
+          groupKey: "shirt",
+          outcome: "stale",
+          expectedRevision: null,
+          currentRevision: shirt!.updatedAt,
+        },
+        {
+          groupKey: "hat",
+          outcome: "stale",
+          expectedRevision: oldRevision,
+          currentRevision: hat!.updatedAt,
+        },
+      ],
+    });
+    expect(await listPhotoGroupProposals(ctx.db, run.shortcode)).toEqual({
+      runId: saved.runId,
+      runStatus: saved.runStatus,
+      proposals: saved.proposals,
+      unassignedImageIds: saved.unassignedImageIds,
     });
     const request = {
       runId: run.shortcode,
-      groupKeys: ["shirt", "hat"],
+      groupKeys: ["shirt", "removed", "hat"],
       expectedRevisions: [
-        { groupKey: "shirt", updatedAt: "2000-01-01T00:00:00.000Z" },
-        { groupKey: "hat", updatedAt: "2000-01-01T00:00:00.000Z" },
+        { groupKey: "shirt", updatedAt: oldRevision },
+        { groupKey: "removed", updatedAt: oldRevision },
+        { groupKey: "hat", updatedAt: hat!.updatedAt },
       ],
     };
-
-    await expect(
-      approvePhotoGroupProposals(ctx.db, buildCrudServices, request, ctx.actor),
-    ).rejects.toThrow("Photo group review changed");
+    const approved = await approvePhotoGroupProposals(
+      ctx.db,
+      buildCrudServices,
+      request,
+      ctx.actor,
+    );
     expect(
-      (await listPhotoGroupProposals(ctx.db, run.shortcode)).proposals.map(
-        (proposal) => proposal.state,
+      approved.results.map(({ groupKey, outcome }) => [groupKey, outcome]),
+    ).toEqual([
+      ["shirt", "stale"],
+      ["removed", "missing"],
+      ["hat", "committed"],
+    ]);
+    expect(
+      approved.proposals
+        .filter(({ state }) => state === "proposed")
+        .map(({ groupKey }) => groupKey),
+    ).toEqual(["shirt", "unselected"]);
+    for (const options of [{ pageSize: 1 }, { cursor: 1, pageSize: 2 }]) {
+      const page = await listPhotoGroupProposals(
+        ctx.db,
+        run.shortcode,
+        options,
+      );
+      const start = options.cursor ?? 0;
+      expect(page.proposals).toEqual(
+        approved.proposals.slice(start, start + options.pageSize),
+      );
+      expect(page.nextCursor).toBe(start === 0 ? 1 : null);
+      expect(page.unassignedImageIds).toEqual(approved.unassignedImageIds);
+    }
+    const selected = await listPhotoGroupProposals(ctx.db, run.shortcode, {
+      groupKeys: ["unselected", "removed", "hat"],
+    });
+    expect(selected.proposals.map(({ groupKey }) => groupKey)).toEqual([
+      "unselected",
+      "hat",
+    ]);
+    expect(selected.nextCursor).toBeUndefined();
+  });
+
+  it("resumes a large selection after an interrupted response without duplicate Product or stock writes", async () => {
+    const count = 24;
+    const { run, codes } = await seedRun(count + 1);
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Synthetic resumable closet",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+    const groups = codes.map((code, index) => ({
+      ...createGroup(
+        `resume-${index}`,
+        [code],
+        `Synthetic Resumable ${index}`,
+        "receive",
       ),
-    ).toEqual(["proposed", "proposed"]);
+      inventory: {
+        locationId: parseShortcodeFor("location", closet.id),
+        quantity: 1,
+      },
+    }));
+    const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups,
+    });
+    const revisions = new Map(
+      saved.proposals.map(({ groupKey, updatedAt }) => [
+        groupKey,
+        { groupKey, updatedAt },
+      ]),
+    );
+    let remaining = groups.slice(0, count).map(({ groupKey }) => groupKey);
+    const timings: {
+      ms: number;
+      submitted: number;
+      committed: number;
+      replayed: number;
+    }[] = [];
+    const request = async (keys: string[]) => {
+      const start = performance.now();
+      const response = await approvePhotoGroupProposals(
+        ctx.db,
+        buildCrudServices,
+        {
+          runId: run.shortcode,
+          groupKeys: keys,
+          expectedRevisions: keys.map((key) => revisions.get(key)!),
+        },
+        ctx.actor,
+      );
+      const committed = response.results.filter(
+        ({ outcome }) => outcome === "committed",
+      ).length;
+      const replayed = response.results.filter(
+        ({ outcome }) => outcome === "replayed",
+      ).length;
+      timings.push({
+        ms: Math.round(performance.now() - start),
+        submitted: keys.length,
+        committed,
+        replayed,
+      });
+      expect(response.results.map(({ groupKey }) => groupKey)).toEqual(keys);
+      expect(committed).toBeLessThanOrEqual(8);
+      return response;
+    };
+    const interrupted = await request(remaining);
+    expect(
+      interrupted.results.some(({ outcome }) => outcome === "deferred"),
+    ).toBe(true);
+    expect(
+      interrupted.results.some(({ outcome }) => outcome === "committed"),
+    ).toBe(true);
+    const retried = await request(remaining);
+    expect(
+      retried.results
+        .filter(({ outcome }) => outcome === "replayed")
+        .map(({ groupKey }) => groupKey),
+    ).toEqual(
+      interrupted.results
+        .filter(({ outcome }) => outcome === "committed")
+        .map(({ groupKey }) => groupKey),
+    );
+    let result = retried;
+    for (let attempt = 0; attempt < count; attempt++) {
+      remaining = result.results
+        .filter(({ outcome }) => outcome === "deferred")
+        .map(({ groupKey }) => groupKey);
+      if (!remaining.length) break;
+      result = await request(remaining);
+      expect(
+        result.results.some(({ outcome }) => outcome === "committed"),
+      ).toBe(true);
+    }
+    expect(
+      result.proposals.filter(({ state }) => state === "committed"),
+    ).toHaveLength(count);
+    expect(
+      result.proposals.find(({ groupKey }) => groupKey === `resume-${count}`)
+        ?.state,
+    ).toBe("proposed");
+    const products = await getDb(ctx.db)
+      .select({ id: product.id })
+      .from(product)
+      .where(
+        and(ilike(product.name, "Synthetic Resumable %"), notDeleted(product)),
+      );
+    expect(products).toHaveLength(count);
+    const stock = await getDb(ctx.db)
+      .select({ productId: inventoryEntry.productId })
+      .from(inventoryEntry)
+      .where(
+        eq(
+          inventoryEntry.locationId,
+          parseEntityId("location", closet.entityId),
+        ),
+      );
+    expect(stock).toHaveLength(count);
+    expect(new Set(stock.map(({ productId }) => productId)).size).toBe(count);
+    console.info("Synthetic approval request timings", timings);
   });
 
   it("keeps photo roles and evidence when a reviewer selects an existing product", async () => {
@@ -2146,7 +2346,7 @@ describe("photo group proposals", () => {
     expect(approved?.results).toEqual([
       {
         groupKey: "hat",
-        outcome: "failed",
+        outcome: "stale",
         error: expect.stringContaining("Photo group review changed"),
       },
     ]);

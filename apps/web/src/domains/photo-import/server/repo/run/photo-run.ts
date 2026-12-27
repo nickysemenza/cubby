@@ -8,6 +8,7 @@ import {
   type RunId,
   type UserId,
 } from "@cubby/schemas/identifiers";
+import type { StoredImageEmbeddedMetadata } from "@cubby/schemas/image";
 import {
   coordinatorModelFor,
   importRunAgentIdentity,
@@ -25,14 +26,22 @@ import {
 import { runTargetEntityKind } from "@cubby/schemas/run-fields";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 
+import { retireCancelledImageProcessingJobs } from "~/domains/image-processing/server/repo/image-processing";
+import { createPendingImageRecords } from "~/domains/image/server/repo/image";
+import { applyImageMetadataExtraction } from "~/domains/image/server/repo/image-metadata";
 import {
   recordImportSightings,
   resolveDeviceSightingContext,
 } from "~/domains/image/server/repo/image-sighting";
+import { presignStagedUpload } from "~/domains/image/server/repo/image-storage";
 import type {
   PhotoImportFinalizeInput,
   PhotoImportFinalizeOutput,
+  PhotoImportStageOutput,
+  PhotoRunFinalizeUploadInput,
+  PhotoRunStageUploadInput,
 } from "~/domains/photo-import/photo-import.contract";
 import {
   photoRunImageOrder,
@@ -53,23 +62,37 @@ import type {
 import {
   assertRunActive,
   loadRunScope,
-  loadRunScopeByShortcode,
 } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
+import { getR2PublicUrl } from "~/server/clients/r2-public-url";
+import { generateImageKey } from "~/server/clients/s3";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   image,
   ledgerParty,
   photoRunImage,
   run as runTable,
+  runOperation,
   user,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import { advancePhotoRunQuietly } from "./lifecycle";
+import {
+  advancePhotoRunQuietly,
+  assertPhotoUploadOwner,
+  requireHostedPhotoGrouping,
+  requirePhotoUploadMember,
+} from "./lifecycle";
 import { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
+import { loadPhotoRun } from "./run-state";
 
 export {
   startGuardedPhotoCoordinator,
@@ -93,6 +116,8 @@ export type StartPhotoInventoryRunInput = {
   };
   /** The initiating install (`X-Cubby-Device`); never an executor. */
   deviceId?: DeviceInstallId | null;
+  /** Preflight hosted grouping for new runs created through member MCP. */
+  memberUpload?: boolean;
 };
 
 /** `Run.clientKey` of a photo Run: its first batch id makes createRun replay-safe. */
@@ -113,23 +138,39 @@ export async function startPhotoInventoryRun(
 ) {
   return withTransaction(db, async (tx) => {
     if (input.grouping) {
+      const clientKey = photoRunClientKey(input.grouping.clientBatchId);
+      // The native journal and member MCP both replay by first-batch UUID.
+      // Serialize the lookup and insert, including across member accounts.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${clientKey}, 0))`,
+      );
       const [existing] = await tx
         .select({
           id: runTable.id,
           shortcode: runTable.shortcode,
           actorUserId: runTable.actorUserId,
+          deletedAt: runTable.deletedAt,
+          input: runTable.input,
         })
         .from(runTable)
-        .where(
-          eq(
-            runTable.clientKey,
-            photoRunClientKey(input.grouping.clientBatchId),
-          ),
-        )
+        .where(eq(runTable.clientKey, clientKey))
         .limit(1);
       if (existing) {
         if (existing.actorUserId !== input.actorUserId)
           throw new Error("This upload batch id belongs to another member");
+        if (input.memberUpload) {
+          if (existing.deletedAt)
+            throw createAppError(
+              "RUN_NOT_FOUND",
+              "Photo upload Run was not found",
+            );
+          const saved = storedPhotoRunInput.parse(existing.input);
+          const firstBatch = saved?.batches[0];
+          if (firstBatch?.imageCount !== input.grouping.imageCount)
+            throw new Error(
+              "This first upload batch already has a different imageCount",
+            );
+        }
         return {
           id: existing.id,
           publicId: runShortcode.parse(existing.shortcode),
@@ -159,6 +200,13 @@ export async function startPhotoInventoryRun(
       .limit(1);
     if (!actor?.actorUserId)
       throw new Error("Photo inventory actor is not available");
+
+    if (input.memberUpload && input.grouping)
+      await requireHostedPhotoGrouping(
+        db,
+        actor.actorUserId,
+        input.grouping.processor,
+      );
 
     let ownerLedgerPartyId = actor.actorLedgerPartyId;
     if (
@@ -222,14 +270,329 @@ export async function startPhotoInventoryRun(
   });
 }
 
-/**
- * Finalize a chunk of bulk-uploaded photos into a photo-inventory run: turn
- * each `stage`d image into a `PhotoRunImage` and activate it, then queue
- * describe/lift processing. Unlike the vendor-scoped run flows this is not
- * owner-fenced (`assertOwnedRun`) — any household member may finalize into a
- * shared photo-inventory run, so `actor` is accepted for parity with sibling
- * mutations but not consulted for authorization.
- */
+const PHOTO_UPLOAD_KIND = "photo_run_upload";
+const uploadOperationId = (batchId: string, clientId: string) =>
+  `${PHOTO_UPLOAD_KIND}:${batchId}:${clientId}`;
+const uploadReceipt = z.object({
+  imageId: imageShortcode,
+  sha256: z.string(),
+  width: z.int(),
+  height: z.int(),
+});
+
+async function loadUploadReceipts(
+  db: Database,
+  runId: RunId,
+  batchId: string,
+  clientIds: readonly string[],
+) {
+  const rows = await getDb(db)
+    .select({
+      operationId: runOperation.operationId,
+      fingerprint: runOperation.inputFingerprint,
+      result: runOperation.result,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, PHOTO_UPLOAD_KIND),
+        eq(runOperation.state, "completed"),
+        inArray(
+          runOperation.operationId,
+          clientIds.map((id) => uploadOperationId(batchId, id)),
+        ),
+      ),
+    );
+  return new Map(
+    rows.map((row) => [
+      row.operationId,
+      { ...uploadReceipt.parse(row.result), fingerprint: row.fingerprint },
+    ]),
+  );
+}
+
+export async function stagePhotoRunUpload(
+  db: Database,
+  input: PhotoRunStageUploadInput,
+  actor: ActorContext,
+  presign = presignStagedUpload,
+): Promise<PhotoImportStageOutput> {
+  await requirePhotoUploadMember(db, actor);
+  const clientIds = input.items.map((item) => item.clientId);
+  if (new Set(clientIds).size !== clientIds.length)
+    throw new Error("Each upload file needs a distinct clientId");
+
+  const staged = await withPhotoImportTransaction(db, async (transactionDb) => {
+    const tx = getDb(transactionDb);
+    const [run] = await tx
+      .select({
+        id: runTable.id,
+        actorUserId: runTable.actorUserId,
+        deletedAt: runTable.deletedAt,
+        retiredAt: runTable.retiredAt,
+        status: runTable.status,
+        input: runTable.input,
+      })
+      .from(runTable)
+      .where(
+        and(
+          eq(runTable.shortcode, input.runId),
+          eq(runTable.purpose, "photo_inventory"),
+        ),
+      )
+      .for("no key update");
+    if (!run)
+      throw createAppError("RUN_NOT_FOUND", "Photo upload Run was not found");
+    assertPhotoUploadOwner(run, actor);
+    assertRunActive(run.status);
+    if (run.retiredAt)
+      throw new Error(
+        "This Run has retired. Start a new photo import for these files",
+      );
+    const batch = storedPhotoRunInput
+      .parse(run.input)
+      ?.batches.find((batch) => batch.clientBatchId === input.clientBatchId);
+    if (batch?.state !== "open")
+      throw new Error(
+        `Upload batch ${input.clientBatchId} must be admitted and open`,
+      );
+
+    const receipts = await loadUploadReceipts(
+      transactionDb,
+      run.id,
+      input.clientBatchId,
+      clientIds,
+    );
+    const newFiles = input.items.filter((item) => {
+      const receipt = receipts.get(
+        uploadOperationId(input.clientBatchId, item.clientId),
+      );
+      if (receipt && receipt.fingerprint !== JSON.stringify(item))
+        throw new Error(
+          `Upload clientId ${item.clientId} already describes a different file`,
+        );
+      return !receipt;
+    });
+    // The Run lock serializes staging across batches. A replay retains its original receipt.
+    const hashes = new Set(newFiles.map((item) => item.sha256));
+    if (hashes.size !== newFiles.length)
+      throw new Error("Duplicate photo bytes. Stage each file once.");
+    if (hashes.size) {
+      const [duplicate] = await tx
+        .select({ id: runOperation.operationId })
+        .from(runOperation)
+        .innerJoin(
+          image,
+          and(
+            eq(
+              image.shortcode,
+              sql<string>`${runOperation.result}->>'imageId'`,
+            ),
+            notDeleted(image),
+            inArray(image.status, ["PENDING", "UPLOADED"]),
+          ),
+        )
+        .where(
+          and(
+            eq(runOperation.runId, run.id),
+            eq(runOperation.kind, PHOTO_UPLOAD_KIND),
+            eq(runOperation.state, "completed"),
+            inArray(sql<string>`${runOperation.result}->>'sha256'`, [
+              ...hashes,
+            ]),
+          ),
+        )
+        .limit(1);
+      const [target] = await tx
+        .select({ id: photoRunImage.id })
+        .from(photoRunImage)
+        .innerJoin(
+          image,
+          and(
+            eq(image.id, photoRunImage.imageId),
+            notDeleted(image),
+            eq(image.status, "UPLOADED"),
+          ),
+        )
+        .where(
+          and(
+            eq(photoRunImage.runId, run.id),
+            inArray(photoRunImage.targetFingerprint, [...hashes]),
+          ),
+        )
+        .limit(1);
+      if (duplicate || target)
+        throw new Error(
+          "Photo already staged in this Run. Reuse its original batch and client ID.",
+        );
+    }
+    const created = await createPendingImageRecords(
+      transactionDb,
+      newFiles.map((item) => ({
+        ...item,
+        key: generateImageKey(item.filename),
+      })),
+    );
+    const operations = newFiles.map((item, i) => ({
+      runId: run.id,
+      operationId: uploadOperationId(input.clientBatchId, item.clientId),
+      kind: PHOTO_UPLOAD_KIND,
+      inputFingerprint: JSON.stringify(item),
+      state: "completed" as const,
+      result: {
+        imageId: imageShortcode.parse(created[i]!.shortcode),
+        sha256: item.sha256,
+        width: item.width,
+        height: item.height,
+      },
+    }));
+    await insertOperation(tx, operations);
+    for (const entry of operations)
+      receipts.set(entry.operationId, {
+        ...entry.result,
+        fingerprint: entry.inputFingerprint,
+      });
+
+    const ordered = clientIds.map((clientId) => ({
+      clientId,
+      imageId: receipts.get(uploadOperationId(input.clientBatchId, clientId))!
+        .imageId,
+    }));
+    const rows = await tx
+      .select({
+        code: image.shortcode,
+        key: image.key,
+        contentType: image.contentType,
+        status: image.status,
+      })
+      .from(image)
+      .where(
+        and(
+          inArray(
+            image.shortcode,
+            ordered.map(({ imageId }) => imageId),
+          ),
+          notDeleted(image),
+        ),
+      );
+    const byCode = new Map(rows.map((row) => [row.code, row]));
+    return ordered.map((item) => {
+      const row = byCode.get(item.imageId);
+      if (row?.status !== "PENDING" && row?.status !== "UPLOADED")
+        throw new Error(
+          `Staged photo ${item.imageId} is unavailable. Stage the file with a new clientId`,
+        );
+      return { ...item, row };
+    });
+  });
+
+  // Signing happens after the staging receipt commits. A failed or
+  // expired presign is refreshed against the same pending image on retry.
+  return {
+    items: await mapConcurrently(
+      staged,
+      4,
+      async ({ clientId, imageId, row }) =>
+        row.status === "UPLOADED"
+          ? { kind: "existing", clientId, imageId }
+          : {
+              kind: "upload",
+              clientId,
+              imageId,
+              key: row.key,
+              url: getR2PublicUrl(row.key),
+              uploadUrl: await presign(row),
+            },
+    ),
+  };
+}
+
+type ReadUploadMetadata = (
+  bytes: Uint8Array,
+  contentType: string,
+) => StoredImageEmbeddedMetadata | null;
+
+async function verifyPhotoRunUploads(
+  db: Database,
+  images: PhotoRunFinalizeUploadInput["images"],
+  ports: PhotoImportCommitPorts,
+  readMetadata: ReadUploadMetadata,
+) {
+  const codes = images.map((item) => item.imageId);
+  const rows = await ports.getImages(db, codes);
+  const byCode = new Map(rows.map((row) => [row.shortcode, row]));
+  if (byCode.size !== codes.length)
+    throw new Error("Staged photos are unavailable");
+
+  const replays = images
+    .filter(
+      (item) =>
+        item.expectedCapture && byCode.get(item.imageId)?.status === "UPLOADED",
+    )
+    .map((item) => item.imageId);
+  const stored = replays.length
+    ? await getDb(db)
+        .select({ code: image.shortcode, metadata: image.embeddedMetadata })
+        .from(image)
+        .where(inArray(image.shortcode, replays))
+    : [];
+  const metadata = new Map<string, StoredImageEmbeddedMetadata | null>(
+    stored.map((row) => [row.code, row.metadata]),
+  );
+  const verified: Awaited<ReturnType<typeof verifyStagedImages>> = [];
+  // Limit the number of full-size image buffers held by the Worker.
+  const concurrency = rows.every((row) => row.size <= 8 * 1024 * 1024) ? 3 : 1;
+  try {
+    const staged = await mapConcurrently(images, concurrency, async (item) => {
+      const row = byCode.get(item.imageId)!;
+      const checkCapture = (
+        actual: StoredImageEmbeddedMetadata | null | undefined,
+      ) => {
+        if (
+          item.expectedCapture &&
+          (!actual?.capturedAt ||
+            Date.parse(actual.capturedAt) !==
+              Date.parse(item.expectedCapture.capturedAt) ||
+            actual.capturedAtOffsetMinutes !==
+              item.expectedCapture.capturedAtOffsetMinutes)
+        )
+          throw new Error(
+            `Embedded capture time or UTC offset for ${item.imageId} does not match expectedCapture`,
+          );
+      };
+      if (row.status === "UPLOADED") checkCapture(metadata.get(item.imageId));
+      const [entry] = await verifyStagedImages(
+        db,
+        [item],
+        { reuseAllowed: true },
+        {
+          ...ports,
+          getImages: async () => [row],
+          inspect: async (bytes, contentType) => {
+            const integrity = await ports.inspect(bytes, contentType);
+            const capture = readMetadata(bytes, contentType);
+            checkCapture(capture);
+            metadata.set(item.imageId, capture);
+            return integrity;
+          },
+        },
+      );
+      if (!entry) throw new Error("Staged photo was not verified");
+      verified.push(entry);
+      if (entry.integrity.sha256 !== item.sha256)
+        throw new Error(`Staged photo ${item.imageId} has a different SHA-256`);
+      return entry;
+    });
+    return { staged, metadata };
+  } catch (error) {
+    return withBoundStagedImages(verified, ports, async () => {
+      throw error;
+    });
+  }
+}
+
+/** Finalize a native upload chunk or a member's run-bound exported files. */
 export async function finalizePhotoRun(
   db: Database,
   input: PhotoImportFinalizeInput,
@@ -237,37 +600,69 @@ export async function finalizePhotoRun(
   // Testability seam only: production always uses the default (R2 + real
   // image inspection), the same ports `commitPhotoImport` accepts.
   ports: PhotoImportCommitPorts = productionPhotoImportCommitPorts,
+  fileUpload?: {
+    input: PhotoRunFinalizeUploadInput;
+    readMetadata: ReadUploadMetadata;
+  },
 ): Promise<PhotoImportFinalizeOutput> {
-  const scope = await loadRunScopeByShortcode(db, input.runId);
-  if (scope.public.purpose !== "photo_inventory") {
-    throw createAppError(
-      "RUN_CONTROL_UNSUPPORTED",
-      "Import run is not a photo-inventory run",
-    );
-  }
-  assertRunActive(scope.public.status);
+  const upload = fileUpload?.input;
+  if (upload) await requirePhotoUploadMember(db, actor);
+  const run = await loadPhotoRun(db, input.runId);
+  if (upload) assertPhotoUploadOwner(run, actor);
+  else assertRunActive(run.status);
   // The upload barrier: a chosen-processor Run takes new photos only inside
   // the named, still-open batch. Checked here for a clear early error, and
   // again atomically where the targets are inserted.
-  const [runInput] = await getDb(db)
-    .select({ input: runTable.input })
-    .from(runTable)
-    .where(eq(runTable.id, scope.public.runId))
-    .limit(1);
-  const photoInput = storedPhotoRunInput.parse(runInput?.input ?? null);
+  const photoInput = run.input;
   if (photoInput && !input.clientBatchId)
     throw new Error(
       `Photo run ${input.runId} needs the clientBatchId these photos were admitted under`,
     );
-  if (
-    photoInput &&
-    !photoInput.batches.some(
-      (batch) => batch.clientBatchId === input.clientBatchId,
-    )
-  )
+  const batch = photoInput?.batches.find(
+    (batch) => batch.clientBatchId === input.clientBatchId,
+  );
+  if ((photoInput || upload) && !batch)
     throw new Error(
       `Upload batch ${input.clientBatchId} was never admitted to ${input.runId}`,
     );
+  if (upload && batch) {
+    const ids = upload.images.map((item) => item.imageId);
+    const positions = upload.images.map((item) => item.position);
+    if (
+      new Set(ids).size !== ids.length ||
+      new Set(positions).size !== positions.length
+    )
+      throw new Error(
+        "Each finalized file needs a distinct imageId and position",
+      );
+    const receipts = await loadUploadReceipts(
+      db,
+      run.id,
+      upload.clientBatchId,
+      upload.images.map((item) => item.clientId),
+    );
+    for (const item of upload.images) {
+      const receipt = receipts.get(
+        uploadOperationId(upload.clientBatchId, item.clientId),
+      );
+      if (
+        receipt?.imageId !== item.imageId ||
+        receipt.sha256 !== item.sha256 ||
+        receipt.width !== item.width ||
+        receipt.height !== item.height
+      )
+        throw new Error(
+          `Photo ${item.imageId} does not match a file staged in this upload batch`,
+        );
+      if (
+        item.position < batch.positionOffset ||
+        item.position >= batch.positionOffset + batch.imageCount
+      )
+        throw new Error(
+          `Position ${item.position} is outside the admitted batch`,
+        );
+    }
+  }
 
   const detailByShortcode = new Map(
     input.images.map((item) => [
@@ -282,17 +677,22 @@ export async function finalizePhotoRun(
   // verified outside the transaction so R2 failures never hold locks.
   // `stage` already decided reuse for an exact-hash match, so finalize
   // always allows it.
-  const staged = await verifyStagedImages(
-    db,
-    input.images.map((item) => ({
-      imageId: item.imageId,
-      sha256: item.sha256,
-      width: item.width,
-      height: item.height,
-    })),
-    { reuseAllowed: true },
-    ports,
-  );
+  const { staged, metadata } = fileUpload
+    ? await verifyPhotoRunUploads(
+        db,
+        fileUpload.input.images,
+        ports,
+        fileUpload.readMetadata,
+      )
+    : {
+        staged: await verifyStagedImages(
+          db,
+          input.images,
+          { reuseAllowed: true },
+          ports,
+        ),
+        metadata: null,
+      };
 
   const finalizeInTransaction = () =>
     withPhotoImportTransaction(db, async (transactionDb) => {
@@ -320,40 +720,72 @@ export async function finalizePhotoRun(
       // Review and the grouping agent read a whole Run at once and stop at
       // the limit, so a photo past it would upload but never be imported.
       // The lock serializes concurrent chunks of the same Run for the count.
-      const targeted = new Set(
-        (
-          await getDb(transactionDb)
-            .select({ imageId: photoRunImage.imageId })
-            .from(photoRunImage)
-            .where(eq(photoRunImage.runId, scope.public.runId))
-        ).map((row) => row.imageId),
-      );
+      const tx = getDb(transactionDb);
+      const [current] = await tx
+        .select({
+          input: runTable.input,
+          status: runTable.status,
+          deletedAt: runTable.deletedAt,
+          actorUserId: runTable.actorUserId,
+        })
+        .from(runTable)
+        .where(eq(runTable.id, run.id))
+        .for("no key update");
+      if (!current)
+        throw createAppError("RUN_NOT_FOUND", "Photo upload Run was not found");
+      if (upload) assertPhotoUploadOwner(current, actor);
+      const targets = await tx
+        .select({
+          imageId: photoRunImage.imageId,
+          position: photoRunImage.position,
+        })
+        .from(photoRunImage)
+        .where(eq(photoRunImage.runId, run.id));
+      const targeted = new Set(targets.map((row) => row.imageId));
       const adding = lockedStaged.filter(
         (entry) => !targeted.has(imageId.parse(entry.row.id)),
       ).length;
       // A replay of already-targeted photos is harmless after the seal; new
-      // photos need their batch still open at this instant. The guarded
-      // write holds the Run row until commit, so a seal or dispatch that
-      // races it waits and then sees these targets.
-      if (photoInput && adding > 0) {
-        const [open] = await getDb(transactionDb)
-          .update(runTable)
-          .set({ updatedAt: new Date() })
-          .where(
-            and(
-              eq(runTable.id, scope.public.runId),
-              sql`${runTable.input} @> ${JSON.stringify({
-                batches: [
-                  { clientBatchId: input.clientBatchId, state: "open" },
-                ],
-              })}::jsonb`,
-            ),
+      // photos need their batch still open under the Run row lock.
+      if (adding > 0) {
+        assertRunActive(current.status);
+        const currentInput = storedPhotoRunInput.parse(current.input);
+        if (
+          currentInput &&
+          !currentInput.batches.some(
+            (batch) =>
+              batch.clientBatchId === input.clientBatchId &&
+              batch.state === "open",
           )
-          .returning({ id: runTable.id });
-        if (!open)
+        )
           throw new Error(
             `Upload batch ${input.clientBatchId} is sealed; admit a new batch for more photos`,
           );
+        if (currentInput)
+          await tx
+            .update(runTable)
+            .set({ updatedAt: new Date() })
+            .where(eq(runTable.id, run.id));
+      }
+      if (upload) {
+        const byPosition = new Map(
+          targets.map((target) => [target.position, target.imageId]),
+        );
+        const byId = new Map(
+          targets.map((target) => [target.imageId, target.position]),
+        );
+        for (const entry of lockedStaged) {
+          const id = imageId.parse(entry.row.id);
+          const position = detailByShortcode.get(entry.row.shortcode)!.position;
+          const occupiedBy = byPosition.get(position);
+          if (
+            (occupiedBy && occupiedBy !== id) ||
+            (byId.has(id) && byId.get(id) !== position)
+          )
+            throw new Error(
+              `Photo upload position ${position} conflicts with a finalized file`,
+            );
+        }
       }
       if (targeted.size + adding > PHOTO_RUN_IMAGE_LIMIT) {
         throw new Error(
@@ -369,7 +801,7 @@ export async function finalizePhotoRun(
           lockedStaged.map((entry) => {
             const detail = detailByShortcode.get(entry.row.shortcode);
             return {
-              runId: scope.public.runId,
+              runId: run.id,
               imageId: imageId.parse(entry.row.id),
               position: detail?.position ?? 0,
               state: "pending" as const,
@@ -386,7 +818,7 @@ export async function finalizePhotoRun(
       const insertedIds = new Set(inserted.map((row) => row.entityId));
 
       await finalizeImportedImages(transactionDb, {
-        runId: scope.public.runId,
+        runId: run.id,
         pending: lockedStaged.map(({ row, integrity, boundKey }) => ({
           row,
           integrity,
@@ -400,6 +832,17 @@ export async function finalizePhotoRun(
         .update(image)
         .set({ source: "own", sourceEvidence: null })
         .where(and(inArray(image.id, allIds), eq(image.source, "unknown")));
+
+      if (metadata) {
+        for (const entry of lockedStaged) {
+          if (entry.boundKey)
+            await applyImageMetadataExtraction(
+              transactionDb,
+              imageId.parse(entry.row.id),
+              metadata.get(entry.row.shortcode) ?? null,
+            );
+        }
+      }
 
       const library = input.images.flatMap((item) => {
         const locked = lockedByCode.get(item.imageId);
@@ -441,12 +884,11 @@ export async function finalizePhotoRun(
 
   // Replayed photos too: job identity makes this a no-op for scheduled work
   // and repairs a finalize whose scheduling never ran.
-  const submission = await schedulePhotoRunImageProcessing(
-    db,
-    scope.public.runId,
-    [...finalizedIds, ...alreadyFinalizedIds],
-  );
-  await advancePhotoRunQuietly(db, scope.public.runId);
+  const submission = await schedulePhotoRunImageProcessing(db, run.id, [
+    ...finalizedIds,
+    ...alreadyFinalizedIds,
+  ]);
+  await advancePhotoRunQuietly(db, run.id);
 
   return {
     finalized: finalizedIds.map((code) => imageShortcode.parse(code)),
@@ -455,6 +897,18 @@ export async function finalizePhotoRun(
     ),
     submissionId: submission.publicId,
   };
+}
+
+export function finalizePhotoRunUpload(
+  db: Database,
+  input: PhotoRunFinalizeUploadInput,
+  actor: ActorContext,
+  readMetadata: ReadUploadMetadata,
+) {
+  return finalizePhotoRun(db, input, actor, productionPhotoImportCommitPorts, {
+    input,
+    readMetadata,
+  });
 }
 
 /** Photo coordination reads only its explicit pending image targets. */
@@ -525,6 +979,9 @@ function photoRunTargets(
 /** A successor reprocesses the carried photos from `pending`. */
 export const photoRunLifecycle: RunPurposeLifecycle = {
   targets: photoRunTargets,
+  cancelled: async (tx, { runId }) => {
+    await retireCancelledImageProcessingJobs(tx, { runId });
+  },
   handOff: async (tx, { to, carried }) => {
     if (!carried.length) return;
     await tx.insert(photoRunImage).values(
@@ -536,6 +993,12 @@ export const photoRunLifecycle: RunPurposeLifecycle = {
         targetFingerprint: target.targetFingerprint,
         state: "pending" as const,
       })),
+    );
+    // Retry dispatch bypasses the normal description repair sweep.
+    await schedulePhotoRunImageProcessing(
+      databaseForTransaction(tx),
+      to,
+      carried.map((target) => imageShortcode.parse(target.entityCode)),
     );
   },
 };

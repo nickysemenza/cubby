@@ -681,7 +681,7 @@ async function readReceiptEvents(
     db,
     receiptMetaRowSchema,
     sql`SELECT x."receiptRef",
-        (${runVisibleSql(member)}
+        ((${runVisibleSql(member)} OR (x."runId" IS NULL AND ${partyMatchesSql(sql`source."ledgerPartyId"`, member)}))
           AND (x."commandId" IS NULL OR ${partyMatchesSql(sql`c."ledgerPartyId"`, member)})
           AND (x."mailEmailId" IS NULL OR (${notDeleted("em")} AND ${partyMatchesSql(sql`em."ledgerPartyId"`, member)}))) AS visible,
         r.shortcode AS "runShortcode", r.purpose AS "runPurpose", r."actorName" AS "runActor",
@@ -700,15 +700,17 @@ async function readReceiptEvents(
           runId: item.runId,
           commandId: item.commandId,
           mailEmailId: item.mailEmailId,
+          observationId: item.runId === null ? item.observationId : null,
           actorId: item.actorId,
           undoActorId: item.undoneBy,
           purchaseShortcode: item.purchaseShortcode,
         })),
       )}::jsonb) AS x("receiptRef" text, "runId" uuid, "commandId" uuid,
-        "mailEmailId" uuid, "actorId" text, "undoActorId" text, "purchaseShortcode" text)
+        "mailEmailId" uuid, "observationId" uuid, "actorId" text, "undoActorId" text, "purchaseShortcode" text)
       LEFT JOIN "Run" r ON r.id = x."runId"
       LEFT JOIN "BrowserAgentCommand" c ON c.id = x."commandId"
       LEFT JOIN "Email" em ON em.id = x."mailEmailId"
+      LEFT JOIN "SourceOrderObservation" source ON source.id = x."observationId" AND x."runId" IS NULL
       LEFT JOIN "Email" adm ON adm.id = (r.input->'admission'->>'confirmationEmailId')::uuid
       LEFT JOIN "user" au ON au.id = x."actorId"
       LEFT JOIN "user" uu ON uu.id = x."undoActorId"`,

@@ -156,7 +156,7 @@ function settingsGroups(
             },
             {
               id: "purchase-agent",
-              title: "Purchase import agent",
+              title: "Purchase and photo import agent",
               content: (
                 <PurchaseImportAgentConnection feedback={purchaseAgent} />
               ),

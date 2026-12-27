@@ -46,7 +46,8 @@ import {
   splitShares,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
-  AGGREGATE_TRANSFER,
+  AGGREGATE_TRANSFER_CAUSE,
+  UNPRICED_TOTAL_MISMATCH,
   keepApart,
   loadCarriedChoices,
   openGroupedDuplicateSettlementReview,
@@ -409,7 +410,11 @@ export async function beginMailSettlement(
       // Accepting it would close the mail and book none of its items.
       if (
         (result?.kind === "conflict" &&
-          result.reason === AGGREGATE_TRANSFER &&
+          result.gaps?.some(
+            ({ cause }) =>
+              cause === AGGREGATE_TRANSFER_CAUSE ||
+              cause === UNPRICED_TOTAL_MISMATCH,
+          ) &&
           !(await asksAboutJoinedCharge(tx, observations[at]!, result))) ||
         (targetPurchaseId &&
           bare.has(targetPurchaseId) &&

@@ -215,6 +215,18 @@ original Purchase. A refund document number is evidence, not a new order. One
 that settles several Purchases carries an `allocations` array — see "One card
 line, several Purchases" above.
 
+A refund allocation settles money only. When the return receipt identifies the
+exact products, offer to record missing return lines on the original Purchase.
+Read all pages and check for prior credits first. Use the original Product IDs,
+negative returned quantities and evidenced refund amounts. Separate price
+adjustments, shipping, discounts and store credit from physical returns.
+Verify net spend, quantities and settlement separately. A refund alone cannot
+identify the returned items or establish that stock left a location.
+
+If a posted charge is missing from purchases, look for the transaction across
+classifications, including transfers. Check for an actual transfer counterpart
+before proposing a correction. Never infer a purchase from an amount alone.
+
 Keep refund Expenses on the original Purchase. Preserve the vendor's original
 stated total and record refund settlement separately. A reconciliation mismatch
 is an investigation cue, not a reason to rewrite spend or paperwork.
