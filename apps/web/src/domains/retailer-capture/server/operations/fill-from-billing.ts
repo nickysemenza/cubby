@@ -67,7 +67,7 @@ import {
 const log = createLogger("fill-from-billing");
 
 /** The second reader: which cells say the charge. It never sees the Run's. */
-export const BILLING_ROW_FEATURE = defineFeature({
+const BILLING_ROW_FEATURE = defineFeature({
   feature: "billing-row-reading",
   tier: "fast",
   effort: "low",

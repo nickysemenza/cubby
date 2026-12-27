@@ -48,7 +48,7 @@ const typeIs = (node: JsonObject, type: string) =>
  * `Invoice.referencesOrder` or `partOfOrder`), with a cycle guard and depth
  * cap so nested `Order` nodes are never missed.
  */
-export function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
+function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
   const out: JsonObject[] = [];
   const seen = new WeakSet<object>();
   const visit = (value: unknown, depth: number) => {
@@ -156,7 +156,7 @@ export const isCleanPaymentMethod = (method: unknown): boolean => {
  * status fields (`orderNumber`, `confirmationNumber`, `orderStatus`) so an
  * untyped `Invoice.referencesOrder` carrying `OrderCancelled` is never missed.
  */
-export const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
+const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
   const nodes = jsonLdNodes(documents);
   const out = new Set<JsonObject>();
   for (const node of nodes) {

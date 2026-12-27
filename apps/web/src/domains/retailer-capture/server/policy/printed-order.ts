@@ -485,7 +485,7 @@ function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
   return jsonLd;
 }
 
-export const orderIdsIn = (text: string) =>
+const orderIdsIn = (text: string) =>
   [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
     /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
   );
