@@ -1555,6 +1555,16 @@ with complete reports. They exclude the interrupted attempt.
 | Before     |    22 |      883,158 |         5,533 |      11.07 s |      40.51 s |
 | After      |    20 |      549,420 |         4,827 |       9.96 s |      26.62 s |
 
+The Sol subscription peer passed all 14 cases on both revisions. The first
+baseline attempt lacked the Worker bundle and failed before inference. We
+built it and ran the entire set. The two runs differed from their expected
+results only in the reason field on seven cases.
+
+| Sol peer | Turns | Input tokens | Output tokens | CLI time p50 | CLI time p95 |
+| -------- | ----: | -----------: | ------------: | -----------: | -----------: |
+| Before   |    27 |    1,156,904 |         6,791 |       9.45 s |      40.35 s |
+| After    |    24 |      721,986 |         5,433 |       9.52 s |      27.41 s |
+
 Times sum the CLI calls per case, using nearest ranks. Host load differed.
 The candidate's Luna replay passed 8 of 14. Five Runs failed at the model
 interface. One imported the right total but left both catalog items unlinked
