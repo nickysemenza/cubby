@@ -15,6 +15,7 @@ import {
   checkSameItems,
   checkReadingsAgree,
   checkStoredPage,
+  claimedDayIsInferred,
   pagesForReader,
   provenCard,
   readingsGiveCard,
@@ -510,6 +511,43 @@ You're saving $9.95`;
     const tax = { kind: "tax" as const, label: "Tax", amount: 1.25 };
     const promo = { ...off("Promo"), amount: -1.25 };
     expect(check(text, [tax, promo])).toEqual(["4242"]);
+  });
+});
+
+describe("the day an order was placed", () => {
+  const isInferred = (text: string) =>
+    claimedDayIsInferred(
+      fromPartial<BrowserCommandObservation>({
+        title: "Order details",
+        headings: [],
+        text: `Order SYN-1001\n${text}`,
+        tables: [],
+        observedAt: "2026-03-20T12:00:00.000Z",
+      }),
+      { orderedAt: "2026-03-06" },
+    );
+
+  it.each([
+    "Shipped March 6, 2026",
+    "Shipped\nMarch 6, 2026",
+    "Order shipped on 2026-03-06",
+    "Order placed March 2, 2026\nDelivered March 6, 2026",
+    "Order placed March 2\nShipped March 6, 2026",
+  ])("is not another event's: %j", (text) => {
+    expect(() => isInferred(text)).toThrow(
+      expect.objectContaining({ reason: "not_printed", field: "orderedAt" }),
+    );
+  });
+
+  it.each([
+    ["Order placed March 6, 2026\nShipped March 9, 2026", false],
+    ["Shipped March 6, 2026\nOrder placed March 6, 2026", false],
+    ["Purchase date\nMarch 6, 2026", false],
+    ["March 6, 2026", false],
+    ["Order placed March 6", true],
+    ["Order placed March 6\nShipped March 6, 2026", true],
+  ])("stands in %j", (text, inferred) => {
+    expect(isInferred(text)).toBe(inferred);
   });
 });
 

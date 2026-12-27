@@ -879,7 +879,7 @@ export function checkPrintedOrder(
 }
 
 const QUESTIONS = {
-  isReceipt: "whether this shows one whole purchase",
+  isReceipt: "whether this shows one whole purchase and the day it was made",
   stands: "whether nothing was cancelled, refunded or paid otherwise",
   listsEveryItem: "whether it lists every item with a price of its own",
 } satisfies Record<keyof ReceiptAnswers, string>;
@@ -949,6 +949,10 @@ export function checkReceiptMail(
 }
 
 /**
+ * Refuse a day that the page prints only as another event's, such as a shipment.
+ * No charge can settle that, as it proves an amount and not when an order was
+ * placed. What a day without such a label means, both readers answer.
+ *
  * True when the page prints the claimed day as the order's, without a year.
  * The claim is then the latest such day before the page was read, and needs
  * the bank's support. A printed order year always wins.
@@ -975,10 +979,12 @@ export function claimedDayIsInferred(
       return {
         day,
         isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
+        isOtherDay: OTHER_DAY.test(label),
       };
     });
   const dated = days(FULL_DATE);
-  if (dated.some(({ day }) => day === orderedAt)) return false;
+  if (dated.some(({ day, isOtherDay }) => day === orderedAt && !isOtherDay))
+    return false;
   const yearless = days(MONTH_DAY, " 2000");
   const [year = "", ...monthDay] = orderedAt.split("-");
   const readOn = page.observedAt.slice(0, 10);
@@ -986,7 +992,8 @@ export function claimedDayIsInferred(
   if (
     dated.some(
       ({ day, isOrderDay }) =>
-        isOrderDay || day?.slice(5) === monthDay.join("-"),
+        isOrderDay ||
+        (day !== orderedAt && day?.slice(5) === monthDay.join("-")),
     ) ||
     !yearless.some(
       ({ day, isOrderDay }) =>
@@ -995,7 +1002,7 @@ export function claimedDayIsInferred(
     orderedAt > readOn ||
     `${Number(year) + 1}-${monthDay.join("-")}` <= readOn
   )
-    missing("orderedAt", "this order date");
+    missing("orderedAt", "this day as the one the order was placed");
   return true;
 }
 

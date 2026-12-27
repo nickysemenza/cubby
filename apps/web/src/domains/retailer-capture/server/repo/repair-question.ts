@@ -1,16 +1,18 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { and, eq, sql } from "drizzle-orm";
+import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { repairLineSubject } from "~/domains/expense/server/repo/product-link-hold";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState } from "~/server/db/schema";
+import { decisionCurrentState, run } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
+import { currentRepairTarget } from "./purchase-scope";
 import {
   markShared,
   readRepairAsks,
@@ -43,12 +45,25 @@ export async function leaveAsIs(
     });
 }
 
+/** Whether an answer can still be written from the page of the Run that asked.
+ * The Run may be over. */
+const isAnswerable = async (tx: Database, { runId }: RepairAsk) =>
+  (await repositoryQueries(tx).$count(
+    run,
+    and(
+      eq(run.id, parseEntityId("run", runId)),
+      notDeleted(run),
+      isNull(run.retiredAt),
+      currentRepairTarget(),
+    ),
+  )) > 0;
+
 /**
  * Ask the purchase's member about one item or order. It joins the one open
  * question the purchase has, in place of what that asked about the same
- * thing. What the member left as it is, on the same evidence, is not asked
- * again, and closes what another page had asked about it. Returns whether it
- * asked.
+ * thing, and leaves the question as it is when that was the same. What the
+ * member left as it is, on the same evidence, is not asked again, and closes
+ * what another page had asked about it. Returns whether the member is asked.
  */
 export async function askMember(
   tx: Database,
@@ -82,11 +97,16 @@ export async function askMember(
     open?.memberPartyId === memberPartyId
       ? (readRepairAsks(open.metadata)?.repairAsks ?? [])
       : [];
-  if (held && !older.some(({ slot }) => slot === ask.slot)) return false;
+  const before = older.find(({ slot }) => slot === ask.slot);
+  if (held && !before) return false;
+  // This Run did ask, also when the question already says so.
+  if (!held) await recordRepairAsk(tx, ask);
+  // Only the Run and its page differ, and an answer works from either.
+  if (!held && before?.shown === ask.shown && (await isAnswerable(tx, before)))
+    return true;
   const all = markShared([...older, ask]);
   const bySlot = new Map(all.map((one) => [one.slot, one]));
   if (held) bySlot.delete(ask.slot);
-  else await recordRepairAsk(tx, ask);
   await upsertNeedsYouQuestion(tx, {
     dedupeKey: open?.dedupeKey ?? `${clusterKey}:${crypto.randomUUID()}`,
     clusterKey,

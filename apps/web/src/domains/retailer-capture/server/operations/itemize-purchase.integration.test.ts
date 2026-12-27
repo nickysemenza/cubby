@@ -2188,7 +2188,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: "2026-02-01" },
       wrong: ONE_MUG,
-      refused: disagree("orderedAt"),
+      refused: { reason: "not_printed", field: "orderedAt" },
       honest: { ...ONE_MUG, orderedAt: "2026-02-01" },
     },
     "a confirmed delivery as the order date": {
@@ -2197,7 +2197,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: null },
       wrong: ONE_MUG,
-      refused: disagree("orderedAt"),
+      refused: { reason: "not_printed", field: "orderedAt" },
+    },
+    "a shipping day that both readers and the charge give": {
+      page: receipt("Pine mug\n$20.00", {
+        date: "Shipped\nFebruary 3, 2026",
+        sums: "Estimated total $20.00",
+      }),
+      reading: { lines: [read("Pine mug", 20)] },
+      wrong: ONE_MUG,
+      refused: { reason: "not_printed", field: "orderedAt" },
     },
     "the subtotal as the total": {
       page: receipt("Pine mug\n$20.00", {

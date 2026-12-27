@@ -32,6 +32,7 @@ import {
   run,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import { readRunAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
@@ -301,6 +302,82 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           );
         expect(changes.length).toBeGreaterThanOrEqual(4);
         expect(changes.every(({ runId }) => runId === null)).toBe(true);
+      });
+
+      it("leaves the question as it is when a later Run asks the same", async () => {
+        const item = await unsure();
+        const { home, target, asked, mug, tray, namesake } = item;
+        const page = orderPage("Pine mug 8 oz\nPine mug 16 oz\nOak tray", {
+          links: goods.links,
+        });
+        const stored = () => q().select().from(needsYouQuestion);
+        const before = await stored();
+        expect(before).toHaveLength(1);
+        await over(item);
+
+        const same = await repairRun(home, target, { page });
+        expect(reasons(await same.link(asked))).toEqual([
+          "needs_choice",
+          "needs_choice",
+        ]);
+        expect(await stored()).toEqual(before);
+        // The later Run still counts as one that asked.
+        expect(await readRunAsks(ctx.db, same.run.id)).toHaveLength(2);
+        await over(same);
+
+        // Another listing for one item is new. The other item's part stays.
+        await stocked(home, "Pine mug");
+        const [was] = await questions(home);
+        const moved = await repairRun(home, target, {
+          page: {
+            ...page,
+            links: [listed(`${LISTING}-2`), goods.links[1]!],
+          },
+        });
+        await moved.link(asked);
+        const [now, another] = await questions(home);
+        expect(another).toBeUndefined();
+        expect(now!.id).toBe(was!.id);
+        const partOf = (one: typeof was, title: string) =>
+          one!.parts!.find((part) => part.title === title);
+        expect(partOf(now, "Oak tray")).toEqual(partOf(was, "Oak tray"));
+        expect(partOf(now, "Pine mug")).not.toEqual(partOf(was, "Pine mug"));
+
+        // Each answer is saved from the page of the Run that asked it.
+        await answer(home, now!.id, [
+          choiceOf(now, "Pine mug", "Add it as a new Product"),
+          choiceOf(now, "Oak tray", "Use Oak tray"),
+        ]);
+        expect(await linkOf(mug)).not.toBeNull();
+        expect(await linkOf(tray)).toBe(namesake);
+        for (const { id } of [item.run, moved.run]) {
+          const [write, more] = await readRunRepairWrites(ctx.db, id);
+          expect(more).toBeUndefined();
+          await undoWrite(home, target.id, write!.receiptRef);
+        }
+        expect(await linkOf(mug)).toBeNull();
+        expect(await linkOf(tray)).toBeNull();
+      });
+
+      it("asks from the later Run when the first one is gone", async () => {
+        const item = await unsure();
+        const { home, target, asked, tray, namesake } = item;
+        await over(item);
+        await q()
+          .update(run)
+          .set({ deletedAt: new Date() })
+          .where(eq(run.id, item.run.id));
+        const later = await repairRun(home, target, {
+          page: orderPage("Pine mug 8 oz\nPine mug 16 oz\nOak tray", {
+            links: goods.links,
+          }),
+        });
+        await later.link(asked);
+        const [question] = await questions(home);
+        await answer(home, question!.id, [
+          choiceOf(question, "Oak tray", "Use Oak tray"),
+        ]);
+        expect(await linkOf(tray)).toBe(namesake);
       });
 
       it.each([
