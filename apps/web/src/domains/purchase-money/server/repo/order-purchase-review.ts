@@ -676,9 +676,8 @@ async function assertExistingOrdersReviewed(
   const total = order.currency === "USD" ? order.printedGrandTotal : null;
   const receiptDate = order.orderedAt
     ? printedOrderDate(order.orderedAt)
-    : mail.receivedAt
-      ? householdLocalDate(mail.receivedAt)
-      : null;
+    : (input.undatedShopReceiptDay ??
+      (mail.receivedAt ? householdLocalDate(mail.receivedAt) : null));
   const lineAmountsMinor = order.lines.flatMap((line) =>
     line.amount === null ? [] : [moneyToMinor(line.amount)],
   );
@@ -949,7 +948,13 @@ async function assertStartedOrderReviewed(
  */
 async function assertNoPartBooked(
   db: Database,
-  { mail, vendorId, candidate: order, distinctFrom }: ReviewOrderInput,
+  {
+    mail,
+    vendorId,
+    candidate: order,
+    distinctFrom,
+    undatedShopReceiptDay,
+  }: ReviewOrderInput,
 ) {
   if (!mail || order.currency !== "USD" || order.printedGrandTotal === null)
     return null;
@@ -957,13 +962,16 @@ async function assertNoPartBooked(
   const paid = order.payments.map(({ amount }) => moneyToMinor(amount ?? 0));
   const { text } = readCompleteMail(mail.content);
   const said = new Set([...Array.from(printedAmounts(text), BigInt), ...paid]);
+  const receiptDate = order.orderedAt
+    ? printedOrderDate(order.orderedAt)
+    : undatedShopReceiptDay;
   const near = await readOrderReviewCandidates(
     db,
     { ...mail, vendorId },
     {
-      receipt: order.orderedAt
+      receipt: receiptDate
         ? {
-            date: printedOrderDate(order.orderedAt),
+            date: receiptDate,
             totalMinor,
             orderId: null,
             cited: false,
@@ -1398,7 +1406,7 @@ async function resolveDocumentOwner(
     receiptTargetId,
     date: input.candidate.orderedAt
       ? householdLocalDate(new Date(input.candidate.orderedAt))
-      : null,
+      : (input.undatedShopReceiptDay ?? null),
   });
   if (replay && resolution.kind === "new")
     resolution = await purchaseOwnerFor(db, {

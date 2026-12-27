@@ -439,6 +439,11 @@ describe("one Pi receipt investigation", () => {
     const wrappedReceipt = outcome.includes("wrapped receipt");
     const wrongCard = outcome.endsWith("wrong card");
     const wrongDay = outcome.endsWith("wrong day");
+    const reusedNumberAt = outcome.includes("with an old order number")
+      ? outcome.endsWith("prepare")
+        ? "prepare"
+        : "commit"
+      : undefined;
     const plainShopLink = outcome.includes("plain text link") || wrappedReceipt;
     const householdTarget: "expense" | "purchase" | undefined =
       outcome === "book household receipt from a numberless Purchase"
@@ -460,7 +465,9 @@ describe("one Pi receipt investigation", () => {
       attributedSender ||
       keepShopLink ||
       sellerConflict ||
-      (retainedShopLink && !outcome.endsWith("into a new Purchase")) ||
+      (retainedShopLink &&
+        !reusedNumberAt &&
+        !outcome.endsWith("into a new Purchase")) ||
       !!householdTarget;
     return {
       reuse,
@@ -472,6 +479,7 @@ describe("one Pi receipt investigation", () => {
       wrappedReceipt,
       wrongCard,
       wrongDay,
+      reusedNumberAt,
       retainedShopLink,
       plainShopLink,
     };
@@ -488,6 +496,8 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify wrapped receipt into a new Purchase",
     "book household receipt from a retained Shopify wrapped receipt with the wrong card",
     "book household receipt from a retained Shopify wrapped receipt on the wrong day",
+    "book household receipt from a retained Shopify wrapped receipt with an old order number at prepare",
+    "book household receipt from a retained Shopify wrapped receipt with an old order number at commit",
     "book household receipt with no number into posted charge",
     "book household receipt through a verified Shopify sender",
     "book household receipt through a linked Shop",
@@ -520,8 +530,13 @@ describe("one Pi receipt investigation", () => {
       const share = (enabled: boolean) =>
         setHouseholdReceiptLookup(ctx.db, { mailboxId, enabled }, mailboxOwner);
       if (shared) await share(true);
-      const { wrongDay, retainedShopLink, plainShopLink, ...options } =
-        receiptCase(outcome);
+      const {
+        wrongDay,
+        reusedNumberAt,
+        retainedShopLink,
+        plainShopLink,
+        ...options
+      } = receiptCase(outcome);
       const {
         wrappedReceipt,
         wrongCard,
@@ -1130,7 +1145,38 @@ describe("one Pi receipt investigation", () => {
         );
       if (outcome === "cancel during prepare")
         return verifyCancellation(prepare, extractionCall.id);
+      const seedOldSameNumber = (phase: "prepare" | "commit") =>
+        reusedNumberAt === phase
+          ? insertWithShortcode(ctx.db, "purchase", {
+              vendorId: home.vendor.id,
+              purchaserOverrideId: party.id,
+              orderId: ORDER,
+              date: "2025-09-01",
+              statedTotal: 2000n,
+            })
+          : null;
+      const verifyReusedNumber = async (
+        reply: Awaited<ReturnType<typeof call>>,
+        old: NonNullable<Awaited<ReturnType<typeof seedOldSameNumber>>>,
+      ) => {
+        expect(reply).toMatchObject({
+          isError: true,
+          output: expect.arrayContaining([
+            expect.objectContaining({
+              text: expect.stringContaining(
+                "reused a printed order ID outside the order date window",
+              ),
+            }),
+          ]),
+        });
+        expect(await seeded.linked()).toBeNull();
+        expect(await fixture.livePurchases(home.vendor.id)).toMatchObject([
+          { id: old.id, orderId: ORDER, date: old.date, statedTotal: 2000n },
+        ]);
+      };
+      const oldAtPrepare = await seedOldSameNumber("prepare");
       const prep = await prepare();
+      if (oldAtPrepare) return verifyReusedNumber(prep, oldAtPrepare);
       const verifyWrongDay = async () => {
         expect(prep).toMatchObject({
           isError: true,
@@ -1206,12 +1252,14 @@ describe("one Pi receipt investigation", () => {
           "commit-once",
         );
       }
+      const oldAtCommit = await seedOldSameNumber("commit");
       const result = await call(
         "purchase_import",
         "commit",
         compact,
         "commit-once",
       );
+      if (oldAtCommit) return verifyReusedNumber(result, oldAtCommit);
       if (result.isError) throw new Error(JSON.stringify(result.output));
       expect(loseCommitAnswer).toBe(false);
       expect(result.structuredOutput).toMatchObject({

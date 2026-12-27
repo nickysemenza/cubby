@@ -315,6 +315,31 @@ it.each([
 );
 
 it.each([
+  ["Print 8 × 10\nQty: 1\n$40.00", "Print 8 × 10", 1, true],
+  ["Print 8 × 10\nQty: 1\n$40.00", "Print 8", 10, false],
+  ["Print 8 × 10\n$40.00", "Print 8 × 10", 1, true],
+  ["Print 8 × 10\n$40.00", "Print 8", 10, false],
+  ["Print 8 × 10 × 1\n$40.00", "Print 8 × 10", 1, true],
+  ["Print 8 × 10 × 12\nQty: 1\n$40.00", "Print 8 × 10 × 12", 1, true],
+  [
+    "Sample Journal Spring\r\n28 Edition × 1\r\n\r\n$40.00",
+    "Sample Journal Spring 28 Edition",
+    1,
+    true,
+  ],
+] as const)(
+  "distinguishes dimensions from quantity in %s",
+  (item, title, quantity, accepted) => {
+    const candidate = repairCandidate();
+    Object.assign(candidate.lines[0]!, { title, quantity });
+    candidate.sourceReferences!.lines = [item];
+    expect(receiptCitationError(candidate, receipt(item)) === null).toBe(
+      accepted,
+    );
+  },
+);
+
+it.each([
   `Declined ${visa}`,
   `Payment failed\n${visa}`,
   `${visa}\nPayment status: Pending`,

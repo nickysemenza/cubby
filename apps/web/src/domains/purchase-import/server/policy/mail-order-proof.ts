@@ -161,13 +161,26 @@ const ITEM_MULTIPLIER = /(?:^|[\s|])×\s*(\d+(?:\.\d+)?)$/u;
 const ITEM_DETAIL =
   /^(?:(?:size|colou?r|sku|style|variant)\s*:?\s+\S+(?: |$))+$/iu;
 
+function inlineMultiplier(label: string, hasPrintedQuantity: boolean) {
+  const multiplier = ITEM_MULTIPLIER.exec(label);
+  if (!multiplier) return null;
+  const title = label.slice(0, multiplier.index);
+  // Treat a numeric pair as dimensions. A third number may state the
+  // quantity when the receipt has not already stated it separately.
+  if (!/(?:^|[\s×])\d+(?:\.\d+)?$/u.test(title)) return multiplier;
+  return !hasPrintedQuantity &&
+    /(?:^|\s)\d+(?:\.\d+)?\s*×\s*\d+(?:\.\d+)?$/u.test(title)
+    ? multiplier
+    : null;
+}
+
 function pricedItem(rows: readonly string[]) {
   const lastLabel = printedAmountRowLabel(rows.at(-1)!);
   if (lastLabel === null) return null;
   const labels = [...rows.slice(0, -1), ...(lastLabel ? [lastLabel] : [])];
   const quantities: number[] = [];
   // A wrapped label can end with the receipt's inline multiplication count.
-  const countRow = labels.findIndex((row) => ITEM_MULTIPLIER.test(row));
+  const countRow = labels.findLastIndex((row) => ITEM_MULTIPLIER.test(row));
   const titleRows = countRow < 0 ? 1 : countRow + 1;
   const title = labels.slice(0, titleRows);
   if (
@@ -185,11 +198,6 @@ function pricedItem(rows: readonly string[]) {
     return null;
   const details = labels.slice(titleRows);
   let label = title.join(" ").replace(/[\s:|]+$/u, "");
-  const multiplier = ITEM_MULTIPLIER.exec(label);
-  if (multiplier) {
-    quantities.push(Number(multiplier[1]));
-    label = label.slice(0, multiplier.index).replace(/[\s:|]+$/u, "");
-  }
   for (
     let quantity = ITEM_QUANTITY.exec(label);
     quantity;
@@ -214,6 +222,11 @@ function pricedItem(rows: readonly string[]) {
     const quantity = QUANTITY_CELL.exec(row);
     if (quantity) quantities.push(Number(quantity[1]));
     else if (!ITEM_DETAIL.test(row) || QUANTITY_MARKER.test(row)) return null;
+  }
+  const multiplier = inlineMultiplier(label, quantities.length > 0);
+  if (multiplier) {
+    quantities.push(Number(multiplier[1]));
+    label = label.slice(0, multiplier.index).replace(/[\s:|]+$/u, "");
   }
   return QUANTITY_HEADING.test(label) || QUANTITY_MARKER.test(label)
     ? null
