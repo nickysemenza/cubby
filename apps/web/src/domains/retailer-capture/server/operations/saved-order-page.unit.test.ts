@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
+import { keptSavedPage } from "../policy/saved-page";
 import { replayAliases, resolveEvidenceBindings } from "./clip-handler";
 import { savedOrderEvidence, savedOrderPage } from "./saved-order-page";
 
@@ -131,6 +132,40 @@ describe("an order clip as a stored page", () => {
       ["I1.g1", "Synthetic mug Red"],
       ["L2.g2", "Synthetic mug Blue"],
       ["I2.g2", "Synthetic mug Blue"],
+    ]);
+  });
+
+  it("keeps each closed row’s assets separate even for identical captions", async () => {
+    const page = browserCommandObservation.parse(
+      await savedOrderPage(
+        clip({
+          compactText: "Order # SYN-1001\nTotal $20.00",
+          evidenceDoc: {
+            ...evidenceDoc,
+            blocks: evidenceDoc.blocks.slice(1, 3).map((block) => ({
+              ...block,
+              text: "Synthetic mug $10.00",
+              collapsed: true,
+            })),
+          },
+        }),
+      ),
+    );
+    const kept = keptSavedPage(page, PAGE, {
+      page: "order",
+      authority: "passive",
+    });
+    expect(kept.page).toBeTruthy();
+    expect(kept.page!.text).not.toContain("mug");
+    expect(kept.page!.positions).toBeUndefined();
+    const evidence = savedOrderEvidence(kept.page!)!;
+    expect(evidence?.blocks).toMatchObject([
+      { collapsed: true, linkIds: ["L1"], imageIds: ["I1"] },
+      { collapsed: true, linkIds: ["L2"], imageIds: ["I2"] },
+    ]);
+    expect(evidence.images.map((image) => image.stagedMediaKey)).toEqual([
+      RED,
+      BLUE,
     ]);
   });
 

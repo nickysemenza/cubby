@@ -214,10 +214,10 @@ export function scopeObservationLinks(
     ...observation,
     links: sanitizedLinks,
     // A removed link or card can change the apparent owner of every later photo.
-    ...(observation.positions &&
+    ...((observation.positions || observation.collapsedRefs) &&
     (sanitizedLinks.length !== observation.links.length ||
       sanitizedVisibleOrders?.length !== observation.visibleOrders?.length)
-      ? { positions: undefined }
+      ? { positions: undefined, collapsedRefs: undefined }
       : {}),
     ...(sanitizedVisibleOrders
       ? { visibleOrders: sanitizedVisibleOrders }

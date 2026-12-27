@@ -154,22 +154,19 @@ export async function savedOrderPage(
     ...images.map(({ id, image }) => [id, refOf(image)] as const),
   ]);
   const places = placesOf(text, visible);
+  const rowRefs = (block: BrowserEvidenceDocument["blocks"][number]) =>
+    [...(block.linkIds ?? []), ...(block.imageIds ?? [])].flatMap(
+      (id) => refs.get(id) ?? [],
+    );
   const positions = visible
     .flatMap((block) => {
       const place = places.get(block.id);
-      const ids = [...(block.linkIds ?? []), ...(block.imageIds ?? [])];
-      return place === undefined
-        ? []
-        : ids.flatMap((id) => {
-            const ref = refs.get(id);
-            return ref ? [{ ...place, ref }] : [];
-          });
+      return place ? rowRefs(block).map((ref) => ({ ...place, ref })) : [];
     })
     .slice(0, MAX_POSITIONS);
-
-  const collapsed = [
-    ...new Set(blocks.flatMap((one) => (one.collapsed ? one.text : []))),
-  ];
+  const closed = blocks.filter((block) => block.collapsed);
+  const collapsed = closed.slice(0, 100);
+  const collapsedRefs = collapsed.map(rowRefs);
   const jsonLd = input.jsonLd ?? [];
   const jsonLdSummary = browserJsonLdSummary(jsonLd, true);
   const others = [input.canonicalUrl, input.orderLocatorUrl];
@@ -193,7 +190,10 @@ export async function savedOrderPage(
       ...(conflicts.length && { conflicts: conflicts.join(" ").slice(0, 240) }),
     },
     ...(jsonLdSummary && { jsonLdSummary }),
-    ...(collapsed.length && { collapsedItems: collapsed.slice(0, 100) }),
+    ...(collapsed.length && {
+      collapsedItems: collapsed.map((block) => block.text),
+    }),
+    ...(collapsedRefs.some((row) => row.length) && { collapsedRefs }),
     links: links.map(({ link, href }) => ({
       ref: refOf(link),
       label: (link.text ?? "").slice(0, 240),
@@ -214,7 +214,7 @@ export async function savedOrderPage(
     })),
     ...(positions.length && { positions }),
     challenge: { detected: false },
-    truncated: !fits || !tables.isWhole || collapsed.length > 100,
+    truncated: !fits || !tables.isWhole || closed.length > collapsed.length,
     observedAt: new Date().toISOString(),
   };
 }
@@ -230,39 +230,47 @@ export function savedOrderEvidence({
   links,
   images,
   positions = [],
+  collapsedItems = [],
+  collapsedRefs = [],
 }: BrowserCommandObservation): BrowserEvidenceDocument | undefined {
-  if (!positions.length) return undefined;
+  if (!positions.length && !collapsedRefs.length) return undefined;
   const parse = (ref: string) => {
     const [id = ref, groupId] = ref.split(".");
     return { id, ...(groupId && { groupId }) };
   };
   const linkRefs = new Set(links.map(({ ref }) => ref));
   const starts = [...new Set(positions.map(({ offset }) => offset))];
+  const blocks: BrowserEvidenceDocument["blocks"] = [];
+  const add = (refs: string[], words: string, collapsed = false) => {
+    if (!refs.length || !words) return;
+    const groupId = refs.map((ref) => parse(ref).groupId).find(Boolean);
+    const ids = (link: boolean) =>
+      refs.flatMap((ref) => (linkRefs.has(ref) === link ? parse(ref).id : []));
+    blocks.push({
+      id: `b${blocks.length + 1}`,
+      text: words.slice(0, 600),
+      ...(collapsed && { collapsed }),
+      ...(groupId && { groupId }),
+      linkIds: ids(true),
+      imageIds: ids(false),
+    });
+  };
+  starts.forEach((start, index) => {
+    const row = positions.filter(({ offset }) => offset === start);
+    const end = Math.min(
+      starts[index + 1] ?? text.length,
+      ...row.map((p) => p.end ?? text.length),
+    );
+    add(
+      row.map((p) => p.ref),
+      text.slice(start, end).split(`\n${BREAK}`)[0]!.trim(),
+    );
+  });
+  collapsedItems.forEach((words, index) =>
+    add(collapsedRefs[index] ?? [], words, true),
+  );
   return {
-    blocks: starts.map((start, index) => {
-      const row = positions.filter(({ offset }) => offset === start);
-      const refs = row.map(({ ref }) => ref);
-      const end = Math.min(
-        starts[index + 1] ?? text.length,
-        ...row.map((p) => p.end ?? text.length),
-      );
-      const groupId = refs.map((ref) => parse(ref).groupId).find(Boolean);
-      const ids = (isLink: boolean) =>
-        refs.flatMap((ref) =>
-          linkRefs.has(ref) === isLink ? parse(ref).id : [],
-        );
-      return {
-        id: `b${index + 1}`,
-        text: text
-          .slice(start, end)
-          .split(`\n${BREAK}`)[0]!
-          .trim()
-          .slice(0, 600),
-        ...(groupId && { groupId }),
-        linkIds: ids(true),
-        imageIds: ids(false),
-      };
-    }),
+    blocks,
     links: links.map(({ ref, href, label }) => ({
       ...parse(ref),
       href,

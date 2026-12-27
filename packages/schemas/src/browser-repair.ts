@@ -157,6 +157,11 @@ export const browserCommandObservation = z.object({
   jsonLdSummary: z.string().max(8_000).optional(),
   /** Untrusted mounted item cards. Separate from visible text and links. */
   collapsedItems: z.array(z.string().min(1).max(600)).max(100).optional(),
+  /** Per collapsedItems row. These refs have no visible text offset. */
+  collapsedRefs: z
+    .array(z.array(z.string().min(1).max(32)).max(24))
+    .max(100)
+    .optional(),
   links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
   images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),
   /** Rendered order in text, including repeated photos. Never grants navigation. */

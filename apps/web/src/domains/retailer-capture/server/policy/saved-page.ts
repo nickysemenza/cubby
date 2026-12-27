@@ -50,9 +50,11 @@ export function keptSavedPage(
   } else if (authority === "passive") {
     kept = unattendedPage(page, address, documentOrder(page)?.key ?? "");
     if (!kept.page) return kept;
-    // savedOrderPage binds each row reference to a place in the visible text.
+    // savedOrderPage binds each row reference to a visible or collapsed row.
     // Keep no loose uploads, order links, or unrelated page identifiers.
     const placed = new Set(page.positions?.map(({ ref }) => ref));
+    for (const row of page.collapsedRefs ?? [])
+      for (const ref of row) placed.add(ref);
     const inRow = ({ ref }: { ref: string }) =>
       placed.has(ref) && ref.includes(".");
     const links = page.links.filter(
@@ -61,6 +63,9 @@ export function keptSavedPage(
     const images = page.images.filter(inRow);
     const refs = new Set([...links, ...images].map(({ ref }) => ref));
     const positions = page.positions?.filter(({ ref }) => refs.has(ref));
+    const collapsedRefs = page.collapsedRefs?.map((row) =>
+      row.filter((ref) => refs.has(ref)),
+    );
     const identifiers = Object.fromEntries(
       Object.entries(page.identifiers).filter(([key]) =>
         ["orderId", "pageKey", "aliases", "conflicts"].includes(key),
@@ -72,6 +77,7 @@ export function keptSavedPage(
         identifiers,
         links,
         images,
+        ...(collapsedRefs?.some((row) => row.length) && { collapsedRefs }),
         ...(positions?.length && { positions }),
       },
     };
