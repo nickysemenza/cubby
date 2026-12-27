@@ -110,6 +110,40 @@ export function verifiedFacts(
 const COUNTS =
   /\d|\b(?:single|pair|half|dozen|two|three|four|five|six|eight|ten|twelve)\b/iu;
 
+/** A number with its unit, such as "1.75mm" or "6 pack": the same words anywhere. */
+const MEASURED = /\d\s*[\p{L}"”″'’′]/u;
+
+/**
+ * One group's facts, each measure a member states filled in for every other
+ * member whose own columns state the same words. The model reads each Product
+ * separately and may leave out of one what it copied from the next. Only
+ * measures carry over: "Fig" in "Fig & Honey" is not that Product's flavor.
+ */
+export function sharedMeasures<T extends FactColumns>(
+  members: readonly { product: T; facts: ProductGroupFacts }[],
+): ProductGroupFacts[] {
+  return members.map(({ product, facts }) => {
+    const own = new Set(
+      Object.values(facts).map((fact) => statedValue(fact.value)),
+    );
+    const missing: Partial<Record<ProductGroupFactKey, string>> = {};
+    for (const key of productGroupFactKey.options) {
+      if (facts[key]) continue;
+      const stated = new Map<string, string>();
+      for (const { facts: theirs } of members) {
+        const value = theirs[key]?.value;
+        if (value && MEASURED.test(value) && verifyProductValue(product, value))
+          stated.set(statedValue(value), value);
+      }
+      const [only, ...others] = stated;
+      if (only && !others.length && !own.has(only[0])) missing[key] = only[1];
+    }
+    return Object.keys(missing).length
+      ? { ...verifiedFacts(product, missing), ...facts }
+      : facts;
+  });
+}
+
 /** Notation aside, what one stated value says: "16 oz" is "16 Ounce". */
 function statedValue(value: string): string {
   const { quantities } = declaredSize({

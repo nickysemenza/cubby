@@ -232,6 +232,59 @@ export function splitKits<T extends { name: string }>(
     .filter((part) => part.length > 1);
 }
 
+type Colored = {
+  id: ProductId;
+  name: string;
+  color: string | null;
+  model: string | null;
+};
+
+/** The name without its own color and parenthesized model; null without a color. */
+function nameBesideColor({ name, color, model }: Colored): string | null {
+  const plain = (text: string) =>
+    text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+  const own = color && plain(color);
+  if (!own) return null;
+  const code = model && plain(model);
+  const text = code ? plain(name).replace(`(${code})`, " ") : plain(name);
+  const escaped = own.replace(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+  const parts = text.split(
+    new RegExp(String.raw`(?<![\p{L}\p{N}])${escaped}(?![\p{L}\p{N}])`, "u"),
+  );
+  // A color stated twice may also name the item, as in "Orange Oil, Orange".
+  return parts.length === 2 ? plain(parts.join(" * ")) : null;
+}
+
+/**
+ * The model's groups, with Products whose names differ only in their own color
+ * always together. The model sometimes leaves one of them out; nothing in
+ * those names could make it another item.
+ */
+export function joinColorTwins(
+  groups: readonly (readonly ProductId[])[],
+  products: readonly Colored[],
+): ProductId[][] {
+  const twins = new Map<string, Colored[]>();
+  for (const product of products) {
+    const rest = nameBesideColor(product);
+    if (rest) twins.set(rest, [...(twins.get(rest) ?? []), product]);
+  }
+  let joined = groups.map((group) => [...group]);
+  for (const set of twins.values()) {
+    const colors = new Set(set.map(({ color }) => color?.trim().toLowerCase()));
+    if (colors.size < 2) continue;
+    const ids = set.map(({ id }) => id);
+    const touched = joined.filter((group) =>
+      group.some((id) => ids.includes(id)),
+    );
+    joined = [
+      ...joined.filter((group) => !touched.includes(group)),
+      [...new Set([...touched.flat(), ...ids])],
+    ];
+  }
+  return joined;
+}
+
 /** The model's split, kept only where it is unambiguous. */
 export function cleanSplit(
   groups: readonly (readonly number[])[],

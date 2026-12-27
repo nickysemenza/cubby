@@ -28,6 +28,7 @@ import {
   closestCandidates,
   correctionsTouching,
   heldWith,
+  joinColorTwins,
   keysForSplit,
   nameWords,
   placeOne,
@@ -50,6 +51,7 @@ import {
   productsAwaitingPlacement,
   settledPlacements,
   unmoved,
+  withSharedMeasures,
   writePlacements,
   type GroupInput,
   type GroupPlacement,
@@ -160,7 +162,7 @@ async function answerSet(
   const asked = new Map(set.map((row) => [row.id, row]));
   return {
     ...answered,
-    groups: cleanSplit(split.groups, ids)
+    groups: joinColorTwins(cleanSplit(split.groups, ids), set)
       .flatMap((group) =>
         splitKits(group.flatMap((id) => asked.get(id) ?? [])).map((part) =>
           part.map((row) => row.id),
@@ -236,7 +238,13 @@ export async function placeProduct(
       return false;
     const current = currentKeys([...fresh.values()]);
     const write = async (placements: GroupPlacement[]) =>
-      (await writePlacements(tx, systemActor(), null, placements, current)) > 0;
+      (await writePlacements(
+        tx,
+        systemActor(),
+        null,
+        withSharedMeasures(placements, [...fresh.values()]),
+        current,
+      )) > 0;
 
     if (decided)
       return write(
@@ -375,13 +383,16 @@ function regroup(
       ),
     ),
   );
-  return sets.flatMap(({ set, answered }) =>
-    set.map((row) => ({
-      row,
-      groupKey: keys.get(row.id) ?? null,
-      facts: factsOf(row, answered),
-      answerHash: answered.answerHash,
-    })),
+  return withSharedMeasures(
+    sets.flatMap(({ set, answered }) =>
+      set.map((row) => ({
+        row,
+        groupKey: keys.get(row.id) ?? null,
+        facts: factsOf(row, answered),
+        answerHash: answered.answerHash,
+      })),
+    ),
+    brandRows,
   );
 }
 
