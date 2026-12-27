@@ -1906,6 +1906,15 @@ that makes Products optional. Check the accepted receipt for open goods
 before searching mail. Verify that the repair can create a Product for the
 priced goods, refuses shipping, and can undo the link and then the booking.
 
+For an already booked shared receipt, confirm that Pi sees
+`receiptProductRepair` in saved evidence and uses `repair_products` for the
+listed item. Revoke mailbox sharing and retry the lookup. On an authorized
+repair, check that the final report identifies the earlier verified booking
+and the Product link this Run saved. Check the installed model's tool trace
+for repeated Gmail searches or an attempt to reacquire that accepted receipt.
+The scripted tests cover the lookup and evidence projection. They do not
+measure whether the model follows the reporting guidance.
+
 The scripted tests do not measure model choices or live Gmail and Chrome
 coverage. Compare coordinator count, latency and cost with the prior flow
 during the installed Pi replay.

@@ -4,15 +4,11 @@ import type {
   PurchaseShortcode,
   UserId,
 } from "@cubby/schemas/identifiers";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
-import {
-  canBindProvenGoods,
-  canCreateReceiptProduct,
-} from "~/domains/purchase-import/server/policy/receipt-product";
+import { canBindProvenGoods } from "~/domains/purchase-import/server/policy/receipt-product";
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { receiptUndoneSql } from "~/domains/purchase-money/server/repo/purchase-itemization";
@@ -48,7 +44,7 @@ export async function readAcceptedReceiptProductWork(
   shared?: SharedReceipt,
 ) {
   const [target] = await getDb(db)
-    .select({ id: purchase.id })
+    .select({ id: purchase.id, vendorId: purchase.vendorId })
     .from(purchase)
     .where(
       and(eq(purchase.shortcode, purchaseShortcode), notDeleted(purchase)),
@@ -56,14 +52,7 @@ export async function readAcceptedReceiptProductWork(
   if (!target) return undefined;
   const items = await readReceiptProductLines(db, target.id, { shared });
   return items.length
-    ? {
-        purchaseShortcode,
-        lines: items.map(({ shortcode, line }) => ({
-          expenseShortcode: parseShortcodeFor("expense", shortcode),
-          title: line.title,
-          ...(!canCreateReceiptProduct(line) && { reuseOnly: true as const }),
-        })),
-      }
+    ? { purchaseShortcode, vendorId: target.vendorId, items }
     : undefined;
 }
 

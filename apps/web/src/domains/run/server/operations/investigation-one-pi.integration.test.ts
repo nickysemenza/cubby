@@ -644,6 +644,36 @@ describe("one Pi receipt investigation", () => {
         },
         requestKey,
       );
+    const lookup = (requestKey: string, name = principalTitle) =>
+      call(
+        "run_read",
+        "repair_products",
+        { items: [{ name, sku: "UNRELATED-CALLER-SKU" }] },
+        requestKey,
+      );
+    const verifyLookup = async () => {
+      const result = await lookup("find-existing-product");
+      if (result.isError) throw new Error(JSON.stringify(result.output));
+      const matchedSku = expect.arrayContaining([
+        expect.objectContaining({
+          shortcode: catalog?.shortcode,
+          matchReason: "external_id",
+        }),
+      ]);
+      expect(result.structuredOutput).toMatchObject({
+        entries: [
+          {
+            query: principalTitle,
+            candidates: catalog ? matchedSku : [],
+            skuCollision: catalog ? { externalId: UNTYPED_GOODS_SKU } : null,
+          },
+        ],
+      });
+      expect(
+        await lookup("refuse-unlisted-product", "Unrelated synthetic item"),
+      ).toMatchObject({ isError: true });
+    };
+    if (shared) await verifyLookup();
     const verifyRevoked = async () => {
       await shared!.share(false);
       const revoked = await call(
@@ -655,6 +685,9 @@ describe("one Pi receipt investigation", () => {
       expect(revoked.structuredOutput).not.toHaveProperty(
         "investigation.receiptProductRepair",
       );
+      expect(await lookup("revoked-product-lookup")).toMatchObject({
+        isError: true,
+      });
       expect((await link("revoked-product")).structuredOutput).toMatchObject({
         lines: [{ status: "refused" }],
       });
@@ -1114,6 +1147,7 @@ describe("one Pi receipt investigation", () => {
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized with two goods on own receipt and an unrelated later edit",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized",
+    "book household receipt from a retained Shopify wrapped receipt with Product already itemized reusing an untyped good",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized in a Product-optional category",
     "book household receipt from a retained Shopify wrapped receipt with Product already itemized and a changed purchaser",
     "book household receipt from a retained Shopify wrapped receipt with Product into a new Purchase on own receipt",

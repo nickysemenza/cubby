@@ -318,7 +318,7 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
             reads.push(stamp);
             return fromPartial({
               targetKind: "purchase",
-              mode: "investigate",
+              mode: "repair",
               initialPage: {
                 evidenceRef: "internal-seed-id",
                 observation: fromPartial({
@@ -356,6 +356,17 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
                   challenge: { detected: false },
                 }),
               },
+              investigation: fromPartial({
+                receiptProductRepair: {
+                  purchaseShortcode: "PUR-TEST1",
+                  lines: [
+                    {
+                      expenseShortcode: "EXP-TEST1",
+                      title: "Synthetic accepted item",
+                    },
+                  ],
+                },
+              }),
               purchase: fromPartial({
                 shortcode: "PUR-TEST1",
                 vendorName: "Fictional",
@@ -443,6 +454,8 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
       expect(reads).toEqual(["first"]);
       expect(seen[0]).toContain("Tab marker");
       const presentation = seen[0]!.replaceAll("\\", "");
+      expect(presentation).toContain('"receiptProductRepair"');
+      expect(presentation).toContain('"expenseShortcode":"EXP-TEST1"');
       expect(presentation).toContain('"precedingText":"Alpha"');
       expect(presentation).toContain('"precedingText":"Beta"');
       expect(presentation.match(/precedingText/g)).toHaveLength(2);
@@ -467,6 +480,7 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
       generation = "second";
       expect(await run("Resume")).toBe("done");
       expect(seen[2]).not.toContain("private fixture marker");
+      expect(seen[2]).not.toContain("Synthetic accepted item");
       expect(enqueue).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenLastCalledWith(
         expect.objectContaining(

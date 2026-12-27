@@ -101,9 +101,11 @@ import {
 } from "~/domains/product/server/repo/bulk-candidates";
 import { lookupProductIdentifierSources } from "~/domains/product/server/repo/product-identifier-source";
 import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
+import { canCreateReceiptProduct } from "~/domains/purchase-import/server/policy/receipt-product";
 import { readAcceptedReceiptProductWork } from "~/domains/purchase-import/server/repo/accepted-receipt-product";
 import { closeReceiptRepairRuns } from "~/domains/purchase-import/server/repo/receipt-repair-run";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
+import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
 import {
   normalizeOrderKey,
   vendorOrderIdsSql,
@@ -1623,11 +1625,38 @@ export async function searchRepairProductCandidates(
   const loaded = await requireRepairRun(db, runId);
   if (loaded.input.targetKind === "saved_page")
     throw refused("A Run on a saved page links no Products.");
-  if (loaded.input.targetKind === "investigation")
-    throw refused("A Purchase target is required to look up its Products.");
   let vendorId: VendorId | null = null;
   let vendorSlug: string | null = null;
-  if (
+  let searchItems = input.items;
+  if (loaded.input.targetKind === "investigation") {
+    if (loaded.input.mode !== "repair")
+      throw refused("Looking up accepted receipt items requires repair mode.");
+    const target = await readInvestigationTarget(
+      db,
+      loaded.member,
+      loaded.input.investigation.target,
+    );
+    const receipt = await readInvestigationReceiptProductWork(
+      db,
+      loaded.member,
+      target,
+    );
+    if (!receipt?.vendorId)
+      throw refused("A verified linked receipt with open goods is required.");
+    vendorId = receipt.vendorId;
+    // Shared receipt access permits searches using the verified item facts.
+    searchItems = input.items.map(({ name }) => {
+      const [match, rival] = receipt.items.filter(({ line }) =>
+        sameLineTitle(line.title.slice(0, 300), name),
+      );
+      if (!match || rival)
+        throw refused(
+          "Use the title of one eligible item from repair_context.",
+        );
+      const { brand, sku } = match.line;
+      return { name, brand, sku };
+    });
+  } else if (
     loaded.input.targetKind === "vendor_account" ||
     loaded.input.targetKind === "product"
   ) {
@@ -1654,10 +1683,10 @@ export async function searchRepairProductCandidates(
     vendorSlug = vendorSourceSlug(v?.name);
   }
 
-  const keys = input.items.some((item) => item.sku)
+  const keys = searchItems.some((item) => item.sku)
     ? await candidateIdentifierKeys(db, vendorId, vendorSlug)
     : [];
-  const bulkItems = input.items.map(({ name, brand, sku }) => ({
+  const bulkItems = searchItems.map(({ name, brand, sku }) => ({
     name,
     ...(brand ? { brandName: brand } : {}),
     ...(sku && keys.length
@@ -1681,7 +1710,7 @@ export async function searchRepairProductCandidates(
   const hasImageMap = await displayableImages(db, [...allShortcodeSet]);
 
   return {
-    entries: input.items.map((item, idx) => {
+    entries: searchItems.map((item, idx) => {
       const flat = flatByIndex.get(idx) ?? [];
       // A code with competing owners has no single collision to recommend.
       const owners = flat.filter((c) => c.matchReason === "external_id");
@@ -2166,6 +2195,22 @@ async function savedPagePurchases(
   }));
 }
 
+function readInvestigationReceiptProductWork(
+  db: Database,
+  member: CaptureMember,
+  {
+    purchase: ownPurchase,
+    householdReceipt,
+  }: Awaited<ReturnType<typeof readInvestigationTarget>>,
+) {
+  if (ownPurchase) return readAcceptedReceiptProductWork(db, ownPurchase);
+  if (householdReceipt?.purchase)
+    return readAcceptedReceiptProductWork(db, householdReceipt.purchase, {
+      userId: member.userId,
+      purchaser: householdReceipt.purchaserPartyId,
+    });
+}
+
 async function repairInvestigationContext(
   db: Database,
   input: PurchaseRepairRunInput,
@@ -2173,33 +2218,25 @@ async function repairInvestigationContext(
 ) {
   const investigation = "investigation" in input && input.investigation;
   if (!investigation) return undefined;
-  const {
-    anchors,
-    purchases,
-    clues,
-    purchaseLeads,
-    householdReceipt,
-    purchase: ownPurchase,
-  } = await readInvestigationTarget(
+  const target = await readInvestigationTarget(
     db,
     member,
     investigation.target,
     "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
   );
-  const receiptPurchase = ownPurchase ?? householdReceipt?.purchase;
-  const receiptProductRepair =
-    input.mode === "repair" && receiptPurchase
-      ? await readAcceptedReceiptProductWork(
-          db,
-          receiptPurchase,
-          !ownPurchase && householdReceipt
-            ? {
-                userId: member.userId,
-                purchaser: householdReceipt.purchaserPartyId,
-              }
-            : undefined,
-        )
+  const { anchors, purchases, clues, purchaseLeads, householdReceipt } = target;
+  const receipt =
+    input.mode === "repair"
+      ? await readInvestigationReceiptProductWork(db, member, target)
       : undefined;
+  const receiptProductRepair = receipt && {
+    purchaseShortcode: receipt.purchaseShortcode,
+    lines: receipt.items.map(({ shortcode, line }) => ({
+      expenseShortcode: parseShortcodeFor("expense", shortcode),
+      title: line.title,
+      ...(!canCreateReceiptProduct(line) && { reuseOnly: true as const }),
+    })),
+  };
   return {
     ...investigation,
     anchors,
