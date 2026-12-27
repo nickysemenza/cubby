@@ -54,7 +54,7 @@ import {
   stripMatchMarkers,
 } from "~/entity/presentation/search-utils";
 import { readPathValue } from "~/entity/read-path";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatUnits } from "~/lib/number-format";
 import type {
   ComboboxItem,
   PickerChip,
@@ -362,9 +362,9 @@ function withProductInventoryPresentation(
     knownOnHand === null
       ? { text: "Mixed units on hand", tone: "warning" }
       : knownOnHand === expected
-        ? { text: `${formatCount(knownOnHand, 3)} on hand` }
+        ? { text: `${formatUnits(knownOnHand)} on hand` }
         : {
-            text: `${formatCount(knownOnHand, 3)} on hand / ${formatCount(expected, 3)} expected`,
+            text: `${formatUnits(knownOnHand)} on hand / ${formatUnits(expected)} expected`,
           },
   ];
   if (unknownLines > 0)
@@ -393,7 +393,7 @@ function withProductInventoryPresentation(
       presentation: {
         group: { id: "needs-stock", label: "Needs stocking", order: 0 },
         trailing: [
-          { text: `Need ${formatCount(need, 3)}`, tone: "positive" },
+          { text: `Need ${formatUnits(need)}`, tone: "positive" },
           ...evidence,
         ],
       },

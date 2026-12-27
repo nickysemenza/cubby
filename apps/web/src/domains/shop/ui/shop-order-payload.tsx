@@ -18,6 +18,7 @@ import {
   currencyMinorDigits,
   formatCount,
   formatCurrency,
+  formatUnits,
 } from "~/lib/number-format";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
@@ -254,9 +255,9 @@ export function ShopOrderPayload({
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                       {qtyTotal !== null && (
                         <span className="tabular-nums">
-                          Qty {formatCount(qtyTotal)}
+                          Qty {formatUnits(qtyTotal)}
                           {qtyFulfilled !== null && qtyFulfilled !== qtyTotal
-                            ? ` (${formatCount(qtyFulfilled)} fulfilled)`
+                            ? ` (${formatUnits(qtyFulfilled)} fulfilled)`
                             : ""}
                           {entry.status && <span aria-hidden> ·</span>}
                         </span>
@@ -365,7 +366,7 @@ export function ShopOrderPayload({
                         <span key={ref.id} className="wrap-anywhere">
                           {lineItemById.get(ref.id) ?? ref.id}
                           {ref.quantity != null
-                            ? ` × ${formatCount(ref.quantity)}`
+                            ? ` × ${formatUnits(ref.quantity)}`
                             : ""}
                         </span>
                       ))}
