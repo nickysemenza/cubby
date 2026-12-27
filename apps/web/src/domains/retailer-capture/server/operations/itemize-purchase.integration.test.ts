@@ -2026,6 +2026,66 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     ).toBe("readings_disagree");
   });
 
+  it.each([
+    ["in another section", "Crew tee\n$20.00\n---\nNavy"],
+    ["five lines below", "Crew tee\nCotton\nSoft\nWarm\n$20.00\nNavy"],
+    ["at one of two titles", "Crew tee\nNavy\n$20.00\n---\nCrew tee"],
+    ["at a line that says more", "Crew tee - $20.00\nNavy"],
+  ])("saves no color printed %s", async (_, printed) => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt(printed) },
+      reading: { lines: [{ ...read("Crew tee", 20), color: "Navy" }] },
+    });
+    const claimed = { ...item("Crew tee", 20), color: "Navy" };
+    applied(await itemize({ order: { ...claim, lines: [claimed] } }));
+    const [stored] = await storedLines();
+    expect(stored).toMatchObject({ title: "Crew tee" });
+    expect(stored).not.toHaveProperty("color");
+  });
+
+  /** The readings agree on one item, but its titles are too loose for a link. */
+  const looselyTitled = async (color: string) => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const cells = ["Acorn crew tee", "Navy / Black", "$20.00"];
+    const href = `https://${HOST}/products/l1`;
+    const { itemize } = await repairRun(home, target, {
+      page: {
+        text: receipt(cells.join("\n")),
+        tables: [{ rows: [cells], rowAssets: [{ row: 0, linkRefs: ["l1"] }] }],
+        links: [{ ref: "l1", label: cells[0]!, href, kind: "product" }],
+      },
+      reading: {
+        lines: [
+          {
+            ...read("Crew tee", 20),
+            color,
+            sourceBlockIds: ["b1"],
+            productLinkId: "l1",
+          },
+        ],
+      },
+    });
+    const claimed = { ...item("Acorn crew tee", 20), color: "Navy" };
+    return () => itemize({ order: { ...claim, lines: [claimed] } });
+  };
+
+  it("refuses two printed colors for one item under two titles", async () => {
+    expect(await refusal(await looselyTitled("Black"))).toBe(
+      "readings_disagree",
+    );
+  });
+
+  it("saves the color of one item under two titles, but no link", async () => {
+    const book = await looselyTitled("Navy");
+    applied(await book());
+    const [stored] = await storedLines();
+    expect(stored).toMatchObject({ title: "Acorn crew tee", color: "Navy" });
+    expect(stored).not.toHaveProperty("productUrl");
+  });
+
   /** `honest`: the claim that says what the page says, and books. */
   type Misreading = {
     page: string;

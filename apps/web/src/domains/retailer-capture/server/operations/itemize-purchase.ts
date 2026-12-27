@@ -97,7 +97,6 @@ import {
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
-import { orderItemEvidence } from "../policy/order-item-evidence";
 import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
   agreedOptions,
@@ -243,10 +242,27 @@ type StoreBinding = Pick<
 > &
   Partial<Pick<CaptureBinding, "vendorAccountShortcode">>;
 
+/** The one line that is exactly an item's title, with up to four lines below it
+ * in its section of the page. Nothing when no line or several are. */
+function textAtTitle(text: string, titles: readonly string[]) {
+  const spaced = (value: string) => value.replace(/\s+/gu, " ").trim();
+  const own = new Set(titles.map(spaced));
+  const rows = text.split("\n").map(spaced);
+  const [at, ...others] = rows.flatMap((row, index) =>
+    own.has(row) ? [index] : [],
+  );
+  if (at === undefined || others.length) return "";
+  const near = rows.slice(at, at + 5);
+  const end = near.indexOf("---");
+  return near.slice(0, end < 0 ? undefined : end).join("\n");
+}
+
 /** The link, photo and SKU the page has for each line of the claim. Only the
  * second reader cites them, so a line gets those of the one line it can be
- * there, and the color and size that both read in its row. Without a verified
- * row, only an order's one item has text that is no other item's. */
+ * there, and the color and size that both read in its row. An order's one item
+ * is the same in both readings under any title they agreed on, but a looser
+ * title earns it no link. Without a verified row, only its text at its title
+ * can print a color or size. */
 function citedLinks(
   { lines }: ReturnType<typeof claimAsExtraction>,
   read: BrowserExtractedOrder,
@@ -266,15 +282,16 @@ function citedLinks(
   );
   const isOnly = lines.length === 1 && read.lines.length === 1;
   return new Map(
-    [...pairs].map(([own, other]) => {
-      const line = lines[own]!;
+    [...(isOnly ? [[0, 0] as const] : pairs)].map(([own, other]) => {
+      const [line, reading] = [lines[own]!, read.lines[other]!];
       const text =
         rowTexts.get(other) ??
-        (isOnly
-          ? orderItemEvidence(page, [page], line.title, []).lines.join("\n")
-          : "");
-      const options = agreedOptions(line, read.lines[other]!, text);
-      return [own, { ...lineLinks.get(other), ...options }] as const;
+        (isOnly ? textAtTitle(page.text, [line.title, reading.title]) : "");
+      const links = pairs.has(own) ? lineLinks.get(other) : undefined;
+      return [
+        own,
+        { ...links, ...agreedOptions(line, reading, text) },
+      ] as const;
     }),
   );
 }

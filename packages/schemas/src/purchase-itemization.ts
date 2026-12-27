@@ -42,6 +42,15 @@ export const SUBSCRIPTION_TITLE_RULE =
 export const ITEM_OPTION_RULE =
   "Only for a page, never a mail: the one selected for this very item, exactly as printed beside it and without its label. Null when none is printed. The title stays as printed.";
 
+/** Leaves the key out when nothing is printed, so that null, an omission and a
+ * claim from before this field all have one digest. */
+const itemOption = (max: number) =>
+  printedText
+    .max(max)
+    .nullish()
+    .overwrite((value) => value?.replace(/\s+/gu, " "))
+    .describe(ITEM_OPTION_RULE);
+
 const receiptAnswer = z.enum(["yes", "no", "unsure"]);
 /** Asked of both readers of a page or a mail. Unless both say yes to all three,
  * nothing is booked. */
@@ -85,16 +94,8 @@ const itemizedOrderClaim = z.strictObject({
     .array(
       z.strictObject({
         title: printedText.min(3).describe("The item title as printed."),
-        color: printedText
-          .max(200)
-          .nullable()
-          .optional()
-          .describe(ITEM_OPTION_RULE),
-        size: printedText
-          .max(100)
-          .nullable()
-          .optional()
-          .describe(ITEM_OPTION_RULE),
+        color: itemOption(200),
+        size: itemOption(100),
         quantity: z
           .number()
           .positive()
