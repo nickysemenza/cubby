@@ -173,7 +173,6 @@ extension GenericEntityListModel {
         let page = branch.page + 1
         do {
             let result = try await treeLoader(nesting)(page)
-            try Task.checkCancellation()
             guard generation == treeGeneration, var current = branches[id] else { return }
             var ids = Set(current.rows.map(\.id))
             current.rows += result.items.filter { ids.insert($0.id).inserted }
@@ -185,11 +184,6 @@ extension GenericEntityListModel {
         } catch {
             guard generation == treeGeneration, var current = branches[id] else { return }
             current.loading = false
-            if error is CancellationError, current.page == 0 {
-                branches.removeValue(forKey: id)
-                expandedNodes.remove(id)
-                return
-            }
             if !(error is CancellationError) { current.error = error.userMessage }
             branches[id] = current
         }
@@ -238,12 +232,7 @@ extension GenericEntityListModel {
         let generation = treeGeneration
         do {
             let pages = try await ListPage.range(from: 1, through: shown.page, fetch: treeLoader(nesting))
-            try Task.checkCancellation()
-            guard generation == treeGeneration, branches[id] != nil else { return }
-            guard let first = pages.first else {
-                branches[id]?.rereading = false
-                return
-            }
+            guard generation == treeGeneration, branches[id] != nil, let first = pages.first else { return }
             branches[id] = EntityTreeBranch(
                 rows: pages.uniqueRows, batches: first.meta.batches ?? [], page: pages.count,
                 hasMore: pages.last?.meta.hasNextPage ?? false)

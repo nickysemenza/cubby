@@ -594,9 +594,12 @@ public final class GenericEntityListModel {
             && !foldedGroupMembers.values.contains(.loading)
     }
 
+    /// Collapsed branches and groups count: they show these rows again without a new read.
     private var baseRowsForChanges: [EntityRow] {
-        rows + expandedNodes.compactMap { branches[$0] }.flatMap(\.rows)
-            + expandedFoldedGroupIDs.flatMap(expandedMembers(for:))
+        rows + branches.values.flatMap(\.rows)
+            + foldedGroupMembers.values.flatMap { load in
+                if case .loaded(let members) = load { members } else { [EntityRow]() }
+            }
     }
 
     private func bindChanges() {
