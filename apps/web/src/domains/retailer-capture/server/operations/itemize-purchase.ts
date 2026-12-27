@@ -248,10 +248,11 @@ function citedLinks(
   { lines }: ReturnType<typeof claimAsExtraction>,
   read: BrowserExtractedOrder,
   page: Parameters<typeof savedOrderEvidence>[0],
+  evidence: ReturnType<typeof savedOrderEvidence>,
 ): Map<number, LineLinks> {
   const { lineLinks } = resolveEvidenceBindings(
     read,
-    savedOrderEvidence(page),
+    evidence,
     normalizeBrowserDomain(page.finalUrl) ?? "",
   );
   const { pairs } = pairMutuallyUnique(
@@ -935,6 +936,7 @@ async function checkRequest(
           "payments",
         ))
       : null;
+  const evidence = read ? savedOrderEvidence(page, !matched) : undefined;
   return {
     ...scope,
     card,
@@ -947,8 +949,9 @@ async function checkRequest(
       read?.pages,
       order.orderId,
       cited !== null,
-      matched && savedOrderEvidence(page),
+      evidence,
     ),
+    evidence,
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     route: read?.route ?? null,
@@ -1653,8 +1656,8 @@ async function writeItemization(
     digestOtherPurchases(tx, target.id),
     splitShares(tx, before),
   ]);
-  const lineLinks: ReadonlyMap<number, LineLinks> = matched
-    ? citedLinks(order, read, page)
+  const lineLinks: ReadonlyMap<number, LineLinks> = checked.evidence
+    ? citedLinks(order, read, page, checked.evidence)
     : new Map();
   const capture = () =>
     recordCapture(tx, actor, member.ledgerPartyId, binding, order, {

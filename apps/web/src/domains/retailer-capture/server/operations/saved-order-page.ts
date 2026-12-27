@@ -225,15 +225,18 @@ export async function savedOrderPage(
  * what it cites. Older observations give only the start of each row. Never
  * extend a block into the next row or beyond its own printed text.
  */
-export function savedOrderEvidence({
-  text,
-  links,
-  images,
-  positions = [],
-  collapsedItems = [],
-  collapsedRefs = [],
-}: BrowserCommandObservation): BrowserEvidenceDocument | undefined {
-  if (!positions.length && !collapsedRefs.length) return undefined;
+export function savedOrderEvidence(
+  {
+    text,
+    links,
+    images,
+    tables,
+    positions = [],
+    collapsedItems = [],
+    collapsedRefs = [],
+  }: BrowserCommandObservation,
+  tablesOnly = false,
+): BrowserEvidenceDocument | undefined {
   const parse = (ref: string) => {
     const [id = ref, groupId] = ref.split(".");
     return { id, ...(groupId && { groupId }) };
@@ -255,20 +258,59 @@ export function savedOrderEvidence({
       imageIds: ids(false),
     });
   };
-  starts.forEach((start, index) => {
-    const row = positions.filter(({ offset }) => offset === start);
-    const end = Math.min(
-      starts[index + 1] ?? text.length,
-      ...row.map((p) => p.end ?? text.length),
+  // An investigation gives exact table rows. Its loose text offsets do
+  // not establish where an item ends, so never use those to bind assets.
+  if (tablesOnly || (!positions.length && !collapsedRefs.length)) {
+    // Investigation refs are page-local and ungrouped. Reject collisions
+    // before the shared resolver indexes them by ID.
+    const imageRefs = new Set(images.map(({ ref }) => ref));
+    if (
+      linkRefs.size !== links.length ||
+      imageRefs.size !== images.length ||
+      links.some(({ ref }) => !/^l[0-9]+$/u.test(ref)) ||
+      images.some(({ ref }) => !/^i[0-9]+$/u.test(ref))
+    )
+      return undefined;
+    const labels = new Map(links.map(({ ref, label }) => [ref, label.trim()]));
+    for (const { rows, rowAssets } of tables) {
+      for (const { row, linkRefs: refs, imageRef } of rowAssets ?? []) {
+        const cells = rows[row];
+        if (!cells?.length) continue;
+        // A linked bundle name can share its cell with a list of contents.
+        // Cite the anchor itself and its sibling cells. Both readers still
+        // see the complete table, including the description after the link.
+        const label =
+          refs.length === 1 && !imageRef ? labels.get(refs[0]!) : undefined;
+        const words = (
+          label && cells[0]!.startsWith(label + " ")
+            ? [label, ...cells.slice(1)]
+            : cells
+        )
+          .join(" ")
+          .trim();
+        if (!words || words.length > 600 || blocks.length >= 160) continue;
+        const assets = refs.filter((ref) => linkRefs.has(ref));
+        if (imageRef && imageRefs.has(imageRef)) assets.push(imageRef);
+        add(assets, words);
+      }
+    }
+    if (!blocks.length) return undefined;
+  } else {
+    starts.forEach((start, index) => {
+      const row = positions.filter(({ offset }) => offset === start);
+      const end = Math.min(
+        starts[index + 1] ?? text.length,
+        ...row.map((p) => p.end ?? text.length),
+      );
+      add(
+        row.map((p) => p.ref),
+        text.slice(start, end).split(`\n${BREAK}`)[0]!.trim(),
+      );
+    });
+    collapsedItems.forEach((words, index) =>
+      add(collapsedRefs[index] ?? [], words, true),
     );
-    add(
-      row.map((p) => p.ref),
-      text.slice(start, end).split(`\n${BREAK}`)[0]!.trim(),
-    );
-  });
-  collapsedItems.forEach((words, index) =>
-    add(collapsedRefs[index] ?? [], words, true),
-  );
+  }
   return {
     blocks,
     links: links.map(({ ref, href, label }) => ({
