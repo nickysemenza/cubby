@@ -1945,16 +1945,27 @@ describe("Mail import claim", () => {
           purchases: [{ id: ruleTarget.shortcode, imported: true }],
         },
       });
+      const evidence = {
+        mailboxId,
+        messageId: work.email.messageId,
+        checksum: work.read!.checksum,
+        disposition: {
+          kind: "unresolved",
+          category: "missing_evidence",
+          reason: "Synthetic package or refund needs evidence review.",
+        },
+      } as const;
+      // A search hit alone cannot tell an invoice from an order.
+      await expect(resolveMail(ctx.db, evidence, pi)).rejects.toThrow(
+        "An Evidence wait names",
+      );
       await resolveMail(
         ctx.db,
         {
-          mailboxId,
-          messageId: work.email.messageId,
-          checksum: work.read!.checksum,
+          ...evidence,
           disposition: {
-            kind: "unresolved",
-            category: "missing_evidence",
-            reason: "Synthetic package or refund needs evidence review.",
+            ...evidence.disposition,
+            waitingOn: { kind: "order", orderId: "SYN-2001", vendorId: null },
           },
         },
         pi,

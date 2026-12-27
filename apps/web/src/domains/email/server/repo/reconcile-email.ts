@@ -1259,6 +1259,8 @@ async function reconcileEmailLocked(
   const decision = currentMailJudgment(row, latestBySlot, recorded[0]);
   const parcelPurchaseIds = await parcelPurchasesOfEmail(
     db,
+    row,
+    nextAttributedVendorId,
     decision.judgment,
     shipmentPurchaseIds,
   );

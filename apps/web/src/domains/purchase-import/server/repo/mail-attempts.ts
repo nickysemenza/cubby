@@ -73,6 +73,12 @@ function slots(receipts: readonly Receipt[], stage: Receipt["stage"]) {
   return Math.min(STAGE_SLOTS[stage], used.size);
 }
 
+const commitApplied = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" written
+        WHERE written."runId" = ${runOperation.runId}
+          AND written."operationId" = ${runOperation.result}->'commit'->>'operationId'
+          AND written.kind = 'commit_purchase_import'
+          AND written.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)})`;
+
 /**
  * Every attempt on one message, newest first. `sameAttempt` finds the facts an
  * admission submits; it refuses an unreadable receipt, which other reads skip.
@@ -97,11 +103,7 @@ async function readReceipts(
       sameAttempt: sameAttempt
         ? sql<boolean | null>`${sameAttempt}`
         : sql<boolean | null>`false`,
-      applied: sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" written
-        WHERE written."runId" = ${runOperation.runId}
-          AND written."operationId" = ${runOperation.result}->'commit'->>'operationId'
-          AND written.kind = 'commit_purchase_import'
-          AND written.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)})`,
+      applied: commitApplied,
       ownerRunId: runOperation.runId,
       operationId: runOperation.operationId,
       updatedAt: runOperation.updatedAt,
@@ -493,7 +495,7 @@ export async function releaseNonPendingMailAttempts(
           sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
           sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
           sql`${runOperation.result}->>'charged' = 'true'`,
-          sql`${runOperation.result}->>'pending' = 'false'`,
+          sql`(${runOperation.result}->>'pending' = 'false' OR ${commitApplied})`,
           sql`/* includes-deleted: Historical mail_import Runs still hold receipts for re-queued Emails. */
           EXISTS (SELECT 1 FROM "Run" owner WHERE owner.id = ${runOperation.runId}
             AND owner."ledgerPartyId" = ${source.ledgerPartyId}

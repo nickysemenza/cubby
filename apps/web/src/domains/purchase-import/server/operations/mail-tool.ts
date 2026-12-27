@@ -1814,11 +1814,7 @@ export async function settleMail(
         );
       const emailId = settledEmails[0]!.id;
       const now = new Date();
-      const awaited = await withAwaitedOrder(
-        tx,
-        originalEmail,
-        settledMailJudgment(input),
-      );
+      const awaited = mailImportOutcome.parse(settledMailJudgment(input));
       const judgment = assertNamedWait(
         input.importRunId
           ? await withAnswerableQuestion(
@@ -1875,7 +1871,7 @@ export async function settleMail(
       input.status === "unsettled" &&
       input.judgment?.kind === "unresolved"
         ? assertNamedWait(
-            await withAwaitedOrder(tx, originalEmail, input.judgment),
+            mailImportOutcome.parse(input.judgment),
             input.namedWait,
           )
         : null;
@@ -1947,52 +1943,9 @@ function assertNamedWait(
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or another Email. This Email prints no single order to infer and cannot wait for itself; name one, or resolve the gap under another category.",
+      "An Evidence wait names what it proves when it arrives: waitingOn the bank charge (payment), the Purchase, the receipt identity, the order or another Email. This Email cannot wait for itself; name one, or resolve the gap under another category.",
     );
   return judgment;
-}
-
-/**
- * A held source, an Evidence wait or an unproven identity names what it waits
- * on, so its evidence can reopen it. Unless the resolution named it, it waits on the one order number the Email prints, at
- * its sender's Vendor; an Email printing none or several waits on nothing it
- * can name.
- */
-async function withAwaitedOrder(
-  tx: DrizzleTransaction,
-  message: Pick<
-    typeof emailTable.$inferSelect,
-    "orderKeys" | "mailKeysChecksum" | "checksum" | "orderMailId"
-  >,
-  judgment: z.input<typeof mailImportOutcome>,
-): Promise<z.infer<typeof mailImportOutcome>> {
-  const parsed = mailImportOutcome.parse(judgment);
-  if (
-    parsed.kind !== "unresolved" ||
-    !(
-      parsed.category === "source_held" ||
-      parsed.category === "missing_evidence" ||
-      (parsed.category === "identity_ambiguity" && !parsed.question)
-    ) ||
-    parsed.waitingOn
-  )
-    return parsed;
-  const keys =
-    message.mailKeysChecksum === message.checksum
-      ? (message.orderKeys ?? [])
-      : [];
-  const [orderId] = keys;
-  if (keys.length !== 1 || !orderId) return parsed;
-  const [original] = message.orderMailId
-    ? await tx
-        .select({ vendorId: orderMail.vendorId })
-        .from(orderMail)
-        .where(eq(orderMail.id, message.orderMailId))
-    : [];
-  return {
-    ...parsed,
-    waitingOn: { kind: "order", orderId, vendorId: original?.vendorId ?? null },
-  };
 }
 
 /** A Mail import asks only what a member can answer: about the charges it

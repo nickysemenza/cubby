@@ -888,6 +888,7 @@ describe("Email Purchase link decisions", () => {
       true,
     ],
     ["another number from a carrier", ["SYNTHETIC-OTHER"], "UPS", true],
+    ["only another order", ["SYNTHETIC-OTHER"], "Synthetic store", false],
     ["only an invoice number", ["INV-20931"], "Synthetic store", true],
   ])(
     "reads a parcel's link for a mail that prints %s",
@@ -902,6 +903,11 @@ describe("Email Purchase link decisions", () => {
         .update(email)
         .set({ orderKeys, mailKeysChecksum: f.checksum })
         .where(eq(email.id, f.mail.id));
+      if (_case === "only another order")
+        await q
+          .update(orderMailEvent)
+          .set({ orderId: null })
+          .where(eq(orderMailEvent.id, f.event.id));
       const parcel = await insert(ctx.db, "shipment", {
         name: "Synthetic shared parcel",
         purpose: "incoming",

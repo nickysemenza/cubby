@@ -777,6 +777,11 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
     ).toEqual({ kind: "pending", decisions: chosen.commit.decisions });
     await written(currentRun.id, "commit-next");
     await mail.isSettled();
+    await mail.release();
+    expect(await mail.budget()).toMatchObject({
+      primaryCharged: 0,
+      hasPendingCommit: false,
+    });
   });
 
   it.each(["started", "failed"] as const)(
