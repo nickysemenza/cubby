@@ -1,7 +1,9 @@
 import CubbyTestSupport
 import Foundation
+import ImageIO
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 
 @testable import CubbyKit
 @testable import CubbyKitCore
@@ -51,6 +53,7 @@ private final class RunUploaderScript: @unchecked Sendable {
     private let seenBox = Mutex<[Seen]>([])
     private let failNextFinalize = Mutex<Bool>(false)
     private let failNextCreateRun = Mutex<Bool>(false)
+    private let failNextSeal = Mutex<Bool>(false)
     private let analysisCalls = Mutex<[String: Int]>([:])
     private let deviceWorkReportsBox = Mutex<[DeviceWorkReport]>([])
     private let failDeviceWorkReports = Mutex<Bool>(false)
@@ -78,6 +81,7 @@ private final class RunUploaderScript: @unchecked Sendable {
     /// idempotent-replay path a retry after a transport error relies on.
     func failNextFinalizeCall() { failNextFinalize.withLock { $0 = true } }
     func failNextCreateRunCall() { failNextCreateRun.withLock { $0 = true } }
+    func failNextSealCall() { failNextSeal.withLock { $0 = true } }
     /// Every `run.reportDeviceWork` call answers 500 for the rest of this script's lifetime —
     /// used to prove a reporting failure never blocks or fails analysis.
     func failDeviceWorkReportsAlways() { failDeviceWorkReports.withLock { $0 = true } }
@@ -99,6 +103,14 @@ private final class RunUploaderScript: @unchecked Sendable {
                 return (200, Data(#"{"runId": "RUN-TEST"}"#.utf8))
             }
             if path.hasSuffix("photoImport.admitBatch") || path.hasSuffix("photoImport.sealBatch") {
+                if path.hasSuffix("photoImport.sealBatch"),
+                    failNextSeal.withLock({ pending in
+                        defer { pending = false }
+                        return pending
+                    })
+                {
+                    return (500, Data(#"{"code":"INTERNAL","message":"try again"}"#.utf8))
+                }
                 if path.hasSuffix("photoImport.admitBatch") {
                     admittedBatchID.withLock { $0 = fields["clientBatchId"]?.stringValue }
                 } else if fields["clientBatchId"]?.stringValue != admittedBatchID.withLock({ $0 }) {
@@ -184,13 +196,86 @@ struct PhotoImportRunUploaderTests {
             provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
     }
 
-    private func fakeAnalysis(for id: String) -> PhotoLocalAnalysis {
+    private func fakeAnalysis(
+        for id: String, perceptualHash: PerceptualHash64? = nil, sourceFingerprint: SourceFingerprint? = nil
+    ) -> PhotoLocalAnalysis {
         PhotoLocalAnalysis(
             id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-\(id)",
+            perceptualHash: perceptualHash, sourceFingerprint: sourceFingerprint,
             capturedAt: nil, contentType: "image/jpeg", width: 8, height: 8,
             classifications: [], recognizedText: [],
             featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
             provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
+    }
+
+    @Test func stagesCrossFormatHashesWithoutReusingDifferentBytes() async throws {
+        defer { PhotoImportRunUploaderStub.handler.withLock { $0 = nil } }
+        let script = RunUploaderScript()
+        PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
+        let image = TestImages.canvas(width: 256, height: 192, subject: true)
+        let heicBytes = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(heicBytes, UTType.heic.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        try #require(CGImageDestinationFinalize(destination))
+        let date = Date(timeIntervalSince1970: 1)
+        let heic = try PhotoFile.materialize(heicBytes as Data, filename: "original.heic", capturedAt: date)
+        let jpeg = try PhotoFile.materialize(
+            ImageEncoding.encode(image, as: .jpeg), filename: "export.jpg", capturedAt: date)
+        let unrelated = try PhotoFile.materialize(
+            ImageEncoding.encode(TestImages.canvas(width: 256, height: 192, subject: false), as: .jpeg),
+            filename: "unrelated.jpg", capturedAt: date)
+        let cachedHash = try PerceptualHash64.compute(fileURL: unrelated.url)
+        let fingerprint = SourceFingerprint(hash: cachedHash, aspectRatio: unrelated.aspectRatio)
+        let photos = [
+            PhotoImportRunPhoto(
+                id: "original", file: heic, provenance: .init(source: .files, filename: heic.filename)),
+            PhotoImportRunPhoto(
+                id: "export", file: jpeg, provenance: .init(source: .files, filename: jpeg.filename)),
+            PhotoImportRunPhoto(
+                id: "unrelated", file: unrelated,
+                provenance: .init(source: .files, filename: unrelated.filename),
+                analysis: fakeAnalysis(
+                    for: "unrelated", perceptualHash: cachedHash, sourceFingerprint: fingerprint)),
+        ]
+        let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _ in })
+        _ = try await uploader.upload(photos, runID: "RUN-TEST", performLocalAnalysis: false)
+
+        let request = try #require(script.requests(matching: "/photoImport/stage").first)
+        let items = try #require(request.fields["items"]?.arrayValue)
+        #expect(items.map { $0["contentType"]?.stringValue } == ["image/heic", "image/jpeg", "image/jpeg"])
+        #expect(Set(items.compactMap { $0["sha256"]?.stringValue }).count == 3)
+        let hashes = try items.map { try PerceptualHash64(hex: #require($0["perceptualHash"]?.stringValue)) }
+        try #require(hashes.count == 3)
+        #expect(hashes[2] == cachedHash)
+        #expect(items[2]["sourceFingerprint"]?["hash"]?.stringValue == fingerprint.hash.hex)
+        let existingID = ImageCode("IMG-ORIGINAL")
+        let index = try HashIndex(entries: [
+            ImageHashEntry(id: existingID, perceptualHash: hashes[0], width: heic.width, height: heic.height)
+        ])
+        #expect(
+            index.candidates(for: HashQuery(perceptualHash: hashes[1], aspectRatio: jpeg.aspectRatio)).map(
+                \.id) == [
+                    existingID
+                ])
+        #expect(
+            index.candidates(for: HashQuery(perceptualHash: hashes[2], aspectRatio: unrelated.aspectRatio))
+                .isEmpty)
+        #expect(await uploader.importedPhotoIDs == ["original", "export", "unrelated"])
+        #expect(
+            script.requests(matching: "/photoImport/finalize").first?.fields["images"]?.arrayValue?.count == 3
+        )
+    }
+
+    @Test func transportFailureCodeOmitsResponseAndURL() throws {
+        let url = try #require(URL(string: "https://uploads.example/private-photo?token=private"))
+        let transportError = URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: url])
+        let apiError = CubbyAPIError(
+            status: 403, operationID: "presigned.put",
+            detail: .init(code: "FORBIDDEN", message: url.absoluteString))
+        #expect(PhotoImportRunUploader.failureCode(transportError) == "URL error -1001")
+        #expect(PhotoImportRunUploader.failureCode(apiError) == "HTTP 403")
+        #expect(PhotoImportRunUploader.failureCode(CancellationError()) == "cancelled")
     }
 
     /// A 25-photo chunk must expose each completed PUT while the next PUT is blocked;
@@ -248,6 +333,33 @@ struct PhotoImportRunUploaderTests {
         #expect(try await second.recover() == "RUN-TEST")
         #expect(puts.withLock { $0 } == 1)
         try await second.cancelRemaining()
+        #expect(try PhotoImportRunCheckpoint.pending(in: directory).isEmpty)
+    }
+
+    @Test func recoverySealsBatchAfterAllFailedPhotosWereExcluded() async throws {
+        defer { PhotoImportRunUploaderStub.handler.withLock { $0 = nil } }
+        let script = RunUploaderScript()
+        PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let checkpoint = directory.appendingPathComponent("import.json")
+        let uploader = PhotoImportRunUploader(
+            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in throw URLError(.timedOut) }
+        )
+        await #expect(throws: PhotoImportRunUploader.Failure.self) {
+            _ = try await uploader.upload(
+                [try photo("excluded")], runID: "RUN-TEST", performLocalAnalysis: false)
+        }
+        script.failNextSealCall()
+        await #expect(throws: CubbyAPIError.self) { try await uploader.continueWithoutFailedUploads() }
+        #expect(try PhotoImportRunCheckpoint.pending(in: directory) == [checkpoint])
+
+        let recovered = PhotoImportRunUploader(client: try makeClient(), checkpointURL: checkpoint)
+        #expect(try await recovered.recover() == "RUN-TEST")
+        #expect(await recovered.progress.excluded == 1)
+        #expect(script.requests(matching: "/photoImport/stage").count == 1)
+        #expect(script.requests(matching: "/photoImport/finalize").isEmpty)
+        #expect(script.requests(matching: "/photoImport/sealBatch").count == 2)
         #expect(try PhotoImportRunCheckpoint.pending(in: directory).isEmpty)
     }
 
