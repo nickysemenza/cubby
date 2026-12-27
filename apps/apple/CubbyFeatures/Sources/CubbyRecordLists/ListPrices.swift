@@ -11,6 +11,7 @@ final class ListPrices {
         let revision: Int
     }
     private var revision = 0
+    private var stale = false
     private(set) var rows: [String: [PaidDay]] = [:]
     private(set) var dates: [String] = []
     var reading = MarkSelection()
@@ -19,15 +20,14 @@ final class ListPrices {
     func request(_ ids: [String]) -> Request { Request(ids: ids, revision: revision) }
     func invalidate() {
         revision += 1
-        rows.removeAll()
-        dates.removeAll()
-        reading.release()
+        stale = true
     }
     func load(_ ids: [String], client: CubbyClient) async {
         let requested = Set(ids)
         rows = rows.filter { requested.contains($0.key) }
         failed = false
-        let missing = ids.filter { rows[$0] == nil }
+        // Shown prices stay until their replacement answers.
+        let missing = stale ? ids : ids.filter { rows[$0] == nil }
         do {
             for start in stride(from: 0, to: missing.count, by: 100) {
                 let slice = missing[start..<min(start + 100, missing.count)]
@@ -43,6 +43,7 @@ final class ListPrices {
             failed = true
         }
         guard !Task.isCancelled else { return }
+        if !failed { stale = false }
         dates = Set(rows.values.flatMap { $0.map(\.id) }).sorted()
         reading.prune(to: dates)
     }
