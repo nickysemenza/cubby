@@ -40,6 +40,8 @@ import {
   parseEntityListInput,
   type ListEntity,
 } from "~/entity/model/list-contracts";
+import { useEntityWebPlugin } from "~/entity/plugin-registry";
+import type { PurchasedRelationCell } from "~/entity/plugin-types";
 import {
   connectionRefs,
   connectionRoute,
@@ -153,6 +155,7 @@ export function planRelationSection(
 
 export interface EntityRelationTableOperations extends RelationshipMovementOperations {
   list: typeof entityList.list;
+  connectedRecords?: typeof entityGraph.connectedRecords;
   /** Test seam: a local operation adapter for the rows' inline field edits. */
   mutationPort?: EntityMutationPort;
 }
@@ -369,10 +372,26 @@ const EMBEDDED_TABLE_STATE = {
   syncPaginationToUrl: false,
 } as const;
 
+const PURCHASED_COLUMN_LAYOUT = {
+  priority: ["purchased", "dataQuality"],
+  forceVisible: [],
+} as const;
+
 const EvidenceContext = createContext<Map<
   string,
   ConnectedRecordsOutput["items"][number]
 > | null>(null);
+
+function RelationPurchasedCell({
+  id,
+  Cell,
+}: {
+  id: string;
+  Cell: PurchasedRelationCell;
+}) {
+  const purchased = useContext(EvidenceContext)?.get(id)?.purchased;
+  return <Cell purchased={purchased} />;
+}
 
 function ConnectionEvidenceCell({ id }: { id: string }) {
   const evidence = useContext(EvidenceContext)?.get(id);
@@ -521,6 +540,12 @@ function LiveEntityRelationTable({
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const { target } = plan;
+  const purchasedRelation =
+    plan.source === "vendor" && plan.relation === "products";
+  const PurchasedCell = useEntityWebPlugin(
+    plan.source,
+    purchasedRelation,
+  )?.purchasedRelationCell;
   // Alone on its own detail tab, the table fills the viewport; stacked on
   // Overview or All it keeps the compact cap.
   const fillViewport = useBand()?.solo === true;
@@ -583,6 +608,21 @@ function LiveEntityRelationTable({
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<RelationRow>((add) => {
+        if (PurchasedCell)
+          add(
+            helper.display({
+              id: "purchased",
+              header: "Purchased",
+              size: 150,
+              meta: { numeric: true },
+              cell: ({ row }) => (
+                <RelationPurchasedCell
+                  id={row.original.id}
+                  Cell={PurchasedCell}
+                />
+              ),
+            }),
+          );
         createEntityDisplayColumns<RelationRow>(
           queryClient,
           target,
@@ -635,6 +675,7 @@ function LiveEntityRelationTable({
       target,
       movementSource,
       queryClient,
+      PurchasedCell,
     ],
   );
   const tableStateOptions = useMemo(
@@ -659,6 +700,7 @@ function LiveEntityRelationTable({
     readProjection,
     scopeFilters: scope,
     columns,
+    adaptiveColumns: PurchasedCell ? PURCHASED_COLUMN_LAYOUT : undefined,
     tableStateOptions,
     hiddenFilterColumns,
     groupBy: groupBy ? [{ key: groupBy }] : undefined,
@@ -674,14 +716,17 @@ function LiveEntityRelationTable({
     .getRowModel()
     .rows.map((row) => row.original.id)
     .slice(0, 50);
+  const connectedRecords =
+    operations.connectedRecords ?? entityGraph.connectedRecords;
   const evidenceQuery = useQuery({
-    ...entityGraph.connectedRecords.queryOptions({
+    ...connectedRecords.queryOptions({
       source: { entityKind: plan.source, entityId: recordId },
       viewKey: `relation:${plan.relation}`,
       targetIds: visibleIds,
       limit: 50,
     }),
-    enabled: !plan.derived && visibleIds.length > 0,
+    enabled:
+      (!plan.derived || PurchasedCell !== undefined) && visibleIds.length > 0,
   });
   const evidence = useMemo(
     () =>

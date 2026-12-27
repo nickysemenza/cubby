@@ -6,6 +6,7 @@ import {
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { productPurchased } from "./product-purchased";
 
 /**
  * How two Products of one group may differ. The vocabulary is closed: any
@@ -102,6 +103,13 @@ export const productGroupFacts = z.partialRecord(
 );
 export type ProductGroupFacts = z.infer<typeof productGroupFacts>;
 
+export const productGroupUnitPrice = z.object({
+  price: z.number(),
+  unit: z.literal(["oz", "fl oz", "each", "kg"]),
+  label: z.string(),
+});
+export type ProductGroupUnitPrice = z.infer<typeof productGroupUnitPrice>;
+
 const productGroupMember = z.object({
   id: productShortcode,
   name: z.string(),
@@ -118,13 +126,8 @@ const productGroupMember = z.object({
     })
     .nullable(),
   /** Present only when the group states comparable amounts. */
-  unitPrice: z
-    .object({
-      price: z.number(),
-      unit: z.literal(["oz", "fl oz", "each"]),
-      label: z.string(),
-    })
-    .nullable(),
+  unitPrice: productGroupUnitPrice.nullable(),
+  purchased: productPurchased.optional(),
 });
 
 const productGroupTitleSchema = z.enum(["Sizes", "Versions"]);
@@ -154,7 +157,11 @@ export const productGroupsOut = z.object({
   results: z.array(productGroupOut),
 });
 
-const productVersion = productGroupMember.omit({ facts: true }).extend({
+const productVersion = productGroupMember.extend({
+  /** All stated facts, including the ones shared by every version. */
+  facts: productGroupFacts.optional(),
+  /** Current catalog specs keyed by their display labels. */
+  specs: z.record(z.string(), z.string()).optional(),
   /** What sets it apart in its group, such as "Blue · Medium"; null when unstated. */
   label: z.string().nullable(),
   /** Labels of facts another member states and this one does not. */

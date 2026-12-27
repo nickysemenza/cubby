@@ -44,23 +44,27 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
+import { catalogCellText, currentCatalogCellsSql } from "./catalog-table-cells";
 import {
   finalizeCatalogTableSection,
   type RawCatalogRow,
 } from "./catalog-table-finalize";
 import {
-  SIZE_COLUMN_KEY,
   productGroupSlot,
   type PlannedCatalogTable,
   type VerifiedCatalogPlacement,
 } from "./catalog-tables-plan";
 import {
+  comparableUnitPrices,
   parseSortableNumber,
+  readProductGroupFacts,
   sortableScalarValue,
   sortProductGroupMembers,
 } from "./product-group-facts";
+import { loadProductGroupFamilies } from "./product-group-read";
 import { groupDisplayTitle } from "./product-group-title";
 import { groupWrite, inputsHashSql } from "./product-groups";
+import { loadProductPurchased } from "./product-purchased";
 
 const productCategoryId = entityIdSchema("productCategory");
 const namesMaker = namesMakerSql("brand");
@@ -561,8 +565,7 @@ export async function readProductCatalog(
       SELECT p.id, p.shortcode, p.name, brand.id AS "brandId", brand.name AS brand,
         p.size, p.color, entry."groupKey", coalesce(entry.facts, '{}'::jsonb) AS facts,
         entry."tableId",
-        CASE WHEN entry."cellsHash" = ${inputsHashSql}
-          THEN coalesce(entry.cells, '{}'::jsonb) ELSE '{}'::jsonb END AS cells
+        ${currentCatalogCellsSql} AS cells
       FROM "Product" p
       LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
       LEFT JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMaker}
@@ -582,7 +585,10 @@ export async function readProductCatalog(
       "Product category not found",
     );
 
-  const products = z.array(catalogProductSchema).parse(prodRes.rows);
+  const products = z
+    .array(catalogProductSchema)
+    .parse(prodRes.rows)
+    .map((row) => ({ ...row, facts: readProductGroupFacts(row) }));
   if (!products.length)
     return {
       categoryId: category.data.shortcode,
@@ -592,11 +598,31 @@ export async function readProductCatalog(
     };
 
   const ids = products.map((p) => p.id);
-  const [covers, quantities, lastPaid] = await Promise.all([
-    getProductCoverImageUrlsByProductIds(db, ids),
-    loadProductQuantitySummaries(db, ids),
-    loadLatestProductPaidPrices(db, ids),
-  ]);
+  const [covers, quantities, purchased, [families, lastPaid]] =
+    await Promise.all([
+      getProductCoverImageUrlsByProductIds(db, ids),
+      loadProductQuantitySummaries(db, ids),
+      loadProductPurchased(db, ids),
+      loadProductGroupFamilies(db, products).then(async (families) => {
+        const priceIds = new Set(ids);
+        for (const members of families.values())
+          for (const member of members) priceIds.add(member.id);
+        return [
+          families,
+          await loadLatestProductPaidPrices(db, [...priceIds]),
+        ] as const;
+      }),
+    ]);
+  const unitPrices = new Map(
+    [...families.values()].flatMap((members) => [
+      ...comparableUnitPrices(
+        members.map((member) => ({
+          ...member,
+          price: lastPaid.get(member.shortcode)?.price ?? null,
+        })),
+      ),
+    ]),
+  );
 
   const validTableIds = new Set(tables.map((t) => t.id));
   const byTable = new Map<string, CatalogProductRow[]>();
@@ -613,12 +639,8 @@ export async function readProductCatalog(
     cols: StoredCatalogTable["columns"],
     rows: CatalogProductRow[],
   ): CatalogTableSectionOut => {
-    const cellText = (r: CatalogProductRow, key: string) =>
-      r.cells[key]?.value?.trim() ||
-      (key === SIZE_COLUMN_KEY && r.size?.trim()) ||
-      null;
     const specColumns = cols
-      .filter((col) => rows.some((r) => cellText(r, col.key)))
+      .filter((col) => rows.some((r) => catalogCellText(r, col.key)))
       .map((col) => ({
         ...col,
         align: col.kind === "text" ? ("start" as const) : ("end" as const),
@@ -662,7 +684,7 @@ export async function readProductCatalog(
           { text: string | null; sortValue: number | null }
         > = {};
         for (const col of specColumns) {
-          const text = cellText(m, col.key);
+          const text = catalogCellText(m, col.key);
           specs[col.key] = {
             text,
             sortValue: text ? parseSortableNumber(text, col.kind) : null,
@@ -676,6 +698,8 @@ export async function readProductCatalog(
           sizeSortValue: sortableScalarValue(m),
           lastPrice: paidInfo?.price ?? null,
           lastPriceDate: paidInfo?.date ?? null,
+          unitPrice: unitPrices.get(m.id),
+          purchased: purchased.get(m.id),
           onHandUnits: quantities.get(m.id)?.onHandUnits ?? null,
           photoUrl: covers.get(m.id) ?? null,
           specs,

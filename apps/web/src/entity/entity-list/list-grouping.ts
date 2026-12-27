@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import type { GeneratedGroupChoice } from "@cubby/schemas/entity-projection-types";
 import {
   type ListGroupBy,
   listGroupByDimensionsSchema,
@@ -6,6 +7,7 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
+import { isInventoryCatalogGroup } from "~/domains/inventory/catalog-grouping";
 import { entityMetadata } from "~/entity/metadata";
 
 import type { ListSearch } from "./list-slot-types";
@@ -44,8 +46,27 @@ export const listGroupingFor = (
   queryClient: QueryClient,
   entity: Entity,
   search: ListSearch,
-): readonly ListGroupBy[] =>
-  listGroupBy(search) ?? defaultListGroupBy(queryClient, entity);
+  catalog?: {
+    choices: readonly GeneratedGroupChoice[];
+    defaultGroup: readonly ListGroupBy[];
+  },
+): readonly ListGroupBy[] => {
+  const explicit = listGroupBy(search);
+  if (entity !== "inventory")
+    return explicit ?? defaultListGroupBy(queryClient, entity);
+  // A retained URL choice can outlive its category or a catalog rebuild.
+  return (
+    explicit?.filter(
+      ({ key, bucket, level }) =>
+        !isInventoryCatalogGroup(key) ||
+        (bucket === undefined &&
+          level === undefined &&
+          catalog?.choices.some((choice) => choice.key === key)),
+    ) ??
+    catalog?.defaultGroup ??
+    []
+  );
+};
 
 /** The URL value for a grouping; the entity's default stays absent. */
 export function groupBySearchValue(
@@ -53,6 +74,8 @@ export function groupBySearchValue(
   entity: Entity,
   next: readonly ListGroupBy[],
 ): ListGroupBy[] | undefined {
+  // Inventory has a category-dependent default. Persist explicit None too.
+  if (entity === "inventory") return [...next];
   const fallback = defaultListGroupBy(queryClient, entity);
   return JSON.stringify(next) === JSON.stringify(fallback)
     ? undefined

@@ -2,6 +2,7 @@ import {
   productGroupOut,
   productGroupsOut,
 } from "@cubby/schemas/product-group";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,18 +11,27 @@ import { z } from "zod";
 import {
   readProductGroup,
   readProductGroups,
+  readProductVersions,
 } from "~/domains/product/server/repo/product-group-read";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { product, productCatalogEntry, vendor } from "~/server/db/schema";
+import {
+  catalogTable,
+  product,
+  productCatalogEntry,
+  vendor,
+} from "~/server/db/schema";
 import {
   insertManyWithShortcode,
   insertWithShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
+
+import { readProductCatalog } from "./catalog-tables";
+import { inputsHashSql } from "./product-groups";
 
 function measureQueries<T>(fn: () => Promise<T>) {
   let queryCount = 0;
@@ -47,6 +57,100 @@ function collectPlanNodes(
 
 describe("product.group multi-id read and Vendor key lookup", () => {
   const ctx = withTestDb();
+
+  it("projects common facts, fresh catalog specs, and family prices from stored rows", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Quillmoor",
+    });
+    const category = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Cables",
+    });
+    const tableId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(catalogTable)
+      .values({
+        id: tableId,
+        categoryId: category.id,
+        title: "Cables",
+        columns: [{ key: "material", label: "Material", kind: "text" }],
+      });
+    const groupKey = crypto.randomUUID();
+    const products = [];
+    for (const [length, material, cost] of [
+      [3, "Nylon", 20],
+      [6, "Cotton", 40],
+    ] as const) {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name: `Quillmoor 10-Pack Cable, ${length} ft, ${material}`,
+        brandId: brand.id,
+        categoryId: category.id,
+      });
+      products.push(item);
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
+        SELECT p.id, ${groupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql},
+          ${JSON.stringify({ material: { value: material, from: "name" } })}::jsonb
+        FROM "Product" p WHERE p.id = ${item.id}::uuid
+      `);
+      await insertWithShortcode(ctx.db, "expense", {
+        name: "Synthetic order line",
+        productId: item.id,
+        cost: moneyToMinor(cost),
+        productQuantity: 2,
+        date: "2026-11-01",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+    }
+
+    const snapshot = await readProductVersions(ctx.db);
+    expect(snapshot.groups[0]?.title).toBe("Quillmoor Cable");
+    expect(snapshot.groups[0]?.versions).toEqual([
+      expect.objectContaining({
+        facts: {
+          count: { value: "10-Pack", from: "name" },
+          size: { value: "3 ft", from: "name" },
+        },
+        label: "3 ft",
+        missing: [],
+        specs: { Material: "Nylon" },
+        unitPrice: expect.objectContaining({ price: 1, unit: "each" }),
+        purchased: expect.objectContaining({ knownUnitCount: 2 }),
+      }),
+      expect.objectContaining({ label: "6 ft", specs: { Material: "Cotton" } }),
+    ]);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ name: "Quillmoor 10-Pack Cable, 6 ft, Jute" })
+      .where(eq(product.id, products[1]!.id));
+
+    const updated = await readProductVersions(ctx.db);
+    expect(updated.groups[0]?.versions.map((row) => row.specs)).toEqual([
+      { Material: "Nylon" },
+      undefined,
+    ]);
+    const catalog = await readProductCatalog(ctx.db, category.id);
+    expect(
+      catalog.tables
+        .flatMap(({ rows }) => rows)
+        .map(({ unitPrice }) => unitPrice?.price),
+    ).toEqual([1, 2]);
+    const otherCategory = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Cables and Fixtures",
+    });
+    await getDb(ctx.db)
+      .update(product)
+      .set({ categoryId: otherCategory.id })
+      .where(eq(product.id, products[1]!.id));
+    const splitCatalog = await readProductCatalog(ctx.db, category.id);
+    expect(splitCatalog.tables[0]?.rows[0]?.unitPrice?.price).toBe(1);
+
+    const stored = await getDb(ctx.db)
+      .select({ facts: productCatalogEntry.facts })
+      .from(productCatalogEntry);
+    expect(stored.map(({ facts }) => facts)).toEqual([{}, {}]);
+  });
 
   const callProductGroup = async (
     input: { id: string } | { ids: string[] },

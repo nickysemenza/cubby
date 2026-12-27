@@ -111,7 +111,18 @@ function titleTail(shared: readonly string[]): string[] {
 export function groupDisplayTitle(members: readonly TitledMember[]): string {
   const [first] = members;
   if (!first) return "";
-  const names = members.map(({ name }) => wordsOf(name));
+  const names = members.map(({ name, facts }) => {
+    const values = [
+      facts.count?.value,
+      facts.amount?.value,
+      facts.size?.value,
+    ].filter(
+      (value): value is string =>
+        !!value && /\d[\d .-]*[\p{L}"'″′]/u.test(value),
+    );
+    const cleaned = tidyTitle(wordsOf(withoutValues(name, values)));
+    return wordsOf(wordsOf(cleaned).length >= 2 ? cleaned : name);
+  });
   const start = names[0]!;
   let length = 0;
   while (

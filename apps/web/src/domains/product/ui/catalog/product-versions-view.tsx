@@ -3,26 +3,41 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
   type ComponentProps,
-  type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   useCallback,
   useMemo,
+  useState,
 } from "react";
 
+import {
+  ComparisonFact,
+  ComparisonGroupBand,
+  ComparisonStock,
+  LastPaidCell,
+  UnitPriceCell,
+} from "~/domains/product/ui/product-comparison-cells";
+import {
+  comparisonFactLabels,
+  comparisonFacts,
+  comparisonPricePositions,
+} from "~/domains/product/ui/product-comparison-model";
+import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
+import { useProductCategories } from "~/entity/hooks/use-product-categories";
 import { useEntityMetadata } from "~/entity/metadata";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
-import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatCurrency, formatUnits } from "~/lib/number-format";
+import { formatCount, formatUnits } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
+import { TreeOutline } from "~/ui/data-ink/tree-outline";
 import { Picker } from "~/ui/forms/picker";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -30,16 +45,20 @@ import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Panel } from "~/ui/surfaces/panel";
-import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { CatalogPhoto } from "./catalog-photo";
 import { OtherFiltersNotice } from "./other-filters-notice";
 import {
+  ALL_VERSION_CATEGORIES,
+  versionCategoryNavigation,
+} from "./product-versions-categories";
+import {
   analyzeVersionsSearch,
   type VersionEntry,
-  versionsFilterOptions,
+  type VersionsSort,
+  versionsBrandOptions,
   versionsSections,
   versionsShow,
 } from "./product-versions-model";
@@ -50,7 +69,13 @@ const SHOW_OPTIONS = [
   { value: "missing", label: "Missing details" },
 ] as const;
 
-const COLUMN_COUNT = 5;
+const SORT_OPTIONS = [
+  { value: "default", label: "Version order" },
+  { value: "lastPaid", label: "Last paid ↑" },
+  { value: "unitPrice", label: "Unit price ↑" },
+] as const;
+
+type VersionRow = Extract<VersionEntry, { kind: "version" }>;
 
 function versionCountText(shown: number, total: number) {
   return shown === total
@@ -58,198 +83,225 @@ function versionCountText(shown: number, total: number) {
     : `${formatCount(shown)} of ${formatCount(total)} versions`;
 }
 
-function GroupBand({
-  entry,
-}: {
-  readonly entry: Extract<VersionEntry, { kind: "group" }>;
-}) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-      <span className="text-sm font-semibold text-foreground-strong">
-        {entry.group.title}
-      </span>
-      <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-        {versionCountText(entry.shown, entry.group.versions.length)}
-        {entry.onHandUnits
-          ? ` · ${formatUnits(entry.onHandUnits)} on hand`
-          : null}
-      </span>
-    </div>
-  );
-}
-
 function VersionsTable({
   title,
   entries,
   showMissing,
   selectedId,
+  isGroupOpen,
+  onToggleGroup,
   onOpen,
 }: {
   readonly title: string;
   readonly entries: readonly VersionEntry[];
   readonly showMissing: boolean;
   readonly selectedId: string | null;
+  readonly isGroupOpen: (id: string) => boolean;
+  readonly onToggleGroup: (id: string) => void;
   readonly onOpen: (version: ProductVersion) => void;
 }) {
-  const cellProps =
-    (className?: string) =>
-    (entry: VersionEntry): ComponentProps<"td"> | null =>
-      entry.kind === "group"
-        ? null
-        : {
-            className,
-            onClick: (event: MouseEvent<HTMLTableCellElement>) => {
-              if (
-                event.target instanceof Element &&
-                event.target.closest("a, button")
-              )
-                return;
-              onOpen(entry.version);
-            },
-          };
+  const { factsById, labels, positions, hasUnitPrice } = useMemo(() => {
+    const factsById = new Map<string, ReturnType<typeof comparisonFacts>>();
+    const positions = new Map<
+      string,
+      ReturnType<typeof comparisonPricePositions>
+    >();
+    let hasUnitPrice = false;
+    for (const entry of entries) {
+      if (entry.kind === "group") {
+        positions.set(
+          entry.group.id,
+          comparisonPricePositions(entry.group.versions),
+        );
+      } else {
+        const { id, facts, specs, unitPrice } = entry.version;
+        factsById.set(id, comparisonFacts(facts, specs));
+        hasUnitPrice ||= unitPrice != null;
+      }
+    }
+    return {
+      factsById,
+      labels: comparisonFactLabels(factsById.values()),
+      positions,
+      hasUnitPrice,
+    };
+  }, [entries]);
+
+  const openCell = (entry: VersionRow): ComponentProps<"td"> => ({
+    onClick: (event) => {
+      if (event.target instanceof Element && event.target.closest("a, button"))
+        return;
+      onOpen(entry.version);
+    },
+  });
 
   const versionColumn = (
     column: Omit<StaticTableColumn<VersionEntry>, "cell" | "cellProps"> & {
-      cellClass?: string;
-      cell: (version: ProductVersion) => ReactNode;
+      cell: (entry: VersionRow) => ReactNode;
     },
-  ): StaticTableColumn<VersionEntry> => {
-    const { cellClass, cell, ...rest } = column;
-    return {
-      ...rest,
-      cellProps: cellProps(cellClass),
-      cell: (entry) => (entry.kind === "group" ? null : cell(entry.version)),
-    };
-  };
+  ): StaticTableColumn<VersionEntry> => ({
+    ...column,
+    cellProps: (entry) => (entry.kind === "group" ? null : openCell(entry)),
+    cell: (entry) => (entry.kind === "group" ? null : column.cell(entry)),
+  });
 
-  const versionCellProps = cellProps(
-    "min-w-32 whitespace-normal focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-  );
-
+  const columnCount = 4 + labels.length + Number(hasUnitPrice);
   const columns: StaticTableColumn<VersionEntry>[] = [
-    {
-      id: "photo",
-      header: <span className="sr-only">Photo</span>,
-      headClassName: "w-1 pr-2",
-      cellProps: (entry) =>
-        entry.kind === "group"
-          ? {
-              colSpan: COLUMN_COUNT,
-              className: "h-auto bg-well px-2 py-1.5 whitespace-normal",
-            }
-          : cellProps("w-1 py-1 pr-2")(entry),
-      cell: (entry) =>
-        entry.kind === "group" ? (
-          <GroupBand entry={entry} />
-        ) : (
-          <CatalogPhoto
-            src={entry.version.imageUrl}
-            alt={entry.version.name}
-            size="small"
-          />
-        ),
-    },
     {
       id: "version",
       header: "Version",
+      headClassName: "max-sm:sticky max-sm:left-0 max-sm:z-20 max-sm:bg-card",
       cellProps: (entry) => {
-        const props = versionCellProps(entry);
-        if (entry.kind === "group" || !props) return null;
+        if (entry.kind === "group")
+          return {
+            colSpan: columnCount,
+            className: "h-auto bg-well px-2 py-0 whitespace-normal",
+          };
         return {
-          ...props,
+          ...openCell(entry),
           tabIndex: 0,
-          onKeyDown: (event: KeyboardEvent<HTMLTableCellElement>) => {
-            if (event.target !== event.currentTarget) return;
-            if (event.key !== "Enter" && event.key !== " ") return;
+          className: cn(
+            "max-w-56 min-w-36 py-1 whitespace-normal focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring max-sm:sticky max-sm:left-0 max-sm:z-10 max-sm:border-r max-sm:border-hairline-soft max-sm:bg-card max-sm:group-hover/row:bg-row-hover",
+            selectedId === entry.version.id &&
+              "max-sm:bg-[var(--row-selected)] max-sm:group-hover/row:bg-[var(--row-selected)]",
+          ),
+          onKeyDown: (event) => {
+            if (
+              event.target !== event.currentTarget ||
+              (event.key !== "Enter" && event.key !== " ")
+            )
+              return;
             event.preventDefault();
             onOpen(entry.version);
           },
         };
       },
       cell: (entry) => {
-        if (entry.kind === "group") return null;
-        const { id, name, label, missing } = entry.version;
+        if (entry.kind === "group") {
+          const { group, shown, onHandUnits } = entry;
+          const open = isGroupOpen(group.id);
+          const detail = `${versionCountText(shown, group.versions.length)}${onHandUnits ? ` · ${formatUnits(onHandUnits)} on hand` : ""}`;
+          return (
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => onToggleGroup(group.id)}
+              className="sticky left-2 inline-flex min-h-11 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8"
+            >
+              <ChevronRightIcon
+                aria-hidden
+                className={cn(
+                  "size-3 shrink-0 text-muted-foreground",
+                  open && "rotate-90",
+                )}
+              />
+              <ComparisonGroupBand title={group.title} detail={detail} />
+            </button>
+          );
+        }
+        const { id, name, label, missing, imageUrl } = entry.version;
+        const hasFacts = (factsById.get(id)?.size ?? 0) > 0;
         return (
-          <span className="block min-w-0" title={name}>
-            <EntityRefLink
-              entity="product"
-              id={id}
-              name={label ?? name}
-              bare
-              className="text-sm whitespace-normal [&>span]:line-clamp-2 [&>span]:whitespace-normal"
-            />
-            {showMissing && missing.length > 0 ? (
-              <span className="block text-xs text-muted-foreground">
-                No {missing.join(" or ").toLowerCase()}
-              </span>
-            ) : null}
-          </span>
+          <div className="flex min-w-0 items-center gap-2">
+            <CatalogPhoto src={imageUrl} alt={name} size="small" />
+            <span className="min-w-0" title={name}>
+              <EntityRefLink
+                entity="product"
+                id={id}
+                name={hasFacts || missing.length ? name : (label ?? name)}
+                bare
+                className="text-sm whitespace-normal [&>span]:line-clamp-2 [&>span]:whitespace-normal"
+              />
+              {showMissing && missing.length > 0 ? (
+                <span className="block text-xs text-muted-foreground">
+                  No {missing.join(" or ").toLowerCase()}
+                </span>
+              ) : null}
+            </span>
+          </div>
         );
       },
     },
+    ...labels.map((label) =>
+      versionColumn({
+        id: `fact:${label}`,
+        header: label,
+        numeric: label === "Per pack",
+        cell: ({ version, group }) => {
+          const value = factsById.get(version.id)?.get(label);
+          return value ? (
+            <ComparisonFact
+              label={label}
+              value={value}
+              brand={group.brand.name}
+              name={version.name}
+            />
+          ) : (
+            <NoneValue />
+          );
+        },
+      }),
+    ),
     versionColumn({
       id: "onHand",
       header: "On hand",
       numeric: true,
-      headClassName: "w-24 whitespace-nowrap",
-      cell: ({ onHandUnits }) =>
-        onHandUnits !== null ? (
-          <span className="text-sm">{formatUnits(onHandUnits)}</span>
-        ) : (
-          <NoneValue />
-        ),
+      cell: ({ version }) => <ComparisonStock units={version.onHandUnits} />,
+    }),
+    versionColumn({
+      id: "purchased",
+      header: "Purchased",
+      align: "right",
+      cell: ({ version }) => (
+        <ProductPurchasedCell purchased={version.purchased} />
+      ),
     }),
     versionColumn({
       id: "lastPaid",
       header: "Last paid",
       align: "right",
-      headClassName: "whitespace-nowrap sm:w-44",
-      cell: ({ lastPaid }) =>
-        lastPaid ? (
-          <span className="whitespace-nowrap">
-            <span className="mr-2 text-xs text-muted-foreground max-sm:hidden">
-              {formatCalendarDay(lastPaid.date, "dateShort")}
-            </span>
-            <span className="font-mono text-sm tabular-nums">
-              {formatCurrency(lastPaid.price, 2, { fixedCents: true })}
-            </span>
-          </span>
-        ) : (
-          <NoneValue />
-        ),
+      headClassName: "min-w-24",
+      cell: ({ version, group }) => (
+        <LastPaidCell
+          price={version.lastPaid?.price ?? null}
+          date={version.lastPaid?.date}
+          position={positions.get(group.id)?.lastPaid.get(version.id)}
+        />
+      ),
     }),
-    versionColumn({
-      id: "unitPrice",
-      header: "Unit price",
-      numeric: true,
-      headClassName: "w-28 whitespace-nowrap max-sm:hidden",
-      cellClass: "max-sm:hidden",
-      cell: ({ unitPrice }) =>
-        unitPrice ? (
-          <span className="text-sm text-muted-foreground">
-            {unitPrice.label}
-          </span>
-        ) : (
-          <NoneValue />
-        ),
-    }),
+    ...(hasUnitPrice
+      ? [
+          versionColumn({
+            id: "unitPrice",
+            header: "Unit price",
+            align: "right",
+            cell: ({ version, group }) => (
+              <UnitPriceCell
+                label={version.unitPrice?.label}
+                position={positions.get(group.id)?.unitPrice.get(version.id)}
+              />
+            ),
+          }),
+        ]
+      : []),
   ];
 
   return (
     <Panel tone="default" flush className="max-w-full min-w-0">
       <StaticTable
         aria-label={title}
-        rows={entries}
+        rows={entries.filter(
+          (entry) => entry.kind === "group" || isGroupOpen(entry.group.id),
+        )}
         columns={columns}
         rowKey={(entry) =>
           entry.kind === "group"
             ? `group:${entry.group.id}`
             : `version:${entry.version.id}`
         }
-        containerClassName="max-w-full overflow-x-auto"
         rowClassName={(entry) =>
           entry.kind === "group"
-            ? "border-b border-b-hairline-soft bg-well hover:bg-well"
+            ? "bg-well hover:bg-well"
             : cn(
                 "cursor-pointer bg-card hover:bg-row-hover",
                 selectedId === entry.version.id &&
@@ -261,7 +313,9 @@ function VersionsTable({
   );
 }
 
-/** Products › Versions: every group open under its category, with stock and price. */
+const NO_CATEGORY_BRANCHES: ReadonlySet<string> = new Set();
+
+/** Products › Versions: open group comparisons alongside the category outline. */
 export const ProductVersionsListSlot: ListSlotComponent = ({
   search,
   navigate,
@@ -270,6 +324,13 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
   useEntityMetadata("product");
   const versionsQuery = useQuery(productOperations.versions.queryOptions());
   const groups = versionsQuery.data?.groups;
+  const { categories } = useProductCategories();
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>();
+  const [sort, setSort] = useState<VersionsSort>("default");
+  const [groupDisclosure, setGroupDisclosure] = useState({
+    openByDefault: true,
+    exceptions: new Set<string>(),
+  });
 
   const show = versionsShow(search);
   const { brandId, categoryId, hasOtherFilters, clearOtherFiltersPatch } =
@@ -278,11 +339,47 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
         analyzeVersionsSearch(search, getEntityFilters(queryClient, "product")),
       [queryClient, search],
     );
-  const options = useMemo(() => versionsFilterOptions(groups ?? []), [groups]);
-  const sections = useMemo(
-    () => versionsSections(groups ?? [], { show, brandId, categoryId }),
-    [brandId, categoryId, groups, show],
+  const brands = useMemo(() => versionsBrandOptions(groups ?? []), [groups]);
+  const filteredSections = useMemo(
+    () => versionsSections(groups ?? [], { show, brandId, sort }),
+    [brandId, groups, show, sort],
   );
+  const categoryNavigation = useMemo(
+    () => versionCategoryNavigation(categories, filteredSections, categoryId),
+    [categories, categoryId, filteredSections],
+  );
+  const { branches, ancestors } = categoryNavigation;
+  const sections = useMemo(
+    () =>
+      categoryId === null
+        ? filteredSections
+        : filteredSections.filter(({ id }) => ancestors(id).has(categoryId)),
+    [ancestors, categoryId, filteredSections],
+  );
+  const expandedIds = expanded ?? branches;
+  const categorySelection = categoryId ?? ALL_VERSION_CATEGORIES;
+  const selectCategory = (id: string) =>
+    navigate({ category: id === ALL_VERSION_CATEGORIES ? undefined : id });
+
+  const isGroupOpen = useCallback(
+    (id: string) =>
+      groupDisclosure.openByDefault !== groupDisclosure.exceptions.has(id),
+    [groupDisclosure],
+  );
+  const toggleGroup = useCallback(
+    (id: string) =>
+      setGroupDisclosure((current) => ({
+        ...current,
+        exceptions: toggleInSet(current.exceptions, id),
+      })),
+    [],
+  );
+  const hasOpenGroups = sections.some(({ entries }) =>
+    entries.some(
+      (entry) => entry.kind === "group" && isGroupOpen(entry.group.id),
+    ),
+  );
+  const hasExpandedBranches = [...branches].some((id) => expandedIds.has(id));
 
   const preview = useEntityPreview("product", {
     responsiveInspector: true,
@@ -311,97 +408,172 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
       title={preview.preview?.name ?? "Product"}
       onClose={preview.closePreview}
     >
-      <Stack
-        gap="lg"
+      <div
         data-slot="product-versions-view"
-        className="w-full max-w-4xl min-w-0 max-md:pt-2"
+        className="flex w-full max-w-7xl min-w-0 gap-4 max-md:pt-2"
       >
-        {hasOtherFilters ? (
-          <OtherFiltersNotice onClear={() => navigate(clearOtherFiltersPatch)}>
-            Versions can be narrowed to one brand and one category, not by
-            search or other filters.
-          </OtherFiltersNotice>
-        ) : null}
-        <Row align="center" justify="between" wrap gap="sm">
-          <Picker
-            mode="segmented"
-            label="Show versions"
-            value={show}
-            onValueChange={(next) => {
-              if (next)
-                navigate({ versions: next === "all" ? undefined : next });
-            }}
-            options={SHOW_OPTIONS}
+        <aside className="hidden w-44 shrink-0 self-start border-r border-hairline-soft pr-2 lg:block">
+          <div className="flex items-center justify-between gap-1 px-2">
+            <h2 className="text-xs font-semibold text-foreground">
+              Categories
+            </h2>
+            {branches.size > 0 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="px-1.5 text-2xs"
+                aria-label={
+                  hasExpandedBranches
+                    ? "Collapse all categories"
+                    : "Expand all categories"
+                }
+                onClick={() =>
+                  setExpanded(
+                    hasExpandedBranches ? NO_CATEGORY_BRANCHES : undefined,
+                  )
+                }
+              >
+                {hasExpandedBranches ? "Collapse all" : "Expand all"}
+              </Button>
+            ) : null}
+          </div>
+          <TreeOutline
+            nodes={categoryNavigation.nodes}
+            label="Version categories"
+            expandedIds={expandedIds}
+            onToggle={(id) =>
+              setExpanded((current) => toggleInSet(current ?? branches, id))
+            }
+            selectedId={categorySelection}
+            onSelect={selectCategory}
+            renderTrailing={({ data }) => (
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {formatCount(data.count)}
+              </span>
+            )}
           />
-          <Row gap="sm" className="min-w-0 max-sm:w-full">
+        </aside>
+        <Stack gap="lg" className="min-w-0 flex-1">
+          {hasOtherFilters ? (
+            <OtherFiltersNotice
+              onClear={() => navigate(clearOtherFiltersPatch)}
+            >
+              Versions can be narrowed to one brand and one category, not by
+              search or other filters.
+            </OtherFiltersNotice>
+          ) : null}
+          <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+            <Picker
+              mode="segmented"
+              className="col-span-2"
+              label="Show versions"
+              value={show}
+              onValueChange={(next) => {
+                if (next)
+                  navigate({ versions: next === "all" ? undefined : next });
+              }}
+              options={SHOW_OPTIONS}
+            />
+            <Picker
+              label="Category"
+              compact
+              className="w-full min-w-0 sm:w-44 lg:hidden"
+              value={categorySelection}
+              onValueChange={(next) =>
+                selectCategory(next ?? ALL_VERSION_CATEGORIES)
+              }
+              options={categoryNavigation.options}
+            />
             <Picker
               label="Brand"
               placeholder="Brand"
               compact
               clearable
-              className="w-40 max-sm:min-w-0 max-sm:flex-1"
+              className="w-full min-w-0 sm:w-36"
               value={brandId}
               onValueChange={(next) => navigate({ brandId: next ?? undefined })}
-              options={options.brands}
+              options={brands}
             />
             <Picker
-              label="Category"
-              placeholder="Category"
+              label="Sort versions"
               compact
-              clearable
-              className="w-44 max-sm:min-w-0 max-sm:flex-1"
-              value={categoryId}
+              className="w-full min-w-0 sm:w-36"
+              value={sort}
               onValueChange={(next) =>
-                navigate({ category: next ?? undefined })
+                setSort(
+                  next === "lastPaid" || next === "unitPrice"
+                    ? next
+                    : "default",
+                )
               }
-              options={options.categories}
+              options={SORT_OPTIONS}
             />
-          </Row>
-        </Row>
-        {sections.length === 0 ? (
-          <EmptyState
-            size="inline"
-            action={
+            {sections.length > 0 ? (
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
+                className="max-sm:min-h-11"
                 onClick={() =>
-                  navigate({
-                    versions: undefined,
-                    brandId: undefined,
-                    category: undefined,
+                  setGroupDisclosure({
+                    openByDefault: !hasOpenGroups,
+                    exceptions: new Set(),
                   })
                 }
               >
-                Clear filters
+                {hasOpenGroups ? "Collapse groups" : "Expand groups"}
               </Button>
-            }
-          >
-            No versions match these filters.
-          </EmptyState>
-        ) : (
-          sections.map(({ id, title, groupCount, entries }) => (
-            <Section
-              key={id}
-              title={title}
-              headingAs="h2"
-              count={`${formatCount(groupCount)} ${groupCount === 1 ? "item" : "items"}`}
-              className="max-w-full min-w-0"
+            ) : null}
+          </div>
+          {sections.length === 0 ? (
+            <EmptyState
+              size="inline"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    navigate({
+                      versions: undefined,
+                      brandId: undefined,
+                      category: undefined,
+                    })
+                  }
+                >
+                  Clear filters
+                </Button>
+              }
             >
-              <VersionsTable
+              No versions match these filters.
+            </EmptyState>
+          ) : (
+            sections.map(({ id, title, groupCount, entries }) => (
+              <Section
+                key={id}
                 title={title}
-                entries={entries}
-                showMissing={show === "missing"}
-                selectedId={
-                  preview.isInspectorOpen ? (preview.preview?.id ?? null) : null
-                }
-                onOpen={handleOpen}
-              />
-            </Section>
-          ))
-        )}
-      </Stack>
+                headingAs="h2"
+                count={`${formatCount(groupCount)} ${groupCount === 1 ? "group" : "groups"}`}
+              >
+                <VersionsTable
+                  title={title}
+                  entries={entries}
+                  showMissing={show === "missing"}
+                  isGroupOpen={isGroupOpen}
+                  onToggleGroup={toggleGroup}
+                  selectedId={
+                    preview.isInspectorOpen
+                      ? (preview.preview?.id ?? null)
+                      : null
+                  }
+                  onOpen={handleOpen}
+                />
+              </Section>
+            ))
+          )}
+        </Stack>
+      </div>
     </FloatingInspectorLayout>
   );
 };

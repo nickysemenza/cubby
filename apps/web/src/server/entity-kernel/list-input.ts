@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/pagination";
 import { z } from "zod";
 
+import { inventoryCatalogColumnKey } from "~/domains/inventory/catalog-grouping";
 import { createAppError } from "~/server/errors/app-error";
 
 import type { EntityBindingSchemas, EntityKernelCoreBinding } from "./adapter";
@@ -76,7 +77,17 @@ export const parseGroupBy = <
         `Cannot group ${binding.entity} by "${dimension.key}": ${reason}`,
       );
     };
-    if (choice === undefined) return fail("unknown grouping field");
+    if (choice === undefined) {
+      // The inventory repository checks this key against the scoped catalog.
+      if (
+        binding.entity === "inventory" &&
+        inventoryCatalogColumnKey(dimension.key) &&
+        dimension.bucket === undefined &&
+        dimension.level === undefined
+      )
+        continue;
+      return fail("unknown grouping field");
+    }
     if (choice.reason !== null) fail(choice.reason);
     if (
       dimension.level !== undefined &&

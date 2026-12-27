@@ -5,6 +5,8 @@ import {
   productShortcode,
   runShortcode,
 } from "./identifier-fields";
+import { productGroupUnitPrice } from "./product-group";
+import { productPurchased } from "./product-purchased";
 
 /** Column kinds the catalog reader uses for alignment and numeric sorting. */
 const catalogColumnKind = z.enum([
@@ -65,6 +67,8 @@ const catalogRowOutSchema = z.object({
   /** Last paid price in USD dollars, or null when unknown. */
   lastPrice: z.number().nullable(),
   lastPriceDate: z.iso.date().nullable(),
+  unitPrice: productGroupUnitPrice.optional(),
+  purchased: productPurchased.optional(),
   onHandUnits: z.number().nullable(),
   photoUrl: z.string().nullable(),
   specs: z.record(z.string(), catalogSpecCellOutSchema),

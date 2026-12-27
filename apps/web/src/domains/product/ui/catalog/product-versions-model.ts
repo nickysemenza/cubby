@@ -1,4 +1,9 @@
 import {
+  FILTER_EXACT,
+  FILTER_NONE,
+  FILTER_SUBTREE,
+} from "@cubby/schemas/filter-sentinel-fields";
+import {
   productCategoryShortcode,
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
@@ -12,6 +17,24 @@ import { compileFilterCodec, type FilterSpecCore } from "~/entity/filters";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 export type VersionsShow = "all" | "onHand" | "missing";
+export type VersionsSort = "default" | "lastPaid" | "unitPrice";
+
+export function sortVersions(
+  versions: readonly ProductVersion[],
+  sort: VersionsSort,
+) {
+  if (sort === "default") return versions;
+  return [...versions].sort((a, b) => {
+    if (sort === "lastPaid")
+      return (a.lastPaid?.price ?? Infinity) - (b.lastPaid?.price ?? Infinity);
+    if (!a.unitPrice) return b.unitPrice ? 1 : 0;
+    if (!b.unitPrice) return -1;
+    return (
+      a.unitPrice.unit.localeCompare(b.unitPrice.unit) ||
+      a.unitPrice.price - b.unitPrice.price
+    );
+  });
+}
 
 export type VersionEntry =
   | {
@@ -21,7 +44,11 @@ export type VersionEntry =
       /** Units on hand across the shown versions; null when none is counted. */
       readonly onHandUnits: number | null;
     }
-  | { readonly kind: "version"; readonly version: ProductVersion };
+  | {
+      readonly kind: "version";
+      readonly version: ProductVersion;
+      readonly group: ProductVersionGroup;
+    };
 
 export interface VersionsSection {
   readonly id: string;
@@ -51,13 +78,13 @@ const onHandTotal = (versions: readonly ProductVersion[]): number | null =>
 interface VersionsFilter {
   readonly show: VersionsShow;
   readonly brandId: string | null;
-  readonly categoryId: string | null;
+  readonly sort: VersionsSort;
 }
 
 /** Category sections over groups already in reading order, empty ones dropped. */
 export function versionsSections(
   groups: readonly ProductVersionGroup[],
-  { show, brandId, categoryId }: VersionsFilter,
+  { show, brandId, sort }: VersionsFilter,
 ): VersionsSection[] {
   const sections = new Map<
     string,
@@ -65,10 +92,9 @@ export function versionsSections(
   >();
   for (const group of groups) {
     if (brandId !== null && group.brand.id !== brandId) continue;
-    if (categoryId !== null && group.category?.id !== categoryId) continue;
     const versions = group.versions.filter((v) => showsVersion(v, show));
     if (versions.length === 0) continue;
-    const id = group.category?.id ?? "none";
+    const id = group.category?.id ?? FILTER_NONE;
     const section = sections.get(id) ?? {
       id,
       title: group.category?.name ?? "No category",
@@ -84,24 +110,20 @@ export function versionsSections(
         shown: versions.length,
         onHandUnits: onHandTotal(versions),
       },
-      ...versions.map((version) => ({ kind: "version", version }) as const),
+      ...sortVersions(versions, sort).map(
+        (version) => ({ kind: "version", version, group }) as const,
+      ),
     );
   }
   return [...sections.values()];
 }
 
-/** Brands and categories that have versions, by name. */
-export function versionsFilterOptions(groups: readonly ProductVersionGroup[]) {
-  const options = (
-    picks: readonly ({ id: string; name: string } | null)[],
-  ): PickerOption[] =>
-    [...new Map(picks.flatMap((p) => (p ? [[p.id, p.name] as const] : [])))]
-      .map(([value, label]) => ({ value, label }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-  return {
-    brands: options(groups.map((group) => group.brand)),
-    categories: options(groups.map((group) => group.category)),
-  };
+export function versionsBrandOptions(
+  groups: readonly ProductVersionGroup[],
+): PickerOption[] {
+  return [...new Map(groups.map(({ brand }) => [brand.id, brand.name]))]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 /**
@@ -119,7 +141,11 @@ export function analyzeVersionsSearch(
     schema: typeof vendorShortcode | typeof productCategoryShortcode,
   ): string | null => {
     const value = decoded.find((filter) => filter.id === id)?.value;
-    const values = Array.isArray(value) ? value : [value];
+    const values = (Array.isArray(value) ? value : [value]).filter(
+      (entry) => entry !== FILTER_EXACT && entry !== FILTER_SUBTREE,
+    );
+    if (id === "categoryId" && values.length === 1 && values[0] === FILTER_NONE)
+      return FILTER_NONE;
     const parsed = values.length === 1 ? schema.safeParse(values[0]) : null;
     return parsed?.success ? parsed.data : null;
   };
