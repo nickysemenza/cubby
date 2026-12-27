@@ -104,14 +104,7 @@ const PULSE_CATEGORIES = new Set([
   "workQueue",
 ]);
 
-const BACKGROUND_CHURN_CATEGORIES = new Set([
-  "machinery",
-  "run",
-  "auditLog",
-  "imageJob",
-  "imageStatus",
-  "imagePicture",
-]);
+const BACKGROUND_CHURN_CATEGORIES = new Set(["machinery", "run", "auditLog"]);
 /** Entities `dashboard.counts` totals; background churn never dirties it. */
 const DASHBOARD_COUNT_CATEGORIES = new Set<string>(
   Object.keys(dashboardLocalCounts.shape),

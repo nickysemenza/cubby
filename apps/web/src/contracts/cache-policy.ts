@@ -62,7 +62,6 @@ export type RippleKey =
   | "locationReparent"
   | "image"
   | "imageCull"
-  | "imageJob"
   | "usda-food"
   | "ingredient"
   | "ingredientProduct"

@@ -21,9 +21,7 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { localWriteCoverage } from "./mutation-origin";
 import {
-  isBusyAggregateQuery,
-  markQueriesStale,
-  matchesDatabaseChanges,
+  databaseChangeUrgency,
   matchesTags,
   rereadQueries,
   resyncOperationQueries,
@@ -35,12 +33,8 @@ import {
  */
 const RESUME_VERIFY_AFTER_MS = 60_000;
 const HANDSHAKE_GRACE_MS = 3000;
-/**
- * Local quiet window for busy aggregate views (dashboard counts, job lists,
- * job counts): a long queue marks them stale immediately and rereads once
- * rings stay quiet for this window, or sooner on explicit refresh.
- */
-const AGGREGATE_QUIET_MS = 2_000;
+/** Longest a jobs, Run or count view trails a draining image queue. */
+const IMAGE_WORK_REREAD_MS = 5_000;
 
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
@@ -63,53 +57,43 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let resync = false;
   let fullRing = false;
   let pending = new Set<Query>();
-  const pendingAggregates = new Set<Query>();
+  /** Views of image work as a whole: reread at once, then at most once per interval. */
+  const imageWork = new Set<Query>();
 
-  let aggregateTimer: ReturnType<typeof setTimeout> | undefined;
+  let scheduled: ReturnType<typeof setTimeout> | undefined;
   let badgeTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastImageWorkReread = -Infinity;
   let lastRecovery = Date.now();
-
-  function clearAggregateTimer() {
-    if (aggregateTimer !== undefined) clearTimeout(aggregateTimer);
-    aggregateTimer = undefined;
-  }
-
-  function scheduleAggregateRefresh() {
-    clearAggregateTimer();
-    if (stopped || !pendingAggregates.size) return;
-    if (document.visibilityState === "hidden") return;
-    aggregateTimer = setTimeout(() => {
-      aggregateTimer = undefined;
-      if (stopped || document.visibilityState === "hidden") return;
-      for (const query of pendingAggregates) {
-        // Skip aggregates already explicitly refreshed while waiting for quiet.
-        if (query.state.isInvalidated) pending.add(query);
-      }
-      pendingAggregates.clear();
-      requestRefresh();
-    }, AGGREGATE_QUIET_MS);
-  }
-
-  function queueMatched(predicate: (query: Query) => boolean) {
-    const newlyStale = new Set<Query>();
-    for (const query of client.getQueryCache().findAll({ predicate })) {
-      if (isBusyAggregateQuery(query)) {
-        pendingAggregates.add(query);
-        if (!query.state.isInvalidated) newlyStale.add(query);
-      } else {
-        pending.add(query);
-      }
-    }
-    if (newlyStale.size) {
-      void markQueriesStale(client, (query) => newlyStale.has(query));
-    }
-    if (pendingAggregates.size) scheduleAggregateRefresh();
-  }
 
   // Match each publication separately. Combining record ids across unrelated
   // writes can obscure dependency changes, such as a rename on a linked record.
-  function queueChanges(changes: DatabaseChanges) {
-    queueMatched(matchesDatabaseChanges(changes));
+  function queueChanges(
+    changes: DatabaseChanges,
+    reconciled: (query: Query) => boolean = () => false,
+  ) {
+    const urgency = databaseChangeUrgency(changes);
+    for (const query of client.getQueryCache().getAll()) {
+      const when = urgency(query);
+      if (!when || reconciled(query)) continue;
+      (when === "now" ? pending : imageWork).add(query);
+    }
+  }
+
+  function takeDueImageWork() {
+    if (!imageWork.size) return;
+    const delay = lastImageWorkReread + IMAGE_WORK_REREAD_MS - Date.now();
+    if (delay > 0) {
+      scheduled ??= setTimeout(() => {
+        scheduled = undefined;
+        requestRefresh();
+      }, delay);
+      return;
+    }
+    clearTimeout(scheduled);
+    scheduled = undefined;
+    lastImageWorkReread = Date.now();
+    for (const query of imageWork) pending.add(query);
+    imageWork.clear();
   }
 
   function scheduleBadgeRefresh() {
@@ -139,17 +123,14 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     if (refreshing || stopped) return;
     // A hidden tab spends no reads; it keeps what rang for `resume` to reread.
     if (document.visibilityState === "hidden") return;
-    const recovery = resync;
-    const full = recovery || fullRing;
+    const full = resync || fullRing;
+    if (full) imageWork.clear();
+    else takeDueImageWork();
     if (!full && !pending.size) return;
     const queued = pending;
     pending = new Set();
     resync = false;
     fullRing = false;
-    if (full) {
-      clearAggregateTimer();
-      pendingAggregates.clear();
-    }
     refreshing = true;
     try {
       if (full) {
@@ -160,7 +141,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
       }
     } finally {
       refreshing = false;
-      if (!stopped && (resync || fullRing || pending.size)) requestRefresh();
+      if (!stopped && (resync || fullRing || pending.size || imageWork.size))
+        requestRefresh();
     }
   }
 
@@ -250,11 +232,10 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         }
         const covered = localWriteCoverage(ring.origin);
         if (covered && ring.changes) {
-          const changed = matchesDatabaseChanges(ring.changes);
+          const { changes } = ring;
           void covered.then((tags) => {
             if (stopped) return;
-            const reconciled = matchesTags(tags);
-            queueMatched((query) => changed(query) && !reconciled(query));
+            queueChanges(changes, matchesTags(tags));
             requestRefresh();
           });
           return;
@@ -291,7 +272,6 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   function resume() {
     if (document.visibilityState !== "visible") {
       hiddenAt ??= Date.now();
-      clearAggregateTimer();
       return;
     }
     const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
@@ -302,12 +282,6 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     if (verify || away >= RESUME_VERIFY_AFTER_MS) reconnect();
     else connect();
     verify = false;
-    if (pendingAggregates.size) {
-      for (const query of pendingAggregates) {
-        if (query.state.isInvalidated) pending.add(query);
-      }
-      pendingAggregates.clear();
-    }
     // Reread what rang while hidden; a brief absence trusts the open socket.
     requestRefresh();
   }
@@ -347,9 +321,9 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   return () => {
     stopped = true;
     clearTimeout(greetingTimer);
-    clearAggregateTimer();
     unsubscribeBadge();
     if (retry !== undefined) clearTimeout(retry);
+    if (scheduled !== undefined) clearTimeout(scheduled);
     if (badgeTimer !== undefined) clearTimeout(badgeTimer);
     socket?.close();
     window.removeEventListener("online", online);

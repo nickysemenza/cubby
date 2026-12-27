@@ -327,7 +327,7 @@ describe("database notification Durable Object", () => {
     expect(await dirty()).toBe(0);
   });
 
-  it("dirties the snapshots that read image work, but not dashboard counts", async () => {
+  it("dirties every snapshot that reads image work, including job counts", async () => {
     const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const stale = new Date(Date.now() - 120_000).toISOString();
     const keys = ["quality", "sources", "pulse:day", "dashboard-counts"];
@@ -342,7 +342,7 @@ describe("database notification Durable Object", () => {
         async (key) => (await port.readObservabilitySnapshot(key))?.dirty,
       ),
     );
-    expect(dirty).toEqual([1, 1, 1, 0]);
+    expect(dirty).toEqual([1, 1, 1, 1]);
   });
 
   it("defers, never drops, quality and count marks written inside the cooldown", async () => {

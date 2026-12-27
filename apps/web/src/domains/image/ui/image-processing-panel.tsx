@@ -7,12 +7,8 @@ import {
   selectImageDescription,
 } from "@cubby/schemas/image-processing";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -21,11 +17,9 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
-import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { imageProcessing } from "~/integrations/tanstack-query/generated/domains/imageProcessing.gen";
-import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
 import { Image } from "~/ui/domain/image";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
@@ -282,16 +276,6 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
   const transparent = status.data
     ? fieldValueOf(status.data.fields.representations)?.transparent
     : undefined;
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    if (!status.data) return;
-    // Background completion happens outside this browser's mutation cache.
-    // Refresh detail records (and the Image jobs section) without invalidating this status query.
-    void invalidateOperationTags(
-      queryClient,
-      exactRippleTags([["entity", "detail"]]),
-    );
-  }, [id, queryClient, status.data]);
   const [correction, setCorrection] = useState("");
   const save = useActionMutation({
     mutationFn: imageProcessing.confirmDescription.mutationOptions,
@@ -373,7 +357,7 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
   );
 }
 
-// Processing outcomes ring `image` over the change socket; no polling.
+// Processing outcomes ring `imageStatus` over the change socket; no polling.
 function useImageProcessingStatus(id: ReturnType<typeof imageShortcode.parse>) {
   return useQuery(imageProcessing.status.queryOptions({ id }));
 }

@@ -1087,6 +1087,7 @@ export async function retireObsoleteImageProcessingJobs(
   await recordChange(db, {
     kind: "projection",
     ...change,
+    ringFromBackground: true,
   });
   return ids.length;
 }
@@ -1111,10 +1112,18 @@ async function rebuildTransparentDerivative(
       processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
     })
     .onConflictDoNothing()
-    .returning({ id: imageDerivative.id, key: imageDerivative.key });
+    .returning({
+      id: imageDerivative.id,
+      key: imageDerivative.key,
+      status: imageDerivative.status,
+    });
   if (created) return created;
   const [live] = await tx
-    .select({ id: imageDerivative.id, key: imageDerivative.key })
+    .select({
+      id: imageDerivative.id,
+      key: imageDerivative.key,
+      status: imageDerivative.status,
+    })
     .from(imageDerivative)
     .where(
       and(
@@ -1485,6 +1494,7 @@ export async function claimImageProcessingJob(
         await ringDeviceWorkAt(tx, leaseExpiresAt);
       let derivativeId = candidate.derivativeId;
       let derivativeKey = candidate.derivativeKey;
+      let derivativeStatus = candidate.derivativeStatus;
       let withdrewReadyCutout = false;
       // Every lease gets a new server-chosen key. A late PUT authorized by an
       // earlier presigned URL can therefore never overwrite the next attempt.
@@ -1500,6 +1510,7 @@ export async function claimImageProcessingJob(
             derivativeKey,
           );
           derivativeId = derivative.id;
+          derivativeStatus = derivative.status;
           needsNewKey = derivative.key !== derivativeKey;
         }
         if (candidate.derivativeKey)
@@ -1512,7 +1523,7 @@ export async function claimImageProcessingJob(
             })
             .onConflictDoNothing();
         if (derivativeId && needsNewKey) {
-          withdrewReadyCutout = candidate.derivativeStatus === "ready";
+          withdrewReadyCutout = derivativeStatus === "ready";
           await tx
             .update(imageDerivative)
             .set({ key: derivativeKey, status: "pending", failureReason: null })

@@ -1,8 +1,8 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver, type Query } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
-import { MUTATION_ORIGIN_HEADER } from "~/lib/doorbell";
+import { MUTATION_ORIGIN_HEADER, type DatabaseChanges } from "~/lib/doorbell";
 import {
   badgeFreshReadAfter,
   noteBadgeRead,
@@ -13,6 +13,7 @@ import { entityRipple } from "./cache-tags";
 import { subscribeDatabaseChanges } from "./database-changes";
 import { beginLocalWrite, claimLocalWrite } from "./mutation-origin";
 import {
+  databaseChangeUrgency,
   invalidateDatabaseChanges,
   matchesDatabaseChanges,
 } from "./operation-cache";
@@ -367,7 +368,7 @@ describe("household change invalidation", () => {
     client.clear();
   });
 
-  it("refetches zero lists or badges on describe completions and claims, only that image's processing views", async () => {
+  it("keeps other lists and badges quiet on describe completions and claims", async () => {
     vi.useFakeTimers();
     stubBrowser("visible");
     const client = new QueryClient();
@@ -500,13 +501,9 @@ describe("household change invalidation", () => {
 
     expect(badgeFreshReadAfter()).toBe(badgeBefore);
     expect(productList.read).not.toHaveBeenCalled();
-    expect(imageList.read).not.toHaveBeenCalled();
-    expect(dashboard.read).not.toHaveBeenCalled();
-    expect(needsYou.read).not.toHaveBeenCalled();
     expect(displayMedia.read).not.toHaveBeenCalled();
     expect(statusB.read).not.toHaveBeenCalled();
     expect(imageDetailB.read).not.toHaveBeenCalled();
-    expect(photoRunOther.read).not.toHaveBeenCalled();
 
     expect(statusA.read).toHaveBeenCalledTimes(1);
     expect(analysesA.read).toHaveBeenCalledTimes(1);
@@ -635,7 +632,6 @@ describe("household change invalidation", () => {
     expect(listWithCover.read).toHaveBeenCalledTimes(1);
     expect(productDetailWithImage.read).toHaveBeenCalledTimes(1);
     expect(listWithoutImage.read).not.toHaveBeenCalled();
-    expect(dashboard.read).not.toHaveBeenCalled();
     // Inactive query showing the image is marked stale without fetching.
     expect(inactiveWithImage.query.state.isInvalidated).toBe(true);
     expect(inactiveWithImage.read).not.toHaveBeenCalled();
@@ -684,11 +680,11 @@ describe("household change invalidation", () => {
     client.clear();
   });
 
-  it("defers busy aggregate views until rings go quiet and skips reread after explicit refresh", async () => {
+  it("rereads work views at once, then at most every five seconds, without losing the last ring", async () => {
     vi.useFakeTimers();
     stubBrowser("visible");
     const client = new QueryClient();
-    const jobList = observeCached(
+    const jobs = observeCached(
       client,
       "entity.list",
       { entity: "imageJob" },
@@ -696,63 +692,98 @@ describe("household change invalidation", () => {
       { data: [] },
       { entity: "imageJob" },
     );
-    const jobCounts = observeCached(
+    const work = observeCached(
       client,
-      "entity.viewCounts",
-      { entity: "imageJob", views: [] },
-      [["entity", "viewCounts"], ["imageJob"]],
-      { total: 3, views: [] },
-      { entity: "imageJob" },
+      "machinery.backgroundWork",
+      {},
+      [...ENTITY_ROOT_TAGS],
+      { groups: [] },
     );
-    const dashboard = observeCached(
-      client,
-      "dashboard.counts",
-      undefined,
-      [["dashboard"]],
-      { product: 1 },
-    );
-
     const stop = subscribeDatabaseChanges(client);
     Socket.current.greet(initial, {});
-
-    // Rapid queue bursts mark job aggregates stale without refetching continuously.
-    for (let i = 0; i < 4; i += 1) {
+    const ring = (n: number) =>
       Socket.current.ring({
-        imageJob: [`IPR-000${i}`],
-        imageStatus: [`IMG-000${i}`],
+        imageJob: [`IPR-00${n + 20}`],
+        imageStatus: [`IMG-00${n + 20}`],
       });
-      await vi.advanceTimersByTimeAsync(500);
+    // Rings that never go quiet still reach both views on a fixed bound.
+    for (let n = 0; n < 11; n += 1) {
+      ring(n);
+      await vi.advanceTimersByTimeAsync(1_000);
     }
-    expect(jobList.query.state.isInvalidated).toBe(true);
-    expect(jobCounts.query.state.isInvalidated).toBe(true);
-    expect(jobList.read).not.toHaveBeenCalled();
-    expect(jobCounts.read).not.toHaveBeenCalled();
-    expect(dashboard.read).not.toHaveBeenCalled();
+    expect(jobs.read).toHaveBeenCalledTimes(3);
+    expect(work.read).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(jobs.read).toHaveBeenCalledTimes(4);
 
-    // Once rings go quiet (2s after last ring), aggregates reread once.
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(jobList.read).toHaveBeenCalledTimes(1);
-    expect(jobCounts.read).toHaveBeenCalledTimes(1);
-    expect(dashboard.read).not.toHaveBeenCalled();
+    // A read already in flight when the ring lands may be too old, so it rereads.
+    ring(12);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(jobs.read).toHaveBeenCalledTimes(5);
+    void client.refetchQueries({ queryKey: jobs.query.queryKey });
+    ring(13);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(jobs.read).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(jobs.read).toHaveBeenCalledTimes(7);
 
-    // Explicit refresh during a quiet wait clears staleness so the timer skips a duplicate read.
-    Socket.current.ring({
-      imageJob: ["IPR-A3F2"],
-      imageStatus: ["IMG-A3F2"],
-    });
-    await vi.advanceTimersByTimeAsync(500);
-    expect(jobList.query.state.isInvalidated).toBe(true);
-    await client.refetchQueries({ queryKey: jobList.query.queryKey });
-    expect(jobList.read).toHaveBeenCalledTimes(2);
-    expect(jobList.query.state.isInvalidated).toBe(false);
-    await vi.advanceTimersByTimeAsync(2500);
-    expect(jobList.read).toHaveBeenCalledTimes(2);
-    expect(jobCounts.read).toHaveBeenCalledTimes(2);
+    // An ordinary write never waits for the image queue.
+    ring(14);
+    Socket.current.ring({ run: null });
+    const before = work.read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.read.mock.calls.length).toBeGreaterThan(before);
 
     stop();
-    jobList.unsubscribe();
-    jobCounts.unsubscribe();
-    dashboard.unsubscribe();
+    jobs.unsubscribe();
+    work.unsubscribe();
+    client.clear();
+  });
+
+  it("keeps every reader of image work reachable while other lists stay quiet", () => {
+    const client = new QueryClient();
+    const roots = [...ENTITY_ROOT_TAGS];
+    const work = { imageJob: ["IPR-A3F2"], imageStatus: ["IMG-A3F2"] };
+    const picture = { ...work, imagePicture: ["IMG-A3F2"] };
+    const read = (
+      operation: string,
+      input: unknown,
+      tags: OperationCacheTag[],
+      data: unknown = { data: [] },
+    ) => cached(client, operation, input, tags, { data });
+    const urgency = (changes: DatabaseChanges, query: Query) =>
+      databaseChangeUrgency(changes)(query);
+
+    // Membership and counts can change without the image being on screen yet.
+    for (const query of [
+      read("entity.list", { entity: "image" }, [["image"]]),
+      read("entity.list", { entity: "run" }, roots),
+      read("machinery.backgroundWork", {}, roots),
+      read("dashboard.counts", {}, [["dashboard"]]),
+      read(
+        "entityGraph.connectedRecordsPreview",
+        { source: { entityKind: "device", entityId: "DEV-A3F2" } },
+        [["relatedData"], ...roots],
+      ),
+    ])
+      expect(urgency(work, query)).toBe("soon");
+
+    // A label report names the image it describes.
+    const labels = read(
+      "entityReport.get",
+      { slot: "product.labels", scope: { kind: "record", id: "PRD-A3F2" } },
+      [["product"]],
+      { rows: [{ image: { id: "IMG-A3F2" } }] },
+    );
+    expect(urgency(work, labels)).toBe("now");
+
+    const products = read("entity.list", { entity: "product" }, [["product"]]);
+    expect(urgency(work, products)).toBeUndefined();
+    expect(urgency(picture, products)).toBeUndefined();
+    // A refetch that started before the cutout may land with the old picture.
+    products.setState({ fetchStatus: "fetching" });
+    expect(urgency(picture, products)).toBe("now");
+    expect(urgency(work, products)).toBeUndefined();
     client.clear();
   });
 
@@ -798,7 +829,7 @@ describe("household change invalidation", () => {
     expect(badgeFreshReadAfter()).toBeGreaterThan(badgeBefore);
     expect(productList.read).toHaveBeenCalledTimes(1);
     expect(statusA.read).toHaveBeenCalledTimes(1);
-    expect(dashboard.query.state.isInvalidated).toBe(true);
+    expect(dashboard.read).toHaveBeenCalledTimes(1);
 
     // Null overflow on imageStatus still skips unrelated lists.
     productList.read.mockClear();
