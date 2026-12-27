@@ -725,11 +725,11 @@ async function readReceiptEvents(
     // one, Cubby found the row itself, whoever had the page read.
     const isCited = item.isBillingFill && meta?.hasBillingReading === true;
     const route = item.isBillingFill && !isCited && readByPi ? null : pageRoute;
+    // The member can supply the page while Pi writes the items.
+    const writtenByPi = item.actorId?.startsWith(`pi:${item.runId}:`) === true;
     const byPi = item.isBillingFill
-      ? isCited && item.actorId?.startsWith("pi:") === true
-      : item.commandId
-        ? readByPi
-        : Boolean(item.model);
+      ? isCited && writtenByPi
+      : writtenByPi || (item.commandId ? readByPi : Boolean(item.model));
     const visible = meta?.visible ?? false;
     const mailRecord = makeRef("email", item.mailEmailId, meta?.mailShortcode);
     const admissionRecord = !item.isBillingFill

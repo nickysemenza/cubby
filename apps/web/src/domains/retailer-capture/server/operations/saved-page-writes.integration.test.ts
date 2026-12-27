@@ -306,7 +306,11 @@ describe("what a Run on a saved page may do", () => {
       const { pageRef, generation } = await agentOf(runId);
       const result = await itemizePurchase(
         ctx.db,
-        { ...ctx.actor, writeSource: "pi_repair" },
+        {
+          ...ctx.actor,
+          agentId: `pi:${runId}:synthetic`,
+          writeSource: "pi_repair",
+        },
         (db, work) =>
           withTransactionDatabase(db, (tx) =>
             work(tx, { runId: parseEntityId("run", runId), generation }),
@@ -332,6 +336,16 @@ describe("what a Run on a saved page may do", () => {
       .set({ status: "completed" })
       .where(eq(run.id, parseEntityId("run", passive.runId)));
     const { receiptRef } = await itemize(first.runId);
+    const { hops } = await readRecordHops(
+      ctx.db,
+      { entity: "purchase", id: charge.id, shortcode: purchaseShortcode },
+      home.party.id,
+    );
+    expect(hops.find(({ label }) => label === "Added items")).toMatchObject({
+      actor: "Pi",
+      route: "browser_capture",
+      run: { shortcode: first.runShortcode },
+    });
     /** What the Run shows its member, and whether a dispatch saved something. */
     const shown = async (runId: string) => {
       const { id, dispatchEventId } = await runRow(runId);
