@@ -8,6 +8,8 @@ import {
   runShortcode,
   transactionImportShortcode,
 } from "./identifiers";
+import { shortcodeSchema } from "./identifier-fields";
+import { sourceOccurrenceReviewState } from "./source-occurrence-fields";
 import { numericRangeFields, plainDate } from "./base-entity";
 
 /**
@@ -158,6 +160,29 @@ export type RecordSourceTransactionRecordsInput = z.infer<
   typeof recordSourceTransactionRecordsInput
 >;
 
+/**
+ * An event this request touched whose stored review state holds it. Reads can
+ * also show `ownership_conflict` for unresolved transaction links; that state
+ * is derived, not stored, so a receipt does not report it.
+ */
+const sourceTransactionRecordConflict = z.object({
+  /** Null in a dry run whose event does not exist yet. */
+  eventId: shortcodeSchema("sourceTransactionRecord").nullable(),
+  /**
+   * The observation this request matched or added. Null in a dry run that would
+   * add it. A withdrawn event reports its current observation, if any.
+   */
+  observationId: shortcodeSchema("sourceTransactionRecord").nullable(),
+  providerTransactionId: z.string().nullable(),
+  /** The event's stored review state after this request. */
+  reason: sourceOccurrenceReviewState.exclude(["ready"]),
+  /** `new` when this request causes the hold; `existing` when it was already stored. */
+  status: z.enum(["new", "existing"]),
+});
+export type SourceTransactionRecordConflict = z.infer<
+  typeof sourceTransactionRecordConflict
+>;
+
 export const recordSourceTransactionRecordsOut = z.object({
   batchId: transactionImportShortcode.nullable(),
   batchCreated: z.boolean(),
@@ -183,6 +208,8 @@ export const recordSourceTransactionRecordsOut = z.object({
    * mis-identified rows rather than 15,000.
    */
   signWarning: z.string().nullable().default(null),
+  /** One entry per touched event left in review, including on an unchanged replay. */
+  conflicts: z.array(sourceTransactionRecordConflict),
 });
 
 /**

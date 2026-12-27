@@ -35,7 +35,12 @@ export async function recordSourceTransactionRecords(
   const intake = (database: Database) =>
     withTransaction(database, async (tx) => {
       const transaction = databaseForTransaction(tx);
-      const session = await verifySessionStatement(transaction, actor, input);
+      const session = await verifySessionStatement(
+        transaction,
+        actor,
+        input,
+        prepared,
+      );
       const loaded = await lockAndLoadSourceIntake(tx, input, prepared, {
         lock: !dryRun,
       });

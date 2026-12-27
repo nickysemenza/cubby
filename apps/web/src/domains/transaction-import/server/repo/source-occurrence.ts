@@ -25,7 +25,10 @@ import {
   financialTransaction,
   financialAccount,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 
 export type SourceJudgmentPatch = {
@@ -225,6 +228,40 @@ export async function updateSourceObservationJudgments(
           actorId,
         });
     }
+    // A version chosen again, or released, is no longer replaced by the one
+    // that once stood for it.
+    const restored =
+      patch.supersededByRowId === null
+        ? selected.map((row) => row.id)
+        : successor && owners.some((owner) => owner.id === successor.eventId)
+          ? [successor.id]
+          : [];
+    if (restored.length)
+      for (const { subject } of await q
+        .select({ subject: decisionCurrentState.subject })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            inArray(
+              decisionCurrentState.subject,
+              restored.map((id) => `sourceObservation:${id}`),
+            ),
+            eq(decisionCurrentState.channel, "assignment"),
+            eq(decisionCurrentState.slot, "supersededByObservationId"),
+            eq(decisionCurrentState.kind, "set"),
+          ),
+        ))
+        decisions.push({
+          channel: "assignment",
+          kind: "none",
+          subject,
+          slot: "supersededByObservationId",
+          field: "supersededByObservationId",
+          value: null,
+          other: null,
+          actorKind,
+          actorId,
+        });
     if (decisions.length) {
       await q.insert(decision).values(decisions);
     }

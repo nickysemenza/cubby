@@ -4,12 +4,17 @@ import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-f
 import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { bankDecisionSubjects } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
 import {
-  resolveRawDescription,
+  conflictReceipts,
+  monarchPayloadDescription,
+  type FrozenFacts,
   type Identity,
+  resolveRawDescription,
+  type MintedObservationRef,
   type ObservationRef,
   type OwnerRef,
   type PreparedRow,
@@ -32,7 +37,9 @@ import {
   transactionImport,
   transactionImportRecord,
   financialEvidenceAlias,
+  financialTransaction,
 } from "~/server/db/schema";
+import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import {
   assertNotFuture,
   constraintViolation,
@@ -116,6 +123,32 @@ const factTuple = (
   row.providerNotes,
 ];
 
+async function freezeFacts(
+  source: string,
+  row: RecordSourceTransactionRecordsInput["rows"][number],
+  identity: Identity | null,
+): Promise<FrozenFacts> {
+  const facts = await sha256Hex(JSON.stringify(factTuple(source, row)));
+  return {
+    row,
+    factFingerprint: facts,
+    requestFingerprint: await sha256Hex(
+      canonicalJson({
+        factFingerprint: facts,
+        providerData: row.providerData ?? null,
+      }),
+    ),
+    externalId: `v3:${await sha256Hex(JSON.stringify([source, "observation", identity ? identityKey(identity) : null, facts]))}`,
+    legacyExternalId: sourceTransactionRecordExternalId({
+      source,
+      account: row.accountDescriptor,
+      date: row.statementDate,
+      amount: row.providerAmount,
+      originalStatement: row.rawDescription,
+    }),
+  };
+}
+
 export async function prepareRows(
   input: RecordSourceTransactionRecordsInput,
 ): Promise<PreparedRow[]> {
@@ -134,33 +167,29 @@ export async function prepareRows(
     );
   const rows = await Promise.all(
     input.rows.map(async (rawRow) => {
-      const row =
-        rawRow.rawDescription.trim().length > 0
-          ? rawRow
-          : { ...rawRow, rawDescription: resolveRawDescription(rawRow) };
-      const identity = provenIdentity(source, fingerprint, row);
-      const facts = await sha256Hex(JSON.stringify(factTuple(source, row)));
+      const described = resolveRawDescription(rawRow);
+      const payloadDescription = monarchPayloadDescription(source, rawRow);
+      const identity = provenIdentity(source, fingerprint, rawRow);
+      const freeze = (rawDescription: string) =>
+        freezeFacts(source, { ...rawRow, rawDescription }, identity);
+      const frozen = await freeze(payloadDescription ?? described);
+      // The verbatim row, then the row with only a blank description filled:
+      // both have been stored for the collections retained before this rule.
+      const submitted =
+        payloadDescription === null
+          ? []
+          : await Promise.all(
+              [...new Set([rawRow.rawDescription, described])]
+                .filter((text) => text !== payloadDescription)
+                .map(freeze),
+            );
       return {
-        row,
+        ...frozen,
         identity,
         key: identity
           ? identityKey(identity)
-          : JSON.stringify(["retained", facts]),
-        factFingerprint: facts,
-        requestFingerprint: await sha256Hex(
-          canonicalJson({
-            factFingerprint: facts,
-            providerData: row.providerData ?? null,
-          }),
-        ),
-        externalId: `v3:${await sha256Hex(JSON.stringify([source, "observation", identity ? identityKey(identity) : null, facts]))}`,
-        legacyExternalId: sourceTransactionRecordExternalId({
-          source,
-          account: row.accountDescriptor,
-          date: row.statementDate,
-          amount: row.providerAmount,
-          originalStatement: row.rawDescription,
-        }),
+          : JSON.stringify(["retained", frozen.factFingerprint]),
+        submitted,
       };
     }),
   );
@@ -454,6 +483,64 @@ export async function lockAndLoadSourceIntake(
         .where(inArray(sourceTransactionRecord.eventId, ownerIds))
         .orderBy(sourceTransactionRecord.createdAt, sourceTransactionRecord.id)
     : [];
+  // The choices that outrank these rows: a replaced observation, and the
+  // account booking reads, newest first across its subjects.
+  const choices = retained.length
+    ? await query
+        .select()
+        .from(decisionCurrentState)
+        .where(
+          and(
+            eq(decisionCurrentState.channel, "assignment"),
+            or(
+              and(
+                inArray(
+                  decisionCurrentState.subject,
+                  retained.map((row) => `sourceObservation:${row.id}`),
+                ),
+                eq(decisionCurrentState.slot, "supersededByObservationId"),
+                eq(decisionCurrentState.kind, "set"),
+              ),
+              and(
+                inArray(
+                  decisionCurrentState.subject,
+                  retained.flatMap((row) =>
+                    bankDecisionSubjects({
+                      ownerId: row.eventId,
+                      recordId: row.id,
+                      acceptedTransactionId: row.acceptedTransactionId,
+                    }),
+                  ),
+                ),
+                eq(decisionCurrentState.slot, "accountId"),
+              ),
+            ),
+          ),
+        )
+        .orderBy(
+          desc(decisionCurrentState.at),
+          desc(decisionCurrentState.decisionId),
+        )
+    : [];
+  const superseded = new Set(
+    choices
+      .filter((choice) => choice.slot === "supersededByObservationId")
+      .map((choice) => choice.subject),
+  );
+  const accepted = targetIds.length
+    ? await query
+        .select({
+          id: financialTransaction.id,
+          accountId: financialTransaction.accountId,
+        })
+        .from(financialTransaction)
+        .where(
+          and(
+            inArray(financialTransaction.id, targetIds),
+            notDeleted(financialTransaction),
+          ),
+        )
+    : [];
   return {
     source,
     existingBatch,
@@ -462,6 +549,15 @@ export async function lockAndLoadSourceIntake(
     byKey,
     locked,
     retained,
+    supersededIds: new Set(
+      retained
+        .filter((row) => superseded.has(`sourceObservation:${row.id}`))
+        .map((row) => row.id),
+    ),
+    accountDecisions: choices.filter((choice) => choice.slot === "accountId"),
+    acceptedAccountIds: new Map(
+      accepted.map((charge) => [charge.id, charge.accountId]),
+    ),
   };
 }
 
@@ -492,14 +588,14 @@ export async function applySourceIntake(
     "minted" in ref ? mintedIds.get(ref.minted)! : ref.id;
   const owner = (ref: OwnerRef) =>
     "minted" in ref ? mintedOwners.get(ref.minted)! : ref;
+  const mintedObservation = ({ minted }: MintedObservationRef) =>
+    createdObservations.find(
+      (saved) =>
+        saved.eventId === ownerId(minted.owner) &&
+        saved.factFingerprint === minted.factFingerprint,
+    )!;
   const observationId = (ref: ObservationRef) =>
-    "id" in ref
-      ? ref.id
-      : createdObservations.find(
-          (saved) =>
-            saved.eventId === ownerId(ref.minted.owner) &&
-            saved.factFingerprint === ref.minted.factFingerprint,
-        )!.id;
+    "id" in ref ? ref.id : mintedObservation(ref).id;
   for (const write of plan.writes) {
     switch (write.kind) {
       case "ensure_source":
@@ -725,5 +821,9 @@ export async function applySourceIntake(
         ...outcome.withdrawalCodes,
       ]),
     ],
+    conflicts: conflictReceipts(outcome.conflicts, {
+      event: (ref) => owner(ref).shortcode,
+      observation: (ref) => mintedObservation(ref).shortcode,
+    }),
   };
 }

@@ -52,6 +52,7 @@ import {
   validateTwinTransactionMerge,
 } from "~/domains/financial-transaction/server/policy/bank-identity";
 import {
+  bankDecisionSubjects,
   bankAccountNames,
   canUpgradeAttachedBookingDescriptions,
   decideAmbiguousDuplicateSettlement,
@@ -3553,14 +3554,11 @@ async function inspectBankRecord(
       : await readSourceRecord(tx, record.eventId, pageCache);
   if (!owner) return dismiss({ kind: "skipped", reason: "not_current" });
 
-  const decisionSubjects = [
-    `bank:${owner.id}`,
-    `sourceTransactionRecord:${owner.id}`,
-    ...(record.id !== owner.id ? [`sourceTransactionRecord:${record.id}`] : []),
-    ...(owner.acceptedTransactionId
-      ? [`financialTransaction:${owner.acceptedTransactionId}`]
-      : []),
-  ];
+  const decisionSubjects = bankDecisionSubjects({
+    ownerId: owner.id,
+    recordId: record.id,
+    acceptedTransactionId: owner.acceptedTransactionId,
+  });
   const decisions = await readDecisions(tx, decisionSubjects, pageCache);
   const admission = evaluateBankRecordAdmission({ record, owner, decisions });
   if (admission.kind === "skip") {

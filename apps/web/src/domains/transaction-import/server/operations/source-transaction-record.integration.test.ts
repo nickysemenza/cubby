@@ -14,6 +14,8 @@ import {
   startMemberSession,
 } from "~/domains/run/server/repo/member-session";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-intake";
+import { prepareRows } from "~/domains/transaction-import/server/repo/source-intake-stages";
+import { historicalEvidenceFixture } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import * as changes from "~/server/generic/changes/repo/change";
@@ -89,7 +91,11 @@ describe("finance.record evidence admission", () => {
     };
     await recordSourceTransactionRecords(
       ctx.db,
-      { ...raw, rows: [{ ...row, providerStatus: "pending" }] },
+      {
+        ...raw,
+        import: { ...raw.import, observedAt: "2026-05-05T00:00:00Z" },
+        rows: [{ ...row, providerStatus: "pending" }],
+      },
       ctx.actor,
     );
     await getDb(ctx.db).execute(
@@ -101,7 +107,11 @@ describe("finance.record evidence admission", () => {
     ]);
     const input = recordSourceTransactionRecordsInput.parse({
       ...raw,
-      import: { ...raw.import, fingerprint: "synthetic-posted" },
+      import: {
+        ...raw.import,
+        fingerprint: "synthetic-posted",
+        observedAt: "2026-05-06T00:00:00Z",
+      },
       rows: [{ ...row, providerStatus: "posted" }],
       memberSession: { run: session.run, target: charge.output.id },
     });
@@ -211,6 +221,76 @@ describe("finance.record evidence admission", () => {
         ctx.actor,
       ),
     ).toMatchObject({ unchanged: 1 });
+    // The session proves Monarch's own description, not the caller's copy of it.
+    const described = (
+      fingerprint: string,
+      rawDescription: string,
+      cleansed: string,
+    ) =>
+      recordSourceTransactionRecordsInput.parse({
+        ...input,
+        import: { ...input.import, fingerprint },
+        rows: [
+          {
+            ...row,
+            providerStatus: "posted",
+            rawDescription,
+            providerData: {
+              transaction: {
+                id: "synthetic-transaction",
+                account_id: "synthetic-account",
+                cleansed_description: cleansed,
+              },
+            },
+          },
+        ],
+        memberSession: {
+          run: reopened.run,
+          target: input.memberSession!.target,
+        },
+      });
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        described("synthetic-bypass", row.rawDescription, "OTHER WORDING"),
+        ctx.actor,
+      ),
+    ).rejects.toThrow("does not verify");
+    const copied = described(
+      "synthetic-copied",
+      "COPIED WORDING",
+      row.rawDescription,
+    );
+    expect(
+      await recordSourceTransactionRecords(ctx.db, copied, ctx.actor),
+    ).toMatchObject({ inserted: 0, unchanged: 1, conflicts: [] });
+    // A collection retained under the caller's copy still replays in a session,
+    // and only that collection does.
+    const [prepared] = await prepareRows(copied);
+    const [submitted] = prepared!.submitted;
+    await historicalEvidenceFixture(ctx.db, async (historical) => {
+      await historical.execute(
+        sql`UPDATE "SourceTransactionRecord" r SET "rawDescription"='COPIED WORDING',"factFingerprint"=${submitted!.factFingerprint}
+          FROM "SourceTransactionRecord" o WHERE o."providerIdentity"='synthetic-transaction' AND r.id=o."currentObservationId"`,
+      );
+      await historical.execute(
+        sql`UPDATE "TransactionImportRecord" member SET "requestFingerprint"=${submitted!.requestFingerprint}
+          FROM "TransactionImport" batch WHERE batch.id=member."importId" AND batch.fingerprint='synthetic-copied'`,
+      );
+    });
+    expect(
+      await recordSourceTransactionRecords(ctx.db, copied, ctx.actor),
+    ).toMatchObject({ inserted: 0, unchanged: 1, alreadyInThisBatch: 1 });
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        {
+          ...copied,
+          import: { ...copied.import, fingerprint: "synthetic-new" },
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("does not verify");
     await expect(
       completeMemberSessionAssignment(
         ctx.db,
