@@ -648,6 +648,42 @@ describe("household change invalidation", () => {
     client.clear();
   });
 
+  it("rereads thumbnails that name no image when any picture changes", async () => {
+    vi.useFakeTimers();
+    stubBrowser("visible");
+    const client = new QueryClient();
+    const url = "https://example.test/a.jpg";
+    const thumbnails = observeCached(
+      client,
+      "entityMedia.displayImages",
+      { refs: [{ entity: "product", id: "PRD-A3F2" }] },
+      [["relatedData"], ...ENTITY_ROOT_TAGS],
+      {
+        "product:PRD-A3F2": {
+          url,
+          representations: {
+            original: url,
+            transparent: null,
+            preferred: url,
+            preferredKind: "original",
+          },
+        },
+      },
+    );
+    const stop = subscribeDatabaseChanges(client);
+    Socket.current.greet(initial, {});
+    Socket.current.ring({ imageStatus: ["IMG-A3F2"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(thumbnails.read).not.toHaveBeenCalled();
+    Socket.current.ring({ imagePicture: ["IMG-A3F2"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(thumbnails.read).toHaveBeenCalledTimes(1);
+
+    stop();
+    thumbnails.unsubscribe();
+    client.clear();
+  });
+
   it("defers busy aggregate views until rings go quiet and skips reread after explicit refresh", async () => {
     vi.useFakeTimers();
     stubBrowser("visible");

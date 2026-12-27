@@ -38,6 +38,7 @@ const QUALITY_CATEGORIES = new Set([
   "financialTransaction",
   "gardenEntry",
   "image",
+  "imageStatus",
   "ingredient",
   "inventory",
   "ledgerParty",
@@ -70,6 +71,7 @@ const SOURCES_CATEGORIES = new Set([
   "financialAccount",
   "financialTransaction",
   "image",
+  "imageStatus",
   "ledgerParty",
   "mailboxCursor",
   "product",
@@ -89,6 +91,7 @@ const PULSE_CATEGORIES = new Set([
   "expense",
   "financialTransaction",
   "image",
+  "imageStatus",
   "machinery",
   "meal",
   "providerGate",
@@ -101,7 +104,14 @@ const PULSE_CATEGORIES = new Set([
   "workQueue",
 ]);
 
-const BACKGROUND_CHURN_CATEGORIES = new Set(["machinery", "run", "auditLog"]);
+const BACKGROUND_CHURN_CATEGORIES = new Set([
+  "machinery",
+  "run",
+  "auditLog",
+  "imageJob",
+  "imageStatus",
+  "imagePicture",
+]);
 /** Entities `dashboard.counts` totals; background churn never dirties it. */
 const DASHBOARD_COUNT_CATEGORIES = new Set<string>(
   Object.keys(dashboardLocalCounts.shape),

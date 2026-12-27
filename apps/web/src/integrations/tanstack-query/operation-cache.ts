@@ -226,116 +226,26 @@ function hasIntersection(
   return false;
 }
 
-/**
- * Memoized per-snapshot index of displayed `IMG-` shortcodes in loaded query
- * data. TanStack Query replaces `query.state.data` by reference on every fetch,
- * so each loaded snapshot is scanned at most once across any burst of
- * `imagePicture` rings and collected automatically when evicted.
- */
+/** Stands in for a picture whose payload names no image, so any picture change may be it. */
+const UNNAMED_IMAGE = "unnamed-image";
+
+/** Loaded data is replaced on every fetch, so each snapshot is walked once. */
 const displayedImageCache = new WeakMap<object, ReadonlySet<string>>();
 
-const DIRECT_IMAGE_ARRAY_KEYS = [
-  "displayImages",
-  "displayFallbacks",
-  "images",
-  "itemImages",
-  "labelImages",
-  "ownPhotos",
-  "attachments",
-] as const;
-
-const DIRECT_IMAGE_ARRAY_KEY_SET = new Set<string>(DIRECT_IMAGE_ARRAY_KEYS);
-
-const SKIPPED_IMAGE_SCAN_KEYS = new Set<string>([
-  "fields",
-  "representations",
-  "provenance",
-  "evidence",
-  "analysisSummary",
-  "suggestionSnapshot",
-  "embeddedMetadata",
-  "filters",
-  "facets",
-  "sort",
-  "pagination",
-  "breadcrumb",
-  "machinery",
-  "actions",
-  "permissions",
-  "associations",
-  "sightings",
-]);
-
-function addImageFromEntry(entry: unknown, out: Set<string>) {
-  if (!entry || typeof entry !== "object") return;
-  if ("id" in entry) {
-    const code = canonicalImageShortcode(entry.id);
+function collectDisplayedImageIds(value: unknown, out: Set<string>) {
+  if (!value || typeof value !== "object") {
+    const code = canonicalImageShortcode(value);
     if (code) out.add(code);
-  }
-}
-
-function addImagesFromList(value: unknown, out: Set<string>) {
-  if (!Array.isArray(value)) return;
-  for (const entry of value) addImageFromEntry(entry, out);
-}
-
-function addImageFromCover(value: unknown, out: Set<string>) {
-  if (!value || typeof value !== "object") return;
-  if ("image" in value) addImageFromEntry(value.image, out);
-}
-
-function addImagesFromFields(fields: unknown, out: Set<string>) {
-  if (!fields || typeof fields !== "object") return;
-  const record = fields as Record<string, unknown>;
-  const displayImages = record.displayImages;
-  if (
-    displayImages &&
-    typeof displayImages === "object" &&
-    "value" in displayImages
-  )
-    addImagesFromList(displayImages.value, out);
-  const displayCover = record.displayCover;
-  if (
-    displayCover &&
-    typeof displayCover === "object" &&
-    "value" in displayCover
-  )
-    addImageFromCover(displayCover.value, out);
-}
-
-function collectDisplayedImageIds(
-  value: unknown,
-  out: Set<string>,
-  visited: Set<object>,
-  depth: number,
-) {
-  if (depth > 8 || !value || typeof value !== "object") return;
-  if (value instanceof Date || visited.has(value)) return;
-  visited.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value)
-      collectDisplayedImageIds(item, out, visited, depth + 1);
     return;
   }
-  const record = value as Record<string, unknown>;
-  const selfCode = canonicalImageShortcode(record.id);
-  if (selfCode) out.add(selfCode);
-  if ("displayCover" in record) addImageFromCover(record.displayCover, out);
-  for (const key of DIRECT_IMAGE_ARRAY_KEYS)
-    if (key in record) addImagesFromList(record[key], out);
-  if ("fields" in record) addImagesFromFields(record.fields, out);
-  for (const [key, child] of Object.entries(record)) {
-    if (
-      !child ||
-      typeof child !== "object" ||
-      child instanceof Date ||
-      SKIPPED_IMAGE_SCAN_KEYS.has(key) ||
-      key === "displayCover" ||
-      DIRECT_IMAGE_ARRAY_KEY_SET.has(key)
-    )
-      continue;
-    collectDisplayedImageIds(child, out, visited, depth + 1);
-  }
+  if (
+    "representations" in value &&
+    value.representations &&
+    !("id" in value && canonicalImageShortcode(value.id))
+  )
+    out.add(UNNAMED_IMAGE);
+  for (const child of Object.values(value))
+    collectDisplayedImageIds(child, out);
 }
 
 function displayedImageIds(data: unknown): ReadonlySet<string> {
@@ -343,7 +253,7 @@ function displayedImageIds(data: unknown): ReadonlySet<string> {
   const cached = displayedImageCache.get(data);
   if (cached) return cached;
   const ids = new Set<string>();
-  collectDisplayedImageIds(data, ids, new Set(), 0);
+  collectDisplayedImageIds(data, ids);
   displayedImageCache.set(data, ids);
   return ids;
 }
@@ -462,7 +372,8 @@ function matchesImagePicture(
   if (ids === null) return true;
   if (query.state.data === undefined)
     return query.state.fetchStatus === "fetching";
-  return hasIntersection(displayedImageIds(query.state.data), ids);
+  const shown = displayedImageIds(query.state.data);
+  return shown.has(UNNAMED_IMAGE) || hasIntersection(shown, ids);
 }
 
 /**

@@ -327,6 +327,24 @@ describe("database notification Durable Object", () => {
     expect(await dirty()).toBe(0);
   });
 
+  it("dirties the snapshots that read image work, but not dashboard counts", async () => {
+    const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const stale = new Date(Date.now() - 120_000).toISOString();
+    const keys = ["quality", "sources", "pulse:day", "dashboard-counts"];
+    for (const key of keys)
+      await port.writeObservabilitySnapshot(key, 1, "{}", stale);
+    await port.publishChanges({
+      imageJob: ["IPR-A3F2"],
+      imageStatus: ["IMG-A3F2"],
+    });
+    const dirty = await Promise.all(
+      keys.map(
+        async (key) => (await port.readObservabilitySnapshot(key))?.dirty,
+      ),
+    );
+    expect(dirty).toEqual([1, 1, 1, 0]);
+  });
+
   it("defers, never drops, quality and count marks written inside the cooldown", async () => {
     const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     const dirtyOf = async (key: string) =>
