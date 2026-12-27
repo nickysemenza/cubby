@@ -5,14 +5,13 @@ import {
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, eq, inArray, isNull, ne, or, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
@@ -44,7 +43,7 @@ import { orderMemoryKey } from "../repo/order-memory";
 import {
   memberOwnsPurchase,
   ownedByReceipt,
-  purchaseWindow,
+  targetPurchase,
 } from "../repo/purchase-scope";
 import type { RepairAsk } from "../repo/repair-ask";
 import { askMember } from "../repo/repair-question";
@@ -165,42 +164,6 @@ export const enterToWrite = <T>(
 type RepairInput = NonNullable<
   Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
 >["input"];
-
-/**
- * The one Purchase this Run may change under that shortcode, or null. A
- * Vendor Account Run reaches each Purchase of that account in its window,
- * and only for a write that says so.
- */
-function targetPurchase(
-  input: RepairInput,
-  purchaseShortcode: string,
-  ofAccount: boolean,
-): SQL | null {
-  if (input.targetKind === "product") return null;
-  if (input.targetKind === "saved_page") {
-    const own = input.targets.find(
-      (target) => target.purchaseShortcode === purchaseShortcode,
-    );
-    return own
-      ? eq(purchase.id, parseEntityId("purchase", own.purchaseId))
-      : null;
-  }
-  if (input.targetKind === "vendor_account")
-    return ofAccount
-      ? and(
-          eq(purchase.shortcode, purchaseShortcode),
-          eq(
-            purchase.vendorAccountId,
-            parseEntityId("vendorAccount", input.vendorAccountId),
-          ),
-          eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
-          purchaseWindow(input.reconciliation),
-        )!
-      : null;
-  return input.purchaseShortcode === purchaseShortcode
-    ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
-    : null;
-}
 
 /** The one write a saved page can prove. Everything else needs a page the Run
  * would have to open. */

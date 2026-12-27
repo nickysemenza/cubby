@@ -529,6 +529,8 @@ describe("the day an order was placed", () => {
 
   it.each([
     "Shipped March 6, 2026",
+    "Shipped 1 item on March 6, 2026",
+    "Charged March 6, 2026",
     "Shipped\nMarch 6, 2026",
     "Order shipped on 2026-03-06",
     "Order placed March 2, 2026\nDelivered March 6, 2026",

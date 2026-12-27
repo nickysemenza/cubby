@@ -1,3 +1,4 @@
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -8,11 +9,15 @@ import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, run } from "~/server/db/schema";
+import {
+  decisionCurrentState,
+  purchase as purchases,
+  run,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
-import { currentRepairTarget } from "./purchase-scope";
+import { currentRepairTarget, targetPurchase } from "./purchase-scope";
 import {
   markShared,
   readRepairAsks,
@@ -47,16 +52,30 @@ export async function leaveAsIs(
 
 /** Whether an answer can still be written from the page of the Run that asked.
  * The Run may be over. */
-const isAnswerable = async (tx: Database, { runId }: RepairAsk) =>
-  (await repositoryQueries(tx).$count(
-    run,
-    and(
-      eq(run.id, parseEntityId("run", runId)),
-      notDeleted(run),
-      isNull(run.retiredAt),
-      currentRepairTarget(),
-    ),
-  )) > 0;
+async function isAnswerable(
+  tx: Database,
+  { runId, purchaseShortcode }: RepairAsk,
+) {
+  const q = repositoryQueries(tx);
+  const [prior] = await q
+    .select({ input: run.input })
+    .from(run)
+    .where(
+      and(
+        eq(run.id, parseEntityId("run", runId)),
+        notDeleted(run),
+        isNull(run.retiredAt),
+        currentRepairTarget(),
+      ),
+    );
+  const input = purchaseRepairRunInput.safeParse(prior?.input);
+  if (!input.success) return false;
+  const scope = targetPurchase(input.data, purchaseShortcode, true);
+  return (
+    !!scope &&
+    (await q.$count(purchases, and(scope, notDeleted(purchases)))) > 0
+  );
+}
 
 /**
  * Ask the purchase's member about one item or order. It joins the one open

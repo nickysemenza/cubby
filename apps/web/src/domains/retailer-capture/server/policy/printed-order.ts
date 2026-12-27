@@ -406,7 +406,7 @@ export function provenCard(
 /** Words just before a date that make it the order's day, or another day. */
 const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
-  /\b(?:deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
+  /\b(?:charged\b|deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
 
 /** The page's order markup, empty when it has none. */
 function documents(summary: string | undefined): unknown[] {
@@ -970,7 +970,9 @@ export function claimedDayIsInferred(
       const label =
         plain
           .slice(Math.max(0, match.index - 40), match.index)
-          .split(/\d/u)
+          .split(FULL_DATE)
+          .at(-1)!
+          .split(MONTH_DAY)
           .at(-1)!
           .split("\n")
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??

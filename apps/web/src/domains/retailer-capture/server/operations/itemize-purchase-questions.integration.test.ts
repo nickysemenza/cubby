@@ -30,6 +30,7 @@ import {
   product,
   purchase,
   run,
+  vendorAccount,
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
@@ -138,12 +139,53 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         q().update(run).set({ status: "completed" }).where(eq(run.id, id));
       /** Two items a Run could not decide: a mug whose listing one Product
        * has, and a tray that shares a Product's name. */
-      async function unsure() {
+      async function unsure(accountRun = false) {
         const item = await itemized(["Pine mug", "Oak tray"], {
           page: orderPage("Pine mug 8 oz\nPine mug 16 oz\nOak tray", {
             links: goods.links,
           }),
         });
+        if (accountRun) {
+          const { home, target } = item;
+          await q()
+            .insert(browserOrderLocator)
+            .values({
+              ledgerPartyId: home.party.id,
+              vendorId: home.vendor.id,
+              purchaseId: target.id,
+              orderKey: `order:${ORDER}`,
+              orderId: ORDER,
+              detailUrl: `https://${HOST}/orders/1001`,
+              verifiedAt: new Date(),
+            });
+          const [old] = await q()
+            .select()
+            .from(vendorAccount)
+            .where(eq(vendorAccount.vendorId, home.vendor.id));
+          await q()
+            .update(run)
+            .set({
+              input: {
+                kind: "purchase_repair",
+                targetKind: "vendor_account",
+                mode: "repair",
+                vendorAccountId: old!.id,
+                vendorAccountShortcode: parseShortcodeFor(
+                  "vendorAccount",
+                  old!.shortcode,
+                ),
+                vendorId: home.vendor.id,
+                vendorName: home.vendor.name,
+                initialUrl: null,
+                allowedOrigins: [HOST],
+              },
+            })
+            .where(eq(run.id, item.run.id));
+          await q()
+            .update(purchase)
+            .set({ vendorAccountId: old!.id })
+            .where(eq(purchase.id, target.id));
+        }
         const listedMug = await stocked(item.home, "Blue mug", {
           seen: LISTING,
         });
@@ -357,6 +399,27 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         }
         expect(await linkOf(mug)).toBeNull();
         expect(await linkOf(tray)).toBeNull();
+      });
+
+      it("refreshes the question when the purchase leaves the first account", async () => {
+        const item = await unsure(true);
+        const { home, target, asked, tray, namesake } = item;
+        await over(item);
+        await q()
+          .update(purchase)
+          .set({ vendorAccountId: null, purchaserOverrideId: home.party.id })
+          .where(eq(purchase.id, target.id));
+        const later = await repairRun(home, target, {
+          page: orderPage("Pine mug 8 oz\nPine mug 16 oz\nOak tray", {
+            links: goods.links,
+          }),
+        });
+        await later.link(asked);
+        const [question] = await questions(home);
+        await answer(home, question!.id, [
+          choiceOf(question, "Oak tray", "Use Oak tray"),
+        ]);
+        expect(await linkOf(tray)).toBe(namesake);
       });
 
       it("asks from the later Run when the first one is gone", async () => {
