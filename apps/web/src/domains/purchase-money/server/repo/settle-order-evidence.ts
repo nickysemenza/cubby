@@ -4,6 +4,7 @@ import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { ITEMIZATION_UNDONE } from "~/domains/purchase-money/server/repo/itemization-undo";
+import { recordExplicitLumpReplacement } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   BROWSER_REVIEW_HOLD,
   CANCELLED_ORDER_WITHOUT_PURCHASE,
@@ -242,6 +243,7 @@ export async function settleOrderEvidence(
           askedPurchaseId:
             orders.length === 1 ? options?.askedPurchaseId : undefined,
           distinctFrom: options?.distinctFrom?.get(order.id),
+          recordLumpReplacement: recordExplicitLumpReplacement,
         },
       );
       if (

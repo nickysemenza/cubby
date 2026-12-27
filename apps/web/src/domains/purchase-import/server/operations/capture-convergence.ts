@@ -139,7 +139,7 @@ function classifyConvergenceRow(
     status = "pending_reconcile";
   } else if (isCancelledZeroNet) {
     status = "cancelled_zero_net";
-  } else if (isSettled) {
+  } else if (itemized && isSettled) {
     status = "converged_settled";
   } else {
     status = "materialized_unsettled";
@@ -408,7 +408,7 @@ export async function readCaptureConvergenceReceipt(
       cancelledZeroNetCount++;
     } else {
       settledCount++;
-      if (!classified.itemized || classified.item.openGapCount > 0)
+      if (classified.item.openGapCount > 0)
         unresolvedExternalKeys.push(classified.key);
     }
     if (input.includeItems) items.push(classified.item);
