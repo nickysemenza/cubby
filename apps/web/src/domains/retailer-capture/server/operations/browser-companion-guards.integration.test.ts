@@ -3009,6 +3009,7 @@ describe("Browser Companion guards", () => {
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
+          trigger: "passive",
           orderId: "SYN-7101",
           pageUrl,
           title: "Order SYN-7101",

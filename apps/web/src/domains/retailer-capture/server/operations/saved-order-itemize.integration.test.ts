@@ -394,9 +394,7 @@ describe("itemizing a saved order page that names no purchase", () => {
 
       const { itemize, finish } = await saved(home);
       const { row, receiptRef } = await appliedTo(await itemize());
-      expect(before.purchases.map((entry) => entry.id)).toEqual(
-        isKnown ? [row.id] : [],
-      );
+      expect(known?.id ?? null).toBe(isKnown ? row.id : null);
       expect(row).toMatchObject({ orderId: ORDER, statedTotal: 2000n });
       expect(await itemNames(row.id)).toEqual(ITEMS);
       const joined = [
@@ -417,9 +415,11 @@ describe("itemizing a saved order page that names no purchase", () => {
       expect((await stateOf(row.id)).expenses).toEqual([]);
       const undone = await money();
       expect(undone.allocations).toEqual(before.allocations);
-      expect(
-        undone.purchases.filter((entry) => entry.id === known?.id),
-      ).toEqual(before.purchases);
+      const removed = expect.objectContaining({
+        id: row.id,
+        deletedAt: expect.any(String),
+      });
+      expect(undone.purchases).toEqual(isKnown ? before.purchases : [removed]);
       expect(await charges()).toEqual(bank);
 
       // Free or not, the charge never books the undone order by itself.

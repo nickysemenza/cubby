@@ -205,7 +205,9 @@ export function bookingCaptureHandlers(
         ...out,
         stage:
           found?.kind === "enrich" ? "updated" : states.get(booked!.id)!.stage,
-        deduped: found?.kind === "repeated",
+        deduped:
+          found?.kind === "repeated" ||
+          (result.status === "applied" && result.replayed),
         entity: { kind: "purchase", shortcode, title: null },
         reviewReasons: [],
         ...(enriched?.type === "fulfilled" && {
