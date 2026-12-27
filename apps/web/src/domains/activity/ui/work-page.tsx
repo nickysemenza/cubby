@@ -442,13 +442,26 @@ function NeedsYouInbox({
     inboxRef,
     headingRef: decisionHeadingRef,
   });
+  const primaryActionFor = (item: NeedsYouQuestionWire) => {
+    const inline = inlineActions(item);
+    const suggestedId = item.aiSuggestion?.actionId;
+    if (suggestedId) {
+      return inline.find((action) => action.id === suggestedId);
+    }
+    return item.unrankedActions ? undefined : inline[0];
+  };
+  const approveDisabled = Boolean(
+    current &&
+    !current.clusterKey.startsWith("nutrition-repair:") &&
+    !primaryActionFor(current),
+  );
   const approve = () => {
     if (needs.isPlaceholderData || !current || decision.pendingKey) return;
     if (current.clusterKey.startsWith("nutrition-repair:")) {
       repairApproveRef.current?.();
       return;
     }
-    const action = inlineActions(current)[0];
+    const action = primaryActionFor(current);
     if (action) decision.apply(current, action);
   };
   const openRecord = () =>
@@ -471,6 +484,7 @@ function NeedsYouInbox({
     (event) => {
       const key = event.key.toLowerCase();
       if (key === "a") {
+        if (approveDisabled) return false;
         if (event.repeat) return true;
         approve();
       } else if (key === "s") skip();
@@ -536,7 +550,7 @@ function NeedsYouInbox({
     <section
       ref={inboxRef}
       aria-labelledby="work-needs-you"
-      aria-keyshortcuts="J K A S E"
+      aria-keyshortcuts={approveDisabled ? "J K S E" : "J K A S E"}
       className={cn(
         "grid min-w-0 grid-cols-1 items-start gap-3",
         !compact &&
@@ -783,28 +797,39 @@ function DecisionSheet({
   const others = item.clusterCount - 1;
   const many = item.clusterCount > 1;
   const canCompareTable = sameCompareEntity(item) !== null;
+  const suggestedId = item.aiSuggestion?.actionId;
+  const primaryActionId = repair
+    ? undefined
+    : suggestedId
+      ? actions.find((action) => action.id === suggestedId)?.id
+      : item.unrankedActions
+        ? undefined
+        : actions[0]?.id;
   const renderFooterButtons = (repairSaving = false) => (
     <>
-      {actions.map((action, index) => (
-        <Button
-          key={action.id}
-          size="sm"
-          variant={!repair && index === 0 ? "default" : "outline"}
-          disabled={pending || repairSaving}
-          aria-keyshortcuts={onSkip && !repair && index === 0 ? "A" : undefined}
-          data-suggested={
-            action.id === item.aiSuggestion?.actionId ? "true" : undefined
-          }
-          onClick={() => decision.apply(item, action)}
-        >
-          {onSkip && !repair && index === 0 ? (
-            <Kbd className="bg-primary-foreground/20 text-primary-foreground">
-              A
-            </Kbd>
-          ) : null}
-          {pending && index === 0 ? "Applying…" : action.label}
-        </Button>
-      ))}
+      {actions.map((action, index) => {
+        const isPrimary = primaryActionId === action.id;
+        return (
+          <Button
+            key={action.id}
+            size="sm"
+            variant={isPrimary ? "default" : "outline"}
+            disabled={pending || repairSaving}
+            aria-keyshortcuts={onSkip && isPrimary ? "A" : undefined}
+            data-suggested={
+              action.id === item.aiSuggestion?.actionId ? "true" : undefined
+            }
+            onClick={() => decision.apply(item, action)}
+          >
+            {onSkip && isPrimary ? (
+              <Kbd className="bg-primary-foreground/20 text-primary-foreground">
+                A
+              </Kbd>
+            ) : null}
+            {pending && index === 0 ? "Applying…" : action.label}
+          </Button>
+        );
+      })}
       {(actions.length === 0 && !parts.length) || many ? (
         <Link
           to="/work"

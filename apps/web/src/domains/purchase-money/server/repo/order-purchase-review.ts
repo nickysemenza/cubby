@@ -66,6 +66,7 @@ import {
   acceptedOrdersForEmailSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
+import { hasCorroboratedUnnumberedOrderPurchase } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { purchaseForOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import {
   canonicalOrderId,
@@ -1642,6 +1643,14 @@ export async function bookUnconfirmedOrder(
     partyId: input.ledgerPartyId,
   });
   if (owner.kind !== "new") return null;
+  if (
+    await hasCorroboratedUnnumberedOrderPurchase(tx, {
+      vendorId: input.vendorId,
+      orderKey: input.orderKey,
+      ledgerPartyId: input.ledgerPartyId,
+    })
+  )
+    return null;
   // includes-deleted: the deleted Purchase is the decision to respect.
   const [removed] = await tx
     .select({ id: purchase.id })

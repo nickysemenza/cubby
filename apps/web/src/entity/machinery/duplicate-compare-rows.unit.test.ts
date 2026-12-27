@@ -264,7 +264,7 @@ describe("buildPurchaseCompareRows", () => {
       note: "1d earlier",
     });
 
-    // Split transaction formats allocated slice "$1,500 of $3,000".
+    // Split transaction formats allocated slice "$1,500 of $3,000" and surfaces distinct raw description.
     const txRow = rows.find((row) => row.id === "transactions");
     expect(txRow?.differs).toBe(true);
     expect(txRow?.cells[0]).toEqual({
@@ -277,6 +277,7 @@ describe("buildPurchaseCompareRows", () => {
           id: "FTX-AAA1",
           label: "Synthetic Property Co",
           trailing: "$1,500 of $3,000",
+          detail: "SYNTHETIC PROPERTY",
         },
       ],
     });
@@ -367,6 +368,126 @@ describe("buildPurchaseCompareRows", () => {
     expect(exactRows.find((row) => row.id === "transactions")?.differs).toBe(
       true,
     );
+  });
+
+  it("includes Account, Emails, Shipments, and transaction date/raw description details for purchases", () => {
+    const order = {
+      ...makePurchase({
+        id: "PUR-AAA1",
+        date: "2026-05-10",
+        orderId: "SYNTH-9001",
+        expenseTotal: 0,
+        expenseCount: 0,
+      }),
+      emails: [{ id: "EML-AAA1", name: "Order received" }],
+      shipments: [{ id: "SHIP-AAA1", name: "Carrier · 12345" }],
+    } as unknown as PurchaseCompareRecord;
+    const charge = {
+      ...makePurchase({
+        id: "PUR-AAA2",
+        date: "2026-05-12",
+        orderId: null,
+        expenseTotal: 31.4,
+        expenseCount: 1,
+      }),
+      emails: [{ id: "EML-BBB2", name: "Package dispatched" }],
+      shipments: [{ id: "SHIP-BBB2", name: "Carrier · 67890" }],
+    } as unknown as PurchaseCompareRecord;
+
+    const rows = buildPurchaseCompareRows([order, charge], {
+      loaded: true,
+      expensesTruncated: false,
+      transactionsTruncated: false,
+      expensesByPurchaseId: new Map(),
+      transactionsByPurchaseId: new Map([
+        [
+          "PUR-AAA2",
+          [
+            {
+              id: "FTX-BBB2",
+              accountId: "FAC-AAA1",
+              accountName: "Synthetic Card ····4242",
+              amount: 31.4,
+              transactionDate: "2026-05-11",
+              postedDate: "2026-05-12",
+              rawDescription: "SYNTHETIC STORE #5501",
+              allocations: [{ purchaseId: "PUR-AAA2", amount: 31.4 }],
+              fields: { merchant: envelope("Synthetic Store") },
+            } as unknown as FinancialTransactionCompareRecord,
+          ],
+        ],
+      ]),
+    });
+
+    expect(rows.find((row) => row.id === "account")?.cells[1]).toEqual({
+      kind: "ref",
+      entity: "financialAccount",
+      id: "FAC-AAA1",
+      label: "Synthetic Card ····4242",
+      note: undefined,
+    });
+    expect(rows.find((row) => row.id === "emails")?.cells).toEqual([
+      {
+        kind: "list",
+        items: [
+          {
+            kind: "ref",
+            entity: "email",
+            id: "EML-AAA1",
+            label: "Order received",
+          },
+        ],
+      },
+      {
+        kind: "list",
+        items: [
+          {
+            kind: "ref",
+            entity: "email",
+            id: "EML-BBB2",
+            label: "Package dispatched",
+          },
+        ],
+      },
+    ]);
+    expect(rows.find((row) => row.id === "shipments")?.cells).toEqual([
+      {
+        kind: "list",
+        items: [
+          {
+            kind: "ref",
+            entity: "shipment",
+            id: "SHIP-AAA1",
+            label: "Carrier · 12345",
+          },
+        ],
+      },
+      {
+        kind: "list",
+        items: [
+          {
+            kind: "ref",
+            entity: "shipment",
+            id: "SHIP-BBB2",
+            label: "Carrier · 67890",
+          },
+        ],
+      },
+    ]);
+    expect(rows.find((row) => row.id === "transactions")?.cells[1]).toEqual({
+      kind: "list",
+      truncated: false,
+      items: [
+        {
+          kind: "ref",
+          entity: "financialTransaction",
+          id: "FTX-BBB2",
+          label: "Synthetic Store",
+          trailing: "$31.40",
+          detail: "2026-05-11 · SYNTHETIC STORE #5501",
+        },
+      ],
+    });
   });
 });
 
@@ -460,5 +581,60 @@ describe("buildProductCompareRows and buildVendorCompareRows", () => {
       vendor("VEN-AAA2", ["ns co", "Northstar"]),
     ]);
     expect(vendorRows.every((row) => !row.differs)).toBe(true);
+  });
+
+  it("preserves truncation indicator on a single account when linked transactions were truncated", () => {
+    const left = makePurchase({ id: "PUR-AAA1" });
+    const right = makePurchase({ id: "PUR-AAA2" });
+    const linked: PurchaseLinkedEvidence = {
+      loaded: true,
+      expensesTruncated: false,
+      transactionsTruncated: true,
+      expensesByPurchaseId: new Map(),
+      transactionsByPurchaseId: new Map([
+        [
+          "PUR-AAA1",
+          [
+            {
+              id: "FTX-AAA1",
+              amount: 25,
+              accountId: "FAC-AAA1",
+              accountName: "Synthetic Checking",
+              allocations: [{ purchaseId: "PUR-AAA1", amount: 25 }],
+              fields: { merchant: envelope("Synthetic Shop") },
+            } as unknown as FinancialTransactionCompareRecord,
+          ],
+        ],
+        [
+          "PUR-AAA2",
+          [
+            {
+              id: "FTX-AAA2",
+              amount: 25,
+              accountId: "FAC-AAA1",
+              accountName: "Synthetic Checking",
+              allocations: [{ purchaseId: "PUR-AAA2", amount: 25 }],
+              fields: { merchant: envelope("Synthetic Shop") },
+            } as unknown as FinancialTransactionCompareRecord,
+          ],
+        ],
+      ]),
+    };
+
+    const rows = buildPurchaseCompareRows([left, right], linked);
+    const accountRow = rows.find((row) => row.id === "account");
+    expect(accountRow?.differs).toBe(true);
+    expect(accountRow?.cells[0]).toEqual({
+      kind: "list",
+      truncated: true,
+      items: [
+        {
+          kind: "ref",
+          entity: "financialAccount",
+          id: "FAC-AAA1",
+          label: "Synthetic Checking",
+        },
+      ],
+    });
   });
 });

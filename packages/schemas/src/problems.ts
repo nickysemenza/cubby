@@ -534,6 +534,7 @@ export const rawProblemDetectors = {
                 "same_vendor",
                 "compact_name_collision",
                 "cross_vendor",
+                "order_corroborated",
                 "exact_amount",
                 "amount_delta",
                 "multi_lump_subset",

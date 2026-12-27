@@ -799,4 +799,76 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     expect(reversed).toEqual(baseline);
     expect(rotated).toEqual(baseline);
   });
+
+  it("requires a credible signal for empty orders and ranks corroborated charges first", () => {
+    const emptyOrderBase = {
+      id: "00000000-0000-4000-8000-000000000101",
+      shortcode: "PUR-AA22",
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorShortcode: "VEN-AA22",
+      vendorName: "Synthetic Store",
+      vendorAliases: [],
+      date: "2026-05-10",
+      effectivePurchaserId: "20000000-0000-4000-8000-000000000001",
+      orderTotalMinor: 0,
+      settledMinor: 0,
+      orderId: "SYNTH-9001",
+    };
+    const lumpA = makeLump(1, {
+      id: "00000000-0000-4000-8000-000000000201",
+      shortcode: "PUR-BB23",
+      date: "2026-05-12",
+      bankTotalMinor: 3140,
+    });
+    const lumpB = makeLump(2, {
+      id: "00000000-0000-4000-8000-000000000202",
+      shortcode: "PUR-BB24",
+      date: "2026-05-19",
+      bankTotalMinor: 1950,
+    });
+
+    // No mail total and no corroboration -> stay silent.
+    const silent = buildGroupedDuplicateSettlementCandidates({
+      orders: [
+        {
+          ...emptyOrderBase,
+          empty: {
+            mailedTotalMinor: null,
+            mayTake: () => true,
+            orderOn: () => null,
+            isCorroborated: () => false,
+            corroboratedPurchaseIds: [],
+          },
+        },
+      ],
+      bankLumps: [lumpA, lumpB],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(silent).toEqual([]);
+
+    // Corroborated lumpA ($31.40) is offered even when mail total differs ($31.75); uncorroborated lumpB ($19.50) is excluded.
+    const [withCorroboration] = buildGroupedDuplicateSettlementCandidates({
+      orders: [
+        {
+          ...emptyOrderBase,
+          empty: {
+            mailedTotalMinor: 3175,
+            mayTake: () => true,
+            orderOn: () => null,
+            isCorroborated: (lump) => lump.id === lumpA.id,
+            corroboratedPurchaseIds: [lumpA.id],
+          },
+        },
+      ],
+      bankLumps: [lumpA, lumpB],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(withCorroboration?.item.candidates).toHaveLength(1);
+    expect(withCorroboration?.item.candidates[0]).toMatchObject({
+      candidateKey: "PUR-BB23",
+      bankTotalMinor: 3140,
+      signedDeltaMinor: 0,
+      evidenceReasons: ["same_vendor", "order_corroborated"],
+    });
+  });
 });

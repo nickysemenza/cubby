@@ -98,8 +98,9 @@ export type DuplicateSettlementOrderInput = {
   effectivePurchaserId: string | null;
   orderTotalMinor: number;
   settledMinor: number;
-  /** Set when the order has a number but no total, line or payment yet. Any
-   * charge may be the one that pays it. */
+  /** Set when the order has a number but no total, line or payment yet. Requires
+   * a credible signal (exact mail total, statement order reference, or
+   * order-key corroboration from linked mail/shipment). */
   empty?: {
     /** The one total its mails give, if they do. */
     mailedTotalMinor: number | null;
@@ -107,6 +108,10 @@ export type DuplicateSettlementOrderInput = {
     mayTake: (lump: DuplicateSettlementBankLumpInput) => boolean;
     /** Whose order a charge's bank texts name, if one. */
     orderOn: (texts: readonly (string | null)[]) => "this" | "another" | null;
+    /** True when the donor lump already holds verified linked mail or shipment identity for this order. */
+    isCorroborated?: (lump: DuplicateSettlementBankLumpInput) => boolean;
+    /** Sorted donor Purchase IDs corroborated for this order (included in reviewDigest). */
+    corroboratedPurchaseIds?: readonly string[];
   };
   lifecycleDisposition?: string;
   statedTotalMinor?: number | null;
@@ -441,6 +446,7 @@ function buildCandidate(
   order: DuplicateSettlementOrderInput,
   remainingCapacityMinor: number,
   lumps: readonly EligibleLump[],
+  options?: { orderCorroborated?: boolean },
 ): { candidate: Candidate; orderedLumps: EligibleLump[] } {
   const orderedLumps = lumps.toSorted(
     (a, b) =>
@@ -470,6 +476,7 @@ function buildCandidate(
   const isPartiallySettled = order.settledMinor > 0;
 
   const evidenceReasons: EvidenceReason[] = [vendorRelation];
+  if (options?.orderCorroborated) evidenceReasons.push("order_corroborated");
   if (signedDeltaMinor !== 0) evidenceReasons.push("amount_delta");
   else if (!order.empty || order.empty.mailedTotalMinor === bankTotalMinor)
     evidenceReasons.push("exact_amount");
@@ -765,7 +772,7 @@ function searchPoolSubsets(
   return subsetSearchOverflow;
 }
 
-function summarizeAmbiguityAndActions(
+export function summarizeAmbiguityAndActions(
   shownCandidates: readonly Candidate[],
   competingCandidateCount: number,
   subsetSearchOverflow: boolean,
@@ -902,6 +909,8 @@ export function buildGroupedDuplicateSettlementCandidates(
     )
       continue;
     const isNamed = (lump: EligibleLump) => orderOnLump(order, lump) === "this";
+    const isCorroborated = (lump: EligibleLump) =>
+      order.empty?.isCorroborated?.(lump) ?? false;
 
     const preparedOrder = prepareOrder(order);
     const eligibleLumps = collectEligibleLumpsForOrder(
@@ -922,14 +931,31 @@ export function buildGroupedDuplicateSettlementCandidates(
     const overflowLumpById = new Map<string, EligibleLump>();
 
     for (const lump of eligibleLumps) {
-      // An empty order may take any amount, unless its mail gives the total.
-      const expected = !order.empty
-        ? remainingCapacityMinor
-        : isNamed(lump)
+      if (order.empty) {
+        const named = isNamed(lump);
+        const corroborated = isCorroborated(lump);
+        const orderCorroborated = named || corroborated;
+        // Require a credible signal: statement reference, linked-mail/shipment
+        // corroboration, or exact printed mail total. Never ask from vendor +
+        // date proximity alone.
+        if (!orderCorroborated && order.empty.mailedTotalMinor === null) {
+          continue;
+        }
+        const expected = orderCorroborated
           ? lump.bankTotalMinor
-          : (order.empty.mailedTotalMinor ?? lump.bankTotalMinor);
+          : order.empty.mailedTotalMinor!;
+        if (lump.bankTotalMinor === expected) {
+          const built = buildCandidate(order, expected, [lump], {
+            orderCorroborated,
+          });
+          candidateMap.set(built.candidate.candidateKey, built);
+          lumpUuidsByShortcode.set(lump.shortcode, lump.id);
+        }
+        continue;
+      }
+      const expected = remainingCapacityMinor;
       const tolerance =
-        order.empty || lump.exactOnly || lump.vendorRelation === "cross_vendor"
+        lump.exactOnly || lump.vendorRelation === "cross_vendor"
           ? 0
           : sameVendorToleranceMinor(expected);
       if (Math.abs(lump.bankTotalMinor - expected) <= tolerance) {
@@ -956,6 +982,8 @@ export function buildGroupedDuplicateSettlementCandidates(
       (a, b) =>
         Number(b.orderedLumps.some(isNamed)) -
           Number(a.orderedLumps.some(isNamed)) ||
+        Number(b.orderedLumps.some(isCorroborated)) -
+          Number(a.orderedLumps.some(isCorroborated)) ||
         compareCandidates(a.candidate, b.candidate),
     );
     const competingCandidateCount = sortedBuilt.length;
@@ -1007,6 +1035,13 @@ export function buildGroupedDuplicateSettlementCandidates(
         date: order.date,
         ...totals,
         settledMinor: order.settledMinor,
+        ...(order.empty?.corroboratedPurchaseIds?.length
+          ? {
+              corroboratedPurchaseIds: [
+                ...order.empty.corroboratedPurchaseIds,
+              ].toSorted(),
+            }
+          : {}),
         expenses: [...(order.expenses ?? [])].toSorted((a, b) =>
           a.id.localeCompare(b.id),
         ),

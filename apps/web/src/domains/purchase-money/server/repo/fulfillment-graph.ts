@@ -80,6 +80,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 export { purchaseOwnerMatchesPartySql, type PurchaseOwnerMatchMode };
@@ -891,7 +892,7 @@ async function resolveCarrierOnlyPurchase(
 }
 
 /** Carrier alerts and tracking mirrors describe the parcel without establishing a buyer. */
-export async function shipmentPurchaseSources(
+async function shipmentPurchaseSources(
   db: RepositoryQueryInput,
   shipmentRow: { id: ShipmentId; trackingNumber: string | null },
 ) {
@@ -1590,4 +1591,66 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
     nextAfter:
       rows.rows.length === limit ? emailIds[emailIds.length - 1]! : null,
   };
+}
+
+// Ownership is checked on the Purchase's effective owner (purchaserOverrideId
+// falling back to purchasing VendorAccount), never inferred from who paid.
+export async function purchaseSourceOwner(db: Database, id: PurchaseId) {
+  const [row] = await repositoryQueries(db)
+    .select({
+      purchaserOverrideId: purchase.purchaserOverrideId,
+      accountPartyId: vendorAccount.ledgerPartyId,
+    })
+    .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(and(eq(purchase.id, id), notDeleted(purchase)))
+    .for("share", { of: purchase });
+  return row;
+}
+
+export async function assertPurchaseSourceOwner(
+  db: Database,
+  id: PurchaseId | null,
+  ownerId: string | null,
+) {
+  if (!id || !ownerId) return;
+  const row = await purchaseSourceOwner(db, id);
+  if (!row)
+    return constraintViolation("The Shipment's Purchase is no longer live.");
+  if (
+    !purchaseOwnerMatchesParty({
+      purchaserOverrideId: row.purchaserOverrideId,
+      accountPartyId: row.accountPartyId,
+      partyId: ownerId,
+    })
+  )
+    constraintViolation(
+      "The shipment Email and Purchase belong to different members.",
+    );
+}
+
+/** Interactive decisions still respect merchant and checkout account ownership. */
+export async function assertMemberShipmentAssociation(
+  db: Database,
+  row: Pick<
+    typeof shipment.$inferSelect,
+    "id" | "trackingNumber" | "extraTrackingNumbers" | "purpose"
+  >,
+  purchaseId: PurchaseId | null,
+) {
+  if (!purchaseId) return;
+  for (const source of await shipmentPurchaseSources(db, row)) {
+    if (
+      source.carrierOnly &&
+      (row.purpose === "incoming" || row.purpose === "unknown")
+    )
+      continue;
+    await assertPurchaseSourceOwner(db, purchaseId, source.ownerId);
+  }
 }

@@ -88,7 +88,11 @@ export function RecordNeedsYouQuestion({
             key={action.id}
             size="xs"
             variant={
-              (suggestedId ? action.id === suggestedId : alert && index === 0)
+              (
+                suggestedId
+                  ? action.id === suggestedId
+                  : !item.unrankedActions && alert && index === 0
+              )
                 ? "default"
                 : "outline"
             }

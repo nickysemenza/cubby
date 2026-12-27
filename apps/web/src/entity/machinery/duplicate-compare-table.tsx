@@ -126,6 +126,11 @@ function CompareCell({ value }: { value: CompareCellValue }) {
                       {entry.trailing}
                     </span>
                   ) : null}
+                  {entry.detail ? (
+                    <span className="text-2xs break-words text-muted-foreground">
+                      {entry.detail}
+                    </span>
+                  ) : null}
                 </>
               ) : (
                 <span className="break-words">{entry.text}</span>
