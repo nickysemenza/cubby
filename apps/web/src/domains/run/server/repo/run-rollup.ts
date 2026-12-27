@@ -25,7 +25,10 @@ import {
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
 } from "~/domains/run/server/repo/work-attention";
-import { SHOP_RATE_LIMIT_LABEL } from "~/domains/run/shop-rate-limit-wait";
+import {
+  SHOP_RATE_LIMIT_LABEL,
+  SHOP_RATE_LIMIT_WAIT,
+} from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
 import {
   householdDateTime,
@@ -108,10 +111,16 @@ export function runStalledSql({
     QUIET_HOURS_END * 60,
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
+  const shopRetryPending = sql`CASE
+    WHEN ${outer(run.purpose)} = ${runPurpose.enum.shop_sync}
+      AND ${outer(run.failureCode)} = ${"rate_limited"}
+    THEN EXISTS (${shopRateLimitWaitSql(outer(run.id))})
+    ELSE false END`;
   const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
     AND (${automaticHadTime} OR NOT ${outer(run.routine)})
     AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
     AND NOT ${hasActiveNonStuckAsk}
+    AND NOT (${shopRetryPending})
     AND NOT (${outer(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff)}))`;
 
   return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND (${hasStuckAsk} OR ${staleRunning}))`;
@@ -172,7 +181,7 @@ export async function readRunRollups(
           total: null,
           perMinute: null,
           paceMinutes: 7 * 24 * 60,
-          errorClass: null,
+          errorClass: SHOP_RATE_LIMIT_WAIT,
           jobs: null,
         },
       };

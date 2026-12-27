@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
@@ -7,7 +7,7 @@ import { run, runStep } from "~/server/db/schema";
 
 import { ensureRun } from "./ensure-run";
 import { readRunHealthRows } from "./run-health";
-import { readRunRollups } from "./run-rollup";
+import { readRunRollups, runStalledSql } from "./run-rollup";
 
 const ctx = withTestDb();
 
@@ -38,6 +38,7 @@ it("surfaces a rate-limited Shop backfill's own retry ahead of its step timer", 
     failureCode: "rate_limited",
     progress: { attempt: 1, waitingUntil },
     heartbeatAt: new Date(now.getTime() - 60 * 60_000),
+    routine: false,
   } as const;
   const setRun = (values: Partial<typeof run.$inferInsert>) =>
     client
@@ -47,7 +48,15 @@ it("surfaces a rate-limited Shop backfill's own retry ahead of its step timer", 
   const healthWait = async () =>
     (await readRunHealthRows(ctx.db, id, now)).waitingOn;
   const rollup = async () => (await readRunRollups(ctx.db, [id], now))[0];
+  const matchesStalledFilter = async () =>
+    (
+      await client
+        .select({ id: run.id })
+        .from(run)
+        .where(and(eq(run.id, id), runStalledSql({ now, population: true })))
+    ).length > 0;
   await setRun({});
+  expect(await matchesStalledFilter()).toBe(false);
   expect(await healthWait()).toEqual({
     cause: "shop_rate_limited",
     until: waitingUntil,
@@ -55,8 +64,14 @@ it("surfaces a rate-limited Shop backfill's own retry ahead of its step timer", 
   });
   expect(await rollup()).toMatchObject({
     stalled: false,
-    waitingOn: { reason: "rate_limit", etaAt: waitingUntil },
+    waitingOn: {
+      reason: "rate_limit",
+      etaAt: waitingUntil,
+      errorClass: "shop_rate_limited",
+    },
   });
+  await setRun({ progress: { attempt: 1, waitingUntil: now.toISOString() } });
+  expect(await matchesStalledFilter()).toBe(true);
 
   for (const change of [
     { progress: { attempt: 1, waitingUntil: now.toISOString() } },
