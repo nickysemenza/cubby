@@ -371,7 +371,6 @@ export async function matchSavedOrder(
     const known = await readOrderMemory(tx, member, {
       vendorIds,
       orderId: order.orderId,
-      orderedAt: order.orderedAt,
       pageKey: identity.pageKey,
       urls: identity.urls,
     });

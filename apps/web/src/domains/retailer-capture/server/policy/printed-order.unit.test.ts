@@ -580,6 +580,8 @@ describe("the day an order was placed", () => {
     ["Order placed March 6, 2026\nShipped March 9, 2026", false],
     ["Shipped March 6, 2026\nOrder placed March 6, 2026", false],
     ["Purchase date\nMarch 6, 2026", false],
+    ["Shipping $5.00 | Order placed March 6, 2026", false],
+    ["Shipping $5.00 | Order placed March 6", true],
     ["March 6, 2026", false],
     ["Order placed March 6", true],
     ["Order placed March 6\nShipped March 6, 2026", true],

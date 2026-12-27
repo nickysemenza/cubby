@@ -270,7 +270,7 @@ function recordedMailOutcomes(
 }
 
 /** A member's outcome choice for this checksum, unless a later recorded outcome supersedes it. */
-function chosenMailOutcome(
+function currentMailJudgment(
   row: typeof email.$inferSelect,
   latestBySlot: ReadonlyMap<string, CurrentDecisionRow>,
   recorded: RecordedOutcome | undefined,
@@ -285,9 +285,12 @@ function chosenMailOutcome(
       recorded?.completedAt &&
       chosen.at < recorded.completedAt)
   )
-    return null;
+    return { chosen: null, judgment: recorded?.judgment };
   const parsed = mailImportOutcome.safeParse(chosen.value);
-  return parsed.success ? parsed.data : null;
+  return {
+    chosen: parsed.success ? parsed.data : null,
+    judgment: parsed.success ? parsed.data : recorded?.judgment,
+  };
 }
 
 /**
@@ -412,6 +415,7 @@ function importOutcomeKind(input: {
  * who acts next.
  */
 function emailOutcomeDetail(input: {
+  decision: ReturnType<typeof currentMailJudgment>;
   row: typeof email.$inferSelect;
   latestBySlot: ReadonlyMap<string, CurrentDecisionRow>;
   prediction: typeof emailClassificationObservation.$inferSelect | undefined;
@@ -426,10 +430,9 @@ function emailOutcomeDetail(input: {
   /** What an open review of this mail's own order asks. */
   openReview: string | null;
 }): EmailImportOutcomeDetail {
-  const { row, latestBySlot, prediction, holder, codeOf } = input;
+  const { row, prediction, holder, codeOf } = input;
   const recorded = input.recorded[0];
-  const chosen = chosenMailOutcome(row, latestBySlot, recorded);
-  const judgment = chosen ?? recorded?.judgment;
+  const { chosen, judgment } = input.decision;
   const recordedAt = recorded?.completedAt;
   const reclassifiedUnrelated =
     !chosen &&
@@ -1252,9 +1255,11 @@ async function reconcileEmailLocked(
   }
 
   const nextAttributedVendorId = originals[0]?.vendorId ?? null;
+  const { recorded, holder, codeOf } = await loadOutcomeContext(q, row);
+  const decision = currentMailJudgment(row, latestBySlot, recorded[0]);
   const parcelPurchaseIds = await parcelPurchasesOfEmail(
     db,
-    { ...row, vendorId: nextAttributedVendorId },
+    decision.judgment,
     shipmentPurchaseIds,
   );
   for (const purchaseId of parcelPurchaseIds) {
@@ -1409,9 +1414,9 @@ async function reconcileEmailLocked(
   await syncEmailNeedsYou(db, row, needsYouPlan);
 
   // 4. Compute outcome and relational projection / funnel fields.
-  const { recorded, holder, codeOf } = await loadOutcomeContext(q, row);
   const nextFunnelAccepted = links.some((l) => l.accepted);
   const outcomeDetail = emailOutcomeDetail({
+    decision,
     row,
     latestBySlot,
     prediction: predictions[0],

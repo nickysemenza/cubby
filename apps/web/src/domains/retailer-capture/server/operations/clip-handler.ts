@@ -84,9 +84,6 @@ export type ClipOrderMemory = {
   purchase: ClipPurchase | null;
   /** Several Purchases claim the order: nothing is guessed. */
   ambiguous: boolean;
-  held: boolean;
-  /** Held once, for what the Purchase itself answers. */
-  holdAnswered?: boolean;
   /** The receipt fingerprint last recorded for this order or page. */
   fingerprint: string | null;
 };
@@ -112,8 +109,6 @@ export type ClipPorts = {
   orderMemory(input: {
     vendorIds: readonly VendorId[];
     orderId: string | null;
-    /** The day the page prints, when known before reading it. */
-    orderedAt: string | null;
     pageKey: string;
     urls: readonly string[];
   }): Promise<ClipOrderMemory>;
@@ -757,7 +752,6 @@ const emptyMemory: ClipOrderMemory = {
   locatedOrderId: null,
   purchase: null,
   ambiguous: false,
-  held: false,
   fingerprint: null,
 };
 
@@ -768,16 +762,16 @@ const purchaseEntity = (shortcode: string, title: string | null = null) => ({
 });
 
 /** A page that adds nothing to what Cubby already has. */
-function dedupedRevisit(memory: ClipOrderMemory): ClipBody {
-  const held = memory.held || !memory.purchase;
+function dedupedRevisit(memory: ClipOrderMemory, held: boolean): ClipBody {
+  const isHeld = held || !memory.purchase;
   return {
-    stage: held
+    stage: isHeld
       ? "needs_review"
       : (memory.purchase?.state.stage ?? "needs_review"),
     entity: memory.purchase ? purchaseEntity(memory.purchase.shortcode) : null,
     preview: { summary: "Already in Cubby; nothing changed on this page." },
     attachedMedia: [],
-    reviewReasons: held ? ["existing_browser_hold"] : [],
+    reviewReasons: isHeld ? ["existing_browser_hold"] : [],
     deduped: true,
   };
 }
@@ -950,13 +944,10 @@ async function clipOrder(
       printed,
     );
   const pageKey = await orderPageKey(input);
-  // The day its own markup prints, known before anything reads the page.
-  const orderedAt = normalizeExtractedDate(printed?.orderedAt);
   const memory = vendor
     ? await ports.orderMemory({
         vendorIds: vendor.vendorIds,
         orderId: identity.orderId,
-        orderedAt,
         pageKey,
         urls: [input.orderLocatorUrl, input.pageUrl, input.canonicalUrl].filter(
           (url): url is string => !!url,
@@ -988,6 +979,8 @@ async function clipOrder(
     pageKey,
   );
   const isUnchanged = memory.fingerprint === fingerprint;
+  // The day its own markup prints, known before anything reads the page.
+  const orderedAt = normalizeExtractedDate(printed?.orderedAt);
   // A held receipt answers first, so it is never enriched, read or booked.
   const foundHold =
     vendor !== null &&
@@ -1001,12 +994,12 @@ async function clipOrder(
       ),
       reasons: printsRefund(input) ? [...cues, "refund_present"] : cues,
     }));
-  if (memory.held || foundHold)
+  if (foundHold)
     return isPassive && isUnchanged
-      ? dedupedRevisit({ ...memory, held: true })
+      ? dedupedRevisit(memory, true)
       : heldBody(["existing_browser_hold"], printed);
   if (isPassive && isUnchanged && memory.purchase)
-    return dedupedRevisit(memory);
+    return dedupedRevisit(memory, false);
 
   const isPicked = !isPassive && target !== null;
   if (isPicked && isEnrich && input.stagedMediaKeys?.length)

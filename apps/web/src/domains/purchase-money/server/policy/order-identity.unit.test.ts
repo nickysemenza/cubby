@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   explicitReceiptTarget,
+  namesOnlyOtherOrders,
   resolvePurchaseOwner,
   withoutStoreName,
 } from "./order-identity";
@@ -123,4 +124,10 @@ describe("an order number with the store's name before it", () => {
   it("takes no sign for the name of a store without letters", () => {
     expect(withoutStoreName("*-864213", "***")).toBe("*-864213");
   });
+});
+
+it("compares shipment suffixes before dropping a store prefix", () => {
+  const own = { store: "Store", numbers: ["STORE-12345"] };
+  expect(namesOnlyOtherOrders(["STORE-12345-2"], own)).toBe(false);
+  expect(namesOnlyOtherOrders(["STORE-12346-2"], own)).toBe(true);
 });

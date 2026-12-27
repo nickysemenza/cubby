@@ -79,7 +79,6 @@ const NO_MEMORY: ClipOrderMemory = {
   locatedOrderId: null,
   purchase: null,
   ambiguous: false,
-  held: false,
   fingerprint: null,
 };
 
@@ -435,20 +434,36 @@ describe("order clips", () => {
       expect(p.startOrderRun).not.toHaveBeenCalled();
     });
 
-    it("stays held by order memory alone, and unchanged visits say so", async () => {
+    it("dedupes an unchanged passive visit to a held receipt, and manual revisits stay held", async () => {
       const clip = input({ trigger: "passive", orderId: "SYN-1001" });
-      const p = ports(
-        known({ held: true, purchase: null, ...(await visited(clip)) }),
-      );
+      const findHold = vi.fn(async () => true);
+      const visit = await visited(clip);
+      const p = ports({
+        ...known({ purchase: null, ...visit }),
+        findHold,
+      });
       expect(await run(clip, p)).toMatchObject({
+        stage: "needs_review",
+        entity: null,
         deduped: true,
         reviewReasons: ["existing_browser_hold"],
       });
       expect(await run({ ...clip, trigger: "manual" }, p)).toMatchObject({
+        stage: "needs_review",
+        entity: null,
         deduped: false,
         reviewReasons: ["existing_browser_hold"],
       });
+      const withPurchase = ports({ ...known(visit), findHold });
+      expect(await run(clip, withPurchase)).toMatchObject({
+        stage: "needs_review",
+        entity: { kind: "purchase", shortcode: PURCHASE },
+        deduped: true,
+        reviewReasons: ["existing_browser_hold"],
+      });
+      expect(findHold).toHaveBeenCalledTimes(3);
       expect(p.startOrderRun).not.toHaveBeenCalled();
+      expect(withPurchase.startOrderRun).not.toHaveBeenCalled();
     });
 
     it.each([

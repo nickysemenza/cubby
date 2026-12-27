@@ -35,11 +35,14 @@ export function namesOnlyOtherOrders(
   printed: readonly string[],
   own: { store: string; numbers: readonly string[] },
 ) {
-  const bare = (id: string) => withoutStoreName(id, own.store);
+  const keys = (id: string) => [
+    normalizeOrderKey(id),
+    withoutStoreName(id, own.store),
+  ];
   const adds = (long: string, short: string) =>
     long.startsWith(short) && /^[-_/#. ]/u.test(long.slice(short.length));
-  const held = own.numbers.map(bare).filter(Boolean);
-  const named = printed.map(bare).filter(Boolean);
+  const held = own.numbers.flatMap(keys).filter(Boolean);
+  const named = printed.flatMap(keys).filter(Boolean);
   return (
     held.length > 0 &&
     named.length > 0 &&

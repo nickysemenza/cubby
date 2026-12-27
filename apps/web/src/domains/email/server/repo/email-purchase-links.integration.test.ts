@@ -888,7 +888,7 @@ describe("Email Purchase link decisions", () => {
       true,
     ],
     ["another number from a carrier", ["SYNTHETIC-OTHER"], "UPS", true],
-    ["only another order", ["SYNTHETIC-OTHER"], "Synthetic store", false],
+    ["only an invoice number", ["INV-20931"], "Synthetic store", true],
   ])(
     "reads a parcel's link for a mail that prints %s",
     async (_case, orderKeys, name, links) => {

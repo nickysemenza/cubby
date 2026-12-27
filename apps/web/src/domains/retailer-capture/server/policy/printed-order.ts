@@ -987,7 +987,8 @@ export function claimedDayIsInferred(
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
   const days = (pattern: RegExp, year = "") =>
     [...plain.matchAll(pattern)].map((match) => {
-      // The nearest line that names a day, so a heading above says nothing.
+      // A preceding amount or quantity may belong to the same label.
+      // A new labelled field starts its own event, even on a flattened row.
       const label =
         plain
           .slice(Math.max(0, match.index - 40), match.index)
@@ -995,7 +996,7 @@ export function claimedDayIsInferred(
           .at(-1)!
           .split(MONTH_DAY)
           .at(-1)!
-          .split("\n")
+          .split(/[\n|]|(?=\border (?:placed|date)\b)/u)
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
       const day = normalizeExtractedDate(`${match[0]}${year}`) ?? "";

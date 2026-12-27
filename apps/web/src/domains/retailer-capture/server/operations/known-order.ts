@@ -8,14 +8,11 @@ import {
   findMemberPurchasesByOrder,
   locatorsByKey,
   locatorsByUrl,
-  observedOrders,
   orderMemoryKey,
   readMemberPurchase,
   type KnownPurchase,
 } from "../repo/order-memory";
-import { reusedNumberHolds } from "../repo/receipt-hold";
 import type { StoreVendor } from "../repo/store-resolver";
-import { findOpenHold } from "./answered-holds";
 import type {
   ClipOrderMemory,
   ClipPurchase,
@@ -51,14 +48,11 @@ export async function readOrderMemory(
   {
     vendorIds,
     orderId,
-    orderedAt,
     pageKey,
     urls,
   }: {
     vendorIds: readonly VendorId[];
     orderId: string | null;
-    /** The day the page prints, when known before reading it. */
-    orderedAt: string | null;
     pageKey: string;
     urls: readonly string[];
   },
@@ -87,28 +81,11 @@ export async function readOrderMemory(
       ids.length === 1 ? await readMemberPurchase(db, member, ids[0]!) : null;
     found = only ? [only] : [];
   }
-  const [holds, memory, otherOrders] = await Promise.all([
-    observedOrders(
-      db,
-      member,
-      vendorIds,
-      effective ? [effective] : [],
-      true,
-    ).then((held) => [...held.values()].flat()),
-    locatorsByKey(db, member, vendorIds, [key]),
-    reusedNumberHolds(db, member.ledgerPartyId, vendorIds, {
-      orderId: effective,
-      orderedAt,
-    }),
-  ]);
-  const own = holds.filter(({ id }) => !otherOrders.includes(id));
-  const held = !!(await findOpenHold(db, member, vendorIds, own));
+  const memory = await locatorsByKey(db, member, vendorIds, [key]);
   return {
     locatedOrderId,
     purchase: found.length === 1 ? clipPurchaseOf(found[0]!) : null,
     ambiguous: found.length > 1,
-    held,
-    holdAnswered: own.length > 0 && !held,
     fingerprint:
       memory.find((row) => row.receiptFingerprint)?.receiptFingerprint ?? null,
   };

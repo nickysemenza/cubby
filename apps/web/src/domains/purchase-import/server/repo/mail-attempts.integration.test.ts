@@ -4,6 +4,7 @@ import {
   extractionProposalIdentity,
 } from "@cubby/schemas/extracted-order";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { mailAttemptInput } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import {
   generateShortcode,
@@ -25,6 +26,7 @@ import {
   readMailAttemptBudget,
   readMailAttemptRecovery,
   recordMailAttempt,
+  releaseNonPendingMailAttempts,
 } from "./mail-attempts";
 
 const planNodeSchema = z.object({
@@ -547,14 +549,18 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
     const recovery = () =>
       readMailAttemptRecovery(ctx.db, {
         ledgerPartyId: party.id,
-        orderMailId: retained!.id,
         runId: currentRun!.id,
         source,
       });
     const budget = () =>
       readMailAttemptBudget(ctx.db, { ledgerPartyId: party.id, ...mail });
+    const release = () =>
+      releaseNonPendingMailAttempts(ctx.db, [
+        { ledgerPartyId: party.id, messageId, checksum },
+      ]);
     return {
       db,
+      release,
       priorRun: priorRun!,
       currentRun: currentRun!,
       source,
@@ -626,93 +632,185 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
     });
   });
 
-  it("keeps an earlier Run's unknown commit until a successor repeats its decisions", async () => {
-    const { db, priorRun, currentRun, source, proposal, attempt, ...read } =
-      await successor("syn-unknown-commit-msg");
+  /** An earlier Run's commit whose response was lost. */
+  async function lostCommit(messageId: string, resolutions: object[]) {
+    const { attempt, proposal, ...rest } = await successor(messageId);
+    const { db, priorRun, currentRun, source } = rest;
     const facts = await attempt(proposal({ products: [null] }), "inv-prior");
-    const commit = (productId: string, operationId: string) => ({
-      operationId,
-      decisions: {
-        defaults: { defaultTrade: "crafts" },
-        resolutions: [
-          { order: 1, line: 1, resolution: { kind: "existing", productId } },
-        ],
-      },
-    });
-    const chosen = commit("PRD-2222", "commit-prior");
-    // Applying the commit changed what the next claim knows.
-    await insertOperation(db, {
-      runId: priorRun.id,
-      operationId: "mail-attempt:prior-commit",
-      kind: "mail_extraction_attempt",
-      inputFingerprint: "prior-fp",
-      state: "completed",
-      result: {
-        ...facts,
-        source: { ...source, evidenceVersion: "ev-0" },
-        generation: "gen-prior",
-        action: "admit",
-        charged: true,
-        pending: true,
-        rejected: false,
-        commit: {
-          decisions: chosen.decisions,
-          operations: [{ runId: priorRun.id, operationId: "commit-prior" }],
+    const commit = (operationId: string, chosen: object[]) =>
+      mailAttemptInput.shape.commit.unwrap().parse({
+        operationId,
+        decisions: {
+          defaults: { defaultTrade: "crafts" },
+          resolutions: chosen,
         },
-      },
-    });
-    const applied = (runId: typeof priorRun.id, operationId: string) =>
+      });
+    const original = commit("commit-prior", resolutions);
+    const lose = (operationId: string, lost: typeof original) =>
+      insertOperation(db, {
+        runId: priorRun.id,
+        operationId,
+        kind: "mail_extraction_attempt",
+        inputFingerprint: operationId,
+        state: "completed",
+        result: {
+          ...facts,
+          // Applying a commit changes what the next claim knows.
+          source: { ...source, evidenceVersion: "ev-0" },
+          generation: "gen-prior",
+          action: "admit",
+          charged: true,
+          pending: true,
+          rejected: false,
+          commit: lost,
+        },
+      });
+    await lose("mail-attempt:prior-commit", original);
+    /** The commit's own ledger row. */
+    const written = (
+      runId: typeof priorRun.id,
+      operationId: string,
+      state: "started" | "completed" | "failed" = "completed",
+    ) =>
       insertOperation(db, {
         runId,
         operationId,
         kind: "commit_purchase_import",
         inputFingerprint: operationId,
-        state: "completed",
+        state,
         result: {},
       });
-    await applied(priorRun.id, "commit-prior");
     const record = (
       action: Parameters<typeof recordMailAttempt>[2]["action"],
       extra: Partial<Parameters<typeof recordMailAttempt>[2]> = {},
     ) =>
       recordMailAttempt(ctx.db, currentRun.id, { ...facts, ...extra, action });
-    const waits = async () => {
-      expect(await read.recovery()).toMatchObject({
-        decisions: chosen.decisions,
-      });
-      expect(await read.budget()).toMatchObject({ hasPendingCommit: true });
+    const waitsFor = async ({ decisions }: typeof original) => {
+      expect(await rest.recovery()).toMatchObject({ decisions });
+      expect(await rest.budget()).toMatchObject({ hasPendingCommit: true });
     };
-
-    await waits();
-    const changed = await attempt(
+    const isSettled = async () => {
+      expect(await rest.recovery()).toBeNull();
+      expect(await rest.budget()).toMatchObject({ hasPendingCommit: false });
+    };
+    const changedFacts = await attempt(
       proposal({ products: [null] }, "SYN-201"),
       "inv-changed",
     );
+    return {
+      ...rest,
+      changedFacts,
+      commit,
+      isSettled,
+      lose,
+      original,
+      record,
+      waitsFor,
+      written,
+    };
+  }
+  const existing = (productId: string) => ({
+    order: 1,
+    line: 1,
+    resolution: { kind: "existing", productId },
+  });
+
+  it("keeps an earlier Run's unknown commit until a successor repeats its decisions", async () => {
+    const mail = await lostCommit("syn-unknown-commit-msg", [
+      existing("PRD-2222"),
+    ]);
+    const { commit, original, record } = mail;
+    const other = { commit: commit("commit-other", [existing("PRD-3333")]) };
+    const same = { commit: { ...original, operationId: "commit-successor" } };
+
+    await mail.waitsFor(original);
     // Without a reservation in this Run, even a well-formed commit must wait.
-    expect(
-      await record("pending", { commit: commit("PRD-3333", "no-preparation") }),
-    ).toEqual({ kind: "pending" });
-    expect(await record("admit", changed)).toEqual({ kind: "pending" });
+    expect(await record("pending", other)).toEqual({ kind: "pending" });
+    expect(await record("admit", mail.changedFacts)).toEqual({
+      kind: "pending",
+    });
     expect(await record("admit")).toEqual({ kind: "admitted" });
+    // An interrupted preparation does not hide the commit.
+    await mail.waitsFor(original);
     // A successful preparation is no verdict on the commit.
     await record("complete");
-    await waits();
-    const other = { commit: commit("PRD-3333", "commit-other") };
+    await mail.waitsFor(original);
     expect(await record("pending", other)).toEqual({
       kind: "pending",
-      decisions: chosen.decisions,
+      decisions: original.decisions,
     });
-    const same = { commit: commit("PRD-2222", "commit-successor") };
     expect(await record("pending", same)).toEqual({ kind: "admitted" });
-    // A refused repeat does not say whether the original was applied.
+    await mail.waitsFor(original);
     await record("complete", same);
-    await waits();
-    await record("pending", same);
-    await applied(currentRun.id, "commit-successor");
-    await record("complete", same);
-    expect(await read.recovery()).toBeNull();
-    expect(await read.budget()).toMatchObject({ hasPendingCommit: false });
+    await mail.isSettled();
+    // Preparing again without an outcome keeps the settled commit.
+    await record("exempt");
+    await mail.isSettled();
     expect(await record("pending", other)).toEqual({ kind: "admitted" });
+    await mail.waitsFor(other.commit);
+  });
+
+  // The applied order makes a line without a product code need a choice that
+  // the original commit left out, so nobody could repeat that commit.
+  it("reads a lost commit's success from its ledger row and accepts new decisions", async () => {
+    const mail = await lostCommit("syn-applied-commit-msg", []);
+    const { commit, currentRun, original, priorRun, record, written } = mail;
+    const chosen = { commit: commit("commit-next", [existing("PRD-2222")]) };
+
+    // Neither another Run's row nor another commit's is this one's success.
+    await written(currentRun.id, original.operationId);
+    await mail.waitsFor(original);
+    await written(priorRun.id, "commit-unrelated");
+    await mail.waitsFor(original);
+
+    await written(priorRun.id, original.operationId);
+    await mail.isSettled();
+    expect(await record("admit")).toEqual({ kind: "admitted" });
+    await record("complete");
+    expect(await record("pending", chosen)).toEqual({ kind: "admitted" });
+    // This Run's own lost commit is fenced like any other.
+    await mail.waitsFor(chosen.commit);
+    expect(
+      await record("pending", {
+        commit: commit("commit-changed", [existing("PRD-3333")]),
+      }),
+    ).toEqual({ kind: "pending", decisions: chosen.commit.decisions });
+    await written(currentRun.id, "commit-next");
+    await mail.isSettled();
+  });
+
+  it.each(["started", "failed"] as const)(
+    "does not read a %s commit row as success",
+    async (state) => {
+      const mail = await lostCommit("syn-unfinished-commit-msg", []);
+      await mail.written(mail.priorRun.id, mail.original.operationId, state);
+      await mail.waitsFor(mail.original);
+      expect(await mail.record("admit", mail.changedFacts)).toMatchObject({
+        kind: "pending",
+      });
+    },
+  );
+
+  it("keeps a settled commit settled when its budget is released", async () => {
+    const mail = await lostCommit("syn-released-commit-msg", [
+      existing("PRD-2222"),
+    ]);
+    const { original, record } = mail;
+    const same = { commit: { ...original, operationId: "commit-successor" } };
+    await record("admit");
+    await record("complete");
+    expect(await record("pending", same)).toEqual({ kind: "admitted" });
+    expect(await record("complete", same)).toEqual({ kind: "admitted" });
+    await mail.isSettled();
+    await mail.release();
+    await mail.isSettled();
+
+    // Releasing an older attempt again is no verdict on a later lost commit.
+    const later = mail.commit("commit-later", [existing("PRD-3333")]);
+    await mail.lose("mail-attempt:later-commit", later);
+    await mail.waitsFor(later);
+    await mail.release();
+    await mail.waitsFor(later);
   });
 
   it("returns every order of an interrupted batch and accepts only that batch", async () => {
