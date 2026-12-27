@@ -8,6 +8,7 @@ import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { mergeLedgerParties } from "~/domains/ledger-party/server/repo/ledger-party";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
@@ -17,6 +18,7 @@ import {
   createVendor,
   mergeVendors,
 } from "~/domains/vendor/server/repo/vendor";
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -33,6 +35,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { findPgError } from "~/server/errors/db-errors";
 import { buildCrudServices } from "~/server/http/request-context";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 import {
@@ -491,6 +494,62 @@ describe("photo group proposals", () => {
     expect(
       result.groups.find((group) => group.groupKey === "independent"),
     ).toMatchObject({ status: "failed", error: "Synthetic inference failure" });
+  });
+
+  it("reports a refused Answer write without its SQL or parameters", async () => {
+    const { run, codes } = await seedRun(1);
+    await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic canvas boot" }),
+      ctx.actor,
+    );
+    const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [createGroup("first", [codes[0]!], "Synthetic canvas boot")],
+    });
+    let refused: unknown;
+    const { groups } = await photoRunCandidates(
+      ctx.db,
+      saved,
+      [],
+      ctx.actor,
+      async () => {
+        try {
+          return await withTransactionDatabase(
+            ctx.db,
+            async (tx) => {
+              await withDirectAnswer(
+                tx,
+                {
+                  feature: "synthetic-read-only",
+                  producer: "model",
+                  promptVersion: "synthetic",
+                  policy: {},
+                  input: z.object({ question: z.string() }),
+                  output: z.object({ text: z.string() }),
+                  produce: async () => ({ output: { text: "synthetic" } }),
+                },
+                { question: "Synthetic variant question" },
+              );
+              return [];
+            },
+            { accessMode: "read only" },
+          );
+        } catch (error) {
+          refused = error;
+          throw error;
+        }
+      },
+    );
+
+    expect(findPgError(refused)?.code).toBe("25006");
+    expect(groups).toEqual([
+      expect.objectContaining({
+        groupKey: "first",
+        status: "failed",
+        error: "Cubby couldn't compare this group with existing Products.",
+      }),
+    ]);
   });
 
   // Regrouping is not concern resolution, even when no incoming review is supplied.
