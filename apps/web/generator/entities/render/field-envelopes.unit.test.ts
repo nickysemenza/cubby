@@ -164,6 +164,7 @@ describe("recursive field projections", () => {
                     table: "Purchase",
                     match: { id: "id" },
                     targetWhere: { deletedAt: null },
+                    onInsert: "all",
                     selection: {
                       key: "purchaseEvidence",
                       retained: { array, key },

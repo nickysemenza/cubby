@@ -10,10 +10,12 @@ export const EARLY_LIST_READS = {
   "/products": {
     operation: "entity.list",
     input: {
+      entity: "product",
       filters: {},
       sort: [{ orderBy: "createdAt", direction: "desc" }],
       pagination: { pageIndex: 0, pageSize: 100 },
       includeCount: false,
+      includeTotals: true,
       foldGroups: true,
       fields: [
         "brandId",
@@ -42,12 +44,12 @@ export const EARLY_LIST_READS = {
         "unitPrice",
         "unitPriceLabel",
       ],
-      entity: "product",
     },
   },
   "/purchases": {
     operation: "entity.list",
     input: {
+      entity: "purchase",
       filters: {
         purchaserId: ["@me"],
         purchaserIdPresenceFilter: "none",
@@ -56,6 +58,7 @@ export const EARLY_LIST_READS = {
       pagination: { pageIndex: 0, pageSize: 100 },
       groupBy: [{ key: "phase" }],
       includeCount: true,
+      includeTotals: true,
       fields: [
         "bookingCoverage",
         "dataQuality",
@@ -89,7 +92,6 @@ export const EARLY_LIST_READS = {
         "vendorLogo",
         "vendorName",
       ],
-      entity: "purchase",
     },
   },
 } as const;
