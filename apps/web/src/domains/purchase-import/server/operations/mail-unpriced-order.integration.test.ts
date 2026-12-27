@@ -15,6 +15,7 @@ import {
   readEmailPurchaseEvidence,
   readEmailPurchaseLinks,
 } from "~/domains/email/server/repo/email-purchase-links";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -191,7 +192,7 @@ describe("a mail that names an order without its total", () => {
       );
       return {
         purchaseIds: out.purchaseIds,
-        /** What the resolve decided; a parcel can still settle the Email. */
+        /** What the resolve decided, before the Email's own status. */
         resolved: out.status,
         status: row!.status,
         links: links.map(({ kind }) => kind),
@@ -448,21 +449,32 @@ describe("a mail that names an order without its total", () => {
       expect((await purchases()).map(({ id }) => id)).toEqual([held!.id]);
       expect(await parcelOn()).toEqual([held!.id]);
 
-      // Only the package ties the Email to the order that holds it, which is
-      // what settles the Email.
-      const [row] = await getDb(ctx.db)
-        .select({ id: emailTable.id })
-        .from(emailTable)
-        .where(eq(emailTable.shortcode, notice.shortcode));
-      expect(await readEmailPurchaseEvidence(ctx.db, [row!.id], null)).toEqual([
-        expect.objectContaining({
-          purchaseId: held!.id,
-          kind: "linked",
-          eventId: null,
-          decisionId: null,
-        }),
-      ]);
-      expect(notice.status).toBe("completed");
+      // The store's mail names another order than the package's, so the package
+      // neither links nor settles the Email, also when it is read again.
+      const stored = async () => {
+        const [row] = await getDb(ctx.db)
+          .select()
+          .from(emailTable)
+          .where(eq(emailTable.shortcode, notice.shortcode));
+        return {
+          id: row!.id,
+          status: row!.status,
+          linked: row!.funnelLinked,
+          linkState: row!.linkState,
+          evidence: await readEmailPurchaseEvidence(ctx.db, [row!.id], null),
+        };
+      };
+      const open = {
+        status: "unsettled",
+        linked: false,
+        linkState: "none",
+        evidence: [],
+      };
+      const settled = await stored();
+      expect(settled).toMatchObject(open);
+      await reconcileEmail(ctx.db, settled.id);
+      expect(await stored()).toMatchObject(open);
+      expect(await parcelOn()).toEqual([held!.id]);
     },
   );
 

@@ -37,6 +37,7 @@ import {
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import { emailOrderObservations } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { parcelPurchasesOfEmail } from "~/domains/purchase-money/server/repo/parcel-order-conflict";
 import { openSourceReview } from "~/domains/run/server/repo/import-review-read";
 import { matchEmailStandingRule } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
@@ -1250,7 +1251,13 @@ async function reconcileEmailLocked(
     });
   }
 
-  for (const purchaseId of shipmentPurchaseIds) {
+  const nextAttributedVendorId = originals[0]?.vendorId ?? null;
+  const parcelPurchaseIds = await parcelPurchasesOfEmail(
+    db,
+    { ...row, vendorId: nextAttributedVendorId },
+    shipmentPurchaseIds,
+  );
+  for (const purchaseId of parcelPurchaseIds) {
     linkedPurchaseIds.add(purchaseId);
     factInputs.push({
       purchaseId,
@@ -1422,7 +1429,6 @@ async function reconcileEmailLocked(
     ),
   });
 
-  const nextAttributedVendorId = originals[0]?.vendorId ?? null;
   const nextLinkState = strongestLinkState(links);
   const nextFunnelLinked = linked;
   const nextFunnelFailed = outcomeDetail.outcome === "failed";

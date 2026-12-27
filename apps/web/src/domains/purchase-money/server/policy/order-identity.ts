@@ -26,6 +26,29 @@ export function withoutStoreName(orderId: string, store: string) {
   return digits && named && compactVendorNameKey(name) === named ? digits : key;
 }
 
+/**
+ * Whether a store's own mail prints order numbers, and every one is another
+ * order's than the one with these numbers. A number that only adds a suffix can
+ * be a part shipment of the same order, so it proves no other order.
+ */
+export function namesOnlyOtherOrders(
+  printed: readonly string[],
+  own: { store: string; numbers: readonly string[] },
+) {
+  const bare = (id: string) => withoutStoreName(id, own.store);
+  const adds = (long: string, short: string) =>
+    long.startsWith(short) && /^[-_/#. ]/u.test(long.slice(short.length));
+  const held = own.numbers.map(bare).filter(Boolean);
+  const named = printed.map(bare).filter(Boolean);
+  return (
+    held.length > 0 &&
+    named.length > 0 &&
+    !named.some((key) =>
+      held.some((id) => key === id || adds(key, id) || adds(id, key)),
+    )
+  );
+}
+
 /** Only a member's explicit receipt selection carries household authority. */
 export function explicitReceiptTarget<Id extends string>(
   sourceKind: z.infer<typeof importSourceKind>,
