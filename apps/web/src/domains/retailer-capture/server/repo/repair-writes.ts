@@ -32,9 +32,15 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, purchase, run } from "~/server/db/schema";
+import {
+  decisionCurrentState,
+  expense,
+  purchase,
+  run,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { ownedByReceipt } from "./purchase-scope";
@@ -46,6 +52,39 @@ import { readRunAsks } from "./repair-ask";
  * `none` with the same receipt once undone.
  */
 const SUBJECT = "repairWrite";
+const bookingTimes = z.object({
+  purchase: z.iso.datetime(),
+  expense: z.iso.datetime(),
+});
+export type BookingTimes = z.output<typeof bookingTimes>;
+const productBookingTransition = z.object({
+  before: bookingTimes,
+  after: bookingTimes,
+  auditIds: z.array(z.uuid()),
+  decisionIds: z.array(z.uuid()),
+});
+
+export async function readProductBookingTimes(
+  db: Database,
+  purchaseId: PurchaseId,
+  expenseId: string,
+): Promise<BookingTimes> {
+  const [row] = await repositoryQueries(db)
+    .select({
+      purchase: purchase.updatedAt,
+      expense: expense.updatedAt,
+    })
+    .from(purchase)
+    .innerJoin(expense, eq(expense.purchaseId, purchase.id))
+    .where(
+      and(eq(purchase.id, purchaseId), sql`${expense.id} = ${expenseId}::uuid`),
+    );
+  return {
+    purchase: row!.purchase.toISOString(),
+    expense: row!.expense.toISOString(),
+  };
+}
+
 const repairWrite = z.object({
   receiptRef: z.string(),
   kind: z.enum([
@@ -66,6 +105,21 @@ const repairWrite = z.object({
   purchaseId: z.string(),
   /** The itemization that brought it, whose undo takes it back as well. */
   booking: z.string().optional(),
+  /** The receipt lookup permitted the starter to repair another purchaser's Product link. */
+  sharedReceiptProduct: z
+    .object({
+      starter: z.string(),
+      purchaser: z.string(),
+    })
+    .optional(),
+  /** The two timestamp transitions this Product link made on its original booking. */
+  receiptProductBooking: z
+    .object({
+      importRef: z.string(),
+      link: productBookingTransition,
+      undo: productBookingTransition.optional(),
+    })
+    .optional(),
   /** What the write replaced and what it left, for undo to compare. */
   undo: browserRepairUndoRecord,
   /** The line a link changed, its own decisions before that, and which
@@ -288,7 +342,9 @@ export async function readUndoableWrites(
   ]);
   const sealed = new Set(receiptRepairs.map(({ receiptRef }) => receiptRef));
   return [
-    ...writes.map(shownWrite),
+    ...writes
+      .filter(({ receipt }) => !receipt.sharedReceiptProduct)
+      .map(shownWrite),
     ...itemizations
       .filter(
         ({ receipt }) =>
@@ -368,6 +424,36 @@ async function fileReceipt(
     receipt.kind === "save_product_cover"
       ? receipt.undo.productShortcode
       : (receipt.line?.expenseId ?? receipt.purchaseId);
+  const journal = () =>
+    logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: parseEntityId("purchase", receipt.purchaseId),
+      action: "update",
+      changes: {
+        repairWrite:
+          kind === "set"
+            ? { from: null, to: receipt.receiptRef }
+            : { from: receipt.receiptRef, to: null },
+      },
+    });
+  const { receiptProductBooking: booking } = receipt;
+  let stored = receipt;
+  if (booking) {
+    const { auditIds } = await withAuditReceipts(journal);
+    const transition = kind === "set" ? booking.link : booking.undo;
+    if (!transition)
+      throw new Error("The receipt has no Product undo transition.");
+    stored = {
+      ...receipt,
+      receiptProductBooking: {
+        ...booking,
+        [kind === "set" ? "link" : "undo"]: {
+          ...transition,
+          auditIds: [...transition.auditIds, ...auditIds],
+        },
+      },
+    };
+  }
   await repositoryQueries(tx)
     .insert(decision)
     .values({
@@ -376,22 +462,13 @@ async function fileReceipt(
       subject: `${SUBJECT}:${receipt.runId}`,
       slot: `${receipt.requestKey}:${record}`,
       field: SUBJECT,
-      value: jsonSnapshot.parse(receipt),
+      value: jsonSnapshot.parse(stored),
       // Not when the transaction began: it may have waited for the money lock.
       at: sql`clock_timestamp()`,
       ...decisionActor(actor),
     });
-  await logAuditEntry(tx, actor, {
-    entityKind: "purchase",
-    entityId: parseEntityId("purchase", receipt.purchaseId),
-    action: "update",
-    changes: {
-      repairWrite:
-        kind === "set"
-          ? { from: null, to: receipt.receiptRef }
-          : { from: receipt.receiptRef, to: null },
-    },
-  });
+  if (!booking) await journal();
+  return stored;
 }
 
 export async function recordRepairWrite(
@@ -403,12 +480,12 @@ export async function recordRepairWrite(
     ...write,
     receiptRef: `repair_${crypto.randomUUID().replaceAll("-", "")}`,
   };
-  await fileReceipt(tx, actor, receipt, "set");
+  const stored = await fileReceipt(tx, actor, receipt, "set");
   await repositoryQueries(tx)
     .update(run)
     .set({ updated: sql`${run.updated} + 1` })
     .where(eq(run.id, parseEntityId("run", write.runId)));
-  return receipt;
+  return stored;
 }
 
 export const recordRepairUndo = (

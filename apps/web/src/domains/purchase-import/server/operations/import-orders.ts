@@ -83,6 +83,7 @@ import {
   titleNamesBrand,
   type PackageFields,
 } from "~/domains/product/server/repo/separate-package";
+import { canBindProvenGoods } from "~/domains/purchase-import/server/policy/receipt-product";
 import {
   beginMailSettlement,
   mailFillsBooked,
@@ -1223,18 +1224,6 @@ function stableMerchandiseIdentity(line: ExtractedPurchaseLine) {
   return lineExternalIdentity(line, "");
 }
 
-/** A goods line without a stable merchandise key: it binds only on unique proof. */
-function provableMerchandiseLine(line: ExtractedPurchaseLine) {
-  return (
-    line.lineKind === "principal" &&
-    (line.amount === null || line.amount >= 0) &&
-    (line.costType === "materials" ||
-      line.costType === "tools" ||
-      (line.costType === undefined &&
-        Boolean(line.sku || line.productUrl || line.imageUrl)))
-  );
-}
-
 /**
  * The resolution Cubby may take without a member. Only a unique `proven`
  * candidate binds (weaker inferred/candidate rivals do not block it). A
@@ -1245,6 +1234,7 @@ function automaticProductChoice(
   line: ExtractedPurchaseLine,
   candidates: ReturnType<typeof rankProductCandidates>,
   lines: readonly ExtractedPurchaseLine[],
+  allowNew = true,
 ): PreparedLineChoice["resolution"] | null {
   const proven = candidates.filter(
     (candidate) =>
@@ -1259,7 +1249,7 @@ function automaticProductChoice(
         }
       : null;
   const identity = stableMerchandiseIdentity(line);
-  if (!identity) return provableMerchandiseLine(line) ? provenChoice : null;
+  if (!identity) return canBindProvenGoods(line) ? provenChoice : null;
   const title = line.title.toLowerCase();
   // Repeated lines can share a binding only when both their item key and
   // their description agree. Same title with different keys needs review.
@@ -1277,7 +1267,7 @@ function automaticProductChoice(
   )
     return null;
   if (provenChoice) return provenChoice;
-  if (proven.length > 1) return null;
+  if (!allowNew || proven.length > 1) return null;
   const reviewCandidates = candidates.filter(
     (candidate) =>
       candidate.convergenceTier === "review_queue" ||
@@ -2102,12 +2092,7 @@ async function prepareInRun(
               preparedCandidateLines,
               Boolean(repair),
             ),
-            orderKey &&
-            preparedCandidateLines.some(
-              (line) =>
-                stableMerchandiseIdentity(line) ||
-                provableMerchandiseLine(line),
-            )
+            orderKey && preparedCandidateLines.some(canBindProvenGoods)
               ? priorOrderCaptures(
                   transactionDb,
                   repair?.purchaserPartyId ?? scope.ledgerPartyId,
@@ -2171,6 +2156,7 @@ async function prepareInRun(
                       line,
                       candidates,
                       preparedCandidateLines,
+                      !repair,
                     )),
             });
           }
@@ -3251,8 +3237,7 @@ async function commitInRun(
                     omitted.flatMap(({ line }) => {
                       const key = stableMerchandiseIdentity(line);
                       // A SKU-less goods line resolves only on unique live proof.
-                      if (!key)
-                        return provableMerchandiseLine(line) ? [line] : [];
+                      if (!key) return canBindProvenGoods(line) ? [line] : [];
                       return reviewedKeys.has(key) ? [] : [line];
                     }),
                     Boolean(repair),
@@ -3266,7 +3251,7 @@ async function commitInRun(
               const candidates = liveCandidates.get(line);
               const automatic =
                 candidates &&
-                automaticProductChoice(line, candidates, sourceLines);
+                automaticProductChoice(line, candidates, sourceLines, !repair);
               if (!automatic)
                 throw new Error(
                   `Missing product resolution for ${prepared.stableOrderId}/${row.stableLineId}. Review the current Product candidates before retrying.`,
@@ -3299,6 +3284,13 @@ async function commitInRun(
                   null,
                 capture,
                 bindingOnly: Boolean(repair),
+                receiptProducts: repair
+                  ? {
+                      bookedFill: receiptBookedCharges.has(
+                        storedOrder.order.id,
+                      ),
+                    }
+                  : undefined,
               },
             );
             for (const id of resolved.createdProductIds)
@@ -3316,7 +3308,13 @@ async function commitInRun(
               resolved.matchedExpenses,
             );
             if (resolved.sourceProducts.size) {
-              const bindings = new Map(resolved.sourceProducts);
+              // A Product this repair created is an undoable line decision,
+              // not an identity named by the original mail.
+              const bindings = new Map(
+                [...resolved.sourceProducts].filter(
+                  ([, id]) => !repair || !createdProductIds.has(id),
+                ),
+              );
               for (const { row, line } of omitted) {
                 if (choices.has(row.stableLineId) || !retainedCapture) continue;
                 const held = retainedCapture.productBindings.find(
@@ -3682,7 +3680,7 @@ async function commitInRun(
             if (
               item &&
               item.outcome !== "conflict" &&
-              item.outcome !== "replayed" &&
+              (item.outcome !== "replayed" || repair) &&
               saved
             ) {
               const products = [
@@ -3704,6 +3702,10 @@ async function commitInRun(
                 const identityOnly = products.filter(
                   (id) => !lines.some((line) => line.productId === id),
                 );
+                if (identityOnly.length && repair)
+                  throw receiptRepairRefused(
+                    "The verified Product choice did not link to its booked receipt line.",
+                  );
                 if (identityOnly.length)
                   await attachPurchaseProducts(
                     database,
@@ -3862,7 +3864,7 @@ async function commitInRun(
           observations,
           reuse,
           bookedFill,
-          createdProductCount: createdProductIds.size,
+          createdProductIds: [...createdProductIds],
           extractionRevision: mailOrders[0]?.extractionRevision,
           operationId: input._runExecution.operationId,
           runId: scope.runId,
@@ -3925,7 +3927,8 @@ async function commitInRun(
           result,
           requiresReview,
           thumbnailWork,
-          createdProductIds: [...createdProductIds],
+          // Receipt undo checks the Products' exact saved state.
+          createdProductIds: repair ? [] : [...createdProductIds],
         };
       });
     },

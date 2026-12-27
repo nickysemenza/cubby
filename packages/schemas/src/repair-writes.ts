@@ -149,9 +149,15 @@ export const productChoice = z.union([
 export const linkProductsRequest = z.strictObject({
   requestKey: repairRequestKey,
   purchaseShortcode,
-  pageRef: browserPageRef.describe(
-    "The completed page this Run read that shows the whole order.",
-  ),
+  pageRef: browserPageRef
+    .describe("The completed page this Run read that shows the whole order.")
+    .optional(),
+  acceptedReceipt: z
+    .literal(true)
+    .describe(
+      "Use the verified receipt already accepted for this Purchase. Omit pageRef.",
+    )
+    .optional(),
   lines: z
     .array(
       z.strictObject({
