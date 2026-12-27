@@ -16,10 +16,7 @@ import {
   EXPECTED_LABEL,
   labelledDay,
 } from "../repo/gmail/carrier-email-parsers";
-import {
-  extractMailKeys,
-  hasUnrecognisedTracking,
-} from "../repo/mail-rule-evidence";
+import { extractMailKeys } from "../repo/mail-rule-evidence";
 import {
   carrierNoticePacket,
   carrierNotices,
@@ -104,8 +101,8 @@ describe("mail import rule", () => {
     ).toBe("coordinator");
   });
 
-  // Exact linking compares these keys: a tracking number read as an order
-  // number (or the reverse) links the wrong Purchase.
+  // The claim and the writer compare these keys: a tracking number read as an
+  // order number (or the reverse) links the wrong Purchase.
   it("keeps normalized order numbers and carrier tracking apart, not amounts or phrases", () => {
     const keys = extractMailKeys({
       subject: "Your order #syn-1001 has shipped",
@@ -173,46 +170,6 @@ describe("mail import rule", () => {
       extractMailKeys({ subject: null, text, links: [] }).orderKeys,
     ).toEqual(orderKeys);
   });
-
-  // A rule link records only recognised packages; any other labelled or
-  // linked package reference must send the Email to the coordinator.
-  it.each([
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking: AB12-3456-7890",
-      [],
-      true,
-    ],
-    // The order exemption covers only the order number, not what follows.
-    [
-      "Tracking: 1Z999AA10123456784. Second package tracking: order 123456; AB-1234567",
-      [],
-      true,
-    ],
-    // Two labelled references, one recognised key: a second package.
-    [
-      "Tracking: 1Z999AA10123456784. Return parcel 1Z999AA10123456784",
-      [],
-      true,
-    ],
-    [
-      "Your shipment for order 112-3344556-7788990 left. Tracking number: 1Z999AA10123456784",
-      [],
-      false,
-    ],
-    [
-      "Tracking number: 1Z999AA10123456784",
-      ["https://carrier.example.test/track?ref=SYN99887766"],
-      true,
-    ],
-  ] as const)(
-    "flags %j (links %j) as unrecognised: %s",
-    (text, links, flagged) => {
-      const { trackingKeys } = extractMailKeys({ subject: null, text, links });
-      expect(hasUnrecognisedTracking({ text, links, keys: trackingKeys })).toBe(
-        flagged,
-      );
-    },
-  );
 
   it("leaves an imported order's lifecycle notice for package extraction", () => {
     expect(

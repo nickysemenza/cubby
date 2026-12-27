@@ -43,7 +43,7 @@ export async function readUnpricedOrder(
     senderDoubt(mail, text, true)
   )
     return null;
-  const [proof, { orderKeys }] = await Promise.all([
+  const [proof, { orderKeys, trackingKeys }] = await Promise.all([
     mailProofVendor(db, mail),
     readEmailMailKeys(db, mail),
   ]);
@@ -83,6 +83,10 @@ export async function readUnpricedOrder(
     orderKey,
     day,
     event,
+    /** Each package of a known carrier: the order starts only with all of them. */
+    trackingNumbers: trackingKeys.flatMap(({ carrier, number }) =>
+      carrier && normalizeOrderKey(number) !== orderKey ? [number] : [],
+    ),
     /** No charge can be this order's. */
     nothingDue: due === "nothing",
     /** The first day a charge can be this order's. A confirmation comes with
