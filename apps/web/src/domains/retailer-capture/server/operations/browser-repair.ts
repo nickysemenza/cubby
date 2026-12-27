@@ -219,6 +219,7 @@ import { offeredMails } from "../repo/order-mail";
 import { orderMemoryKey } from "../repo/order-memory";
 import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
+import { ORDER_READING } from "../repo/printed-counts";
 import { repairProductSources } from "../repo/product-evidence";
 import {
   currentRepairTarget,
@@ -1214,13 +1215,15 @@ export async function startSavedPageRun(
     // A member can retry that failure, never a completed disagreement.
     const retryReading =
       isMember &&
-      page === "billing" &&
       prior?.status === "completed" &&
       (await tx.$count(
         runOperation,
         and(
           eq(runOperation.runId, prior.id),
-          eq(runOperation.kind, BILLING_READING),
+          eq(
+            runOperation.kind,
+            page === "billing" ? BILLING_READING : ORDER_READING,
+          ),
           eq(runOperation.state, "failed"),
         ),
       )) > 0;
