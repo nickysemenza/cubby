@@ -332,8 +332,12 @@ export function statesTotal(
     ExtractedOrderCandidate["lines"][number],
     "amount" | "quantity" | "lineKind"
   >[],
+  paidPreorderQuotes?: readonly string[],
 ) {
   const lines = text.split("\n").map(words).filter(Boolean);
+  const preorderTitles = new Set(
+    paidPreorderQuotes?.map((quote) => words(quote.split("\n", 1)[0] ?? "")),
+  );
   const cents = toCents(total);
   const rest = (line: string) => line.replace(MONEY, " ");
   const isThis = (line: string) =>
@@ -402,7 +406,11 @@ export function statesTotal(
     (!others.length || lines.some(paysTotal)) &&
     !lines.some(
       (line, at) =>
-        PART_PAID.test(line) ||
+        PART_PAID.test(
+          preorderTitles.has(line)
+            ? line.replace(/^pre[- ]?order:\s*/u, "")
+            : line,
+        ) ||
         ((TENDER.test(line) || masked(line)) &&
           (/^\d{1,3}$/u.test(lines[at + 1] ?? "") ||
             paidAt(line, at).some((amount) => amount !== cents))) ||

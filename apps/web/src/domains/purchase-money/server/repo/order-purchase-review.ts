@@ -2,6 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { entityExternalIdKind } from "@cubby/schemas/external-id";
+import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   parseShortcodeFor,
@@ -59,6 +60,7 @@ import {
   resolvePurchaseOwner,
 } from "~/domains/purchase-money/server/policy/order-identity";
 import { sumMinor } from "~/domains/purchase-money/server/policy/order-match";
+import { matchesPaymentCharge } from "~/domains/purchase-money/server/policy/payment-match";
 import {
   acceptedOrders,
   acceptedOrdersBoundTo,
@@ -655,6 +657,7 @@ async function assertExistingOrdersReviewed(
     stableOrderId?: string;
     fillsBooked?: boolean;
     provenReceiptVendorId?: VendorId;
+    undatedShopReceiptDay?: string;
     memberChooses?: boolean;
     /** The empty Purchase that a notice started for this order. */
     started?: string;
@@ -849,8 +852,15 @@ async function assertExistingOrdersReviewed(
     if (
       fits &&
       (await isUneditedBankLump(db, fits, !!chosen && !!input.memberChooses))
-    )
+    ) {
+      await assertUndatedShopBooking(db, {
+        purchaseId: fits,
+        booked,
+        verifiedDay: input.undatedShopReceiptDay,
+        payments: order.payments,
+      });
       return { id: fits, others: fillable.filter((id) => id !== booked.id) };
+    }
   }
   if (chosen) return null;
   const owner = resolvePurchaseOwner(
@@ -1109,6 +1119,80 @@ export async function fittingCharge(
   return fits?.id ?? null;
 }
 
+/** Recheck the corroborated date and printed tender before replacing a booked charge. */
+async function assertUndatedShopBooking(
+  db: Database,
+  {
+    purchaseId,
+    booked,
+    verifiedDay,
+    payments,
+  }: {
+    purchaseId: PurchaseId;
+    booked: OrderReviewCandidate;
+    verifiedDay?: string;
+    payments: ExtractedOrderCandidate["payments"];
+  },
+) {
+  if (!verifiedDay) return;
+  if (booked.date !== verifiedDay)
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `The verified Shop date differs from the statement booking for ${booked.id}. Which Purchase belongs to this receipt?`,
+    );
+  const [payment, second] = payments;
+  if (!payment || second) return;
+  const [posting] = await getDb(db)
+    .select({
+      id: financialTransaction.id,
+      amountMinor: financialTransaction.amount,
+      day: sql<
+        string | null
+      >`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})::text`,
+      cardNumbers: financialAccount.cardNumbers,
+      identity: financialAccount.identity,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      financialTransaction,
+      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+    )
+    .innerJoin(
+      financialAccount,
+      and(
+        eq(financialAccount.id, financialTransaction.accountId),
+        notDeleted(financialAccount),
+      ),
+    )
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, purchaseId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  if (
+    !posting?.day ||
+    !matchesPaymentCharge(
+      {
+        amountMinor: moneyToMinor(payment.amount),
+        chargedAt: payment.chargedAt ? new Date(payment.chargedAt) : null,
+        cardLastFour: payment.cardLastFour ?? null,
+        tender: payment.tender ?? "unknown",
+      },
+      {
+        ...posting,
+        occurredAt: new Date(`${posting.day}T12:00:00Z`),
+        cardLastFours: cardLastFoursOn(posting.cardNumbers, posting.day),
+        storedValue: posting.identity.kind === "stored_value",
+      },
+    )
+  )
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `The printed tender does not match the posted charge for ${booked.id}. Which Purchase belongs to this receipt?`,
+    );
+}
+
 /**
  * The known sibling retailer's Purchase of this exact order id (an Amazon
  * Purchase for a Whole Foods Market order, or the reverse), which reconcile
@@ -1247,6 +1331,7 @@ type ReviewOrderInput = {
   fillsBooked?: boolean;
   /** A sealed repair independently authenticated its official Shop seller. */
   provenReceiptVendorId?: VendorId;
+  undatedShopReceiptDay?: string;
   /** A member named the target. An unnamed one is a member's only when a member
    * linked it. */
   memberChooses?: boolean;

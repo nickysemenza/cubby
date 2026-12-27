@@ -226,6 +226,7 @@ import {
 } from "../repo/purchaser-evidence";
 import { receiptRepairRefused } from "../repo/receipt-repair-handoff";
 import {
+  assertReceiptShopTarget,
   householdShopRepair,
   householdShopVendorProof,
   readSharedReceiptPurchaserProof,
@@ -333,8 +334,13 @@ async function reviewReceiptRepairPreparation(
     );
   requested = pinned ?? requested;
   if ((repair.orderKey && !repair.scope.householdReceipt) || !mail)
-    return requested;
+    return { requestedPurchase: requested, shop: null };
   await assertDirectHouseholdReceiptSeller(db, repair, mail, vendorId);
+  const shop = await verifyReceiptShop(db, {
+    repair,
+    mail,
+    receipt: candidate,
+  });
   const target =
     !candidate.orderId && vendorId
       ? await numberlessReceiptPurchase(
@@ -344,17 +350,15 @@ async function reviewReceiptRepairPreparation(
           mail,
           candidate,
           requested,
+          shop?.receiptDay,
         )
       : requested;
-  await verifyReceiptShop(db, {
-    repair,
-    mail,
-    receipt: candidate,
-    targetPurchaseId: target
-      ? await resolveOrThrow(db, "purchase", target)
-      : null,
-  });
-  return target;
+  await assertReceiptShopTarget(
+    db,
+    shop,
+    target ? await resolveOrThrow(db, "purchase", target) : null,
+  );
+  return { requestedPurchase: target, shop };
 }
 
 function assertStatementSellerBooking(
@@ -399,8 +403,8 @@ async function verifyPreparedReceipt(
     repair,
     mail,
     receipt,
-    targetPurchaseId,
   });
+  await assertReceiptShopTarget(db, shop, targetPurchaseId);
   const proof = householdShopRepair(repair)
     ? await householdShopVendorProof(db, repair, mail, shop)
     : undefined;
@@ -416,6 +420,8 @@ async function verifyPreparedReceipt(
       vendorId,
       mail,
       receipt,
+      undefined,
+      shop?.receiptDay,
     );
     const target = code ? await resolveOrThrow(db, "purchase", code) : null;
     if (target !== targetPurchaseId)
@@ -446,12 +452,18 @@ async function receiptOrderReview(
   vendorId: VendorId,
   mail: RetainedMail | null,
   extraction: (typeof sourceOrderObservation.$inferSelect)["extraction"],
+  shop: Awaited<ReturnType<typeof verifyReceiptShop>>,
 ) {
+  const shopRepair = householdShopRepair(repair);
+  const undatedShopReceiptDay = shopRepair
+    ? (shop?.receiptDay ?? undefined)
+    : undefined;
   return {
-    provenReceiptVendorId: householdShopRepair(repair) ? vendorId : undefined,
+    provenReceiptVendorId: shopRepair ? vendorId : undefined,
+    undatedShopReceiptDay,
     fillsBooked:
       (!repair || !!repair.scope.householdReceipt) &&
-      (await mailFillsBooked(db, mail, extraction)),
+      (await mailFillsBooked(db, mail, extraction, !!undatedShopReceiptDay)),
   };
 }
 
@@ -1995,7 +2007,7 @@ async function prepareInRun(
             "prepare",
             order.distinctFromPurchases,
           );
-          const requestedPurchase = repair
+          const { requestedPurchase, shop } = repair
             ? await reviewReceiptRepairPreparation(transactionDb, {
                 repair,
                 vendorId,
@@ -2004,7 +2016,7 @@ async function prepareInRun(
                 distinctFrom,
                 requested: order.targetPurchaseId,
               })
-            : order.targetPurchaseId;
+            : { requestedPurchase: order.targetPurchaseId, shop: null };
           distinctNamed.set(order.stableOrderId, distinctFrom);
           const {
             targetPurchaseId,
@@ -2031,6 +2043,7 @@ async function prepareInRun(
                   vendorId,
                   retainedMail.get(order) ?? null,
                   order.extraction,
+                  shop,
                 )),
               })
             : {
@@ -2946,6 +2959,7 @@ async function commitInRun(
                 vendorId,
                 mail,
                 extraction,
+                shop,
               )),
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,

@@ -197,9 +197,8 @@ export async function verifyReceiptShop(
     repair: ReceiptRepairHandoff;
     mail: RetainedMail;
     receipt: ExtractedOrderCandidate;
-    targetPurchaseId: PurchaseId | null;
   },
-): Promise<ReceiptShop> {
+) {
   const { receipt } = input;
   const shop = await readReceiptShop(db, input.repair, input.mail);
   if (!shop) return null;
@@ -212,15 +211,23 @@ export async function verifyReceiptShop(
     throw receiptRepairRefused(
       "The official Shop order failed verification. Review the initiating Shop order again.",
     );
+  const shopDay = source.placedAt && householdLocalDate(source.placedAt);
+  const receiptDay =
+    !receipt.orderedAt &&
+    verified &&
+    shop.sender &&
+    input.mail.receivedAt &&
+    householdLocalDate(input.mail.receivedAt) === shopDay
+      ? shopDay
+      : null;
   if (
     (source.currency !== null && source.currency !== receipt.currency) ||
     (source.total !== null &&
       (receipt.printedGrandTotal === null ||
         moneyToMinor(receipt.printedGrandTotal) !== source.total)) ||
-    (source.placedAt !== null &&
-      (!receipt.orderedAt ||
-        printedOrderDate(receipt.orderedAt) !==
-          householdLocalDate(source.placedAt))) ||
+    (shopDay !== null &&
+      (receipt.orderedAt ? printedOrderDate(receipt.orderedAt) : receiptDay) !==
+        shopDay) ||
     !shopOrderAgreesWithReceipt(source, receipt, verified ?? undefined)
   )
     throw receiptRepairRefused(
@@ -274,14 +281,21 @@ export async function verifyReceiptShop(
         `${[source, ...rivals].map(({ shortcode }) => shortcode).join(", ")} match the receipt's seller, day and total. Which Shop order does the receipt cover?`,
       );
   }
+  return { ...shop, receiptDay };
+}
+
+export async function assertReceiptShopTarget(
+  db: Database,
+  shop: ReceiptShop,
+  targetPurchaseId: PurchaseId | null,
+) {
   const owner =
-    verified &&
-    (await purchaseForOrderAliases(db, shopifyOrderAliases(source)));
-  if (owner && owner !== input.targetPurchaseId)
+    shop?.verified &&
+    (await purchaseForOrderAliases(db, shopifyOrderAliases(shop.source)));
+  if (owner && owner !== targetPurchaseId)
     throw receiptRepairRefused(
       "The verified Shop order identifiers belong to a different Purchase.",
     );
-  return shop;
 }
 
 /** Only a member's official Shop order can supply the independent seller name
