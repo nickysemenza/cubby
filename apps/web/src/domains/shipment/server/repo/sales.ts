@@ -1,4 +1,3 @@
-import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   expenseLineBasisSchema,
   expenseLineKindSchema,
@@ -13,25 +12,39 @@ import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { sql } from "drizzle-orm";
 
 import { recordPartySql } from "~/domains/ledger-party/server/repo/record-party";
+import {
+  classifyProductMovement,
+  effectiveProductMovementDate,
+} from "~/domains/product/server/repo/product-movement";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 import { type SaleStockMovement, saleMovementBasis } from "./sales-basis";
-import { bookedSaleExpenseSql, salePrincipalLinesSql } from "./sales-evidence";
+import {
+  bookedSaleExpenseSql,
+  hasBookedSaleReversalSql,
+  salePrincipalLinesSql,
+} from "./sales-evidence";
 
 type Sale = ShipmentSalesOutput["sales"][number];
 type BookedSale = Omit<Sale, "acquisitionLines" | "paidMinor" | "gainMinor"> & {
   ambiguousAdjustments: boolean;
 };
+type BookedMovement = Omit<SaleStockMovement, "date" | "matchingExit"> & {
+  purchaseId: string | null;
+  expenseDate: string | null;
+  purchaseDate: string | null;
+  costMinor: number | null;
+  sale: boolean;
+};
 type LedgerRows = {
   members: ShipmentSalesOutput["members"];
   sales: BookedSale[];
-  movements: SaleStockMovement[];
+  movements: BookedMovement[];
 };
 
-const vendor = expenseEconomicRoleSchema.enum.vendor;
-const active = purchaseLifecycleDisposition.enum.active;
+const disposition = purchaseLifecycleDisposition.enum;
 const lineKind = expenseLineKindSchema.enum;
 const pickupEvidence = "\\m(pick[ -]?up|picked[ -]up|local collection)\\M";
 
@@ -49,7 +62,7 @@ export async function readShipmentSales(
         sum(-e."costMinor") AS proceeds,
         jsonb_agg(jsonb_build_object(
           'expense', jsonb_build_object('id', e.shortcode, 'name', e.name),
-          'quantity', -e."productQuantity"
+          'quantity', -s.quantity
         ) ORDER BY e.name, e.shortcode) AS items,
         bool_or(concat_ws(' ', e.name, e.notes) ~* ${pickupEvidence}) AS pickup
       FROM sale_items s
@@ -108,17 +121,18 @@ export async function readShipmentSales(
       SELECT jsonb_build_object(
         'productId', movement."productId",
         'expense', jsonb_build_object('id', movement.shortcode, 'name', movement.name),
-        'date', coalesce(movement.date, order_record.date),
+        'purchaseId', movement."purchaseId",
+        'expenseDate', movement.date,
+        'purchaseDate', order_record.date,
         'quantity', movement."productQuantity",
+        'costMinor', movement."costMinor",
+        'sale', sold_line.id IS NOT NULL,
         'acquisitionMinor', CASE
           WHEN movement."productQuantity" > 0 AND movement."costMinor" > 0
-            AND order_record."lifecycleDisposition" = ${active}
+            AND order_record."lifecycleDisposition" = ${disposition.active}
             AND movement."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
             AND movement."offsetsExpenseId" IS NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM "Expense" reversal WHERE reversal."offsetsExpenseId" = movement.id
-                AND ${notDeleted("reversal")} AND NOT reversal.future
-            ) THEN movement."costMinor"
+            AND NOT ${hasBookedSaleReversalSql(sql`movement.id`)} THEN movement."costMinor"
         END
       ) AS value
       FROM (SELECT DISTINCT "productId" FROM sale_items) sold
@@ -126,22 +140,10 @@ export async function readShipmentSales(
       JOIN "Expense" movement ON movement."productId" = sold."productId"
       LEFT JOIN "Purchase" order_record ON order_record.id = movement."purchaseId"
         AND ${notDeleted("order_record")}
-      WHERE ${notDeleted("movement")} AND NOT movement.future
-        AND movement."economicRole" = ${vendor} AND movement."lineKind" = ${lineKind.principal}
-        AND (movement."purchaseId" IS NULL OR order_record.id IS NOT NULL)
-        AND movement."productQuantity" <> 0
-        AND NOT (
-          movement."costMinor" IS NOT DISTINCT FROM 0::bigint
-          AND movement."productQuantity" < 0
-          AND EXISTS (
-            SELECT 1 FROM sale_items sold_line
-            JOIN "Expense" sold_expense ON sold_expense.id = sold_line.id
-              AND ${notDeleted("sold_expense")}
-            WHERE sold_line."purchaseId" = movement."purchaseId"
-              AND sold_line."productId" = movement."productId"
-              AND sold_expense."productQuantity" = movement."productQuantity"
-          )
-        )
+      LEFT JOIN sale_items sold_line ON sold_line.id = movement.id
+      WHERE ${bookedSaleExpenseSql("movement")} AND movement."lineKind" = ${lineKind.principal}
+        AND (movement."purchaseId" IS NULL
+          OR order_record."lifecycleDisposition" <> ${disposition.cancelled})
     )
     SELECT
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', shortcode, 'name', name)
@@ -151,14 +153,40 @@ export async function readShipmentSales(
   `);
 
   const { sales: orders, members, movements } = booked!;
-  const basis = saleMovementBasis(movements);
+  const basis = saleMovementBasis(
+    movements.map((movement): SaleStockMovement => {
+      const { kind, signedQuantity } = classifyProductMovement(
+        movement.costMinor,
+        movement.quantity,
+      );
+      return {
+        productId: movement.productId,
+        expense: movement.expense,
+        date: effectiveProductMovementDate(
+          movement.expenseDate,
+          movement.purchaseDate,
+        ),
+        quantity: signedQuantity,
+        acquisitionMinor: movement.acquisitionMinor,
+        matchingExit:
+          movement.purchaseId && (movement.sale || kind === "discarded")
+            ? {
+                purchaseId: movement.purchaseId,
+                kind: movement.sale ? "sale" : "discard",
+              }
+            : undefined,
+      };
+    }),
+  );
   const sales = orders
     .filter(
       (sale) =>
         seller === undefined || seller === (sale.seller?.id ?? "unknown"),
     )
     .map(({ ambiguousAdjustments, ...sale }): Sale => {
-      const amount = sale.items.map(({ expense }) => basis.get(expense.id));
+      const amount = sale.items.map(({ expense, quantity }) =>
+        quantity === null ? undefined : basis.get(expense.id),
+      );
       const priced = amount.every((item) => item !== undefined) ? amount : null;
       const paidMinor =
         priced?.reduce((total, item) => total + item.paidMinor, 0) ?? null;

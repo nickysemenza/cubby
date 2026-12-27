@@ -222,7 +222,7 @@ export const shipmentSalesOutput = z.object({
       items: z.array(
         z.object({
           expense: saleExpense,
-          quantity: z.number().positive(),
+          quantity: z.number().positive().nullable(),
         }),
       ),
       acquisitionLines: z.array(saleExpense),

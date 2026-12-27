@@ -8,9 +8,10 @@ export type SaleStockMovement = {
   productId: string;
   expense: ExpenseRef;
   date: string | null;
-  quantity: number;
+  quantity: number | null;
   /** Only a paid, actual acquisition with a known quantity supplies basis. */
   acquisitionMinor: number | null;
+  matchingExit?: { purchaseId: string; kind: "sale" | "discard" };
 };
 
 type KnownBasis = { paidMinor: number; lines: ExpenseRef[] };
@@ -28,6 +29,24 @@ const sameQuantity = (left: number, right: number) =>
   Math.abs(left - right) <=
   Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)) * 8;
 
+function removeDuplicateDiscards<T extends SaleStockMovement>(rows: T[]) {
+  // Each sale explains at most one matching zero-cost discard on this date.
+  const outstanding = new Map<string, number>();
+  for (const { matchingExit, quantity } of rows) {
+    if (matchingExit?.kind !== "sale") continue;
+    const key = `${matchingExit.purchaseId}:${quantity}`;
+    outstanding.set(key, (outstanding.get(key) ?? 0) + 1);
+  }
+  return rows.filter(({ matchingExit, quantity }) => {
+    if (matchingExit?.kind !== "discard") return true;
+    const key = `${matchingExit.purchaseId}:${quantity}`;
+    const remaining = outstanding.get(key) ?? 0;
+    if (remaining === 0) return true;
+    outstanding.set(key, remaining - 1);
+    return false;
+  });
+}
+
 /**
  * A Product's remaining stock carries basis while all available units have
  * the same documented unit cost. No lot-order assumption resolves mixed
@@ -42,8 +61,23 @@ export function saleMovementBasis(movements: readonly SaleStockMovement[]) {
     const stock: Stock = { quantity: 0, priced: null };
     for (const date of Object.keys(days).sort()) {
       const day = days[date]!;
+      // An unknown acquisition or exit leaves the balance unresolved from
+      // this day forward, including other movements on the same day.
+      if (
+        !day.every(
+          (row): row is SaleStockMovement & { quantity: number } =>
+            row.quantity !== null,
+        )
+      )
+        break;
       const added = day.filter(({ quantity }) => quantity > 0);
-      const removed = day.filter(({ quantity }) => quantity < 0);
+      const removed = removeDuplicateDiscards(
+        day.filter(({ quantity }) => quantity < 0),
+      );
+      // A concession changes the cost of stock without changing its count.
+      // The recorded date cannot allocate it among units held or moved that day.
+      const concession = day.some(({ quantity }) => quantity === 0);
+      if (concession) stock.priced = null;
       // Without an event order, every removal that day must fit in earlier stock.
       const removedQuantity = removed.reduce(
         (total, row) => total - row.quantity,
@@ -76,7 +110,7 @@ export function saleMovementBasis(movements: readonly SaleStockMovement[]) {
       }
       for (const row of added) {
         const paid = row.acquisitionMinor;
-        if (removed.length > 0 || paid === null) {
+        if (concession || removed.length > 0 || paid === null) {
           stock.priced = null;
         } else if (stock.quantity === 0) {
           stock.priced = {

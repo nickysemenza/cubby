@@ -79,7 +79,7 @@ function SaleItems({
           <EntityRefLink entity="expense" id={expense.id} name={expense.name} />
           {quantity !== 1 && (
             <span className="font-mono text-muted-foreground tabular-nums">
-              ×{quantity}
+              {quantity === null ? "Qty unknown" : `×${quantity}`}
             </span>
           )}
         </div>
@@ -270,7 +270,7 @@ export function ShipmentsSalesPage() {
               columns={columns}
             />
             <div
-              className="sticky bottom-0 z-10 flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-hairline-strong bg-card px-2 py-2 text-xs font-medium"
+              className="sticky bottom-(--app-chrome-bottom) z-10 flex flex-wrap justify-between gap-x-4 gap-y-1 border-t border-hairline-strong bg-card px-2 py-2 text-xs font-medium"
               aria-live="polite"
             >
               <span>

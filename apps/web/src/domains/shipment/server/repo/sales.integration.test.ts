@@ -9,11 +9,13 @@ import {
   shipmentSalesOutput,
   type ShipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
+import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { linkExpensesToPurchase } from "~/domains/purchase/server/repo/purchase";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -361,6 +363,7 @@ it("counts booked sales once and uses the same member for shipment rows and filt
     { label: null, name: "Jacket sold" },
     { label: null, name: "Travel bag — sale" },
     { label: "Tripod sale — completed", name: "Tripod" },
+    { label: "No returns or refunds", name: "Sold garbage disposal" },
   ]) {
     const sale = await order("2026-07-15", label);
     await item(sale.id, name, "2026-07-15", -100n, credits.id, -1);
@@ -371,4 +374,205 @@ it("counts booked sales once and uses the same member for shipment rows and filt
       ({ purchase }) => purchase.id,
     ),
   ).toEqual(expect.arrayContaining(recorded));
+});
+
+it("uses dated, active stock movements and only matches one discard per sale line", async () => {
+  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Synthetic marketplace",
+  });
+  const stock = await insertFieldsFixture(ctx.db, "product", {
+    name: "Synthetic clamp",
+    kind: "durable",
+  });
+  const order = (date: string, cancelled = false) =>
+    createPurchaseEventRecord(ctx.db, "purchase", {
+      date,
+      vendorId: vendor.id,
+      lifecycleDisposition: cancelled ? "cancelled" : "active",
+    });
+  const item = (
+    purchaseId: PurchaseId,
+    name: string,
+    date: string,
+    cost: bigint,
+    productQuantity: number | null,
+  ) =>
+    createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId,
+      name,
+      date,
+      cost,
+      productId: stock.id,
+      productQuantity,
+      costType: "materials",
+      economicRole: "vendor",
+      lineKind: "principal",
+    });
+
+  const acquired = await order("2026-01-01");
+  await item(acquired.id, "Clamps", "2026-03-01", 1000n, 5);
+  const cancelled = await order("2026-01-02", true);
+  await item(cancelled.id, "Cancelled acquisition", "2026-01-02", 700n, null);
+  const sold = await order("2026-01-03");
+  await item(sold.id, "Sold clamp", "2026-01-03", -300n, -1);
+  await item(sold.id, "Duplicate discard", "2026-01-03", 0n, -1);
+  await item(sold.id, "Separate discard", "2026-01-03", 0n, -1);
+  const next = await order("2026-01-04");
+  await item(next.id, "Sold remaining clamps", "2026-01-04", -800n, -4);
+  const restocked = await order("2026-01-05");
+  await item(restocked.id, "New clamps", "2026-01-05", 600n, 2);
+  const concession = await order("2026-01-06");
+  await item(concession.id, "Partial refund", "2026-01-06", -50n, 0);
+  const discounted = await order("2026-01-07");
+  await item(discounted.id, "Sold clamps", "2026-01-07", -700n, -2);
+  const replenished = await order("2026-01-08");
+  await item(replenished.id, "Additional clamps", "2026-01-08", 900n, 3);
+  const known = await order("2026-01-09");
+  await item(known.id, "Sold clamp", "2026-01-09", -400n, -1);
+  const unknown = await order("2026-01-10");
+  await item(unknown.id, "Unknown quantity out", "2026-01-10", -100n, null);
+  const latest = await order("2026-01-11");
+  await item(latest.id, "Sold clamp", "2026-01-11", -400n, -1);
+
+  const result = shipmentSalesOutput.parse(await readShipmentSales(ctx.db, {}));
+  expect(result.sales).toMatchObject([
+    { purchase: { id: latest.shortcode }, paidMinor: null, gainMinor: null },
+    { purchase: { id: known.shortcode }, paidMinor: 300, gainMinor: 100 },
+    {
+      purchase: { id: discounted.shortcode },
+      paidMinor: null,
+      gainMinor: null,
+    },
+    { purchase: { id: next.shortcode }, paidMinor: null, gainMinor: null },
+    { purchase: { id: sold.shortcode }, paidMinor: 200, gainMinor: 100 },
+  ]);
+});
+
+it("requires corroboration for an unitemized payout and preserves outbound attribution", async () => {
+  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Synthetic payout vendor",
+  });
+  const seller = await insertFieldsFixture(ctx.db, "ledgerParty", {
+    name: "Synthetic seller",
+    kind: "member",
+  });
+  const account = await insertFieldsFixture(ctx.db, "financialAccount", {
+    name: "Synthetic bank account",
+    identity: { kind: "bank_account", accountType: "checking" },
+    ledgerPartyId: seller.id,
+  });
+  const product = await insertFieldsFixture(ctx.db, "product", {
+    name: "Synthetic furniture",
+    kind: "durable",
+  });
+  const date = "2026-07-13";
+  const examples = [
+    { name: "Jig selling", kind: "income", included: true },
+    {
+      name: "Sold desk",
+      kind: "income",
+      lineKind: "unclassified",
+      included: true,
+    },
+    { name: "Consulting income", kind: "income", lineKind: "principal" },
+    { name: "For sale — vise", kind: "income" },
+    { name: "Sale price", kind: "income", quantified: true },
+    { name: "Sold chair refund", kind: "income" },
+    { name: "Sold bookshelf", kind: "refund", quantified: true },
+    { name: "Sold dresser" },
+  ] as const;
+  const expected = new Map<string, string>();
+  const expectedAttribution = new Map();
+
+  for (const [index, example] of examples.entries()) {
+    const orderId = `synthetic-payout-${index}`;
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      date,
+      orderId,
+      vendorId: vendor.id,
+      purchaserOverrideId: seller.id,
+    });
+    const { output: proceeds } = await createRepoEntity(ctx, "expense", {
+      date,
+      name: example.name,
+      trade: "other",
+      costType: "tools",
+      cost: -100,
+      vendor: vendor.name,
+      orderId,
+      future: false,
+      ...("lineKind" in example ? { lineKind: example.lineKind } : {}),
+      ...("quantified" in example
+        ? { productId: product.shortcode, productQuantity: -1 }
+        : {}),
+    });
+    expect(proceeds.lineKind).toBe(
+      "lineKind" in example ? example.lineKind : "principal",
+    );
+    await linkExpensesToPurchase(
+      ctx.db,
+      { purchaseId: purchase.shortcode, expenseIds: [proceeds.id] },
+      ctx.actor,
+    );
+    if ("kind" in example) {
+      const deposit = await seedBankTransaction(ctx.db, {
+        accountId: account.id,
+        amount: -10000n,
+        transactionDate: date,
+        postedDate: date,
+        kind: example.kind,
+        status: "posted",
+        merchant: vendor.name,
+      });
+      await getDb(ctx.db).insert(financialTransactionAllocation).values({
+        transactionId: deposit.id,
+        purchaseId: purchase.id,
+        amountMinor: -10000n,
+      });
+    }
+    const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+      name: "Outgoing parcel",
+      purpose: "outgoing",
+      purchaseId: purchase.id,
+    });
+    const included = "included" in example;
+    expectedAttribution.set(
+      parcel.shortcode,
+      included ? seller.shortcode : null,
+    );
+    if (included) expected.set(purchase.shortcode, proceeds.id);
+  }
+
+  const result = shipmentSalesOutput.parse(
+    await readShipmentSales(ctx.db, { seller: seller.shortcode }),
+  );
+  expect(result.summary).toEqual({
+    count: 2,
+    knownCount: 0,
+    netMinor: 20000,
+    gainMinor: null,
+  });
+  expect(new Set(result.sales.map(({ purchase }) => purchase.id))).toEqual(
+    new Set(expected.keys()),
+  );
+  for (const sale of result.sales) {
+    expect(sale).toMatchObject({
+      seller: { id: seller.shortcode },
+      items: [
+        { expense: { id: expected.get(sale.purchase.id) }, quantity: null },
+      ],
+      soldForMinor: 10000,
+      paidMinor: null,
+      gainMinor: null,
+    });
+  }
+  const { data } = await shipmentScaffold.read(ctx.db, {
+    filters: {},
+    sorts: [],
+    pagination: { pageIndex: 0, pageSize: 20 },
+    projection: ["id", "purchaserId"],
+  });
+  expect(new Map(data.map((row) => [row.id, row.purchaserId]))).toEqual(
+    expectedAttribution,
+  );
 });

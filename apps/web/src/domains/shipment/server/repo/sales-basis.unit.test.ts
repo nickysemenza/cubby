@@ -6,7 +6,7 @@ import { type SaleStockMovement, saleMovementBasis } from "./sales-basis";
 const movement = (
   name: string,
   date: string | null,
-  quantity: number,
+  quantity: number | null,
   acquisitionMinor: number | null = null,
 ): SaleStockMovement => ({
   productId: "synthetic-product",
@@ -76,5 +76,50 @@ describe("sold-unit basis", () => {
     expect(basis.get(first.expense.id)).toBeUndefined();
     expect(basis.get(second.expense.id)).toBeUndefined();
     expect(basis.get(third.expense.id)?.paidMinor).toBe(1800);
+  });
+
+  it("retains earlier basis when an unknown quantity obscures later stock", () => {
+    const acquired = movement("BUYAA", "2026-01-01", 3, 900);
+    const priorSale = movement("SAKEA", "2026-01-02", -1);
+    const unknown = movement("UNKNW", "2026-01-03", null);
+    const sameDay = movement("SAKEB", "2026-01-03", -1);
+    const laterSale = movement("SAKEC", "2026-01-04", -1);
+    const restocked = movement("BUYAB", "2026-01-05", 1, 400);
+    const latestSale = movement("SAKED", "2026-01-06", -1);
+    const basis = saleMovementBasis([
+      acquired,
+      priorSale,
+      unknown,
+      sameDay,
+      laterSale,
+      restocked,
+      latestSale,
+    ]);
+    expect([...basis]).toEqual([
+      [priorSale.expense.id, { paidMinor: 300, lines: [acquired.expense] }],
+    ]);
+  });
+
+  it("carries an unallocated concession through depletion of affected stock", () => {
+    const acquired = movement("BUYAA", "2026-01-01", 3, 900);
+    const priorSale = movement("SAKEA", "2026-01-02", -1);
+    const concession = movement("ADJST", "2026-01-03", 0);
+    const sameDay = movement("SAKEB", "2026-01-03", -1);
+    const laterSale = movement("SAKEC", "2026-01-04", -1);
+    const restocked = movement("BUYAB", "2026-01-05", 1, 400);
+    const newSale = movement("SAKED", "2026-01-06", -1);
+    const basis = saleMovementBasis([
+      acquired,
+      priorSale,
+      concession,
+      sameDay,
+      laterSale,
+      restocked,
+      newSale,
+    ]);
+    expect([...basis]).toEqual([
+      [priorSale.expense.id, { paidMinor: 300, lines: [acquired.expense] }],
+      [newSale.expense.id, { paidMinor: 400, lines: [restocked.expense] }],
+    ]);
   });
 });
