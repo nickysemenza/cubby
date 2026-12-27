@@ -10,10 +10,9 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { resolveBrowserInstance } from "../repo/grants";
 import {
   BROWSER_INSTANCE_HEADER,
-  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
-import { captureDepsForDatabase } from "./capture-routes";
+import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import {
   DAY,
   HOST,
@@ -37,15 +36,13 @@ describe("booking an order a member took back", () => {
     await resolveBrowserInstance(ctx.db, ctx.actor.userId, instance, {
       autoRegister: true,
     });
-    const { clip } = createCaptureHandlers(
-      captureDepsForDatabase(
-        ctx.db,
-        {
-          classifyPage: async () => null,
-          extractOrder: async () => readingOf().order,
-        },
-        { authenticateSession: async () => ctx.actor },
-      ),
+    const { clip } = bookingCaptureHandlers(
+      ctx.db,
+      {
+        classifyPage: async () => null,
+        read: async () => readingOf().order,
+      },
+      { authenticateSession: async () => ctx.actor },
     );
     return async (trigger: "manual" | "passive") => {
       const response = await clip.POST({

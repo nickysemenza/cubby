@@ -106,10 +106,10 @@ import { readPurchaseStates } from "../repo/purchase-state";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   BROWSER_INSTANCE_HEADER,
-  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
+import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { replayAliases } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
@@ -178,17 +178,15 @@ describe("Browser Companion guards", () => {
       name: "Synthetic shop",
       browserDomains: [SHOP_HOST],
     });
-    const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(
-        db,
-        { extractOrder: printedReceiptReader },
-        {
-          authenticateSession: async (req) => {
-            const m = /^session=(.+)$/u.exec(req.headers.get("cookie") ?? "");
-            return m?.[1] ? { userId: m[1] as UserId } : null;
-          },
+    const endpoint = bookingCaptureHandlers(
+      db,
+      { read: printedReceiptReader },
+      {
+        authenticateSession: async (req) => {
+          const m = /^session=(.+)$/u.exec(req.headers.get("cookie") ?? "");
+          return m?.[1] ? { userId: m[1] as UserId } : null;
         },
-      ),
+      },
     );
 
     /** One member with a login, a shop account, a card and a browser instance. */
@@ -2988,7 +2986,6 @@ describe("Browser Companion guards", () => {
         const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
           destination: "order",
           intent: "enrich",
-          trigger: "passive",
           orderId: "SYN-7101",
           pageUrl,
           title: "Order SYN-7101",
@@ -3013,7 +3010,7 @@ describe("Browser Companion guards", () => {
       const pageUrl = `https://${SHOP_HOST}/orders/view?id=5551777`;
       const canonicalUrl = `https://${SHOP_HOST}/orders/receipt-5551777`;
       // The page names no order number: the read has none either.
-      printedReceipts.set(canonicalUrl, { orderId: "", total: "17.00" });
+      printedReceipts.set(pageUrl, { orderId: "", total: "17.00" });
       const numberless = await a.post(t.endpoint.clip, "/api/capture/clip", {
         destination: "order",
         pageUrl,
@@ -3170,7 +3167,7 @@ describe("Browser Companion guards", () => {
           { id: "b1", text: "Synthetic gadget $12.00", groupId: "g1" },
           {
             id: "b2",
-            text: "Synthetic sku item $4.00 SKU-7201",
+            text: "Synthetic sku item $4.00 ITEM7201",
             groupId: "g2",
           },
           {
@@ -3210,7 +3207,7 @@ describe("Browser Companion guards", () => {
             unit: null,
             unitPrice: null,
             amount: 4,
-            sku: "SKU-7201",
+            sku: "ITEM7201",
             sourceBlockIds: ["b2"],
             productLinkId: null,
             imageId: null,

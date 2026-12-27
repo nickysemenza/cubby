@@ -666,7 +666,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           captureDepsForDatabase(
             ctx.db,
             {
-              extractOrder: () => {
+              classifyPage: () => {
                 throw new Error("Capture asked a model");
               },
             },

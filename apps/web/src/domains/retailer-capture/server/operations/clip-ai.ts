@@ -50,77 +50,6 @@ const BROWSER_CLIP_PAGE_CLASSES = [
 ] as const;
 export type BrowserClipPageClass = (typeof BROWSER_CLIP_PAGE_CLASSES)[number];
 
-const REFUND_SIGNAL_CHOICES = [
-  "actual_order_event",
-  "boilerplate_policy",
-] as const;
-
-const REFUND_BOILERPLATE_MIN_CONFIDENCE = 0.85;
-
-const REFUND_MENTION_LINE =
-  /\b(?:refund(?:ed|s)?|return(?:ed|s)?|cancel(?:l?ed|lations?)?)\b/iu;
-
-/**
- * Extracts every refund/return/cancellation mention across the ENTIRE bundle
- * (title, evidenceDoc blocks, tables, and compactText) with neighboring lines
- * so a late-page refund notice can never be truncated away before Jev reads it.
- */
-function summarizeRefundMentionsForJev(input: BrowserClipInput): string | null {
-  const allLines: string[] = [];
-  if (input.title) allLines.push(input.title);
-  for (const block of input.evidenceDoc?.blocks ?? []) {
-    for (const line of block.text.split(/\r?\n/u)) {
-      const trimmed = line.trim();
-      if (trimmed) allLines.push(trimmed);
-    }
-  }
-  for (const table of input.tables ?? []) {
-    if (table.caption) allLines.push(table.caption.trim());
-    for (const row of table.rows) {
-      const joined = row.join(" ").trim();
-      if (joined) allLines.push(joined);
-    }
-  }
-  for (const line of (input.compactText ?? "").split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    if (trimmed) allLines.push(trimmed);
-  }
-
-  const excerpts: string[] = [];
-  const seen = new Set<string>();
-  let totalChars = 0;
-  for (let i = 0; i < allLines.length; i++) {
-    const line = allLines[i]!;
-    if (!REFUND_MENTION_LINE.test(line)) continue;
-    // Never slice the matching line itself — fail closed if a single matching
-    // line is abnormally long so no embedded refund event can be cut off.
-    if (line.length > 1_000) return null;
-    const prev = allLines[i - 1]?.slice(-120);
-    const next = allLines[i + 1]?.slice(0, 120);
-    const snippet = [prev, line, next]
-      .filter((part): part is string => Boolean(part))
-      .join(" | ");
-    if (seen.has(snippet)) continue;
-    seen.add(snippet);
-    // Fail closed if unique mentions exceed the prompt budget so no late-page
-    // refund notice can ever be truncated away.
-    if (totalChars + snippet.length > 6_000) return null;
-    excerpts.push(`- ${snippet}`);
-    totalChars += snippet.length;
-  }
-
-  return [
-    `URL: ${input.pageUrl}`,
-    `Title: ${input.title}`,
-    ...(input.orderId ? [`Labeled orderId: ${input.orderId}`] : []),
-    ...(excerpts.length
-      ? [
-          `All refund/return/cancellation mentions on the page:\n${excerpts.join("\n")}`,
-        ]
-      : [summarizeClipForJev(input)]),
-  ].join("\n");
-}
-
 const HERO_IMAGE_VERDICTS = [
   "hero_photo",
   "wrong_subject",
@@ -193,44 +122,6 @@ export async function classifyBrowserClipPage(
     const pageKind = BROWSER_CLIP_PAGE_CLASSES[decision.selectedIndex];
     if (!pageKind) return null;
     return { pageKind, confidence: decision.probability };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Distinguishes actual refund/return/cancellation events on an order from
- * boilerplate store guarantee / return-policy / FAQ prose using `DECISION_MODEL`.
- */
-export async function classifyOrderRefundSignal(
-  db: Database,
-  input: BrowserClipInput,
-): Promise<"actual_order_event" | "boilerplate_policy" | null> {
-  const subject = summarizeRefundMentionsForJev(input);
-  if (!subject) return null;
-  try {
-    const decision = await runDecisionChoice({
-      feature: BROWSER_CLIP_CLASSIFY_FEATURE,
-      decisionModel: DECISION_MODEL,
-      subject,
-      rules:
-        "These are all refund, return, or cancellation mentions from an order page. Choose `actual_order_event` if ANY mention indicates THIS specific order or one of its items was actually refunded, returned, or cancelled (e.g., refund issued, item returned, order cancelled, credit applied), or if you are unsure. Choose `boilerplate_policy` ONLY when EVERY mention is clearly generic store return policy, buyer protection guarantee, a 'Request a Return' link/button, or FAQ prose.",
-      choices: REFUND_SIGNAL_CHOICES,
-      usage: {
-        db,
-        operation: "browser_clip.classify_refund_signal",
-      },
-    });
-    if (decision.selectedIndex === null) return null;
-    const verdict = REFUND_SIGNAL_CHOICES[decision.selectedIndex] ?? null;
-    if (
-      verdict === "boilerplate_policy" &&
-      (decision.probability === null ||
-        decision.probability < REFUND_BOILERPLATE_MIN_CONFIDENCE)
-    ) {
-      return "actual_order_event";
-    }
-    return verdict;
   } catch {
     return null;
   }

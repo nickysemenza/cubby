@@ -16,10 +16,9 @@ import {
 } from "../repo/grants";
 import {
   BROWSER_INSTANCE_HEADER,
-  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
-import { captureDepsForDatabase } from "./capture-routes";
+import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 
 const SHOP_HOST = "shop.example.test";
@@ -63,19 +62,15 @@ describe("Member-bound capture", () => {
     // Each page prints its receipt, card payment amount included, as text;
     // the synthetic model reads it (a `paymentMethod` alone never pays).
     const printed = new Map<string, Record<string, unknown>>();
-    const endpoint = createCaptureHandlers(
-      captureDepsForDatabase(
-        db,
-        {
-          extractOrder: printedReceiptReader(printed),
-        },
-        {
-          authenticateSession: async (req) =>
-            req.headers.get("cookie") === `session=${actor.userId}`
-              ? { userId: actor.userId }
-              : null,
-        },
-      ),
+    const endpoint = bookingCaptureHandlers(
+      db,
+      { read: printedReceiptReader(printed) },
+      {
+        authenticateSession: async (req) =>
+          req.headers.get("cookie") === `session=${actor.userId}`
+            ? { userId: actor.userId }
+            : null,
+      },
     );
     const clip = (
       orderId: string,

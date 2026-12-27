@@ -1,12 +1,9 @@
-import type {
-  BrowserClipBundle,
-  BrowserExtractedOrder,
-} from "~/server/ai/policy/prompts/browser-clip";
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 
 /**
- * A synthetic order model for clips whose page prints its receipt as text:
+ * A synthetic reading of clips whose page prints its receipt as text:
  * the schema.org Order recorded for the page URL, read with its one printed
  * card payment of the whole total. A page's `paymentMethod` alone never pays
  * an order, so a test that settles a clip prints the payment amount here.
@@ -14,10 +11,10 @@ import { orderFromJsonLd } from "../policy/ai-receipt-extraction";
 export function printedReceiptReader(
   orders: ReadonlyMap<string, Record<string, unknown>>,
 ) {
-  return async (
-    bundle: BrowserClipBundle,
-  ): Promise<BrowserExtractedOrder | null> => {
-    const node = orders.get(bundle.pageUrl);
+  return async (page: {
+    pageUrl: string;
+  }): Promise<BrowserExtractedOrder | null> => {
+    const node = orders.get(page.pageUrl);
     const read = node ? orderFromJsonLd([node]) : null;
     if (!read || read.total === null) return read;
     return {

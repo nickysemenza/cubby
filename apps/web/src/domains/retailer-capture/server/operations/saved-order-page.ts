@@ -1,0 +1,274 @@
+import {
+  normalizeBrowserDomain,
+  type BrowserClipInput,
+  type BrowserEvidenceDocument,
+} from "@cubby/schemas/browser-companion";
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_LINKS,
+  BROWSER_COMMAND_MAX_TEXT_CHARS,
+} from "@cubby/schemas/values/browser-capture";
+import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
+
+import { pageConflictCues } from "../policy/ai-receipt-extraction";
+import {
+  isOriginAllowedForRun,
+  parseVerifiedBrowserUrl,
+} from "./browser-command-lifecycle";
+import { orderPageKey, replayAliases, safeImageUrl } from "./clip-handler";
+
+const MAX_TABLES = 12;
+const MAX_ROWS = 60;
+const MAX_CELL = 400;
+const MAX_POSITIONS = 200;
+/** A section break the page reader adds between two parts of the text. */
+const BREAK = "---";
+
+/**
+ * A link's or photo's reference on the stored page: its own id, then the item
+ * row it belongs to. Ids never hold a dot, so {@link savedOrderEvidence} reads
+ * the row back.
+ */
+const refOf = ({ id, groupId }: { id: string; groupId?: string | undefined }) =>
+  groupId && id.length + groupId.length < 32 ? `${id}.${groupId}` : id;
+
+const wordsOf = (text: string) =>
+  text
+    .split("\n")
+    .filter((line) => line.trim() !== BREAK)
+    .join("")
+    .replace(/\s+/gu, "");
+
+/**
+ * Where each block's words start in the text. Both are read in page order, and
+ * a block may run over several lines, so only spacing is ignored. A block the
+ * text does not hold at the start of a line has no place.
+ */
+function placesOf(text: string, blocks: BrowserEvidenceDocument["blocks"]) {
+  const at: number[] = [];
+  let dense = "";
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim() !== BREAK)
+      for (let index = 0; index < line.length; index++)
+        if (/\S/u.test(line[index]!)) {
+          dense += line[index];
+          at.push(offset + index);
+        }
+    offset += line.length + 1;
+  }
+  const places = new Map<string, number>();
+  let from = 0;
+  for (const block of blocks) {
+    const words = wordsOf(block.text);
+    let found = dense.indexOf(words, from);
+    while (
+      found > 0 &&
+      !text.slice(at[found - 1]! + 1, at[found]).includes("\n")
+    )
+      found = dense.indexOf(words, found + 1);
+    if (found < 0) continue;
+    places.set(block.id, at[found]!);
+    from = found + words.length;
+  }
+  return places;
+}
+
+/** The page's tables within a stored page's bounds, and whether they fit. */
+function boundedTables(tables: NonNullable<BrowserClipInput["tables"]>) {
+  const kept = tables.slice(0, MAX_TABLES).map(({ caption, rows }) => ({
+    ...(caption !== undefined && { caption: caption.slice(0, 200) }),
+    rows: rows
+      .slice(0, MAX_ROWS)
+      .map((row) => row.map((cell) => cell.slice(0, MAX_CELL))),
+  }));
+  const isWhole =
+    tables.length <= MAX_TABLES &&
+    tables.every(
+      ({ rows }) =>
+        rows.length <= MAX_ROWS &&
+        rows.every((row) => row.every((cell) => cell.length <= MAX_CELL)),
+    );
+  return { kept, isWhole };
+}
+
+/**
+ * An order clip as the page a saved-page Run starts on. It interprets nothing:
+ * the text, tables and markup are the page's, a link or photo keeps the row it
+ * was in and its place in the text, and whatever does not fit marks the page as
+ * cut. Addresses stand only on links and photos. `identifiers` has the order
+ * number the browser read and digests of the page's other addresses, by which a
+ * held copy is found again.
+ */
+export async function savedOrderPage(
+  input: BrowserClipInput,
+): Promise<BrowserCommandObservation> {
+  const { hostname, origin } = new URL(input.pageUrl);
+  const store = normalizeBrowserDomain(hostname) ?? hostname;
+  const blocks = input.evidenceDoc?.blocks ?? [];
+  const shown = wordsOf(input.compactText ?? "");
+  const isShown = (block: { text: string }) =>
+    shown.includes(wordsOf(block.text));
+  const seen = blocks.filter((block) => !block.collapsed);
+  // Rows the text does not hold follow it, so nothing the page shows is lost.
+  const missing = seen.filter((block) => !isShown(block));
+  const visible = [...seen.filter(isShown), ...missing];
+  const full = [input.compactText, ...missing.map(({ text }) => text)]
+    .filter(Boolean)
+    .join(`\n${BREAK}\n`);
+  const fits = full.length <= BROWSER_COMMAND_MAX_TEXT_CHARS;
+  const text = fits
+    ? full
+    : full.slice(
+        0,
+        full.lastIndexOf("\n", BROWSER_COMMAND_MAX_TEXT_CHARS) + 1 ||
+          BROWSER_COMMAND_MAX_TEXT_CHARS,
+      );
+  const tables = boundedTables(input.tables ?? []);
+
+  // Item rows first, where a page has more than a stored page holds.
+  const byRow = <T extends { groupId?: string | undefined }>(all: T[]) =>
+    all.toSorted((a, b) => Number(!a.groupId) - Number(!b.groupId));
+  const links = byRow(input.evidenceDoc?.links ?? [])
+    .flatMap((link) => {
+      // The Run drops every place as soon as it has to drop one link.
+      const url = parseVerifiedBrowserUrl(link.href);
+      return url && isOriginAllowedForRun(url.hostname, [store])
+        ? [{ id: link.id, link, href: url.href }]
+        : [];
+    })
+    .slice(0, BROWSER_COMMAND_MAX_LINKS);
+  // An upload the clip attaches itself is not the Run's.
+  const attached = new Set<string>(input.stagedMediaKeys ?? []);
+  const images = byRow(input.evidenceDoc?.images ?? [])
+    .flatMap((image) => {
+      const src = safeImageUrl(image.url);
+      return src ? [{ id: image.id, image, src }] : [];
+    })
+    .slice(0, BROWSER_COMMAND_MAX_IMAGES);
+
+  const refs = new Map([
+    ...links.map(({ id, link }) => [id, refOf(link)] as const),
+    ...images.map(({ id, image }) => [id, refOf(image)] as const),
+  ]);
+  const places = placesOf(text, visible);
+  const positions = visible
+    .flatMap((block) => {
+      const offset = places.get(block.id);
+      const ids = [...(block.linkIds ?? []), ...(block.imageIds ?? [])];
+      return offset === undefined
+        ? []
+        : ids.flatMap((id) => {
+            const ref = refs.get(id);
+            return ref ? [{ offset, ref }] : [];
+          });
+    })
+    .slice(0, MAX_POSITIONS);
+
+  const collapsed = [
+    ...new Set(blocks.flatMap((one) => (one.collapsed ? one.text : []))),
+  ];
+  const jsonLd = input.jsonLd ?? [];
+  const jsonLdSummary = browserJsonLdSummary(jsonLd, true);
+  const others = [input.canonicalUrl, input.orderLocatorUrl];
+  const aliases = await replayAliases([input.pageUrl, ...others], []);
+  // The summary can drop the order's status, so its conflicts are kept apart.
+  const conflicts = pageConflictCues({ jsonLd });
+  const locator = parseVerifiedBrowserUrl(input.orderLocatorUrl)?.href;
+  return {
+    url: input.pageUrl,
+    finalUrl: input.pageUrl,
+    origin,
+    title: input.title.slice(0, 400),
+    kind: "order",
+    headings: [],
+    text,
+    tables: tables.kept,
+    identifiers: {
+      ...(input.orderId && { orderId: input.orderId }),
+      pageKey: await orderPageKey(input),
+      aliases: aliases.join(" "),
+      ...(conflicts.length && { conflicts: conflicts.join(" ").slice(0, 240) }),
+    },
+    ...(jsonLdSummary && { jsonLdSummary }),
+    ...(collapsed.length && { collapsedItems: collapsed.slice(0, 100) }),
+    links: links.map(({ link, href }) => ({
+      ref: refOf(link),
+      label: (link.text ?? "").slice(0, 240),
+      href,
+      kind: href === locator ? ("order" as const) : ("other" as const),
+    })),
+    images: images.map(({ image, src }) => ({
+      ref: refOf(image),
+      src,
+      alt: image.alt ?? "",
+      // The clip does not say. Nothing on a saved page depends on it.
+      width: 0,
+      height: 0,
+      stagedMediaKey:
+        image.stagedMediaKey && !attached.has(image.stagedMediaKey)
+          ? image.stagedMediaKey
+          : null,
+    })),
+    ...(positions.length && { positions }),
+    challenge: { detected: false },
+    truncated: !fits || !tables.isWhole || collapsed.length > 100,
+    observedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * The stored page's rows with their links and photos, as a reader cites them:
+ * the inverse of {@link savedOrderPage}, for the second reading and for binding
+ * what it cites. A row runs from its own place to the next one's. Undefined
+ * when the page kept no places.
+ */
+export function savedOrderEvidence({
+  text,
+  links,
+  images,
+  positions = [],
+}: BrowserCommandObservation): BrowserEvidenceDocument | undefined {
+  if (!positions.length) return undefined;
+  const parse = (ref: string) => {
+    const [id = ref, groupId] = ref.split(".");
+    return { id, ...(groupId && { groupId }) };
+  };
+  const linkRefs = new Set(links.map(({ ref }) => ref));
+  const starts = [...new Set(positions.map(({ offset }) => offset))];
+  return {
+    blocks: starts.map((start, index) => {
+      const refs = positions.flatMap(({ offset, ref }) =>
+        offset === start ? ref : [],
+      );
+      const groupId = refs.map((ref) => parse(ref).groupId).find(Boolean);
+      const ids = (isLink: boolean) =>
+        refs.flatMap((ref) =>
+          linkRefs.has(ref) === isLink ? parse(ref).id : [],
+        );
+      return {
+        id: `b${index + 1}`,
+        text: text
+          .slice(start, starts[index + 1])
+          .split(`\n${BREAK}`)[0]!
+          .trim()
+          .slice(0, 600),
+        ...(groupId && { groupId }),
+        linkIds: ids(true),
+        imageIds: ids(false),
+      };
+    }),
+    links: links.map(({ ref, href, label }) => ({
+      ...parse(ref),
+      href,
+      ...(label && { text: label }),
+    })),
+    images: images.map(({ ref, src, alt, stagedMediaKey }) => ({
+      ...parse(ref),
+      url: src,
+      ...(alt && { alt }),
+      ...(stagedMediaKey && { stagedMediaKey }),
+    })),
+  };
+}

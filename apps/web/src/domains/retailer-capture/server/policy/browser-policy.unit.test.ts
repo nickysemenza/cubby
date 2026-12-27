@@ -375,6 +375,19 @@ describe("AI receipt gates", () => {
 });
 
 describe("Tier 1 lifecycle and bundle cues", () => {
+  it.each([
+    "Cancellation requested",
+    "Refunds issued",
+    "Payment voided",
+    "Split payment",
+    "Store credit applied",
+    "Rewards Points: -$12.50 Grand total $0.00",
+    "Rewards Points:\n-$5.00\nGrand total $7.50",
+  ])("finds a conflict in %j", (cue) => {
+    const compactText = `Order SYN-1001 Synthetic widget $12.50 ${cue}`;
+    expect(pageConflictCues({ compactText })).toEqual(["page_conflict_cue"]);
+  });
+
   it("never trusts a cancelled, returned or problem Order as high confidence", () => {
     for (const status of [
       "https://schema.org/OrderCancelled",

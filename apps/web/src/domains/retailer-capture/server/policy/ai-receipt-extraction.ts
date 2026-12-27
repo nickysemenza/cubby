@@ -473,39 +473,6 @@ export function pageConflictCues(bundle: CuePage): string[] {
   return [...new Set(cues)];
 }
 
-const REFUND_BOILERPLATE_DISAMBIGUABLE_CUES = new Set([
-  "refund",
-  "return",
-  "cancel",
-  "status",
-]);
-
-/**
- * True ONLY when a bundle's `page_conflict_cue` came solely from refund,
- * return, or cancellation wording in page text — never when gift cards, split
- * payments, voids, chargebacks, store credit, points, adjustments, or JSON-LD
- * order fields also triggered a conflict. Used to gate Jev boilerplate
- * disambiguation so unrelated financial holds can never be cleared.
- */
-export function hasOnlyRefundReturnCancelConflictCues(
-  bundle: CuePage,
-): boolean {
-  const jsonLd = [...(bundle.jsonLd ?? [])];
-  if (
-    jsonLd.length > 0 &&
-    captureWasm.detect_settlement_cues("", jsonLd).conflict
-  ) {
-    return false;
-  }
-  const settlement = settlementCues(bundle);
-  if (!settlement.conflict) return false;
-  const nonStatus = settlement.cues.filter((cue) => cue !== "status");
-  if (nonStatus.length === 0) return false;
-  return nonStatus.every((cue) =>
-    REFUND_BOILERPLATE_DISAMBIGUABLE_CUES.has(cue),
-  );
-}
-
 /** Tier 1: a schema.org `Product` the page publishes. */
 export function productFromJsonLd(
   documents: readonly unknown[],
