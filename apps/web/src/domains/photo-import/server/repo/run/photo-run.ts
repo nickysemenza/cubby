@@ -26,6 +26,7 @@ import { runTargetEntityKind } from "@cubby/schemas/run-fields";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 
+import { retireCancelledImageProcessingJobs } from "~/domains/image-processing/server/repo/image-processing";
 import {
   recordImportSightings,
   resolveDeviceSightingContext,
@@ -525,6 +526,9 @@ function photoRunTargets(
 /** A successor reprocesses the carried photos from `pending`. */
 export const photoRunLifecycle: RunPurposeLifecycle = {
   targets: photoRunTargets,
+  cancelled: async (tx, { runId }) => {
+    await retireCancelledImageProcessingJobs(tx, { runId });
+  },
   handOff: async (tx, { to, carried }) => {
     if (!carried.length) return;
     await tx.insert(photoRunImage).values(

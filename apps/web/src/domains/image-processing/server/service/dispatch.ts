@@ -18,9 +18,10 @@ import {
   claimImageProcessingJob,
   type ClaimedImageProcessingJob,
   completeImageProcessingJob,
-  failImageProcessingJob,
+  readClaimedImageRequester,
   readCloudImageBacklog,
   recordCloudImageProviderRequest,
+  retireCancelledImageProcessingJobs,
   retireObsoleteImageProcessingJobs,
   withImageProcessingTransaction,
 } from "~/domains/image-processing/server/repo/image-processing";
@@ -29,7 +30,6 @@ import {
   deferImageProcessingJob,
 } from "~/domains/image-processing/server/repo/image-processing-history";
 import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-identification";
-import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
 import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
 import { aiBudgetWindow, fundingResumeAt } from "~/server/ai/budget-window";
 import {
@@ -125,7 +125,7 @@ async function runClaimedCloudImageJob(
   describe: CloudImageDispatchOptions["describe"],
 ): Promise<"completed" | "deferred" | "failed" | "skipped"> {
   const attempt = { jobId: claimed.id, attemptId: claimed.attemptId };
-  const requester = async () => readImageWorkRequester(db, claimed.runId);
+  const requester = () => readClaimedImageRequester(db, claimed);
   let funding: InferenceFunding | null = null;
   let meteredSent = false;
   let anyProviderCallReturned = false;
@@ -157,13 +157,8 @@ async function runClaimedCloudImageJob(
     try {
       const owner = await requester();
       if (owner.cancelled) {
-        await failImageProcessingJob(
-          db,
-          claimed.id,
-          "requester_cancelled",
-          claimed.attemptId,
-        );
-        return "failed";
+        await retireCancelledImageProcessingJobs(db, attempt);
+        return "skipped";
       }
       const rendition =
         claimed.originalContentType === "image/avif"
@@ -244,18 +239,11 @@ async function runClaimedCloudImageJob(
           : anyProviderCallReturned
       )
         return "failed";
-      if (
-        error instanceof WorkSupersededError ||
-        (await requester()).cancelled
-      ) {
-        await failImageProcessingJob(
-          db,
-          claimed.id,
-          "requester_cancelled",
-          claimed.attemptId,
-        );
+      if ((await requester()).cancelled) {
+        await retireCancelledImageProcessingJobs(db, attempt);
         return "skipped";
       }
+      if (error instanceof WorkSupersededError) return "skipped";
       const diagnostic = safeImageProcessingError(error);
       const paused = findErrorCause(
         error,
@@ -338,6 +326,7 @@ export async function dispatchDueCloudImageJobs(
 ): Promise<number> {
   const roomForDrain = (backlog: { due: number; live: number }) =>
     backlog.due > 0 && backlog.live + CLOUD_DRAIN_LANES <= CLOUD_IMAGE_SLOTS;
+  await retireCancelledImageProcessingJobs(db, { lane: "cloud" });
   // No claim can take a job whose source changed, so settle those first.
   await retireObsoleteImageProcessingJobs(db, { limit: 100, lane: "cloud" });
   if (!roomForDrain(await readCloudImageBacklog(db))) return 0;
