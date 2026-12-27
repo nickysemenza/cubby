@@ -1197,17 +1197,33 @@ describe("round 2 containment", () => {
         },
       );
 
+      it("does not turn the size before a USD price into another price", () => {
+        const blocks = [
+          row(1, "Crew tee Navy Size: 10 USD 20.00 SKU-1"),
+          row(2, "Crew tee Red USD 10.00 SKU-2"),
+        ];
+        const tee = (at: number, amount: number) =>
+          item("Crew tee", at, amount);
+        expect(boundRows(blocks, [tee(1, 10)])).toEqual([none]);
+        expect(boundRows(blocks, [tee(1, 20), tee(2, 10)])).toEqual([
+          all("1"),
+          all("2"),
+        ]);
+      });
+
       it("never mistakes a count or SKU for a row price", () => {
         const tee = (at: number) => [item("Crew tee", at, 20)];
         expect(
           boundRows([row(1, "Crew tee Black Qty: 2 204518 SKU-1")], tee(1)),
         ).toEqual([all("1")]);
         const cheaper = [
+          row(3, "Crew tee Size 20 USD 10 SKU-3"),
           row(1, "Crew tee Navy USD 10 Qty: 20 SKU 20 SKU-1"),
           row(2, "Crew tee Navy $10.00 USD 20 SKU-2"),
         ];
         expect(boundRows(cheaper, tee(1))).toEqual([none]);
         expect(boundRows(cheaper, tee(2))).toEqual([none]);
+        expect(boundRows(cheaper, tee(3))).toEqual([none]);
         // No column or currency tells a count or a code from a price.
         for (const [left, right] of [
           ["Qty: 10", "SKU 20"],

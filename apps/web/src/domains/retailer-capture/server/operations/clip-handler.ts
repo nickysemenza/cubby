@@ -521,14 +521,16 @@ function isRowOf(
   const rivals = lines.filter(
     (one) => one.amount !== line.amount && foldTitle(one.title) === title,
   );
-  // Keep a USD suffix with its own price, even before another number.
-  const amounts = printedAmounts(
-    text.replace(
-      /(?<![\p{L}\p{N}.,-])(\$?\d[\d,.]*)[^\S\n]+USD\b|\bUSD[^\S\n]+(?=\d)/giu,
-      (_, price?: string) =>
-        price?.startsWith("$") ? price : "$" + (price ?? ""),
-    ),
-  );
+  // A marked price already settles which side of USD is money. Between
+  // two bare numbers the currency alone cannot distinguish price from count.
+  const amounts = printedAmounts(text);
+  if (!amounts.size) {
+    if (/\d\s+USD\s+\d/iu.test(text)) return false;
+    for (const [, before, after] of text.matchAll(
+      /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu,
+    ))
+      amounts.add(Number((before ?? after)!.replaceAll(",", "")) * 100);
+  }
   const prints = (price: number | null) =>
     price !== null && amounts.has(Math.round(price * 100));
   if (!rivals.length)
