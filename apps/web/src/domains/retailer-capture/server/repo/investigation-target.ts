@@ -4,17 +4,20 @@ import {
   type PurchaseInvestigation,
 } from "@cubby/schemas/browser-repair";
 import {
+  type LedgerPartyId,
   type PurchaseId,
   type PurchaseShortcode,
   type VendorId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, between, eq, exists, inArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { purchaseProductShortcodeWhere } from "~/domains/purchase/server/repo/purchase-products";
+import { purchasePurchaserSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { shopAmount } from "~/domains/shop/server/policy/amount";
 import {
@@ -33,6 +36,7 @@ import {
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
+  ledgerParty,
   product,
   purchase,
   shipment,
@@ -72,6 +76,9 @@ async function readPurchaseCandidates(
       date: purchase.date,
       total: purchase.statedTotal,
       owned: sql<boolean>`${ownership} IS TRUE`,
+      purchaserPartyId: sql<LedgerPartyId | null>`(SELECT lp.id FROM ${ledgerParty} lp
+        WHERE lp.shortcode = ${purchasePurchaserSql} AND lp.kind = ${ledgerPartyKind.enum.member}
+          AND lp."userId" IS NOT NULL AND ${notDeleted("lp")})`,
     })
     .from(purchase)
     .where(and(scope, notDeleted(purchase)));
@@ -97,6 +104,7 @@ async function readInvestigationSource(
   let purchaseIds: PurchaseId[] = [];
   let vendorId: VendorId | null = null;
   let shopSenderDomain: string | null = null;
+  let shopReceiptParty: LedgerPartyId | undefined;
   let sourceRevision: { id: string; updatedAt: Date } | undefined;
 
   switch (target.entity) {
@@ -148,10 +156,8 @@ async function readInvestigationSource(
         currency: row.currency,
         items: shopOrderItemTitles(row.rawPayload),
       });
-      const verified =
-        !row.linkedPurchaseId && row.ledgerPartyId === member.ledgerPartyId
-          ? await verifyShopOrderEvidence(row)
-          : null;
+      const verified = await verifyShopOrderEvidence(row);
+      if (verified) shopReceiptParty = row.ledgerPartyId;
       // Shared lookup can use the verified sender site before a Vendor exists.
       if (row.sellerDomain) {
         const domain = distinctWebsiteDomain(`https://${row.sellerDomain}`);
@@ -244,7 +250,38 @@ async function readInvestigationSource(
       break;
   }
 
-  return { clues, purchaseIds, vendorId, shopSenderDomain, sourceRevision };
+  return {
+    clues,
+    purchaseIds,
+    vendorId,
+    shopSenderDomain,
+    shopReceiptParty,
+    sourceRevision,
+  };
+}
+
+function readHouseholdReceiptScope(
+  target: PurchaseInvestigation["target"],
+  source: Awaited<ReturnType<typeof readInvestigationSource>>,
+  actorPartyId: LedgerPartyId,
+  only: Awaited<ReturnType<typeof readPurchaseCandidates>>[number] | undefined,
+  purchaseCount: number,
+) {
+  const receiptParty =
+    target.entity === "shopOrder"
+      ? source.shopReceiptParty
+      : target.entity === "financialTransaction"
+        ? null
+        : only?.purchaserPartyId;
+  return source.clues.readOnly &&
+    receiptParty &&
+    receiptParty !== actorPartyId &&
+    (purchaseCount === 0 || only?.purchaserPartyId === receiptParty)
+    ? {
+        purchaserPartyId: receiptParty,
+        purchase: only ? parseShortcodeFor("purchase", only.shortcode) : null,
+      }
+    : undefined;
 }
 
 export async function readInvestigationTarget(
@@ -280,12 +317,19 @@ export async function readInvestigationTarget(
     vendorId = row.vendorId;
     add({ kind: "order", value: row.orderId });
   }
-  // A household source may provide a lead. It does not confer another member's Purchase authority.
+  // Browser ownership remains private. Household evidence can authorize only a sealed receipt repair.
   const purchases = candidates.filter(({ owned }) => owned);
   if (target.entity === "expense" && !candidates.length) throw unavailable();
   if (candidates.some(({ owned }) => !owned)) clues.readOnly = true;
   // Multiple live allocations are ambiguous even when they name the same Purchase.
   const only = purchaseIds.length === 1 ? candidates[0] : undefined;
+  const householdReceipt = readHouseholdReceiptScope(
+    target,
+    source,
+    member.ledgerPartyId,
+    only,
+    purchaseIds.length,
+  );
   const linkedPurchase =
     !clues.readOnly && only?.owned
       ? parseShortcodeFor("purchase", only.shortcode)
@@ -329,10 +373,10 @@ export async function readInvestigationTarget(
     : [];
   if (!anchors.length && only)
     add({ kind: "merchant", value: seller?.name, date: only.date });
-  clues.merchant ??= seller?.name;
+  if (seller) clues.merchant ??= seller.name;
   clues.senderDomain ??= distinctWebsiteDomain(seller?.website ?? null);
-  clues.aliases = seller?.aliases.slice(0, 12);
-  clues.date ??= only?.date;
+  if (seller) clues.aliases = seller.aliases.slice(0, 12);
+  if (only) clues.date ??= only.date;
   clues.amount ??= only?.total == null ? null : minorToMoney(only.total);
   if (clues.amount !== null) clues.currency ??= "USD";
   if (only && !clues.items.length)
@@ -344,6 +388,7 @@ export async function readInvestigationTarget(
     senderDomain:
       distinctWebsiteDomain(seller?.website ?? null) ?? shopSenderDomain,
     sourceRevision,
+    householdReceipt,
     purchaseCount: new Set(purchaseIds).size,
     purchase: linkedPurchase,
     purchases: purchases.map(({ shortcode }) =>

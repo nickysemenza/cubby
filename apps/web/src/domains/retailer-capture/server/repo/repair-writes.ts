@@ -281,14 +281,19 @@ export async function readUndoableWrites(
       ),
     );
   if (!own) return [];
-  const [writes, itemizations] = await Promise.all([
+  const [writes, itemizations, receiptRepairs] = await Promise.all([
     findRepairWrites(db, { purchaseId: own.id }),
     readItemizations(db, own.id),
+    readReceiptRepairs(db, { purchaseId: own.id }),
   ]);
+  const sealed = new Set(receiptRepairs.map(({ receiptRef }) => receiptRef));
   return [
     ...writes.map(shownWrite),
     ...itemizations
-      .filter(({ receipt }) => !receipt.mail?.reuseExistingOrder)
+      .filter(
+        ({ receipt }) =>
+          !receipt.mail?.reuseExistingOrder && !sealed.has(receipt.receiptRef),
+      )
       .map((entry) => itemizationWrite(code, entry)),
   ].filter(({ undone }) => !undone);
 }

@@ -582,7 +582,7 @@ async function checkMailScope(
       verifyLine,
       permittedOrderTarget,
       !!known?.orderIds?.length,
-      !!repair && !repair.orderKey,
+      receiptRepairTargetMode(repair),
     );
   if (action === "purchase_import.mail_resolve")
     return checkMailDisposition(
@@ -1058,6 +1058,16 @@ export function verifyCommitExistingProductCandidate(input: {
   );
 }
 
+function receiptRepairTargetMode(
+  repair: {
+    scope: { householdReceipt?: object };
+    orderKey: string | null;
+  } | null,
+) {
+  if (repair?.scope.householdReceipt) return "household";
+  return repair && !repair.orderKey ? "numberless" : null;
+}
+
 async function checkCommit(
   db: Database,
   id: RunId,
@@ -1070,7 +1080,7 @@ async function checkCommit(
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
   indexed: boolean,
-  numberlessReceiptRepair: boolean,
+  verifiedReceiptRepair: "household" | "numberless" | null,
 ) {
   const q = getDb(db);
   const input = commitPurchaseImportInput.parse(args);
@@ -1107,14 +1117,16 @@ async function checkCommit(
         (row) => row.key === externalKey && row.checksum === claimed.checksum,
       ),
   );
-  // Ordinary Mail uses its claimed order keys. For a sealed receipt's
-  // numberless target, the writer proved the match during preparation and
-  // checks it again under the commit money lock.
+  // A sealed receipt repair proves its own target during preparation and
+  // reviews the evidence again under the commit money lock.
   const held = rows.find(
     ({ target, numberless }) =>
       target &&
       !permittedOrderTarget(target) &&
-      !(numberlessReceiptRepair && numberless),
+      !(
+        verifiedReceiptRepair === "household" ||
+        (verifiedReceiptRepair === "numberless" && numberless)
+      ),
   );
   requireProof(
     !held,

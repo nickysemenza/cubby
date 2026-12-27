@@ -741,6 +741,7 @@ export const purchaseInvestigationContext = purchaseInvestigation.extend({
   purchases: z.array(purchaseShortcode),
   clues: investigationClues.optional(),
   purchaseLeads: z.array(investigationPurchaseLead).optional(),
+  householdReceiptRepair: z.literal(true).optional(),
 });
 
 export const reconciliationRequest = z.strictObject({
