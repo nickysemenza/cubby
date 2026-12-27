@@ -300,7 +300,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   product_enrichment: {
     description:
-      "Product identity upkeep: image integrity and match proposals. USDA FoodData Central records (the external nutrition source a Product maps to by `fdc_id`) are read here. Product facts and identifier slots are written with entity.update; preserve research in `notes` inside `data`.",
+      "Product identity upkeep: image integrity, match proposals, and Product groups (sizes/versions of a maker's same item). Use product_enrichment_read.versions to read every Product group in one call (it leaves out ungrouped Products), or product_enrichment_read.group with `id` or `ids` for specific Products including ungrouped ones. USDA FoodData Central records (the external nutrition source a Product maps to by `fdc_id`) are read here. Product facts and identifier slots are written with entity.update; preserve research in `notes` inside `data`.",
   },
   purchase_import: {
     description:
@@ -759,7 +759,7 @@ export const MCP_TOOLS = defineMcpTools({
       get: mcpAction({
         op: kernelAction("get", "query"),
         description:
-          'One record by its shortcode. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" is the same identity-and-status row list compact returns (no child collections, labels or long notes). `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
+          'One record by its shortcode (`{ entity, id, missing?, resultDetail?, fields? }`), or a batch of up to 50 gets (`{ items: [...], resultDetail? }`) where items for the same entity with the same fields and detail run as one set-based read. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" is the same identity-and-status row list compact returns (no child collections, labels or long notes). `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
       }),
       list: mcpAction({
         op: kernelAction("list", "query"),

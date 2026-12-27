@@ -26,6 +26,7 @@ import {
   type Principal,
 } from "~/server/http/authenticate";
 import { orderedPublication } from "~/server/lib/ordered-publication";
+import { memberPiBindingOf } from "~/server/mcp/member-pi-gate";
 import { executePurchaseAgentMutation } from "~/server/mcp/purchase-agent-protocol";
 
 import {
@@ -48,6 +49,11 @@ import {
 
 const DEFAULT_BATCH_MAX_ITEMS = 50;
 const BATCH_START_MARGIN_MS = 30_000;
+/** Default serialized response size cap for read batches, matching paged reads. */
+export const MCP_BATCH_MAX_BYTES = 100_000;
+
+const utf8Bytes = (value: unknown) =>
+  Buffer.byteLength(JSON.stringify(value), "utf8");
 
 type BatchResultDetail = "summary" | "full";
 
@@ -72,16 +78,23 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
   uniqueIds?: boolean;
   mutation: boolean;
   allowConcurrentMutations?: boolean;
+  /**
+   * Maximum serialized UTF-8 byte size for a read batch response. Index 0 is
+   * always kept; once adding a later item would exceed the cap, that item and
+   * any following items are returned as `not_started`.
+   */
+  maxOutputBytes?: number;
   /** The operation an item runs as, for delegated write scope; defaults to `name`. */
   operation?: (item: z.output<TItemInput>) => string;
   telemetryEntity?: (items: Array<z.output<TItemInput>>) => string | undefined;
   /**
-   * Runs a homogeneous batch as one set-based unit instead of item by item.
-   * It returns one outcome per item in request order, or `null` to fall back
-   * to per-item `run`. An `undefined` entry falls back to `run` for that index
-   * only. Outcomes are parsed exactly like `run` results, so each index keeps
-   * its own success, refusal, and error. Never offered to a trusted purchase
-   * agent, whose items each need their own stable operation id.
+   * Runs a batch (or homogeneous groups within a mixed batch) as set-based
+   * units instead of item by item. It returns one outcome per item in request
+   * order, or `null` to fall back to per-item `run`. An `undefined` entry
+   * falls back to `run` for that index only. Outcomes are parsed exactly like
+   * `run` results, so each index keeps its own success, refusal, and error.
+   * Never offered to a delegated or Member Pi principal, whose items keep
+   * per-item handling.
    */
   runMany?: (
     items: Array<z.output<TItemInput>>,
@@ -101,6 +114,10 @@ export interface BatchManyContext {
   /** The principal a per-item run would see, with its per-index idempotency key. */
   itemPrincipal: (index: number) => Principal;
   resultDetail: BatchResultDetail;
+  /** Epoch ms when the batch budget expires. */
+  deadlineAt?: number;
+  /** Whether enough budget remains to start work covering `index`. */
+  hasBudget?: (index: number) => boolean;
 }
 
 export type BatchManyOutcome =
@@ -307,19 +324,21 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
   }
   const startedAt = Date.now();
   const budgetMs = MCP_TOOL_DEADLINE_MS[config.mutation ? "write" : "read"];
+  const deadlineAt = startedAt + budgetMs;
+  const maxOutputBytes = !config.mutation ? config.maxOutputBytes : undefined;
   let slowestMs = 0;
+  let outputBytesExceeded = false;
+  let accumulatedItemBytes = 0;
+  const hasBudget = (index: number) =>
+    index === 0 ||
+    budgetMs - (Date.now() - startedAt) >=
+      Math.max(Math.min(BATCH_START_MARGIN_MS, budgetMs / 4), 2 * slowestMs);
   const runItem = async (
     item: z.output<TItemInput>,
     index: number,
     preset?: BatchManyOutcome,
   ): Promise<BatchResult<TItemOutput>> => {
-    const elapsed = Date.now() - startedAt;
-    if (
-      !preset &&
-      index > 0 &&
-      budgetMs - elapsed <
-        Math.max(Math.min(BATCH_START_MARGIN_MS, budgetMs / 4), 2 * slowestMs)
-    )
+    if (!preset && (!hasBudget(index) || (index > 0 && outputBytesExceeded)))
       return { index, status: "not_started" };
     const itemStartedAt = Date.now();
     return withDatabaseWriteOutcome(async () => {
@@ -380,6 +399,10 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
           reference: config.reference(parsed),
         };
         if (input.resultDetail === "full") success.item = parsed;
+        if (maxOutputBytes !== undefined) {
+          accumulatedItemBytes += utf8Bytes(success);
+          if (accumulatedItemBytes > maxOutputBytes) outputBytesExceeded = true;
+        }
         return success;
       } catch (error) {
         return {
@@ -428,21 +451,28 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
         : 1
     : 2;
   let earlierAttachments = Promise.resolve();
+  const canRunMany = Boolean(
+    config.runMany &&
+    !principal.delegation &&
+    !memberPiBindingOf(principal) &&
+    input.items.length > 1,
+  );
   // Workers start in request order. A failed or replayed item can finish
   // early, so its own completion never bypasses earlier items' turns.
-  const results = await withAfterCommitScope(async () => {
-    const presets =
-      config.runMany && !trusted && input.items.length > 1
-        ? await withDatabaseWriteOutcome(
-            () =>
-              config.runMany!(input.items, {
-                principal,
-                itemPrincipal: (index) => sessionItem(principal, index),
-                resultDetail: input.resultDetail,
-              }),
-            true,
-          )
-        : null;
+  const rawResults = await withAfterCommitScope(async () => {
+    const presets = canRunMany
+      ? await withDatabaseWriteOutcome(
+          () =>
+            config.runMany!(input.items, {
+              principal,
+              itemPrincipal: (index) => sessionItem(principal, index),
+              resultDetail: input.resultDetail,
+              deadlineAt,
+              hasBudget,
+            }),
+          true,
+        )
+      : null;
     return mapConcurrently(input.items, concurrency, async (item, index) => {
       const preset = presets?.[index];
       if (preset) return runItem(item, index, preset);
@@ -457,15 +487,49 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
       }
     });
   }, afterResponse);
-  const count = (status: BatchResult<TItemOutput>["status"]) =>
-    results.filter((result) => result.status === status).length;
-  return {
-    summary: {
-      requested: results.length,
-      succeeded: count("succeeded"),
-      failed: count("failed"),
-      ...(count("not_started") > 0 && { notStarted: count("not_started") }),
-    },
-    results,
+  const formatOutput = (entries: BatchResult<TItemOutput>[]) => {
+    const count = (status: BatchResult<TItemOutput>["status"]) =>
+      entries.filter((result) => result.status === status).length;
+    const notStarted = count("not_started");
+    return {
+      summary: {
+        requested: entries.length,
+        succeeded: count("succeeded"),
+        failed: count("failed"),
+        ...(notStarted > 0 && { notStarted }),
+      },
+      results: entries,
+    };
   };
+  let results = rawResults;
+  if (maxOutputBytes !== undefined && results.length > 1) {
+    const complete = formatOutput(results);
+    if (utf8Bytes(complete) > maxOutputBytes) {
+      // Keep the longest prefix (always keeping index 0) whose full envelope
+      // with trailing `not_started` entries stays within `maxOutputBytes`.
+      const tailAt = (prefixLength: number): BatchResult<TItemOutput>[] => [
+        ...results.slice(0, prefixLength),
+        ...results
+          .slice(prefixLength)
+          .map(({ index }): BatchResult<TItemOutput> => ({
+            index,
+            status: "not_started",
+          })),
+      ];
+      let lo = 1;
+      let hi = results.length - 1;
+      let fit = 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (utf8Bytes(formatOutput(tailAt(mid))) <= maxOutputBytes) {
+          fit = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      results = tailAt(fit);
+    }
+  }
+  return formatOutput(results);
 }

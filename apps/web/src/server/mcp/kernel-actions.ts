@@ -82,9 +82,13 @@ import {
   type BatchManyOutcome,
   batchInputSchema,
   batchOutputSchema,
+  MCP_BATCH_MAX_BYTES,
   type McpBatchConfig,
   runMcpBatch,
 } from "./batch";
+import { executeEntityGets, type McpEntityGetsExecutor } from "./batch-get";
+
+export type { McpEntityGetsExecutor } from "./batch-get";
 import { readEntityCards } from "./entity-cards";
 import {
   entitySelectedResultSchema,
@@ -95,6 +99,7 @@ import {
   selectionReadFields,
   summaryReadFields,
 } from "./entity-field-selection";
+import { memberPiBindingOf } from "./member-pi-gate";
 
 /**
  * The entity-kernel verbs behind the `entity_read` / `entity` tools. Each verb
@@ -350,6 +355,183 @@ const batchCommandReference = z
   .passthrough();
 type BatchCommand = z.output<typeof batchCommandItemInput>;
 
+const singleGetInput = entityMcpGetCommandSchema.omit({ action: true });
+const batchGetItemInput = singleGetInput.extend({
+  // Validated per item so one malformed or mismatched id never fails its neighbors.
+  id: z.string().min(1),
+});
+const singleGetOutput = z.union([
+  generatedMcpEntityGetResultSchema,
+  entitySummaryResultSchema,
+  entitySelectedResultSchema,
+]);
+const batchGetReference = z
+  .object({
+    action: z.literal("get"),
+    entity: z.string(),
+    item: z.object({ id: z.string() }).passthrough().nullable(),
+  })
+  .passthrough();
+type BatchGetItem = z.output<typeof batchGetItemInput>;
+
+const runSingleGet = async (
+  execute: McpEntityExecutor,
+  raw: z.output<z.ZodType>,
+  principal: Principal,
+) => {
+  const command = {
+    ...parseInput(commandWithDetail, raw),
+    action: "get" as const,
+  };
+  const detail = command.resultDetail ?? "summary";
+  const { context } = principal;
+  const selection = readSelection({
+    ...parseInput(
+      z.object({ action: z.string(), entity: z.string() }),
+      command,
+    ),
+    resultDetail: command.resultDetail,
+    fields: command.fields,
+  });
+  const result = z
+    .object({ action: z.string(), entity: z.string() })
+    .passthrough()
+    .parse(await execute(context, kernelCommand(command), detail, selection));
+  return selection
+    ? projectSelection(result, selection)
+    : // SAFETY: every kernel result names its entity; the projection reads
+      // only the manifest title field for it and the published output re-parses.
+      projectEntityResult(
+        {
+          ...command,
+          resultDetail: detail === "full" ? "full" : "summary",
+        },
+        result as Parameters<typeof projectEntityResult>[1],
+      );
+};
+
+/**
+ * Group `get` items sharing one entity, detail level, and requested field list
+ * into one set-based read per group, leaving singleton groups (and delegated
+ * or Member Pi principals) on the per-item path. Each item keeps its own
+ * request order, index, duplicates, and per-item errors.
+ */
+const runGetsAsSet =
+  (executeGets: McpEntityGetsExecutor) =>
+  async (
+    items: readonly BatchGetItem[],
+    context: BatchManyContext,
+  ): Promise<ReadonlyArray<BatchManyOutcome | undefined> | null> => {
+    const { principal } = context;
+    if (principal.delegation || memberPiBindingOf(principal)) return null;
+
+    const outcomes: Array<BatchManyOutcome | undefined> = Array.from(
+      { length: items.length },
+      () => undefined,
+    );
+    type GetGroup = {
+      entity: BatchGetItem["entity"];
+      detail: ResultDetail;
+      selection: ReadSelection | null;
+      entries: Array<{ index: number; item: BatchGetItem }>;
+    };
+    const groups = new Map<string, GetGroup>();
+
+    for (const [index, item] of items.entries()) {
+      const detail = item.resultDetail ?? "summary";
+      let selection: ReadSelection | null;
+      try {
+        selection = readSelection({
+          action: "get",
+          entity: item.entity,
+          resultDetail: item.resultDetail,
+          fields: item.fields,
+        });
+      } catch (error) {
+        outcomes[index] = { ok: false, error };
+        continue;
+      }
+      const key =
+        selection === null
+          ? `${item.entity}\0detail:${detail}`
+          : selection.kind === "compact"
+            ? `${item.entity}\0compact`
+            : `${item.entity}\0fields:${JSON.stringify(item.fields ?? [])}`;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.entries.push({ index, item });
+      } else {
+        groups.set(key, {
+          entity: item.entity,
+          detail,
+          selection,
+          entries: [{ index, item }],
+        });
+      }
+    }
+
+    for (const group of groups.values()) {
+      if (group.entries.length < 2) continue;
+      if (context.hasBudget && !context.hasBudget(group.entries[0]!.index))
+        break;
+      try {
+        const groupOutcomes = await executeGets(principal.context, {
+          entity: group.entity,
+          items: group.entries.map(({ item }) => ({
+            id: item.id,
+            missing: item.missing ?? "error",
+          })),
+          detail: group.detail,
+          selection: group.selection,
+        });
+        if (!groupOutcomes) continue;
+        for (const [offset, entry] of group.entries.entries()) {
+          const outcome = groupOutcomes[offset];
+          if (!outcome) continue;
+          outcomes[entry.index] = outcome.ok
+            ? { ok: true, produced: outcome.result }
+            : { ok: false, error: outcome.error };
+        }
+      } catch (error) {
+        for (const entry of group.entries) {
+          outcomes[entry.index] = { ok: false, error };
+        }
+      }
+    }
+
+    return outcomes;
+  };
+
+const getReferenceOf = (result: unknown) => {
+  const parsed = batchGetReference.parse(result);
+  return parsed.item?.id ?? `${parsed.entity}:null`;
+};
+
+const getsBatch = (
+  execute: McpEntityExecutor,
+  executeGets: McpEntityGetsExecutor | undefined,
+): BatchSpec<typeof batchGetItemInput, typeof singleGetOutput> => ({
+  key: "items",
+  itemInput: batchGetItemInput,
+  itemOutput: singleGetOutput,
+  summaryOutput: batchGetReference.transform((result) => ({
+    reference: result.item?.id ?? `${result.entity}:null`,
+  })),
+  reference: getReferenceOf,
+  resultDetail: "full",
+  mutation: false,
+  maxOutputBytes: MCP_BATCH_MAX_BYTES,
+  telemetryEntity: (items: Array<{ entity: string }>) => items[0]?.entity,
+  ...(executeGets && { runMany: runGetsAsSet(executeGets) }),
+  run: (item, itemPrincipal) => runSingleGet(execute, item, itemPrincipal),
+});
+
+const getBatchInput = batchInputSchema({
+  key: "items",
+  itemInput: batchGetItemInput,
+  resultDetail: "full",
+});
+
 /**
  * Independent updates of one entity run as one set-based unit (one runner
  * operation, transaction and set of locks) and publish exactly the per-item
@@ -541,18 +723,40 @@ export const createKernelMcpActions = (
   executeMcpEntity
     ? executeEntityUpdates
     : undefined,
+  executeGets: McpEntityGetsExecutor | undefined = execute === executeMcpEntity
+    ? executeEntityGets
+    : undefined,
 ) =>
   ({
-    get: commandAction(
-      execute,
-      "get",
-      entityMcpGetCommandSchema,
-      z.union([
+    get: {
+      input: z.union([singleGetInput, getBatchInput]),
+      output: z.union([
         generatedMcpEntityGetResultSchema,
         entitySummaryResultSchema,
         entitySelectedResultSchema,
+        batchOutputSchema(singleGetOutput),
       ]),
-    ),
+      run: async (raw, principal, name) => {
+        if (getBatchInput.safeParse(raw).success) {
+          const batch = z
+            .object({
+              items: z.array(batchGetItemInput),
+              resultDetail: z.enum(["summary", "full"]),
+            })
+            .parse(raw);
+          return runMcpBatch(
+            { ...getsBatch(execute, executeGets), name },
+            {
+              items: batch.items,
+              resultDetail: batch.resultDetail,
+              execution: undefined,
+            },
+            principal,
+          );
+        }
+        return runSingleGet(execute, raw, principal);
+      },
+    },
     list: commandAction(
       execute,
       "list",

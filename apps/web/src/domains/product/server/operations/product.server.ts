@@ -66,6 +66,7 @@ import {
 } from "~/domains/product/server/repo/product-components";
 import {
   readProductGroup,
+  readProductGroups,
   readProductVersions,
 } from "~/domains/product/server/repo/product-group-read";
 import { correctProductGroup } from "~/domains/product/server/repo/product-groups";
@@ -534,11 +535,20 @@ export const productHandlers = implementOperationDomain(productContract, {
       context.db,
       await productShortcodes.one(context.db, input.parentProductId),
     ),
-  group: async (context, input) =>
-    readProductGroup(
+  group: async (context, input) => {
+    if ("ids" in input) {
+      return {
+        results: await readProductGroups(
+          context.db,
+          await productShortcodes.all(context.db, input.ids),
+        ),
+      };
+    }
+    return readProductGroup(
       context.db,
       await productShortcodes.one(context.db, input.id),
-    ),
+    );
+  },
   versions: async (context) => readProductVersions(context.db),
   catalog: async (context, input) =>
     readProductCatalog(
