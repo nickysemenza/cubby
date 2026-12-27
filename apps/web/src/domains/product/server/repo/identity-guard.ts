@@ -1,3 +1,4 @@
+import type { ProductId } from "@cubby/schemas/identifiers";
 import { and, sql } from "drizzle-orm";
 
 import {
@@ -8,9 +9,11 @@ import {
 } from "~/domains/product/server/repo/find-by-external-ids";
 import {
   isSeparatePackage,
+  isSeparatePhotoVariant,
   normalizeTitle,
   titleNamesBrand,
   type PackageFields,
+  type PhotoVariantFields,
 } from "~/domains/product/server/repo/separate-package";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -21,9 +24,10 @@ import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
-import { product } from "~/server/db/schema";
+import { product, productCategory } from "~/server/db/schema";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { createAppError } from "~/server/errors/app-error";
+import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 
 /** Batched name/alias candidates with exact and lexical results kept separate. */
 async function readProductNameMatches(
@@ -106,13 +110,13 @@ export const findExactProductNameMatchesByName = async (
   );
 
 /**
- * Live lexical review fence, one candidate list per entry in order. Brand and
- * item words can suggest a duplicate for review; a Product of a clearly
- * different size is another item, not a duplicate.
+ * Live lexical review fence, one candidate list per entry in order. Photo
+ * approval can use structured distinctions in addition to package quantities.
  */
 export async function findProductIdentityReviewCandidates(
   db: Database | DrizzleTransaction,
-  entries: readonly PackageFields[],
+  entries: readonly (PackageFields & PhotoVariantFields)[],
+  kind?: "photo",
 ) {
   const titles = [...new Set(entries.map(({ name }) => normalizeTitle(name)))];
   const brandToken = sql<string>`trim(regexp_replace(lower(${productBrandNameSql(product.brandId)}), '[^a-z0-9]+', ' ', 'g'))`;
@@ -127,6 +131,13 @@ export async function findProductIdentityReviewCandidates(
           model: product.model,
           aliases: product.aliases,
           size: product.size,
+          ...(kind === "photo"
+            ? {
+                sizeSystem: product.sizeSystem,
+                color: product.color,
+                categoryId: product.categoryId,
+              }
+            : {}),
         })
         .from(product)
         .where(
@@ -138,35 +149,50 @@ export async function findProductIdentityReviewCandidates(
           ),
         )
     : [];
-  const candidatesFor = (entry: PackageFields) => {
+  const candidatesFor = async (entry: PackageFields & PhotoVariantFields) => {
     const { name } = entry;
-    return rows
-      .filter((row) => {
-        if (!titleNamesBrand(name, row.brandName)) return false;
-        const brand = new Set(normalizeTitle(row.brandName ?? "").split(" "));
-        const words = (value: string) =>
-          new Set(
-            normalizeTitle(value)
-              .split(" ")
-              .filter(
-                (word) =>
-                  word.length > 2 &&
-                  !brand.has(word) &&
-                  !["with", "the", "for", "size", "style"].includes(word),
-              ),
-          );
-        const wanted = words(name);
-        const resembles = [row.name, ...row.aliases].some((value) => {
-          const candidate = words(value);
-          const shared = [...candidate].filter((word) =>
-            wanted.has(word),
-          ).length;
-          return (
-            shared >= 2 && shared / Math.min(candidate.size, wanted.size) >= 0.6
-          );
-        });
-        return resembles && !isSeparatePackage(entry, row);
-      })
+    const similar = rows.filter((row) => {
+      if (!titleNamesBrand(name, row.brandName)) return false;
+      const brand = new Set(normalizeTitle(row.brandName ?? "").split(" "));
+      const words = (value: string) =>
+        new Set(
+          normalizeTitle(value)
+            .split(" ")
+            .filter(
+              (word) =>
+                word.length > 2 &&
+                !brand.has(word) &&
+                !["with", "the", "for", "size", "style"].includes(word),
+            ),
+        );
+      const wanted = words(name);
+      const resembles = [row.name, ...row.aliases].some((value) => {
+        const candidate = words(value);
+        const shared = [...candidate].filter((word) => wanted.has(word)).length;
+        return (
+          shared >= 2 && shared / Math.min(candidate.size, wanted.size) >= 0.6
+        );
+      });
+      return (
+        resembles &&
+        !isSeparatePackage(entry, row) &&
+        (kind !== "photo" || !isSeparatePhotoVariant(entry, row))
+      );
+    });
+    const otherCategories =
+      kind === "photo" && entry.categoryId
+        ? await findSeparateCategories(
+            db,
+            entry.categoryId,
+            similar.flatMap(({ categoryId }) =>
+              categoryId ? [categoryId] : [],
+            ),
+          )
+        : new Set<string>();
+    return similar
+      .filter(
+        ({ categoryId }) => !categoryId || !otherCategories.has(categoryId),
+      )
       .map(({ id, shortcode, name, brandCode, brandName, model }) => ({
         id,
         shortcode,
@@ -176,7 +202,31 @@ export async function findProductIdentityReviewCandidates(
         model,
       }));
   };
-  return entries.map(candidatesFor);
+  return Promise.all(entries.map(candidatesFor));
+}
+
+/** A category and its descendants can describe the same item at different depths. */
+async function findSeparateCategories(
+  db: Database | DrizzleTransaction,
+  categoryId: string,
+  candidates: readonly string[],
+): Promise<Set<string>> {
+  const otherIds = [...new Set(candidates)].filter((id) => id !== categoryId);
+  if (!otherIds.length) return new Set();
+  const main = sql`(SELECT id FROM "ProductCategory" c WHERE c.id = ${categoryId}::uuid AND ${notDeleted("c")})`;
+  const rows = await unwrapDb(db)
+    .select({ id: productCategory.id })
+    .from(productCategory)
+    .where(
+      and(
+        notDeleted(productCategory),
+        sql`EXISTS ${main}`,
+        sql`${productCategory.id} = ANY(${uuidArrayParam(otherIds)})`,
+        sql`${productCategory.id} NOT IN ${hierarchyDescendantsSql("productCategory", main)}`,
+        sql`${categoryId}::uuid NOT IN ${hierarchyDescendantsSql("productCategory", sql`(SELECT ${productCategory.id})`)}`,
+      ),
+    );
+  return new Set(rows.map(({ id }) => id));
 }
 
 export class PhotoProductIdentityConflict extends Error {
@@ -206,15 +256,17 @@ export type IdentityGuardFacts = {
   exact: ProductHit[];
   review: ProductHit[];
 };
-export type ProductCreationEntry = PackageFields & {
-  identifiers: readonly ExternalIdPair[];
-};
+export type ProductCreationEntry = PackageFields &
+  PhotoVariantFields & {
+    identifiers: readonly ExternalIdPair[];
+  };
 export type PendingOwner = { request: ExternalIdPair; shortcode: string };
 
-/** Guard reads for several created lines: one statement per read kind. */
+/** Batch the identity guard reads for created lines. */
 export async function loadProductCreationFacts<T extends ProductCreationEntry>(
   tx: DrizzleTransaction,
   entries: readonly T[],
+  kind?: "photo",
 ): Promise<Map<T, IdentityGuardFacts>> {
   if (!entries.length) return new Map();
   const owners = await findProductsByExternalIds(
@@ -223,7 +275,7 @@ export async function loadProductCreationFacts<T extends ProductCreationEntry>(
   );
   const titles = entries.map((entry) => entry.name);
   const exact = await findExactProductNameMatchesByName(tx, titles);
-  const review = await findProductIdentityReviewCandidates(tx, entries);
+  const review = await findProductIdentityReviewCandidates(tx, entries, kind);
   return new Map(
     entries.map((entry, index) => [
       entry,
@@ -233,6 +285,32 @@ export async function loadProductCreationFacts<T extends ProductCreationEntry>(
         review: review[index] ?? [],
       },
     ]),
+  );
+}
+
+export type ObservedProductCreationProof =
+  | { kind: "vision" }
+  | { kind: "photo"; vetoedProductIds?: readonly ProductId[] };
+
+export async function assertObservedProductCreationProof(
+  tx: DrizzleTransaction,
+  entry: ProductCreationEntry,
+  proof: ObservedProductCreationProof,
+) {
+  const photo = proof.kind === "photo";
+  const facts = await loadProductCreationFacts(
+    tx,
+    [entry],
+    photo ? "photo" : undefined,
+  );
+  assertProductCreationProof(
+    entry,
+    facts.get(entry)!,
+    photo
+      ? (proof.vetoedProductIds ?? []).map((productId) => ({ productId }))
+      : [],
+    [],
+    proof.kind,
   );
 }
 

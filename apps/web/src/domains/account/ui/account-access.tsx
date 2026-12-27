@@ -29,6 +29,7 @@ import { TerminalIcon } from "~/ui/icons/terminal.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { DialogTrigger } from "~/ui/primitives/dialog";
 import { Input } from "~/ui/primitives/input";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
@@ -346,7 +347,6 @@ export function ApiKeySettings({
 }: {
   apiKeys: UseQueryResult<ApiKey[]>;
 }) {
-  const [creating, setCreating] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ApiKey | null>(null);
   const remove = useMutation({
     mutationFn: (keyId: string) =>
@@ -423,18 +423,6 @@ export function ApiKeySettings({
           />
         ))}
       </RecordList>
-      <div>
-        <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
-          New API key
-        </Button>
-      </div>
-      <CreateApiKeyDialog
-        open={creating}
-        onOpenChange={setCreating}
-        onCreated={async () => {
-          await apiKeys.refetch();
-        }}
-      />
       <ConfirmDialog
         irreversible
         title={`Delete ${pendingDelete?.name ?? "this key"}?`}
@@ -450,15 +438,12 @@ export function ApiKeySettings({
   );
 }
 
-function CreateApiKeyDialog({
-  open,
-  onOpenChange,
+export function NewApiKeyAction({
   onCreated,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   onCreated: () => Promise<void>;
 }) {
+  const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const create = useMutation({
     mutationFn: () =>
@@ -476,14 +461,20 @@ function CreateApiKeyDialog({
       setName("");
       create.reset();
     }
-    onOpenChange(next);
+    setOpen(next);
   };
+  const trigger = (
+    <DialogTrigger render={<Button variant="outline" size="sm" />}>
+      New API key
+    </DialogTrigger>
+  );
 
   if (secret)
     return (
       <Overlay
         open={open}
         onOpenChange={close}
+        trigger={trigger}
         title="Copy your new key"
         description="This is the only time the full key is shown. Store it somewhere safe."
         cancelLabel="Done"
@@ -510,6 +501,7 @@ function CreateApiKeyDialog({
     <Overlay
       open={open}
       onOpenChange={close}
+      trigger={trigger}
       title="New API key"
       description="The key acts as you and does not expire."
       error={create.error ? getErrorMessage(create.error) : undefined}

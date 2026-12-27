@@ -654,6 +654,12 @@ describe("MCP catalog schemas", () => {
       "run.propose_groups.groups[].review.fieldSuggestions[].id",
       "run.save_groups.groups[].review.fieldSuggestions[].id",
       "run.reject_candidate.operationId",
+      // Caller-generated UUIDs identify upload batches across retries.
+      "run.create_run.clientBatchId",
+      "run.admit_batch.clientBatchId",
+      "run.stage_upload.clientBatchId",
+      "run.finalize_upload.clientBatchId",
+      "run.seal_batch.clientBatchId",
       // These identify records in the upstream Shop account/catalog.
       "shop_read.get_live_order.id",
       "product_enrichment_read.lookup_shopify_variant.variantId",

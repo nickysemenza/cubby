@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   ApiKeySettings,
   ConnectedAppsSettings,
+  NewApiKeyAction,
   SessionSettings,
 } from "~/domains/account/ui/account-access";
 import {
@@ -108,6 +109,13 @@ export function useAccountSettingsGroups(section: "account" | "access") {
             ? `${apiKeys.data.length} ${apiKeys.data.length === 1 ? "key" : "keys"}`
             : undefined,
           overflowVisible: true,
+          headerAction: (
+            <NewApiKeyAction
+              onCreated={async () => {
+                await apiKeys.refetch();
+              }}
+            />
+          ),
           content: <ApiKeySettings apiKeys={apiKeys} />,
         },
       ],

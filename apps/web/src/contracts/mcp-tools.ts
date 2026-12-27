@@ -20,8 +20,10 @@ import {
   photoGroupProposal,
   photoGroupProposalList,
   proposePhotoGroupsOutput,
+  reviewPhotoGroupsOutput,
   type PhotoGroupProposalList,
 } from "@cubby/schemas/photo-import-run";
+import { photoRunDefaults } from "@cubby/schemas/photo-run-input";
 import {
   plotShipmentRowsInputSchema,
   plotExpenseRowsInputSchema,
@@ -306,7 +308,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   run: {
     description:
-      "Control Runs (Mail import, photo inventory, or a member's import); read one with run_read.work_snapshot. For photo inventory, use propose_groups for initial grouping. In a member session, read run_read.proposals and use save_groups for requested edits, including member-reviewed drafts. Resolve answered concerns with resolve_concern. Only on explicit instruction use approve_groups to finish review or commit_group to skip it. Continue an existing prepared import with commit_prepared and its original operation IDs when its resolutions are known. approve/reject require the member's explicit instruction.",
+      "Control Runs (Mail import, photo inventory, or a member's import); read one with run_read.work_snapshot. For local photos use create_run, admit_batch for additional batches, stage_upload, PUT the files, finalize_upload and seal_batch. Use propose_groups for initial grouping. In a member session, read run_read.proposals and use save_groups for requested edits, including member-reviewed drafts. Resolve answered concerns with resolve_concern. Only on explicit instruction use approve_groups to finish review or commit_group to skip it. Continue an existing prepared import with commit_prepared and its original operation IDs when its resolutions are known. approve/reject require the member's explicit instruction.",
   },
   search: {
     description:
@@ -346,7 +348,19 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
 } as const;
 
+// Review writes return receipts. Full drafts remain available by key through proposals.
+const reviewReceipt = reviewPhotoGroupsOutput.omit({
+  proposals: true,
+  unassignedImageIds: true,
+});
+const reviewWrite = {
+  output: reviewReceipt,
+  project: (out: z.output<typeof reviewPhotoGroupsOutput>) =>
+    reviewReceipt.parse(out),
+};
+
 const photoProposalSummary = z.object({
+  nextCursor: photoGroupProposalList.shape.nextCursor,
   runId: photoGroupProposalList.shape.runId,
   runStatus: photoGroupProposalList.shape.runStatus,
   proposalCount: z.number(),
@@ -366,6 +380,7 @@ const photoProposalSummary = z.object({
 const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
   runId: list.runId,
   runStatus: list.runStatus,
+  nextCursor: list.nextCursor,
   proposalCount: list.proposals.length,
   unassignedImageCount: list.unassignedImageIds.length,
   conflictedGroupCount: list.proposals.filter((p) => p.conflict?.length).length,
@@ -482,6 +497,26 @@ export const MCP_ACTION_OVERRIDES = {
   "mcp.usageActivity": mcpActionOverride(mcpContract.ops.usageActivity, {
     page: { items: "entries" },
   }),
+  "photoImport.createRun": mcpActionOverride(
+    photoImportContract.ops.createRun,
+    {
+      input: photoImportContract.ops.createRun.input
+        .extend({ defaults: photoRunDefaults.strict().optional() })
+        .strict(),
+    },
+  ),
+  "photoImport.admitBatch": mcpActionOverride(
+    photoImportContract.ops.admitBatch,
+    {
+      input: photoImportContract.ops.admitBatch.input.strict(),
+    },
+  ),
+  "photoImport.sealBatch": mcpActionOverride(
+    photoImportContract.ops.sealBatch,
+    {
+      input: photoImportContract.ops.sealBatch.input.strict(),
+    },
+  ),
   "photoImport.proposeGroups": mcpActionOverride(
     photoImportContract.ops.proposeGroups,
     {
@@ -497,6 +532,14 @@ export const MCP_ACTION_OVERRIDES = {
                 .filter((key) => !out.frozenGroupKeys.includes(key)),
             },
     },
+  ),
+  "photoImport.approveGroups": mcpActionOverride(
+    photoImportContract.ops.approveGroups,
+    reviewWrite,
+  ),
+  "photoImport.saveGroups": mcpActionOverride(
+    photoImportContract.ops.saveGroups,
+    reviewWrite,
   ),
   "photoImport.proposals": mcpActionOverride(
     photoImportContract.ops.proposals,
@@ -721,13 +764,13 @@ export const MCP_TOOLS = defineMcpTools({
       list: mcpAction({
         op: kernelAction("list", "query"),
         description:
-          'Read up to 500 known shortcodes of one kind with `filters: { ids: [...] }` and follow the page cursor for remaining matches. One page of a kind, with that kind\'s own typed `filters`, `sort`, `groupBy`, `cursor` and `pageSize`; returns { meta, items, pageSize, nextCursor, totalCount }. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit: prefer `resultDetail: "compact"` (identity and status: scalar list fields, dataQuality status/score when the entity declares it required, no child collections or long notes) or `fields` (only those keys, dot paths allowed, `id` always) over "full".',
+          'Read one page using the kind\'s typed `filters`, `sort` and `groupBy`. For up to 500 known shortcodes of one kind, pass `filters: { ids: [...] }`. With no `pageSize`, the server tries to fit all matching IDs within page and response limits. While `nextCursor` is non-null, repeat the same list with `cursor` set to that value to get the remaining matches. For Product, Location or Inventory text lookup, use `entity_read.search`. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit. Request `resultDetail: "compact"` for scalar list fields and declared data-quality status and score, or use `fields` to return specific keys (`id` always included, dot paths supported).',
       }),
       search: mcpAction({
         op: kernelAction("search", "query"),
         page: { items: "lexical" },
         description:
-          "Name/alias search within one kind; semantic hits are returned separately and never replace lexical ones.",
+          "Use `query` to find records by text within one kind, including `product`, `location` and `inventory`. Results include lexical name or alias matches and a separate set of semantic hits. Pass `nextCursor` as `cursor` to continue lexical matches.",
       }),
       preview: mcpAction({
         op: kernelAction("preview", "query"),

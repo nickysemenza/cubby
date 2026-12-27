@@ -1,5 +1,6 @@
 import CubbyKitCore
 import Foundation
+import OSLog
 import Observation
 
 /// One ordered photo bound for a bulk import-run upload: materialized bytes and no per-photo
@@ -58,6 +59,8 @@ public actor PhotoImportRunUploader {
     /// same cap is used for `stage` chunking here so a chunk's stage and finalize calls line up
     /// one-to-one.
     static let chunkSize = 100
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.nickysemenza.cubby", category: "PhotoImportUpload")
 
     public struct Progress: Sendable, Equatable {
         public var total: Int = 0
@@ -112,6 +115,7 @@ public actor PhotoImportRunUploader {
     private var positionOffset = 0
     private var legacy = false
     private var activeBatchID: String
+    private let logID = UUID()
     private let client: CubbyClient
     private let put: PresignedUpload.FilePut
     private let cancelUploads: @Sendable ([URL]) async -> Void
@@ -144,6 +148,44 @@ public actor PhotoImportRunUploader {
     /// them block the caller: each report is scheduled after the previous one settles, but
     /// `reportDeviceWork` itself returns immediately.
     private var pendingReport: Task<Void, Never>?
+
+    // Only UUID batch keys are suitable for logging. Checkpoint names and caller-supplied
+    // identifiers can contain local data.
+    private var diagnosticBatchID: String { (UUID(uuidString: activeBatchID) ?? logID).uuidString }
+
+    private func logFailure(_ stage: String, error: any Error) {
+        let reason = Self.failureCode(error)
+        Self.logger.error(
+            "batch=\(self.diagnosticBatchID, privacy: .public) stage=\(stage, privacy: .public) outcome=\(reason, privacy: .public)"
+        )
+    }
+
+    static func failureCode(_ error: any Error) -> String {
+        if error.isCancellation { return "cancelled" }
+        if let error = error as? CubbyAPIError { return "HTTP \(error.status)" }
+        if let error = error as? URLError { return "URL error \(error.errorCode)" }
+        if let error = error as? CocoaError { return "file error \(error.errorCode)" }
+        return String(describing: type(of: error))
+    }
+
+    private func withStage<Result>(
+        _ stage: String, count: Int, _ operation: () async throws -> Result
+    ) async throws -> Result {
+        let batch = diagnosticBatchID
+        Self.logger.notice(
+            "batch=\(batch, privacy: .public) stage=\(stage, privacy: .public) count=\(count) started"
+        )
+        do {
+            let result = try await operation()
+            Self.logger.notice(
+                "batch=\(batch, privacy: .public) stage=\(stage, privacy: .public) count=\(count) completed"
+            )
+            return result
+        } catch {
+            logFailure(stage, error: error)
+            throw error
+        }
+    }
 
     public init(
         client: CubbyClient,
@@ -207,7 +249,12 @@ public actor PhotoImportRunUploader {
         checkpoint.excluded = excludedIDs
         checkpoint.analysisExcluded = analysisExcludedIDs
         self.checkpoint = checkpoint
-        try checkpoint.save(at: checkpointURL)
+        do {
+            try checkpoint.save(at: checkpointURL)
+        } catch {
+            logFailure("save checkpoint", error: error)
+            throw error
+        }
     }
 
     private func discardSettledCheckpoint() throws {
@@ -348,7 +395,9 @@ public actor PhotoImportRunUploader {
 
     private func sealIfSettled(runID: RunShortcode) async throws {
         guard progress.remaining == 0, !sealed else { return }
-        _ = try await client.sealPhotoImportBatch(.init(runId: runID, clientBatchId: activeBatchID))
+        _ = try await withStage("seal batch", count: photos.count) {
+            try await client.sealPhotoImportBatch(.init(runId: runID, clientBatchId: activeBatchID))
+        }
         sealed = true
         try saveCheckpoint()
     }
@@ -384,18 +433,23 @@ public actor PhotoImportRunUploader {
             createRunIntent = createRun
             activeBatchID = createRun.clientBatchId
         }
-        if let checkpointURL, checkpoint == nil {
-            if FileManager.default.fileExists(atPath: checkpointURL.path) {
-                checkpoint = try JSONDecoder().decode(
-                    PhotoImportRunCheckpoint.self, from: Data(contentsOf: checkpointURL))
-            } else {
-                checkpoint = try PhotoImportRunCheckpoint.prepare(
-                    photos, runID: runID, createRun: createRun, clientBatchID: activeBatchID,
-                    notificationsRequested: notificationsRequested, at: checkpointURL)
+        do {
+            if let checkpointURL, checkpoint == nil {
+                if FileManager.default.fileExists(atPath: checkpointURL.path) {
+                    checkpoint = try JSONDecoder().decode(
+                        PhotoImportRunCheckpoint.self, from: Data(contentsOf: checkpointURL))
+                } else {
+                    checkpoint = try PhotoImportRunCheckpoint.prepare(
+                        photos, runID: runID, createRun: createRun, clientBatchID: activeBatchID,
+                        notificationsRequested: notificationsRequested, at: checkpointURL)
+                }
+                if let checkpoint {
+                    applyCheckpoint(checkpoint)
+                }
             }
-            if let checkpoint {
-                applyCheckpoint(checkpoint)
-            }
+        } catch {
+            logFailure("open checkpoint", error: error)
+            throw error
         }
         if checkpoint != nil, let selectionCheckpointURL {
             if FileManager.default.fileExists(atPath: selectionCheckpointURL.path) {
@@ -428,9 +482,10 @@ public actor PhotoImportRunUploader {
         if !admitted {
             admissionAttempted = true
             try saveCheckpoint()
-            let admission = try await client.admitPhotoImportBatch(
-                PhotoImportAdmitBatchInput(
-                    runId: resolvedRunID, clientBatchId: activeBatchID, imageCount: self.photos.count))
+            let admission = try await withStage("admit batch", count: self.photos.count) {
+                try await client.admitPhotoImportBatch(
+                    .init(runId: resolvedRunID, clientBatchId: activeBatchID, imageCount: self.photos.count))
+            }
             positionOffset = admission.positionOffset
             legacy = admission.lifecycle.processor == nil
             positions = Dictionary(
@@ -440,12 +495,7 @@ public actor PhotoImportRunUploader {
         }
         try await uploadRemainingChunks(runID: resolvedRunID, report: reportProgress)
         try Task.checkCancellation()
-        if !sealed {
-            _ = try await client.sealPhotoImportBatch(
-                PhotoImportSealBatchInput(runId: resolvedRunID, clientBatchId: activeBatchID))
-            sealed = true
-            try saveCheckpoint()
-        }
+        try await sealIfSettled(runID: resolvedRunID)
         if performLocalAnalysis {
             await analyzeRemaining(report: reportProgress)
             try discardSettledCheckpoint()
@@ -478,7 +528,9 @@ public actor PhotoImportRunUploader {
         guard let createRun else { throw Failure.missingRunTarget }
         admissionAttempted = true
         try saveCheckpoint()
-        let output = try await client.createPhotoRun(createRun)
+        let output = try await withStage("create run", count: photos.count) {
+            try await client.createPhotoRun(createRun)
+        }
         self.runID = output.runId
         admitted = true
         try saveCheckpoint()
@@ -526,7 +578,9 @@ public actor PhotoImportRunUploader {
             // confirmed, so there is no need to reconcile the two arrays against `toFinalize`.
             var input = PhotoImportFinalizeInput(runId: runID, images: images)
             input.clientBatchId = legacy ? nil : activeBatchID
-            _ = try await client.finalizePhotoRun(input)
+            _ = try await withStage("finalize images", count: images.count) {
+                try await client.finalizePhotoRun(input)
+            }
             for photo in toFinalize {
                 finalizedIDs.insert(photo.id)
                 uploadFailures.remove(photo.id)
@@ -547,23 +601,36 @@ public actor PhotoImportRunUploader {
     ) async throws {
         let resumingIDs = Set(photos.filter { pendingUploads[$0.id] != nil }.map(\.id))
         var hashes: [String: String] = [:]
-        var failed: [String] = []
+        var fileFailures: [String: Int] = [:]
         for photo in photos {
+            try Task.checkCancellation()
             do { hashes[photo.id] = try pendingUploads[photo.id]?.sha256 ?? photo.file.sha256() } catch {
-                failed.append(photo.id)
+                uploadFailures.insert(photo.id)
+                fileFailures[Self.failureCode(error), default: 0] += 1
             }
         }
-        uploadFailures.formUnion(failed)
-        let items = try photos.filter { hashes[$0.id] != nil }.map {
-            photo -> PhotoImportStageInputItemsItem in
-            guard let contentType = PhotoImportStaging.contentType(for: photo.file.contentType)
-            else { throw Failure.unsupportedContentType(photo.file.contentType) }
-            return PhotoImportStageInputItemsItem(
-                clientId: photo.id, filename: photo.file.filename, contentType: contentType,
-                size: photo.file.size, width: photo.file.width, height: photo.file.height,
-                sha256: hashes[photo.id] ?? "")
-        }
-        let newItems = items.filter { pendingUploads[$0.clientId] == nil }
+        logFailures("read files", counts: fileFailures)
+        let newItems = try photos.filter { hashes[$0.id] != nil && pendingUploads[$0.id] == nil }
+            .map {
+                photo -> PhotoImportStageInputItemsItem in
+                try Task.checkCancellation()
+                guard let contentType = PhotoImportStaging.contentType(for: photo.file.contentType)
+                else {
+                    let error = Failure.unsupportedContentType(photo.file.contentType)
+                    logFailure("prepare stage request", error: error)
+                    throw error
+                }
+                let perceptualHash =
+                    photo.analysis?.perceptualHash
+                    ?? (try? PerceptualHash64.compute(fileURL: photo.file.url))
+                return PhotoImportStageInputItemsItem(
+                    clientId: photo.id, filename: photo.file.filename, contentType: contentType,
+                    size: photo.file.size, width: photo.file.width, height: photo.file.height,
+                    sha256: hashes[photo.id] ?? "", perceptualHash: perceptualHash?.hex,
+                    sourceFingerprint: photo.analysis?.sourceFingerprint.map {
+                        .init(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
+                    })
+            }
         let filesByID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0.file) })
         var uploads: [PresignedUpload.FileTransfer] = photos.compactMap { photo in
             pendingUploads[photo.id].map {
@@ -573,11 +640,15 @@ public actor PhotoImportRunUploader {
         }
 
         if !newItems.isEmpty {
-            try await awaitDeviceConditions(report: report)
-            let response = try await client.stagePhotoImport(
-                PhotoImportStageInput(items: newItems, runId: runID))
-            let partitioned = try PhotoImportStaging.partition(
-                response, filesByID: filesByID, invalidItemError: Failure.invalidStageResponse)
+            try await withStage("wait to stage", count: newItems.count) {
+                try await awaitDeviceConditions(report: report)
+            }
+            let partitioned = try await withStage("stage images", count: newItems.count) {
+                let response = try await client.stagePhotoImport(.init(items: newItems, runId: runID))
+                return try PhotoImportStaging.partition(
+                    response, filesByID: filesByID, invalidItemError: Failure.invalidStageResponse)
+            }
+            logFailures("stage images", counts: ["server rejected item": partitioned.failed.count])
             for existing in partitioned.existing {
                 staged[existing.id] = StagedUpload(
                     imageID: existing.imageID, sha256: hashes[existing.id] ?? "")
@@ -587,10 +658,15 @@ public actor PhotoImportRunUploader {
                     imageID: transfer.imageID, sha256: hashes[transfer.id] ?? "", url: transfer.url)
                 uploads.append(transfer)
             }
-            failed.append(contentsOf: partitioned.failed)
+            uploadFailures.formUnion(partitioned.failed)
         }
 
         try saveCheckpoint()
+        guard !uploads.isEmpty else { return }
+        let batch = diagnosticBatchID
+        Self.logger.notice(
+            "batch=\(batch, privacy: .public) stage=transfer images count=\(uploads.count) resuming=\(resumingIDs.count) started"
+        )
         let hashesByID = hashes
         let uploadResults = await PresignedUpload.putFiles(
             uploads, maxConcurrency: maximumConcurrentUploads, put: put,
@@ -602,12 +678,19 @@ public actor PhotoImportRunUploader {
             onResult: { result in
                 await self.recordUploadResult(result, sha256: hashesByID[result.id] ?? "", report: report)
             })
+        var transferFailures: [String: Int] = [:]
+        var transferred = 0
         for result in uploadResults {
-            if case .failure(let error) = result.outcome, !(error is CancellationError) {
-                failed.append(result.id)
+            switch result.outcome {
+            case .success: transferred += 1
+            case .failure(let error):
+                transferFailures[Self.failureCode(error), default: 0] += 1
             }
         }
-        uploadFailures.formUnion(failed)
+        Self.logger.notice(
+            "batch=\(batch, privacy: .public) stage=transfer images completed=\(transferred) attempted=\(uploadResults.count)"
+        )
+        logFailures("transfer images", counts: transferFailures)
         if renewExpiredPresigns, !Task.isCancelled {
             let expiredIDs = Set(
                 uploadResults.compactMap { result -> String? in
@@ -619,6 +702,9 @@ public actor PhotoImportRunUploader {
                     return result.id
                 })
             if !expiredIDs.isEmpty {
+                Self.logger.notice(
+                    "batch=\(batch, privacy: .public) stage=renew expired grants count=\(expiredIDs.count)"
+                )
                 // Consume the old background result first; renewing before it finishes could
                 // incorrectly apply an old object's completed PUT to a newly staged Image.
                 for id in expiredIDs { pendingUploads.removeValue(forKey: id) }
@@ -627,6 +713,14 @@ public actor PhotoImportRunUploader {
                     photos.filter { expiredIDs.contains($0.id) },
                     runID: runID, report: report, renewExpiredPresigns: false)
             }
+        }
+    }
+
+    private func logFailures(_ stage: String, counts: [String: Int]) {
+        for (reason, count) in counts where count > 0 {
+            Self.logger.error(
+                "batch=\(self.diagnosticBatchID, privacy: .public) stage=\(stage, privacy: .public) outcome=\(reason, privacy: .public) count=\(count)"
+            )
         }
     }
 

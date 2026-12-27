@@ -56,3 +56,38 @@ inference belong to the purchase workflow. Use Cubby MCP tools for records. For 
 `viewUrl` (with `withImageUrls: true`) as host-supported image bytes; use the browser viewer only
 when needed: screenshots can be blank or show the previous image before decoding finishes. Shell, SQL, scripts, and
 arbitrary browser evaluation are outside the hosted run.
+
+## Listing covers
+
+For a label-only group with a member-selected listing photo, keep the label
+as evidence. After approval, use the committed Product ID and the
+[catalog attachment workflow](../../product-enrichment/references/writes-and-images.md).
+Verify the exact variant, read the gallery, then attach the listing once via
+`image.attach_file` with catalog provenance and the current `expectedImageCount`.
+Use it as cover only when there is no own item photo. Verify both images survived.
+If attachment fails, retry only the gallery step. Never create another Product
+or receive more stock for a cover. Follow [cover order](../../product-enrichment/references/product-identity.md)
+when an own item photo exists.
+
+Never infer prices, receipts, purchases,
+vendors, or purchase relationships from a photo. A later receipt is handled
+by `purchase-import`, which matches the same Product on itemized order and
+exact-variant evidence, handles settlement separately and creates no new
+inventory.
+
+## Joining later evidence
+
+This run is the photo side of the [product identity
+journey](../../../../docs/guide/product-identity-journey.md). An agent may later find an
+itemized retailer order (Gmail or a retailer account) and a posted charge
+(statement import). Only the order line can establish a
+Purchase-to-Product relationship; the statement can settle that Purchase but
+cannot identify the garment. Record uncertain Product matches with label,
+color, size and source-image evidence under [open work](../../../../docs/guide/work-queue.md#open-work).
+
+Unique `proven` unbound order lines auto-bind on photo commit/update (and link
+`sourceExpenseId`). For inferred matches, use `acceptedSourceLines`
+(`sourceOrderId`, `lineIndex`) owned by the member to prepare and commit an
+`attach_only` reconciliation (changing Product attribution without altering
+Expenses or Inventory; empty means historical extraction is unknown). Follow
+[purchase-import](../../purchase-import/SKILL.md).

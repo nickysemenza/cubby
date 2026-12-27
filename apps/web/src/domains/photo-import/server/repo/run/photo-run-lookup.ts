@@ -136,6 +136,8 @@ export async function loadRunImageRows(db: Database, runId: RunId) {
     .from(imageProcessingJob)
     .where(
       and(
+        // A successor must repair work retired by its predecessor.
+        sql`${imageProcessingJob.lastError} IS DISTINCT FROM ${"requester_cancelled"}`,
         eq(imageProcessingJob.imageId, image.id),
         eq(imageProcessingJob.sourceContentHash, image.sha256),
         eq(imageProcessingJob.kind, imageProcessingJobKind.enum.describe_image),
