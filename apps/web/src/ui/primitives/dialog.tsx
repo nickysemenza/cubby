@@ -40,7 +40,7 @@ function DialogOverlay({
   );
 }
 
-type DialogSize = "sm" | "md" | "lg" | "xl" | "2xl" | "full";
+type DialogSize = "sm" | "md" | "lg" | "xl" | "2xl" | "full" | "viewport";
 
 // Width scale all modals opt into via `size`. Mobile is always
 // max-w-[calc(100%-2rem)]; the sm: cap widens per size on larger screens.
@@ -51,6 +51,8 @@ const dialogSizes: Record<DialogSize, string> = {
   xl: "sm:max-w-4xl", // 896 — product form (fields + preview side-by-side)
   "2xl": "sm:max-w-5xl", // 1024 — conversion / debug
   full: "sm:max-w-[90vw]",
+  viewport:
+    "top-0 left-0 flex h-dvh max-h-none max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:max-w-none",
 };
 
 function DialogContent({
@@ -59,6 +61,7 @@ function DialogContent({
   showCloseButton = true,
   closeDisabled = false,
   instant = false,
+  keepMounted = false,
   size = "sm",
   ...props
 }: DialogPrimitive.Popup.Props & {
@@ -66,13 +69,14 @@ function DialogContent({
   closeDisabled?: boolean;
   /** Skip open/close animation for high-frequency keyboard overlays (e.g. Cmd+K). */
   instant?: boolean;
+  keepMounted?: boolean;
   size?: DialogSize;
 }) {
   return (
     // Context crosses portals; a dialog opened from a table cell is not a cell.
     <CellSurfaceProvider value="inline">
     <Unfolded value={false}>
-    <DialogPortal>
+    <DialogPortal keepMounted={keepMounted}>
       <DialogOverlay instant={instant} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"

@@ -285,6 +285,8 @@ export interface RTableProps<TItem extends RowData> {
    * the viewport's bottom edge instead of the stacked 60vh cap.
    */
   fillViewport?: boolean;
+  /** Fill a height-bounded flex workbench. Only the table rows scroll. */
+  fillContainer?: boolean;
   /**
    * Keep the column-visibility menu (and therefore the toolbar) on an
    * `embedded` table. Opt-in: it only earns its row of chrome when the table
@@ -951,6 +953,7 @@ function DesktopTableView<TItem extends RowData>({
   entity,
   embedded = false,
   fillViewport = false,
+  fillContainer = false,
   externalToolbar,
   desktopToolbar,
   infiniteScroll,
@@ -969,6 +972,7 @@ function DesktopTableView<TItem extends RowData>({
   | "entity"
   | "embedded"
   | "fillViewport"
+  | "fillContainer"
   | "infiniteScroll"
   | "timing"
   | "ariaLabel"
@@ -1001,12 +1005,14 @@ function DesktopTableView<TItem extends RowData>({
   // scrollport stop short of it, so no column ever runs underneath.
   const trailingRoom = useInFloatingInspectorHost();
 
-  const paneStyle = desktopPaneStyle({
-    embedded,
-    fillViewport,
-    paneMaxHeight,
-    entity,
-  });
+  const paneStyle = fillContainer
+    ? undefined
+    : desktopPaneStyle({
+        embedded,
+        fillViewport,
+        paneMaxHeight,
+        entity,
+      });
   const showPager = !infiniteScroll && showPagination;
   // A page list always carries its footer; an embedded table only when it has
   // something to say, so a short relation table spends no row on chrome.
@@ -1045,6 +1051,7 @@ function DesktopTableView<TItem extends RowData>({
           // scrolls inside this pane and never widens a parent track.
           "relative flex flex-col bg-card [contain:inline-size]",
           !embedded && "border-r border-b border-[var(--border)]",
+          fillContainer && "min-h-0 flex-1",
         )}
         style={paneStyle}
       >
@@ -1217,6 +1224,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     verticalAlign = "middle",
     embedded = false,
     fillViewport = false,
+    fillContainer = false,
     showColumnMenu = false,
     toolbarMode = "auto",
     emptyState,
@@ -1308,7 +1316,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       externalToolbar={externalToolbar}
       isTransitioning={isTransitioning}
       embedded={embedded}
-      fillViewport={fillViewport}
+      fillViewport={fillViewport || fillContainer}
       showColumnMenu={showColumnMenu}
     />
   ) : null;
@@ -1329,7 +1337,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             : undefined
         }
       >
-        <Stack>
+        <Stack className={fillContainer ? "min-h-0 flex-1" : undefined}>
           {/* Without a toolbar, header Filter… opens beside the header. */}
           {showToolbar ? null : (
             <HeaderFilterEditor
@@ -1346,6 +1354,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             entity={entity}
             embedded={embedded}
             fillViewport={fillViewport}
+            fillContainer={fillContainer}
             externalToolbar={externalToolbar}
             desktopToolbar={desktopToolbar}
             infiniteScroll={infiniteScroll}

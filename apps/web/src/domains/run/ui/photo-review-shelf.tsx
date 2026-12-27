@@ -476,7 +476,12 @@ export function PhotoReviewActionBar({
   return (
     <div
       data-photo-action-bar
-      className="z-20 rounded-sheet border border-border bg-card/95 px-3 py-2.5 shadow-sheet backdrop-blur-[4px] md:sticky md:bottom-2"
+      className={cn(
+        "px-3 py-2.5",
+        table
+          ? "shrink-0 border-t border-border bg-card"
+          : "z-20 rounded-sheet border border-border bg-card/95 shadow-sheet backdrop-blur-[4px] md:sticky md:bottom-2",
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 space-y-0.5 text-xs">

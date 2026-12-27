@@ -3050,7 +3050,7 @@ async function choosePhotoLayout(current: string, next: string) {
   await userEvent.click(
     await screen.findByRole("menuitem", { name: `${next} view` }),
   );
-  if (trigger.getAttribute("aria-expanded") === "true")
+  if (trigger.isConnected && trigger.getAttribute("aria-expanded") === "true")
     await userEvent.keyboard("{Escape}");
 }
 
@@ -3144,7 +3144,20 @@ it("switches through Display Layout and edits selected proposals without approvi
 it("opens the shared bulk destination editor at phone width", async () => {
   const current = locationShortcode.parse("LOC-4K7M");
   const target = locationShortcode.parse("LOC-4K7N");
+  const brand = vendorShortcode.parse("VEN-4K7M");
+  const cover = "https://images.example/fixture-location.jpg";
   const draft = shirt("receive", "Fixture garment", FIRST, {
+    product: {
+      kind: "create",
+      create: { name: "Fixture garment", brandId: brand },
+    },
+    brandEvidence: [
+      {
+        name: "Fixture apparel",
+        imageIds: [imageShortcode.parse("IMG-4K7M")],
+        matches: [{ id: brand, name: "Fixture apparel" }],
+      },
+    ],
     inventory: {
       locationId: current,
       locationName: "Fixture closet",
@@ -3155,6 +3168,13 @@ it("opens the shared bulk destination editor at phone width", async () => {
   presentReview([draft]);
   const saves: PhotoGroupProposalGroup[] = [];
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "entityMedia.displayImages")
+      return {
+        ok: true,
+        data: {
+          [`location:${current}`]: { url: cover },
+        },
+      };
     if (operation.startsWith("location."))
       return {
         ok: true,
@@ -3200,6 +3220,18 @@ it("opens the shared bulk destination editor at phone width", async () => {
       .closest("tr");
     expect(row?.getBoundingClientRect().height).toBe(112);
     expect(pane.scrollWidth).toBeGreaterThan(pane.clientWidth);
+    expect(
+      within(pane).getByRole("link", { name: "Fixture apparel" }),
+    ).toHaveAttribute("href", expect.stringContaining(brand));
+    const destination = within(pane).getByRole("link", {
+      name: "Fixture closet",
+    });
+    await waitFor(() =>
+      expect(destination.querySelector("img")).toHaveAttribute(
+        "src",
+        expect.stringContaining(cover),
+      ),
+    );
     await userEvent.click(
       within(pane).getByRole("checkbox", {
         name: /Select row .*Fixture garment/,
@@ -3259,6 +3291,25 @@ it("keeps 232 proposals in one selectable table and stops after a later approval
   const pane = await screen.findByRole("region", {
     name: "Photo review table",
   });
+  const workspace = screen.getByRole("dialog", { name: "Photo review" });
+  expect(workspace.getBoundingClientRect().width).toBe(1440);
+  expect(workspace.getBoundingClientRect().height).toBe(900);
+  expect(pane.clientHeight).toBeGreaterThan(5.75 * 112);
+  expect(pane.clientWidth).toBeGreaterThan(1300);
+  const heading = pane.querySelector("thead")!;
+  const band = within(pane)
+    .getByRole("heading", { name: "Ready to approve" })
+    .closest('[data-slot="list-section-header"]')!;
+  expect(band.closest("tr")?.getBoundingClientRect().height).toBe(28);
+  pane.scrollTop = 30 * 112 + 50;
+  await waitFor(() => {
+    expect(
+      Math.abs(
+        band.getBoundingClientRect().top -
+          heading.getBoundingClientRect().bottom,
+      ),
+    ).toBeLessThanOrEqual(1);
+  });
   expect(within(pane).getAllByRole("checkbox").length).toBeLessThan(232);
   expect(
     screen.queryByRole("navigation", { name: /pagination/i }),
@@ -3269,6 +3320,19 @@ it("keeps 232 proposals in one selectable table and stops after a later approval
       within(pane).getByRole("button", { name: "Fixture shirt 232" }),
     ).toBeVisible(),
   );
+  const lastRow = within(pane).getByRole("button", {
+    name: "Fixture shirt 232",
+  });
+  await userEvent.click(lastRow);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "All items" }),
+  );
+  await waitFor(() => {
+    expect(
+      within(pane).getByRole("button", { name: "Fixture shirt 232" }),
+    ).toBeVisible();
+    expect(pane.scrollTop).toBeGreaterThan(200 * 112);
+  });
   pane.scrollTop = 0;
   await userEvent.click(
     within(pane).getByRole("checkbox", { name: "Select all" }),
