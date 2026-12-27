@@ -26,6 +26,7 @@ const COMPARE_FIELDS: Readonly<Record<CompareEntity, readonly string[]>> = {
     "date",
     "defaultProjectId",
     "displayLabel",
+    "emails",
     "expenseCount",
     "expenseTotal",
     "financialReconciliation",
@@ -34,6 +35,7 @@ const COMPARE_FIELDS: Readonly<Record<CompareEntity, readonly string[]>> = {
     "orderId",
     "purchaserId",
     "purchaserOverrideId",
+    "shipments",
     "spendingCategorySummary",
     "statedTotal",
     "vendorId",
@@ -85,11 +87,15 @@ const COMPARE_FIELDS: Readonly<Record<CompareEntity, readonly string[]>> = {
 
 const LINKED_EXPENSE_FIELDS = ["cost", "name", "purchaseId"] as const;
 const LINKED_TX_FIELDS = [
+  "accountId",
+  "accountName",
   "allocations",
   "amount",
   "merchant",
+  "postedDate",
   "purchaseId",
   "rawDescription",
+  "transactionDate",
 ] as const;
 
 type EntityRecordMaps = {

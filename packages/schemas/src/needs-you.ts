@@ -147,6 +147,8 @@ const questionBase = {
   urgency: needsYouUrgencySchema.default("missing_fact"),
   missingFact: needsYouMissingFactSchema.optional(),
   anomaly: needsYouAnomalySchema.optional(),
+  /** True when offered actions are unranked choices (no default emphasis or [A] hotkey). */
+  unrankedActions: z.boolean().optional(),
 };
 
 /**

@@ -23,6 +23,7 @@ import {
   type FinancialTransactionId,
   type LedgerPartyId,
   type PurchaseId,
+  type ShipmentId,
   type SpendingCategoryId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -224,6 +225,7 @@ import {
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import { loadCreditClaimDates } from "~/domains/purchase-money/server/repo/expense-claim-dates";
+import { assertMemberShipmentAssociation } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import {
   decisionActor,
   DUPLICATE_FOLD_FIELD,
@@ -278,6 +280,7 @@ import {
   updatePurchaseRowWithOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
+import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
 import { vendorNameResolution } from "~/domains/vendor/server/policy/vendor-identity";
 import {
@@ -338,6 +341,7 @@ import {
   run as runTable,
   searchDocument,
   shipment,
+  shipmentItem,
   shopOrder,
   sourceOrderObservation,
   sourceTransactionRecord,
@@ -375,6 +379,7 @@ import {
 import {
   findUnsettledOrdersWithBankDuplicatesDetailed,
   purchasePairKey,
+  summarizeAmbiguityAndActions,
   txPurchasePairKey,
   type GroupedDuplicateSettlementConfig,
   type GroupedDuplicateSettlementResult,
@@ -3728,6 +3733,7 @@ async function offerSettlementChoices(
     reviewChoices: BankPurchaseMatchCandidate[];
     candidateRows: (typeof purchase.$inferSelect)[];
     settlementReview: ReconcilePurchaseOrderOptions["settlementReview"];
+    unranked?: boolean;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
@@ -3739,6 +3745,7 @@ async function offerSettlementChoices(
     reviewChoices,
     candidateRows,
     settlementReview,
+    unranked = false,
   } = input;
   const choices = reviewChoices.toSorted((a, b) => a.id.localeCompare(b.id));
   const candidatePurchaseIds = choices.map((row) => row.id);
@@ -3800,6 +3807,7 @@ async function offerSettlementChoices(
     metadata: {
       settlementReviewKey,
       conflicting,
+      ...(unranked || choices.length > 1 ? { unrankedActions: true } : {}),
       candidates: choices.map((row) => ({
         entity: "purchase",
         id: row.id,
@@ -4510,6 +4518,7 @@ export type GroupedDuplicateSettlementReviewResult =
       dedupeKey: string;
       opened: boolean;
       candidateCount: number;
+      offeredCandidateKeys: string[];
       subsetSearchOverflow: boolean;
     };
 
@@ -4550,6 +4559,17 @@ export async function refreshAllocatedOrderReview(
       "Review the competing payments before linking this charge.",
     );
   await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
+}
+
+async function deleteOpenGroupedDuplicateReviewsForOrder(
+  tx: Database,
+  orderPurchaseId: string,
+): Promise<number> {
+  const rows = await repositoryQueries(tx)
+    .delete(needsYouQuestion)
+    .where(openGroupedReviewForOrder(orderPurchaseId))
+    .returning({ id: needsYouQuestion.id });
+  return rows.length;
 }
 
 async function dismissOpenGroupedDuplicateReviewsForOrder(
@@ -4684,6 +4704,61 @@ export async function openGroupedDuplicateSettlementReview(
     group.orderUuid,
     item.reviewDigest,
   );
+
+  let offeredCandidates = item.candidates;
+  let corroboratedBlocked = false;
+  if (group.isEmpty) {
+    const corroboratedCandidates = item.candidates.filter((candidate) =>
+      candidate.evidenceReasons.includes("order_corroborated"),
+    );
+    const otherCandidates = item.candidates.filter(
+      (candidate) => !candidate.evidenceReasons.includes("order_corroborated"),
+    );
+    const rehearsalPassed = new Set<string>();
+    for (const candidate of corroboratedCandidates) {
+      if (await wouldReconcile(tx, group, candidate.candidateKey)) {
+        rehearsalPassed.add(candidate.candidateKey);
+      } else {
+        corroboratedBlocked = true;
+      }
+    }
+    // If a corroborated candidate is blocked from folding, never silently
+    // promote weaker uncorroborated charges in its place.
+    if (!corroboratedBlocked) {
+      for (const candidate of otherCandidates) {
+        if (
+          await wouldReconcile(tx, group, candidate.candidateKey, {
+            corroboratedAlternativesVerified: true,
+          })
+        ) {
+          rehearsalPassed.add(candidate.candidateKey);
+        }
+      }
+    }
+    offeredCandidates = item.candidates.filter((candidate) =>
+      rehearsalPassed.has(candidate.candidateKey),
+    );
+    if (!offeredCandidates.length) {
+      if (!options?.probe) {
+        await deleteOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);
+      }
+      return { kind: "noop", reason: "no_duplicate_settlement_candidates" };
+    }
+  }
+
+  const offeredSubsetOverflow = corroboratedBlocked
+    ? false
+    : item.subsetSearchOverflow;
+  const offeredCompetingCount =
+    offeredCandidates.length === item.candidates.length && !corroboratedBlocked
+      ? item.competingCandidateCount
+      : offeredCandidates.length;
+  const offeredAmbiguityReasons = summarizeAmbiguityAndActions(
+    offeredCandidates,
+    offeredCompetingCount,
+    offeredSubsetOverflow,
+  ).ambiguityReasons;
+
   if (options?.probe) {
     return {
       kind: "review_opened",
@@ -4691,22 +4766,36 @@ export async function openGroupedDuplicateSettlementReview(
       reviewDigest: item.reviewDigest,
       dedupeKey,
       opened: false,
-      candidateCount: item.candidates.length,
-      subsetSearchOverflow: item.subsetSearchOverflow,
+      candidateCount: offeredCandidates.length,
+      offeredCandidateKeys: offeredCandidates.map(
+        (candidate) => candidate.candidateKey,
+      ),
+      subsetSearchOverflow: offeredSubsetOverflow,
     };
   }
 
-  if (group.isEmpty) {
-    const offered: typeof item.candidates = [];
-    for (const candidate of item.candidates)
-      if (await wouldReconcile(tx, group, candidate.candidateKey))
-        offered.push(candidate);
-    item.candidates = offered;
-    if (!offered.length) {
-      await dismissOpenGroupedDuplicateReviewsForOrder(tx, orderPurchaseId);
-      return { kind: "noop", reason: "no_duplicate_settlement_candidates" };
-    }
-  }
+  const offeredGroup: GroupedDuplicateSettlementResult =
+    offeredCandidates === item.candidates &&
+    offeredSubsetOverflow === item.subsetSearchOverflow
+      ? group
+      : {
+          ...group,
+          item: {
+            ...item,
+            candidates: offeredCandidates,
+            competingCandidateCount: offeredCompetingCount,
+            subsetSearchOverflow: offeredSubsetOverflow,
+            ambiguityReasons: offeredAmbiguityReasons,
+          },
+        };
+
+  const singleCorroboratedEmptyMatch =
+    group.isEmpty &&
+    offeredCandidates.length === 1 &&
+    offeredCandidates[0]!.evidenceReasons.includes("order_corroborated");
+  const unrankedActions =
+    (group.isEmpty && !singleCorroboratedEmptyMatch) ||
+    offeredCandidates.length > 1;
 
   const [orderHeader] = await repositoryQueries(tx)
     .select({
@@ -4731,7 +4820,7 @@ export async function openGroupedDuplicateSettlementReview(
   }
 
   const { candidateRecords, actions } =
-    buildGroupedDuplicateReviewActions(group);
+    buildGroupedDuplicateReviewActions(offeredGroup);
 
   await dismissOpenGroupedDuplicateReviewsForOrder(
     tx,
@@ -4746,7 +4835,6 @@ export async function openGroupedDuplicateSettlementReview(
     primaryEntityId: group.orderUuid,
     primaryShortcode: item.orderPurchaseId,
     memberPartyId,
-    ...(group.isEmpty && { urgency: "alert" as const }),
     prompt: item.description,
     actions,
     metadata: {
@@ -4755,10 +4843,11 @@ export async function openGroupedDuplicateSettlementReview(
       settledMinor: item.settledMinor,
       remainingCapacityMinor: item.remainingCapacityMinor,
       isPartiallySettled: item.isPartiallySettled,
-      subsetSearchOverflow: item.subsetSearchOverflow,
-      ambiguityReasons: item.ambiguityReasons,
+      subsetSearchOverflow: offeredSubsetOverflow,
+      ambiguityReasons: offeredAmbiguityReasons,
+      ...(unrankedActions ? { unrankedActions: true } : {}),
       candidates: candidateRecords,
-      candidateGroups: item.candidates,
+      candidateGroups: offeredCandidates,
     },
   });
 
@@ -4768,8 +4857,11 @@ export async function openGroupedDuplicateSettlementReview(
     reviewDigest: item.reviewDigest,
     dedupeKey,
     opened: upserted !== null,
-    candidateCount: item.candidates.length,
-    subsetSearchOverflow: item.subsetSearchOverflow,
+    candidateCount: offeredCandidates.length,
+    offeredCandidateKeys: offeredCandidates.map(
+      (candidate) => candidate.candidateKey,
+    ),
+    subsetSearchOverflow: offeredSubsetOverflow,
   };
 }
 
@@ -4846,8 +4938,23 @@ export function buildGroupedDuplicateReviewActions(
     bankTotalMinor,
     lumps,
     evidenceReasons,
-  }: (typeof item.candidates)[number]) =>
-    `Paid by ${formatCurrency(bankTotalMinor / 100, 2, { fixedCents: true })} on ${lumps[0]!.date}${evidenceReasons.includes("exact_amount") ? ", the total in its mail" : ""}`;
+  }: (typeof item.candidates)[number]) => {
+    const base = `Paid by ${formatCurrency(bankTotalMinor / 100, 2, { fixedCents: true })} on ${lumps[0]!.date}`;
+    if (evidenceReasons.includes("exact_amount")) {
+      return `${base}, the total in its mail`;
+    }
+    if (
+      evidenceReasons.includes("order_corroborated") &&
+      item.orderTotalMinor !== null &&
+      bankTotalMinor !== item.orderTotalMinor
+    ) {
+      return `${base} (mail says ${formatCurrency(item.orderTotalMinor / 100, 2, { fixedCents: true })})`;
+    }
+    if (evidenceReasons.includes("order_corroborated")) {
+      return `${base}, matching this order`;
+    }
+    return base;
+  };
   const equals = countBy(item.candidates, paidBy);
   for (const candidate of item.candidates) {
     if (candidate.signedDeltaMinor !== 0) continue;
@@ -4910,8 +5017,13 @@ export function buildGroupedDuplicateReviewActions(
   }
 
   if (allLumpUuids.length > 0) {
+    const offeredTag = digestValue(
+      item.candidates
+        .map((candidate) => candidate.candidateKey)
+        .toSorted((a, b) => a.localeCompare(b)),
+    ).slice(0, 12);
     actions.push({
-      id: `distinct:${group.orderUuid}:${item.reviewDigest}`,
+      id: `distinct:${group.orderUuid}:${item.reviewDigest}:${offeredTag}`,
       kind: "keep_distinct",
       label: group.isEmpty
         ? "None of these"
@@ -4999,6 +5111,7 @@ const groupedReconcileUndoReceiptSchema = z.object({
       attachmentIds: z.array(z.string()),
       attachmentImageIds: z.array(z.string()),
       emailLinkIds: z.array(z.string()),
+      shipmentIds: z.array(z.uuid()).optional(),
       redirectedEntityIds: z.array(z.uuid()).default([]),
       identityDecisionId: z.uuid().optional(),
     }),
@@ -5164,16 +5277,19 @@ async function computeGroupedReconcileUndoDigest(
     allocationIds: readonly string[];
     transactionIds: readonly FinancialTransactionId[];
     emailLinkIds: readonly string[];
+    shipmentIds?: readonly ShipmentId[];
     redirectedEntityIds: readonly string[];
   },
 ): Promise<string> {
   const q = repositoryQueries(tx);
   const allPurchaseIds = [ids.orderId, ...ids.lumpIds];
+  const shipmentIds = ids.shipmentIds ?? [];
   const allEntityIds = [
     ...new Set([
       ...allPurchaseIds,
       ...ids.expenseIds,
       ...ids.redirectedEntityIds,
+      ...shipmentIds,
     ]),
   ];
   const identitySubjects = [
@@ -5181,6 +5297,7 @@ async function computeGroupedReconcileUndoDigest(
     ...ids.lumpIds.map((id) => `purchase:${id}`),
     ...ids.transactionIds.map((id) => `financialTransaction:${id}`),
   ];
+  const shipmentSubjects = shipmentIds.map((id) => `shipment:${id}`);
   const [
     purchaseRows,
     orderExpenses,
@@ -5193,6 +5310,9 @@ async function computeGroupedReconcileUndoDigest(
     emailLinks,
     entityRows,
     identityDecisions,
+    movedShipments,
+    movedShipmentItems,
+    movedShipmentDecisions,
   ] = await Promise.all([
     q
       .select()
@@ -5303,6 +5423,53 @@ async function computeGroupedReconcileUndoDigest(
         asc(decisionCurrentState.subject),
         asc(decisionCurrentState.slot),
       ),
+    shipmentIds.length > 0
+      ? q
+          .select({
+            id: shipment.id,
+            purchaseId: shipment.purchaseId,
+            orderId: shipment.orderId,
+            purpose: shipment.purpose,
+            purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+            deletedAt: shipment.deletedAt,
+            updatedAt: shipment.updatedAt,
+          })
+          .from(shipment)
+          .where(inArray(shipment.id, [...shipmentIds]))
+          .orderBy(asc(shipment.id))
+      : [],
+    shipmentIds.length > 0
+      ? q
+          .select({
+            id: shipmentItem.id,
+            shipmentId: shipmentItem.shipmentId,
+            productId: shipmentItem.productId,
+            expenseId: shipmentItem.expenseId,
+            quantity: shipmentItem.quantity,
+          })
+          .from(shipmentItem)
+          .where(inArray(shipmentItem.shipmentId, [...shipmentIds]))
+          .orderBy(asc(shipmentItem.id))
+      : [],
+    shipmentSubjects.length > 0
+      ? q
+          .select({
+            subject: decisionCurrentState.subject,
+            channel: decisionCurrentState.channel,
+            slot: decisionCurrentState.slot,
+            decisionId: decisionCurrentState.decisionId,
+            kind: decisionCurrentState.kind,
+            value: decisionCurrentState.value,
+            at: decisionCurrentState.at,
+          })
+          .from(decisionCurrentState)
+          .where(inArray(decisionCurrentState.subject, shipmentSubjects))
+          .orderBy(
+            asc(decisionCurrentState.subject),
+            asc(decisionCurrentState.channel),
+            asc(decisionCurrentState.slot),
+          )
+      : [],
   ]);
 
   return sha256CanonicalJson(
@@ -5318,6 +5485,9 @@ async function computeGroupedReconcileUndoDigest(
       emailLinks,
       entityRows,
       identityDecisions,
+      ...(shipmentIds.length > 0
+        ? { movedShipments, movedShipmentItems, movedShipmentDecisions }
+        : {}),
     }),
   );
 }
@@ -5327,6 +5497,7 @@ export async function hasUnsupportedDonorDependencies(
   tx: Database,
   lumpIds: readonly PurchaseId[],
   lumpExpenseIds: readonly ExpenseId[],
+  options?: { allowDonorShipments?: boolean },
 ): Promise<boolean> {
   const q = repositoryQueries(tx);
   const [
@@ -5341,13 +5512,18 @@ export async function hasUnsupportedDonorDependencies(
     donorPaymentEvidence,
     donorUtilityBills,
   ] = await Promise.all([
-    q
-      .select({ purchaseId: shipment.purchaseId })
-      .from(shipment)
-      .where(
-        and(inArray(shipment.purchaseId, [...lumpIds]), notDeleted(shipment)),
-      )
-      .limit(1),
+    options?.allowDonorShipments
+      ? []
+      : q
+          .select({ purchaseId: shipment.purchaseId })
+          .from(shipment)
+          .where(
+            and(
+              inArray(shipment.purchaseId, [...lumpIds]),
+              notDeleted(shipment),
+            ),
+          )
+          .limit(1),
     q
       .select({ linkedPurchaseId: shopOrder.linkedPurchaseId })
       .from(shopOrder)
@@ -5453,6 +5629,147 @@ export async function hasUnsupportedDonorDependencies(
 }
 
 /**
+ * Validate donor shipments before an empty-order fold moves them onto the order:
+ * reject contradictory order numbers, incompatible source ownership, explicit
+ * member purchaseId assignments, or expense-backed ShipmentItem rows that do not
+ * travel with the donor's expense.
+ */
+async function validateDonorShipmentsForEmptyOrderFold(
+  tx: Database,
+  orderRow: typeof purchase.$inferSelect,
+  lumpIds: readonly PurchaseId[],
+  lumpExpenseIdsByPurchase: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<(typeof shipment.$inferSelect)[]> {
+  const q = repositoryQueries(tx);
+  const rows = await q
+    .select()
+    .from(shipment)
+    .where(
+      and(inArray(shipment.purchaseId, [...lumpIds]), notDeleted(shipment)),
+    )
+    .orderBy(asc(shipment.id));
+  if (rows.length === 0) return [];
+
+  const orderKey = orderRow.orderId ? normalizeOrderKey(orderRow.orderId) : "";
+  const shipmentSubjects = rows.map((row) => `shipment:${row.id}`);
+  const [memberAssignments, items] = await Promise.all([
+    q
+      .select({
+        subject: decisionCurrentState.subject,
+        actorKind: decisionCurrentState.actorKind,
+        kind: decisionCurrentState.kind,
+      })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          inArray(decisionCurrentState.subject, shipmentSubjects),
+          eq(decisionCurrentState.channel, "assignment"),
+          eq(decisionCurrentState.field, "purchaseId"),
+          eq(decisionCurrentState.kind, "set"),
+        ),
+      ),
+    q
+      .select({
+        shipmentId: shipmentItem.shipmentId,
+        expenseId: shipmentItem.expenseId,
+      })
+      .from(shipmentItem)
+      .where(
+        and(
+          inArray(
+            shipmentItem.shipmentId,
+            rows.map((row) => row.id),
+          ),
+          isNotNull(shipmentItem.expenseId),
+        ),
+      ),
+  ]);
+
+  if (memberAssignments.some((row) => row.actorKind === "member")) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A candidate shipment has an explicit member purchase assignment and cannot be folded here.",
+    );
+  }
+
+  const itemsByShipment = new Map<string, string[]>();
+  for (const item of items) {
+    if (!item.expenseId) continue;
+    const list = itemsByShipment.get(item.shipmentId) ?? [];
+    list.push(item.expenseId);
+    itemsByShipment.set(item.shipmentId, list);
+  }
+
+  for (const row of rows) {
+    if (
+      row.orderId &&
+      orderKey &&
+      normalizeOrderKey(row.orderId) !== orderKey
+    ) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "A candidate shipment carries a different order number and cannot be folded into this order.",
+      );
+    }
+    await assertMemberShipmentAssociation(tx, row, orderRow.id);
+    const movingExpenses = row.purchaseId
+      ? lumpExpenseIdsByPurchase.get(row.purchaseId)
+      : undefined;
+    for (const expId of itemsByShipment.get(row.id) ?? []) {
+      if (!movingExpenses?.has(expId)) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "A candidate shipment item references an expense outside the folded charge.",
+        );
+      }
+    }
+  }
+
+  return rows;
+}
+
+/**
+ * Returns validated donor shipments to move on an empty-order fold, or an empty
+ * array for itemized folds.
+ */
+async function prepareDonorShipmentsForFold(
+  tx: Database,
+  isEmptyOrder: boolean,
+  orderRow: typeof purchase.$inferSelect,
+  lumpIds: readonly PurchaseId[],
+  lumpExpenses: readonly { id: ExpenseId; purchaseId: PurchaseId | null }[],
+): Promise<(typeof shipment.$inferSelect)[]> {
+  if (!isEmptyOrder) return [];
+  const byPurchase = new Map<string, Set<string>>();
+  for (const exp of lumpExpenses) {
+    if (!exp.purchaseId) continue;
+    const set = byPurchase.get(exp.purchaseId) ?? new Set();
+    set.add(exp.id);
+    byPurchase.set(exp.purchaseId, set);
+  }
+  return validateDonorShipmentsForEmptyOrderFold(
+    tx,
+    orderRow,
+    lumpIds,
+    byPurchase,
+  );
+}
+
+/**
+ * Throws if any moved shipment fails item-quantity or expense-purchase integrity.
+ */
+async function assertMovedShipmentItemsValid(
+  db: Database,
+  shipmentIds: readonly ShipmentId[],
+): Promise<void> {
+  if (shipmentIds.length === 0) return;
+  const itemIssues = await parcelItemProblems(db, shipmentIds);
+  if (itemIssues.size > 0) {
+    throw createAppError("CONSTRAINT_VIOLATION", [...itemIssues.values()][0]!);
+  }
+}
+
+/**
  * Applies a digest-validated grouped duplicate-settlement reconciliation under
  * the money lock and transaction.
  *
@@ -5481,48 +5798,41 @@ export async function applyGroupedDuplicateSettlementReconcile(
   transferredAllocations: number;
   confirmsMerchant: boolean;
 }> {
+  return reconcileGroupedDuplicateInternal(db, actor, input);
+}
+
+async function reconcileGroupedDuplicateInternal(
+  db: Database,
+  actor: ActorContext,
+  input: {
+    orderPurchaseId: string;
+    candidateKey: string;
+    expectedReviewDigest: string;
+    config?: GroupedDuplicateSettlementConfig;
+  },
+  internalOptions?: { corroboratedAlternativesVerified?: boolean },
+): Promise<{
+  reconcileId: string;
+  orderPurchaseId: PurchaseId;
+  orderShortcode: string;
+  reconciledBankPurchaseIds: string[];
+  transferredAllocations: number;
+  confirmsMerchant: boolean;
+}> {
   return withMoneyLock(db, async (tx) => {
-    const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx, {
-      orderPurchaseId: input.orderPurchaseId,
-      config: input.config,
-    });
-    const liveGroup = groups[0];
-    if (
-      !liveGroup ||
-      liveGroup.item.reviewDigest !== input.expectedReviewDigest
-    ) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The duplicate-settlement candidates changed. Refresh before reconciling.",
-      );
-    }
-    const candidate = liveGroup.item.candidates.find(
-      (entry) => entry.candidateKey === input.candidateKey,
+    const { liveGroup, candidate } = await resolveLiveGroupedCandidate(
+      tx,
+      input,
     );
-    if (!candidate) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The selected duplicate-settlement candidate is no longer available.",
-      );
-    }
-    if (candidate.signedDeltaMinor !== 0) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Cannot reconcile a non-zero USD delta without final receipt evidence. Retrieve the final receipt first or keep the records distinct.",
-      );
-    }
+    await assertNoBlockedCorroboratedAlternative(
+      tx,
+      liveGroup,
+      candidate,
+      internalOptions?.corroboratedAlternativesVerified,
+    );
 
     const orderId = parseEntityId("purchase", liveGroup.orderUuid);
-    const lumpIds = candidate.bankPurchaseIds.map((code) => {
-      const uuid = liveGroup.lumpUuidsByShortcode.get(code);
-      if (!uuid) {
-        throw createAppError(
-          "PURCHASE_NOT_FOUND",
-          `Candidate bank lump ${code} is no longer live.`,
-        );
-      }
-      return parseEntityId("purchase", uuid);
-    });
+    const lumpIds = resolveCandidateLumpIds(liveGroup, candidate);
 
     const q = repositoryQueries(tx);
     const [
@@ -5691,22 +6001,32 @@ export async function applyGroupedDuplicateSettlementReconcile(
     const orderTxIds = new Set(orderAllocs.map((row) => row.transactionId));
 
     // Check unsupported donor dependencies that cannot be safely folded/undone
-    // as a bank-lump duplicate (shipments, shop orders, import orders, inventory,
-    // expense offsets, entity links, external IDs, or payment evidence). Member
-    // notes, linked documents (`entityAttachment`), `emailPurchaseLink`,
-    // `ExpenseAttribution`, and transitive merge redirects ARE preserved and
+    // as a bank-lump duplicate (shipments on itemized folds, shop orders,
+    // import orders, inventory, expense offsets, entity links, external IDs, or
+    // payment evidence). Member notes, linked documents (`entityAttachment`),
+    // `emailPurchaseLink`, `ExpenseAttribution`, transitive merge redirects,
+    // and (for empty orders) validated donor `Shipment` rows ARE preserved and
     // reversed cleanly on undo.
     if (
       await hasUnsupportedDonorDependencies(
         tx,
         lumpIds,
         lumpExpenses.map((row) => row.id),
+        { allowDonorShipments: isEmptyOrder },
       )
     )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "One or more candidate bank lumps carry unsupported linked dependencies and cannot be folded here.",
       );
+
+    const donorShipments = await prepareDonorShipmentsForFold(
+      tx,
+      isEmptyOrder,
+      orderRow,
+      lumpIds,
+      lumpExpenses,
+    );
 
     const validatedDonors: {
       lumpRow: typeof purchase.$inferSelect;
@@ -6093,6 +6413,9 @@ export async function applyGroupedDuplicateSettlementReconcile(
               const ownEmailLinks = donorEmailLinks.filter(
                 (row) => row.purchaseId === donor.lumpRow.id,
               );
+              const ownShipments = donorShipments.filter(
+                (row) => row.purchaseId === donor.lumpRow.id,
+              );
               const ownExpenseAttributions = donorExpenseAttributions.filter(
                 (row) => row.expenseId === donor.soleExpense.id,
               );
@@ -6114,6 +6437,9 @@ export async function applyGroupedDuplicateSettlementReconcile(
                 attachmentIds: ownAttachments.map((row) => row.id),
                 attachmentImageIds: ownAttachments.map((row) => row.imageId),
                 emailLinkIds: ownEmailLinks.map((row) => row.id),
+                ...(ownShipments.length > 0
+                  ? { shipmentIds: ownShipments.map((row) => row.id) }
+                  : {}),
                 redirectedEntityIds: ownTransitiveRedirects.map(
                   (row) => row.id,
                 ),
@@ -6137,6 +6463,8 @@ export async function applyGroupedDuplicateSettlementReconcile(
         );
 
         await validateProductPolicy(innerTx, { purchaseId: orderId });
+        const movedShipmentIds = donorShipments.map((row) => row.id);
+        await assertMovedShipmentItemsValid(innerDb, movedShipmentIds);
         await dismissOpenGroupedDuplicateReviewsForOrder(innerDb, orderId);
         await refreshPurchaseReadSnapshots(innerTx, [orderId, ...lumpIds]);
 
@@ -6183,6 +6511,7 @@ export async function applyGroupedDuplicateSettlementReconcile(
           allocationIds: validatedDonors.map((donor) => donor.soleAlloc.id),
           transactionIds: validatedDonors.map((donor) => donor.linkedTx.id),
           emailLinkIds: donorEmailLinks.map((row) => row.id),
+          shipmentIds: movedShipmentIds,
           redirectedEntityIds: transitiveRedirects.map((row) => row.id),
         });
         const receipt = groupedReconcileUndoReceiptSchema.parse({
@@ -6230,17 +6559,155 @@ export async function applyGroupedDuplicateSettlementReconcile(
   });
 }
 
+const EXPECTED_REHEARSAL_REFUSAL_REASONS = new Set([
+  "CONSTRAINT_VIOLATION",
+  "PURCHASE_NOT_FOUND",
+  "RECORD_WORK_STALE",
+]);
+
+async function resolveLiveGroupedCandidate(
+  tx: Database,
+  input: {
+    orderPurchaseId: string;
+    candidateKey: string;
+    expectedReviewDigest: string;
+    config?: GroupedDuplicateSettlementConfig;
+  },
+) {
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx, {
+    orderPurchaseId: input.orderPurchaseId,
+    config: input.config,
+  });
+  const liveGroup = groups[0];
+  if (
+    !liveGroup ||
+    liveGroup.item.reviewDigest !== input.expectedReviewDigest
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The duplicate-settlement candidates changed. Refresh before reconciling.",
+    );
+  }
+  const candidate = liveGroup.item.candidates.find(
+    (entry) => entry.candidateKey === input.candidateKey,
+  );
+  if (!candidate) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The selected duplicate-settlement candidate is no longer available.",
+    );
+  }
+  if (candidate.signedDeltaMinor !== 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Cannot reconcile a non-zero USD delta without final receipt evidence. Retrieve the final receipt first or keep the records distinct.",
+    );
+  }
+  return { liveGroup, candidate };
+}
+
+function resolveCandidateLumpIds(
+  liveGroup: GroupedDuplicateSettlementResult,
+  candidate: GroupedDuplicateSettlementResult["item"]["candidates"][number],
+): PurchaseId[] {
+  return candidate.bankPurchaseIds.map((code) => {
+    const uuid = liveGroup.lumpUuidsByShortcode.get(code);
+    if (!uuid) {
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        `Candidate bank lump ${code} is no longer live.`,
+      );
+    }
+    return parseEntityId("purchase", uuid);
+  });
+}
+
+async function assertNoBlockedCorroboratedAlternative(
+  tx: Database,
+  liveGroup: GroupedDuplicateSettlementResult,
+  candidate: GroupedDuplicateSettlementResult["item"]["candidates"][number],
+  corroboratedAlternativesVerified?: boolean,
+): Promise<void> {
+  if (
+    corroboratedAlternativesVerified ||
+    !liveGroup.isEmpty ||
+    candidate.evidenceReasons.includes("order_corroborated")
+  ) {
+    return;
+  }
+  for (const other of liveGroup.item.candidates) {
+    if (!other.evidenceReasons.includes("order_corroborated")) continue;
+    if (!(await wouldReconcile(tx, liveGroup, other.candidateKey))) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "A charge corroborated for this order cannot fold right now. Resolve that blocker before choosing another charge.",
+      );
+    }
+  }
+}
+
+async function assertNoReturningExpenseParcelConflicts(
+  q: ReturnType<typeof repositoryQueries>,
+  receipt: z.infer<typeof groupedReconcileUndoReceiptSchema>,
+  expenseIds: readonly ExpenseId[],
+): Promise<void> {
+  if (expenseIds.length === 0) return;
+  const expectedDonorByExpense = new Map<ExpenseId, PurchaseId>();
+  const expectedDonorByShipment = new Map<ShipmentId, PurchaseId>();
+  for (const donor of receipt.donors) {
+    const donorLumpId = parseEntityId("purchase", donor.lumpId);
+    expectedDonorByExpense.set(
+      parseEntityId("expense", donor.expenseId),
+      donorLumpId,
+    );
+    for (const rawShipmentId of donor.shipmentIds ?? []) {
+      expectedDonorByShipment.set(
+        parseEntityId("shipment", rawShipmentId),
+        donorLumpId,
+      );
+    }
+  }
+  const referencingParcelItems = await q
+    .select({
+      shipmentId: shipmentItem.shipmentId,
+      expenseId: shipmentItem.expenseId,
+    })
+    .from(shipmentItem)
+    .innerJoin(
+      shipment,
+      and(eq(shipment.id, shipmentItem.shipmentId), notDeleted(shipment)),
+    )
+    .where(inArray(shipmentItem.expenseId, [...expenseIds]));
+  const hasConflict = referencingParcelItems.some((row) => {
+    if (!row.expenseId) return false;
+    const returningOwner = expectedDonorByExpense.get(row.expenseId);
+    const shipmentReturningOwner = expectedDonorByShipment.get(row.shipmentId);
+    return (
+      !returningOwner ||
+      !shipmentReturningOwner ||
+      returningOwner !== shipmentReturningOwner
+    );
+  });
+  if (hasConflict) {
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "This duplicate-settlement reconciliation cannot be undone because a shipment parcel now references one of the folded expenses.",
+    );
+  }
+}
+
 /** Whether a press on this charge would go through: the press itself, rolled
  * back, so a card never offers what the writer refuses. */
 async function wouldReconcile(
   db: Database,
   { orderUuid, item }: GroupedDuplicateSettlementResult,
   candidateKey: string,
+  options?: { corroboratedAlternativesVerified?: boolean },
 ): Promise<boolean> {
   const rolledBack = new Error("The rehearsed press is rolled back.");
   try {
     return await withTransaction(db, async (tx): Promise<never> => {
-      await applyGroupedDuplicateSettlementReconcile(
+      await reconcileGroupedDuplicateInternal(
         databaseForTransaction(tx),
         systemActor(),
         {
@@ -6248,12 +6715,17 @@ async function wouldReconcile(
           candidateKey,
           expectedReviewDigest: item.reviewDigest,
         },
+        options,
       );
       throw rolledBack;
     });
   } catch (error) {
     if (error === rolledBack) return true;
-    if (error instanceof AppError) return false;
+    if (
+      error instanceof AppError &&
+      EXPECTED_REHEARSAL_REFUSAL_REASONS.has(error.reason)
+    )
+      return false;
     throw error;
   }
 }
@@ -6338,6 +6810,9 @@ export async function undoGroupedDuplicateSettlementReconcile(
         parseEntityId("financialTransaction", d.transactionId),
       );
       const emailLinkIds = receipt.donors.flatMap((d) => d.emailLinkIds);
+      const shipmentIds = receipt.donors.flatMap((d) =>
+        (d.shipmentIds ?? []).map((id) => parseEntityId("shipment", id)),
+      );
       const redirectedEntityIds = receipt.donors.flatMap(
         (d) => d.redirectedEntityIds,
       );
@@ -6349,6 +6824,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
         allocationIds,
         transactionIds,
         emailLinkIds,
+        shipmentIds,
         redirectedEntityIds,
       });
       if (currentDigest !== receipt.afterDigest) {
@@ -6385,6 +6861,15 @@ export async function undoGroupedDuplicateSettlementReconcile(
           );
         }
       }
+
+      // Reject undo if any live parcel outside a returning donor's own moved
+      // shipments now references a returning expense (even for older receipts
+      // without `shipmentIds`).
+      await assertNoReturningExpenseParcelConflicts(
+        innerQ,
+        receipt,
+        expenseIds,
+      );
 
       const now = new Date();
       // 1. Restore retired donor Purchases, clear their merge redirects, and
@@ -6464,6 +6949,17 @@ export async function undoGroupedDuplicateSettlementReconcile(
             .update(emailPurchaseLink)
             .set({ purchaseId: donorLumpId, updatedAt: now })
             .where(inArray(emailPurchaseLink.id, donor.emailLinkIds));
+        }
+        if (donor.shipmentIds?.length) {
+          await innerQ
+            .update(shipment)
+            .set({ purchaseId: donorLumpId, updatedAt: now })
+            .where(
+              inArray(
+                shipment.id,
+                donor.shipmentIds.map((id) => parseEntityId("shipment", id)),
+              ),
+            );
         }
 
         // 5. Clear the identity `same` decision between order and donor. An empty
@@ -6551,6 +7047,7 @@ export async function undoGroupedDuplicateSettlementReconcile(
         );
       }
 
+      await assertMovedShipmentItemsValid(innerDb, shipmentIds);
       await refreshPurchaseReadSnapshots(innerTx, [orderId, ...lumpIds]);
 
       const restoredBankPurchaseIds = receipt.donors.map(
@@ -7017,6 +7514,7 @@ async function settleOpenOrder(
       matchVendorId: resolvedVendor.id,
       conflicting: false,
       reviewChoices: open,
+      unranked: true,
     });
   if (
     settlementReview &&

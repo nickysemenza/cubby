@@ -44,6 +44,7 @@ import {
   reclassifyPurchaseDocument,
   updatePurchase,
 } from "~/domains/purchase/server/repo/purchase";
+import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
@@ -53,6 +54,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { entityIdentity } from "~/server/db/retained-tables";
 import {
   email,
   entityAttachment,
@@ -64,6 +66,9 @@ import {
   needsYouQuestion,
   orderMailEvent,
   purchase,
+  shipment,
+  shipmentItem,
+  shipmentPackageObservation,
   sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
@@ -93,7 +98,11 @@ import {
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
 import { refusedPurchases } from "./open-order-charge";
 import { mailFitsVendorSql, normalizedOrderIdSql } from "./order-identity-sql";
-import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
+import { bookUnconfirmedOrder } from "./order-purchase-review";
+import {
+  openGroupedDuplicateSettlementReview,
+  reconcilePurchaseOrder,
+} from "./reconcile-purchase-order";
 
 const ORDERED = "2026-10-01";
 
@@ -342,7 +351,9 @@ describe("a charge beside an order without a total", () => {
     await w.reconcile(paid);
     expect(await w.books(paid)).toEqual({ held: [], purchases });
     expect(await liveExpenseCents(ctx.db, order.id)).toEqual([]);
-    expect(await openQuestions()).toHaveLength(1);
+    const cards = await openQuestions();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.metadata?.unrankedActions).toBe(true);
   });
 
   it.each([
@@ -833,6 +844,7 @@ describe("a charge beside an order without a total", () => {
           .select()
           .from(entityAttachment)
           .where(isNull(entityAttachment.deletedAt)),
+        db.select().from(shipment).where(isNull(shipment.deletedAt)),
       ]);
       return all.map((rows) =>
         rows
@@ -841,20 +853,72 @@ describe("a charge beside an order without a total", () => {
       );
     };
 
-    it.each<[string, Parameters<typeof read>[2] | null, string, string]>([
-      ["no mail", null, "Cubby found no clear total in its mail.", ""],
-      [
-        "two totals",
-        { total: 9, payments: [{ amount: 4.2 }] },
-        "Cubby found no clear total in its mail.",
-        "",
-      ],
-      [
-        "euros",
-        { total: 4.2, currency: "EUR" },
-        "Cubby found no clear total in its mail.",
-        "",
-      ],
+    const linkOrderKeyMail = async (
+      w: World,
+      target: { id: PurchaseId },
+      orderKey: string,
+      suffix = "1",
+      options?: {
+        eventOrderId?: string | null;
+        staleMailKeysChecksum?: boolean;
+      },
+    ) => {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: w.party.id,
+        vendorId: w.vendor.id,
+        messageId: `synthetic-corroborated-${suffix}`,
+        checksum: suffix.padStart(64, "c"),
+        orderKeys: [orderKey],
+      });
+      if (options?.staleMailKeysChecksum) {
+        await getDb(ctx.db)
+          .update(email)
+          .set({ mailKeysChecksum: "0".repeat(64) })
+          .where(eq(email.orderMailId, mail.id));
+      }
+      const [event] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: mail.id,
+          event: "delivered",
+          orderId: options?.eventOrderId ?? null,
+          sourceKey: `synthetic-corroborated-event-${suffix}`,
+          payload: {},
+        })
+        .returning();
+      await publishEmailLinkDecision(
+        ctx.db,
+        {
+          eventId: event!.id,
+          purchaseId: target.id,
+          decision: "linked",
+          evidenceChecksum: mail.rawChecksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: "agent",
+        },
+        "automatic",
+      );
+      return mail;
+    };
+
+    it.each<[string, Parameters<typeof read>[2] | null]>([
+      ["no mail", null],
+      ["two totals", { total: 9, payments: [{ amount: 4.2 }] }],
+      ["euros", { total: 4.2, currency: "EUR" }],
+    ])(
+      "stays silent beside %s when no charge has order corroboration",
+      async (_name, printed) => {
+        const w = await world();
+        const lump = await booked(w);
+        const order = await w.order("SYNTH-OPEN-1");
+        if (printed) await read(w, order, printed);
+        expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+        expect(await openQuestions()).toEqual([]);
+        expect(await live()).toEqual([lump.id, order.id].toSorted());
+      },
+    );
+
+    it.each<[string, Parameters<typeof read>[2], string, string]>([
       [
         "a total",
         { total: 4.2 },
@@ -868,17 +932,18 @@ describe("a charge beside an order without a total", () => {
         ", the total in its mail",
       ],
     ])(
-      "asks once beside %s, joins on a press, and stays apart after Undo",
+      "asks once as missing_fact beside %s, joins on a press, and stays apart after Undo",
       async (_name, printed, told, mark) => {
         const w = await world();
         const lump = await booked(w);
         const order = await w.order("SYNTH-OPEN-1");
-        if (printed) await read(w, order, printed);
+        await read(w, order, printed);
         expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
         expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
         expect(await live()).toEqual([lump.id, order.id].toSorted());
         const [card] = await openQuestions();
-        expect(card!.urgency).toBe("alert");
+        expect(card!.urgency).toBe("missing_fact");
+        expect(card!.metadata?.unrankedActions).toBe(true);
         expect(card!.prompt).toContain("SYNTH-OPEN-1");
         expect(card!.prompt).toContain(told);
         expect(labels(card)).toEqual([
@@ -901,26 +966,380 @@ describe("a charge beside an order without a total", () => {
     it.each([
       { merchant: "SYNTHETIC ORDER #R700100200" },
       { rawDescription: "SYNTHETIC ORDER #R700100200" },
-    ])("puts the charge first that names the order: %j", async (texts) => {
+    ])(
+      "offers only statement-corroborated or exact-total charges and puts statement match first: %j",
+      async (texts) => {
+        const w = await world();
+        await booked(w);
+        await booked(w, "2026-10-03", {}, 9);
+        await printOn(await booked(w, "2026-10-09", {}, 15), texts);
+        const order = await w.order("R700100200");
+        await sweep();
+        const [firstCard] = await openQuestions();
+        expect(firstCard!.urgency).toBe("missing_fact");
+        expect(firstCard!.metadata?.unrankedActions).toBeUndefined();
+        expect(labels(firstCard)).toEqual([
+          "Paid by $15.00 on 2026-10-09, matching this order",
+          "None of these",
+        ]);
+        await read(w, order, { total: 9 });
+        await sweep();
+        const [secondCard] = await openQuestions();
+        expect(secondCard!.metadata?.unrankedActions).toBe(true);
+        expect(labels(secondCard)).toEqual([
+          "Paid by $15.00 on 2026-10-09 (mail says $9.00)",
+          "Paid by $9.00 on 2026-10-03, the total in its mail",
+          "None of these",
+        ]);
+      },
+    );
+
+    it("folds a corroborated donor carrying a shipment, ignores unrelated charges, undoes cleanly, and resolves re-observed shipments to the order", async () => {
       const w = await world();
-      await booked(w);
-      await booked(w, "2026-10-03", {}, 9);
-      await printOn(await booked(w, "2026-10-09", {}, 15), texts);
-      const order = await w.order("R700100200");
-      await sweep();
-      expect(labels((await openQuestions())[0])).toEqual([
-        "Paid by $15.00 on 2026-10-09",
-        "Paid by $4.20 on 2026-10-02",
-        "Paid by $9.00 on 2026-10-03",
+      const corroborated = await booked(w, "2026-10-03", {}, 31.4);
+      const unrelated = await booked(w, "2026-10-11", {}, 19.5);
+      const order = await w.order("SYNTH-SPLIT-1");
+      await read(w, order, { total: 31.75 });
+      await linkOrderKeyMail(w, corroborated, "SYNTH-SPLIT-1", "split");
+      const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+        name: "Synthetic parcel",
+        purchaseId: corroborated.id,
+        purpose: "incoming",
+        orderId: null,
+      });
+
+      const before = await books();
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [card] = await openQuestions();
+      expect(card!.urgency).toBe("missing_fact");
+      expect(card!.metadata?.unrankedActions).toBeUndefined();
+      expect(card!.metadata?.ambiguityReasons).toEqual([]);
+      expect(labels(card)).toEqual([
+        "Paid by $31.40 on 2026-10-03 (mail says $31.75)",
         "None of these",
       ]);
-      await read(w, order, { total: 9 });
+
+      await press();
+      expect(await openQuestions()).toEqual([]);
+      expect(await live()).toEqual([order.id, unrelated.id].toSorted());
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([3140]);
+      const [movedParcel] = await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment)
+        .where(eq(shipment.id, parcel.id));
+      expect(movedParcel?.purchaseId).toBe(order.id);
+
+      // Re-observing the parcel with an observation naming the retired donor UUID
+      // must resolve through mergedIntoId to the surviving order, never resurrecting the donor.
+      await getDb(ctx.db)
+        .insert(shipmentPackageObservation)
+        .values({
+          scopeKey: "synthetic:split-reobserve",
+          sourceKey: "synthetic:split-reobserve:1",
+          packageKey: "pkg-1",
+          values: {
+            name: "Synthetic parcel",
+            purchaseId: corroborated.id,
+            purpose: "incoming",
+          },
+        });
+      await reconcileShipment(ctx.db, "synthetic:split-reobserve", {
+        existingShipmentId: parcel.id,
+        actor: ctx.actor,
+      });
+      const [afterReobserve] = await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment)
+        .where(eq(shipment.id, parcel.id));
+      expect(afterReobserve?.purchaseId).toBe(order.id);
+
+      // Undo restores both the donor purchase and its moved shipment cleanly.
+      expect((await undoJoin(order)).isError).toBeFalsy();
+      expect(await books()).toEqual(before);
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+    });
+
+    it("fails closed when replaying a donor shipment after the surviving order was deleted", async () => {
+      const w = await world();
+      const corroborated = await booked(w, "2026-10-03", {}, 31.4);
+      const order = await w.order("SYNTH-DELETED-SURVIVOR");
+      await linkOrderKeyMail(
+        w,
+        corroborated,
+        "SYNTH-DELETED-SURVIVOR",
+        "del-surv",
+      );
+      const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+        name: "Synthetic folded parcel",
+        purchaseId: corroborated.id,
+        purpose: "incoming",
+        orderId: null,
+      });
+
       await sweep();
-      expect(labels((await openQuestions())[0])).toEqual([
-        "Paid by $15.00 on 2026-10-09",
-        "Paid by $9.00 on 2026-10-03, the total in its mail",
-        "None of these",
-      ]);
+      await press();
+      const deletedAt = new Date();
+      await getDb(ctx.db)
+        .update(purchase)
+        .set({ deletedAt })
+        .where(eq(purchase.id, order.id));
+      await getDb(ctx.db)
+        .update(entityIdentity)
+        .set({ deletedAt })
+        .where(eq(entityIdentity.id, order.id));
+
+      await getDb(ctx.db)
+        .insert(shipmentPackageObservation)
+        .values({
+          scopeKey: "synthetic:deleted-survivor-replay",
+          sourceKey: "synthetic:deleted-survivor-replay:1",
+          packageKey: "pkg-1",
+          values: {
+            name: "Synthetic folded parcel",
+            purchaseId: corroborated.id,
+            purpose: "incoming",
+          },
+        });
+      await reconcileShipment(ctx.db, "synthetic:deleted-survivor-replay", {
+        existingShipmentId: parcel.id,
+        actor: ctx.actor,
+      });
+      const [afterReplay] = await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment)
+        .where(eq(shipment.id, parcel.id));
+      expect(afterReplay?.purchaseId).toBeNull();
+    });
+
+    it("refuses Undo when a survivor parcel later references a folded donor expense", async () => {
+      const w = await world();
+      const corroborated = await booked(w, "2026-10-03", {}, 31.4);
+      const order = await w.order("SYNTH-UNDO-PARCEL");
+      await linkOrderKeyMail(w, corroborated, "SYNTH-UNDO-PARCEL", "undo-p");
+      const survivorParcel = await insertFieldsFixture(ctx.db, "shipment", {
+        name: "Order parcel",
+        purchaseId: order.id,
+        purpose: "incoming",
+        orderId: "SYNTH-UNDO-PARCEL",
+      });
+
+      await sweep();
+      await press();
+      const [movedExpense] = await getDb(ctx.db)
+        .select({ id: expense.id })
+        .from(expense)
+        .where(and(eq(expense.purchaseId, order.id), notDeleted(expense)));
+      expect(movedExpense).toBeDefined();
+
+      const itemProduct = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic parcel item",
+      });
+      await getDb(ctx.db).insert(shipmentItem).values({
+        shipmentId: survivorParcel.id,
+        productId: itemProduct.id,
+        expenseId: movedExpense!.id,
+        quantity: 1,
+      });
+
+      const undone = await undoJoin(order);
+      expect(undone.isError).toBe(true);
+      expect(await liveExpenseCents(ctx.db, order.id)).toEqual([3140]);
+    });
+
+    it("suppresses weaker uncorroborated charges when a corroborated candidate is blocked from folding, even on an already-open card", async () => {
+      const w = await world();
+      const corroborated = await booked(w, "2026-10-03", {}, 31.75);
+      const amountOnly = await booked(w, "2026-10-10", {}, 31.75);
+      const order = await w.order("SYNTH-BLOCKED-1");
+      await read(w, order, { total: 31.75 });
+      await linkOrderKeyMail(w, corroborated, "SYNTH-BLOCKED-1", "blocked");
+      const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+        name: "Member-pinned parcel",
+        purchaseId: corroborated.id,
+        purpose: "incoming",
+        orderId: null,
+      });
+
+      // Open the card while both candidates can still fold.
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [openCard] = await openQuestions();
+      expect(openCard!.actions).toHaveLength(3);
+      const amountOnlyAction = openCard!.actions[1]!;
+      expect(amountOnlyAction.label).toContain("2026-10-10");
+
+      // Pinning the corroborated donor's shipment blocks folding it. Answering
+      // the already-open card with the weaker amount-only candidate must fail
+      // and clear the open card instead of folding the weaker charge.
+      const [pin] = await getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "assignment",
+          subject: `shipment:${parcel.id}`,
+          slot: "purchaseId",
+          field: "purchaseId",
+          kind: "set",
+          value: corroborated.id,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+        })
+        .returning({ id: decision.id });
+
+      await expect(
+        answerNeedsYouQuestion(
+          ctx.db,
+          ctx.actor,
+          { questionId: openCard!.id, actionId: amountOnlyAction.id },
+          { memberPartyId: w.party.id },
+        ),
+      ).rejects.toThrow(/changed/i);
+
+      expect(await openQuestions()).toEqual([]);
+      expect(await live()).toEqual(
+        [corroborated.id, amountOnly.id, order.id].toSorted(),
+      );
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+
+      // Removing the temporary pin lets a later sweep reopen the card even
+      // though the underlying reviewDigest is unchanged.
+      await getDb(ctx.db).delete(decision).where(eq(decision.id, pin!.id));
+      expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
+      const [reopened] = await openQuestions();
+      expect(reopened!.actions).toHaveLength(3);
+    });
+
+    it("rejects a stale None-of-these action after a refreshed card adds a newly unblocked candidate", async () => {
+      const w = await world();
+      const shown = await booked(w, "2026-10-03", {}, 31.75);
+      const blocked = await booked(w, "2026-10-05", {}, 31.75);
+      const order = await w.order("SYNTH-STALE-NONE");
+      await read(w, order, { total: 31.75 });
+      const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+        name: "Temporarily pinned parcel",
+        purchaseId: blocked.id,
+        purpose: "incoming",
+        orderId: null,
+      });
+      // Pin the second candidate's shipment so rehearsal blocks it without changing reviewDigest.
+      const [pin] = await getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "assignment",
+          subject: `shipment:${parcel.id}`,
+          slot: "purchaseId",
+          field: "purchaseId",
+          kind: "set",
+          value: blocked.id,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+        })
+        .returning({ id: decision.id });
+
+      await sweep();
+      const [initialCard] = await openQuestions();
+      expect(initialCard!.actions).toHaveLength(2);
+      const staleNoneAction = initialCard!.actions.find(
+        (action) => action.kind === "keep_distinct",
+      )!;
+
+      // Unpin the parcel and refresh the card in place (identical reviewDigest,
+      // expanded offered candidate set).
+      await getDb(ctx.db).delete(decision).where(eq(decision.id, pin!.id));
+      await openGroupedDuplicateSettlementReview(ctx.db, order.id);
+      const [refreshedCard] = await openQuestions();
+      expect(refreshedCard!.id).toBe(initialCard!.id);
+      expect(refreshedCard!.metadata?.duplicateSettlementReviewKey).toBe(
+        initialCard!.metadata?.duplicateSettlementReviewKey,
+      );
+      expect(refreshedCard!.actions).toHaveLength(3);
+
+      // Submitting the stale None-of-these action ID from before the refresh must fail
+      // so the newly unblocked charge is never silently rejected unseen.
+      await expect(
+        answerNeedsYouQuestion(
+          ctx.db,
+          ctx.actor,
+          { questionId: initialCard!.id, actionId: staleNoneAction.id },
+          { memberPartyId: w.party.id },
+        ),
+      ).rejects.toThrow(/no longer offered/i);
+      expect(await openQuestions()).toHaveLength(1);
+      expect(await live()).toEqual([shown.id, blocked.id, order.id].toSorted());
+    });
+
+    it.each<
+      [
+        string,
+        (
+          w: World,
+          donor: { id: PurchaseId },
+          orderKey: string,
+        ) => Promise<void>,
+      ]
+    >([
+      [
+        "mailKeysChecksum is stale",
+        async (w, donor, orderKey) => {
+          await linkOrderKeyMail(w, donor, orderKey, "stale-chk", {
+            staleMailKeysChecksum: true,
+          });
+        },
+      ],
+      [
+        "a current event names a different order",
+        async (w, donor, orderKey) => {
+          await linkOrderKeyMail(w, donor, orderKey, "conflict-ev", {
+            eventOrderId: "SYNTH-OTHER-99",
+          });
+        },
+      ],
+      [
+        "another active linked email on the donor names a different order",
+        async (w, donor, orderKey) => {
+          await linkOrderKeyMail(w, donor, orderKey, "sibling-a");
+          await linkOrderKeyMail(w, donor, "SYNTH-OTHER-99", "sibling-b");
+        },
+      ],
+    ])(
+      "ignores stale or contradictory mail corroboration when %s",
+      async (_reason, setupMail) => {
+        const w = await world();
+        const donor = await booked(w, "2026-10-03", {}, 31.4);
+        const orderKey = "SYNTH-STALE-1";
+        await setupMail(w, donor, orderKey);
+        const order = await w.order(orderKey);
+        expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 0 });
+        expect(await openQuestions()).toEqual([]);
+        expect(await live()).toEqual([donor.id, order.id].toSorted());
+      },
+    );
+
+    it("refuses to create a duplicate empty notice order when an unnumbered purchase already holds linked mail for that order key", async () => {
+      const w = await world();
+      const existingCharge = await booked(w, "2026-10-03", {}, 31.4);
+      await linkOrderKeyMail(w, existingCharge, "SYNTH-GUARD-1", "guard");
+      const run = await insertFieldsFixture(ctx.db, "run", {
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "running",
+        coordinatorModel: "synthetic-model",
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic member",
+        actorEmail: "synthetic@example.test",
+        ledgerPartyId: w.party.id,
+        actorLedgerPartyShortcode: w.party.shortcode,
+        input: null,
+      });
+      const created = await getDb(ctx.db).transaction((tx) =>
+        bookUnconfirmedOrder(tx, {
+          ledgerPartyId: w.party.id,
+          vendorId: w.vendor.id,
+          orderKey: "SYNTH-GUARD-1",
+          day: "2026-10-02",
+          actor: { ...ctx.actor, runId: run.id },
+        }),
+      );
+      expect(created).toBeNull();
+      expect(await live()).toEqual([existingCharge.id]);
     });
 
     it.each<
@@ -1091,6 +1510,7 @@ describe("a charge beside an order without a total", () => {
         defaultProjectId: fence!.id,
         defaultOutingId: fair!.id,
       });
+      await read(w, order, { total: 4.2 });
       const before = await books();
       await sweep();
       await press();
@@ -1193,7 +1613,9 @@ describe("a charge beside an order without a total", () => {
       const w = await world();
       const lump = await booked(w);
       const other = await booked(w, "2026-10-03", {}, 9);
-      await w.order("SYNTH-OPEN-1");
+      await printOn(other, { merchant: "SYNTHETIC ORDER #SYNTH-OPEN-1" });
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
       await sweep();
       expect(labels((await openQuestions())[0])).toHaveLength(3);
       await refund(w, lump);
@@ -1203,7 +1625,7 @@ describe("a charge beside an order without a total", () => {
       await aWeekPasses();
       await sweep();
       expect(labels((await openQuestions())[0])).toEqual([
-        "Paid by $9.00 on 2026-10-03",
+        "Paid by $9.00 on 2026-10-03 (mail says $4.20)",
         "None of these",
       ]);
       await refund(w, other);
@@ -1218,7 +1640,9 @@ describe("a charge beside an order without a total", () => {
       for (let n = 0; n < 23; n += 1) {
         const date = shiftPlainDate("2024-01-01", n * 40);
         await booked(w, date, {}, 5 + n);
-        orders.push(await w.order(`SYNTH-MANY-${n}`, { date }));
+        const order = await w.order(`SYNTH-MANY-${n}`, { date });
+        await read(w, order, { total: 5 + n });
+        orders.push(order);
       }
       const broken = orders.map(({ id }) => id).toSorted()[2]!;
       await getDb(ctx.db).execute(
@@ -1263,6 +1687,7 @@ describe("a charge beside an order without a total", () => {
       const w = await world();
       const lump = await booked(w);
       const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
       const image = await createImageFixture(ctx.db, "synthetic-document");
       await file(image, lump.id, "invoice");
       await file(image, order.id, "other");
@@ -1290,10 +1715,11 @@ describe("a charge beside an order without a total", () => {
         .update(purchase)
         .set({ date: "2026-10-04" })
         .where(eq(purchase.id, lump.id));
-      await w.order("SYNTH-OPEN-1");
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
       await sweep();
       expect(labels((await openQuestions())[0])).toEqual([
-        "Paid by $4.20 on 2026-10-02",
+        "Paid by $4.20 on 2026-10-02, the total in its mail",
         "None of these",
       ]);
     });
@@ -1306,6 +1732,7 @@ describe("a charge beside an order without a total", () => {
         .where(eq(financialAccount.id, w.card.id));
       await booked(w);
       const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
       const waiting = await w.charge();
       await w.reconcile(waiting);
       await sweep();
@@ -1325,6 +1752,7 @@ describe("a charge beside an order without a total", () => {
       const w = await world();
       await booked(w);
       const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
       await sweep();
       expect(await openQuestions()).toHaveLength(1);
       await bookFinancialTransaction(
@@ -1341,8 +1769,10 @@ describe("a charge beside an order without a total", () => {
     it("lets one charge pay only one of two orders", async () => {
       const w = await world();
       await booked(w);
-      await w.order("SYNTH-OPEN-1");
-      await w.order("SYNTH-OPEN-2");
+      const order1 = await w.order("SYNTH-OPEN-1");
+      const order2 = await w.order("SYNTH-OPEN-2");
+      await read(w, order1, { total: 4.2 });
+      await read(w, order2, { total: 4.2 });
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 2 });
       const [first, second] = await openQuestions();
       await answer(first!, "merge_same");
@@ -1460,6 +1890,7 @@ describe("a charge beside an order without a total", () => {
         documentKind: "other",
       });
       const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 4.2 });
       await sweep();
       await press();
       await change(w, order, image);
@@ -1471,11 +1902,13 @@ describe("a charge beside an order without a total", () => {
     it("refuses only the charges it shows, and tells equal ones apart", async () => {
       const w = await world();
       const lumps = [];
-      for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9])
-        lumps.push(await booked(w, "2026-10-02", {}, n < 3 ? 40 : 40 + n));
-      await w.order("SYNTH-OPEN-1");
+      for (const _n of [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        lumps.push(await booked(w, "2026-10-02", {}, 40));
+      const order = await w.order("SYNTH-OPEN-1");
+      await read(w, order, { total: 40 });
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
       const [card] = await openQuestions();
+      expect(card!.metadata?.unrankedActions).toBe(true);
       const labels = card!.actions.map(({ label }) => label);
       expect(labels).toHaveLength(9);
       expect(new Set(labels).size).toBe(9);

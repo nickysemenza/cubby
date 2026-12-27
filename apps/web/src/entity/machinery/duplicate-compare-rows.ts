@@ -46,6 +46,7 @@ type CompareListItem =
       id: string;
       label?: string | null;
       trailing?: string;
+      detail?: string;
     };
 
 export type CompareCellValue =
@@ -444,6 +445,61 @@ export function buildPurchaseCompareRows(
       },
     ),
     makeRow(
+      "account",
+      "Account",
+      map((record) => {
+        if (!linked?.loaded) return emptyCell();
+        const list = linked.transactionsByPurchaseId.get(record.id) ?? [];
+        const accounts = new Map<string, string | null>();
+        for (const tx of list) {
+          const accountId = normText(tx.accountId);
+          if (!accountId || accounts.has(accountId)) continue;
+          accounts.set(accountId, normText(tx.accountName));
+        }
+        if (accounts.size === 0) {
+          return linked.transactionsTruncated ? unavailableCell() : emptyCell();
+        }
+        const entries = [...accounts.entries()].sort((a, b) =>
+          a[0].localeCompare(b[0]),
+        );
+        if (entries.length === 1 && !linked.transactionsTruncated) {
+          const [accountId, accountName] = entries[0]!;
+          return refCell("financialAccount", accountId, {
+            label: accountName,
+          });
+        }
+        const items: CompareListItem[] = entries.map(([accountId, name]) => ({
+          kind: "ref",
+          entity: "financialAccount",
+          id: accountId,
+          label: name,
+        }));
+        return {
+          cell: {
+            kind: "list",
+            items,
+            truncated: linked.transactionsTruncated,
+          },
+          canonical: linked.transactionsTruncated
+            ? undefined
+            : entries.map(([accountId]) => accountId).join("|"),
+        };
+      }),
+      {
+        conflict:
+          Boolean(linked?.loaded) &&
+          hasDistinctNonNull(
+            records.flatMap((record) =>
+              record
+                ? (linked?.transactionsByPurchaseId.get(record.id) ?? []).map(
+                    (tx) => tx.accountId,
+                  )
+                : [],
+            ),
+          ),
+      },
+    ),
+    makeRow(
       "transactions",
       "Bank txns",
       map((record) => {
@@ -452,9 +508,11 @@ export function buildPurchaseCompareRows(
         if (list.length === 0) {
           return linked.transactionsTruncated ? unavailableCell() : emptyCell();
         }
+        const purchaseDate = normText(record.date);
         const items: CompareListItem[] = list.map((tx) => {
           const merchant = normText(fieldValueOf(tx.fields.merchant));
-          const label = merchant ?? normText(tx.rawDescription) ?? tx.id;
+          const rawDesc = normText(tx.rawDescription);
+          const label = merchant ?? rawDesc ?? tx.id;
           const slice = tx.allocations.find(
             (allocation) => allocation.purchaseId === record.id,
           );
@@ -462,12 +520,23 @@ export function buildPurchaseCompareRows(
             slice && tx.allocations.length > 1
               ? `${formatCurrency(slice.amount)} of ${formatCurrency(tx.amount)}`
               : formatCurrency(tx.amount);
+          const detailParts: string[] = [];
+          const txDate = normText(tx.transactionDate ?? tx.postedDate);
+          if (txDate && txDate !== purchaseDate) {
+            detailParts.push(txDate);
+          }
+          if (rawDesc && merchant && normKey(rawDesc) !== normKey(merchant)) {
+            detailParts.push(rawDesc);
+          }
           return {
             kind: "ref",
             entity: "financialTransaction",
             id: tx.id,
             label,
             trailing,
+            ...(detailParts.length > 0
+              ? { detail: detailParts.join(" · ") }
+              : {}),
           };
         });
         const canonical = list
@@ -495,6 +564,50 @@ export function buildPurchaseCompareRows(
           linked?.loaded && linked.transactionsTruncated,
         ),
       },
+    ),
+    makeRow(
+      "emails",
+      "Emails",
+      map((record) => {
+        const list = record.emails ?? [];
+        if (list.length === 0) return emptyCell();
+        const items: CompareListItem[] = list.map((mail) => ({
+          kind: "ref",
+          entity: "email",
+          id: mail.id,
+          label: mail.name,
+        }));
+        const canonical = list
+          .map((mail) => mail.id)
+          .sort()
+          .join("|");
+        return {
+          cell: { kind: "list", items },
+          canonical,
+        };
+      }),
+    ),
+    makeRow(
+      "shipments",
+      "Shipments",
+      map((record) => {
+        const list = record.shipments ?? [];
+        if (list.length === 0) return emptyCell();
+        const items: CompareListItem[] = list.map((parcel) => ({
+          kind: "ref",
+          entity: "shipment",
+          id: parcel.id,
+          label: parcel.name,
+        }));
+        const canonical = list
+          .map((parcel) => parcel.id)
+          .sort()
+          .join("|");
+        return {
+          cell: { kind: "list", items },
+          canonical,
+        };
+      }),
     ),
     makeRow(
       "notes",

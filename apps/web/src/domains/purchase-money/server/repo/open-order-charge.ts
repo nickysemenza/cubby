@@ -9,6 +9,7 @@ import {
   purchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import {
   compactStatementMerchantKey,
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
@@ -40,7 +41,10 @@ import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  type RepositoryQueryInput,
+} from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
 import type { DuplicateSettlementOrderInput } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
@@ -211,6 +215,197 @@ function mailedTotal(orders: readonly z.output<typeof mailedOrder>[]) {
   return amounts.size === 1 ? [...amounts][0]! : null;
 }
 
+const corroboratedQueryRow = z.object({
+  order: z.string(),
+  id: z.uuid().transform((id) => parseEntityId("purchase", id)),
+});
+
+/**
+ * Unnumbered live Purchases at the same Vendor that already hold verified
+ * order-specific evidence for each requested `(vendorId, orderKey)`:
+ * - an active linked Email with a fresh checksum, compatible owner, matching
+ *   Vendor, and unambiguous normalized order key (`Email.orderKeys` or current
+ *   `OrderMailEvent.orderId`), or
+ * - a live Shipment carrying that normalized `orderId`,
+ * excluding any Purchase carrying a live Shipment with a different order number.
+ */
+async function findCorroboratedUnnumberedPurchases(
+  db: RepositoryQueryInput,
+  requests: readonly {
+    order: string;
+    vendorId: string;
+    orderKey: string;
+    owner: string | null;
+  }[],
+): Promise<Map<string, Set<PurchaseId>>> {
+  const result = new Map<string, Set<PurchaseId>>();
+  const normalized = requests
+    .map((req) => ({
+      order: req.order,
+      vendorId: req.vendorId,
+      key: normalizeOrderKey(req.orderKey),
+      owner: req.owner,
+    }))
+    .filter((req) => req.key.length > 0);
+  if (!normalized.length) return result;
+
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    WITH wanted AS MATERIALIZED (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(normalized)}::jsonb)
+        AS w("order" text, "vendorId" uuid, key text, owner uuid)
+    ), candidate_mails AS (
+      SELECT wanted."order", wanted."vendorId", wanted.key, wanted.owner,
+        mail.id, mail.checksum, mail."orderMailId", mail."orderKeys", mail."mailKeysChecksum"
+      FROM wanted
+      JOIN "Email" mail ON ${notDeleted("mail")}
+        AND mail."mailKeysChecksum" = mail.checksum
+        AND jsonb_typeof(mail."orderKeys") = 'array'
+        AND mail."orderKeys" ? wanted.key
+        AND (wanted.owner IS NULL OR mail."ledgerPartyId" IS NULL OR mail."ledgerPartyId" = wanted.owner)
+      UNION
+      SELECT wanted."order", wanted."vendorId", wanted.key, wanted.owner,
+        mail.id, mail.checksum, mail."orderMailId", mail."orderKeys", mail."mailKeysChecksum"
+      FROM wanted
+      JOIN "OrderMailEvent" ev
+        ON ev."supersededAt" IS NULL
+       AND ev."orderId" IS NOT NULL
+       AND ${normalizedOrderIdSql(sql`ev."orderId"`)} = wanted.key
+      JOIN "Email" mail
+        ON mail."orderMailId" = ev."orderMailId"
+       AND ${notDeleted("mail")}
+       AND (wanted.owner IS NULL OR mail."ledgerPartyId" IS NULL OR mail."ledgerPartyId" = wanted.owner)
+    ), matched_mails AS MATERIALIZED (
+      SELECT DISTINCT m."order", m."vendorId", m.key, m.owner, m.id, m.checksum
+      FROM candidate_mails m
+      LEFT JOIN "OrderMail" original ON original.id = m."orderMailId"
+      WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`m."vendorId"`)}
+        AND NOT EXISTS (
+          SELECT 1 FROM "OrderMailEvent" ev_other
+          WHERE ev_other."orderMailId" = m."orderMailId"
+            AND ev_other."supersededAt" IS NULL
+            AND ev_other."orderId" IS NOT NULL
+            AND ${normalizedOrderIdSql(sql`ev_other."orderId"`)} <> m.key
+        )
+        AND (
+          m."mailKeysChecksum" IS DISTINCT FROM m.checksum
+          OR jsonb_typeof(m."orderKeys") <> 'array'
+          OR NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(m."orderKeys") elem
+            WHERE ${normalizedOrderIdSql(sql`elem`)} <> m.key
+          )
+        )
+    ), mail_targets AS (
+      SELECT DISTINCT mails."order", mails."vendorId", mails.key, mails.owner,
+        link."purchaseId" AS id
+      FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM matched_mails)`)} link
+      JOIN matched_mails mails
+        ON mails.id = link."emailId"
+       AND mails.checksum = link."evidenceChecksum"
+      WHERE link.active
+        AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
+    ), shipment_targets AS (
+      SELECT DISTINCT wanted."order", wanted."vendorId", wanted.key, wanted.owner,
+        s."purchaseId" AS id
+      FROM wanted
+      JOIN "Shipment" s
+        ON ${notDeleted("s")}
+       AND s."purchaseId" IS NOT NULL
+       AND s."orderId" IS NOT NULL
+       AND ${normalizedOrderIdSql(sql`s."orderId"`)} = wanted.key
+    ), combined AS MATERIALIZED (
+      SELECT c."order", c."vendorId", c.key, c.owner, target.id
+      FROM (
+        SELECT * FROM mail_targets
+        UNION
+        SELECT * FROM shipment_targets
+      ) c
+      JOIN "Purchase" target
+        ON target.id = c.id
+       AND ${notDeleted("target")}
+       AND target."orderId" IS NULL
+       AND target."vendorId" = c."vendorId"
+      LEFT JOIN "VendorAccount" target_va
+        ON target_va.id = target."vendorAccountId"
+       AND ${notDeleted("target_va")}
+      WHERE c.owner IS NULL
+        OR coalesce(target."purchaserOverrideId", target_va."ledgerPartyId") IS NULL
+        OR coalesce(target."purchaserOverrideId", target_va."ledgerPartyId") = c.owner
+    ), target_linked_mails AS MATERIALIZED (
+      SELECT DISTINCT link."purchaseId" AS id,
+        mail."orderMailId", mail."orderKeys", mail."mailKeysChecksum", mail.checksum
+      FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT DISTINCT id FROM combined`)} link
+      JOIN "Email" mail
+        ON mail.id = link."emailId"
+       AND ${notDeleted("mail")}
+       AND mail.checksum = link."evidenceChecksum"
+      WHERE link.active
+        AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}
+    )
+    SELECT DISTINCT c."order", c.id
+    FROM combined c
+    WHERE NOT EXISTS (
+        SELECT 1 FROM "Shipment" other_s
+        WHERE other_s."purchaseId" = c.id
+          AND ${notDeleted("other_s")}
+          AND other_s."orderId" IS NOT NULL
+          AND ${normalizedOrderIdSql(sql`other_s."orderId"`)} <> c.key
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM target_linked_mails other_m
+        WHERE other_m.id = c.id
+          AND (
+            (
+              other_m."mailKeysChecksum" = other_m.checksum
+              AND jsonb_typeof(other_m."orderKeys") = 'array'
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements_text(other_m."orderKeys") elem
+                WHERE ${normalizedOrderIdSql(sql`elem`)} <> c.key
+              )
+            )
+            OR EXISTS (
+              SELECT 1 FROM "OrderMailEvent" other_ev
+              WHERE other_ev."orderMailId" = other_m."orderMailId"
+                AND other_ev."supersededAt" IS NULL
+                AND other_ev."orderId" IS NOT NULL
+                AND ${normalizedOrderIdSql(sql`other_ev."orderId"`)} <> c.key
+            )
+          )
+      )`);
+  for (const row of z.array(corroboratedQueryRow).parse(rows)) {
+    const set = result.get(row.order) ?? new Set<PurchaseId>();
+    set.add(row.id);
+    result.set(row.order, set);
+  }
+  return result;
+}
+
+/**
+ * Whether any live unnumbered Purchase at `vendorId` already carries verified
+ * linked mail or shipment evidence for `orderKey` (under the same member or
+ * unattributed). Used under the money lock to avoid spawning a duplicate empty
+ * order Purchase when a charge Purchase already owns that order's notices.
+ */
+export async function hasCorroboratedUnnumberedOrderPurchase(
+  db: RepositoryQueryInput,
+  input: {
+    vendorId: VendorId;
+    orderKey: string;
+    ledgerPartyId: LedgerPartyId | null;
+  },
+): Promise<boolean> {
+  const found = await findCorroboratedUnnumberedPurchases(db, [
+    {
+      order: "check",
+      vendorId: input.vendorId,
+      orderKey: input.orderKey,
+      owner: input.ledgerPartyId,
+    },
+  ]);
+  return (found.get("check")?.size ?? 0) > 0;
+}
+
 /** The orders that have a number but nothing else yet. One whose mail printed
  * that nothing was left to pay needs no charge. */
 export async function loadEmptyOrders(db: Database, purchaseId?: string) {
@@ -233,23 +428,40 @@ export async function loadEmptyOrders(db: Database, purchaseId?: string) {
       AND NOT ${nothingDueSql(sql`p.id`)}
       ${purchaseId ? sql`AND p.id = ${purchaseId}` : sql``}`);
   const orders = z.array(emptyOrder).parse(rows);
-  const refused = await refusedPurchases(
-    db,
-    orders.map(({ id }) => id),
-  );
+  const [refused, corroborated] = await Promise.all([
+    refusedPurchases(
+      db,
+      orders.map(({ id }) => id),
+    ),
+    findCorroboratedUnnumberedPurchases(
+      db,
+      orders.map(({ id, vendorId, orderId, effectivePurchaserId }) => ({
+        order: id,
+        vendorId,
+        orderKey: orderId,
+        owner: effectivePurchaserId,
+      })),
+    ),
+  ]);
   return orders.map(
-    ({ removed, readings, ...order }): DuplicateSettlementOrderInput => ({
-      ...order,
-      orderTotalMinor: 0,
-      settledMinor: 0,
-      empty: {
-        mailedTotalMinor: mailedTotal(readings),
-        mayTake: ({ id, transactionIds }) =>
-          !refused.get(order.id)?.has(parseEntityId("purchase", id)) &&
-          !transactionIds.some((paid) => removed.includes(paid)),
-        orderOn: (texts) => orderOnStatement(texts, order.orderId),
-      },
-    }),
+    ({ removed, readings, ...order }): DuplicateSettlementOrderInput => {
+      const corroboratedIds = corroborated.get(order.id);
+      return {
+        ...order,
+        orderTotalMinor: 0,
+        settledMinor: 0,
+        empty: {
+          mailedTotalMinor: mailedTotal(readings),
+          mayTake: ({ id, transactionIds }) =>
+            !refused.get(order.id)?.has(parseEntityId("purchase", id)) &&
+            !transactionIds.some((paid) => removed.includes(paid)),
+          orderOn: (texts) => orderOnStatement(texts, order.orderId),
+          isCorroborated: ({ id }) =>
+            corroboratedIds?.has(parseEntityId("purchase", id)) ?? false,
+          corroboratedPurchaseIds: [...(corroboratedIds ?? [])].toSorted(),
+        },
+      };
+    },
   );
 }
 

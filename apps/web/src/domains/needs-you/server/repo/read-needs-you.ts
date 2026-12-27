@@ -75,6 +75,9 @@ function toWireQuestion(
     urgency: row.urgency,
     ...(missingFact.success ? { missingFact: missingFact.data } : {}),
     ...(anomaly.success ? { anomaly: anomaly.data } : {}),
+    ...(row.metadata?.unrankedActions === true
+      ? { unrankedActions: true }
+      : {}),
     ...(suggestion.success &&
     actions.some((action) => action.id === suggestion.data.actionId)
       ? { aiSuggestion: suggestion.data }

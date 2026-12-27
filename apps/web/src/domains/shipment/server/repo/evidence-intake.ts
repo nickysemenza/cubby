@@ -39,11 +39,15 @@ import { assertMailRunMembership } from "~/domains/purchase-import/server/repo/m
 import { assertMailSourceIdentityReady } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { ORDER_SOURCE_DESCRIPTORS } from "~/domains/purchase-money/server/policy/order-source-descriptors";
 import {
+  assertMemberShipmentAssociation,
+  assertPurchaseSourceOwner,
   propagateShipmentPurchaseToShopOrders,
   purchaseOwnerMatchesParty,
+  purchaseSourceOwner,
   resolveShipmentPurchaseFromSources,
-  shipmentPurchaseSources,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+
+export { assertMemberShipmentAssociation, assertPurchaseSourceOwner };
 import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
 import {
@@ -114,7 +118,6 @@ import {
   shipmentSourcePackage,
   shopOrder,
   vendor,
-  vendorAccount,
 } from "~/server/db/schema";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import {
@@ -406,48 +409,6 @@ export async function purchaseReference(
   return row.id;
 }
 
-// Ownership is checked on the Purchase's effective owner (purchaserOverrideId
-// falling back to purchasing VendorAccount), never inferred from who paid.
-async function purchaseSourceOwner(db: Database, id: PurchaseId) {
-  const [row] = await getDb(db)
-    .select({
-      purchaserOverrideId: purchase.purchaserOverrideId,
-      accountPartyId: vendorAccount.ledgerPartyId,
-    })
-    .from(purchase)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .where(and(eq(purchase.id, id), notDeleted(purchase)))
-    .for("share", { of: purchase });
-  return row;
-}
-
-export async function assertPurchaseSourceOwner(
-  db: Database,
-  id: PurchaseId | null,
-  ownerId: string | null,
-) {
-  if (!id || !ownerId) return;
-  const row = await purchaseSourceOwner(db, id);
-  if (!row)
-    return constraintViolation("The Shipment's Purchase is no longer live.");
-  if (
-    !purchaseOwnerMatchesParty({
-      purchaserOverrideId: row.purchaserOverrideId,
-      accountPartyId: row.accountPartyId,
-      partyId: ownerId,
-    })
-  )
-    constraintViolation(
-      "The shipment Email and Purchase belong to different members.",
-    );
-}
-
 async function shipmentSourceOwners(db: Database, shipmentId: string) {
   const sources = await getDb(db)
     .select({
@@ -470,23 +431,6 @@ async function shipmentSourceOwners(db: Database, shipmentId: string) {
       sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
     ),
   ];
-}
-
-/** Interactive decisions still respect merchant and checkout account ownership. */
-export async function assertMemberShipmentAssociation(
-  db: Database,
-  row: ShipmentRow,
-  purchaseId: PurchaseId | null,
-) {
-  if (!purchaseId) return;
-  for (const source of await shipmentPurchaseSources(db, row)) {
-    if (
-      source.carrierOnly &&
-      (row.purpose === "incoming" || row.purpose === "unknown")
-    )
-      continue;
-    await assertPurchaseSourceOwner(db, purchaseId, source.ownerId);
-  }
 }
 
 export async function assertShipmentAssociation(

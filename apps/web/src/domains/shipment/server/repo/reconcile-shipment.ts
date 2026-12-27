@@ -23,6 +23,10 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
+  resolveEntityIdentity,
+  resolveEntityIdentityById,
+} from "~/server/entity-kernel/repo/entity-identity";
+import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
@@ -61,15 +65,48 @@ async function resolvePurchaseId(
   raw: string | null | undefined,
 ): Promise<typeof shipment.$inferInsert.purchaseId> {
   if (!raw) return null;
-  if (raw.startsWith("PUR-")) {
-    const [row] = await repositoryQueries(db)
+  const q = repositoryQueries(db);
+  const initial = raw.startsWith("PUR-")
+    ? await resolveEntityIdentity(db, raw)
+    : await resolveEntityIdentityById(db, parseEntityId("purchase", raw));
+
+  if (initial.state === "missing") {
+    const [live] = await q
       .select({ id: purchase.id })
       .from(purchase)
-      .where(and(eq(purchase.shortcode, raw), notDeleted(purchase)))
+      .where(
+        and(
+          raw.startsWith("PUR-")
+            ? eq(purchase.shortcode, raw)
+            : eq(purchase.id, parseEntityId("purchase", raw)),
+          notDeleted(purchase),
+        ),
+      )
       .limit(1);
-    return row?.id ?? null;
+    return live?.id ?? null;
   }
-  return parseEntityId("purchase", raw);
+
+  let current: Awaited<ReturnType<typeof resolveEntityIdentityById>> = initial;
+  const visited = new Set<string>();
+  for (let hop = 0; hop < 8 && current.state === "redirected"; hop += 1) {
+    if (current.kind !== "purchase" || visited.has(current.canonicalId)) {
+      return null;
+    }
+    visited.add(current.canonicalId);
+    current = await resolveEntityIdentityById(db, current.canonicalId);
+  }
+
+  if (current.state !== "live" || current.kind !== "purchase") {
+    return null;
+  }
+
+  const candidateId = parseEntityId("purchase", current.id);
+  const [live] = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(and(eq(purchase.id, candidateId), notDeleted(purchase)))
+    .limit(1);
+  return live?.id ?? null;
 }
 
 async function resolveVendorId(

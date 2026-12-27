@@ -473,6 +473,61 @@ describe("NeedsYouCard bands", () => {
       expect.objectContaining({ id: "distinct:all" }),
     );
   });
+
+  it("keeps payment-choice buttons neutral when unrankedActions is true", () => {
+    const onAnswer = vi.fn();
+    const unranked: NeedsYouQuestionWire = needsYouQuestionWireSchema.parse({
+      ...base,
+      clusterKey:
+        "settlement:order-duplicates:00000000-0000-4000-8000-000000000002",
+      clusterCount: 1,
+      kind: "duplicate_or_conflict",
+      urgency: "missing_fact",
+      unrankedActions: true,
+      prompt: "Which charge paid Synthetic Store order SYNTH-1?",
+      primaryRef: { entity: "purchase", id: "PUR-AA22", label: "Order" },
+      secondaryRef: null,
+      candidateRefs: [
+        { entity: "purchase", id: "PUR-BB22", label: "Charge A" },
+        { entity: "purchase", id: "PUR-BB23", label: "Charge B" },
+      ],
+      actions: [
+        {
+          id: "reconcile:a",
+          kind: "merge_same",
+          label: "Paid by $20.00 on 2026-08-18",
+          standing: false,
+        },
+        {
+          id: "reconcile:b",
+          kind: "merge_same",
+          label: "Paid by $20.00 on 2026-08-20",
+          standing: false,
+        },
+        {
+          id: "distinct:all",
+          kind: "keep_distinct",
+          label: "None of these",
+          standing: false,
+        },
+      ],
+    });
+
+    render(
+      <NeedsYouCard
+        item={unranked}
+        primary
+        showClusterReview={false}
+        onAnswer={onAnswer}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const firstButton = screen.getByRole("button", {
+      name: "Paid by $20.00 on 2026-08-18",
+    });
+    expect(firstButton.className).not.toContain("bg-primary");
+  });
 });
 
 describe("inlineActions", () => {

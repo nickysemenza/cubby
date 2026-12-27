@@ -1213,9 +1213,48 @@ export async function answerNeedsYouQuestion(
           row.primaryEntityId,
           { probe: true },
         );
+        const storedCandidateKeys = Array.isArray(row.metadata.candidateGroups)
+          ? row.metadata.candidateGroups
+              .flatMap((entry) =>
+                typeof entry === "object" &&
+                entry !== null &&
+                "candidateKey" in entry &&
+                typeof entry.candidateKey === "string"
+                  ? [entry.candidateKey]
+                  : [],
+              )
+              .toSorted((a, b) => a.localeCompare(b))
+          : null;
+        const currentCandidateKeys =
+          current.kind === "review_opened"
+            ? [...current.offeredCandidateKeys].toSorted((a, b) =>
+                a.localeCompare(b),
+              )
+            : null;
+        const offeredChanged =
+          storedCandidateKeys !== null &&
+          currentCandidateKeys !== null &&
+          (storedCandidateKeys.length !== currentCandidateKeys.length ||
+            storedCandidateKeys.some(
+              (key, index) => key !== currentCandidateKeys[index],
+            ));
+        const selectedCandidateKey =
+          action.kind === "merge_same" &&
+          typeof action.payload === "object" &&
+          action.payload !== null &&
+          "candidateKey" in action.payload &&
+          typeof action.payload.candidateKey === "string"
+            ? action.payload.candidateKey
+            : null;
+        const selectedUnavailable =
+          selectedCandidateKey !== null &&
+          current.kind === "review_opened" &&
+          !current.offeredCandidateKeys.includes(selectedCandidateKey);
         if (
           current.kind !== "review_opened" ||
-          current.reviewDigest !== expectedDigest
+          current.reviewDigest !== expectedDigest ||
+          offeredChanged ||
+          selectedUnavailable
         ) {
           const error = createAppError(
             "CONSTRAINT_VIOLATION",
