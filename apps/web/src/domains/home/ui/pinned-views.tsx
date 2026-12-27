@@ -78,7 +78,8 @@ function PinnedViewRow({ entity, view }: PinnedView) {
     ),
   );
   const total = data.meta.totalCount;
-  const links = view.pin?.links?.flatMap((link) =>
+  const pinLinks = view.pin && "links" in view.pin ? view.pin.links : undefined;
+  const links = pinLinks?.flatMap((link) =>
     isListEntity(link.entity) && isBrowserRoutedEntity(link.entity)
       ? [{ ...link, entity: link.entity }]
       : [],
