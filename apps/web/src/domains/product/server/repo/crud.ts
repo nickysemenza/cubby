@@ -258,6 +258,7 @@ import { approvedRawReference } from "./produce-reference";
 import { productGroupFoldConfig } from "./product-group-fold";
 import {
   expectedQuantitySql,
+  fullyExitedQuantitySql,
   productsWithKnownExits,
   quantityVarianceSql,
 } from "./quantity-ledger";
@@ -487,6 +488,9 @@ export const productScaffold = listScaffold<
     usdaKey: productHasUsdaKey,
     // The shared displayable-image definition: what the thumbnail cell renders.
     image: productHasDisplayableImageSql(product.id),
+    excludeFullyExited: sql<boolean>`CASE WHEN ${product.id} IN (${productsWithKnownExits})
+      THEN NOT ${sql.raw(fullyExitedQuantitySql('"Product"'))}
+      ELSE true END`,
     // Surfaces both singleton products (`expectedQuantity = 1`) recorded more
     // than once across any placements (`stock` + `installed`, or multiple rows
     // within a placement) AND any product recorded under multiple active

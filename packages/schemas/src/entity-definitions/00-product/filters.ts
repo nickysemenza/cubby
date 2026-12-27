@@ -457,6 +457,17 @@ export const productFilters = defineEntityFilters({
       options: presenceOptions("Has image"),
     },
     {
+      columnId: "excludeFullyExited",
+      derived: true,
+      kind: "boolean",
+      deriveSchema: true,
+      label: "Ownership exits",
+      placeholder: "Filter fully exited products...",
+      schemaDescription:
+        "Exclude products whose complete quantity history shows every acquired unit has exited.",
+      options: [{ value: "true", label: "Hide fully exited products" }],
+    },
+    {
       columnId: "inventoryMultiplicity",
       field: "inventoryMultiplicity",
       kind: "boolean",

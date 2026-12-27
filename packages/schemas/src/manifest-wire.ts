@@ -469,7 +469,16 @@ export const manifestWire = {
   }),
   SavedViewSort: record({ id: "string", desc: "boolean" }),
   SavedViewFlow: record({ kind: "string", label: "string" }),
-  SavedViewPin: record({ surface: "string", order: "integer" }),
+  SavedViewPinLink: record({
+    entity: "EntityKey",
+    view: "string",
+    label: "string",
+  }),
+  SavedViewPin: record({
+    surface: "string",
+    order: "integer",
+    links: "[SavedViewPinLink]?",
+  }),
   ListGroupDimension: record(
     { key: "string", level: "integer?", bucket: "string?" },
     { defaults: { level: "nil", bucket: "nil" } },

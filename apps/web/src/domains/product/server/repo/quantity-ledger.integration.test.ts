@@ -13,7 +13,9 @@ import {
   deleteExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { productScaffold } from "~/domains/product/server/repo/crud";
 import { getDb } from "~/server/db/helpers/core";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   createInventoryFixture,
   createLocationFixture,
@@ -47,6 +49,42 @@ describe("loadProductQuantityLedgers", () => {
 
   const ledgerFor = async (productId: ProductId) =>
     (await loadProductQuantityLedgers(ctx.db, [productId])).get(productId);
+
+  it("hides a fully returned product while retaining price credits, partial returns, and repurchases", async () => {
+    const name = "Synthetic linen jacket";
+    const product = await insertWithShortcode(ctx.db, "product", { name });
+    const addLine = (name: string, cost: bigint, productQuantity: number) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        cost,
+        date: "2026-03-14",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+        future: false,
+        productId: product.id,
+        productQuantity,
+      });
+    const read = () =>
+      productScaffold.read(ctx.db, {
+        filters: { nameFilter: name, excludeFullyExited: true },
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        readIntent: "count",
+        includeCount: true,
+      });
+
+    expect((await read()).count).toBe(1);
+    await addLine("Bought two", 3000n, 2);
+    await addLine("Price adjustment", -200n, 0);
+    expect((await read()).count).toBe(1);
+    await addLine("Returned one", -1400n, -1);
+    expect((await read()).count).toBe(1);
+    await addLine("Returned the other", -1400n, -1);
+    expect((await read()).count).toBe(0);
+    await addLine("Bought it again", 1500n, 1);
+    expect((await read()).count).toBe(1);
+  });
 
   it("keeps non-count units and incomplete history incomparable in SQL and hydrated summaries", async () => {
     const product = await createProduct(
