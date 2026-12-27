@@ -284,6 +284,13 @@ const UNATTENDED_REPAIR = `Cubby started this Run by itself, so nobody can answe
   - Finish with \`propose_purchase_repair\`. Put every order that fits in \`leads\` with the wanted \`purchaseShortcode\` and the printed \`orderId\`, also when several fit one purchase. Report orders that only add up to a purchase together as a finding, not a lead. Name the wanted purchases nothing fits in one finding.
   - If Cubby ends the search, report its reason and stop.`;
 
+/** Overrides the parts above that need another page or a member. */
+const SAVED_PAGE_REPAIR = `The member's browser saved one page, and it is all this Run has: \`initialPage\` beside \`savedPage\` in the saved evidence, or from \`inspect_target_purchase\`. Where this differs from the parts above, it overrides them.
+- Open no page and ask nobody. Cubby refuses every other read and change.
+- For a \`billing\` page call \`fill_from_billing\` once for each of \`savedPage.purchases\` that has a row of its date and amount, with the page's \`pageRef\`.
+- For an \`order\` page do only Items, and only for a purchase in \`savedPage.purchases\`. With none there, change nothing.
+- Then report in \`propose_purchase_repair\` what was refused or is not on the page.`;
+
 /** The run carries identity and tools; the workflow is shared Markdown. */
 export function workflowForRun(
   purpose: AgentImportRunPurpose,
@@ -293,6 +300,7 @@ export function workflowForRun(
     publicProductResearch?: boolean;
     readCode?: boolean;
     unattended?: boolean;
+    savedPage?: boolean;
   } = {},
 ) {
   if (purpose === "photo_inventory") {
@@ -307,6 +315,7 @@ export function workflowForRun(
         : [
             purchaseRepairWorkflow,
             ...(options.unattended ? [UNATTENDED_REPAIR] : []),
+            ...(options.savedPage ? [SAVED_PAGE_REPAIR] : []),
             ...(options.readCode
               ? [
                   `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For subsequent pages pass nextSelection as input. If nextEvidence is present, arrays are partial. Combine by shortcode and append Product identifiers, shipment events and items before advancing afterPurchase. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions, saves and the final report use their dedicated tools.`,

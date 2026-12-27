@@ -1420,6 +1420,18 @@ it("gives a Run nobody started no tool to ask a member", () => {
   );
 });
 
+it("gives a Run on a saved page no tool to open a page or ask", () => {
+  const tools = browserRepairExtension({
+    savedPage: true,
+    services: () => {
+      throw Error("No browser needed");
+    },
+    generationFor: async () => "synthetic-generation",
+    loadContext: vi.fn(),
+  }).tools?.map((tool) => tool.name);
+  expect(tools).toEqual(["inspect_target_purchase", "propose_purchase_repair"]);
+});
+
 it("avoids a missing URL wait when either account date bounds new starts", async () => {
   const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));
   const api = fromPartial<ToolExecutionApi>({ memo });

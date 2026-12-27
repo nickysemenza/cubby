@@ -26,7 +26,7 @@ import {
   enqueueBrowserCommandInput,
   readBrowserCommandInput,
 } from "@cubby/schemas/purchase-agent-services";
-import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import {
   browserHostMatchesDomain,
   normalizeBrowserDomain,
@@ -45,6 +45,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  ne,
   not,
   or,
   sql,
@@ -91,6 +92,7 @@ import { createLogger } from "~/server/observability/log";
 import {
   isForbiddenBrowserHost,
   isMemberCommand,
+  SEED_COMMAND,
   vendorDomainsOf,
 } from "../policy/browser-policy";
 import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
@@ -249,7 +251,8 @@ async function orderBindings(
   { input, member }: BrowserTarget,
   urls: string[],
 ) {
-  if (input.targetKind === "product") return new Map<string, boolean>();
+  if (input.targetKind === "product" || input.targetKind === "saved_page")
+    return new Map<string, boolean>();
   // An initial URL can itself be a saved locator. Check its current vendor
   // before letting the Run's original start URL authorize another visit.
   const account = input.targetKind === "vendor_account";
@@ -423,6 +426,9 @@ async function authorizedVisitKind(
 ): Promise<BrowserVisit["kind"] | null> {
   if (isUnattended(target.run)) return unattendedVisitKind(db, target, command);
   const { runId, generation, kind, url } = command;
+  // The page the member's browser saved, and no way on from it.
+  if (target.input.targetKind === "saved_page")
+    return kind === "read" && url === target.input.initialUrl ? kind : null;
   const preferStart = kind === "follow" && command.preferStart;
   // Completed rereads can cite themselves and pages can link to each other.
   // Each kind and URL needs just one live path back to an authorized start.
@@ -678,6 +684,7 @@ async function collectAuthorizedStartUrls(
     return urls;
   }
 
+  if (loaded.input.targetKind === "saved_page") return urls;
   if (loaded.input.targetKind === "product") {
     const productId = parseEntityId("product", loaded.input.productId);
     const [external, observed] = await repairProductSources(
@@ -1039,6 +1046,12 @@ export async function enqueueBrowserCommand(
       reason: "Run generation has advanced; this command is stale.",
     };
   }
+  if (loaded.input.targetKind === "saved_page")
+    return {
+      status: "refused" as const,
+      reason:
+        "This Run works from the page the member's browser saved. It opens no page.",
+    };
   const parsedUrl = parseVerifiedBrowserUrl(input.url);
   if (!parsedUrl) {
     return {
@@ -1399,6 +1412,7 @@ export async function readInitialBrowserPage(
   runId: RunId,
   generation: string,
   url: string,
+  savedPage = false,
 ) {
   const [latest] = await repositoryQueries(db)
     .select()
@@ -1411,16 +1425,39 @@ export async function readInitialBrowserPage(
     )
     .orderBy(desc(browserAgentCommand.createdAt), desc(browserAgentCommand.id))
     .limit(1);
-  if (latest?.piTaskId !== "seed" || latest.url !== url) return;
-  const cached = reusableObservation(latest, url);
-  if (!cached) return;
+  if (latest?.piTaskId !== SEED_COMMAND || latest.url !== url) return;
+  // A saved page is the Run's evidence, however long the Run waited to start.
+  if (!savedPage && !reusableObservation(latest, url)) return;
   const observation = await deliverableObservation(db, latest);
   if (!observation) return;
   return {
-    evidenceRef: await browserEvidenceRef(cached.commandId),
-    pageRef: await browserPageReference(cached.commandId),
+    evidenceRef: await browserEvidenceRef(latest.id),
+    pageRef: await browserPageReference(latest.id),
     observation,
   };
+}
+
+/** A resumed Run has a new generation, and its saved page nowhere else to come
+ * from, so the page moves along. No other page does. */
+export async function carrySavedPage(
+  db: Database,
+  runId: RunId,
+  generation: string,
+) {
+  await repositoryQueries(db)
+    .update(browserAgentCommand)
+    .set({ generation })
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.piTaskId, SEED_COMMAND),
+        ne(browserAgentCommand.generation, generation),
+        sql`EXISTS (SELECT 1 FROM ${runTable} WHERE ${runTable.id} = ${runId}
+          AND ${runTable.dispatchEventId} = ${generation}
+          AND ${runTable.status} = ${runStatus.enum.running}
+          AND ${runTable.input}->>'targetKind' = ${"saved_page"})`,
+      ),
+    );
 }
 
 export async function readBrowserCommand(
@@ -1531,6 +1568,8 @@ const commandLog = createLogger("capture-command");
 
 /** What a Run works on, named as Capture names it. */
 async function claimTarget(tx: Database, input: PurchaseRepairRunInput) {
+  // It opens no page, so no browser ever gets a command of it.
+  if (input.targetKind === "saved_page") return undefined;
   if (input.targetKind === "vendor_account")
     return {
       kind: input.targetKind,

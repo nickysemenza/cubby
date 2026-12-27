@@ -49,6 +49,7 @@ import { isUnattended } from "~/domains/retailer-capture/server/policy/unattende
 import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { offeredMails } from "~/domains/retailer-capture/server/repo/order-mail";
+import { isOrderRepair } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -187,7 +188,7 @@ async function withPrivateRepair<T>(
           !auth.grantId)) ||
       // A member may still look at a Run that has to stop. Its agent may not.
       (delegated &&
-        isUnattended(auth) &&
+        (isUnattended(auth) || auth.savedPage) &&
         !(await loadActivePurchaseRepairRun(tx, runId)))
     )
       throw createAppError(
@@ -476,7 +477,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     const scope = () =>
       withPrivateRepair(context, runId, async (tx, id, dispatch) => {
         const active = dispatch && (await loadRepairRun(tx, id));
-        if (!dispatch || !active || active.input.targetKind === "product")
+        if (!dispatch || !active || !isOrderRepair(active.input))
           throw createAppError(
             "RUN_CONTROL_REFUSED",
             "An active private order repair is required.",
@@ -539,7 +540,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       (phase) =>
         withPrivateRepair(context, runId, async (tx, id, dispatch) => {
           const active = dispatch && (await loadRepairRun(tx, id));
-          if (!dispatch || !active || active.input.targetKind === "product")
+          if (!dispatch || !active || !isOrderRepair(active.input))
             throw createAppError(
               "RUN_CONTROL_REFUSED",
               "An active private order repair is required.",
@@ -600,9 +601,9 @@ export const runHandlers = implementOperationDomain(runContract, {
     return withPrivateRepair(
       context,
       input.runId,
-      async (tx, id, generation) => {
+      async (tx, id, generation, auth) => {
         const preloadGeneration =
-          input.includeInitialPage &&
+          (input.includeInitialPage || auth.savedPage) &&
           actor.agentId?.startsWith("pi:") &&
           !input.accountRevision &&
           !input.orderNumbers &&
@@ -630,6 +631,7 @@ export const runHandlers = implementOperationDomain(runContract, {
           id,
           preloadGeneration,
           result.initialUrl,
+          auth.savedPage,
         );
         if (!initialPage) return page;
         // The optional seed must never displace the saved evidence or change its cursor.

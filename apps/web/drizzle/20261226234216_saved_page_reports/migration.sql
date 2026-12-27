@@ -1,0 +1,1 @@
+ALTER TABLE "BrowserRepairProposal" DROP CONSTRAINT "BrowserRepairProposal_target_check";

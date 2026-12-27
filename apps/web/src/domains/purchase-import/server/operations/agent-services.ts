@@ -691,6 +691,7 @@ export function runServicesFor(
             "includedOnly" in repair &&
             repair.includedOnly && { includedOnly: true }),
           ...(repair && isUnattended(scope.public) && { unattended: true }),
+          ...(repair?.targetKind === "saved_page" && { savedPage: true }),
         };
       }),
 

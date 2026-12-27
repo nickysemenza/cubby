@@ -1,4 +1,7 @@
-import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
+import type {
+  AccountReconciliationRequest,
+  PurchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
 import { and, sql, type SQL } from "drizzle-orm";
 
 import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
@@ -47,6 +50,16 @@ export const ownedByReceipt = (
       AND ARRAY[${member.ledgerPartyId}]::uuid[] = (SELECT array_agg(mail."ledgerPartyId")
         FROM (${purchaseMailPartiesSql(sql`SELECT ${outer(purchase.id)} AS id, ${outer(purchase.deletedAt)} AS "deletedAt"`)}) mail)))`;
 
+/** A Run on saved orders. Only such a Run reads their mails and Shop orders. */
+export type OrderRepairInput = Exclude<
+  PurchaseRepairRunInput,
+  { targetKind: "product" | "saved_page" }
+>;
+export const isOrderRepair = (
+  input: PurchaseRepairRunInput,
+): input is OrderRepairInput =>
+  input.targetKind !== "product" && input.targetKind !== "saved_page";
+
 /** `normalizeOrderKey` of the Purchase; compare it only with keys from that. */
 export const purchaseOrderKey = normalizedOrderIdSql(purchase.orderId);
 
@@ -73,6 +86,12 @@ export function currentRepairTarget() {
    WHEN ${"product"} THEN EXISTS (
      SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
        AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   WHEN ${"saved_page"} THEN EXISTS (
+     SELECT FROM ${vendor} WHERE ${vendor.id}::text=${input}->>'vendorId' AND ${notDeleted("Vendor")})
+     AND (${input}->>'vendorAccountId' IS NULL OR EXISTS (
+       SELECT FROM ${vendorAccount} WHERE ${vendorAccount.id}::text=${input}->>'vendorAccountId'
+         AND ${vendorAccount.vendorId}::text=${input}->>'vendorId'
+         AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId} AND ${notDeleted("VendorAccount")}))
    ELSE EXISTS (
      SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
        AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}

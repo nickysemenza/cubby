@@ -406,7 +406,8 @@ type RepairRun = Pick<
 
 /**
  * Whether this Run may read, send, store or write anything more. One a member
- * asked for always may. One nobody asked for needs the switch on and every
+ * asked for always may. One that works from a saved page needs the browser that
+ * saved it connected. One nobody asked for needs the switch on and every
  * fact it was admitted on. The switch then holds until the caller's transaction
  * ends, so a stop waits for the page or the write it protects.
  */
@@ -414,6 +415,16 @@ export async function mayContinue(
   db: Database,
   { run: { id, trigger }, input, member }: RepairRun,
 ): Promise<boolean> {
+  if (input.targetKind === "saved_page")
+    return (
+      (await repositoryQueries(db).$count(
+        browserCompanionGrant,
+        and(
+          eq(browserCompanionGrant.id, input.targetGrantId),
+          isNull(browserCompanionGrant.revokedAt),
+        ),
+      )) > 0
+    );
   if (!isUnattended({ trigger })) return true;
   const search = searchInput(input);
   if (search?.targetGrantId) {

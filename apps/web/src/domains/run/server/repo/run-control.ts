@@ -346,6 +346,7 @@ export async function loadAgentMcpAuth(
       "RUN_CONTROL_UNSUPPORTED",
       "Import run ownership is unavailable",
     );
+  const repairInput = purchaseRepairRunInput.safeParse(row.repairInput).data;
   return {
     runId: row.runId,
     agentId: row.agentId,
@@ -358,9 +359,10 @@ export async function loadAgentMcpAuth(
           publicResearch: z.undefined().optional(),
         })
         .safeParse(row.repairInput).success &&
-      purchaseRepairRunInput.safeParse(row.repairInput).success,
+      repairInput !== undefined,
     status: row.status,
     trigger: row.trigger,
+    savedPage: repairInput?.targetKind === "saved_page",
     dispatchEventId: row.dispatchEventId,
     deletedAt: row.deletedAt,
     retiredAt: row.retiredAt,

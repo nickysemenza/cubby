@@ -1043,9 +1043,11 @@ function recordInspection(
       ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
       : data.targetKind === "product" && data.product
         ? `${data.product.shortcode} (${data.product.name})`
-        : data.purchase
-          ? `${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`
-          : "Target";
+        : data.savedPage
+          ? `the saved page (${data.savedPage.vendorName})`
+          : data.purchase
+            ? `${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`
+            : "Target";
   doc.mode = data.mode;
   doc.purchaseShortcode = data.purchase?.shortcode ?? "";
   doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
@@ -1143,6 +1145,8 @@ export function browserRepairExtension(input: {
   checkpoint?: (stage: string, counts?: Record<string, number>) => void;
   /** Nobody is there to answer. */
   unattended?: boolean;
+  /** The Run has one saved page and opens none. */
+  savedPage?: boolean;
   initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
   loadContext: (
@@ -1157,7 +1161,13 @@ export function browserRepairExtension(input: {
 }): Extension {
   const { services, generationFor, loadContext } = input;
 
-  const withheld = new Set(input.unattended ? ["ask_member"] : []);
+  const withheld = new Set(
+    input.savedPage
+      ? ["ask_member", "browser_read", "browser_follow", "browser_reread"]
+      : input.unattended
+        ? ["ask_member"]
+        : [],
+  );
   return defineExtension({
     name: "cubby.browser_repair",
     hooks: [

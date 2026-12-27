@@ -471,7 +471,7 @@ const historyOrderNumbers = z
 
 const purchaseRepairContextResult = z.object({
   orderEvidence: vendorOrderEvidence.nullable().optional(),
-  targetKind: z.enum(["purchase", "vendor_account", "product"]),
+  targetKind: z.enum(["purchase", "vendor_account", "product", "saved_page"]),
   mode: purchaseRepairMode,
   reconciliation: accountReconciliationRequest.optional(),
   purchase: repairPurchaseSnapshot.nullable(),
@@ -542,6 +542,21 @@ const purchaseRepairContextResult = z.object({
       ),
     })
     .nullable(),
+  /** The page a member's browser saved, which is all this Run has. */
+  savedPage: z
+    .object({
+      page: z.enum(["order", "billing"]),
+      vendorName: z.string(),
+      /** The only Purchases it may change. An order page may have none yet. */
+      purchases: z.array(
+        z.object({
+          purchaseShortcode,
+          date: z.string().nullable(),
+          amount: z.number().nullable(),
+        }),
+      ),
+    })
+    .optional(),
   allowedOrigins: z.array(z.string()),
   initialUrl: z.string().nullable(),
   hasConnectedBrowser: z.boolean(),

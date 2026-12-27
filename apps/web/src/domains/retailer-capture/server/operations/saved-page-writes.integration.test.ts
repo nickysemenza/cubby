@@ -1,0 +1,381 @@
+import { browserPageReference } from "@cubby/schemas/browser-repair";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { and, eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  canDispatchRunCoordinator,
+  controlRun,
+} from "~/domains/run/server/repo/run-control";
+import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { expense, purchase, run } from "~/server/db/schema";
+
+import { enqueueBrowserCommand } from "./browser-command-lifecycle";
+import { fillFromBilling } from "./fill-from-billing";
+import { claim, ORDER } from "./itemize-purchase.fixtures";
+import { lockRepairTarget } from "./repair-target";
+import { savedPageFixture } from "./saved-page.fixtures";
+
+describe("what a Run on a saved page may do", () => {
+  const ctx = withTestDb();
+  const {
+    q,
+    household,
+    bankPurchase,
+    undoWrite,
+    evidence,
+    queued,
+    inEnv,
+    billingPage,
+    orderPage,
+    grantOf,
+    save,
+    runRow,
+    pages,
+    agentOf,
+  } = savedPageFixture(ctx);
+  beforeEach(() => queued.mockClear());
+
+  const notAvailable = {
+    refused: "The purchase is no longer available to this member.",
+  };
+  const DAYS = ["February 3, 2026", "January 3, 2026"];
+  /** Two charges on the page, both the Run's, and a third that is not. */
+  async function billing(authority: "member" | "passive" = "passive") {
+    const home = await household();
+    const charges = [];
+    for (const date of ["2026-02-03", "2026-01-03", "2025-12-03"])
+      charges.push(await bankPurchase(home, { date }));
+    const codes = charges.map(({ shortcode }) =>
+      parseShortcodeFor("purchase", shortcode),
+    );
+    const grant = await grantOf(home);
+    const input = {
+      page: "billing" as const,
+      authority,
+      observation: billingPage(...DAYS, "December 3, 2025"),
+      purchaseShortcodes: codes.slice(0, 2),
+    };
+    const started = await save(grant, input);
+    return {
+      home,
+      grant,
+      charges,
+      codes,
+      input,
+      started,
+      agent: await agentOf(started.runId),
+    };
+  }
+  type Agent = Awaited<ReturnType<typeof agentOf>>;
+  const fill = (agent: Agent, purchaseShortcode: string, requestKey = "fill") =>
+    agent.call("run", "fill_from_billing", {
+      requestKey: `${requestKey}-${purchaseShortcode}`,
+      purchaseShortcode,
+      pageRef: agent.pageRef,
+    });
+  const nameOf = async (purchaseId: string) =>
+    (
+      await q()
+        .select({ name: expense.name })
+        .from(expense)
+        .where(
+          and(
+            eq(expense.purchaseId, parseEntityId("purchase", purchaseId)),
+            notDeleted(expense),
+          ),
+        )
+    )[0]!.name;
+
+  it("fills several charges of one billing page in one Run, and no other", async () => {
+    const { home, grant, charges, codes, input, started, agent } =
+      await billing();
+    const [seed] = await pages(started.runId);
+    // Only the list of charges stays of the page.
+    expect(seed!.observation).toMatchObject({ text: "", headings: [] });
+    expect(seed!.observation!.tables).toHaveLength(1);
+    const { value } = await agent.call("run_read", "repair_context", {});
+    expect(value).toMatchObject({
+      savedPage: {
+        page: "billing",
+        purchases: [
+          { purchaseShortcode: codes[0], date: "2026-02-03", amount: 20 },
+          { purchaseShortcode: codes[1], date: "2026-01-03", amount: 20 },
+        ],
+      },
+      initialPage: { pageRef: agent.pageRef },
+    });
+
+    const [first] = [
+      await fill(agent, codes[0]!),
+      await fill(agent, codes[1]!),
+    ];
+    for (const { id } of charges.slice(0, 2))
+      expect(await nameOf(id)).toBe("Kiln Watch Plan");
+    expect(await q().$count(run)).toBe(1);
+    // On the page and the member's, but not one the server named.
+    expect(await fill(agent, codes[2]!)).toEqual({
+      refused: "Only this Run's own target purchase can be changed.",
+    });
+    expect(await nameOf(charges[2]!.id)).toBe(home.vendor.name);
+    expect(await fill(agent, codes[0]!)).toMatchObject({
+      value: { status: "applied", replayed: true },
+    });
+
+    // An undo sticks: in this Run, and for the page saved again.
+    const { receiptRef } = first.value as { receiptRef: string };
+    await undoWrite(home, charges[0]!.id, receiptRef);
+    const before = await evidence();
+    expect(await fill(agent, codes[0]!, "again")).toEqual(notAvailable);
+    await expect(
+      save(grant, { ...input, fingerprint: "c".repeat(64) }),
+    ).rejects.toThrow("can't be changed");
+    expect(await evidence()).toEqual(before);
+    expect(queued).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses every other read, write and page, also when called directly", async () => {
+    const { codes, agent, started } = await billing("member");
+    const target = {
+      requestKey: "other",
+      purchaseShortcode: codes[0]!,
+      pageRef: agent.pageRef,
+    };
+    const before = await evidence();
+    // The Run's own gate, and no mistake in the call.
+    const gate =
+      /^(A saved page does not allow|An active private order repair|A Run on a saved page links no)/;
+    for (const [tool, action, input] of [
+      ["run", "itemize_purchase", { ...target, order: claim }],
+      ["run", "save_order_page", { ...target, orderId: ORDER }],
+      [
+        "run",
+        "link_products",
+        {
+          ...target,
+          lines: [
+            {
+              expenseShortcode: "EXP-ZZZZ",
+              choices: [{ existing: "PRD-ZZZZ" }],
+            },
+          ],
+        },
+      ],
+      ["run_read", "repair_shop", {}],
+      [
+        "run_read",
+        "repair_receipt",
+        { purchaseShortcode: codes[0]!, emailShortcode: "EML-ZZZZ" },
+      ],
+      ["run_read", "repair_products", { items: [{ name: "Pine mug" }] }],
+    ] as const)
+      expect([action, await agent.call(tool, action, input)]).toEqual([
+        action,
+        { refused: expect.stringMatching(gate) },
+      ]);
+    // Below the tools, the gate that every write goes through.
+    for (const capability of [
+      "itemize_purchase",
+      "save_order_page",
+      "link_products",
+      "save_product_cover",
+    ] as const)
+      await expect(
+        withTransactionDatabase(ctx.db, (tx) =>
+          lockRepairTarget(
+            tx,
+            ctx.actor,
+            {
+              runId: parseEntityId("run", started.runId),
+              generation: agent.generation,
+            },
+            codes[0]!,
+            { capability, verb: "changed", ofAccount: true },
+          ),
+        ),
+      ).rejects.toThrow("does not allow this change");
+    for (const kind of ["read", "reread", "follow"] as const)
+      expect(
+        await enqueueBrowserCommand(
+          ctx.db,
+          parseEntityId("run", started.runId),
+          {
+            generation: agent.generation,
+            commandId: crypto.randomUUID(),
+            piTaskId: "1",
+            kind,
+            url: agent.seed.url,
+          },
+        ),
+      ).toMatchObject({ status: "refused" });
+    expect(await pages(started.runId)).toHaveLength(1);
+    expect(await evidence()).toEqual(before);
+  });
+
+  it("lets an order page change only the Purchase its member named", async () => {
+    const home = await household();
+    const grant = await grantOf(home);
+    const [named, other] = [
+      await bankPurchase(home),
+      await bankPurchase(home, { amount: 30 }),
+    ].map(({ shortcode }) => parseShortcodeFor("purchase", shortcode));
+    const enter = async (
+      runId: string,
+      purchaseShortcode: string,
+      byReceipt = false,
+    ) =>
+      withTransactionDatabase(ctx.db, async (tx) =>
+        lockRepairTarget(
+          tx,
+          ctx.actor,
+          {
+            runId: parseEntityId("run", runId),
+            generation: (await runRow(runId)).dispatchEventId,
+          },
+          purchaseShortcode,
+          { capability: "itemize_purchase", verb: "itemized", byReceipt },
+        ),
+      );
+    const passive = await save(grant);
+    await expect(enter(passive.runId, named!)).rejects.toThrow("own target");
+    const asked = await save(grant, {
+      authority: "member",
+      observation: orderPage(),
+      purchaseShortcodes: [named!],
+    });
+    expect((await enter(asked.runId, named!)).target.shortcode).toBe(named);
+    await expect(enter(asked.runId, other!)).rejects.toThrow("own target");
+    // A mail is no part of the page.
+    await expect(enter(asked.runId, named!, true)).rejects.toThrow(
+      "does not allow this change",
+    );
+  });
+
+  it("stops with its browser, its Run and its member", async () => {
+    const { home, grant, charges, codes, agent, started } = await billing();
+    const runId = parseEntityId("run", started.runId);
+    const before = await evidence();
+    const closed = async (reason: string) => {
+      const refusal = { refused: expect.stringContaining(reason) };
+      expect(await fill(agent, codes[0]!)).toEqual(refusal);
+      expect(await agent.call("run_read", "repair_context", {})).toEqual(
+        refusal,
+      );
+    };
+    await q()
+      .update(browserCompanionGrant)
+      .set({ revokedAt: new Date() })
+      .where(eq(browserCompanionGrant.id, grant.grantId));
+    await closed("no longer current");
+    await q()
+      .update(browserCompanionGrant)
+      .set({ revokedAt: null })
+      .where(eq(browserCompanionGrant.id, grant.grantId));
+
+    // Another member's Purchase, then another member's login.
+    const other = await insert(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Other synthetic member",
+    });
+    const own = eq(purchase.id, charges[0]!.id);
+    await q()
+      .update(purchase)
+      .set({ purchaserOverrideId: other.id })
+      .where(own);
+    expect(await fill(agent, codes[0]!)).toEqual(notAvailable);
+    await q()
+      .update(purchase)
+      .set({ purchaserOverrideId: home.party.id })
+      .where(own);
+    await expect(
+      fillFromBilling(
+        ctx.db,
+        { ...ctx.actor, userId: "someone-else" as typeof ctx.actor.userId },
+        (db, work) =>
+          withTransactionDatabase(db, (tx) =>
+            work(tx, { runId, generation: agent.generation }),
+          ),
+        {
+          requestKey: "theirs",
+          purchaseShortcode: codes[0]!,
+          pageRef: agent.pageRef,
+        },
+      ),
+    ).rejects.toThrow("no longer active");
+
+    await inEnv(() =>
+      controlRun(ctx.db, ctx.actor, {
+        runPublicId: started.runShortcode,
+        action: "cancel",
+      }),
+    );
+    await closed("Unauthorized repair");
+    expect(await evidence()).toMatchObject({
+      expenses: before.expenses,
+      allocations: before.allocations,
+    });
+    // The page is gone with the Run, so another one could not read it.
+    await expect(
+      inEnv(() =>
+        controlRun(ctx.db, ctx.actor, {
+          runPublicId: started.runShortcode,
+          action: "restart",
+        }),
+      ),
+    ).rejects.toThrow("no longer holds any inputs");
+    expect(await q().$count(run)).toBe(1);
+  });
+
+  it("takes its page along when it resumes, however late", async () => {
+    const { codes, agent, started, charges } = await billing();
+    const runId = parseEntityId("run", started.runId);
+    const long = new Date(Date.now() - 6 * 60 * 60_000);
+    await q()
+      .update(browserAgentCommand)
+      .set({ createdAt: long, completedAt: long, expiresAt: long })
+      .where(eq(browserAgentCommand.runId, runId));
+    for (const action of ["pause", "resume"] as const)
+      await inEnv(() =>
+        controlRun(ctx.db, ctx.actor, {
+          runPublicId: started.runShortcode,
+          action,
+        }),
+      );
+    const { dispatchEventId } = await runRow(started.runId);
+    expect(dispatchEventId).not.toBe(agent.generation);
+    // A late start of the stopped generation moves nothing.
+    expect(
+      await canDispatchRunCoordinator(ctx.db, {
+        runId,
+        eventId: agent.generation,
+      }),
+    ).toBe(false);
+    expect((await pages(started.runId))[0]!.generation).toBe(agent.generation);
+    expect(
+      await canDispatchRunCoordinator(ctx.db, {
+        runId,
+        eventId: dispatchEventId!,
+      }),
+    ).toBe(true);
+
+    expect(await fill(agent, codes[0]!)).toEqual({
+      refused: expect.stringContaining("no live originating request"),
+    });
+    const resumed = await agentOf(started.runId);
+    expect(resumed.pageRef).toBe(await browserPageReference(agent.seed.id));
+    expect(
+      (await resumed.call("run_read", "repair_context", {})).value,
+    ).toMatchObject({ initialPage: { pageRef: agent.pageRef } });
+    expect(await fill(resumed, codes[0]!)).toMatchObject({
+      value: { status: "applied" },
+    });
+    expect(await nameOf(charges[0]!.id)).toBe("Kiln Watch Plan");
+  });
+});

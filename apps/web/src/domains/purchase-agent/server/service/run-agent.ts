@@ -367,6 +367,7 @@ const STATE_KEYS = {
   publicProductResearch: "public_product_research",
   includedOnly: "included_only",
   unattended: "unattended",
+  savedPage: "saved_page",
   latestSubmission: "latest_submission",
   firstMailSubmission: "first_mail_submission",
   initialMail: "initial_mail",
@@ -1401,6 +1402,7 @@ export class PurchaseImportRunAgent
         browserRepairExtension({
           ...options,
           unattended: this.readState(STATE_KEYS.unattended) === "1",
+          savedPage: this.readState(STATE_KEYS.savedPage) === "1",
           checkpoint,
           initialInspection: initialInspectionHook({
             root: async (ctx) => (await this.harness.pi()).root(ctx),
@@ -1592,6 +1594,7 @@ export class PurchaseImportRunAgent
         const scope = await this.services().loadScope();
         if (scope.includedOnly) this.writeState(STATE_KEYS.includedOnly, "1");
         if (scope.unattended) this.writeState(STATE_KEYS.unattended, "1");
+        if (scope.savedPage) this.writeState(STATE_KEYS.savedPage, "1");
         if (scope.publicProductResearch)
           this.writeState(STATE_KEYS.publicProductResearch, "1");
       }
@@ -1669,6 +1672,7 @@ export class PurchaseImportRunAgent
             this.readState(STATE_KEYS.publicProductResearch) === "1",
           readCode: Boolean(this.agentEnv.readCodeSandbox),
           unattended: this.readState(STATE_KEYS.unattended) === "1",
+          savedPage: this.readState(STATE_KEYS.savedPage) === "1",
         }).instructions,
       },
       context,

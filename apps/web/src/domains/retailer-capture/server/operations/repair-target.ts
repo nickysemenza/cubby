@@ -1,6 +1,7 @@
 import {
   browserPageReference,
   type BrowserCommandObservation,
+  type SavedPageRunInput,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
@@ -37,6 +38,7 @@ import {
   textPrintsNumber,
 } from "../policy/printed-order";
 import { carriesNumber, isUnattended } from "../policy/unattended-repair";
+import { billingFillNeverUndone } from "../repo/open-charges";
 import { orderMemoryKey } from "../repo/order-memory";
 import {
   memberOwnsPurchase,
@@ -174,6 +176,14 @@ function targetPurchase(
   ofAccount: boolean,
 ): SQL | null {
   if (input.targetKind === "product") return null;
+  if (input.targetKind === "saved_page") {
+    const own = input.targets.find(
+      (target) => target.purchaseShortcode === purchaseShortcode,
+    );
+    return own
+      ? eq(purchase.id, parseEntityId("purchase", own.purchaseId))
+      : null;
+  }
   if (input.targetKind === "vendor_account")
     return ofAccount
       ? and(
@@ -190,6 +200,13 @@ function targetPurchase(
     ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
     : null;
 }
+
+/** The one write a saved page can prove. Everything else needs a page the Run
+ * would have to open. */
+const SAVED_PAGE_WRITE = {
+  order: "itemize_purchase",
+  billing: "fill_from_billing",
+} as const satisfies Record<SavedPageRunInput["page"], RunCapability>;
 
 /** The confirmation mail a Run started on, before any payment. */
 export const admittedByMail = ({
@@ -238,6 +255,10 @@ export async function lockRepairTarget(
     throw repairUnauthorized(
       "This Run may only investigate. It cannot change a purchase.",
     );
+  const saved = loaded.input.targetKind === "saved_page" ? loaded.input : null;
+  // Nor may it cite a mail, which `byReceipt` says.
+  if (saved && (byReceipt || SAVED_PAGE_WRITE[saved.page] !== capability))
+    throw repairUnauthorized("A saved page does not allow this change.");
   const scope = targetPurchase(loaded.input, purchaseShortcode, ofAccount);
   if (!scope)
     throw repairUnauthorized(
@@ -251,6 +272,8 @@ export async function lockRepairTarget(
         scope,
         notDeleted(purchase),
         (byReceipt ? ownedByReceipt : memberOwnsPurchase)(loaded.member),
+        // A member's undo of a filled charge sticks, whoever saves the page.
+        saved?.page === "billing" ? billingFillNeverUndone : undefined,
       ),
     )
     .for("no key update");

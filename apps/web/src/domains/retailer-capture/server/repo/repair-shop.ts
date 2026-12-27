@@ -1,4 +1,3 @@
-import type { PurchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
@@ -15,13 +14,14 @@ import {
   memberOwnsPurchase,
   purchaseOrderKey,
   purchaseWindow,
+  type OrderRepairInput,
 } from "./purchase-scope";
 import { completedObservations } from "./repair-receipt";
 
 export async function repairShopScope(
   db: Database,
   member: CaptureMember,
-  target: Exclude<PurchaseRepairRunInput, { targetKind: "product" }>,
+  target: OrderRepairInput,
   id: RunId,
   dispatch: string,
   allowed: (host: string) => boolean,
