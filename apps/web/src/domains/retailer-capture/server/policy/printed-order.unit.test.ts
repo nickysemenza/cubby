@@ -265,6 +265,16 @@ You're saving $9.95`;
     expect(check(TEXT)).toEqual(["4242"]);
   });
 
+  it("distinguishes a repeated row from two entries for the same card and amount", () => {
+    const paid = "Visa ending in 4242 $20.00";
+    expect(check([TEXT, paid, paid].join("\n"))).toEqual(["4242"]);
+    expect(() =>
+      check([TEXT, paid, "返金 $20.00 Visa ending in 4242"].join("\n")),
+    ).toThrow(
+      expect.objectContaining({ reason: "order_unclear", field: "payments" }),
+    );
+  });
+
   it("refuses a card both readers give and the page does not print", () => {
     expect(() => check(TEXT.replace("Visaending in 4242", "Visa"))).toThrow(
       expect.objectContaining({ reason: "not_printed", field: "payments" }),

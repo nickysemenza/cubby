@@ -795,6 +795,19 @@ export function checkStoredPage(
   needsAmounts(amounts, "total", order.total);
   needsAmounts(amounts, "subtotal", order.subtotal);
   needsAmounts(amounts, "payments", ...order.payments.map((one) => one.amount));
+  // A charge and its reversal can print the very same amount and card.
+  // Count distinct rows before the sets of amounts and card endings lose that.
+  const cardRows = new Set(
+    lines.filter(
+      (line) => amountsIn(line).length && cardEndingsIn(line).length,
+    ),
+  );
+  if (cardRows.size > Math.max(1, order.payments.length))
+    refuse(
+      "order_unclear",
+      "The page shows additional card amounts.",
+      "payments",
+    );
   // Titles and, after each, what the page prints up to the next one.
   const rows = lines
     .join("\n")
