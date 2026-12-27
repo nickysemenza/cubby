@@ -1263,46 +1263,79 @@ struct EntityListLiveChangesTests {
         #expect(model.expandedMembers(for: "PRD-2S01").first?.raw["cutout"] == .string("fresh"))
     }
 
-    @Test("Sorting during a search leaves the list for when the search is cleared, folded")
-    func sortDuringSearch() async throws {
+    @Test("The list behind a search is read folded, before and after its first load")
+    func listReadsStayFoldedBehindSearch() async throws {
         defer { LiveStub.handler.withLock { $0 = nil } }
-        let model = GenericEntityListModel(
-            descriptor: EntityCatalog[.product], client: try makeClient(), pageSize: 1, view: .table)
-        LiveStub.handler.withLock { handler in
-            handler = { _ in
-                (
-                    200,
-                    Self.encodePage(
-                        items: [Self.productItem("PRD-2T01", name: "Clamp", foldCount: 2)], page: 1)
-                )
-            }
-        }
-        await model.loadInitial()
-        model.setSearchQuery("clamp")
-        await model.searchModel?.settled()
-
-        let requests = Mutex<[JSONValue]>([])
+        let folds = Mutex<[Bool]>([])
+        let search = try #require(EntityCatalog[.product].primarySearch)
         LiveStub.handler.withLock { handler in
             handler = { request in
                 let input = Self.requestInput(request)
-                requests.withLock { $0.append(input) }
+                let fold = input["foldGroups"] == .bool(true)
+                if input["filters"]?[search.key] == nil { folds.withLock { $0.append(fold) } }
                 return (
                     200,
                     Self.encodePage(
-                        items: [Self.productItem("PRD-2T01", name: "Clamp", foldCount: 2)], page: 1)
+                        items: [Self.productItem("PRD-2T01", name: "Clamp", foldCount: fold ? 2 : nil)],
+                        page: 1)
                 )
             }
         }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), pageSize: 1,
+            view: .table, searchDebounceNanoseconds: 0)
+        model.setSearchQuery("clamp")
         await model.apply(sort: "-name")
-        await model.searchModel?.settled()
-        let searching = requests.withLock { $0.count }
-        #expect(searching == 1)
+        await model.apply(sort: "name")
+        #expect(folds.withLock { $0 } == [true, true])
         model.clearSearch()
-        await model.rereadsSettled()
-        let last = requests.withLock { $0 }
-        #expect(last.count == 2)
-        #expect(last.last != last.first)
         #expect(model.rows.first?.groupFold != nil)
+    }
+
+    @Test("A search opened during a reread keeps expanded branches")
+    func searchDuringRereadKeepsBranches() async throws {
+        defer { LiveStub.handler.withLock { $0 = nil } }
+        let gate = Gate()
+        defer { gate.open() }
+        let rootCalls = Mutex(0)
+        let search = try #require(EntityCatalog[.productCategory].primarySearch)
+        LiveStub.handler.withLock { handler in
+            handler = { request in
+                let input = Self.requestInput(request)
+                let isSearch = input["filters"]?[search.key] != nil
+                if isSearch || input["nesting"]?["parentId"] != nil {
+                    return (
+                        200, Self.encodePage(items: [Self.categoryItem("PCT-2V02", name: "Bolts")], page: 1)
+                    )
+                }
+                let call = rootCalls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if call == 2 { gate.holdBlocking() }
+                return (
+                    200,
+                    Self.encodePage(
+                        items: [Self.categoryItem("PCT-2V01", name: "Hardware", children: 1)], page: 1)
+                )
+            }
+        }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.productCategory], client: try makeClient(), view: .table,
+            searchDebounceNanoseconds: 0)
+        await model.loadInitial()
+        await model.toggle(node: "PCT-2V01")
+        func shown() -> [String] { model.treeNodes(roots: model.rows, batches: []).map(\.id) }
+        #expect(shown() == ["PCT-2V01", "PCT-2V02"])
+
+        model.receiveChange(Self.idChange(["PCT-2V01"]))
+        await gate.arrivals(1)
+        model.setSearchQuery("bolts")
+        gate.open()
+        await model.rereadsSettled()
+        model.clearSearch()
+        #expect(rootCalls.withLock { $0 } == 2)
+        #expect(shown() == ["PCT-2V01", "PCT-2V02"])
     }
 
     @Test("A failed search replay keeps its rows and still takes changes")

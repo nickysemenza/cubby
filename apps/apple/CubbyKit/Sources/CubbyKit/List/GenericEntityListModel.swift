@@ -226,15 +226,24 @@ public final class GenericEntityListModel {
     /// Whether the declared list reads the tree scope now: a `list.tree` entity, nested, on its
     /// own declared route, outside search and the timeline.
     public var nests: Bool {
-        source == nil && descriptor.presentation.listTree != nil && nested && !isSearching
-            && view != .timeline
+        listNests && !isSearching
+    }
+
+    /// The same without the search: the list's own reads go on behind one, and must not come back
+    /// flat for when it is cleared.
+    private var listNests: Bool {
+        source == nil && descriptor.presentation.listTree != nil && nested && view != .timeline
+    }
+
+    private var listFoldsProductGroups: Bool {
+        source == nil && descriptor.key == .product && view == .table
+            && groupDimensions.isEmpty
     }
 
     /// Whether this list opts into server-side Product group folding. Injected sources (pickers,
     /// photo destination lanes, relation lists), search, non-table views, and grouped lists stay flat.
     public var foldsProductGroups: Bool {
-        source == nil && descriptor.key == .product && !isSearching && view == .table
-            && groupDimensions.isEmpty
+        listFoldsProductGroups && !isSearching
     }
 
     /// Expands or collapses a folded Product group header row, lazily loading its members under
@@ -381,7 +390,7 @@ public final class GenericEntityListModel {
     /// ungrouped or grouped by phase or by the batch's own `by` field.
     var foldsBatches: Bool {
         guard let batchBy = descriptor.presentation.listTree?.batchBy else { return false }
-        guard groupByUnavailableReason == nil, let dimension = groupDimensions.first else { return true }
+        guard view != .timeline, let dimension = groupDimensions.first else { return true }
         return groupDimensions.count == 1
             && (dimension.key == Self.phaseGroupingKey || dimension.key == batchBy)
     }
@@ -677,8 +686,8 @@ public final class GenericEntityListModel {
         searchModel?.receiveChange(change)
     }
 
-    /// Refreshes whichever projection is on screen. While searching, the base side waits until
-    /// search is cleared so folding, grouping and nesting are not flattened.
+    /// Refreshes whichever projection is on screen. While searching, the hidden list waits
+    /// until the search is cleared.
     public func refreshVisible() async {
         if isSearching {
             if hasLoaded || activity != .idle { baseChanges.receive(.all) }
@@ -926,14 +935,7 @@ public final class GenericEntityListModel {
                     descriptor: descriptor, client: client, filters: filters,
                     pageSize: pageSize, sort: sort, resultMembership: resultMembership))
         }
-        // Folding, grouping and nesting are off while searching, so a list read now would come back
-        // flat. It is read for the new query once the search is cleared.
-        if isSearching, hasLoaded {
-            cancelRequest()
-            baseChanges.receive(.all)
-        } else {
-            await refresh()
-        }
+        await refresh()
     }
 
     /// Updates the optional rich-search adapter. The base list remains intact while searching;
@@ -1063,7 +1065,7 @@ public final class GenericEntityListModel {
                 if replacing {
                     memberships = []
                     rootBatches = first.meta.batches ?? []
-                    if foldsProductGroups {
+                    if listFoldsProductGroups {
                         foldedGroupGeneration += 1
                         let currentFoldedIDs = Set(coreRows.filter { $0.groupFold != nil }.map(\.id))
                         expandedFoldedGroupIDs.formIntersection(currentFoldedIDs)
@@ -1101,14 +1103,14 @@ public final class GenericEntityListModel {
             defer { if rereadsExpansions { expansionRereads -= 1 } }
             finishRequest(generation)
             if rereadsExpansions {
-                if nests, !expandedNodes.isEmpty {
+                if listNests, !expandedNodes.isEmpty {
                     if !sameQuery { branches = [:] }
                     await reloadExpandedBranches()
                 } else {
                     treeGeneration += 1
                     branches = [:]
                 }
-                if foldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
+                if listFoldsProductGroups, !expandedFoldedGroupIDs.isEmpty {
                     await reloadExpandedFoldedGroups()
                 }
             }
@@ -1125,9 +1127,9 @@ public final class GenericEntityListModel {
         let sort = sort
         let filters = filters
         let resultMembership = resultMembership
-        let dimensions = groupByUnavailableReason == nil ? groupDimensions : []
-        let nesting: ListNestingRequest? = nests ? .roots(batches: foldsBatches) : nil
-        let foldGroups = foldsProductGroups
+        let dimensions = view != .timeline ? groupDimensions : []
+        let nesting: ListNestingRequest? = listNests ? .roots(batches: foldsBatches) : nil
+        let foldGroups = listFoldsProductGroups
         return { page in
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters,
