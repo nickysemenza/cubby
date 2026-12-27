@@ -110,6 +110,20 @@ const order: BrowserExtractedOrder = {
 };
 
 describe("an order clip as a stored page", () => {
+  it("keeps the item totals of neighboring legacy rows", async () => {
+    const first = "Crew tee Navy SKU-1\nTotal $10.00";
+    const second = "Crew tee Red SKU-2\nTotal $20.00";
+    const doc = savedOrderEvidence({
+      ...(await savedOrderPage(clip())),
+      text: [first, second].join("\n"),
+      positions: [
+        { ref: "L1.g1", offset: 0 },
+        { ref: "L2.g2", offset: first.length + 1 },
+      ],
+    });
+    expect(doc?.blocks.slice(0, 2).map((b) => b.text)).toEqual([first, second]);
+  });
+
   it("ends a legacy row before the grand total and payment", async () => {
     const page = await savedOrderPage(clip());
     const doc = savedOrderEvidence({

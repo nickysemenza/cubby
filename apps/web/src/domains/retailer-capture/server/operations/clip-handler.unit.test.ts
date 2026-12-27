@@ -1200,6 +1200,7 @@ describe("round 2 containment", () => {
       it.each([
         ["Was $20.00 Now $10.00", 20],
         ["Size: 10.00 USD 20.00", 10],
+        ["Size: 10.00 USD 20", 10],
         ["Was USD 20 Now USD 10", 20],
         ["Was $20.00 Now USD 10", 20],
       ] as const)("withholds the entire ambiguous row %s", (prices, amount) => {

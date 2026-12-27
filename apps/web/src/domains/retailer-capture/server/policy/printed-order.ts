@@ -161,6 +161,7 @@ const TOTAL_LABEL = new RegExp(
   `\\b${LABELED_TOTAL}\\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)`,
   "u",
 );
+const ORDER_FOOTER = new RegExp(`^${LABELED_TOTAL}(?: usd)?$`, "u");
 const WHOLE_TOTAL_LABEL = new RegExp(
   `^(?:${LABELED_TOTAL}|total)(?: usd)?$`,
   "u",
@@ -180,21 +181,21 @@ const totalRowsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
 const totalsIn = (lines: readonly string[], label?: RegExp) =>
   totalRowsIn(lines, label).map(({ amount }) => amount);
 
-/** Locate broadly labeled totals by their label row in the supplied lines. */
-export const printedOrderTotalRows = (
-  lines: readonly string[],
-  options?: { wholeLabel?: boolean },
-) =>
-  totalRowsIn(
-    lines.map(words),
-    options?.wholeLabel ? WHOLE_TOTAL_LABEL : TOTAL_LABEL,
-  );
+/** Only an explicit order summary ends an item. A bare Total can belong to it. */
+export const orderFooter = (lines: readonly string[]) =>
+  totalRowsIn(lines.map(words), ORDER_FOOTER)[0]?.index;
+
+export const printedOrderTotalRows = (lines: readonly string[]) =>
+  totalRowsIn(lines.map(words));
 
 export const printedOrderTotals = (
   text: string,
   options?: { wholeLabel?: boolean },
 ) =>
-  printedOrderTotalRows(text.split("\n"), options).map(({ amount }) => amount);
+  totalsIn(
+    text.split("\n").map(words),
+    options?.wholeLabel ? WHOLE_TOTAL_LABEL : TOTAL_LABEL,
+  );
 
 /** Whether a text labels the order's total, but never as this one. */
 export function contradictsTotal(text: string, total: number) {
@@ -558,13 +559,13 @@ const MARKED_PRICE = new RegExp(
   "giu",
 );
 const WHOLE_USD =
-  /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu;
+  /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b(?!\s+\d)|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu;
 
 /** Between two bare numbers USD alone does not identify the price. */
 export function rowPrices(text: string) {
   const amounts = printedAmounts(text);
+  if (/\d\s+USD\s+\d[\d,]*(?![\d,.])/iu.test(text)) return null;
   text = text.replace(MARKED_PRICE, " ");
-  if (/\d\s+USD\s+\d/iu.test(text)) return null;
   for (const [, before, after] of text.matchAll(WHOLE_USD))
     amounts.add(toCents(Number((before ?? after)!.replaceAll(",", ""))));
   return amounts;
@@ -1398,15 +1399,14 @@ export function checkSameMoney(
  */
 export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
-  const printed = plain(text)
-    .replace(MARKED_PRICE, " ")
-    .replace(WHOLE_USD, " ");
+  const original = plain(text);
+  const printed = original.replace(WHOLE_USD, " ").replace(MARKED_PRICE, " ");
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
     const counts = [claimed.quantity, read.quantity];
     const mayBeCount =
       counts.every((count) => count == null) || counts.includes(Number(value));
-    return !mayBeCount && prints(printed, value);
+    return !mayBeCount && prints(original, value) && prints(printed, value);
   };
   for (const option of ["color", "size"] as const) {
     const own = plain(claimed[option] ?? "");

@@ -12,7 +12,7 @@ import {
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 
 import { pageConflictCues } from "../policy/ai-receipt-extraction";
-import { printedOrderTotalRows } from "../policy/printed-order";
+import { orderFooter } from "../policy/printed-order";
 import {
   isOriginAllowedForRun,
   parseVerifiedBrowserUrl,
@@ -390,9 +390,11 @@ export function savedOrderEvidence(
       // Older clips give only the start. The order total and payment below
       // the last item cannot supply its price, SKU or selected options.
       const lines = section.split("\n");
-      const stop = row.every((place) => place.end === undefined)
-        ? printedOrderTotalRows(lines, { wholeLabel: true })[0]?.index
-        : undefined;
+      const stop =
+        index === starts.length - 1 &&
+        row.every((place) => place.end === undefined)
+          ? orderFooter(lines)
+          : undefined;
       add(
         row.map((p) => p.ref),
         lines.slice(0, stop).join("\n"),
