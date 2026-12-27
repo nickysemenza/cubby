@@ -191,7 +191,7 @@ export async function searchInvestigationMail(
             subject,
             receivedAt,
             text,
-            senderMailbox,
+            claimedSender,
             reversalOrderKeys,
             ...original
           }) => {
@@ -217,9 +217,9 @@ export async function searchInvestigationMail(
                   generation: run.generation,
                   // Keep comparison tokens local to this dispatch. Store neither
                   // the original address nor the reversal's raw order identifiers.
-                  senderKey: senderMailbox
+                  senderKey: claimedSender
                     ? await sha256Hex(
-                        `${run.generation}:sender:${senderMailbox}`,
+                        `${run.generation}:sender:${claimedSender}`,
                       )
                     : undefined,
                   reversalOrderDigests:

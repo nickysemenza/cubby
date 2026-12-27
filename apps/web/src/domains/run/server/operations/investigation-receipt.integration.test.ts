@@ -94,7 +94,15 @@ function storeReceiptMessage(
     sender = "Synthetic store",
     to,
     authenticated = true,
-  }: { sender?: string; to?: string; authenticated?: boolean } = {},
+    mailbox = "orders",
+    domain = "mail.store.example",
+  }: {
+    sender?: string;
+    to?: string;
+    authenticated?: boolean;
+    mailbox?: string;
+    domain?: string;
+  } = {},
 ): GmailMessage {
   return {
     id,
@@ -102,7 +110,7 @@ function storeReceiptMessage(
     payload: {
       ...plainMailPart(text),
       headers: [
-        { name: "From", value: `${sender} <orders@mail.store.example>` },
+        { name: "From", value: `${sender} <${mailbox}@${domain}>` },
         ...(to === undefined ? [] : [{ name: "To", value: to }]),
         { name: "Subject", value: subject },
         {
@@ -215,11 +223,16 @@ describe("one-off investigation receipts", () => {
     scenario: string,
     sharedShop: boolean,
   ) {
-    const numberless = scenario.includes("numberless");
+    const numberless =
+      scenario.includes("numberless") ||
+      scenario.includes("without a saved number");
+    const savedOrder = scenario.includes("conflicting saved number")
+      ? "TEST-2002"
+      : ORDER;
     const shopEvidence = shopEvidenceCases.get(scenario);
     const fixture = shopOrderFixture(2000);
     const mapped =
-      sharedShop || shopEvidence || numberless
+      sharedShop || shopEvidence || numberless || savedOrder !== ORDER
         ? await mapShopOrder({
             ...fixture,
             source: "shopify",
@@ -231,8 +244,8 @@ describe("one-off investigation receipts", () => {
             label:
               scenario === "shared book Shop" || numberless
                 ? "Your Synthetic Order"
-                : ORDER,
-            ...(numberless ? {} : { order_number: ORDER }),
+                : savedOrder,
+            ...(numberless ? {} : { order_number: savedOrder }),
             placed_at: RECEIPT_TIME,
             seller: {
               ...fixture.seller,
@@ -294,6 +307,20 @@ describe("one-off investigation receipts", () => {
         source: "email",
       }),
     });
+    if (scenario.includes("competing Shop"))
+      await insertWithShortcode(ctx.db, "shopOrder", {
+        source: "email",
+        shopOrderId: "synthetic-competing-order",
+        displayName: "Other synthetic order",
+        ledgerPartyId: home.party.id,
+        vendorId: row.vendorId,
+        sellerName: row.sellerName,
+        sellerDomain: row.sellerDomain,
+        placedAt: row.placedAt,
+        currency: row.currency,
+        total: row.total,
+        rawPayload: row.rawPayload,
+      });
     return {
       entity: "shopOrder" as const,
       id: parseShortcodeFor("shopOrder", row.shortcode),
@@ -562,8 +589,11 @@ describe("one-off investigation receipts", () => {
     const laterShop = laterShopCases.get(scenario);
     const shop =
       sharedShop ||
+      scenario.startsWith("book Shop receipt pivot") ||
       [
         "book numberless Shop",
+        "book numberless Shop with omitted printed order",
+        "book numberless Shop with invoice reference",
         "reuse Shop numberless",
         "ambiguous numberless Shop",
         "book Shop",
@@ -720,10 +750,16 @@ describe("one-off investigation receipts", () => {
       subject: string,
       text: string,
       authenticated = true,
+      mailbox = "orders",
     ) =>
       storeReceiptMessage(id, subject, text, {
         sender: home.vendor.name,
         authenticated,
+        mailbox,
+        domain:
+          mailbox === "support" && scenario.includes("another domain")
+            ? "support.example"
+            : undefined,
         to:
           scenario === "mailbox with no buyer proof"
             ? undefined
@@ -736,10 +772,14 @@ describe("one-off investigation receipts", () => {
       : pageText().split("\nPayment method\n")[0]!;
     if (scenario === "book numberless tracked shipment")
       receiptText += `\nTracking number: ${TRACKING}`;
+    if (scenario === "book numberless Shop with invoice reference")
+      receiptText += "\nInvoice # INV-2859";
     const original = mail(
       "exact-receipt",
       "Your order receipt",
-      numberless ? receiptText.replace(`Order # ${ORDER}\n`, "") : receiptText,
+      numberless && !scenario.includes("omitted printed order")
+        ? receiptText.replace(`Order # ${ORDER}\n`, "")
+        : receiptText,
     );
 
     const cancellation = mail(
@@ -766,6 +806,18 @@ describe("one-off investigation receipts", () => {
           false,
         ),
       );
+    if (scenario.includes("with support cancellation"))
+      messages.push(
+        mail(
+          "support-reversal",
+          "Your order was cancelled",
+          numberless
+            ? "Your order for Pine mug was cancelled."
+            : `Order # ${ORDER} for Pine mug was cancelled.`,
+          false,
+          "support",
+        ),
+      );
     const sibling = mail(
       "same-mailbox-sibling",
       "Unrelated synthetic order",
@@ -782,11 +834,48 @@ describe("one-off investigation receipts", () => {
     return { mailboxId, connectionId, original, sibling, provider, share };
   }
 
+  const prepareRefusals = new Map<string, string>([
+    [
+      "book charge receipt query with support cancellation at another domain",
+      "cancellation or refund",
+    ],
+    ["cancelled order", "cancellation or refund"],
+    [
+      "book charge numberless with unauthenticated cancellation",
+      "cancellation or refund",
+    ],
+    [
+      "book charge numberless with support cancellation",
+      "cancellation or refund",
+    ],
+    [
+      "book charge receipt query with support cancellation",
+      "cancellation or refund",
+    ],
+    ["book Shop receipt pivot with conflicting saved number", "another number"],
+    [
+      "book Shop receipt pivot without a saved number and competing Shop",
+      "Which Shop order",
+    ],
+    [
+      "book numberless Shop with omitted printed order",
+      "Use an order number printed on the receipt",
+    ],
+  ]);
+
   it.each([
     "book",
     "edited booking",
     "book Shop",
     "book numberless Shop",
+    "book Shop receipt pivot without a saved number",
+    "book Shop receipt pivot with conflicting saved number",
+    "book Shop receipt pivot without a saved number and competing Shop",
+    "book numberless Shop with omitted printed order",
+    "book numberless Shop with invoice reference",
+    "book charge numberless with support cancellation",
+    "book charge receipt query with support cancellation",
+    "book charge receipt query with support cancellation at another domain",
     "numberless shipment without a bridge",
     "numbered receipt for shipment without a bridge",
     "book numberless tracked shipment",
@@ -879,12 +968,15 @@ describe("one-off investigation receipts", () => {
       const find = (input: z.input<typeof investigationMailSearchInput>) =>
         invoke("run_read", "investigation_mail_search", input);
       const search = await (async () => {
+        const anchor = { kind: "order" as const, value: ORDER };
+        const pivot = scenario.includes("receipt pivot");
         if (
           numberless ||
+          pivot ||
           scenario.includes("receipt query") ||
           scenario.startsWith("numbered receipt for shipment")
-        )
-          return find({
+        ) {
+          const initial = await find({
             anchor: {
               kind: "receipt",
               terms: ["Pine mug"],
@@ -892,7 +984,14 @@ describe("one-off investigation receipts", () => {
               to: DAY,
             },
           });
-        const anchor = { kind: "order" as const, value: ORDER };
+          if (!pivot) return initial;
+          const {
+            candidates: [lead],
+          } = initial.structuredContent as {
+            candidates: [{ candidate: string }];
+          };
+          return find({ anchor, candidate: lead.candidate });
+        }
         if (!charge) return find({ anchor });
         const merchantLead = await find({
           anchor: { kind: "merchant", value: home.vendor.name, date: DAY },
@@ -1154,12 +1253,11 @@ describe("one-off investigation receipts", () => {
         shopEvidence?.blocked
       )
         return verifyShopConflict();
-      const cancel =
-        scenario === "cancelled order" ||
-        scenario.includes("with unauthenticated cancellation");
-      expect(prepare.isError === true).toBe(cancel);
+      const refusal = prepareRefusals.get(scenario);
+      expect(prepare.isError === true).toBe(!!refusal);
+      expect(JSON.stringify(prepare.content)).toContain(refusal ?? "");
       expect(await bookings()).toHaveLength(prior ? 1 : 0);
-      if (cancel) return;
+      if (refusal) return;
       if (scenario === "revoked mailbox")
         await q()
           .update(account)

@@ -31,6 +31,7 @@ import {
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { mailProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { printedOrderIds } from "~/domains/retailer-capture/server/policy/printed-order";
 import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { INVESTIGATION_GMAIL_CANDIDATE } from "~/domains/run/server/repo/run-operation";
 import { linkShipmentFromSources } from "~/domains/shipment/server/repo/evidence-intake";
@@ -124,27 +125,24 @@ export function assertReceiptRepairOrder(
       "This repair requires the complete, priced original of its one verified order.",
     );
   assertReceiptRepairIdentity(repair, extracted.orderId);
-  if (extracted.orderId && !repair.orderKey) {
-    const number = normalizeOrderKey(extracted.orderId);
+  const text = [mail.subject, body].filter(Boolean).join("\n");
+  if (!repair.orderKey) {
+    const number = normalizeOrderKey(extracted.orderId ?? "");
     const keys = extractMailKeys({
       subject: mail.subject,
       text: body,
       links: content.links.map(({ href }) => href),
     });
-    if (
-      !keys.orderKeys.includes(number) ||
-      !printsOrderNumber(
-        number,
-        [mail.subject, body].join("\n"),
-        keys.trackingKeys,
-      )
-    )
+    const printed = keys.orderKeys.filter((key) =>
+      printsOrderNumber(key, text, keys.trackingKeys),
+    );
+    const hasLabeledOrder = printedOrderIds(text.toLowerCase()).some((key) =>
+      printed.includes(normalizeOrderKey(key)),
+    );
+    if (number ? !printed.includes(number) : hasLabeledOrder)
       throw receiptRepairRefused("Use an order number printed on the receipt.");
   }
-  const citationError = orderCitationError(
-    extracted,
-    [mail.subject, body].filter(Boolean).join("\n"),
-  );
+  const citationError = orderCitationError(extracted, text);
   if (citationError) throw receiptRepairRefused(citationError);
   const receiptError = receiptCitationError(extracted, content.bodyText ?? "");
   if (receiptError) throw receiptRepairRefused(receiptError);
@@ -154,7 +152,7 @@ export function assertReceiptRepairOrder(
  * choices are applied. A distinct choice stores an identity decision on the
  * other Purchase, which this repair's undo cannot take back. */
 export function assertReceiptRepairIdentity(
-  { orderKey, scope }: ReceiptRepairHandoff,
+  { orderKey, scope, candidate }: ReceiptRepairHandoff,
   orderId: string | null | undefined,
   distinctFromPurchases: readonly string[] = [],
 ) {
@@ -164,6 +162,10 @@ export function assertReceiptRepairIdentity(
     : scope.anchors.filter(({ kind }) => kind === "order");
   if (
     (orderKey && number !== orderKey) ||
+    (!orderKey &&
+      candidate.root.kind === "receipt" &&
+      candidate.anchor.kind === "order" &&
+      normalizeOrderKey(candidate.anchor.value) !== number) ||
     (!orderKey &&
       known.length &&
       !known.some(({ value }) => normalizeOrderKey(value) === number))
@@ -204,11 +206,13 @@ export async function assertNoReceiptReversal(
       ? sql`(${runOperation.result}#>>'{anchor,kind}' = ${"order"}
       AND ${normalizedOrderIdSql(sql`${runOperation.result}#>>'{anchor,value}'`)} = ${orderKey})`
       : undefined,
+    orderDigest
+      ? sql`(${runOperation.result}->'reversalOrderDigests') ? ${orderDigest}`
+      : undefined,
     and(
       sameSender ?? sql`false`,
       orderDigest
-        ? sql`(coalesce(jsonb_array_length(${runOperation.result}->'reversalOrderDigests'), 0) = 0
-        OR (${runOperation.result}->'reversalOrderDigests') ? ${orderDigest})`
+        ? sql`coalesce(jsonb_array_length(${runOperation.result}->'reversalOrderDigests'), 0) = 0`
         : undefined,
     ),
   );

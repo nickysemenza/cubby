@@ -171,11 +171,13 @@ export async function authorizeReceiptRepairSource(
       "The Mail Run has no current, exact acquired receipt.",
     );
   const orderKey =
-    candidate.anchor.kind === "order"
+    candidate.root.kind !== "receipt" && candidate.anchor.kind === "order"
       ? normalizeOrderKey(candidate.anchor.value) || null
       : null;
   if (
-    (candidate.anchor.kind === "order" && !orderKey) ||
+    (candidate.root.kind !== "receipt" &&
+      candidate.anchor.kind === "order" &&
+      !orderKey) ||
     (orderKey &&
       candidate.root.kind === "order" &&
       normalizeOrderKey(candidate.root.value) !== orderKey)

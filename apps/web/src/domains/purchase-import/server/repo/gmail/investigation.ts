@@ -90,7 +90,7 @@ export type InvestigationGmailCandidate = InvestigationGmailOriginal &
   GmailPreview & {
     reversal: boolean;
     senderDomain: string | null;
-    senderMailbox: string | null;
+    claimedSender: string | null;
     reversalOrderKeys?: readonly string[];
   };
 
@@ -296,9 +296,8 @@ async function readCandidate(
   const authenticated =
     !!address &&
     senderAuthentication(normalized.mail.headers, address) === "pass";
-  const authenticatedDomain = authenticated
-    ? distinctSenderDomain(address)
-    : null;
+  const claimedDomain = address ? distinctSenderDomain(address) : null;
+  const authenticatedDomain = authenticated ? claimedDomain : null;
   if (
     connection.userId !== userId &&
     ((anchor.kind === "receipt" && !authenticated) ||
@@ -338,7 +337,8 @@ async function readCandidate(
       anchor,
       checksum: await originalChecksum(normalized),
       reversal,
-      senderMailbox: address ? normalizeMailAddress(address) : null,
+      claimedSender:
+        claimedDomain ?? (address ? normalizeMailAddress(address) : null),
       reversalOrderKeys,
       senderDomain: authenticatedDomain,
     },
@@ -351,7 +351,7 @@ async function readCandidate(
 // Match whole bookkeeping labels and require a price cell. A money amount
 // elsewhere in the message can be private or unrelated to the receipt.
 const BREAKDOWN_LABEL =
-  /^(?:sub ?total|(?:order |grand )?total|(?:sales )?tax(?:es)?|shipping(?: and handling| fees?)?|delivery(?: fees?)?|(?:(?:service|processing|handling) )?fees?|discount|tip|gratuity)$/iu;
+  /^(?:sub ?total|(?:order |grand )?total|(?:(?:estimated|sales) )?tax(?:es)?|shipping(?: (?:and|&) handling| fees?)?|delivery(?: fees?)?|(?:(?:service|processing|handling) )?fees?|discount|tip|gratuity)$/iu;
 const isBreakdownLabel = (line: string) =>
   BREAKDOWN_LABEL.test(
     evidenceKey(line)
