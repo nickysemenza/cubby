@@ -21,8 +21,22 @@ import {
   printedPaymentConflict,
   provenCard,
   readingsGiveCard,
+  rowPrices,
   statesTotal,
 } from "./printed-order";
+
+it.each([
+  ["$10.00 Net: -$8 USD", [1000, -800]],
+  ["Synthetic mug (-$2 USD)", [-200]],
+  ["Blue,USD 99 MUG-101", [9900]],
+  ["USD 10, $8.00, 8 USD", [1000, 800, 800]],
+  ["(USD 2.00)", [-200]],
+] as const)(
+  "reads each price once with its original sign in %s",
+  (text, amounts) => {
+    expect(rowPrices(text, true)).toEqual(amounts);
+  },
+);
 
 const page = (
   payment: string,

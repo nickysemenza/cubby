@@ -555,9 +555,9 @@ export const printedLines = (page: BrowserCommandObservation) =>
     .filter(Boolean);
 
 /** Every amount in the text, in cents. */
-const amountsIn = (text: string, signed = false) =>
-  [...text.matchAll(MONEY)].map((match) => {
-    const [literal, whole, cents, plain, plainCents] = match;
+const amountsIn = (text: string, signed = false, pattern = MONEY) =>
+  [...text.matchAll(pattern)].map((match) => {
+    const [literal, whole, cents, plain, plainCents, suffix, prefix] = match;
     const before = text.slice(0, match.index).trimEnd().at(-1);
     const negative =
       before === "-" ||
@@ -571,7 +571,7 @@ const amountsIn = (text: string, signed = false) =>
       (signed && negative ? -1 : 1) *
       toCents(
         Number(
-          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
+          `${(whole ?? plain ?? suffix ?? prefix)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
         ),
       )
     );
@@ -586,6 +586,13 @@ const MARKED_PRICE = new RegExp(
 const WHOLE_USD =
   /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b(?!\s+\d)|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu;
 
+// Match each price once in the original text so its sign and parentheses
+// stay attached even when both a dollar sign and USD are printed.
+const ROW_PRICE = new RegExp(
+  `${MARKED_PRICE.source}|${WHOLE_USD.source}`,
+  "giu",
+);
+
 // A range identifies neither a single unit price nor a selected size.
 const priceRange =
   /(?:\$|\bUSD\b)\s*\d[\d,.]*\s*-\s*(?:USD|\$)?\s*\d|\d\s*-\s*\d[\d,.]*\s+USD\b/iu;
@@ -594,12 +601,7 @@ const priceRange =
 export function rowPrices(text: string, signed = false) {
   if (priceRange.test(plain(text))) return null;
   if (/\d\s+USD\s+\d[\d,]*(?![\d,.])/iu.test(text)) return null;
-  // Preserve the order and multiplicity of prices, including mixed notation.
-  const marked = text.replace(
-    WHOLE_USD,
-    (_, before, after) => "$" + (before ?? after),
-  );
-  return amountsIn(marked, signed);
+  return amountsIn(text, signed, ROW_PRICE);
 }
 
 const AMOUNT_CELL = new RegExp(
