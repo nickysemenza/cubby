@@ -1,7 +1,16 @@
 import { createContext, useState, type ReactNode } from "react";
 
+import type { Icon } from "~/ui/icon";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { OptionsIcon } from "~/ui/icons/options.gen";
 import { Button } from "~/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
 import {
   Popover,
   PopoverContent,
@@ -106,5 +115,70 @@ export function DisplayMenu({
         </Overlay>
       )}
     </>
+  );
+}
+
+export function DisplayLayout({
+  label,
+  options,
+  selected,
+  onValueChange,
+}: {
+  label: string;
+  options: readonly {
+    value: string;
+    label: string;
+    icon?: Icon;
+    reason?: string | null;
+  }[];
+  selected: string;
+  onValueChange: (value: string) => void;
+}) {
+  const selectedOption = options.find((option) => option.value === selected);
+  const SelectedIcon = selectedOption?.icon;
+  const viewLabel = selectedOption?.label ?? selected;
+  return (
+    <DisplayRow label="Layout">
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-(--input-height) text-sm"
+              aria-label={`${label} view: ${viewLabel}`}
+            />
+          }
+        >
+          {SelectedIcon && <SelectedIcon className="size-3.5" />}
+          {viewLabel}
+          <ChevronDownIcon className="size-3.5" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-52">
+          {options.map((option) => (
+            <DropdownMenuItem
+              key={option.value}
+              aria-label={`${option.label} view`}
+              aria-current={option.value === selected ? "true" : undefined}
+              disabled={Boolean(option.reason)}
+              onClick={() => onValueChange(option.value)}
+            >
+              {option.icon && <option.icon className="size-3.5 shrink-0" />}
+              <span className="flex min-w-0 flex-col">
+                <span>{option.label}</span>
+                {option.reason && (
+                  <span className="max-w-56 text-xs whitespace-normal text-muted-foreground">
+                    {option.reason}
+                  </span>
+                )}
+              </span>
+              {option.value === selected && (
+                <CheckIcon className="ml-auto size-3.5 shrink-0" />
+              )}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </DisplayRow>
   );
 }

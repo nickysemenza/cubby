@@ -243,6 +243,7 @@ export function useDataTableController<TItem extends RowData>({
         required:
           pinned.has(column.id) ||
           column.columnDef.meta?.entityColumnRole === "identity" ||
+          column.columnDef.meta?.entityColumnRole === "gallery" ||
           Boolean(sizing?.[column.id]),
       })),
     };

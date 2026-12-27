@@ -66,6 +66,7 @@ export interface FilterConfig {
 export type EntityColumnRole =
   | "selection"
   | "image"
+  | "gallery"
   | "identity"
   | "fact"
   | "action";

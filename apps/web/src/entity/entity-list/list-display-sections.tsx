@@ -14,7 +14,7 @@ import {
   listFieldPresentation,
   listGroupingMenuKey,
 } from "~/entity/metadata";
-import { DisplayRow } from "~/entity/table/display-menu";
+import { DisplayLayout, DisplayRow } from "~/entity/table/display-menu";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import {
   ATTRIBUTE_SECTION_THRESHOLD,
@@ -25,7 +25,6 @@ import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { CardsIcon } from "~/ui/icons/cards.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
-import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
 import { GridIcon } from "~/ui/icons/grid.gen";
 import { OverlapIcon } from "~/ui/icons/overlap.gen";
@@ -138,7 +137,6 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
         : view === "shelf" && density === "compact"
           ? "compact"
           : listViewId(view);
-  const selectedOption = options.find((option) => option.value === selected);
   const onValueChange = (next: string) => {
     if (next === "contact-sheet") {
       setDensity("contact-sheet");
@@ -166,51 +164,13 @@ function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
         : {}),
     });
   };
-  const SelectedIcon = selectedOption?.icon;
-  const viewLabel = selectedOption?.label ?? selected;
   return (
-    <DisplayRow label="Layout">
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-(--input-height) text-sm"
-              aria-label={`${entities[entity].pluralLabel} view: ${viewLabel}`}
-            />
-          }
-        >
-          {SelectedIcon && <SelectedIcon className="size-3.5" />}
-          {viewLabel}
-          <ChevronDownIcon className="size-3.5" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-52">
-          {options.map((option) => (
-            <DropdownMenuItem
-              key={option.value}
-              aria-label={`${option.label} view`}
-              aria-current={option.value === selected ? "true" : undefined}
-              disabled={Boolean(option.reason)}
-              onClick={() => onValueChange(option.value)}
-            >
-              {option.icon && <option.icon className="size-3.5 shrink-0" />}
-              <span className="flex min-w-0 flex-col">
-                <span>{option.label}</span>
-                {option.reason && (
-                  <span className="max-w-56 text-xs whitespace-normal text-muted-foreground">
-                    {option.reason}
-                  </span>
-                )}
-              </span>
-              {option.value === selected && (
-                <CheckIcon className="ml-auto size-3.5 shrink-0" />
-              )}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </DisplayRow>
+    <DisplayLayout
+      label={entities[entity].pluralLabel}
+      selected={selected}
+      options={options}
+      onValueChange={onValueChange}
+    />
   );
 }
 

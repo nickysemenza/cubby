@@ -2543,7 +2543,7 @@ it("sends an empty revision list for a brand-new group and shows it at once", as
   ).not.toBeInTheDocument();
 });
 
-it("drops a selected item once it is blocked instead of approving every ready item", async () => {
+it("keeps selection while a blocked proposal is ineligible for approval", async () => {
   const picked = shirt("picked", "Picked shirt", FIRST);
   const other = shirt("other", "Other shirt", FIRST);
   presentReview([picked, other]);
@@ -2565,7 +2565,7 @@ it("drops a selected item once it is blocked instead of approving every ready it
   presentReview([{ ...picked, updatedAt: THIRD }, other]);
   expect(
     await screen.findByRole("checkbox", { name: /Select Picked shirt/ }),
-  ).not.toBeChecked();
+  ).toBeChecked();
   await userEvent.click(
     screen.getByRole("button", { name: "Clear selection" }),
   );
@@ -3036,4 +3036,258 @@ it("sends the merge dialog's extra-views answer and refuses copies of a staged m
     within(dialog).getByRole("button", { name: "Confirm merge" }),
   );
   await waitFor(() => expect(saves).toEqual([[{ from, into }]]));
+});
+
+async function choosePhotoLayout(current: string, next: string) {
+  const trigger = await screen.findByRole("button", { name: "Display" });
+  if (trigger.getAttribute("aria-expanded") !== "true")
+    await userEvent.click(trigger);
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: `Photo review view: ${current}`,
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: `${next} view` }),
+  );
+  if (trigger.getAttribute("aria-expanded") === "true")
+    await userEvent.keyboard("{Escape}");
+}
+
+it("switches through Display Layout and edits selected proposals without approving them", async () => {
+  const label = imageShortcode.parse("IMG-4K7N");
+  const primary = imageShortcode.parse("IMG-4K7M");
+  const held = shirt("held", "Label check shirt", FIRST, {
+    blockedReason: "Check the label",
+    images: [
+      { id: label, purpose: "label" },
+      { id: primary, purpose: "item" },
+    ],
+  });
+  const ready = shirt("ready", "Ready shirt", FIRST);
+  const other = shirt("other", "Other shirt", FIRST);
+  let proposals = [held, ready, other];
+  presentReview(proposals);
+  const writes = answerWrites((operation, input) => {
+    expect(operation).toBe("photoImport.saveGroups");
+    const groups = (input as { groups: PhotoGroupProposalGroup[] }).groups;
+    proposals = proposals.map((proposal) => {
+      const next = groups.find((group) => group.groupKey === proposal.groupKey);
+      return next?.product.kind === "create"
+        ? { ...proposal, product: next.product, updatedAt: SECOND }
+        : proposal;
+    });
+    return reviewResult(proposals);
+  });
+  await page.viewport(1440, 900);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await choosePhotoLayout("Cards", "List");
+  const pane = await screen.findByRole("region", {
+    name: "Photo review table",
+  });
+  const primaryPhoto = within(pane).getAllByRole("button", {
+    name: "Open primary photo",
+  })[0]!;
+  const more = within(pane).getByRole("button", {
+    name: "Open additional photo",
+  });
+  expect(primaryPhoto.querySelector("img")?.getAttribute("src")).toContain(
+    primary,
+  );
+  expect(more.querySelector("img")?.getAttribute("src")).toContain(label);
+  expect(primaryPhoto.closest("tr")?.getBoundingClientRect().height).toBe(112);
+  expect(within(pane).getByText("Needs attention")).toBeVisible();
+  expect(within(pane).getByText("Ready to approve")).toBeVisible();
+
+  await userEvent.click(
+    within(pane).getByRole("checkbox", {
+      name: /Select row .*Label check shirt/,
+    }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Approve 0 selected items" }),
+  ).toBeDisabled();
+  await userEvent.click(
+    within(pane).getByRole("checkbox", { name: /Select row .*Ready shirt/ }),
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Bulk edit" }));
+  const edit = await screen.findByRole("dialog", {
+    name: /Bulk edit 2 proposals/i,
+  });
+  await userEvent.type(
+    within(edit).getByRole("textbox", { name: "Size" }),
+    "XL",
+  );
+  await userEvent.click(within(edit).getByRole("button", { name: "Update" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]?.input).toMatchObject({
+    groups: [
+      { groupKey: "held", product: { create: { size: "XL" } } },
+      { groupKey: "ready", product: { create: { size: "XL" } } },
+    ],
+    expectedRevisions: [
+      { groupKey: "held", updatedAt: FIRST },
+      { groupKey: "ready", updatedAt: FIRST },
+    ],
+  });
+  await waitFor(() => expect(edit).not.toBeInTheDocument());
+  await choosePhotoLayout("List", "Cards");
+  expect(
+    screen.getByRole("checkbox", { name: /Select Ready shirt/ }),
+  ).toBeChecked();
+  expect(
+    screen.getByRole("checkbox", { name: /Select Label check shirt/ }),
+  ).toBeChecked();
+});
+
+it("opens the shared bulk destination editor at phone width", async () => {
+  const current = locationShortcode.parse("LOC-4K7M");
+  const target = locationShortcode.parse("LOC-4K7N");
+  const draft = shirt("receive", "Fixture garment", FIRST, {
+    inventory: {
+      locationId: current,
+      locationName: "Fixture closet",
+      quantity: 2,
+      mode: "create",
+    },
+  });
+  presentReview([draft]);
+  const saves: PhotoGroupProposalGroup[] = [];
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation.startsWith("location."))
+      return {
+        ok: true,
+        data: {
+          data: [
+            mock(locationPickerItemOut, {
+              overrides: {
+                id: target,
+                name: "Fixture dresser",
+                ancestors: [],
+                coverImage: null,
+              },
+            }),
+          ],
+          count: 1,
+        },
+      };
+    if (operation !== "photoImport.saveGroups")
+      return { ok: true, data: { groups: [] } };
+    const request = photoImportContract.ops.saveGroups.input.parse(input);
+    saves.push(...request.groups);
+    const inventory = request.groups[0]?.inventory;
+    if (!inventory) throw new Error("Expected a proposal destination");
+    return reviewResult([
+      {
+        ...draft,
+        inventory: { ...inventory, locationName: "Fixture dresser" },
+        updatedAt: SECOND,
+      },
+    ]);
+  });
+  await page.viewport(375, 812);
+  const previousTheme = document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme = "dark";
+  try {
+    render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+    await choosePhotoLayout("Cards", "List");
+    const pane = await screen.findByRole("region", {
+      name: "Photo review table",
+    });
+    const row = within(pane)
+      .getByRole("button", { name: "Fixture garment" })
+      .closest("tr");
+    expect(row?.getBoundingClientRect().height).toBe(112);
+    expect(pane.scrollWidth).toBeGreaterThan(pane.clientWidth);
+    await userEvent.click(
+      within(pane).getByRole("checkbox", {
+        name: /Select row .*Fixture garment/,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Receive into" }));
+    const editor = await screen.findByRole("dialog", {
+      name: /Bulk edit 1 proposal/i,
+    });
+    const location = within(editor).getByRole("combobox", {
+      name: /location/i,
+    });
+    await userEvent.click(location);
+    await userEvent.click(
+      await screen.findByRole("option", { name: /Fixture dresser/i }),
+    );
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Update" }),
+    );
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]?.inventory).toMatchObject({
+      locationId: target,
+      quantity: 2,
+      mode: "create",
+    });
+    expect(
+      await within(pane).findByText("Fixture dresser"),
+    ).toBeInTheDocument();
+  } finally {
+    if (previousTheme === undefined)
+      delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = previousTheme;
+  }
+});
+
+it("keeps 232 proposals in one selectable table and stops after a later approval conflict", async () => {
+  let proposals = Array.from({ length: 232 }, (_, index) =>
+    shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
+  );
+  presentReview(proposals);
+  const writes = answerWrites((_operation, input) => {
+    const keys = (input as { groupKeys: string[] }).groupKeys;
+    if (keys[0] === "shirt-200") {
+      throw new Error("Photo group review changed; reload before approving");
+    }
+    proposals = proposals.map((row) =>
+      keys.includes(row.groupKey) ? { ...row, state: "committed" } : row,
+    );
+    return reviewResult(
+      proposals,
+      keys.map((groupKey) => ({ groupKey, outcome: "committed" })),
+    );
+  });
+  await page.viewport(1440, 900);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await choosePhotoLayout("Cards", "List");
+  const pane = await screen.findByRole("region", {
+    name: "Photo review table",
+  });
+  expect(within(pane).getAllByRole("checkbox").length).toBeLessThan(232);
+  expect(
+    screen.queryByRole("navigation", { name: /pagination/i }),
+  ).not.toBeInTheDocument();
+  pane.scrollTop = pane.scrollHeight;
+  await waitFor(() =>
+    expect(
+      within(pane).getByRole("button", { name: "Fixture shirt 232" }),
+    ).toBeVisible(),
+  );
+  pane.scrollTop = 0;
+  await userEvent.click(
+    within(pane).getByRole("checkbox", { name: "Select all" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Approve 232 selected items" }),
+  );
+  await screen.findByText("Saved review changed elsewhere");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.input).toMatchObject({
+    groupKeys: Array.from({ length: 200 }, (_, index) => `shirt-${index}`),
+  });
+  expect(writes[1]?.input).toMatchObject({
+    groupKeys: Array.from({ length: 32 }, (_, index) => `shirt-${index + 200}`),
+  });
+  expect(
+    await screen.findByRole("button", { name: "Approve 32 selected items" }),
+  ).toBeVisible();
+  expect(proposals.filter((row) => row.state === "committed")).toHaveLength(
+    200,
+  );
 });

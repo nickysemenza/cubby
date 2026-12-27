@@ -15,6 +15,10 @@ import type { CubbyRow as Row } from "./table-features";
 
 interface UseBulkActionsOptions<TData extends RowData> {
   config: BulkActionsConfig<TData>;
+  selection?: {
+    rowSelection: RowSelectionState;
+    onRowSelectionChange: OnChangeFn<RowSelectionState>;
+  };
 }
 
 const supportsSelectionCount = <TData extends RowData>(
@@ -41,9 +45,13 @@ export interface UseBulkActionsReturn<TData extends RowData> {
 
 export function useBulkActions<TData extends RowData>({
   config,
+  selection,
 }: UseBulkActionsOptions<TData>): UseBulkActionsReturn<TData> {
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const [localSelection, setLocalSelection] = useState<RowSelectionState>({});
+  const rowSelection = selection?.rowSelection ?? localSelection;
+  const setRowSelection = selection?.onRowSelectionChange ?? setLocalSelection;
   const selectionRef = useRef(rowSelection);
+  selectionRef.current = rowSelection;
   const [isExecuting, setIsExecuting] = useState(false);
   const [currentAction, setCurrentAction] = useState<BulkAction<TData> | null>(
     null,
@@ -61,7 +69,7 @@ export function useBulkActions<TData extends RowData>({
       selectionRef.current = next;
       setRowSelection(next);
     },
-    [],
+    [setRowSelection],
   );
 
   const getAvailableActions = useCallback(

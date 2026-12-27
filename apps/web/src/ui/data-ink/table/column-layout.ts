@@ -14,6 +14,7 @@ import {
   type SetStateAction,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
 } from "react";
@@ -350,6 +351,40 @@ export function useColumnLayoutDndProps(targetNoun: string) {
       }),
     },
   };
+}
+
+/** In page lists the pinned identity starts after the photo columns. */
+export function usePhotoGalleryPinning<TItem extends RowData>(
+  table: CubbyTable<TItem>,
+  embedded: boolean,
+) {
+  const leaves = table.getAllLeafColumns();
+  const primaryId = leaves.find(
+    (column) => column.columnDef.meta?.entityColumnRole === "image",
+  )?.id;
+  const galleryId = leaves.find(
+    (column) => column.columnDef.meta?.entityColumnRole === "gallery",
+  )?.id;
+
+  const appliedGallery = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const next = embedded ? undefined : galleryId;
+    const previous = appliedGallery.current;
+    if (previous === next) return;
+    appliedGallery.current = next;
+    // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column pinning changes.
+    table.setColumnPinning((current) => {
+      const start = (current.start ?? []).filter((id) => id !== previous);
+      const primaryIndex = primaryId ? start.indexOf(primaryId) : -1;
+      return {
+        ...current,
+        start:
+          next && primaryIndex >= 0 && !start.includes(next)
+            ? start.toSpliced(primaryIndex + 1, 0, next)
+            : start,
+      };
+    });
+  }, [embedded, galleryId, primaryId, table]);
 }
 
 /**

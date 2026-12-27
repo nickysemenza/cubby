@@ -1,3 +1,4 @@
+import { listPresentationLabel } from "@cubby/schemas/entity-definitions/definition-constants";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   ImageShortcode,
@@ -16,6 +17,7 @@ import type {
   PhotoGroupRevisions,
   PhotoFieldCrossCheck,
   PhotoRunImage,
+  PhotoRunReview,
   ReviewPhotoGroupsAction,
   ReviewPhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
@@ -72,6 +74,11 @@ import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { CategoryLabel } from "~/entity/presentation/category-label";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import {
+  DisplayLayout,
+  DisplayMenu,
+  ListDisplaySectionsContext,
+} from "~/entity/table/display-menu";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -80,7 +87,9 @@ import { Facts } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { GridIcon } from "~/ui/icons/grid.gen";
 import { MergeIcon } from "~/ui/icons/merge.gen";
+import { TableIcon } from "~/ui/icons/table.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -155,6 +164,13 @@ import {
   PhotoReviewShelf,
   representativePhoto,
 } from "./photo-review-shelf";
+import { PhotoReviewTable } from "./photo-review-table";
+import {
+  editPhotoTableGroup,
+  PHOTO_REVIEW_BATCH_SIZE,
+  PartialPhotoSave,
+  type PhotoTableEdit,
+} from "./photo-review-table-edit";
 import { loadPhotoRunCandidateChunks } from "./photo-run-candidates";
 import { PhotoTable, PhotoThumb, photoTile } from "./photo-run-photos";
 
@@ -3909,6 +3925,8 @@ function PhotoRunDestination({
 
 function photoDecisionStatus(
   action: ReturnType<typeof useReviewAction>,
+  layout: PhotoLayout,
+  activeKey: string | null,
 ): string {
   const saving = action.variables?.action === "save";
   if (action.isPending)
@@ -3919,7 +3937,9 @@ function photoDecisionStatus(
     return saving
       ? "Proposal saved · records change only on approval"
       : "Decision applied";
-  return "Proposal edits save when you leave a field. Approve to apply them.";
+  return layout === "table" && activeKey === null
+    ? "Edits save to proposals. Approve to apply them."
+    : "Proposal edits save when you leave a field. Approve to apply them.";
 }
 
 /** A regroup dialog keeps the drafts it opened on, not what later refreshes bring. */
@@ -3999,6 +4019,105 @@ function StaleReviewNotice({
   );
 }
 
+type PhotoLayout = "shelf" | "table";
+const photoLayoutChoices = [
+  {
+    value: "shelf",
+    label: listPresentationLabel("shelf") ?? "Cards",
+    icon: GridIcon,
+  },
+  {
+    value: "table",
+    label: listPresentationLabel("table") ?? "List",
+    icon: TableIcon,
+  },
+];
+
+function PhotoReviewLayoutControl({
+  layout,
+  onLayoutChange,
+}: {
+  layout: PhotoLayout;
+  onLayoutChange: (layout: PhotoLayout) => void;
+}) {
+  return (
+    <DisplayLayout
+      label="Photo review"
+      options={photoLayoutChoices}
+      selected={layout}
+      onValueChange={(value) => {
+        if (value === "shelf" || value === "table") onLayoutChange(value);
+      }}
+    />
+  );
+}
+
+function PhotoReviewListControls({
+  scope,
+  layout,
+  active,
+  layoutControl,
+}: {
+  scope: ReturnType<typeof usePhotoReviewScope>;
+  layout: PhotoLayout;
+  active: boolean;
+  layoutControl: ReactNode;
+}) {
+  const displayHere =
+    scope.admitted.length > 0 &&
+    !active &&
+    (layout === "shelf" || !scope.visible.length);
+  return (
+    <Row justify="between" align="center" gap="sm" wrap>
+      <PhotoReviewScopeControls review={scope} />
+      {displayHere ? (
+        <DisplayMenu customized={layout === "table"}>
+          {layoutControl}
+        </DisplayMenu>
+      ) : null}
+    </Row>
+  );
+}
+
+function PhotoReviewBrowse({
+  scope,
+  layout,
+  layoutControl,
+  activeGroupKey,
+  ...tableProps
+}: Omit<Parameters<typeof PhotoReviewTable>[0], "proposals"> & {
+  scope: ReturnType<typeof usePhotoReviewScope>;
+  layout: PhotoLayout;
+  layoutControl: ReactNode;
+  activeGroupKey: string | null;
+}) {
+  if (layout === "table")
+    return scope.visible.length ? (
+      <ListDisplaySectionsContext value={layoutControl}>
+        <PhotoReviewTable {...tableProps} proposals={scope.visible} />
+      </ListDisplaySectionsContext>
+    ) : null;
+  return (
+    <PhotoReviewShelf
+      exceptions={scope.visibleExceptions}
+      ready={scope.visibleReady}
+      settled={scope.visibleSettled}
+      imagesById={tableProps.imagesById}
+      runStatus={tableProps.runStatus}
+      selected={tableProps.selected}
+      activeGroupKey={activeGroupKey}
+      busy={tableProps.busy}
+      onOpen={tableProps.onOpen}
+      onToggleSelect={(key, checked) => {
+        const current = [...tableProps.selected];
+        tableProps.onSelect(
+          checked ? [...current, key] : current.filter((item) => item !== key),
+        );
+      }}
+    />
+  );
+}
+
 export function PhotoGroupReview({
   runId,
   query,
@@ -4028,9 +4147,7 @@ export function PhotoGroupReview({
   const {
     admitted,
     visible: visibleProposals,
-    visibleExceptions,
     visibleReady,
-    visibleSettled,
     selectable,
   } = reviewView;
   const draft = useSyncExternalStore(
@@ -4039,10 +4156,16 @@ export function PhotoGroupReview({
     session.getSnapshot,
   );
   useEffect(
-    () => session.retainSelection(selectable.map((item) => item.groupKey)),
-    [session, selectable, draft.selected],
+    () =>
+      session.retainSelection(
+        visibleProposals
+          .filter((item) => item.state === "proposed")
+          .map((item) => item.groupKey),
+      ),
+    [session, visibleProposals, draft.selected],
   );
   const queryClient = useQueryClient();
+  const [layout, setLayout] = useState<PhotoLayout>("shelf");
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const lastOpenedRef = useRef<string | null>(null);
   const regroup = useHeldRegroup(proposals ?? NO_PROPOSALS, draft.ownSaves);
@@ -4150,6 +4273,66 @@ export function PhotoGroupReview({
   const save: Save = (build, onSaved) =>
     saveAgainst(proposals ?? NO_PROPOSALS, build, onSaved);
 
+  const saveTable = async (
+    seen: readonly PhotoGroupProposal[],
+    edit: PhotoTableEdit,
+  ) => {
+    await session.flushSaves();
+    const current = queryClient.getQueryData<PhotoRunReview>(
+      photoImport.review.queryKey({ runId }),
+    );
+    const latest = new Map(
+      current?.review.proposals.map((entry) => [entry.groupKey, entry]),
+    );
+    const currentImages = new Map(
+      current?.images.map((image) => [image.id, image]),
+    );
+    for (const entry of seen) {
+      const saved = latest.get(entry.groupKey);
+      if (
+        !saved ||
+        saved.state !== "proposed" ||
+        saved.updatedAt !== entry.updatedAt
+      )
+        throw new Error(
+          "A selected proposal changed. Review the latest values and reopen the editor.",
+        );
+      if (isStaleGroup(saved, currentImages, current?.review.runStatus ?? ""))
+        throw new Error(
+          "Photos changed. Open the item review before editing this proposal.",
+        );
+    }
+    const keys = new Set(seen.map(({ groupKey }) => groupKey));
+    if (
+      [...session.getSnapshot().drafts.values()].some(({ groupKey }) =>
+        keys.has(groupKey),
+      )
+    )
+      throw new Error(
+        "Save or clear the unfinished item edits before editing these proposals.",
+      );
+    const inputs = seen.map((entry) => editPhotoTableGroup(entry, edit));
+    let saved = 0;
+    await session.save(async () => {
+      for (
+        let offset = 0;
+        offset < inputs.length;
+        offset += PHOTO_REVIEW_BATCH_SIZE
+      ) {
+        const batch = inputs.slice(offset, offset + PHOTO_REVIEW_BATCH_SIZE);
+        if (!(await saveAgainst(seen, () => groupEdit(...batch)))) {
+          if (saved > 0)
+            session.settleSelection(
+              inputs.slice(0, saved).map(({ groupKey }) => groupKey),
+              [],
+            );
+          throw new PartialPhotoSave(saved, inputs.length);
+        }
+        saved += batch.length;
+      }
+    });
+  };
+
   const confirmRegroup = async (mergeStockMode?: MergeStockMode) => {
     const current = regroup.action;
     if (!current) return;
@@ -4181,61 +4364,76 @@ export function PhotoGroupReview({
   };
 
   const approve = (groupKeys: string[]) =>
-    session.approve(groupKeys, async () => {
-      // What the reviewer saw when they clicked. The saves awaited below can
-      // also bring in other people's changes, which this approval must not cover.
-      const reviewed = (proposals ?? NO_PROPOSALS).filter((proposal) =>
-        groupKeys.includes(proposal.groupKey),
-      );
-      try {
-        // Blur joins the focused input to the session's save barrier.
-        if (document.activeElement instanceof HTMLElement)
-          document.activeElement.blur();
-        await session.flushSaves();
-        await Promise.resolve();
-        const unsaved = [...session.getSnapshot().drafts].find(([, field]) =>
-          groupKeys.includes(field.groupKey),
-        );
-        if (unsaved) {
-          // Approval's finally re-enables the field before focus can land.
-          requestAnimationFrame(() =>
-            document.getElementById(unsaved[0])?.focus(),
+    groupKeys.length === 0
+      ? Promise.resolve()
+      : session.approve(groupKeys, async () => {
+          // What the reviewer saw when they clicked. The saves awaited below can
+          // also bring in other people's changes, which this approval must not cover.
+          const reviewed = (proposals ?? NO_PROPOSALS).filter((proposal) =>
+            groupKeys.includes(proposal.groupKey),
           );
-          throw new Error(
-            "Save or correct the edited field before applying this group",
-          );
-        }
-        const { ownSaves } = session.getSnapshot();
-        const expectedRevisions = reviewed.map((proposal) => ({
-          groupKey: proposal.groupKey,
-          updatedAt: followOwnSaves(ownSaves, proposal),
-        }));
-        if (expectedRevisions.length !== groupKeys.length)
-          throw new Error(
-            "Photo group review changed; reload before approving",
-          );
-        const result = await action.mutateAsync({
-          action: "approve",
-          groupKeys,
-          expectedRevisions,
+          try {
+            // Blur joins the focused input to the session's save barrier.
+            if (document.activeElement instanceof HTMLElement)
+              document.activeElement.blur();
+            await session.flushSaves();
+            await Promise.resolve();
+            const unsaved = [...session.getSnapshot().drafts].find(
+              ([, field]) => groupKeys.includes(field.groupKey),
+            );
+            if (unsaved) {
+              // Approval's finally re-enables the field before focus can land.
+              requestAnimationFrame(() =>
+                document.getElementById(unsaved[0])?.focus(),
+              );
+              throw new Error(
+                "Save or correct the edited field before applying this group",
+              );
+            }
+            const { ownSaves } = session.getSnapshot();
+            const expectedRevisions = reviewed.map((proposal) => ({
+              groupKey: proposal.groupKey,
+              updatedAt: followOwnSaves(ownSaves, proposal),
+            }));
+            if (expectedRevisions.length !== groupKeys.length)
+              throw new Error(
+                "Photo group review changed; reload before approving",
+              );
+            const multipleBatches = groupKeys.length > PHOTO_REVIEW_BATCH_SIZE;
+            if (multipleBatches)
+              session.select(
+                new Set([...session.getSnapshot().selected, ...groupKeys]),
+              );
+            for (
+              let offset = 0;
+              offset < expectedRevisions.length;
+              offset += PHOTO_REVIEW_BATCH_SIZE
+            ) {
+              const batch = expectedRevisions.slice(
+                offset,
+                offset + PHOTO_REVIEW_BATCH_SIZE,
+              );
+              const keys = batch.map(({ groupKey }) => groupKey);
+              const result = await action.mutateAsync({
+                action: "approve",
+                groupKeys: keys,
+                expectedRevisions: batch,
+              });
+              const failed = result.results.filter(
+                (item) =>
+                  item.outcome === "failed" || item.outcome === "conflict",
+              );
+              session.settleSelection(
+                keys,
+                failed.map((item) => item.groupKey),
+              );
+              if (failed.length && multipleBatches) break;
+            }
+          } catch (error) {
+            offerReloadIfStale(error, groupKeys);
+            showErrorToast(error);
+          }
         });
-        session.settleSelection(
-          groupKeys,
-          result.results
-            .filter(
-              (item) =>
-                item.outcome === "failed" &&
-                !result.proposals.some(
-                  (row) => row.groupKey === item.groupKey && row.blockedReason,
-                ),
-            )
-            .map((item) => item.groupKey),
-        );
-      } catch (error) {
-        offerReloadIfStale(error, groupKeys);
-        showErrorToast(error);
-      }
-    });
 
   if (query.isLoading && !query.data)
     return <LoadingLine label="Loading proposed groups…" />;
@@ -4285,8 +4483,12 @@ export function PhotoGroupReview({
       productsById.set(proposal.committedProduct.id, proposal);
   }
   const resultProducts = [...productsById.values()];
-  const selectedBatch = selectable.filter((proposal) =>
+  const visibleSelected = visibleProposals.filter((proposal) =>
     draft.selected.has(proposal.groupKey),
+  );
+  const selectableKeys = new Set(selectable.map(({ groupKey }) => groupKey));
+  const selectedBatch = visibleSelected.filter(({ groupKey }) =>
+    selectableKeys.has(groupKey),
   );
   const selecting = draft.selected.size > 0 || draft.selectionEmptied;
   const applyingBatch = selecting ? selectedBatch : visibleReady;
@@ -4305,6 +4507,9 @@ export function PhotoGroupReview({
     defaultsCommand.isPending ||
     draft.saves.size > 0 ||
     draft.approving !== null;
+  const layoutControl = (
+    <PhotoReviewLayoutControl layout={layout} onLayoutChange={setLayout} />
+  );
   // Result links wait through approval's passive detail-cache eviction.
   const approving = draft.approving !== null;
 
@@ -4382,7 +4587,12 @@ export function PhotoGroupReview({
               title="Photo review"
               caption={`${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`}
             >
-              <PhotoReviewScopeControls review={reviewView} />
+              <PhotoReviewListControls
+                scope={reviewView}
+                layout={layout}
+                active={activeKey !== null}
+                layoutControl={layoutControl}
+              />
               {proposed.length > 0 ? (
                 <PhotoRunDestination
                   defaults={query.data.defaults}
@@ -4400,7 +4610,7 @@ export function PhotoGroupReview({
                 />
               ) : null}
               <output className="text-xs text-muted-foreground">
-                {photoDecisionStatus(action)}
+                {photoDecisionStatus(action, layout, activeKey)}
               </output>
               {staleConflict ? (
                 <StaleReviewNotice
@@ -4434,23 +4644,20 @@ export function PhotoGroupReview({
             {admitted.length > 0 ? (
               <div className="min-w-0 space-y-4">
                 <div hidden={activeKey !== null}>
-                  <PhotoReviewShelf
-                    exceptions={visibleExceptions}
-                    ready={visibleReady}
-                    settled={visibleSettled}
+                  <PhotoReviewBrowse
+                    scope={reviewView}
+                    layout={layout}
+                    layoutControl={layoutControl}
+                    activeGroupKey={lastOpenedRef.current}
                     imagesById={imagesById}
                     runStatus={review.runStatus}
-                    selected={draft.selected}
-                    activeGroupKey={lastOpenedRef.current}
+                    runLocationId={query.data.defaults?.locationId}
+                    ownerName={ownerName}
                     busy={busy}
+                    selected={draft.selected}
                     onOpen={openGroup}
-                    onToggleSelect={(groupKey, checked) =>
-                      session.select(
-                        checked
-                          ? [...draft.selected, groupKey]
-                          : [...draft.selected].filter((k) => k !== groupKey),
-                      )
-                    }
+                    onSelect={(keys) => session.select(keys)}
+                    save={saveTable}
                   />
                 </div>
                 {activeKey !== null ? (
@@ -4536,7 +4743,8 @@ export function PhotoGroupReview({
               <PhotoReviewActionBar
                 readyCount={reviewView.ready.length}
                 heldCount={reviewView.attentionCount}
-                selectedCount={selectedBatch.length}
+                selectedCount={visibleSelected.length}
+                table={layout === "table"}
                 selecting={selecting}
                 applyingBatch={applyingBatch}
                 selectableReadyCount={visibleReady.length}
