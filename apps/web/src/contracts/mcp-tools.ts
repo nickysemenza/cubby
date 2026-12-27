@@ -20,6 +20,7 @@ import {
   photoGroupProposal,
   photoGroupProposalList,
   proposePhotoGroupsOutput,
+  reviewPhotoGroupsOutput,
   type PhotoGroupProposalList,
 } from "@cubby/schemas/photo-import-run";
 import { photoRunDefaults } from "@cubby/schemas/photo-run-input";
@@ -347,7 +348,19 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
 } as const;
 
+// Review writes return receipts. Full drafts remain available by key through proposals.
+const reviewReceipt = reviewPhotoGroupsOutput.omit({
+  proposals: true,
+  unassignedImageIds: true,
+});
+const reviewWrite = {
+  output: reviewReceipt,
+  project: (out: z.output<typeof reviewPhotoGroupsOutput>) =>
+    reviewReceipt.parse(out),
+};
+
 const photoProposalSummary = z.object({
+  nextCursor: photoGroupProposalList.shape.nextCursor,
   runId: photoGroupProposalList.shape.runId,
   runStatus: photoGroupProposalList.shape.runStatus,
   proposalCount: z.number(),
@@ -367,6 +380,7 @@ const photoProposalSummary = z.object({
 const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
   runId: list.runId,
   runStatus: list.runStatus,
+  nextCursor: list.nextCursor,
   proposalCount: list.proposals.length,
   unassignedImageCount: list.unassignedImageIds.length,
   conflictedGroupCount: list.proposals.filter((p) => p.conflict?.length).length,
@@ -518,6 +532,14 @@ export const MCP_ACTION_OVERRIDES = {
                 .filter((key) => !out.frozenGroupKeys.includes(key)),
             },
     },
+  ),
+  "photoImport.approveGroups": mcpActionOverride(
+    photoImportContract.ops.approveGroups,
+    reviewWrite,
+  ),
+  "photoImport.saveGroups": mcpActionOverride(
+    photoImportContract.ops.saveGroups,
+    reviewWrite,
   ),
   "photoImport.proposals": mcpActionOverride(
     photoImportContract.ops.proposals,

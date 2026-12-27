@@ -39,7 +39,6 @@ import {
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
 import { runStatus } from "@cubby/schemas/purchase-import";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
  * groups for a run, a household member edits and approves them on the run
@@ -150,6 +149,8 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import { photoReviewFailure } from "../photo-review-failure";
 
 function normalizeReview(review: PhotoGroupReview | null | undefined) {
   if (!review) return undefined;
@@ -3005,14 +3006,20 @@ async function approveRow(
 
     return { groupKey: row.groupKey, outcome: result.outcome };
   } catch (error) {
-    const message = getErrorMessage(error).slice(0, 2_000);
-    if (message === "Import operation is already in progress")
+    if (
+      error instanceof Error &&
+      error.message === "Import operation is already in progress"
+    )
       return {
         groupKey: row.groupKey,
         outcome: "deferred",
-        error: message,
+        error: error.message,
         expectedRevision: row.updatedAt.toISOString(),
       };
+    const message = photoReviewFailure(
+      error,
+      "photoImport.approveGroups",
+    ).slice(0, 2_000);
     return (
       (await recordApprovalIssue(db, row, { lastError: message })) ?? {
         groupKey: row.groupKey,

@@ -21,14 +21,17 @@ proposing groups, and preserve explicit per-item exceptions.
 ## Review drafts
 
 In the member's Claude or Codex session, read `run_read.proposals` with
-`resultDetail: "full"`. Show related photos together and ask once per decision.
+`resultDetail: "full"` and `groupKeys`, or use `limit: 5` and follow `nextCursor` as `cursor` until null. Show related photos together and ask once per decision.
 Use `run.save_groups` for requested edits, including member-reviewed drafts.
 Send complete affected groups together with `expectedRevisions` (each existing
 group saved or removed needs `groupKey` and `updatedAt`). Preserve other edits.
 On conflict or lost reply, reread first. Resolve only answered concerns after
 saving. Preview stock changes and get explicit approval before calling
 `run.approve_groups` with reviewed `groupKeys` and current `expectedRevisions`.
-Omitting keys targets all groups.
+Omitting keys targets all groups. Check each outcome. Send only `deferred`
+keys in the next request with the original revisions. Run one approval request
+at a time. Stop if no group progresses. A `saveConflicts` response means the
+whole edit was rejected. Read those groups again and preserve concurrent edits.
 
 ## Read the run
 

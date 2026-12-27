@@ -4,11 +4,9 @@ import type {
   PhotoGroupProposal,
   PhotoGroupProposalList,
 } from "@cubby/schemas/photo-import-run";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { and, desc, DrizzleQueryError, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { findErrorCause } from "~/lib/error-diagnostics";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
@@ -22,8 +20,6 @@ import {
   purchase,
 } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { databaseFailureClass } from "~/server/errors/db-errors";
-import { reportServerError } from "~/server/errors/report-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
@@ -33,6 +29,7 @@ import {
   type ProductVariantComparator,
   type VisualProductMatchLookup,
 } from "./photo-product-candidates";
+import { photoReviewFailure } from "./photo-review-failure";
 import { photoProductVetoCte } from "./run/converge-open-proposals";
 import { listPhotoGroupProposals } from "./run/proposals";
 
@@ -127,20 +124,6 @@ export async function loadRejectedPhotoProductCandidates(
   return [...rejected.values()];
 }
 
-const isQueryError = (value: unknown): value is DrizzleQueryError =>
-  value instanceof DrizzleQueryError;
-
-/**
- * A failed group is returned, not thrown, so it is reported here. A database
- * failure's message holds its SQL and parameters, which stay in the report.
- */
-function candidateFailure<TError>(error: TError): string {
-  reportServerError(error, { operation: "photoImport.candidates" });
-  return findErrorCause(error, isQueryError) || databaseFailureClass(error)
-    ? "Cubby couldn't compare this group with existing Products."
-    : getErrorMessage(error);
-}
-
 /** Requested groups start together; callers partition invocations without limiting total decisions. */
 export async function photoRunCandidates(
   db: Database,
@@ -160,7 +143,7 @@ export async function photoRunCandidates(
   try {
     rejections = await loadRunRejections(db, review.runId);
   } catch (error) {
-    const message = candidateFailure(error);
+    const message = photoReviewFailure(error, "photoImport.candidates");
     return {
       groups: proposals.map((proposal) => ({
         groupKey: proposal.groupKey,
@@ -223,7 +206,7 @@ export async function photoRunCandidates(
       return {
         groupKey: proposal.groupKey,
         status: "failed" as const,
-        error: candidateFailure(error),
+        error: photoReviewFailure(error, "photoImport.candidates"),
         candidates: [],
         rejectedCandidates,
         selectedComparison: null,

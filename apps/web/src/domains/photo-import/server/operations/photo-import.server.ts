@@ -48,6 +48,7 @@ import {
   chooseExistingProductForPhotoGroup,
   discardPhotoGroupProposal,
   listPhotoGroupProposals,
+  PhotoGroupSaveConflictError,
   readPhotoRunReview,
   proposePhotoGroups,
   updatePhotoGroupProductDraft,
@@ -305,17 +306,28 @@ export const photoImportHandlers = implementOperationDomain(
         context.actorContext,
         input.runId,
       );
-      const saved = await proposePhotoGroups(
-        context.db,
-        buildCrudServices,
-        input,
-        "member",
-        undefined,
-        context.actorContext,
-        input.expectedRevisions,
-        input.extraViewMerges,
-      );
-      return { ...saved, results: [] };
+      try {
+        const saved = await proposePhotoGroups(
+          context.db,
+          buildCrudServices,
+          input,
+          "member",
+          undefined,
+          context.actorContext,
+          input.expectedRevisions,
+          input.extraViewMerges,
+        );
+        return { ...saved, results: [] };
+      } catch (error) {
+        if (!(error instanceof PhotoGroupSaveConflictError)) throw error;
+        const review = await listPhotoGroupProposals(context.db, input.runId);
+        return {
+          ...review,
+          results: [],
+          frozenGroupKeys: [],
+          saveConflicts: error.conflicts,
+        };
+      }
     },
     stage: (context, input) => stagePhotoImport(context.db, input),
     commit: (context, input) =>
@@ -554,7 +566,7 @@ export const photoImportHandlers = implementOperationDomain(
       };
     },
     proposals: (context, input) =>
-      listPhotoGroupProposals(context.db, input.runId),
+      listPhotoGroupProposals(context.db, input.runId, input),
     // A run-bound coordinator's envelope carries its signed dispatch
     // generation (`tool-registration` drops any unsigned value); any other
     // MCP caller is an external Claude/Codex session.

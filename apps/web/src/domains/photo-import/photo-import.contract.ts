@@ -536,7 +536,7 @@ export const photoImportContract = defineContract(
     }),
     approveGroups: mutation({
       description:
-        "Approve proposed groups (all when groupKeys is omitted), committing each as commit_group would; expectedRevisions refuses groups changed since review. Only on the member's instruction.",
+        "Approve reviewed groups only on the member’s instruction. Omitting groupKeys targets all proposed groups. Each request attempts up to eight writes. Send deferred groupKeys in the next request with their original expectedRevisions. Read current proposals after conflicts or an interrupted reply.",
       command: { label: "Approve photo groups", confirmation: null },
       input: z.object({
         runId: runShortcode,
@@ -564,7 +564,7 @@ export const photoImportContract = defineContract(
     }),
     saveGroups: mutation({
       description:
-        "Save member-requested draft corrections, including member-reviewed groups, without approving inventory. In a member session read run_read.proposals (full), send complete affected groups with expectedRevisions, then reread before resolving concerns.",
+        "Save member-requested draft corrections, including member-reviewed groups, without approving inventory. In a member session read run_read.proposals (full), send complete affected groups with expectedRevisions, then reread before resolving concerns. If saveConflicts is present, no edits were saved. Reload the listed keys before retrying.",
       command: { label: "Save photo group edits", confirmation: null },
       input: saveGroupsAction
         .omit({ action: true })
@@ -750,7 +750,7 @@ export const photoImportContract = defineContract(
     }),
     proposals: query({
       description:
-        "A photo-inventory run's proposed, committed and discarded item groups, including any name-collision `conflict` or `lastError` from a failed approval, and the pending images no proposed group mentions yet.",
+        "Read photo groups, approval conflicts and unassigned images. For full details pass groupKeys or a small limit and repeat with cursor from nextCursor until null. Omit both for the whole Run. Unassigned images always cover the whole Run.",
       input: listPhotoGroupProposalsInput,
       output: photoGroupProposalList,
     }),
