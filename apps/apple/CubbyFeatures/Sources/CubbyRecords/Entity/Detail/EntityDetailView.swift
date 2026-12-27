@@ -37,7 +37,6 @@ package struct EntityDetailView: View {
     @State private var detailRefreshToken = 0
     /// The last mutation revision this screen has seen. A pop back to this screen re-runs every
     /// `.task(id:)`; only a revision newer than this one, naming this entity, refetches.
-    @State private var handledMutationRevision: Int?
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     @State private var sidecarLoadState = FullRecordSidecarState()
@@ -92,13 +91,18 @@ package struct EntityDetailView: View {
             .task(id: model?.row?.id) {
                 await loadFullRecordSidecarsIfNeeded()
             }
-            .task(id: appModel.entityMutationRevision) {
-                let revision = appModel.entityMutationRevision
-                defer { handledMutationRevision = revision }
-                guard let handled = handledMutationRevision, revision > handled,
-                    appModel.entityMutationKeys.contains(key),
-                    model?.phase == .loaded
-                else { return }
+            .reloadsForEntityChanges(of: [key]) {
+                if model?.phase == .loaded { await refresh() }
+            }
+            .reloadsForImageChanges { change in
+                await model?.settle()
+                guard let row = model?.row else { return false }
+                if change.concerns([row], of: key) { return true }
+                for section in relationSections {
+                    section.list.receiveChange(change.rowChange(for: section.target.key))
+                }
+                return false
+            } reload: {
                 await refresh()
             }
             .refreshControl {
@@ -1345,7 +1349,7 @@ private struct EntityDetailDiagnostics: Encodable {
 
 extension EnvironmentValues {
     /// Bumped by a record detail's pull-to-refresh. Cells that load on their
-    /// own task watch it; a mutation still uses `entityMutationRevision`.
+    /// own task watch it; a mutation still uses `reloadsForEntityChanges`.
     @Entry var detailRefreshToken = 0
 }
 

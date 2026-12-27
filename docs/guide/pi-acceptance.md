@@ -1866,6 +1866,34 @@ Vendor account, lines, Email, shipment, Shop order and posted charge
 against their evidence. Leave ambiguous links open. Undo the import and
 verify that pre-existing records and links survive.
 
+The flexible lookup adds a held-out case where an unlinked Shop preorder has
+only a seller, date, item and total. Pi can choose and refine terms and
+dates, compare a household Purchase with a receipt and use a later shipping
+update to explain the wait. Replay with lookup disabled, enabled and
+revoked. Verify only relevant excerpts leave an enabled mailbox. Investigate mode
+leaves the other purchaser's records unchanged. Repair mode may import
+the verified household receipt through the recorded purchaser's authorized
+mailbox, while the Run and its undo receipt name the member who started it.
+Repeat from another member’s official Shop preorder with no order number
+or Vendor and an existing posted charge. Use a shorter Shop seller name
+and a Shopify receipt whose authenticated sender and merchant order link
+agree with the official Shop ID. Leave the Vendor website, aliases and
+senders empty. The statement descriptor must independently name the short
+seller and its single same-day posted charge must match the full total.
+Verify that the initiating member’s Pi
+receives repair mode and the receipt import tools, fills the sole posted
+booking, preserves its purchaser and settlement, and links the Email and
+Shop order. Undo must restore the original booking and links. Repeat with a
+mismatched Shopify ID or a statement descriptor that names a different
+seller. Verify that the booking remains untouched. Repeat the successful
+repair with no printed order number and a known Product whose SKU is on
+the receipt. An empty set of Product choices should still bind that Product.
+
+For a member's own Shop order, replay with a priced receipt that carries
+no order number. Verify creation and reuse separately, followed by undo.
+Add a competing booking and check that the report names both candidates,
+asks one question and leaves the target unlinked.
+
 The scripted tests do not measure model choices or live Gmail and Chrome
 coverage. Compare coordinator count, latency and cost with the prior flow
 during the installed Pi replay.
@@ -2807,3 +2835,29 @@ the single context read target.
 In the Chrome fixture, animate a header and footer while the page is ready.
 Check that busy indicators and changes to the primary content still delay
 capture. A synthetic animation alone cannot explain a slow live visit.
+
+### Multi-parcel partial-fulfillment mail · J2
+
+When a store omits items from its order confirmation and splits them across
+partial shipment and delivery emails, Pi can cite 2–12 emails together via
+`emailShortcodes` on `itemize_purchase`. Cubby authenticates every cited email
+individually, checks that each email identifies the same order number, checks
+order-level cancellation and refund events, combines the messages
+chronologically with `multiMail: true` deduplication and single-counted
+order-charge rules for the blind second reader, keeps composite observation
+identity separate from individual email checksums, and reconciles and undoes
+across every cited email. `receiptEndExtension` also ends the Run after an
+applied multi-mail fill.
+
+Local proof: PostgreSQL integration tests exercise a four-email synthetic
+confirmation + shipped + delivered set with a deterministic mock second reader
+(bundling, permutation-stable replay, full multi-mail undo, sender-auth
+refusal, missing order-number refusal, mismatched order-number refusal, and
+cancellation/refund refusal) and unit tests cover schema bounds and
+`receiptEndExtension`.
+
+Open proof gaps: live model blind-second-reader deduplication accuracy across
+real shipped/delivered email pairs, single-counting of repeated order-level
+tax/shipping/fees without inventing missing parcels, and end-to-end Pi turns,
+tokens, latency, and cost on real multi-parcel fulfillment threads remain
+unmeasured.

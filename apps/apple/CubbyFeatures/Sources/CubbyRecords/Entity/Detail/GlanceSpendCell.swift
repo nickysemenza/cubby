@@ -90,11 +90,8 @@ struct GlanceSpendCell: View {
         .accessibilityElement(children: .contain)
         .task(id: "\(source.stableKey)|\(viewKey)") { await load() }
         // A1: monthly Expense spend changes only when an Expense or the record itself does.
-        .task(id: appModel.entityMutationRevision) {
-            guard points != nil || failure != nil, appModel.entityMutationRevision > 0,
-                !appModel.entityMutationKeys.isDisjoint(with: [source.entity, .expense])
-            else { return }
-            await load()
+        .reloadsForEntityChanges(of: [source.entity, .expense]) {
+            if points != nil || failure != nil { await load() }
         }
     }
 

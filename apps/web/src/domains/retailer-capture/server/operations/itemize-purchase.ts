@@ -22,6 +22,7 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { emailPurchaseAssociationsSql } from "~/domains/email/server/repo/email-sql";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { watchNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
@@ -74,11 +75,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withRetriedMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  orderMailEvent,
   purchase,
   run as runTable,
   runOperation,
   spendingCategory,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { AppError } from "~/server/errors/app-error";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { createLogger } from "~/server/observability/log";
@@ -135,6 +138,7 @@ import {
 } from "../repo/held-receipts";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import {
+  citedMailShortcodes,
   citedOrderMail,
   loadOrderMails,
   orderConfirmation,
@@ -310,13 +314,18 @@ async function recordCapture(
     run: string;
     namesAccount: boolean;
     mail: CitedMail["mail"] | null;
+    /** All cited emails (primary + extras) for multi-mail product reuse and identity. */
+    citedMails?: readonly CitedMail["mail"][];
+    /** Composite checksum across all cited emails when proving from a multi-mail set. */
+    mailChecksum?: string;
     /** How the Run's page was read, or null when a mail was cited. */
     route: EvidenceRoute | null;
     purchaseId: PurchaseId;
     lineLinks: ReadonlyMap<number, LineLinks>;
   },
 ) {
-  const { mail } = source;
+  const { mail, citedMails = mail ? [mail] : [], mailChecksum } = source;
+  const multiMail = citedMails.length > 1;
   const { orders } = captureInputFromExtraction(order, {
     vendorShortcode: binding.vendorShortcode,
     vendorName: binding.vendorName,
@@ -327,26 +336,41 @@ async function recordCapture(
     lineLinks: source.lineLinks,
   });
   const [captured] = orders;
-  if (mail && captured) {
-    // Keep each live Product the mail's own import gave an item, where one line
-    // on either side has its title and amount. The one item of both needs no
-    // title, which the import can word its own way, if it found the number.
+  if (citedMails.length > 0 && captured) {
+    // Keep each live Product a cited mail's own import gave an item, where one
+    // line on either side has its title and amount. The one item of both needs
+    // no title, which the import can word its own way, if it found the number.
+    const mailTuples = sql.join(
+      citedMails.map(
+        (entry) => sql`(${entry.externalKey}::text, ${entry.checksum}::text)`,
+      ),
+      sql`, `,
+    );
     const { rows } = await repositoryQueries(tx).execute<
       Record<string, unknown>
     >(sql`
-      SELECT ${"existing"}::text AS kind, min(own.n)::int - 1 AS "lineIndex", min(p.shortcode) AS "productId"
-      FROM (SELECT * FROM "SourceOrderObservation" WHERE "purchaseId" = ${source.purchaseId}
-          AND "sourceExternalKey" = ${mail.externalKey} AND checksum = ${mail.checksum}
-          ORDER BY "createdAt" DESC LIMIT 1) import
+      SELECT ${"existing"}::text AS kind, (own.n)::int - 1 AS "lineIndex", min(p.shortcode) AS "productId"
+      FROM (SELECT DISTINCT ON ("sourceExternalKey") * FROM "SourceOrderObservation"
+          WHERE "purchaseId" = ${source.purchaseId}
+            AND ("sourceExternalKey", checksum) IN (${mailTuples})
+          ORDER BY "sourceExternalKey", "createdAt" DESC) import
         CROSS JOIN jsonb_array_elements(import.extraction#>'{candidate,lines}') WITH ORDINALITY read(line, n)
         JOIN jsonb_array_elements(${JSON.stringify(captured.lines)}::jsonb) WITH ORDINALITY own(line, n)
-          ON own.line->'amount' = read.line->'amount' AND (own.line->'title' = read.line->'title'
-            OR ${order.lines.length === 1} AND position('/order/' in import."orderKey") > 0 AND own.line->>'lineKind' = ${"principal"}
+          ON own.line->'amount' = read.line->'amount' AND (
+            (own.line->>'title' = read.line->>'title'
+              AND (SELECT count(*) FROM jsonb_array_elements(import.extraction#>'{candidate,lines}') dup WHERE dup->'amount' = read.line->'amount' AND dup->>'title' = read.line->>'title') = 1
+              AND (SELECT count(*) FROM jsonb_array_elements(${JSON.stringify(captured.lines)}::jsonb) dup WHERE dup->'amount' = own.line->'amount' AND dup->>'title' = own.line->>'title') = 1)
+            OR ${!multiMail && order.lines.length === 1} AND position('/order/' in import."orderKey") > 0 AND own.line->>'lineKind' = ${"principal"}
+              AND read.line->>'lineKind' = ${"principal"}
               AND (SELECT count(*) FROM jsonb_array_elements(import.extraction#>'{candidate,lines}') item WHERE item->>'lineKind' = ${"principal"}) = 1)
-        LEFT JOIN jsonb_array_elements(import."productBindings") bound ON (bound->>'lineIndex')::int = read.n - 1
+        JOIN jsonb_array_elements(import."productBindings") bound
+          ON (bound->>'lineIndex')::int = read.n - 1
+          AND bound->>'productId' IS NOT NULL
         LEFT JOIN "Entity" e ON e.id = (bound->>'productId')::uuid
         LEFT JOIN "Product" p ON p.id = coalesce(e."mergedIntoId", e.id) AND ${notDeleted("p")}
-      GROUP BY read.line->'title', read.line->'amount' HAVING count(*) = 1 AND count(p.id) = 1`);
+      GROUP BY own.n
+      HAVING count(DISTINCT p.id) = 1
+        AND count(p.id) = count(*)`);
     captured.productResolutions = z.array(captureProductResolution).parse(rows);
   }
   const { items } = await ingestRetailerCapture(
@@ -356,7 +380,14 @@ async function recordCapture(
     { orders, runId: parseShortcodeFor("run", source.run) },
     {
       parkNothing: true,
-      mail: mail ?? undefined,
+      // For multi-mail bundles, keep `emailId: null` so `accepted-order-read`
+      // never compares a composite checksum against one email's raw checksum.
+      mail: mail
+        ? {
+            emailId: multiMail ? null : mail.emailId,
+            checksum: mailChecksum ?? mail.checksum,
+          }
+        : undefined,
       route: source.route ?? undefined,
     },
   );
@@ -616,16 +647,18 @@ export async function itemizePurchase(
   } = {},
 ): Promise<ItemizePurchaseResult> {
   try {
-    const mails = request.emailShortcode
-      ? await loadOrderMails(
-          (work) =>
-            enter(db, async (tx, dispatch) =>
-              work(tx, await lockTarget(tx, actor, dispatch, request)),
-            ),
-          request.emailShortcode,
-          deps.readPdf,
-        )
-      : [];
+    const citedCodes = citedMailShortcodes(request);
+    const mails =
+      citedCodes.length > 0
+        ? await loadOrderMails(
+            (work) =>
+              enter(db, async (tx, dispatch) =>
+                work(tx, await lockTarget(tx, actor, dispatch, request)),
+              ),
+            citedCodes,
+            deps.readPdf,
+          )
+        : [];
     const plan = await enter(db, async (tx, dispatch): Promise<Plan> => {
       const checked = await checkClaim(tx, dispatch, request, async () =>
         request.purchaseShortcode
@@ -745,7 +778,13 @@ const CORRECTABLE = new Set<string | undefined>([
 async function checkClaim<T extends { replay?: unknown }>(
   tx: Database,
   { runId }: RepairDispatch,
-  { pageRef, emailShortcode, purchaseShortcode, order }: ItemizePurchaseRequest,
+  {
+    pageRef,
+    emailShortcode,
+    emailShortcodes,
+    purchaseShortcode,
+    order,
+  }: ItemizePurchaseRequest,
   check: () => Promise<T>,
 ): Promise<T | ItemizationRefused> {
   const checked = await check().catch((error: unknown) => {
@@ -757,7 +796,11 @@ async function checkClaim<T extends { replay?: unknown }>(
     checked instanceof ItemizationRefused ? checked : {};
   // Neither looks at the claim.
   if (reason === "stopped" || reason === "page_unusable") return checked;
-  const source = pageRef ?? emailShortcode!;
+  const source =
+    pageRef ??
+    (emailShortcodes
+      ? `emails:${emailShortcodes.toSorted().join(",")}`
+      : emailShortcode!);
   const claims = `order-claim:${purchaseShortcode ?? "saved-page"}:`;
   const operationId = claims + digestValue(order);
   const others = await repositoryQueries(tx)
@@ -812,13 +855,17 @@ const lockTarget = (
   tx: Database,
   actor: ActorContext,
   dispatch: RepairDispatch,
-  { purchaseShortcode, emailShortcode }: ItemizePurchaseRequest,
+  {
+    purchaseShortcode,
+    emailShortcode,
+    emailShortcodes,
+  }: ItemizePurchaseRequest,
   matched?: PurchaseId,
 ) =>
   lockRepairTarget(tx, actor, dispatch, purchaseShortcode ?? "", {
     capability: "itemize_purchase",
     verb: "itemized",
-    byReceipt: !!emailShortcode,
+    byReceipt: Boolean(emailShortcode || emailShortcodes?.length),
     matched,
   });
 
@@ -855,6 +902,7 @@ function readerBundle(
   orderId: string | null,
   isMail: boolean,
   evidenceDoc?: ReturnType<typeof savedOrderEvidence>,
+  multiMail = false,
 ): BrowserClipBundle {
   const { own, others } = pagesForReader(page, pages, orderId ?? "");
   const bundled = (part: typeof own) =>
@@ -864,9 +912,174 @@ function readerBundle(
     readOn: page.observedAt.slice(0, 10),
     questions: true,
     ...(isMail && { mail: true }),
+    ...(multiMail && { multiMail: true }),
     ...(others.length && { otherPages: others.map(bundled) }),
   };
 }
+
+const itemizationRequestDigest = ({
+  pageRef,
+  emailShortcode,
+  emailShortcodes,
+  order,
+}: ItemizePurchaseRequest) =>
+  digestValue({
+    pageRef,
+    emailShortcode,
+    ...(emailShortcodes ? { emailShortcodes: emailShortcodes.toSorted() } : {}),
+    order,
+  });
+
+const resolveChargedOn = (
+  cited: CitedMail | null,
+  charge: Awaited<ReturnType<typeof soleCharge>> | null,
+) => {
+  if (!cited) return null;
+  if (
+    charge?.paidAt &&
+    plainDateDaysBetween(charge.paidAt, cited.receivedOn) <=
+      ORDER_BANK_MATCH_WINDOW_DAYS
+  ) {
+    return charge.paidAt;
+  }
+  return cited.receivedOn;
+};
+
+const citedMailFields = (cited: CitedMail | null) =>
+  cited
+    ? {
+        mail: cited.mail,
+        extraMails: cited.extraMails,
+        sourceExternalKey: cited.sourceExternalKey,
+        sourceChecksum: cited.sourceChecksum,
+        mailedOn: cited.receivedOn,
+        isTied: cited.isTied,
+        multiMail: cited.multiMail,
+      }
+    : {
+        mail: null,
+        extraMails: [],
+        sourceExternalKey: null,
+        sourceChecksum: null,
+        mailedOn: undefined,
+        isTied: undefined,
+        multiMail: false,
+      };
+
+const receiptExtraMails = (
+  extraMails: readonly CitedMail["mail"][],
+  createdMailEventIds: readonly string[],
+) => ({
+  ...(extraMails.length > 0 ? { extraMails } : {}),
+  ...(createdMailEventIds.length > 0 ? { createdMailEventIds } : {}),
+});
+
+const citedEmailSubjects = (
+  mail: CitedMail["mail"] | null,
+  extraMails: readonly CitedMail["mail"][],
+) =>
+  mail && extraMails.length > 0
+    ? [mail, ...extraMails].map((entry) => `email:${entry.emailId}`)
+    : [];
+
+/** Record reversible checksum-bound email links for multi-mail citations not yet linked to `purchaseId`. */
+async function linkMultiMailCitations(
+  tx: Database,
+  actor: ActorContext,
+  purchaseId: PurchaseId,
+  orderId: string | null,
+  observationId: string,
+  mail: CitedMail["mail"] | null,
+  extraMails: readonly CitedMail["mail"][],
+): Promise<string[]> {
+  if (!mail || extraMails.length === 0) return [];
+  const citedMails = [mail, ...extraMails];
+  const q = repositoryQueries(tx);
+  const createdMailEventIds: string[] = [];
+  for (const entry of citedMails) {
+    const { rows: linked } = await q.execute<{ hit: number }>(sql`
+      SELECT 1 AS hit FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) assoc
+      WHERE "Email".id = ${entry.emailId}::uuid AND assoc."purchaseId" = ${purchaseId}::uuid LIMIT 1`);
+    if (linked.length > 0) continue;
+    // Create a dedicated reversible event carrying this order's number rather
+    // than reusing an arbitrary active event that may belong to another order
+    // mentioned in the same email.
+    const [inserted] = await q
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: entry.orderMailId,
+        event: "other",
+        orderId,
+        sourceKey: `multi-mail:${observationId}:${entry.emailId}:${crypto.randomUUID()}`,
+      })
+      .returning({ id: orderMailEvent.id });
+    const eventId = inserted!.id;
+    createdMailEventIds.push(eventId);
+    const slot = `link:${purchaseId}:${eventId}`;
+    await q.insert(decision).values({
+      channel: "assignment",
+      subject: `email:${entry.emailId}`,
+      slot,
+      field: slot,
+      kind: "set",
+      value: {
+        decision: "linked",
+        eventId,
+        purchaseId,
+        originalId: entry.orderMailId,
+        evidenceChecksum: entry.checksum,
+        proposedBy: "heuristic",
+        authority: "automatic",
+        status: "resolved",
+        active: true,
+      },
+      actorKind: "agent",
+      actorId: actor.userId ?? actor.agentId ?? null,
+    });
+  }
+  return createdMailEventIds;
+}
+
+async function closeCitedSourceReviews(
+  tx: Database,
+  purchaseId: PurchaseId,
+  observation: { sourceExternalKey: string; checksum: string },
+  mail: CitedMail["mail"] | null,
+  extraMails: readonly CitedMail["mail"][],
+) {
+  const sources = [
+    {
+      externalKey: observation.sourceExternalKey,
+      checksum: observation.checksum,
+    },
+    ...(mail
+      ? [mail, ...extraMails].map(({ externalKey, checksum }) => ({
+          externalKey,
+          checksum,
+        }))
+      : []),
+  ];
+  const seen = new Set<string>();
+  const closed = [];
+  for (const source of sources) {
+    const key = `${source.externalKey}\0${source.checksum}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    closed.push(...(await closeOrderSourceReviews(tx, purchaseId, source)));
+  }
+  return closed;
+}
+
+const reconcileCitedMails = async (
+  tx: Database,
+  mail: CitedMail["mail"] | null,
+  extraMails: readonly CitedMail["mail"][],
+) => {
+  if (!mail) return;
+  for (const entry of [mail, ...extraMails]) {
+    await reconcileEmail(tx, entry.emailId);
+  }
+};
 
 /** Everything that can be settled without the second reading. */
 async function checkRequest(
@@ -883,8 +1096,8 @@ async function checkRequest(
   const { target } = scope;
   if (writing)
     await lockPossibleParts(tx, target.vendorId, tipAndRest(request.order));
-  const { pageRef, emailShortcode, order } = request;
-  const requestDigest = digestValue({ pageRef, emailShortcode, order });
+  const { pageRef, order } = request;
+  const requestDigest = itemizationRequestDigest(request);
   const receipts = await readItemizations(tx, target.id);
   const prior = receipts.find(
     ({ receipt }) =>
@@ -966,6 +1179,7 @@ async function checkRequest(
         ))
       : null;
   const evidence = read ? savedOrderEvidence(page, !matched) : undefined;
+  const mailFields = citedMailFields(cited);
   return {
     ...scope,
     card,
@@ -979,23 +1193,16 @@ async function checkRequest(
       order.orderId,
       cited !== null,
       evidence,
+      mailFields.multiMail,
     ),
     evidence,
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     route: read?.route ?? null,
-    mail: cited?.mail ?? null,
-    mailedOn: cited?.receivedOn,
-    isTied: cited?.isTied,
+    ...mailFields,
     /** The day of the one final charge that vouches for the cited mail. A mail
      * from long after it, such as a renewal's, keeps its own. */
-    chargedOn: !cited
-      ? null
-      : charge?.paidAt &&
-          plainDateDaysBetween(charge.paidAt, cited.receivedOn) <=
-            ORDER_BANK_MATCH_WINDOW_DAYS
-        ? charge.paidAt
-        : cited.receivedOn,
+    chargedOn: resolveChargedOn(cited, charge),
     facts,
     account,
     vendor,
@@ -1519,6 +1726,9 @@ async function writeItemization(
     commandId,
     route,
     mail,
+    extraMails,
+    sourceExternalKey: citedSourceExternalKey,
+    sourceChecksum: citedSourceChecksum,
     mailedOn,
     isTied,
     chargedOn,
@@ -1550,7 +1760,7 @@ async function writeItemization(
   ]);
 
   const { orderId } = order;
-  const sourceExternalKey = externalKeyOf(mail);
+  const sourceExternalKey = citedSourceExternalKey ?? externalKeyOf(mail);
   const orderLocator = sourceExternalKey.slice(-128);
   const orderSubjects = [
     ...new Set([...vendor.vendorIds, target.vendorId]),
@@ -1566,7 +1776,10 @@ async function writeItemization(
     });
     return [key, `purchaseEvent:${key}`];
   });
-  orderSubjects.push(`purchase:${target.id}`);
+  orderSubjects.push(
+    `purchase:${target.id}`,
+    ...citedEmailSubjects(mail, extraMails),
+  );
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
   if (before.expenses.some((line) => line.lineBasis === "item_line"))
     refuse("already_itemized", "This purchase already has its items.");
@@ -1634,7 +1847,7 @@ async function writeItemization(
   const binding: StoreBinding = captured ?? { ...member, ...vendor };
 
   const { externalKey, alternateExternalKeys } = mail
-    ? { externalKey: mail.externalKey, alternateExternalKeys: [] }
+    ? { externalKey: sourceExternalKey, alternateExternalKeys: [] }
     : await captureKeys(
         { pageUrl: page.finalUrl },
         normalizeBrowserDomain(page.finalUrl) ??
@@ -1694,6 +1907,8 @@ async function writeItemization(
       run: loaded.run.shortcode,
       namesAccount,
       mail,
+      citedMails: mail ? [mail, ...extraMails] : [],
+      mailChecksum: citedSourceChecksum ?? undefined,
       route,
       purchaseId: target.id,
       lineLinks,
@@ -1760,7 +1975,16 @@ async function writeItemization(
         (await linkHeldCopy(tx, actor, copy, target.id)) ??
           refuse("held", `${heldSince(copy)} cannot be linked to this order.`),
       );
-  if (mail) await reconcileEmail(tx, mail.emailId);
+  const createdMailEventIds = await linkMultiMailCitations(
+    tx,
+    actor,
+    target.id,
+    order.orderId,
+    observation.id,
+    mail,
+    extraMails,
+  );
+  await reconcileCitedMails(tx, mail, extraMails);
   const after = await loadItemizationGraph(
     tx,
     target.id,
@@ -1782,6 +2006,7 @@ async function writeItemization(
     pageRef: request.pageRef ?? null,
     commandId,
     mail,
+    ...receiptExtraMails(extraMails, createdMailEventIds),
     claimModel: loaded.run.coordinatorModel,
     readerModel: reading.model,
     readingDigest: digestValue(reading.order),
@@ -1798,10 +2023,13 @@ async function writeItemization(
       captured,
       await readMadeProducts(tx, auditIds),
     ),
-    closedReviews: await closeOrderSourceReviews(tx, target.id, {
-      externalKey: observation.sourceExternalKey,
-      checksum: observation.checksum,
-    }),
+    closedReviews: await closeCitedSourceReviews(
+      tx,
+      target.id,
+      observation,
+      mail,
+      extraMails,
+    ),
     orderSubjects,
     before: parts?.before ?? before,
     after,

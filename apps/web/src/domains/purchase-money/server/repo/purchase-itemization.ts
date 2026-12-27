@@ -88,6 +88,7 @@ import {
   entityExternalId,
   expense,
   expenseAttribution,
+  orderMailEvent,
   purchase,
   run,
   sourceOrderObservation,
@@ -332,6 +333,17 @@ export async function splitShares(
   return digestValue([cents, ...[...people].toSorted()]);
 }
 
+const receiptMailEntry = z.object({
+  emailId: z.string(),
+  checksum: z.string(),
+  status: emailStatus.optional(),
+  /** The mail's own import wrote this, and linked the mail to it. */
+  imported: z.literal(true).optional(),
+  /** A one-off receipt repair settled into a preexisting order, which its
+   * mail can still suggest once the link is withdrawn. `undoImport` takes
+   * the repair back whole, never this itemization alone. */
+  reuseExistingOrder: z.literal(true).optional(),
+});
 /** The Purchase fields order enrichment may fill, and undo puts back. */
 const purchaseBefore = z.object({
   orderId: z.string().nullable(),
@@ -363,20 +375,11 @@ const receiptSchema = z.object({
   pageRef: z.string().nullable(),
   commandId: z.string().nullable(),
   /** The mail it was proved against instead, as it was then. */
-  mail: z
-    .object({
-      emailId: z.string(),
-      checksum: z.string(),
-      status: emailStatus.optional(),
-      /** The mail's own import wrote this, and linked the mail to it. */
-      imported: z.literal(true).optional(),
-      /** A one-off receipt repair settled into a preexisting order, which its
-       * mail can still suggest once the link is withdrawn. `undoImport` takes
-       * the repair back whole, never this itemization alone. */
-      reuseExistingOrder: z.literal(true).optional(),
-    })
-    .nullable()
-    .default(null),
+  mail: receiptMailEntry.nullable().default(null),
+  /** Additional emails of the same order when proved across a multi-parcel mail bundle. */
+  extraMails: z.array(receiptMailEntry).optional(),
+  /** Synthetic OrderMailEvent rows created to link previously unlinked multi-mail citations. */
+  createdMailEventIds: z.array(z.string()).optional(),
   /** The open questions about the Purchase this write closed. */
   closedQuestions: z
     .array(z.object({ id: z.string(), updatedAt: z.iso.datetime() }))
@@ -1567,12 +1570,23 @@ export async function undoPurchaseItemization(
         holdDigest,
       }),
     ]);
+    if (receipt.createdMailEventIds?.length) {
+      await q
+        .delete(orderMailEvent)
+        .where(
+          sql`${orderMailEvent.id} = ANY(${uuidArrayParam(receipt.createdMailEventIds)})`,
+        );
+    }
     const emailIds = new Set(
       receipt.decisionsBefore.flatMap(({ subject }) =>
         subject.startsWith("email:") ? [subject.slice("email:".length)] : [],
       ),
     );
-    if (receipt.mail) emailIds.add(receipt.mail.emailId);
+    const allReceiptMails = [
+      ...(receipt.mail ? [receipt.mail] : []),
+      ...(receipt.extraMails ?? []),
+    ];
+    for (const entry of allReceiptMails) emailIds.add(entry.emailId);
     for (const emailId of emailIds) await reconcileEmail(tx, emailId);
 
     const restored = await load();
@@ -1586,17 +1600,16 @@ export async function undoPurchaseItemization(
       return constraintViolation(
         "The itemization could not be put back exactly, so nothing was undone.",
       );
-    if (
-      receipt.mail?.imported ||
-      receipt.mail?.status === emailStatus.enum.unsettled
-    )
-      await askAboutUndoneMail(
-        tx,
-        actor,
-        receipt.mail,
-        purchaseId,
-        current.decisions,
-      );
+    for (const entry of allReceiptMails) {
+      if (entry.imported || entry.status === emailStatus.enum.unsettled)
+        await askAboutUndoneMail(
+          tx,
+          actor,
+          entry,
+          purchaseId,
+          current.decisions,
+        );
+    }
 
     if (receipt.createdPurchase) {
       // The graph above covers what hangs on its lines, but not all of these.

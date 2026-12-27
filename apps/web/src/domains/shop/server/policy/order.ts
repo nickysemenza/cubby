@@ -383,6 +383,16 @@ const retainedItem = pricedItem.extend({
   totals: z.unknown().optional(),
 });
 
+/** Item names can be useful even without prices or a merchant order number. */
+export function shopOrderItemTitles(rawPayload: unknown) {
+  const items =
+    receiptEvidenceFields.safeParse(rawPayload).data?.line_items ?? [];
+  return items.flatMap((raw) => {
+    const title = retainedItem.safeParse(raw).data?.item?.title?.trim();
+    return title ? [title] : [];
+  });
+}
+
 export function shopOrderAgreesWithReceipt(
   source: Pick<
     MappedShopOrder["row"],
@@ -492,7 +502,7 @@ export async function verifyShopOrderEvidence(
     .record(z.string(), z.json())
     .safeParse(source.rawPayload).data;
   const orderNumber = payload && shopPrintedOrderNumber(payload);
-  if (!orderNumber) return null;
+  if (!payload) return null;
   const mapped = await mapShopOrder(payload).catch(() => null);
   if (
     !mapped?.candidate ||

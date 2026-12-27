@@ -654,6 +654,7 @@ async function assertExistingOrdersReviewed(
     batch?: OrderBatch[];
     stableOrderId?: string;
     fillsBooked?: boolean;
+    provenReceiptVendorId?: VendorId;
     memberChooses?: boolean;
     /** The empty Purchase that a notice started for this order. */
     started?: string;
@@ -838,6 +839,7 @@ async function assertExistingOrdersReviewed(
     const fits = await fittingCharge(db, {
       mail,
       vendorId: input.vendorId,
+      provenReceiptVendorId: input.provenReceiptVendorId,
       code: booked.id,
       date: receiptDate,
       totalMinor: moneyToMinor(total),
@@ -992,6 +994,7 @@ export async function fittingCharge(
   order: {
     mail: RetainedMail;
     vendorId: VendorId;
+    provenReceiptVendorId?: VendorId;
     code: ShortcodeFor<"purchase">;
     date: string;
     totalMinor: bigint;
@@ -1001,7 +1004,10 @@ export async function fittingCharge(
     memberChose: boolean;
   },
 ): Promise<PurchaseId | null> {
-  if ((await mailProofVendor(db, order.mail))?.vendor.id !== order.vendorId)
+  if (
+    (order.provenReceiptVendorId ??
+      (await mailProofVendor(db, order.mail))?.vendor.id) !== order.vendorId
+  )
     return null;
   const links = emailLinkDecisionsReadForEmail(
     sql`${order.mail.emailId}::uuid`,
@@ -1239,6 +1245,8 @@ type ReviewOrderInput = {
   /** The mail states this order's final total, so it may fill the one booked
    * charge it fits. */
   fillsBooked?: boolean;
+  /** A sealed repair independently authenticated its official Shop seller. */
+  provenReceiptVendorId?: VendorId;
   /** A member named the target. An unnamed one is a member's only when a member
    * linked it. */
   memberChooses?: boolean;

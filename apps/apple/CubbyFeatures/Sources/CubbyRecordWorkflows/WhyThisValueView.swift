@@ -259,10 +259,9 @@ package struct WhyThisValueView: View {
             .id(inspection.id)
         }
         .task(id: inspection.id) { await inspection.loadIfNeeded(appModel) }
-        .onChange(of: appModel.entityMutationRevision) { _, _ in
+        .reloadsForEntityChanges(of: inspection.sourceKeys) {
             // The inspection's own writes already read the answer back.
-            guard !inspection.isLoading, inspection.depends(on: appModel.entityMutationKeys) else { return }
-            Task { await inspection.load(appModel) }
+            if !inspection.isLoading { await inspection.load(appModel) }
         }
         .sheet(item: $editor) { request in
             EntityEditorSheet(

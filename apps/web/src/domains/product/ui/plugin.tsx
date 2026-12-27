@@ -347,6 +347,7 @@ export const plugin = defineEntityWebPlugin("product")({
   },
   listSlots: {
     catalog: productList("catalog"),
+    versions: productList("versions"),
   },
   collectionActions: {
     reviewLabelNutrition: collectionAction<"product">(() =>

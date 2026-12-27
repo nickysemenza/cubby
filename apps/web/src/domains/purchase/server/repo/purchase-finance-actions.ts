@@ -276,6 +276,9 @@ export async function checkSplitFor(
         });
         assertClassificationPolicies("expense", {
           ...classification,
+          lineBasis:
+            body.lineBasis ??
+            (original.unitemized ? "allocation" : "item_line"),
           productId,
         });
         await validateExpenseInheritance(db, {

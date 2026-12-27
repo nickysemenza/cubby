@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   comparableUnitPrices,
+  sharedMeasures,
   sortProductGroupMembers,
   verifiedFacts,
 } from "./product-group-facts";
@@ -10,6 +11,7 @@ import {
   candidateSets,
   cleanSplit,
   correctionsInForce,
+  joinColorTwins,
   keysForSplit,
   MAX_CANDIDATES,
   nameWords,
@@ -66,6 +68,41 @@ describe("product group facts", () => {
       amount: { value: "32 oz", from: "size" },
       color: { value: "Amber", from: "color" },
     });
+  });
+
+  it("shares a measure with every member that states it, and no other words", () => {
+    const filled = sharedMeasures(
+      [
+        ["Quillmoor Cord 1.75mm, Fig", { size: "1.75mm", flavor: "Fig" }],
+        ["Quillmoor Cord 1.75mm, Fig & Honey", {}],
+        ["Quillmoor Cord 2.85mm, Plum", {}],
+      ].map(([name, stated]) => {
+        const product = { ...plain, name: name as string };
+        return { product, facts: verifiedFacts(product, stated as object) };
+      }),
+    );
+    expect(filled[1]).toEqual({ size: { value: "1.75mm", from: "name" } });
+    expect(filled[2]).toEqual({});
+    const share = (...members: [string, object][]) =>
+      sharedMeasures(
+        members.map(([name, stated]) => {
+          const product = { ...plain, name };
+          return { product, facts: verifiedFacts(product, stated) };
+        }),
+      );
+    expect(
+      share(
+        ["Quillmoor Rub, 5 Spice", { flavor: "5 Spice" }],
+        ["Quillmoor Rub, 5 Spice & Ginger", {}],
+      )[1],
+    ).toEqual({});
+    expect(
+      share(
+        ["Quillmoor Cord, 1 kg, Slate", { amount: "1 kg" }],
+        ["Quillmoor Cord, 1 kg, Bone", { size: "1 kg" }],
+        ["Quillmoor Cord, 1 kg, Plum", {}],
+      )[2],
+    ).toEqual({ amount: { value: "1 kg", from: "name" } });
   });
 
   const priced = (
@@ -166,6 +203,37 @@ describe("product group plan", () => {
         [a, b, c, d],
       ),
     ).toEqual([[a, b]]);
+  });
+
+  it("joins names that differ only in their own color", () => {
+    const cord = (
+      who: ProductId,
+      line: string,
+      color: string,
+      model: string,
+    ) => ({
+      id: who,
+      name: `Quillmoor ${line}Cord 1.75mm, ${color} (${model}), 1 kg`,
+      color,
+      model,
+    });
+    const set = [
+      cord(a, "", "Bone White", "101"),
+      cord(b, "", "Slate", "102"),
+      cord(c, "", "Charcoal", "103"),
+      cord(d, "Waxed ", "Slate", "104"),
+    ];
+    expect(joinColorTwins([[a, b]], set)).toEqual([[a, b, c]]);
+    expect(joinColorTwins([], set)).toEqual([[a, b, c]]);
+    const spaced = { ...set[0]!, id: b, color: "Bone\u00a0 White" };
+    expect(joinColorTwins([], [set[0]!, spaced])).toEqual([]);
+    // A code that is not the Product's own model may be a year or generation.
+    expect(
+      joinColorTwins(
+        [],
+        set.map((row) => ({ ...row, model: null })),
+      ),
+    ).toEqual([]);
   });
 
   it("never groups a vetoed pair; the one the veto was made on leaves", () => {

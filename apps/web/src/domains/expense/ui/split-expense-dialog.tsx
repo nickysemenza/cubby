@@ -1,4 +1,8 @@
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import {
+  type ExpenseLineBasis,
+  expenseLineKindSchema,
+  isPurchaseAdjustmentExpense,
+} from "@cubby/schemas/expense-line-kind";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   parseShortcodeFor,
@@ -45,6 +49,7 @@ import {
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { AddIcon } from "~/ui/icons/add.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
@@ -59,6 +64,10 @@ import { Stack } from "~/ui/surfaces/stack";
 /** A part being drafted, with the key React tracks it by. */
 type PartDraft = SplitPartDraft & { key: string };
 
+const LINE_BASIS_OPTIONS = [
+  { value: "allocation", label: "Allocated shares" },
+  { value: "item_line", label: "Receipt lines" },
+] as const;
 const ATTRIBUTION_OPTIONS = [
   { value: "inherit", label: "Parts inherit the household attribution" },
   { value: "clear", label: "Clear the household attribution" },
@@ -106,6 +115,47 @@ function PartProjectPicker({
   );
 }
 
+/**
+ * A part's product picker for itemized splits, mirroring `PartProjectPicker` so
+ * `useEntityListSource("product")` stays scoped to each part instance.
+ */
+function PartProductPicker({
+  productId,
+  onChange,
+}: {
+  productId: string;
+  onChange: (productId: string) => void;
+}) {
+  const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
+    useEntityListSource("product");
+  const selectedId = productId ? parseShortcodeFor("product", productId) : null;
+  const selected = selectedId
+    ? (items.find((item) => item.id === selectedId) ?? {
+        id: selectedId,
+        shortcode: selectedId,
+        name: selectedId,
+      })
+    : null;
+  return (
+    <>
+      {dialog}
+      <Picker
+        entity="product"
+        label="product"
+        items={items}
+        value={selected}
+        setValue={(item) => onChange(item?.id ?? "")}
+        {...paging}
+        onSearchChange={onSearchChange}
+        isLoading={isLoading}
+        onOpenChange={onOpenChange}
+        placeholder="No product"
+        clearable
+      />
+    </>
+  );
+}
+
 /** One part being edited; every change goes up as a patch to the draft. */
 /** Typed source-currency text (`563.5`) as minor units; null while blank or mid-edit. */
 const sourceDraftMinor = (text: string | undefined, currency: string) => {
@@ -123,8 +173,10 @@ function SplitPartCard({
   index,
   sourceCurrency,
   usdPreview,
+  remainingUsd,
   canRemove,
   offersProduct,
+  canPickProduct,
   productLabel,
   vendor,
   onChange,
@@ -137,8 +189,12 @@ function SplitPartCard({
   sourceCurrency: string | null;
   /** The server's pro-rated USD for this part; null until the parts check out. */
   usdPreview: number | null;
+  /** Positive remaining USD to balance the split; null when already balanced or foreign. */
+  remainingUsd: number | null;
   canRemove: boolean;
   offersProduct: boolean;
+  /** True when the split writes `item_line` rows and each principal part may link its own Product. */
+  canPickProduct: boolean;
   productLabel: string;
   vendor: string | null;
   onChange: (patch: Partial<SplitPartDraft>) => void;
@@ -156,16 +212,36 @@ function SplitPartCard({
     () => fieldEnumOptions(queryClient, "expense", "costType"),
     [queryClient],
   );
+  const isAdjustment =
+    part.lineKind !== undefined &&
+    isPurchaseAdjustmentExpense({ lineKind: part.lineKind });
+  const showProductPicker =
+    canPickProduct && !isAdjustment && !part.keepProduct;
+  const selectedProductId = part.productId ?? "";
   return (
     <Stack gap="xs" className="min-w-0 border-t border-border pt-3">
       <Row align="center" justify="between" gap="sm">
         <Eyebrow>Part {index + 1}</Eyebrow>
-        <RemoveButton
-          size="icon-sm"
-          disabled={!canRemove}
-          onClick={onRemove}
-          aria-label={`Remove part ${index + 1}`}
-        />
+        <Row align="center" gap="xs">
+          {sourceCurrency === null &&
+          remainingUsd !== null &&
+          part.cost.trim() === "" ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onChange({ cost: numberDraft(remainingUsd) })}
+            >
+              Use {formatCurrency(remainingUsd)}
+            </Button>
+          ) : null}
+          <RemoveButton
+            size="icon-sm"
+            disabled={!canRemove}
+            onClick={onRemove}
+            aria-label={`Remove part ${index + 1}`}
+          />
+        </Row>
       </Row>
       <Row align="center" gap="sm">
         <Input
@@ -220,8 +296,18 @@ function SplitPartCard({
           value={part.lineKind ?? null}
           onValueChange={(next) => {
             const parsed = expenseLineKindSchema.nullable().safeParse(next);
-            if (parsed.success)
-              onChange({ lineKind: parsed.data ?? undefined });
+            if (parsed.success) {
+              const nextKind = parsed.data ?? undefined;
+              const clearingProduct =
+                nextKind !== undefined &&
+                isPurchaseAdjustmentExpense({ lineKind: nextKind });
+              onChange({
+                lineKind: nextKind,
+                ...(clearingProduct
+                  ? { keepProduct: false, productId: "", productQuantity: "" }
+                  : {}),
+              });
+            }
           }}
           className="w-full"
           label={`Part ${index + 1} receipt role`}
@@ -268,7 +354,7 @@ function SplitPartCard({
         </div>
       </div>
       <Row align="center" gap="sm" wrap>
-        {offersProduct && (
+        {offersProduct && !isAdjustment && selectedProductId === "" && (
           <Row align="center" gap="xs">
             <Row
               as="label"
@@ -300,6 +386,38 @@ function SplitPartCard({
             ) : null}
           </Row>
         )}
+        {showProductPicker ? (
+          <Row align="center" gap="xs" className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1">
+              <PartProductPicker
+                productId={selectedProductId}
+                onChange={(productId) =>
+                  onChange({
+                    productId,
+                    ...(productId !== "" ? { keepProduct: false } : {}),
+                    ...(productId !== selectedProductId
+                      ? { productQuantity: "" }
+                      : {}),
+                  })
+                }
+              />
+            </div>
+            {selectedProductId !== "" ? (
+              <NumberInput
+                value={draftNumber(part.productQuantity)}
+                onValueChange={(value) =>
+                  onChange({
+                    productQuantity: numberDraft(value),
+                  })
+                }
+                step="any"
+                placeholder="Qty"
+                className="w-24 shrink-0"
+                aria-label={`Part ${index + 1} product quantity`}
+              />
+            ) : null}
+          </Row>
+        ) : null}
       </Row>
       <DraftFieldSuggestion
         source={{
@@ -336,6 +454,7 @@ const bare = (
   trade: part.trade,
   projectId: part.projectId,
   keepProduct: part.keepProduct,
+  ...(part.productId ? { productId: part.productId } : {}),
   productQuantity: part.productQuantity,
 });
 
@@ -365,6 +484,9 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   const [attributionPolicy, setAttributionPolicy] = useState<
     "inherit" | "clear" | undefined
   >(undefined);
+  const [chosenLineBasis, setChosenLineBasis] = useState<
+    ExpenseLineBasis | undefined
+  >(undefined);
   // Undefined until the person picks: the server's starting currency stands.
   const [chosenCurrency, setChosenCurrency] = useState<
     string | null | undefined
@@ -372,6 +494,10 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   const startCurrency = start.data?.sourceCurrency ?? null;
   const sourceCurrency =
     chosenCurrency === undefined ? startCurrency : chosenCurrency;
+  const unitemized = start.data?.unitemized ?? false;
+  const effectiveLineBasis: ExpenseLineBasis = unitemized
+    ? (chosenLineBasis ?? "allocation")
+    : "item_line";
 
   const edit = (update: (previous: PartDraft[]) => PartDraft[]) =>
     setEdited(update(parts));
@@ -382,6 +508,9 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   const checkInput = () => ({
     expenseId: expense.id,
     attributionPolicy,
+    ...(unitemized && chosenLineBasis !== undefined
+      ? { lineBasis: chosenLineBasis }
+      : {}),
     ...(sourceCurrency !== null || startCurrency !== null
       ? { sourceCurrency }
       : {}),
@@ -400,13 +529,31 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
     placeholderData: keepPreviousData,
   });
 
+  const isCheckCurrent =
+    draftKey === settledKey && !check.isPlaceholderData && !check.isFetching;
+
   return {
     start,
     check,
+    isCheckCurrent,
     parts,
     maxParts,
     attributionPolicy,
     setAttributionPolicy,
+    unitemized,
+    lineBasis: effectiveLineBasis,
+    setLineBasis: (next: ExpenseLineBasis) => {
+      setChosenLineBasis(next);
+      if (next === "allocation") {
+        edit((previous) =>
+          previous.map((part) => ({
+            ...part,
+            productId: "",
+            productQuantity: "",
+          })),
+        );
+      }
+    },
     sourceCurrency,
     setSourceCurrency: setChosenCurrency,
     checkInput,
@@ -419,20 +566,25 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
     // At most one part inherits the product link, so setting it clears the others.
     setProductPart: (key: string, keep: boolean) =>
       edit((previous) =>
-        previous.map((part) => ({
-          ...part,
-          keepProduct: keep && part.key === key,
-          productQuantity: keep && part.key === key ? part.productQuantity : "",
-        })),
+        previous.map((part) => {
+          if (part.key !== key) {
+            return keep ? { ...part, keepProduct: false } : part;
+          }
+          return {
+            ...part,
+            keepProduct: keep,
+            ...(keep ? { productId: "" } : { productQuantity: "" }),
+          };
+        }),
       ),
-    addPart: () =>
+    addPart: (overrides?: Partial<SplitPartDraft>) =>
       edit((previous) => {
         // A new part starts like the server's empty second part: the original's type, trade and
         // project, no name, no cost, no product.
         const template = start.data?.parts[1];
         return !template || previous.length >= maxParts
           ? previous
-          : [...previous, { ...template, key: nextKey() }];
+          : [...previous, { ...template, ...overrides, key: nextKey() }];
       }),
     removePart: (key: string) =>
       edit((previous) =>
@@ -443,6 +595,7 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
     reset: () => {
       setEdited(null);
       setAttributionPolicy(undefined);
+      setChosenLineBasis(undefined);
       setChosenCurrency(undefined);
     },
   };
@@ -453,16 +606,23 @@ function SplitTotals({
   result,
   originalCost,
   originalSourceCostMinor,
+  unitemized,
+  lineBasis,
+  partCount,
 }: {
   result: z.output<typeof purchaseSplitCheckOut> | undefined;
   originalCost: number | null | undefined;
   originalSourceCostMinor: number | null | undefined;
+  unitemized: boolean;
+  lineBasis: ExpenseLineBasis;
+  partCount: number;
 }) {
   const currency = result?.sourceCurrency ?? null;
   const sourceTotal =
     currency !== null && result?.sourcePartsTotalMinor != null
       ? formatSourceMoney(result.sourcePartsTotalMinor, currency)
       : null;
+  const resolvedBasis = result?.lineBasis ?? lineBasis;
   return (
     <Stack gap="tight" className="border-t border-[var(--border)] pt-2">
       <Row align="center" justify="between" gap="sm">
@@ -489,6 +649,18 @@ function SplitTotals({
         ) : (
           <Description size="xs">{result.note}</Description>
         )
+      ) : null}
+      {unitemized ? (
+        <div className="pt-1">
+          <Badge
+            variant={resolvedBasis === "item_line" ? "positive" : "warning"}
+            radius="full"
+          >
+            {resolvedBasis === "item_line"
+              ? `Result: ${countLabel(partCount, "itemized receipt line")}`
+              : `Result: ${countLabel(partCount, "allocated share")}`}
+          </Badge>
+        </div>
       ) : null}
     </Stack>
   );
@@ -548,6 +720,15 @@ export function SplitExpenseDialog({
   const result = check.data;
   const blocked = result ? result.split === null : true;
   const productLabel = start.data?.productName ?? "the linked product";
+  const remainingUsd =
+    sourceCurrency === null &&
+    draft.isCheckCurrent &&
+    result &&
+    result.delta !== null &&
+    result.delta < 0
+      ? Math.abs(result.delta)
+      : null;
+  const hasTaxPart = parts.some((part) => part.lineKind === "tax");
 
   return (
     <Overlay
@@ -595,11 +776,37 @@ export function SplitExpenseDialog({
               compact
             />
 
+            {draft.unitemized ? (
+              <Stack gap="tight">
+                <Eyebrow>How these parts were determined</Eyebrow>
+                <Picker
+                  mode="segmented"
+                  compact
+                  label="Itemization basis for split parts"
+                  value={draft.lineBasis}
+                  onValueChange={(next) => {
+                    if (next === "allocation" || next === "item_line") {
+                      draft.setLineBasis(next);
+                    }
+                  }}
+                  options={LINE_BASIS_OPTIONS.map((option) => ({ ...option }))}
+                />
+                <Description size="xs">
+                  {draft.lineBasis === "item_line"
+                    ? "Counts as itemized receipt lines on this Purchase (unlocks product linking and preserves undo)."
+                    : "Keeps parts as estimated shares of a lump sum."}
+                </Description>
+              </Stack>
+            ) : null}
+
             <div aria-live="polite" aria-atomic="true">
               <SplitTotals
                 result={result}
                 originalCost={start.data?.originalCost}
                 originalSourceCostMinor={start.data?.originalSourceCostMinor}
+                unitemized={draft.unitemized}
+                lineBasis={draft.lineBasis}
+                partCount={parts.length}
               />
             </div>
           </div>
@@ -617,8 +824,10 @@ export function SplitExpenseDialog({
                       ? (result.split?.parts[index]?.cost ?? null)
                       : null
                   }
+                  remainingUsd={remainingUsd}
                   canRemove={parts.length > 2}
                   offersProduct={start.data?.productNote != null}
+                  canPickProduct={draft.lineBasis === "item_line"}
                   productLabel={productLabel}
                   vendor={effectiveExpenseVendor}
                   onChange={(patch) => draft.updatePart(part.key, patch)}
@@ -630,15 +839,36 @@ export function SplitExpenseDialog({
 
             <Row align="center" justify="between" gap="sm" wrap>
               <Stack gap="tight">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={draft.addPart}
-                  disabled={parts.length >= draft.maxParts}
-                >
-                  <AddIcon />
-                  Add part
-                </Button>
+                <Row align="center" gap="xs" wrap>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => draft.addPart()}
+                    disabled={parts.length >= draft.maxParts}
+                  >
+                    <AddIcon />
+                    Add part
+                  </Button>
+                  {remainingUsd !== null &&
+                  draft.lineBasis === "item_line" &&
+                  !hasTaxPart &&
+                  parts.length < draft.maxParts ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        draft.addPart({
+                          name: "Sales tax",
+                          cost: numberDraft(remainingUsd),
+                          lineKind: "tax",
+                        })
+                      }
+                    >
+                      <AddIcon />
+                      Add tax ({formatCurrency(remainingUsd)})
+                    </Button>
+                  ) : null}
+                </Row>
                 {draft.maxParts > 0 && parts.length >= draft.maxParts ? (
                   <Description size="2xs">
                     A split can contain at most {draft.maxParts} parts.

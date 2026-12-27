@@ -484,7 +484,7 @@ export const runContract = defineContract(
     }),
     investigationMailSearch: query({
       description:
-        "Search Gmail in the current investigation. Use an anchor supplied with the target, or give the candidate reference whose message prints your next exact anchor. Results are evidence, and an empty search does not establish absence.",
+        "Search receipt and shipping excerpts in your current investigation across your own and eligible shared mailboxes. Use a receipt anchor with literal terms and optional inclusive from/to dates, a saved anchor, or the candidate reference whose message prints your next exact identifier. Refine or follow leads as needed. An empty search leaves the question open.",
       readPolicy: "strong",
       openWorld: true,
       cache: { tags: [] },

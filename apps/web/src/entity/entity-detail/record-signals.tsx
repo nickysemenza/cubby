@@ -34,7 +34,7 @@ import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency, formatUnits } from "~/lib/number-format";
 import { ChartRows } from "~/ui/data-ink/chart-card";
 import { PeriodBars } from "~/ui/data-ink/spark-echarts";
 import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
@@ -297,7 +297,7 @@ export function ReportFigure({
     ) : null;
     if (part === "context") return stock.units != null ? place : null;
     if (stock.isService) return "Service";
-    if (stock.units != null) return formatCount(stock.units);
+    if (stock.units != null) return formatUnits(stock.units);
     return place ?? "0";
   }
   if (part === "context") return report?.context ?? null;

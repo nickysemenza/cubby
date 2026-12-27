@@ -67,7 +67,11 @@ import {
   loadReceiptRepairHandoff,
   type ReceiptRepairHandoff,
 } from "~/domains/purchase-import/server/repo/receipt-repair-handoff";
-import { readNewReceiptSeller } from "~/domains/purchase-import/server/repo/receipt-repair-seller";
+import {
+  householdShopRepair,
+  householdShopVendorProof,
+  readNewReceiptSeller,
+} from "~/domains/purchase-import/server/repo/receipt-repair-seller";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   heldOrderKeys,
@@ -100,6 +104,7 @@ import {
 import { AppError } from "~/server/errors/app-error";
 
 import { mailReadContent } from "../repo/gmail/read-content";
+import { redactShopifyOrderLinks } from "../repo/gmail/shopify-order-links";
 import {
   countRetainedMailAttachments,
   readEmailMailKeys,
@@ -508,7 +513,7 @@ async function settleByRule(
   const keysPromise = repair
     ? printedKeysPromise.then((keys) => ({
         ...keys,
-        orderKeys: [repair.orderKey],
+        orderKeys: repair.orderKey ? [repair.orderKey] : keys.orderKeys,
       }))
     : printedKeysPromise;
   const printedPromise = keysPromise.then(({ orderKeys }) =>
@@ -519,7 +524,11 @@ async function settleByRule(
   const orderKeysPromise = Promise.all([keysPromise, printedPromise]).then(
     ([{ orderKeys }, printed]) => (printed ? [printed] : orderKeys),
   );
-  const proofPromise = mailProofVendor(db, mail).then(
+  const proofPromise = (
+    repair && householdShopRepair(repair)
+      ? householdShopVendorProof(db, repair, mail)
+      : mailProofVendor(db, mail)
+  ).then(
     async (proof) =>
       proof ??
       (repair
@@ -535,7 +544,7 @@ async function settleByRule(
     ([proof, orderKeys]) =>
       proof && orderKeys.length
         ? readKeyedOrderTargets(db, {
-            ledgerPartyId: repair?.member.ledgerPartyId ?? mail.ledgerPartyId,
+            ledgerPartyId: repair?.purchaserPartyId ?? mail.ledgerPartyId,
             vendorId: proof.vendor.id,
             orderKeys,
           })
@@ -681,7 +690,7 @@ async function settleByRule(
             purchaseIds,
           }),
       readMailProductCandidates(db, {
-        ledgerPartyId: repair?.member.ledgerPartyId ?? mail.ledgerPartyId,
+        ledgerPartyId: repair?.purchaserPartyId ?? mail.ledgerPartyId,
         vendorId: proof?.vendor.id ?? null,
         purchaseIds,
         links: content.links,
@@ -703,7 +712,21 @@ async function settleByRule(
     loadKnown: knownForCoordinator,
     linkOnly: question === "answered" || Boolean(proof && "linkOnly" in proof),
     mail,
-    content,
+    content: repair
+      ? {
+          ...content,
+          snippet: redactShopifyOrderLinks(content.snippet),
+          preheader: redactShopifyOrderLinks(content.preheader),
+          bodyText: redactShopifyOrderLinks(content.bodyText),
+          structuredData: content.structuredData.map(
+            (data) => redactShopifyOrderLinks(data) ?? data,
+          ),
+          links: content.links.map(({ href, text }) => ({
+            href: redactShopifyOrderLinks(href) ?? href,
+            text: redactShopifyOrderLinks(text) ?? text,
+          })),
+        }
+      : content,
   });
   if (repair) return deferToCoordinator();
   // A later page or omitted evidence may change what a notice says. The
@@ -931,7 +954,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
       kind: "email" as const,
       ...(repair && {
         receiptRepair: [
-          "Prepare and commit one complete priced order. Omit shipments and new Products. Report the specific gap in the investigation if the original is incomplete or the writer refuses.",
+          "Prepare and commit one complete priced order. Use null for an order number the original does not print. Omit shipments and new Products. Report the specific gap in the investigation if the original is incomplete or the writer refuses.",
           receiptSeller
             ? `Shop and this receipt verify ${receiptSeller.name}. Omit vendor, vendorId, SKU and productUrl. Cubby will create the Vendor during booking.`
             : "Use the sender-proven vendorId and omit vendor.",

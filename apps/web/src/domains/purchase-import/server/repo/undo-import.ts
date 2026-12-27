@@ -103,12 +103,14 @@ async function bookingRows(
     .from(expense)
     .where(eq(expense.purchaseId, record.id))
     .orderBy(expense.id)
-    .limit(26);
+    .limit(27);
   const lines = lock ? await rows.for("update") : await rows;
+  const active = lines.filter(({ deletedAt }) => !deletedAt);
   if (
-    !lines.length ||
-    lines.length > 25 ||
-    lines.some((l) => l.deletedAt || l.cost === null)
+    !active.length ||
+    lines.length > 26 ||
+    active.length > 25 ||
+    active.some(({ cost }) => cost === null)
   )
     return null;
   const digest = await sha256Hex(
@@ -116,7 +118,12 @@ async function bookingRows(
       typeof v === "bigint" ? String(v) : v,
     ),
   );
-  return { record, lines, digest };
+  return {
+    record,
+    lines: active,
+    digest,
+    hasRetiredLines: lines.length !== active.length,
+  };
 }
 
 export async function importUndoReceipt(
@@ -128,6 +135,7 @@ export async function importUndoReceipt(
     | "observationId"
     | "checksum"
     | "receiptRef"
+    | "purchaserPartyId"
     | "reused"
     | "itemCount"
     | "before"
@@ -141,8 +149,10 @@ export async function importUndoReceipt(
     !item.findingCount
       ? await bookingRows(db, item.purchaseId, false)
       : null;
-  if (!repair) return rows ? { undoDigest: rows.digest } : {};
-  if (!rows) throw receiptRepairRefused("The order has no supported undo.");
+  if (!repair)
+    return rows && !rows.hasRetiredLines ? { undoDigest: rows.digest } : {};
+  if (!rows || (rows.hasRetiredLines && !repair.reused))
+    throw receiptRepairRefused("The order has no supported undo.");
   const { record, digest } = rows;
   const isNew = (createdAt: AnyColumn) =>
     sql`${createdAt} >= transaction_timestamp()`;
@@ -463,6 +473,7 @@ async function eligible(
     parsed.data;
   if (
     (!repairUndo && commits.length !== 1) ||
+    (rows.hasRetiredLines && !repairUndo?.reused) ||
     undoDigest !== digest ||
     runId !== commit.code ||
     operationId !== commit.operationId ||
@@ -471,7 +482,11 @@ async function eligible(
     items[0]?.purchaseId !== code
   )
     return null;
-  if (repairUndo && !(await stillOwns(db, record, partyId, lock))) return null;
+  if (
+    repairUndo &&
+    !(await stillOwns(db, record, repairUndo.purchaserPartyId ?? partyId, lock))
+  )
+    return null;
   const graph = repairUndo
     ? await unchangedRepairGraph(db, record.id, repairUndo, lock)
     : undefined;
@@ -492,7 +507,11 @@ async function eligible(
     .where(eq(acceptedOrders.purchaseId, record.id))
     .limit(2);
   const [source] = sources;
-  if (sources.length !== 1 || source?.party !== partyId) return null;
+  if (
+    sources.length !== 1 ||
+    source?.party !== (repairUndo?.purchaserPartyId ?? partyId)
+  )
+    return null;
   const ids = [record.id, ...lines.map((l) => l.id)];
   const evidence = z.object({
     kind: z.literal("evidence"),
@@ -740,7 +759,7 @@ export async function undoImport(
         await rememberUndoneReceipt(
           tx,
           actor,
-          partyId,
+          repairUndo.purchaserPartyId ?? partyId,
           found,
           repairUndo,
           graph,

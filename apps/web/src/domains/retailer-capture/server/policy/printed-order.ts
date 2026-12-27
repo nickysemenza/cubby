@@ -527,7 +527,7 @@ export type PageFacts = {
   lines: string[];
 };
 
-const printedLines = (page: BrowserCommandObservation) =>
+export const printedLines = (page: BrowserCommandObservation) =>
   [
     page.title,
     ...page.headings,
@@ -606,7 +606,8 @@ function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
   return jsonLd;
 }
 
-const orderIdsIn = (text: string) =>
+/** Merchant order identifiers explicitly labeled in the visible text. */
+export const printedOrderIds = (text: string) =>
   [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
     /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
   );
@@ -626,7 +627,7 @@ function partAbout(page: BrowserCommandObservation, key: string) {
   let own = false;
   const text = page.text.split("\n").filter((line) => {
     const others = [
-      ...orderIdsIn(words(line)),
+      ...printedOrderIds(words(line)),
       ...(page.visibleOrders ?? []).map((entry) => words(entry.orderId)),
     ];
     if (prints(words(line), id)) own = true;
@@ -688,7 +689,7 @@ const mailAmounts = (text: string) =>
   printedAmounts(
     text.replace(/(?<![\d.,])\d[\d,]*\.\d(?![\d%]|[.,]\d)/gu, "$&0"),
   );
-const printsNumber = (text: string, orderId: string) =>
+export const printsNumber = (text: string, orderId: string) =>
   prints(text, words(orderId).replace(/^#\s*/u, ""));
 /** Whether a page's text prints this number whole, whatever it is called. */
 export const textPrintsNumber = (
@@ -935,7 +936,7 @@ export function checkPrintedOrder(
   const named = [
     ...jsonLdOrderIds(jsonLd),
     ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
-    ...orderIdsIn(text),
+    ...printedOrderIds(text),
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
     refuse("order_unclear", "The page names more than one order.", "orderId");

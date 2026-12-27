@@ -10,7 +10,6 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
-  type PurchaseShortcode,
   type ShopOrderId,
   type VendorId,
   type RunId,
@@ -1068,76 +1067,5 @@ export async function reintakeUnlinkedShopifyOrders(
         });
     }
     return thumbnails;
-  });
-}
-
-/**
- * Link a materialized ShopOrder to a live Purchase, or unlink it when
- * `purchaseShortcode` is null.
- */
-export async function linkShopOrderPurchase(
-  db: Database,
-  shopOrderShortcode: string,
-  purchaseShortcode: string | null,
-) {
-  return withMoneyLock(db, async (tx) => {
-    const q = getDb(tx);
-    const [order] = await q
-      .select({
-        id: shopOrder.id,
-        shortcode: shopOrder.shortcode,
-        vendorId: shopOrder.vendorId,
-        linkedPurchaseId: shopOrder.linkedPurchaseId,
-      })
-      .from(shopOrder)
-      .where(
-        and(eq(shopOrder.shortcode, shopOrderShortcode), notDeleted(shopOrder)),
-      )
-      .limit(1);
-    if (!order) {
-      throw new Error(`ShopOrder not found: ${shopOrderShortcode}`);
-    }
-    let targetPurchaseId: PurchaseId | null = null;
-    let targetPurchaseShortcode: PurchaseShortcode | null = null;
-    let nextVendorId = order.vendorId;
-    if (purchaseShortcode !== null) {
-      const [target] = await q
-        .select({
-          id: purchase.id,
-          shortcode: purchase.shortcode,
-          vendorId: purchase.vendorId,
-        })
-        .from(purchase)
-        .where(
-          and(eq(purchase.shortcode, purchaseShortcode), notDeleted(purchase)),
-        )
-        .limit(1);
-      if (!target) {
-        throw new Error(`Purchase not found: ${purchaseShortcode}`);
-      }
-      targetPurchaseId = target.id;
-      targetPurchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
-      if (nextVendorId === null && target.vendorId !== null) {
-        nextVendorId = target.vendorId;
-      }
-    }
-    if (
-      order.linkedPurchaseId !== targetPurchaseId ||
-      order.vendorId !== nextVendorId
-    ) {
-      await q
-        .update(shopOrder)
-        .set({
-          linkedPurchaseId: targetPurchaseId,
-          vendorId: nextVendorId,
-          updatedAt: new Date(),
-        })
-        .where(eq(shopOrder.id, order.id));
-      await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
-    }
-    return {
-      id: parseShortcodeFor("shopOrder", order.shortcode),
-      linkedPurchaseId: targetPurchaseShortcode,
-    };
   });
 }

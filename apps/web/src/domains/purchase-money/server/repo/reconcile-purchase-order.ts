@@ -1253,10 +1253,19 @@ export async function loadProtectedExpenseIds(
    * the undo of an itemization leaves. */
   placeholderIds: readonly string[] = [placeholderId],
   choices: readonly string[] = ["name", ...CARRIED_CHOICES],
+  options?: {
+    /**
+     * Treat edits limited to `KEPT_FIELDS` (`outingId`, `beneficiaries`) as
+     * non-blocking. Only set by lump-replacement callers whose writer copies
+     * those fields onto every replacement line (`executeEnrichBankPurchase`).
+     */
+    allowKeptFields?: boolean;
+  },
 ): Promise<Set<string>> {
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
   const subjects = expenseIds.map((id) => `expense:${id}`);
+  const allowKeptFields = options?.allowKeptFields === true;
   // On the placeholder, a member's `choices`, the kept fields and a line kind
   // sent as it already was are no edit. Each choice sent left a decision.
   const harmless = sql`(SELECT d.slot FROM ${decisionCurrentState} d
@@ -1278,6 +1287,11 @@ export async function loadProtectedExpenseIds(
           // a member edit. The undo leaves its own decision on the Expense.
           sql`NOT coalesce(jsonb_exists(${auditLog.changes}, 'replacedByItemization'), false)`,
           sql`NOT (${auditLog.entityId}::text = ${placeholderId} AND coalesce(${auditLog.changes} - ARRAY${harmless} = '{}', false))`,
+          ...(allowKeptFields
+            ? [
+                sql`NOT coalesce(${auditLog.changes} - ${textArrayParam(KEPT_FIELDS)} = '{}', false)`,
+              ]
+            : []),
           sql`NOT (${auditLog.entityId}::text = ANY(${textArrayParam(placeholderIds)}) AND ${auditLog.changes} - 'purchaseId' = '{}' AND EXISTS (
             SELECT 1 FROM ${entityIdentity} WHERE ${entityIdentity.id}::text = ${auditLog.changes} #>> '{purchaseId,from}'
               AND ${entityIdentity.mergedIntoId}::text = ${auditLog.changes} #>> '{purchaseId,to}'))`,
@@ -1292,6 +1306,11 @@ export async function loadProtectedExpenseIds(
           inArray(decisionCurrentState.subject, subjects),
           ne(decisionCurrentState.kind, "release"),
           sql`NOT (${decisionCurrentState.subject} = ${`expense:${placeholderId}`} AND ${decisionCurrentState.slot} IN ${harmless})`,
+          ...(allowKeptFields
+            ? [
+                sql`NOT (${decisionCurrentState.slot} = ANY(${textArrayParam(KEPT_FIELDS)}))`,
+              ]
+            : []),
           sql`NOT (${decisionCurrentState.subjectKey} = ANY(${textArrayParam(placeholderIds)}) AND ${decisionCurrentState.slot} = ${"itemization"})`,
         ),
       ),
@@ -14484,10 +14503,44 @@ async function loadOrderCandidateGraph(
         : Promise.resolve([]),
     ]);
 
-  const memberEditedExpenseIds = await loadProtectedExpenseIds(
-    tx,
-    allExpenses.map((e) => e.id),
-    input.placeholderId,
+  const candidateLumpIds = allExpenses
+    .filter(
+      (e) =>
+        e.lineBasis === "allocation" &&
+        e.lineKind === "principal" &&
+        e.productId === null &&
+        (e.projectId === null || e.id === input.placeholderId),
+    )
+    .map((e) => e.id);
+  const [memberEditedExpenseIds, lumpProtectedExpenseIds, attributedLumpRows] =
+    await Promise.all([
+      loadProtectedExpenseIds(
+        tx,
+        allExpenses.map((e) => e.id),
+        input.placeholderId,
+      ),
+      loadProtectedExpenseIds(
+        tx,
+        candidateLumpIds,
+        input.placeholderId,
+        undefined,
+        undefined,
+        { allowKeptFields: true },
+      ),
+      candidateLumpIds.length > 0
+        ? q
+            .select({ expenseId: expenseAttribution.expenseId })
+            .from(expenseAttribution)
+            .where(
+              and(
+                inArray(expenseAttribution.expenseId, candidateLumpIds),
+                notDeleted(expenseAttribution),
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
+  const attributedLumpIds = new Set(
+    attributedLumpRows.map((row) => row.expenseId),
   );
 
   const vaIds = [
@@ -14624,12 +14677,21 @@ async function loadOrderCandidateGraph(
         const txMeta = allocAccountByTx.get(a.transactionId);
         return !(txMeta && pairedCreditCodes.has(txMeta.shortcode));
       });
-      const replaceable = isReplaceableBankLumpPurchase(
-        nonRefundExpenses.map((e) =>
-          e.id === input.placeholderId ? { ...e, projectId: null } : e,
-        ),
-        memberEditedExpenseIds,
+      const lumpCheckExpenses = nonRefundExpenses.map((e) =>
+        e.id === input.placeholderId ? { ...e, projectId: null } : e,
       );
+      const replaceable = isReplaceableBankLumpPurchase(
+        lumpCheckExpenses,
+        lumpProtectedExpenseIds,
+      );
+      const retirable =
+        isReplaceableBankLumpPurchase(
+          lumpCheckExpenses,
+          memberEditedExpenseIds,
+        ) &&
+        lumpCheckExpenses.every(
+          (e) => e.outingId === null && !attributedLumpIds.has(e.id),
+        );
       const itemizedLines = nonRefundExpenses.filter(
         (e) =>
           e.lineBasis === "item_line" &&
@@ -14654,6 +14716,7 @@ async function loadOrderCandidateGraph(
             : null),
         hasItemizedLines: itemizedLines.length > 0,
         isReplaceableLump: replaceable,
+        isRetirableBankLump: retirable,
         lumpCostMinor: replaceable
           ? (nonRefundExpenses[0]?.cost ?? null)
           : null,
@@ -15128,6 +15191,7 @@ type ExistingOrderPurchaseInput = {
   priorAcceptedObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
   memberEditedExpenseIds: ReadonlySet<string>;
   isReplaceableLump: boolean;
+  isRetirableBankLump: boolean;
   placeholderId?: string;
   recordLumpReplacement?: ReconcilePurchaseOrderOptions["recordLumpReplacement"];
   booking: ReturnType<typeof orderBookingInput>;
@@ -16154,12 +16218,10 @@ async function handleAggregateLumpExistingOrderPurchase(
       orderDate,
       actor,
     });
+  const ownOpenTotal = isReplaceableLump && isOwnOpenTotal(input);
+  const ownJoined = isReplaceableLump && (await isOwnJoinedCharge(tx, input));
   let conflict = isReplaceableLump ? null : AGGREGATE_TRANSFER;
-  if (
-    isReplaceableLump &&
-    !isOwnOpenTotal(input) &&
-    !(await isOwnJoinedCharge(tx, input))
-  ) {
+  if (isReplaceableLump && !ownOpenTotal && !ownJoined) {
     if (hasExplicitTarget && !(await isOwnPlaceholder(tx, input))) {
       conflict = input.placeholderId
         ? AGGREGATE_TRANSFER
@@ -16198,6 +16260,41 @@ async function handleAggregateLumpExistingOrderPurchase(
       purchaseShortcode: existingRow.shortcode,
       observationId: observation.id,
       gaps: [makeGap("decision", conflict, AGGREGATE_TRANSFER_CAUSE)],
+    };
+  }
+
+  if (
+    (ownJoined || !input.isRetirableBankLump) &&
+    booking.lines.length > 0 &&
+    !input.placeholderId
+  ) {
+    const result = await input.recordLumpReplacement?.(
+      tx,
+      {
+        observation,
+        purchaseId: existingRow.id,
+        effectiveVendorId,
+        eventKey,
+        actor,
+      },
+      (db) => apply(db, { ...observation }),
+    );
+    if (result) return result;
+    const undoConflict =
+      "Review the existing items, sharing and source links before itemizing. Cubby could not record an undo for this replacement.";
+    await linkObservationToPurchase(
+      tx,
+      observation,
+      existingRow.id,
+      effectiveVendorId,
+    );
+    return {
+      kind: "conflict",
+      reason: undoConflict,
+      purchaseId: existingRow.id,
+      purchaseShortcode: existingRow.shortcode,
+      observationId: observation.id,
+      gaps: [makeGap("decision", undoConflict, AGGREGATE_TRANSFER_CAUSE)],
     };
   }
 
@@ -19761,20 +19858,60 @@ async function reconcileRegularOrderObservationTarget(
 
       case "enrich_bank_purchase": {
         const bankPurchaseRow = graph.purchaseRowById.get(match.purchase.id)!;
-        return executeEnrichBankPurchase(tx, {
-          observation,
-          effectiveVendorId,
-          eventKey,
-          scopeDecisions,
-          bankPurchaseRow,
-          bankExpenses: graph.expensesByPurchase.get(bankPurchaseRow.id) ?? [],
-          bankAllocs: graph.allocsByPurchase.get(bankPurchaseRow.id) ?? [],
-          booking,
-          candidate,
-          enrichment,
-          orderDate,
-          actor,
-        });
+        const applyEnrich = (db: Database, source = observation) =>
+          executeEnrichBankPurchase(db, {
+            observation: source,
+            effectiveVendorId,
+            eventKey,
+            scopeDecisions,
+            bankPurchaseRow,
+            bankExpenses:
+              graph.expensesByPurchase.get(bankPurchaseRow.id) ?? [],
+            bankAllocs: graph.allocsByPurchase.get(bankPurchaseRow.id) ?? [],
+            booking,
+            candidate,
+            enrichment,
+            orderDate,
+            actor,
+          });
+        const needsUndo =
+          !placeholderId &&
+          booking.lines.length > 0 &&
+          !(
+            match.purchase.isRetirableBankLump ??
+            match.purchase.isReplaceableLump
+          );
+        if (needsUndo) {
+          const recorded = await recordLumpReplacement?.(
+            tx,
+            {
+              observation,
+              purchaseId: bankPurchaseRow.id,
+              effectiveVendorId,
+              eventKey,
+              actor,
+            },
+            (db) => applyEnrich(db, { ...observation }),
+          );
+          if (recorded) return recorded;
+          const undoConflict =
+            "Review the existing items, sharing and source links before itemizing. Cubby could not record an undo for this replacement.";
+          await linkObservationToPurchase(
+            tx,
+            observation,
+            bankPurchaseRow.id,
+            effectiveVendorId,
+          );
+          return {
+            kind: "conflict",
+            reason: undoConflict,
+            purchaseId: bankPurchaseRow.id,
+            purchaseShortcode: bankPurchaseRow.shortcode,
+            observationId: observation.id,
+            gaps: [makeGap("decision", undoConflict, AGGREGATE_TRANSFER_CAUSE)],
+          };
+        }
+        return applyEnrich(tx);
       }
 
       case "existing_order": {
@@ -19813,6 +19950,9 @@ async function reconcileRegularOrderObservationTarget(
               priorAcceptedObs,
               memberEditedExpenseIds: graph.memberEditedExpenseIds,
               isReplaceableLump: match.purchase.isReplaceableLump,
+              isRetirableBankLump:
+                match.purchase.isRetirableBankLump ??
+                match.purchase.isReplaceableLump,
               placeholderId,
               recordLumpReplacement,
               booking,

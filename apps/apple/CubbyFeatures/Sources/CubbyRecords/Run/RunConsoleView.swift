@@ -155,9 +155,7 @@ package struct RunConsoleView: View {
             if batch.live { batch.restartPolling() }
         }
         // A report that read another status (or an action elsewhere) re-reads the batch.
-        .task(id: appModel.entityMutationRevision) {
-            guard appModel.entityMutationRevision > 0, appModel.entityMutationKeys.contains(.run)
-            else { return }
+        .reloadsForEntityChanges(of: [.run]) {
             await batch?.refresh()
         }
     }

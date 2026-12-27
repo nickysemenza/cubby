@@ -144,6 +144,9 @@ struct CubbyApp: App {
                     await HealthSyncCoordinator.shared.restore(model)
                 }
             #endif
+            .onChange(of: scenePhase != .background, initial: true) { _, visible in
+                model.isVisible = visible
+            }
             .onChange(of: scenePhase) { _, phase in
                 model.setCompanionSceneActive(phase == .active)
                 if phase == .active {

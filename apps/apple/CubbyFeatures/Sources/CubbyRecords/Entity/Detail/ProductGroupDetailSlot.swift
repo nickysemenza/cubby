@@ -22,7 +22,6 @@ package struct ProductGroupDetailSlot: View {
     @Environment(\.detailRefreshToken) private var detailRefreshToken
     @State private var load = RetainedLoad<ProductGroupOut>(context: "Load product group")
     @State private var loadedKey: LoadKey?
-    @State private var seenRevision = 0
     @State private var pickerRequest: ProductGroupPickerRequest?
     @State private var isMutating = false
     @State private var mutationError: String?
@@ -77,16 +76,15 @@ package struct ProductGroupDetailSlot: View {
                 let sameProduct =
                     loadedKey?.host == loadKey.host && loadedKey?.productID == loadKey.productID
                 loadedKey = loadKey
-                seenRevision = appModel.entityMutationRevision
                 // A pull changes only the token, so the group stays up while it is read again.
                 if sameProduct { await refresh() } else { await reload() }
             }
-            .task(id: appModel.entityMutationRevision) {
-                guard preloadedGroup == nil else { return }
-                let revision = appModel.entityMutationRevision
-                guard revision > seenRevision else { return }
-                seenRevision = revision
-                guard loadedKey == loadKey, appModel.entityMutationKeys.contains(.product) else { return }
+            .reloadsForEntityChanges(of: [.product]) {
+                if preloadedGroup == nil, loadedKey == loadKey { await refresh() }
+            }
+            .reloadsForImageChanges {
+                preloadedGroup == nil && $0.pictures?.isEmpty != true
+            } reload: {
                 await refresh()
             }
             .sheet(item: $pickerRequest) { request in

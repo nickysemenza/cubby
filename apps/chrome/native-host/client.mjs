@@ -5,6 +5,7 @@
  * Usage:
  *   pnpm --dir apps/chrome native-host:call '{"command":"ping"}'
  *   pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'
+ *   pnpm --dir apps/chrome native-host:call '{"command":"captureUrl","payload":{"url":"https://store.example/orders/1234","destination":"order"}}'
  */
 import { createConnection } from "node:net";
 import { homedir } from "node:os";

@@ -784,6 +784,56 @@ describe("product groups", () => {
     });
   });
 
+  it("fills a measure the group already states when a color joins it", async () => {
+    await openPlacement();
+    const brandId = await brand();
+    const cord = (color: string, model: string) =>
+      item(`Quillmoor Cord 1.75mm, ${color} (${model})`, brandId, {
+        color,
+        model,
+      });
+    const slate = await cord("Slate", "101");
+    const bone = await cord("Bone", "102");
+    // Groups nothing itself, and reads the size of the newest Product only.
+    const reads = (newest: string): ProductGroupPorts => ({
+      split: async (_db, set) => ({
+        split: {
+          groups: [],
+          items: set.map(({ name }, index) => ({
+            ...noFacts,
+            item: index + 1,
+            size: name.includes(newest) ? "1.75mm" : null,
+          })),
+        },
+        answerHash: "synthetic-sizes",
+      }),
+    });
+    await placeProduct(ctx.db, slate.id, reads("nobody"));
+    const plum = await cord("Plum", "103");
+    await placeProduct(ctx.db, plum.id, reads("Plum"));
+    const group = await readProductGroup(ctx.db, bone.id);
+    expect(group.members.map(({ facts }) => facts.size?.value)).toEqual([
+      "1.75mm",
+      "1.75mm",
+      "1.75mm",
+    ]);
+    expect(group.differingFacts.map(({ key }) => key)).toEqual(["color"]);
+
+    // An edited member's old facts may not hold: its own placement is due.
+    const bare = { color: { value: "Slate", from: "color" as const } };
+    await getDb(ctx.db)
+      .update(productCatalogEntry)
+      .set({ facts: bare, factsHash: "" })
+      .where(eq(productCatalogEntry.productId, slate.id));
+    const moss = await cord("Moss", "104");
+    await placeProduct(ctx.db, moss.id, reads("Moss"));
+    const [stale] = await getDb(ctx.db)
+      .select({ facts: productCatalogEntry.facts })
+      .from(productCatalogEntry)
+      .where(eq(productCatalogEntry.productId, slate.id));
+    expect(stale?.facts).toEqual(bare);
+  });
+
   it("narrows regroupProducts loads for brandIds and productIds filters", async () => {
     const { brandId, small } = await three();
     const otherBrand = await brand("Fennwick");

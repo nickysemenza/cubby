@@ -8,7 +8,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { ReactNode } from "react";
 
 import { formatInstant } from "~/lib/date-format";
-import { formatCount } from "~/lib/number-format";
+import { formatUnits } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
@@ -80,8 +80,8 @@ export function EvidenceSection({
         ) : null}
         {labor ? (
           <li>
-            Your own labor is estimated at {formatCount(labor.hoursLow)} to{" "}
-            {formatCount(labor.hoursHigh)} hours. Cubby does not count it as
+            Your own labor is estimated at {formatUnits(labor.hoursLow)} to{" "}
+            {formatUnits(labor.hoursHigh)} hours. Cubby does not count it as
             spend. {labor.basis}
           </li>
         ) : null}
@@ -148,7 +148,7 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
                   <span className="block text-xs text-muted-foreground">
                     {TRADE_LABELS[line.trade]}
                     {line.quantity
-                      ? `, ${formatCount(line.quantity)} ${line.unit ?? ""}`
+                      ? `, ${formatUnits(line.quantity)} ${line.unit ?? ""}`
                       : ""}
                   </span>
                 </>

@@ -116,6 +116,10 @@ async function play(purchaseShortcode: string, turns: Call[][]) {
 
 it.each<[string, Call[]]>([
   ["alone", [receipt]],
+  [
+    "from multiple partial-fulfillment emails",
+    [fill({ emailShortcodes: ["EML-44444", "EML-55555"] })],
+  ],
   ["before a page", [receipt, page]],
   ["before a refused write", [receipt, fill(mail, refused)]],
 ])("ends the Run at a fill from a receipt sent %s", async (_, turn) => {

@@ -646,6 +646,10 @@ export const nativeCoverage = {
       { query: { view: "analytics" }, label: "Open expense analytics on web" },
       "Expense analytics are explored on web.",
     ),
+    "product.versions": handoff(
+      { query: { view: "versions" }, label: "Open Product versions on web" },
+      "The all-groups table is read on web; a Product page and the folded list show versions natively.",
+    ),
     ...implemented([
       "product.catalog",
       "location.gallery",

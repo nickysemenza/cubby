@@ -946,7 +946,14 @@ type BridgeResponse =
 async function bridgeCaptureUrl(
   data: Record<string, unknown>,
 ): Promise<BridgeResponse> {
-  const url = typeof data["url"] === "string" ? data["url"] : "";
+  const rawUrl = data["url"];
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return {
+      ok: false,
+      error: "Missing url in payload.",
+    };
+  }
+  const url = rawUrl.trim();
   const destRaw = data["destination"];
   const destination: ClipDestination =
     destRaw === "order" ||

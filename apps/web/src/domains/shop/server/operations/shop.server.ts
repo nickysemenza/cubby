@@ -11,7 +11,7 @@ import {
   memberShopAccount,
   memberShopConnectionStatus,
 } from "./member-account";
-import { linkShopOrderPurchase } from "./order-intake";
+import { linkShopOrderPurchase } from "./order-relink";
 import {
   pauseShopSyncsForDisconnect,
   recoverStrandedShopBackfills,

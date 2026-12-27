@@ -2637,5 +2637,421 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await setRepairWritesSwitch(ctx.db, { enabled: false });
       expect(await refusal(() => itemize(mail.cite))).toBe("stopped");
     });
+
+    it("itemizes from multiple partial-fulfillment emails, deduplicating shipped and delivered notices, replays regardless of order, and undoes across every email", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const confirm = await receive(home, target, {
+        mark: "m1",
+        subject: "Thanks for your order",
+        receivedAt: new Date(`${DAY}T10:00:00Z`),
+        text: [
+          `Order # ${ORDER}`,
+          "Order placed February 3, 2026",
+          "We received your order and will email as items ship.",
+          "Order Total: $20.00",
+        ].join("\n"),
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "m1".repeat(64) },
+      });
+      const ship1 = await receive(home, target, {
+        mark: "m2",
+        subject: "Shipment 1 of 2 shipped",
+        receivedAt: new Date(`${DAY}T14:00:00Z`),
+        text: [
+          `Order # ${ORDER}`,
+          "Shipped item:",
+          "Pine mug $11.00",
+          "Sales tax $2.00",
+          "Order Total: $20.00",
+        ].join("\n"),
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "m2".repeat(64) },
+      });
+      const ship2 = await receive(home, target, {
+        mark: "m3",
+        subject: "Shipment 2 of 2 shipped",
+        receivedAt: new Date(`${DAY}T16:00:00Z`),
+        text: [
+          `Order # ${ORDER}`,
+          "Shipped item:",
+          "Oak tray $7.00",
+          "Sales tax $2.00",
+          "Order Total: $20.00",
+        ].join("\n"),
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "m3".repeat(64) },
+      });
+      const deliv1 = await receive(home, target, {
+        mark: "m4",
+        subject: "Delivered: Pine mug",
+        receivedAt: new Date(`${DAY}T20:00:00Z`),
+        text: [
+          `Order # ${ORDER}`,
+          "Delivered item:",
+          "Pine mug $11.00",
+          "Sales tax $2.00",
+          "Order Total: $20.00",
+        ].join("\n"),
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "m4".repeat(64) },
+      });
+      const allCodes = [
+        confirm.cite.emailShortcode,
+        ship1.cite.emailShortcode,
+        ship2.cite.emailShortcode,
+        deliv1.cite.emailShortcode,
+      ];
+
+      const { itemize, reads } = await repairRun(home, target);
+      const before = await stateOf(target.id);
+      const multiOrder: Claim = {
+        ...claim,
+        orderId: ORDER,
+        total: 20,
+        subtotal: 18,
+        lines: [
+          {
+            title: "Pine mug",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 11,
+          },
+          {
+            title: "Oak tray",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 7,
+          },
+        ],
+        charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+      };
+      const read = async (bundle: Parameters<typeof reads.push>[0]) => {
+        reads.push(bundle);
+        return readingOf({
+          orderId: ORDER,
+          total: 20,
+          subtotal: 18,
+          lines: [
+            {
+              title: "Pine mug",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 11,
+              sku: null,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+            {
+              title: "Oak tray",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 7,
+              sku: null,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+          charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+        });
+      };
+
+      const receipt = applied(
+        await itemize(
+          { pageRef: undefined, emailShortcodes: allCodes, order: multiOrder },
+          {},
+          { read },
+        ),
+      );
+      expect(reads).toHaveLength(1);
+      expect(reads[0]!.multiMail).toBe(true);
+      expect(reads[0]!.compactText).toContain("Email 1 of 4");
+      expect(reads[0]!.compactText).toContain("Email 4 of 4");
+      expect(await lines(target.id)).toMatchObject([
+        { name: "Oak tray", cost: moneyToMinor(7) },
+        { name: "Pine mug", cost: moneyToMinor(11) },
+        { name: "Sales tax", cost: moneyToMinor(2) },
+      ]);
+      // Composite observation must keep emailId null so per-email checksum
+      // checks in accepted-order-read never see a mismatched composite digest.
+      expect(
+        await q()
+          .select({
+            kind: sourceOrderObservation.sourceKind,
+            emailId: sourceOrderObservation.emailId,
+          })
+          .from(sourceOrderObservation),
+      ).toEqual([{ kind: "mail_message", emailId: null }]);
+
+      // Replay with permuted emailShortcodes order returns the same receipt.
+      expect(
+        applied(
+          await itemize(
+            {
+              pageRef: undefined,
+              emailShortcodes: [...allCodes].toReversed(),
+              order: multiOrder,
+            },
+            {},
+            { read },
+          ),
+        ),
+      ).toMatchObject({
+        replayed: true,
+        receiptRef: receipt.receiptRef,
+      });
+
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+    });
+
+    it("refuses multi-email itemization when an email belongs to another order or carries a cancellation", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const own = await receive(home, target, {
+        mark: "o1",
+        text: `Order # ${ORDER}\nPine mug $11.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "o1".repeat(64) },
+      });
+      const other = await receive(home, target, {
+        mark: "o2",
+        text: "Order # OTHER-999\nOak tray $9.00\nOrder Total: $20.00",
+        stored: { orderKeys: ["OTHER-999"], mailKeysChecksum: "o2".repeat(64) },
+      });
+      const { itemize } = await repairRun(home, target);
+      expect(
+        await refusal(() =>
+          itemize({
+            pageRef: undefined,
+            emailShortcodes: [
+              own.cite.emailShortcode,
+              other.cite.emailShortcode,
+            ],
+          }),
+        ),
+      ).toBe("different_purchase");
+
+      const cancelled = await receive(home, target, {
+        mark: "o3",
+        text: `Order # ${ORDER}\nOak tray $9.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "o3".repeat(64) },
+      });
+      await q().insert(orderMailEvent).values({
+        orderMailId: cancelled.id,
+        event: "cancelled",
+        orderId: ORDER,
+        sourceKey: "cancel-o3",
+      });
+      expect(
+        await refusal(() =>
+          itemize({
+            pageRef: undefined,
+            emailShortcodes: [
+              own.cite.emailShortcode,
+              cancelled.cite.emailShortcode,
+            ],
+          }),
+        ),
+      ).toBe("order_unclear");
+    });
+
+    it("refuses multi-email itemization for unauthenticated parcels, numberless parcels, or unindexed sibling cancellations", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const confirm = await receive(home, target, {
+        mark: "p1",
+        text: `Order # ${ORDER}\nPine mug $11.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "p1".repeat(64) },
+      });
+      const forwardedParcel = await receive(home, target, {
+        mark: "p2",
+        subject: "Fwd: Shipment delivered",
+        text: `Order # ${ORDER}\nOak tray $9.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "p2".repeat(64) },
+      });
+      const numberlessParcel = await receive(home, target, {
+        mark: "p3",
+        text: "Delivered item:\nOak tray $9.00\nOrder Total: $20.00",
+        stored: { orderKeys: [], mailKeysChecksum: "p3".repeat(64) },
+      });
+      const validParcel = await receive(home, target, {
+        mark: "p4",
+        text: `Order # ${ORDER}\nOak tray $9.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "p4".repeat(64) },
+      });
+      const { itemize } = await repairRun(home, target);
+
+      expect(
+        await refusal(() =>
+          itemize({
+            pageRef: undefined,
+            emailShortcodes: [
+              confirm.cite.emailShortcode,
+              forwardedParcel.cite.emailShortcode,
+            ],
+          }),
+        ),
+      ).toBe("sender_unproven");
+
+      expect(
+        await refusal(() =>
+          itemize({
+            pageRef: undefined,
+            emailShortcodes: [
+              confirm.cite.emailShortcode,
+              numberlessParcel.cite.emailShortcode,
+            ],
+          }),
+        ),
+      ).toBe("order_unclear");
+
+      // A sibling email with empty orderKeys but an active cancelled OrderMailEvent
+      // for this order number still blocks multi-email itemization.
+      const unindexedCancel = await receive(home, target, {
+        mark: "p5",
+        text: "Your order was cancelled.",
+        stored: { orderKeys: [], mailKeysChecksum: "p5".repeat(64) },
+      });
+      await q().insert(orderMailEvent).values({
+        orderMailId: unindexedCancel.id,
+        event: "cancelled",
+        orderId: ORDER,
+        sourceKey: "cancel-p5",
+      });
+      expect(
+        await refusal(() =>
+          itemize({
+            pageRef: undefined,
+            emailShortcodes: [
+              confirm.cite.emailShortcode,
+              validParcel.cite.emailShortcode,
+            ],
+          }),
+        ),
+      ).toBe("order_unclear");
+    });
+
+    it("links previously unlinked offered multi-parcel emails without OrderMailEvents and cleanly unlinks them on undo", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const parcelA = await receive(home, target, {
+        mark: "u1",
+        linked: false,
+        subject: "Shipment 1 of 2",
+        receivedAt: new Date(`${DAY}T11:00:00Z`),
+        text: `Order # ${ORDER}\nPine mug $11.00\nSales tax $2.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "u1".repeat(64) },
+      });
+      const parcelB = await receive(home, target, {
+        mark: "u2",
+        linked: false,
+        subject: "Shipment 2 of 2",
+        receivedAt: new Date(`${DAY}T15:00:00Z`),
+        text: `Order # ${ORDER}\nOak tray $7.00\nSales tax $2.00\nOrder Total: $20.00`,
+        stored: { orderKeys: [ORDER], mailKeysChecksum: "u2".repeat(64) },
+      });
+      const initialLinks = await readEmailPurchaseLinks(
+        ctx.db,
+        [parcelA.emailId, parcelB.emailId],
+        null,
+      );
+      expect(initialLinks.get(parcelA.emailId) ?? []).toEqual([]);
+      expect(initialLinks.get(parcelB.emailId) ?? []).toEqual([]);
+
+      const { itemize } = await repairRun(home, target);
+      const before = await stateOf(target.id);
+      const multiOrder: Claim = {
+        ...claim,
+        orderId: ORDER,
+        total: 20,
+        subtotal: 18,
+        lines: [
+          {
+            title: "Pine mug",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 11,
+          },
+          {
+            title: "Oak tray",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 7,
+          },
+        ],
+        charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+      };
+      const read = async () =>
+        readingOf({
+          orderId: ORDER,
+          total: 20,
+          subtotal: 18,
+          lines: [
+            {
+              title: "Pine mug",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 11,
+              sku: null,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+            {
+              title: "Oak tray",
+              quantity: 1,
+              unit: null,
+              unitPrice: null,
+              amount: 7,
+              sku: null,
+              sourceBlockIds: [],
+              productLinkId: null,
+              imageId: null,
+            },
+          ],
+          charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+        });
+
+      const receipt = applied(
+        await itemize(
+          {
+            pageRef: undefined,
+            emailShortcodes: [
+              parcelA.cite.emailShortcode,
+              parcelB.cite.emailShortcode,
+            ],
+            order: multiOrder,
+          },
+          {},
+          { read },
+        ),
+      );
+      const linked = await readEmailPurchaseLinks(
+        ctx.db,
+        [parcelA.emailId, parcelB.emailId],
+        null,
+      );
+      expect(
+        (linked.get(parcelA.emailId) ?? []).map((l) => l.purchaseId),
+      ).toEqual([target.shortcode]);
+      expect(
+        (linked.get(parcelB.emailId) ?? []).map((l) => l.purchaseId),
+      ).toEqual([target.shortcode]);
+
+      await undo(target.id, receipt.receiptRef);
+      expect(await stateOf(target.id)).toEqual(before);
+      const afterUndo = await readEmailPurchaseLinks(
+        ctx.db,
+        [parcelA.emailId, parcelB.emailId],
+        null,
+      );
+      expect(afterUndo.get(parcelA.emailId) ?? []).toEqual([]);
+      expect(afterUndo.get(parcelB.emailId) ?? []).toEqual([]);
+    });
   });
 });

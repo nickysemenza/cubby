@@ -582,6 +582,7 @@ async function checkMailScope(
       verifyLine,
       permittedOrderTarget,
       !!known?.orderIds?.length,
+      receiptRepairTargetMode(repair),
     );
   if (action === "purchase_import.mail_resolve")
     return checkMailDisposition(
@@ -1057,6 +1058,16 @@ export function verifyCommitExistingProductCandidate(input: {
   );
 }
 
+function receiptRepairTargetMode(
+  repair: {
+    scope: { householdReceipt?: object };
+    orderKey: string | null;
+  } | null,
+) {
+  if (repair?.scope.householdReceipt) return "household";
+  return repair && !repair.orderKey ? "numberless" : null;
+}
+
 async function checkCommit(
   db: Database,
   id: RunId,
@@ -1069,6 +1080,7 @@ async function checkCommit(
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
   indexed: boolean,
+  verifiedReceiptRepair: "household" | "numberless" | null,
 ) {
   const q = getDb(db);
   const input = commitPurchaseImportInput.parse(args);
@@ -1084,6 +1096,7 @@ async function checkCommit(
       key: importPreparedOrder.sourceExternalKey,
       checksum: importPreparedOrder.sourceChecksum,
       target: purchase.shortcode,
+      numberless: sql<boolean>`${importPreparedOrder.extraction}#>'{candidate,orderId}' = 'null'::jsonb`,
     })
     .from(importPreparedOrder)
     .leftJoin(
@@ -1104,10 +1117,16 @@ async function checkCommit(
         (row) => row.key === externalKey && row.checksum === claimed.checksum,
       ),
   );
-  // Prepare finds the Purchase that has the order's number. A number that only
-  // Pi cites does not prove that this Email is of the same order.
+  // A sealed receipt repair proves its own target during preparation and
+  // reviews the evidence again under the commit money lock.
   const held = rows.find(
-    ({ target }) => target && !permittedOrderTarget(target),
+    ({ target, numberless }) =>
+      target &&
+      !permittedOrderTarget(target) &&
+      !(
+        verifiedReceiptRepair === "household" ||
+        (verifiedReceiptRepair === "numberless" && numberless)
+      ),
   );
   requireProof(
     !held,

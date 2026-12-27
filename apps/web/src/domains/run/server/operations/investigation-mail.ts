@@ -8,6 +8,7 @@ import type { z } from "zod";
 import { readRetainedMailIdentity } from "~/domains/mail/server/repo/retained-mail";
 import {
   currentInvestigationConnection,
+  findInvestigationConnection,
   searchInvestigationGmail,
   verifyInvestigationGmailPivot,
   type InvestigationGmailAnchor,
@@ -20,13 +21,15 @@ import {
   acquireInvestigationGmail,
   readInvestigationGmailStatus,
 } from "~/domains/purchase-import/server/service/gmail/investigation";
-import { mailHasReversal } from "~/domains/purchase-import/server/service/mail-import-rule";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
   hasInvestigationAnchor,
   storedInvestigationCandidate,
 } from "~/domains/retailer-capture/server/repo/investigation-receipt";
-import { readInvestigationTarget } from "~/domains/retailer-capture/server/repo/investigation-target";
+import {
+  readInvestigationPurchaseLeads,
+  type readInvestigationTarget,
+} from "~/domains/retailer-capture/server/repo/investigation-target";
 import {
   ownedByReceipt,
   purchaseOrderKey,
@@ -82,7 +85,7 @@ async function candidateFor(
   return candidate;
 }
 
-async function exactPurchaseLeads(
+async function purchaseLeads(
   db: Database,
   run: InvestigationSearchRun,
   anchor: InvestigationGmailAnchor,
@@ -104,15 +107,21 @@ async function exactPurchaseLeads(
       : anchor.kind === "tracking"
         ? sql`exists (select 1 from ${shipment} where ${shipment.purchaseId} = ${purchase.id} and ${shipment.trackingNumber} = ${anchor.value} and ${notDeleted(shipment)})`
         : undefined;
-  if (!evidence) return [];
+  if (!evidence)
+    return readInvestigationPurchaseLeads(db, run.member, run.scope);
   const rows = await repositoryQueries(db)
-    .select({ id: purchase.shortcode, order: purchase.orderId })
+    .select({
+      id: purchase.shortcode,
+      order: purchase.orderId,
+      owned: sql<boolean>`${ownedByReceipt(run.member)} IS TRUE`,
+    })
     .from(purchase)
-    .where(and(notDeleted(purchase), ownedByReceipt(run.member), evidence))
+    .where(and(notDeleted(purchase), evidence))
     .limit(12);
-  return rows.map(({ id, order }) => ({
+  return rows.map(({ id, order, owned }) => ({
     id: parseShortcodeFor("purchase", id),
     order,
+    ...((run.scope.clues.readOnly || !owned) && { readOnly: true }),
   }));
 }
 
@@ -133,7 +142,7 @@ export async function searchInvestigationMail(
       : requested;
   let root = requested;
   if ("candidate" in input) {
-    if (anchor.kind === "merchant")
+    if (anchor.kind === "merchant" || anchor.kind === "receipt")
       throw refused("A Gmail pivot needs an exact identifier.");
     const candidate = await candidateFor(db, run, input.candidate);
     root = candidate.root;
@@ -143,44 +152,88 @@ export async function searchInvestigationMail(
       "Use an anchor from the saved investigation target, or cite the candidate where you found it.",
     );
   }
+  const { clues, anchors } = run.scope;
   const [purchases, matches] = await Promise.all([
-    exactPurchaseLeads(db, run, anchor),
-    searchInvestigationGmail(ctx, { anchor }),
+    purchaseLeads(db, run, anchor),
+    searchInvestigationGmail(ctx, {
+      anchor,
+      scope: {
+        senderDomain: senderDomain ?? clues.senderDomain,
+        anchors,
+        sellerNames: [clues.merchant ?? "", ...(clues.aliases ?? [])],
+        items: clues.items,
+      },
+    }),
   ]);
   const candidates = await recordCurrent(async (tx, current) => {
     if (
+      current.generation !== run.generation ||
+      current.member.userId !== run.member.userId ||
       !hasInvestigationAnchor(current.scope, root) ||
       current.scope.senderDomain !== senderDomain
     )
       throw refused(
         "The investigation evidence changed. Inspect the target again.",
       );
-    const recorded = matches.map(
-      ({ sender, subject, receivedAt, text, ...original }) => {
-        const operationId = "mail_" + crypto.randomUUID().replaceAll("-", "");
-        return {
-          preview: {
-            candidate: operationId,
+    const connections = new Map(
+      matches.map((entry) => [entry.connectionId, entry]),
+    );
+    const allowed = new Set<string>();
+    for (const [id, entry] of connections)
+      if (await findInvestigationConnection({ ...ctx, db: tx }, entry, true))
+        allowed.add(id);
+    const recorded = await Promise.all(
+      matches
+        .filter(({ connectionId }) => allowed.has(connectionId))
+        .map(
+          async ({
             sender,
             subject,
             receivedAt,
             text,
+            claimedSender,
+            reversalOrderKeys,
+            ...original
+          }) => {
+            const operationId =
+              "mail_" + crypto.randomUUID().replaceAll("-", "");
+            return {
+              preview: {
+                candidate: operationId,
+                sender,
+                subject,
+                receivedAt,
+                text,
+              },
+              receipt: {
+                runId: run.id,
+                operationId,
+                kind: INVESTIGATION_GMAIL_CANDIDATE,
+                state: "completed" as const,
+                inputFingerprint: original.checksum,
+                result: storedInvestigationCandidate.parse({
+                  ...original,
+                  root,
+                  generation: run.generation,
+                  // Keep comparison tokens local to this dispatch. Store neither
+                  // the original address nor the reversal's raw order identifiers.
+                  senderKey: claimedSender
+                    ? await sha256Hex(
+                        `${run.generation}:sender:${claimedSender}`,
+                      )
+                    : undefined,
+                  reversalOrderDigests:
+                    reversalOrderKeys &&
+                    (await Promise.all(
+                      reversalOrderKeys.map((key) =>
+                        sha256Hex(`${run.generation}:order:${key}`),
+                      ),
+                    )),
+                }),
+              },
+            };
           },
-          receipt: {
-            runId: run.id,
-            operationId,
-            kind: INVESTIGATION_GMAIL_CANDIDATE,
-            state: "completed" as const,
-            inputFingerprint: original.checksum,
-            result: storedInvestigationCandidate.parse({
-              ...original,
-              root,
-              generation: run.generation,
-              reversal: mailHasReversal(subject, text ?? ""),
-            }),
-          },
-        };
-      },
+        ),
     );
     await insertOperation(
       getDb(tx),
@@ -203,6 +256,16 @@ export async function retainInvestigationMail(
   if (importOrder && statusOnly && !candidate.acquired?.targetRevision)
     throw refused("Acquire the exact original before checking the import.");
   const ctx = { db, userId: run.member.userId };
+  const householdPurchaser =
+    importOrder && run.scope.householdReceipt?.purchaserPartyId;
+  if (householdPurchaser) {
+    const connection = await currentInvestigationConnection(ctx, candidate);
+    if (connection.ledgerPartyId !== householdPurchaser)
+      throw refused(
+        "Select the verified original from the recorded purchaser's mailbox.",
+      );
+  }
+
   const assertCurrent = async (tx: Database) => {
     const current = await loadCurrent(tx);
     if (
@@ -211,6 +274,10 @@ export async function retainInvestigationMail(
       current.grantId !== run.grantId ||
       current.member.userId !== run.member.userId ||
       current.member.ledgerPartyId !== run.member.ledgerPartyId ||
+      current.scope.householdReceipt?.purchaserPartyId !==
+        run.scope.householdReceipt?.purchaserPartyId ||
+      (current.scope.clues.readOnly &&
+        !(importOrder && current.scope.householdReceipt)) ||
       current.scope.purchase !== run.scope.purchase ||
       (importOrder &&
         current.scope.sourceRevision?.updatedAt.getTime() !==
@@ -223,6 +290,14 @@ export async function retainInvestigationMail(
       );
     return current;
   };
+  if (run.scope.clues.readOnly && !(importOrder && run.scope.householdReceipt))
+    throw refused(
+      "This household record can only be repaired through its verified receipt.",
+    );
+  if (importOrder && candidate.reversal)
+    throw refused(
+      "Select a complete order receipt. This message describes a reversal or exception.",
+    );
   if (importOrder && !run.wasUnlinked)
     throw refused("Use the linked Purchase repair for this investigation.");
   const result =
@@ -273,16 +348,12 @@ export async function retainInvestigationMail(
           throw refused("The acquired original changed.");
         return readReceiptRepairResult(tx, child, emailId);
       }
-      if (current.scope.purchaseCount)
-        throw refused(
-          "The target gained a Purchase link. Start a fresh repair.",
-        );
       if (
-        candidate.anchor.kind !== "order" ||
-        !normalizeOrderKey(candidate.anchor.value)
+        current.scope.purchaseCount &&
+        !current.scope.householdReceipt?.purchase
       )
         throw refused(
-          "Find the exact order number on the receipt before importing it.",
+          "The target gained a Purchase link. Start a fresh repair.",
         );
       const original = await acquiredOriginal(tx, current);
       if (
@@ -358,7 +429,10 @@ export async function retainInvestigationMail(
       contentObjectKey: original.contentObjectKey,
       ledgerPartyId: connection.ledgerPartyId,
       actorUserId: current.member.userId,
-      purchaseShortcode: current.scope.purchase ?? null,
+      purchaseShortcode:
+        current.scope.purchase ??
+        current.scope.householdReceipt?.purchase ??
+        null,
       senderDomain: current.scope.senderDomain,
       ...(importOrder && {
         targetRevision: await sha256Hex(JSON.stringify(current.scope)),

@@ -51,7 +51,7 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-import { verifiedFacts } from "./product-group-facts";
+import { sharedMeasures, verifiedFacts } from "./product-group-facts";
 import {
   correctionsInForce,
   heldWith,
@@ -90,6 +90,7 @@ const inputRow = z.object({
   category: z.string().nullable(),
   size: z.string().nullable(),
   color: z.string().nullable(),
+  model: z.string().nullable(),
   inputsHash: z.string(),
   entry: groupEntry.nullable(),
 });
@@ -110,7 +111,7 @@ async function loadInputs(
     Record<string, unknown>
   >(sql`
     SELECT p.id, p.shortcode, p.name, brand.id AS "brandId", brand.name AS brand,
-      category.name AS category, p.size, p.color, ${inputsHashSql} AS "inputsHash",
+      category.name AS category, p.size, p.color, p.model, ${inputsHashSql} AS "inputsHash",
       CASE WHEN entry."productId" IS NULL THEN NULL ELSE jsonb_build_object(
         'groupKey', entry."groupKey", 'facts', entry.facts,
         'factsHash', entry."factsHash", 'answerHash', entry."answerHash",
@@ -567,7 +568,7 @@ export async function correctProductGroup(
       tx,
       actor,
       null,
-      settledPlacements(id, rows, keys),
+      withSharedMeasures(settledPlacements(id, rows, keys), [...rows.values()]),
       current,
     );
   });
@@ -605,6 +606,50 @@ const restated = (row: GroupInput, facts: ProductGroupFacts) =>
 /** Own columns, plus earlier facts the Product still states. */
 export const keptFacts = (row: GroupInput): ProductGroupFacts =>
   restated(row, row.entry?.facts ?? {});
+
+/**
+ * The placements, with each resulting group's measures shared between its
+ * members. A member already there that gains one is written aside, unless it
+ * is stale: its facts may no longer hold, and its own placement is due.
+ */
+export function withSharedMeasures(
+  placements: readonly GroupPlacement[],
+  brandRows: readonly GroupInput[],
+): GroupPlacement[] {
+  const placed = new Set(placements.map(({ row }) => row.id));
+  const touched = new Set(placements.map(({ groupKey }) => groupKey));
+  const groups = new Map<string, GroupPlacement[]>();
+  const add = (placement: GroupPlacement) => {
+    const { groupKey } = placement;
+    if (groupKey)
+      groups.set(groupKey, [...(groups.get(groupKey) ?? []), placement]);
+  };
+  placements.forEach(add);
+  for (const row of brandRows) {
+    const groupKey = row.brandId && row.entry?.groupKey;
+    if (!row.entry || !groupKey || placed.has(row.id) || !touched.has(groupKey))
+      continue;
+    if (row.entry.factsHash !== row.inputsHash) continue;
+    const { facts, answerHash } = row.entry;
+    add({ row, groupKey, facts, answerHash, aside: true });
+  }
+  const shared = [...groups.values()].flatMap((group) => {
+    const facts = sharedMeasures(
+      group.map((member) => ({ product: member.row, facts: member.facts })),
+    );
+    return group.map((member, index) => ({
+      ...member,
+      facts: facts[index] ?? member.facts,
+    }));
+  });
+  const byId = new Map(shared.map((member) => [member.row.id, member]));
+  return [
+    ...placements.map((placement) => byId.get(placement.row.id) ?? placement),
+    ...shared.filter(
+      (member) => !placed.has(member.row.id) && placementChanges(member),
+    ),
+  ];
+}
 
 const stillStates = (row: GroupInput, facts: ProductGroupFacts) =>
   canonicalJson({ ...restated(row, facts), ...facts }) ===

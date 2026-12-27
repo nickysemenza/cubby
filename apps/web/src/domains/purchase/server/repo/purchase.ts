@@ -3048,6 +3048,16 @@ export const splitExpense = async (
         );
       }
       const { original } = locked;
+      const targetLineBasis = input.lineBasis ?? original.lineBasis;
+      if (
+        original.lineBasis === "item_line" &&
+        targetLineBasis === "allocation"
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Itemized receipt lines cannot be downgraded to unitemized allocations when splitting.",
+        );
+      }
       const conservation = splitExpenseDelta(
         original.cost === null ? null : minorToMoney(original.cost),
         parts.map((part) => part.cost),
@@ -3277,7 +3287,7 @@ export const splitExpense = async (
         const lineKind = classification.lineKind;
         assertClassificationPolicies("expense", {
           lineKind,
-          lineBasis: original.lineBasis,
+          lineBasis: targetLineBasis,
           productId,
           spendingCategoryId: spendingCategoryIds[index] ?? null,
           projectId,
@@ -3336,7 +3346,7 @@ export const splitExpense = async (
             economicRole: original.economicRole,
             spendingCategoryId,
             bookingTransactionCode: original.bookingTransactionCode,
-            lineBasis: original.lineBasis,
+            lineBasis: targetLineBasis,
             lineKind,
             costType: part.costType,
             trade: part.trade,
