@@ -4,6 +4,7 @@ import { productShortcode } from "@cubby/schemas/identifier-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type LedgerPartyId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
 import type {
@@ -20,6 +21,7 @@ import {
   repairLinkTakenBack,
 } from "~/domains/expense/server/repo/product-link-hold";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { originalProductReferencesSql } from "~/domains/product/server/repo/original-product-references";
 import {
   compareNetQuantities,
   compareVariantQualifiers,
@@ -27,10 +29,12 @@ import {
   extractVariantQualifiers,
 } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
+import { hasRepairProductDependencies } from "~/domains/product/server/repo/repair-dependencies";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
   loadItemizationGraph,
   partyCents,
+  type ItemizationReceipt,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
   needsProductBrandReview,
@@ -43,7 +47,14 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState, expense, product } from "~/server/db/schema";
+import {
+  auditLog,
+  decisionCurrentState,
+  entityAttachment,
+  expense,
+  image,
+  product,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -491,7 +502,12 @@ const saveListing = async (
 
 /** Products with their codes and listings, all locked, without the times that
  * linking another purchase to one touches. */
-async function productRows(tx: Database, shortcodes: string[]) {
+async function productRows(
+  tx: Database,
+  shortcodes: string[],
+  /** With the pack sizes read from a new Product's title. */
+  withSizes = false,
+) {
   const { rows } = await repositoryQueries(tx).execute<{
     id: string;
     row: NonNullable<RepairWrite["line"]>["createdRows"][number]["row"];
@@ -509,8 +525,112 @@ async function productRows(tx: Database, shortcodes: string[]) {
     SELECT id, to_jsonb(code) - '{createdAt,updatedAt}'::text[] FROM code
     UNION ALL
     SELECT id, to_jsonb(seen) - 'observedAt' FROM seen
+    UNION ALL
+    SELECT id, to_jsonb(size) - '{createdAt,updatedAt}'::text[]
+    FROM "ProductUnitMapping" size
+    WHERE ${withSizes}::boolean AND ${notDeleted("size")}
+      AND "productId" IN (SELECT id FROM item)
     ORDER BY id`);
   return rows;
+}
+
+type MadeProducts = NonNullable<ItemizationReceipt["madeProducts"]>;
+
+/** The Products that the writes behind these audit entries created, as they
+ * left them. */
+export async function readMadeProducts(
+  tx: Database,
+  auditIds: string[],
+): Promise<MadeProducts["products"]> {
+  if (!auditIds.length) return [];
+  const made = await repositoryQueries(tx)
+    .select({ id: product.id, shortcode: product.shortcode })
+    .from(auditLog)
+    .innerJoin(product, eq(product.id, auditLog.entityId))
+    .where(
+      and(
+        inArray(auditLog.id, auditIds),
+        eq(auditLog.entityKind, "product"),
+        eq(auditLog.action, "create"),
+        notDeleted(product),
+      ),
+    )
+    .orderBy(product.id);
+  const products: MadeProducts["products"] = [];
+  for (const { id, shortcode } of made)
+    products.push({
+      id,
+      shortcode,
+      rows: await productRows(tx, [shortcode], true),
+    });
+  return products;
+}
+
+/**
+ * Remove the Products an itemization made, once its items are gone. One that
+ * was edited or is used elsewhere stays. The listing and cover its own page
+ * gave it are neither.
+ */
+export async function removeMadeProducts(
+  tx: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  { uploads, listings, products }: MadeProducts,
+) {
+  const q = repositoryQueries(tx);
+  for (const { shortcode, rows, ...made } of products) {
+    const id = parseEntityId("product", made.id);
+    const now = new Set(
+      (await productRows(tx, [shortcode], true)).map(digestValue),
+    );
+    if (!rows.every((row) => now.has(digestValue(row)))) continue;
+    const seen = listings.length
+      ? await q
+          .select({ id: browserProductEvidence.id })
+          .from(browserProductEvidence)
+          .where(
+            and(
+              eq(browserProductEvidence.productId, id),
+              eq(browserProductEvidence.ledgerPartyId, ledgerPartyId),
+              inArray(browserProductEvidence.url, listings),
+            ),
+          )
+      : [];
+    const [other] = await q
+      .select({ id: entityAttachment.id })
+      .from(entityAttachment)
+      .innerJoin(image, eq(image.id, entityAttachment.imageId))
+      .where(
+        and(
+          eq(entityAttachment.entityId, id),
+          notDeleted(entityAttachment),
+          notDeleted(image),
+          sql`${image.shortcode} <> ALL(${textArrayParam(uploads)})`,
+        ),
+      )
+      .limit(1);
+    const { rows: named } = await q.execute<{ named: number }>(sql`
+      SELECT 1 AS named FROM ${originalProductReferencesSql} original
+      WHERE original."productId" = ${id} LIMIT 1`);
+    if (
+      other ||
+      named.length ||
+      (await hasRepairProductDependencies(
+        tx,
+        id,
+        [...rows, ...seen].map((row) => row.id),
+      ))
+    )
+      continue;
+    await executeEntity(
+      { ...buildCrudServices(tx), db: tx, actorContext: actor },
+      entityBrowserMutationCommandSchema.parse({
+        action: "delete",
+        entity: "product",
+        ids: [shortcode],
+      }),
+    );
+  }
 }
 
 /** The line, locked, when it still waits for a Product, and why a member has

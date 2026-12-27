@@ -87,6 +87,8 @@ import {
   purchase,
   run,
   sourceOrderObservation,
+  vendor,
+  vendorAccount,
 } from "~/server/db/schema";
 import {
   decision,
@@ -97,6 +99,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { normalizeOrderKey } from "../policy/order-identity";
+import { isMoreSpecificSiblingVendor } from "../policy/sibling-retailers";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
   joinOrderParts,
@@ -106,6 +109,7 @@ import {
   softDeleteEntityRows,
   syncObservationFactKeys,
 } from "./reconcile-purchase-order";
+import { loadVendorDomains } from "./sibling-vendors";
 
 /**
  * The receipt and dependency-tested inverse of one itemization: the kernel
@@ -343,6 +347,8 @@ const receiptSchema = z.object({
   requestDigest: z.string(),
   expenseShortcodes: z.array(z.string()),
   purchaseBefore,
+  /** The sibling store the Purchase was at, when this moved it. */
+  movedFromVendorId: z.string().optional(),
   retiredExpenseIds: z.array(z.string()),
   retiredAttributionIds: z.array(z.string()),
   createdExpenseIds: z.array(z.string()),
@@ -385,6 +391,24 @@ const receiptSchema = z.object({
   /** How it changed the order's saved link. `undoRepairWrite` puts it back. */
   orderLink: browserRepairUndoRecord
     .pick({ vendorId: true, orderKey: true, before: true, after: true })
+    .optional(),
+  /** The Products it made for the page's items, as it left them, and the page
+   * and listings whose photos and links they get later. `undoRepairWrite`
+   * removes those that nobody edited or uses. */
+  madeProducts: z
+    .object({
+      uploads: z.array(z.string()),
+      listings: z.array(z.string()),
+      products: z.array(
+        z.object({
+          id: z.string(),
+          shortcode: z.string(),
+          rows: z.array(
+            z.object({ id: z.string(), row: z.record(z.string(), z.json()) }),
+          ),
+        }),
+      ),
+    })
     .optional(),
   /** The order's held copies this write settled, as they stood before it. */
   heldCopies: z
@@ -431,7 +455,7 @@ const receiptSchema = z.object({
     .nullable()
     .default(null),
 });
-type ItemizationReceipt = z.output<typeof receiptSchema>;
+export type ItemizationReceipt = z.output<typeof receiptSchema>;
 
 const FIELD = "itemization";
 const SUBJECT = "purchaseItemization";
@@ -829,6 +853,33 @@ async function settleUndoneReadings(
 }
 
 /**
+ * The Vendor this write moved the Purchase from, when all it did was take the
+ * same numbered order to the sibling store that sold it, and to the member's
+ * own account there.
+ */
+async function siblingMovedFrom(
+  tx: Database,
+  { purchase: before }: ItemizationGraph,
+  { purchase: after }: ItemizationGraph,
+  store: { vendorId: string; vendorAccountId: string },
+): Promise<string | undefined> {
+  const from = z.string().parse(before.vendorId);
+  if (
+    after.vendorId === from ||
+    after.vendorId !== store.vendorId ||
+    after.vendorAccountId !== store.vendorAccountId ||
+    !before.orderId ||
+    after.orderId !== before.orderId
+  )
+    return undefined;
+  const vendors = await loadVendorDomains(tx, [from, store.vendorId]);
+  const [sold, booked] = [vendors.get(store.vendorId), vendors.get(from)];
+  return sold && booked && isMoreSpecificSiblingVendor(sold, booked)
+    ? from
+    : undefined;
+}
+
+/**
  * Record the receipt, or return null when the write touched anything its undo
  * could not put back: the caller then rolls the whole write back.
  */
@@ -861,9 +912,13 @@ export async function recordItemization(
         | "createdPurchase"
         | "orderLink"
         | "addedAllocationId"
+        | "madeProducts"
       >
     > & {
       purchaseId: PurchaseId;
+      /** The store and account of a saved page that settlement matched. Only
+       * such a page may move its order there from a sibling store. */
+      matchedStore?: { vendorId: string; vendorAccountId: string } | undefined;
       heldCopies: readonly {
         copy: Observation;
         question: ItemizationReceipt["heldCopies"][number]["question"];
@@ -873,7 +928,7 @@ export async function recordItemization(
       after: ItemizationGraph;
     },
 ): Promise<ItemizationReceipt | null> {
-  const { purchaseId, before: prior, after, ...identity } = input;
+  const { purchaseId, before: prior, after, matchedStore, ...identity } = input;
   const heldCopies = [
     ...input.heldCopies,
     ...(await settleUndoneReadings(tx, purchaseId, input.observationId)),
@@ -900,8 +955,13 @@ export async function recordItemization(
     input.observationId,
     ...heldCopies.map(({ copy }) => copy.id),
   ]);
+  const movedFromVendorId =
+    matchedStore && (await siblingMovedFrom(tx, before, after, matchedStore));
   const fixed = (graph: ItemizationGraph) =>
-    Object.entries(graph.purchase).filter(([key]) => !ENRICHED_FIELDS.has(key));
+    Object.entries(graph.purchase).filter(
+      ([key]) =>
+        !ENRICHED_FIELDS.has(key) && !(movedFromVendorId && key === "vendorId"),
+    );
   if (
     !same(fixed(before), fixed(after)) ||
     !same(
@@ -941,6 +1001,7 @@ export async function recordItemization(
       created.has(line.id) ? [z.string().parse(line.shortcode)] : [],
     ),
     purchaseBefore: purchaseBefore.parse(before.purchase),
+    movedFromVendorId,
     retiredExpenseIds: [...retired],
     retiredAttributionIds: before.attributions.flatMap((entry) =>
       retired.has(entry.expenseId) ? [entry.id] : [],
@@ -1155,6 +1216,43 @@ export async function ownUndoneHolds(
   });
 }
 
+/** The store an undo takes the order back to, with its account there. Either
+ * may have been deleted or merged away since. */
+async function lockFormerStore(
+  tx: Database,
+  { movedFromVendorId, purchaseBefore: was }: ItemizationReceipt,
+): Promise<VendorId | null> {
+  if (!movedFromVendorId) return null;
+  const q = repositoryQueries(tx);
+  const id = parseEntityId("vendor", movedFromVendorId);
+  const stores = await q
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(and(eq(vendor.id, id), notDeleted(vendor)))
+    .for("share");
+  const accounts = was.vendorAccountId
+    ? await q
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(
+              vendorAccount.id,
+              parseEntityId("vendorAccount", was.vendorAccountId),
+            ),
+            eq(vendorAccount.vendorId, id),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .for("share")
+    : [];
+  if (!stores.length || (was.vendorAccountId && !accounts.length))
+    return constraintViolation(
+      "The store or account this order was at before is gone. Undo is refused.",
+    );
+  return id;
+}
+
 /** Whether one charge of the exact total is all that was ever paid. */
 function isPaidByOneCharge(graph: ItemizationGraph) {
   const { purchase: bought, allocations, transactions } = graph;
@@ -1270,7 +1368,9 @@ export async function undoPurchaseItemization(
         .where(inArray(entityExternalId.id, receipt.createdAliasIds));
 
     const was = receipt.purchaseBefore;
+    const formerVendorId = await lockFormerStore(tx, receipt);
     await updatePurchaseRowWithOrderIdentity(tx, purchaseId, {
+      ...(formerVendorId && { vendorId: formerVendorId }),
       orderId: was.orderId,
       statedTotal:
         was.statedTotalMinor === null ? null : BigInt(was.statedTotalMinor),
@@ -1411,6 +1511,12 @@ export async function undoPurchaseItemization(
           allocationAdded: { from: receipt.addedAllocationId, to: null },
         }),
         itemizationUndone: { from: receipt.receiptRef, to: null },
+        ...(formerVendorId && {
+          vendorId: {
+            from: z.string().parse(current.purchase.vendorId),
+            to: formerVendorId,
+          },
+        }),
         ...(receipt.createdPurchase && {
           deletedAt: { from: null, to: now.toISOString() },
         }),

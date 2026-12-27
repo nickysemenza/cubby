@@ -58,7 +58,7 @@ import {
   undoProductCoverInTx,
   undoPurchaseMetadataInTx,
 } from "./browser-repair";
-import { undoProductLink } from "./link-products";
+import { removeMadeProducts, undoProductLink } from "./link-products";
 import {
   askAfter,
   assertSameRequest,
@@ -375,7 +375,21 @@ export async function undoRepairWrite(
             restoreOrderLocatorInTx(tx, ledgerPartyId, orderLink),
           );
       }
-      return undoPurchaseItemization(locked, actor, { purchaseId, receiptRef });
+      const undone = await undoPurchaseItemization(locked, actor, {
+        purchaseId,
+        receiptRef,
+      });
+      const made = itemization?.receipt.madeProducts;
+      if (made)
+        await withTransaction(locked, (tx) =>
+          removeMadeProducts(
+            databaseForTransaction(tx),
+            actor,
+            ledgerPartyId,
+            made,
+          ),
+        );
+      return undone;
     }
     const [found] = await findRepairWrites(locked, { purchaseId, receiptRef });
     if (!found)

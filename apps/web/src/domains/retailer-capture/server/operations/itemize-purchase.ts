@@ -80,6 +80,7 @@ import {
   spendingCategory,
 } from "~/server/db/schema";
 import { AppError } from "~/server/errors/app-error";
+import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -93,8 +94,10 @@ import {
   settlementDoubts,
   paidOtherwise,
   withWholePayment,
+  type LineLinks,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
+import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
   checkAnswers,
   checkPrintedOrder,
@@ -152,7 +155,14 @@ import {
   type MatchedOrder,
   type SavingBrowser,
 } from "./book-saved-order";
-import { bundleOf, captureKeys, replayAliases } from "./clip-handler";
+import {
+  bundleOf,
+  captureKeys,
+  replayAliases,
+  resolveEvidenceBindings,
+  titlesMatch,
+} from "./clip-handler";
+import { readMadeProducts } from "./link-products";
 import { openBooking, type BookingAuthority } from "./open-booking";
 import {
   admittedByMail,
@@ -231,6 +241,32 @@ type StoreBinding = Pick<
 > &
   Partial<Pick<CaptureBinding, "vendorAccountShortcode">>;
 
+/** The link and photo the page has for each line of the claim. Only the second
+ * reader cites them, so a line gets those of the one line it can be there. */
+function citedLinks(
+  { lines }: ReturnType<typeof claimAsExtraction>,
+  read: BrowserExtractedOrder,
+  page: Parameters<typeof savedOrderEvidence>[0],
+): Map<number, LineLinks> {
+  const { lineLinks } = resolveEvidenceBindings(
+    read,
+    savedOrderEvidence(page),
+    normalizeBrowserDomain(page.finalUrl) ?? "",
+  );
+  const { pairs } = pairMutuallyUnique(
+    lines,
+    read.lines,
+    (own, other) =>
+      own.amount === other.amount && titlesMatch(own.title, other.title),
+  );
+  return new Map(
+    [...pairs].flatMap(([own, other]) => {
+      const links = lineLinks.get(other);
+      return links ? [[own, links] as const] : [];
+    }),
+  );
+}
+
 /** File the order as this Run's evidence, and read back what was stored. */
 async function recordCapture(
   tx: Database,
@@ -246,6 +282,7 @@ async function recordCapture(
     /** How the Run's page was read, or null when a mail was cited. */
     route: EvidenceRoute | null;
     purchaseId: PurchaseId;
+    lineLinks: ReadonlyMap<number, LineLinks>;
   },
 ) {
   const { mail } = source;
@@ -256,6 +293,7 @@ async function recordCapture(
       ? binding.vendorAccountShortcode
       : undefined,
     externalKey: source.externalKey,
+    lineLinks: source.lineLinks,
   });
   const [captured] = orders;
   if (mail && captured) {
@@ -1362,8 +1400,24 @@ function bookingReceipt(
   questions: NonNullable<
     Parameters<typeof recordItemization>[2]["closedQuestions"]
   >,
+  captured: ReturnType<typeof toBinding> | null | undefined,
+  page: Parameters<typeof savedOrderEvidence>[0],
+  lineLinks: ReadonlyMap<number, LineLinks>,
+  products: Awaited<ReturnType<typeof readMadeProducts>>,
 ) {
   return {
+    matchedStore: (matched && captured) ?? undefined,
+    ...(products.length && {
+      madeProducts: {
+        uploads: page.images.flatMap(
+          ({ stagedMediaKey }) => stagedMediaKey ?? [],
+        ),
+        listings: [...lineLinks.values()].flatMap(
+          ({ productUrl }) => productUrl ?? [],
+        ),
+        products,
+      },
+    }),
     createdPurchase: matched?.created,
     orderLink: matched?.orderLink,
     addedAllocationId: matched?.charge?.allocationId,
@@ -1578,6 +1632,9 @@ async function writeItemization(
     digestOtherPurchases(tx, target.id),
     splitShares(tx, before),
   ]);
+  const lineLinks: ReadonlyMap<number, LineLinks> = matched
+    ? citedLinks(order, read, page)
+    : new Map();
   const capture = () =>
     recordCapture(tx, actor, member.ledgerPartyId, binding, order, {
       externalKey,
@@ -1586,6 +1643,7 @@ async function writeItemization(
       mail,
       route,
       purchaseId: target.id,
+      lineLinks,
     });
   let observation = await capture();
   // The very page an undo or a member's review held: this request releases
@@ -1626,11 +1684,17 @@ async function writeItemization(
     if (await isOrderTakenBack(tx, { id, orderId: null }, order.orderId))
       refuse("needs_member", TAKEN_BACK);
 
-  const [outcome] = await settle(tx, [observation], {
-    actor,
-    placeholderId,
-    askedPurchaseId: target.id,
-  });
+  const booking = observation;
+  const {
+    result: [outcome],
+    auditIds,
+  } = await withAuditReceipts(() =>
+    settle(tx, [booking], {
+      actor,
+      placeholderId,
+      askedPurchaseId: target.id,
+    }),
+  );
   const createdExpenseIds = settledLines(
     outcome,
     target.id,
@@ -1658,6 +1722,7 @@ async function writeItemization(
       "needs_member",
       "Booking this would change how the purchase is shared between people.",
     );
+  const products = await readMadeProducts(tx, auditIds);
   const receipt = await recordItemization(tx, actor, {
     runId: dispatch.runId,
     requestKey: request.requestKey,
@@ -1675,7 +1740,14 @@ async function writeItemization(
     createdExpenseIds: [...createdExpenseIds],
     purchaseId: target.id,
     heldCopies: settled,
-    ...bookingReceipt(matched, await closedQuestions()),
+    ...bookingReceipt(
+      matched,
+      await closedQuestions(),
+      captured,
+      page,
+      lineLinks,
+      products,
+    ),
     closedReviews: await closeOrderSourceReviews(tx, target.id, {
       externalKey: observation.sourceExternalKey,
       checksum: observation.checksum,

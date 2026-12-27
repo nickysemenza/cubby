@@ -1,6 +1,6 @@
 import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -12,26 +12,28 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  entityAttachment,
   entityExternalId,
   expense,
   product,
   productCatalogLookup,
   productCoverLookup,
   purchase,
-  sourceOrderObservation,
+  vendorAccount,
 } from "~/server/db/schema";
 
 import { resolveBrowserInstance } from "../repo/grants";
-import { releaseHeldReceipt } from "../repo/held-receipts";
 import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
+import { readUndoableWrites } from "../repo/repair-writes";
 import {
   BROWSER_INSTANCE_HEADER,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
+import { undoRepairWrite } from "./save-order-page";
 
 type Line = {
   title: string;
@@ -102,9 +104,7 @@ describe("Sibling retailer captures and observed Products", () => {
       },
     );
     let day = 0;
-    /** Clip one order page at `host`; a posted card charge corroborates it. A
-     * `released` one gets its charge only later, and its member then releases
-     * the held page: that can book what no undo of a Run's booking restores. */
+    /** Clip one order page at `host`; a posted card charge corroborates it. */
     const submit = async (order: {
       orderId: string;
       host?: string;
@@ -112,7 +112,6 @@ describe("Sibling retailer captures and observed Products", () => {
       lines?: Line[];
       charges?: BrowserExtractedOrder["charges"];
       merchant?: string;
-      released?: true;
     }) => {
       const host = order.host ?? "www.amazon.com";
       const lines = order.lines ?? [
@@ -121,17 +120,15 @@ describe("Sibling retailer captures and observed Products", () => {
       const total = order.grandTotal ?? 10;
       day += 1;
       const orderedAt = `2026-02-${String(day).padStart(2, "0")}`;
-      const charge = () =>
-        seedBankTransaction(db, {
-          accountId: card.id,
-          kind: "purchase",
-          status: "posted",
-          amount: moneyToMinor(total),
-          transactionDate: orderedAt,
-          postedDate: orderedAt,
-          merchant: order.merchant ?? "Synthetic marketplace",
-        });
-      if (!order.released) await charge();
+      await seedBankTransaction(db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(total),
+        transactionDate: orderedAt,
+        postedDate: orderedAt,
+        merchant: order.merchant ?? "Synthetic marketplace",
+      });
       const evidenceDoc = {
         blocks: lines.map((line, index) => ({
           id: `b${index + 1}`,
@@ -217,18 +214,10 @@ describe("Sibling retailer captures and observed Products", () => {
           }),
         }),
       });
-      if (!order.released)
-        return {
-          status: response.status,
-          body: (await response.json()) as BrowserClipOut,
-        };
-      await charge();
-      const held = (
-        await repositoryQueries(db).select().from(sourceOrderObservation)
-      ).filter(({ extraction }) => extraction.browserReviewHold);
-      for (const { id } of held)
-        await releaseHeldReceipt(db, actor, member, id);
-      return { status: response.status, body: null };
+      return {
+        status: response.status,
+        body: (await response.json()) as BrowserClipOut,
+      };
     };
     const purchasesOf = (orderId: string) =>
       repositoryQueries(db)
@@ -239,6 +228,23 @@ describe("Sibling retailer captures and observed Products", () => {
         })
         .from(purchase)
         .where(and(eq(purchase.orderId, orderId), notDeleted(purchase)));
+    /** Take back the one change the member is offered on this order. */
+    const undo = async (orderId: string) => {
+      const [booked] = await repositoryQueries(db)
+        .select({ shortcode: purchase.shortcode })
+        .from(purchase)
+        .where(and(eq(purchase.orderId, orderId), notDeleted(purchase)));
+      const purchaseShortcode = parseShortcodeFor(
+        "purchase",
+        booked!.shortcode,
+      );
+      const writes = await readUndoableWrites(db, party.id, purchaseShortcode);
+      expect(writes).toMatchObject([{ kind: "itemize_purchase" }]);
+      await undoRepairWrite(db, actor, party.id, {
+        purchaseShortcode,
+        receiptRef: writes[0]!.receiptRef,
+      });
+    };
     const linesOf = (purchaseId: PurchaseId) =>
       repositoryQueries(db)
         .select({
@@ -298,6 +304,7 @@ describe("Sibling retailer captures and observed Products", () => {
       amazonAccount,
       groceryAccount,
       submit,
+      undo,
       purchasesOf,
       linesOf,
       productsWithAsin,
@@ -316,15 +323,15 @@ describe("Sibling retailer captures and observed Products", () => {
       orderId,
       date: "2026-02-10",
     });
-    // A Run's booking never moves a Purchase to another Vendor, as its receipt
-    // could not move it back.
     const captured = await s.submit({
       orderId,
       host: GROCER_HOST,
       merchant: "Synthetic grocer",
-      released: true,
     });
-    expect(captured.status).toBe(200);
+    expect(captured).toMatchObject({
+      status: 200,
+      body: { entity: { kind: "purchase" } },
+    });
     expect(await s.purchasesOf(orderId)).toEqual([
       {
         id: booked.id,
@@ -332,6 +339,42 @@ describe("Sibling retailer captures and observed Products", () => {
         vendorAccountId: s.groceryAccount.id,
       },
     ]);
+    expect(await s.linesOf(booked.id)).toHaveLength(1);
+
+    // One undo takes the order back to the store and account it was at.
+    await s.undo(orderId);
+    expect(await s.purchasesOf(orderId)).toEqual([
+      {
+        id: booked.id,
+        vendorId: s.amazon.id,
+        vendorAccountId: s.amazonAccount.id,
+      },
+    ]);
+    expect(await s.linesOf(booked.id)).toEqual([]);
+  });
+
+  it("does not move an order back to a store that was deleted since", async () => {
+    const s = await setup();
+    const orderId = "111-0000000-0000108";
+    const booked = await insert(s.db, "purchase", {
+      vendorId: s.amazon.id,
+      vendorAccountId: s.amazonAccount.id,
+      orderId,
+      date: "2026-02-10",
+    });
+    await s.submit({
+      orderId,
+      host: GROCER_HOST,
+      merchant: "Synthetic grocer",
+    });
+    const moved = await s.purchasesOf(orderId);
+    expect(moved).toMatchObject([{ vendorId: s.grocery.id }]);
+    await repositoryQueries(s.db)
+      .update(vendorAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorAccount.id, s.amazonAccount.id));
+    await expect(s.undo(orderId)).rejects.toThrow("is gone");
+    expect(await s.purchasesOf(orderId)).toEqual(moved);
     expect(await s.linesOf(booked.id)).toHaveLength(1);
   });
 
@@ -412,8 +455,6 @@ describe("Sibling retailer captures and observed Products", () => {
       imageUrl: "https://m.media-amazon.com/images/I/synthetic-kettle.jpg",
     };
     const orderId = "111-0000000-0000105";
-    // A Run's booking makes and links no Product, as its receipt could not take
-    // one back. Only the released page binds them.
     expect(
       (
         await s.submit({
@@ -424,7 +465,6 @@ describe("Sibling retailer captures and observed Products", () => {
             { title: "Synthetic loose item", quantity: 1, amount: 3 },
           ],
           charges: [{ kind: "tip", label: "Tip", amount: 2 }],
-          released: true,
         })
       ).status,
     ).toBe(200);
@@ -460,7 +500,6 @@ describe("Sibling retailer captures and observed Products", () => {
           orderId: repeatId,
           grandTotal: 20,
           lines: [{ ...kettle, quantity: 1, amount: 20 }],
-          released: true,
         })
       ).status,
     ).toBe(200);
@@ -469,7 +508,82 @@ describe("Sibling retailer captures and observed Products", () => {
       [productId],
     );
     expect(await s.productsWithAsin("B0SYNTH001")).toHaveLength(1);
+
+    // The later order still uses the Product when the first is taken back.
+    await s.undo(orderId);
+    expect(await s.purchasesOf(orderId)).toEqual([]);
+    expect(await s.productsWithAsin("B0SYNTH001")).toEqual([{ productId }]);
+    expect((await s.linesOf(repeat!.id)).map((line) => line.productId)).toEqual(
+      [productId],
+    );
   });
+
+  it.each([
+    ["when still unused", "unused", false],
+    ["unless a later photo cites the same page", "page", true],
+    ["unless it was renamed since", "name", true],
+    ["unless it got a photo from elsewhere", "photo", true],
+  ] as const)(
+    "removes the Product an undone order made, %s",
+    async (_, change, isKept) => {
+      const s = await setup();
+      const orderId = "111-0000000-0000109";
+      expect(
+        (
+          await s.submit({
+            orderId,
+            lines: [
+              {
+                title: "Synthetic Teapot",
+                quantity: 1,
+                amount: 10,
+                productUrl: "https://www.amazon.com/dp/B0SYNTH004",
+              },
+            ],
+          })
+        ).status,
+      ).toBe(200);
+      const [made] = await s.productsWithAsin("B0SYNTH004");
+      const productId = parseEntityId("product", made!.productId);
+      const q = repositoryQueries(s.db);
+      if (change === "name")
+        await q
+          .update(product)
+          .set({ name: "Synthetic renamed teapot" })
+          .where(eq(product.id, productId));
+      else if (change !== "unused") {
+        const photo = await insert(s.db, "image", {
+          key: "synthetic/teapot.jpg",
+          filename: "teapot.jpg",
+          contentType: "image/jpeg",
+          size: 1,
+          sha256: "a".repeat(64),
+          status: "UPLOADED",
+          ...(change === "page" && {
+            sourcePageUrl: `https://www.amazon.com/orders/${orderId}`,
+          }),
+        });
+        await q.insert(entityAttachment).values({
+          entityKind: "product",
+          entityId: productId,
+          imageId: parseEntityId("image", photo.id),
+          purpose: "item",
+        });
+      }
+
+      await s.undo(orderId);
+      expect(await s.purchasesOf(orderId)).toEqual([]);
+      expect(
+        await q
+          .select({ id: product.id })
+          .from(product)
+          .where(and(eq(product.id, productId), notDeleted(product))),
+      ).toHaveLength(isKept ? 1 : 0);
+      expect(await s.productsWithAsin("B0SYNTH004")).toHaveLength(
+        isKept ? 1 : 0,
+      );
+    },
+  );
 
   it("abstains, without failing settlement, when a Product already resembles the item", async () => {
     const s = await setup();

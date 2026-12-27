@@ -680,7 +680,9 @@ change.
 
 Undoing an itemization restores the placeholder and its links
 exactly, along with any Purchase that was joined into this one, and refuses if anything on the Purchase or its items changed
-afterwards. It also marks that member's order at that store as undone. A
+afterwards. An order that a saved page moved to its sibling store goes back to the
+store and account it was at, and the undo refuses if either is gone. A Product the
+itemization made is removed, unless it was edited or something else uses it. It also marks that member's order at that store as undone. A
 released receipt or a new email or import of the same order then waits
 instead of booking it. Only a new itemize request lifts the mark. An order undone without
 a number marks its Purchase. Any other email or import without a number, of the same store
