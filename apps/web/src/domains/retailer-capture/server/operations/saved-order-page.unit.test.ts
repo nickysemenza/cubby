@@ -315,6 +315,56 @@ describe("an order clip as a stored page", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    [1, "$10.00", "$2.00", "$8.00", 8, true],
+    [2, "$20.00", "$20.00", "$0.00", 0, true],
+    [1, "$10.00", "$2.00", "$8.00", 10, false],
+    [1, "$10.00", "$1.00", "$8.00", 8, false],
+  ] as const)(
+    "checks a signed table discount against the line amount %s %s %s %s %s",
+    async (quantity, before, reduction, after, amount, keep) => {
+      const href = `https://${HOST}/mug`;
+      const tables = [
+        {
+          rows: [
+            [
+              `Synthetic mug (-${reduction})`,
+              "MUG-101",
+              quantity === 2 ? "$10.00 $0.00" : `${before} ${after}`,
+              String(quantity),
+              `${before} ${after}`,
+            ],
+          ],
+          rowAssets: [{ row: 0, linkRefs: ["l1"] }],
+        },
+      ];
+      const doc = savedOrderEvidence(
+        {
+          ...(await savedOrderPage(clip())),
+          tables,
+          links: [{ ref: "l1", label: "Synthetic mug", href, kind: "product" }],
+          images: [],
+        },
+        true,
+      );
+      const item = {
+        ...line(["b1"], "l1", ""),
+        quantity,
+        amount,
+        sku: "MUG-101",
+      };
+      const { lineLinks } = resolveEvidenceBindings(
+        { ...order, lines: [item] },
+        doc,
+        HOST,
+        tables,
+      );
+      expect(lineLinks.get(0)).toEqual(
+        keep ? { productUrl: href, sku: "MUG-101" } : undefined,
+      );
+    },
+  );
+
   it("keeps a bundle's sole named link off the included item", async () => {
     const page = await savedOrderPage(clip());
     const href = `https://${HOST}/box`;

@@ -278,6 +278,7 @@ function citedLinks(
     read,
     evidence,
     normalizeBrowserDomain(page.finalUrl) ?? "",
+    page.tables,
   );
   const { pairs } = pairMutuallyUnique(
     lines,
