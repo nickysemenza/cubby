@@ -14,7 +14,11 @@ import type { z } from "zod";
 import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { purchaseProductShortcodeWhere } from "~/domains/purchase/server/repo/purchase-products";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
-import { verifyShopOrderEvidence } from "~/domains/shop/server/policy/order";
+import {
+  shopPrintedOrderNumber,
+  verifyShopOrderEvidence,
+} from "~/domains/shop/server/policy/order";
+import { shopOrderShipments } from "~/domains/shop/server/repo/shop-order-read";
 import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -143,7 +147,14 @@ export async function readInvestigationTarget(
       // Shared lookup can use the verified sender site before a Vendor exists.
       if (verified && !vendorId && row.sellerDomain)
         shopSenderDomain = distinctWebsiteDomain(`https://${row.sellerDomain}`);
-      add({ kind: "order", value: verified?.orderNumber ?? row.displayName });
+      add({
+        kind: "order",
+        value:
+          verified?.orderNumber ??
+          shopPrintedOrderNumber({ label: row.displayName }),
+      });
+      for (const parcel of await shopOrderShipments(db, [row.id]))
+        add({ kind: "tracking", value: parcel.trackingNumber });
       break;
     }
     case "financialTransaction": {

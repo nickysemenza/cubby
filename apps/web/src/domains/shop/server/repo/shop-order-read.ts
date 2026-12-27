@@ -128,19 +128,16 @@ const loadShopOrderProducts = async (
   return out;
 };
 
-const loadShopOrderShipments = async (
+export function shopOrderShipments(
   db: Database | DrizzleTransaction,
-  ids: readonly string[],
-): Promise<Map<ShopOrderId, ShipmentPill[]>> => {
-  const orderIds = ids.map((id) => parseEntityId("shopOrder", id));
-  const out = new Map<ShopOrderId, ShipmentPill[]>();
-  if (orderIds.length === 0) return out;
-
-  const rows = await unwrapDb(db)
+  orderIds: ShopOrderId[],
+) {
+  return unwrapDb(db)
     .selectDistinct({
       shopOrderId: shipmentSourceCapture.shopOrderId,
       shortcode: shipment.shortcode,
       name: shipment.name,
+      trackingNumber: shipment.trackingNumber,
     })
     .from(shipmentSourceCapture)
     .innerJoin(
@@ -159,7 +156,17 @@ const loadShopOrderShipments = async (
       ),
     )
     .orderBy(asc(shipment.shortcode));
+}
 
+const loadShopOrderShipments = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+): Promise<Map<ShopOrderId, ShipmentPill[]>> => {
+  const orderIds = ids.map((id) => parseEntityId("shopOrder", id));
+  const out = new Map<ShopOrderId, ShipmentPill[]>();
+  if (orderIds.length === 0) return out;
+
+  const rows = await shopOrderShipments(db, orderIds);
   for (const row of rows) {
     if (!row.shopOrderId) continue;
     const list = out.get(row.shopOrderId) ?? [];
@@ -261,27 +268,7 @@ export async function readShopOrderRawPayload(
     z.record(z.string(), z.json()).safeParse(row.rawPayload).data ?? {};
   const variantIds = extractVariantIds(record);
   const [linked, linkedExpenses, variantHits] = await Promise.all([
-    q
-      .selectDistinct({
-        shortcode: shipment.shortcode,
-        trackingNumber: shipment.trackingNumber,
-      })
-      .from(shipmentSourceCapture)
-      .innerJoin(
-        shipmentObservationCapture,
-        eq(shipmentObservationCapture.captureId, shipmentSourceCapture.id),
-      )
-      .innerJoin(
-        shipmentObservation,
-        eq(shipmentObservation.id, shipmentObservationCapture.observationId),
-      )
-      .innerJoin(shipment, eq(shipment.id, shipmentObservation.shipmentId))
-      .where(
-        and(
-          eq(shipmentSourceCapture.shopOrderId, row.id),
-          notDeleted(shipment),
-        ),
-      ),
+    shopOrderShipments(db, [row.id]),
     row.linkedPurchaseId
       ? q
           .select({

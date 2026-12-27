@@ -10,7 +10,13 @@ import { saveBrowserRepairProposal } from "~/domains/retailer-capture/server/ope
 import { readInvestigationTarget } from "~/domains/retailer-capture/server/repo/investigation-target";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { browserRepairProposal } from "~/server/db/browser-companion-schema";
-import { purchase, run, runOperation, shopOrder } from "~/server/db/schema";
+import {
+  purchase,
+  run,
+  runOperation,
+  shipmentSourceCapture,
+  shopOrder,
+} from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
@@ -72,6 +78,15 @@ describe("one-off order investigation", () => {
   it("starts an unlinked parcel, follows verified mail leads and reports without writing a Purchase", async () => {
     const home = await household();
     const tracking = "940010000000001";
+    const shop = await shopLead(
+      "synthetic-parcel",
+      "Shipped with Synthetic Carrier",
+      {
+        ledgerPartyId: home.party.id,
+        linkedPurchaseId: null,
+        vendorId: null,
+      },
+    );
     const {
       shipmentIds: [shipmentId],
     } = await recordShipmentEvidence(
@@ -174,6 +189,21 @@ describe("one-off order investigation", () => {
       async () => message,
     );
     const member = { ledgerPartyId: party.id, userId: actor.userId };
+    // Seed the same link the Shop detail page reads for this parcel.
+    await q()
+      .update(shipmentSourceCapture)
+      .set({ shopOrderId: shop.id })
+      .where(
+        eq(
+          shipmentSourceCapture.sourceKey,
+          `tracking_page:${ctx.actor.userId}:https://tracking.example/package:synthetic-package`,
+        ),
+      );
+    const shopScope = await readInvestigationTarget(ctx.db, member, {
+      entity: "shopOrder",
+      id: shop.shortcode,
+    });
+    expect(shopScope.anchors).toEqual([anchor]);
     const evidence = {
       id: runEntityId.parse(runId),
       generation: generation!,
