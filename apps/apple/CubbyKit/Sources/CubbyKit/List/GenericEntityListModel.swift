@@ -641,7 +641,9 @@ public final class GenericEntityListModel {
 
     /// Waits for every read in flight, if any, so a caller judges the rows it brings.
     public func settle() async {
-        while !Task.isCancelled {
+        // Bounded, so a read that never reports back cannot hold up every later change.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             await requestTask?.value
             await searchModel?.settled()
             guard isLoadingMoreRows else { return }

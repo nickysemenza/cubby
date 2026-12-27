@@ -172,7 +172,8 @@ public final class EntityListSearchModel {
             let pages = try await ListPage.range(from: 1, through: page) { [loader, query] page in
                 try await loader(query, page)
             }
-            guard generation == requestGeneration, !Task.isCancelled else { return }
+            try Task.checkCancellation()
+            guard generation == requestGeneration else { return }
             coreRows = pages.uniqueRows
             meta = pages.last?.meta
             page = pages.count
