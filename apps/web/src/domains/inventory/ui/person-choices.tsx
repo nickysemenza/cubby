@@ -14,7 +14,7 @@ export interface Person {
 export function usePeople() {
   const query = useQuery(
     entityListFor("ledgerParty").queryOptions({
-      filters: {},
+      filters: { kind: ["member", "guest"] },
       pagination: { pageIndex: 0, pageSize: 50 },
     }),
   );

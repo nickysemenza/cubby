@@ -46,6 +46,8 @@ export interface IndexedSection {
   workbench?: boolean;
   /** Resolved emptiness for data already in the record: the band is a ghost. */
   empty?: boolean;
+  /** Keep an empty relation visible when it can create its first entry. */
+  createWhenEmpty?: boolean;
   /** Row count for rows already loaded; async lists report theirs through
    * `useSectionCount`. */
   count?: number;
@@ -212,7 +214,14 @@ function SectionBand({
   const waiting = section.pending === true && report.count === undefined;
   const workbench = solo && section.workbench;
   const ghost = !workbench && !section.bare && (report.empty || waiting);
-  const bareHidden = Boolean(section.bare && report.empty);
+  const bareHidden = Boolean(
+    report.empty &&
+    !waiting &&
+    !workbench &&
+    (section.bare ||
+      (!section.createWhenEmpty &&
+        (!section.headerAction || section.workbench))),
+  );
   const titleId = `${section.id}-title`;
   return report.provide(
     <BandContext

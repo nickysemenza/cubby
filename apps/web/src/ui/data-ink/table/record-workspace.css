@@ -768,9 +768,6 @@
     gap: 0;
     padding: 0;
   }
-  :root:not([data-hosted-workspace]) [data-record-page] .record-mobile-lens {
-    display: none;
-  }
   :root:not([data-hosted-workspace]) [data-record-page] .record-title {
     padding: 0;
   }

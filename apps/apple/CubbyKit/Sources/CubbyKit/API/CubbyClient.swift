@@ -659,3 +659,17 @@ public struct ActivitySeenOut: Decodable, Hashable, Sendable {
 }
 
 private struct EmptyOperationBody: Encodable, Sendable {}
+
+extension CubbyClient {
+    public func productOwnerPlan(_ input: ProductOwnerPlanInput) async throws -> ProductOwnerPlanOut {
+        try await native_inventory_productOwnerPlan(body: input)
+    }
+
+    public func setProductOwner(_ input: SetProductOwnerInput) async throws -> SetProductOwnerOut {
+        try await native_inventory_setProductOwner(body: input)
+    }
+
+    public func undoProductOwner(_ input: ProductOwnerUndo) async throws -> UndoProductOwnerOut {
+        try await native_inventory_undoProductOwner(body: input)
+    }
+}

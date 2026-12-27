@@ -8,7 +8,6 @@ import JsonRenderer from "~/ui/primitives/json-renderer";
 
 interface DetailSectionsProps {
   primarySection?: string;
-  onOpenSummary?: () => void;
   /** Leading standalone workspace bands declared ahead of fact bands. */
   leadingSections?: IndexedSection[];
   /** The record's fact bands, in declared order. */
@@ -42,7 +41,6 @@ interface DetailSectionsProps {
  */
 export const DetailSections: FC<DetailSectionsProps> = ({
   primarySection,
-  onOpenSummary,
   leadingSections = [],
   facts = [],
   sections,
@@ -66,7 +64,6 @@ export const DetailSections: FC<DetailSectionsProps> = ({
   return (
     <RecordWorkspace
       primarySection={primarySection}
-      onOpenSummary={onOpenSummary}
       title={pageDetail?.identity}
       compact={compact}
       figures={figures}

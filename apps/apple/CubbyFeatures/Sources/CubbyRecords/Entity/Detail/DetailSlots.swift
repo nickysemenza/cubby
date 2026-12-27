@@ -9,6 +9,13 @@ import SwiftUI
 /// Which declared detail slots native fills. A `handoff` slot draws its `OpenOnWebButton` row in
 /// the section. The slot ids are entity-qualified, so no `(entity, slot)` pairing is needed.
 enum DetailSlotRegistry {
+    private static func hasFoodDetails(_ row: EntityRow) -> Bool {
+        row.raw.recordValue("categoryFeature")?.stringValue == "food"
+            || ["ingredient", "food", "labelNutrition"].contains {
+                row.raw.recordValue($0)?.objectValue != nil
+            }
+    }
+
     /// The implemented slots (`packages/schemas/src/native-coverage.ts`) that draw their own view;
     /// every other one is the server-composed report of the same id, drawn by `reportSlot`. A slot
     /// may still return nil for a row it does not apply to (the section is then skipped).
@@ -18,6 +25,7 @@ enum DetailSlotRegistry {
         case .deviceInstalls:
             return AnyView(DeviceInstallsDetailSlot(row: row))
         case .productNutrition:
+            guard hasFoodDetails(row) else { return nil }
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     if row.raw.recordValue("ingredient")?.objectValue != nil
@@ -30,6 +38,8 @@ enum DetailSlotRegistry {
                     RelatedRecipes(row: row).id(row.id)
                 })
         case .productUnitMappings:
+            guard hasFoodDetails(row) || row.raw.recordValue("unitMappings")?.arrayValue?.isEmpty == false
+            else { return nil }
             return AnyView(ProductUnitMappingsDetailSlot(row: row))
         case .productOwnership:
             guard let detail = try? row.decode(ProductDetail.self) else { return nil }
@@ -122,6 +132,12 @@ enum DetailSlotRegistry {
     /// Section content for `slot` on a detail screen; nil renders nothing (the section is skipped).
     @MainActor
     static func view(slot: String, row: EntityRow) -> AnyView? {
+        if slot == "product.labels", row.raw.recordValue("labelImages")?.arrayValue?.isEmpty == true {
+            return nil
+        }
+        if slot == "product.cookbooks", row.raw.recordValue("cookbooks")?.arrayValue?.isEmpty == true {
+            return nil
+        }
         if let implemented = ImplementedDetailSlotID(rawValue: slot) { return build(implemented, row) }
         guard let handoff = handoff(slot: slot, row: row),
             let key = slot.split(separator: ".").first.flatMap({ EntityKey(rawValue: String($0)) })

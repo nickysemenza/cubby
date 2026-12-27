@@ -4,6 +4,7 @@ import {
   aiAnalysis,
   entityAttachment,
   imageProcessingJob,
+  imageProcessingEvent,
 } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { IMAGE_IDENTIFICATION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
@@ -176,6 +177,11 @@ test("image results compare descriptions and require explicit attachment confirm
     .update(imageProcessingJob)
     .set({ state: "ready", lastError: null, completedAt: new Date() })
     .where(eq(imageProcessingJob.id, jobId));
+  await getDb(db).insert(imageProcessingEvent).values({
+    jobId,
+    eventKey: "identification-complete",
+    event: "Identification completed",
+  });
   // Real completion rings `image` from the Worker and the open page rereads its
   // status; these fixture writes run outside the Worker and cannot ring.
   await page.reload();
@@ -219,5 +225,8 @@ test("image results compare descriptions and require explicit attachment confirm
     .getByRole("button", { name: "Open full image job details", exact: true })
     .click();
   await expect(page).toHaveURL(/\/image-jobs\/IPR-[A-Z0-9]{5}$/);
-  await expect(page.locator("#attempts")).toBeVisible();
+  const attempts = await showDetailSection(page, "attempts");
+  await expect(
+    attempts.getByText("Identification completed", { exact: true }),
+  ).toBeVisible();
 });

@@ -180,20 +180,6 @@ export async function inlineExplanation(page: Page, control: Locator) {
 }
 
 /**
- * Switches a detail page from Summary to Full Record when the lens toggle is
- * currently on Summary (no-op on Full Record or pages without a lens toggle).
- */
-export async function showFullRecordLens(page: Page) {
-  if ((await page.locator('[data-detail-lens="summary"]').count()) > 0) {
-    await page
-      .getByRole("group", { name: "Record lens", exact: true })
-      .getByRole("button", { name: "Full Record", exact: true })
-      .click();
-    await expect(page.locator('[data-detail-lens="summary"]')).toHaveCount(0);
-  }
-}
-
-/**
  * The record or Settings band with this id (or declared title), scrolled into
  * view. Every band is on the page; an empty one is a ghost cell holding its
  * title and commands.
@@ -202,7 +188,6 @@ export async function showDetailSection(
   page: Page,
   target: string | { title: string },
 ) {
-  await showFullRecordLens(page);
   const section = page
     .locator(
       typeof target === "string"

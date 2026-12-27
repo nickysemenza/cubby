@@ -12,6 +12,7 @@ describe("buildProductStockSummaryBlocks", () => {
         {
           id: "LOC-2345",
           name: "Closet",
+          imageUrl: "https://example.org/closet.jpg",
           within: "Home › Bedroom",
           locationCount: 1,
         },
@@ -27,6 +28,7 @@ describe("buildProductStockSummaryBlocks", () => {
           entity: "location",
           id: "LOC-2345",
           title: "Closet",
+          imageUrl: "https://example.org/closet.jpg",
           lines: [{ text: "Home › Bedroom", tone: "muted" }],
         },
       ],

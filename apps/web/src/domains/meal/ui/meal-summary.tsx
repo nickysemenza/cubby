@@ -1,8 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type {
-  MealShortcode,
-  RecipeShortcode,
-} from "@cubby/schemas/identifiers";
+import type { MealShortcode } from "@cubby/schemas/identifiers";
 import type { MealNutritionPerson } from "@cubby/schemas/meal";
 import { contributesToShoppingList } from "@cubby/schemas/meal-classification";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
@@ -39,7 +36,6 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { AddFoodDialog } from "./add-food-dialog";
 import {
   DIARY_STATUS_LABELS,
   diaryFoodKey,
@@ -55,7 +51,6 @@ import {
 import { hasMealPhotos, MealPhotos, picturesOf } from "./meal-photos";
 import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays";
 import { PreparedDishes } from "./meal-preparation/prepared-dishes";
-import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
 import { mealAllocationStart } from "./meal-search";
 import { ShoppingMatrix } from "./shopping-matrix";
@@ -461,10 +456,6 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
     mealDate: meal.date,
     invalidate,
   });
-  const [addFoodOpen, setAddFoodOpen] = useState(false);
-  const [recipeFoodId, setRecipeFoodId] = useState<RecipeShortcode | null>(
-    null,
-  );
   const name = meal.displayName;
   const pictured = picturesOf(images).length > 0;
 
@@ -489,10 +480,6 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
           />
         ) : null}
         <Row align="center" gap="sm">
-          <Button type="button" size="sm" onClick={() => setAddFoodOpen(true)}>
-            <AddIcon />
-            Add food
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -534,23 +521,6 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
           </SummarySection>
         </>
       )}
-      <AddFoodDialog
-        mealId={meal.id}
-        date={meal.date}
-        mealKind={fieldValueOf(meal.fields.mealKind) ?? undefined}
-        open={addFoodOpen}
-        onOpenChange={setAddFoodOpen}
-        onRecipe={(recipeId) => {
-          setAddFoodOpen(false);
-          setRecipeFoodId(recipeId);
-        }}
-      />
-      <RecipeFoodDialog
-        mealId={meal.id}
-        date={meal.date}
-        recipeId={recipeFoodId}
-        onClose={() => setRecipeFoodId(null)}
-      />
       <MealPreparationOverlays
         preparation={preparation}
         currentMealId={meal.id}
