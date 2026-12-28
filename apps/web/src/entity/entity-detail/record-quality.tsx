@@ -12,6 +12,7 @@ import {
 import type { Entity } from "@cubby/schemas/entity";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
+import { PAGE_HEADER } from "@cubby/schemas/record-page";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -138,6 +139,8 @@ function QualityCheckRows({
             <LedgerRow
               key={check.check}
               id={`${context.prefix}-${check.check}`}
+              tabIndex={-1}
+              className="outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <LedgerCell slot="group">
                 <div className="flex items-center justify-between gap-2">
@@ -195,6 +198,10 @@ type RecordQualityProps = {
   children: ReactNode;
   quality?: DataQuality | null;
   resolution?: ReadableFieldEnvelope;
+  /** Resolved check -> owning section id for this surface (from `ResolvedRecordPage.quality`). */
+  resolvedOwners?: Readonly<Record<string, string | null>>;
+  /** Sections on this surface that draw individual fact rows (`#prefix-field-<key>`). */
+  fieldRowSections?: ReadonlySet<string>;
   visibleFields?: readonly string[];
   visibleSections?: readonly string[];
   renderedSections?: readonly string[];
@@ -262,6 +269,8 @@ function AssessedRecordQuality({
   children,
   quality,
   resolution,
+  resolvedOwners,
+  fieldRowSections,
   visibleFields,
   visibleSections,
   renderedSections,
@@ -297,6 +306,10 @@ function AssessedRecordQuality({
       });
     }
     const placed = (check: RecordQualityCheck) => {
+      if (resolvedOwners !== undefined) {
+        const owner = resolvedOwners[check.check];
+        return owner !== undefined && owner !== null && owner !== PAGE_HEADER;
+      }
       const placement = placementOf(check);
       if (!placement) return false;
       if ("field" in placement)
@@ -314,6 +327,18 @@ function AssessedRecordQuality({
     );
     const anchor = (check: RecordQualityCheck) => {
       const placement = placementOf(check);
+      if (resolvedOwners !== undefined) {
+        const owner = resolvedOwners[check.check];
+        if (
+          owner &&
+          placement &&
+          "field" in placement &&
+          fieldRowSections?.has(owner)
+        ) {
+          return `${prefix}-field-${placement.field}`;
+        }
+        return `${prefix}-${check.check}`;
+      }
       return placement && "field" in placement && placed(check)
         ? `${prefix}-field-${placement.field}`
         : `${prefix}-${check.check}`;
@@ -346,6 +371,8 @@ function AssessedRecordQuality({
     prefix,
     quality,
     resolution,
+    resolvedOwners,
+    fieldRowSections,
     visibleFields,
     visibleSections,
     renderedSections,

@@ -4,9 +4,11 @@ import type {
 } from "@cubby/schemas/entity-definitions/sections";
 import type { CompiledSection } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
+  isFigureOutputKey,
   PAGE_HEADER,
   PAGE_LIMITS,
   PAGE_SURFACES,
+  RESERVED_SECTION_IDS,
   type GenericSectionId,
   type OutputKey,
   type PageRemainder,
@@ -138,7 +140,7 @@ const defaultLimit = (
   section: DeclaredSection,
   weight: SectionWeight,
 ): number | null => {
-  if (section.rows !== undefined) return section.rows;
+  if ("rows" in section && section.rows !== undefined) return section.rows;
   switch (section.kind) {
     case "relation":
     case "report":
@@ -164,10 +166,11 @@ export const resolveRecordPage = (
   // --- names -------------------------------------------------------------
   const byId = new Map<string, CompiledSection>();
   const genericIds = new Set<string>(GENERIC.map(({ id }) => id));
+  const reservedIds = new Set<string>(RESERVED_SECTION_IDS);
   for (const section of facts.sections) {
-    if (section.id === PAGE_HEADER || genericIds.has(section.id))
+    if (reservedIds.has(section.id))
       fail(
-        `section "${section.id}" uses a generic section's id. Rename it, or draw that output from a section with its own id.`,
+        `section "${section.id}" uses a reserved section id. Rename it, or draw that output from a section with its own id.`,
       );
     if (byId.has(section.id))
       fail(`two sections use the id "${section.id}". Rename one.`);
@@ -210,7 +213,11 @@ export const resolveRecordPage = (
   const claim = (id: string, output: OutputKey, surface: PageSurface) => {
     const key = canon(output);
     const owner = owners[surface].get(key);
-    if (owner !== undefined && owner !== id)
+    if (owner === id)
+      fail(
+        `${quoted(id)} draws ${alias(output)} more than once on the ${SURFACE_NAMES[surface]}.`,
+      );
+    if (owner !== undefined)
       fail(
         `${quoted(owner)} and ${quoted(id)} both draw ${alias(output)} on the ${SURFACE_NAMES[surface]}. Keep one, list it in the other's \`reads\`, or make a figure a digest with \`jump\`.`,
       );
@@ -231,25 +238,70 @@ export const resolveRecordPage = (
     if (section.kind !== "figures")
       for (const output of outputsOf(section)) own(section, output);
 
-  // Figures come second: one is a digest wherever its `jump` section draws the
-  // same output, and an ordinary owner everywhere else.
+  // Figures come second: one is a digest wherever its `jump` section is a real
+  // non-figure detail owner of the same output, and an ordinary owner elsewhere.
+  const figureCounts = Object.fromEntries(
+    PAGE_SURFACES.map((surface) => [surface, 0]),
+  ) as Record<PageSurface, number>;
+  const figureOutputs = Object.fromEntries(
+    PAGE_SURFACES.map((surface) => [surface, new Map<OutputKey, string>()]),
+  ) as Record<PageSurface, Map<OutputKey, string>>;
   for (const section of facts.sections) {
     if (section.kind !== "figures") continue;
+    const raw = section as {
+      weight?: SectionWeight;
+      tab?: string;
+      fold?: string;
+    };
+    if (
+      (raw.weight !== undefined && raw.weight !== "reference") ||
+      raw.tab === "always" ||
+      raw.fold === "folded"
+    )
+      fail(
+        `${quoted(section.id)} must stay open in the side column (weight "reference" with no tab or fold).`,
+      );
+    for (const surface of surfacesOf(section)) {
+      figureCounts[surface] += section.figures.length;
+      if (figureCounts[surface] > PAGE_LIMITS.figures)
+        fail(
+          `page can show at most ${PAGE_LIMITS.figures} figures on the ${SURFACE_NAMES[surface]} (got ${figureCounts[surface]}).`,
+        );
+    }
+    const seenInSection = new Set<OutputKey>();
     for (const figure of section.figures) {
+      if (!isFigureOutputKey(figure.show))
+        fail(
+          `figure "${figure.title}" in ${quoted(section.id)} cannot show ${String(figure.show)}; figures only render field:, relation:, records:, chart: or report:.`,
+        );
       checkOutput(figure.show, quoted(section.id));
+      const canonicalOutput = canon(figure.show);
+      if (seenInSection.has(canonicalOutput))
+        fail(
+          `${quoted(section.id)} draws ${alias(figure.show)} more than once.`,
+        );
+      seenInSection.add(canonicalOutput);
       const detail = figure.jump === undefined ? null : byId.get(figure.jump);
       if (detail === undefined && !genericIds.has(figure.jump ?? ""))
         fail(
           `figure "${figure.title}" in ${quoted(section.id)} jumps to "${figure.jump}", which is not a section.`,
         );
-      const digestOf =
-        detail != null &&
-        outputsOf(detail).some((output) => canon(output) === canon(figure.show))
-          ? surfacesOf(detail)
-          : [];
-      const owned = surfacesOf(section).filter(
-        (surface) => !digestOf.includes(surface),
-      );
+      if (detail?.kind === "figures")
+        fail(
+          `figure "${figure.title}" in ${quoted(section.id)} jumps to "${figure.jump}", which must be a non-figure detail section.`,
+        );
+      for (const surface of surfacesOf(section)) {
+        const prior = figureOutputs[surface].get(canonicalOutput);
+        if (prior !== undefined)
+          fail(
+            `${quoted(prior)} and ${quoted(section.id)} both show figure ${alias(figure.show)} on the ${SURFACE_NAMES[surface]}.`,
+          );
+        figureOutputs[surface].set(canonicalOutput, section.id);
+      }
+      const owned = surfacesOf(section).filter((surface) => {
+        if (detail == null) return true;
+        return owners[surface].get(canonicalOutput) !== detail.id;
+      });
       for (const surface of owned) claim(section.id, figure.show, surface);
       if (owned.length > 0)
         draws.set(
@@ -263,18 +315,25 @@ export const resolveRecordPage = (
   const factFields = new Map<string, readonly string[]>();
   for (const section of facts.sections) {
     if (section.kind !== "facts") continue;
-    const fields =
-      section.fields === "stored-updates"
-        ? facts.detailFields.filter(
-            (key) =>
-              facts.storedUpdates.includes(key) &&
-              surfacesOf(section).every(
-                (surface) => !owners[surface].has(canon(`field:${key}`)),
-              ),
+    let fields: readonly string[];
+    if (section.fields === "stored-updates") {
+      const taken: string[] = [];
+      for (const key of facts.detailFields) {
+        if (!facts.storedUpdates.includes(key)) continue;
+        const output = `field:${key}` as const;
+        if (
+          surfacesOf(section).every(
+            (surface) => !owners[surface].has(canon(output)),
           )
-        : section.fields;
-    if (section.fields === "stored-updates")
-      for (const key of fields) own(section, `field:${key}`);
+        ) {
+          own(section, output);
+          taken.push(key);
+        }
+      }
+      fields = taken;
+    } else {
+      fields = section.fields;
+    }
     if (fields.length === 0)
       fail(
         `${quoted(section.id)} has no field left: other sections own every stored editable field. Delete it.`,
@@ -282,27 +341,39 @@ export const resolveRecordPage = (
     factFields.set(section.id, fields);
   }
 
-  // --- the remainder ----------------------------------------------------------
+  // --- the remainder (resolved per surface including fallback owners) ---------
   const isOwned = (output: OutputKey, surface: PageSurface) =>
     owners[surface].has(canon(output));
   const remainderOn = (surface: PageSurface): PageRemainder => {
-    const fields = facts.detailFields.filter(
-      (key) => !isOwned(`field:${key}`, surface),
-    );
-    const shown = (key: string) =>
-      isOwned(`field:${key}`, surface) || fields.includes(key);
-    return {
-      fields,
-      relations: facts.relations
-        .filter(
-          (relation) =>
-            relation.connectable &&
-            !isOwned(`relation:${relation.key}`, surface) &&
-            // A drawn reference field already links to its one record.
-            !(relation.field !== null && shown(relation.field)),
-        )
-        .map(({ key }) => key),
-    };
+    const fields: string[] = [];
+    for (const key of facts.detailFields) {
+      const output = `field:${key}` as const;
+      if (isOwned(output, surface)) continue;
+      owners[surface].set(canon(output), "details");
+      fields.push(key);
+    }
+    const relations: string[] = [];
+    for (const relation of facts.relations) {
+      if (!relation.connectable) continue;
+      const output = `relation:${relation.key}` as const;
+      if (isOwned(output, surface)) continue;
+      // A drawn reference field (including Details) already links to its one record.
+      if (
+        relation.field !== null &&
+        isOwned(`field:${relation.field}`, surface)
+      )
+        continue;
+      owners[surface].set(canon(output), "connected");
+      relations.push(relation.key);
+    }
+    const indirect: OutputKey[] = [];
+    for (const view of facts.indirectViews ?? []) {
+      const output = `records:${view}` as const;
+      if (isOwned(output, surface)) continue;
+      owners[surface].set(canon(output), "connected");
+      indirect.push(output);
+    }
+    return { fields, relations, indirect };
   };
   const remainder: ResolvedRecordPage["remainder"] = {
     page: remainderOn("page"),
@@ -406,9 +477,9 @@ export const resolveRecordPage = (
       surfaces: surfacesOf(section),
       weight,
       folded:
-        (section.fold ?? (weight === "evidence" ? "folded" : "open")) ===
-        "folded",
-      tab: section.tab === "always",
+        (("fold" in section ? section.fold : undefined) ??
+          (weight === "evidence" ? "folded" : "open")) === "folded",
+      tab: "tab" in section && section.tab === "always",
       limit: defaultLimit(section, weight),
       empty: {
         keep: section.whenEmpty ?? null,
@@ -416,13 +487,6 @@ export const resolveRecordPage = (
       },
     };
   });
-  // Links reached through another record have no table of their own, so
-  // Connected is their one place even when every direct relation is drawn.
-  const indirect = (facts.indirectViews ?? [])
-    .map((view) => `records:${view}` as const)
-    .filter((output) =>
-      PAGE_SURFACES.every((surface) => !isOwned(output, surface)),
-    );
   const unowned = (output: OutputKey) =>
     PAGE_SURFACES.filter((surface) => !isOwned(output, surface));
   const generic = GENERIC.flatMap((entry): ResolvedSection[] => {
@@ -436,7 +500,8 @@ export const resolveRecordPage = (
         case "connected":
           return PAGE_SURFACES.filter(
             (surface) =>
-              indirect.length > 0 || remainder[surface].relations.length > 0,
+              (remainder[surface].indirect?.length ?? 0) > 0 ||
+              remainder[surface].relations.length > 0,
           );
         case "photos":
           return facts.photos === null ? [] : unowned("photos");
@@ -447,9 +512,25 @@ export const resolveRecordPage = (
       }
     })();
     if (surfaces.length === 0) return [];
-    const output = (() => {
+    if (
+      entry.id === "photos" ||
+      entry.id === "documents" ||
+      entry.id === "activity"
+    ) {
+      for (const surface of surfaces) {
+        if (!owners[surface].has(canon(entry.id)))
+          owners[surface].set(canon(entry.id), entry.id);
+      }
+    }
+    const output: OutputKey[] = (() => {
       if (entry.id === "details") return [];
-      return entry.id === "connected" ? indirect : [entry.id];
+      if (entry.id === "connected")
+        return [
+          ...new Set(
+            surfaces.flatMap((surface) => remainder[surface].indirect ?? []),
+          ),
+        ];
+      return [entry.id];
     })();
     return [
       {

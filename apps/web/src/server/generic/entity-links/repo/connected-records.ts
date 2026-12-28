@@ -65,10 +65,26 @@ const nodeExpression = async (
     ${via ? sql`, 'via', ${JSON.stringify(via)}::jsonb` : sql``}
   )`;
 
-export async function compiledConnectedRoutes(source: Entity, viewKey: string) {
+export async function compiledConnectedRoutes(
+  source: Entity,
+  viewKey: string,
+  allowedDirectRelations?: readonly string[],
+) {
   const view = resolveConnectedView(source, viewKey);
   if (view.kind === "derived") return [];
-  const variants = view.routes.flatMap((route) =>
+  const allowed =
+    allowedDirectRelations === undefined
+      ? null
+      : new Set(allowedDirectRelations);
+  const selectedRoutes =
+    allowed === null
+      ? view.routes
+      : view.routes.filter(
+          (route) =>
+            route.length > 1 ||
+            (route[0] !== undefined && allowed.has(route[0])),
+        );
+  const variants = selectedRoutes.flatMap((route) =>
     connectedPathVariants(source, route),
   );
   const distinct = new Map<string, (typeof variants)[number]>();
@@ -166,6 +182,7 @@ const connectedSource = (
 async function prepareConnectedPage(
   input: ConnectedRecordsInput,
   scope: ReturnType<typeof createTraversalScope>,
+  allowedDirectRelations?: readonly string[],
 ) {
   const { source, viewKey } = input;
   const view = resolveConnectedView(source.entityKind, viewKey);
@@ -173,9 +190,16 @@ async function prepareConnectedPage(
   // whole answer, so there is no per-record route evidence to return.
   if (view.kind === "derived" || input.targetIds?.length === 0)
     return { target: view.target, query: null };
-  const routes = await compiledConnectedRoutes(source.entityKind, viewKey);
-  if (routes.length === 0)
+  const routes = await compiledConnectedRoutes(
+    source.entityKind,
+    viewKey,
+    allowedDirectRelations,
+  );
+  if (routes.length === 0) {
+    if (allowedDirectRelations !== undefined)
+      return { target: view.target, query: null };
     throw new Error(`No routes for ${source.entityKind}.${viewKey}`);
+  }
   const targetFilter = input.targetIds
     ? sql`AND t."shortcode" = ANY(${textArrayParam(input.targetIds)})`
     : sql``;
@@ -443,6 +467,7 @@ export async function getConnectedRecordsPreview(
           limit: input.limit ?? 3,
         },
         scope,
+        input.allowedDirectRelations,
       );
       return sql`SELECT ${index}::int AS "viewIndex", page."totalCount", page."items" FROM (${query ?? emptyPageQuery}) page`;
     }),

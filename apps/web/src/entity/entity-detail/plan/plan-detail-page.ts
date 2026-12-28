@@ -16,10 +16,17 @@ import {
  * back. No renderer decides on its own whether a section shows.
  */
 
-/** How far one read has got. Only `empty`, or a count of 0, can hide a section. */
+/** How far one read has got. Only `empty`, or a count of 0 without error, can hide a section. */
 export type ReadLoad =
   | { state: "pending" | "error" | "empty" }
-  | { state: "ready"; count?: number };
+  | {
+      state: "ready";
+      count?: number;
+      /** True when a paged list has another page beyond the overview slice. */
+      hasMore?: boolean;
+      /** True when a refresh failed while cached content remains visible. */
+      error?: boolean;
+    };
 
 export interface DetailPageInput {
   page: ResolvedRecordPage;
@@ -94,8 +101,13 @@ const MAIN_ORDER = ["answer", "content", "evidence"] as const;
 
 const settle = (load: ReadLoad | undefined): ReadLoad => {
   if (load === undefined) return { state: "pending" };
-  return load.state === "ready" && load.count === 0 ? { state: "empty" } : load;
+  if (load.state === "ready" && load.count === 0)
+    return load.error ? { state: "error" } : { state: "empty" };
+  return load;
 };
+
+const hasError = (load: ReadLoad): boolean =>
+  load.state === "error" || (load.state === "ready" && load.error === true);
 
 /** Ready beats error beats pending: only a section with nothing left to come is empty. */
 const combine = (loads: readonly ReadLoad[]): ReadLoad["state"] =>
@@ -144,14 +156,15 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     const count = rows?.state === "ready" ? (rows.count ?? null) : null;
     const { keep, offer } = section.empty;
     const overflows =
-      section.limit !== null && count !== null && count > section.limit;
+      (section.limit !== null && count !== null && count > section.limit) ||
+      (rows?.state === "ready" && rows.hasMore === true);
     return {
       id: section.id,
       title: section.title,
       state: combine(shows.map(load)),
       body: bodyOf(section),
-      retry: [...shows, ...section.reads].filter(
-        (output) => load(output).state === "error",
+      retry: [...shows, ...section.reads].filter((output) =>
+        hasError(load(output)),
       ),
       count,
       rows: section.limit,

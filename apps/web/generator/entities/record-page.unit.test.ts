@@ -92,7 +92,140 @@ describe("resolveRecordPage refuses", () => {
     [
       "a generic section's id",
       () => syntheticPage([facts("details", ["notes"])]),
-      /uses a generic section's id/u,
+      /reserved section id/u,
+    ],
+    [
+      "reserved navigation, machinery and alias section ids",
+      () => syntheticPage([facts("overview", ["notes"])]),
+      /reserved section id/u,
+    ],
+    [
+      "all as a section id",
+      () => syntheticPage([facts("all", ["notes"])]),
+      /reserved section id/u,
+    ],
+    [
+      "machinery section id provenance",
+      () => syntheticPage([facts("provenance", ["notes"])]),
+      /reserved section id/u,
+    ],
+    [
+      "machinery section id operator",
+      () => syntheticPage([facts("operator", ["notes"])]),
+      /reserved section id/u,
+    ],
+    [
+      "retained alias images",
+      () => syntheticPage([facts("images", ["notes"])]),
+      /reserved section id/u,
+    ],
+    [
+      "retained alias relations",
+      () => syntheticPage([facts("relations", ["notes"])]),
+      /reserved section id/u,
+    ],
+    [
+      "a figure jumping to itself",
+      () =>
+        syntheticPage([
+          {
+            kind: "figures",
+            id: "totals",
+            title: "Totals",
+            figures: [
+              { title: "Total", show: "field:computedTotal", jump: "totals" },
+            ],
+          },
+        ]),
+      /non-figure detail section/u,
+    ],
+    [
+      "two figures jumping to each other",
+      () =>
+        syntheticPage([
+          {
+            kind: "figures",
+            id: "totals-a",
+            title: "Totals A",
+            figures: [
+              { title: "Total", show: "field:computedTotal", jump: "totals-b" },
+            ],
+          },
+          {
+            kind: "figures",
+            id: "totals-b",
+            title: "Totals B",
+            figures: [
+              { title: "Total", show: "field:computedTotal", jump: "totals-a" },
+            ],
+          },
+        ]),
+      /non-figure detail section/u,
+    ],
+    [
+      "repeated canonical draws within a section",
+      () =>
+        syntheticPage([facts("about", ["parentId", "position"])], {
+          sameOutput: [["field:parentId", "field:position"]],
+        }),
+      /draws field:position \(same output as field:parentId\) more than once/u,
+    ],
+    [
+      "duplicate field within one facts section",
+      () => syntheticPage([facts("about", ["notes", "notes"])]),
+      /draws field:notes more than once/u,
+    ],
+    [
+      "a figure claiming photos",
+      () =>
+        syntheticPage([
+          {
+            kind: "figures",
+            id: "totals",
+            title: "Totals",
+            figures: [{ title: "Photos", show: "photos" as never }],
+          },
+        ]),
+      /figures can only show/u,
+    ],
+    [
+      "a figures section placed in the main column",
+      () =>
+        syntheticPage([
+          {
+            kind: "figures",
+            id: "totals",
+            title: "Totals",
+            weight: "content" as never,
+            figures: [{ title: "Total", show: "field:computedTotal" }],
+          },
+        ]),
+      /reference/u,
+    ],
+    [
+      "more than three figures across the page",
+      () =>
+        syntheticPage([
+          {
+            kind: "figures",
+            id: "totals-a",
+            title: "Totals A",
+            figures: [
+              { title: "Total", show: "field:computedTotal" },
+              { title: "Notes", show: "field:notes" },
+            ],
+          },
+          {
+            kind: "figures",
+            id: "totals-b",
+            title: "Totals B",
+            figures: [
+              { title: "Position", show: "field:position" },
+              { title: "Parent", show: "field:parentId" },
+            ],
+          },
+        ]),
+      /at most 3 figures/u,
     ],
   ])("%s", (_name, resolve, message) => {
     expect(resolve).toThrow(message);
@@ -155,6 +288,66 @@ describe("resolveRecordPage", () => {
     expect(connected?.draws).toEqual(["records:vendors"]);
     if (!connected) throw new Error("Connected is missing");
     expect(sectionShows(kept, connected, "page")).toEqual(["records:vendors"]);
+  });
+
+  it("keeps an indirect view in Connected on surfaces without a dedicated owner", () => {
+    const relations = ["seller", "parent", "brand", "children", "products"];
+    const page = syntheticPage(
+      [
+        ...relations.map((relation) => ({
+          kind: "custom" as const,
+          id: relation,
+          title: relation,
+          draws: [`relation:${relation}` as const],
+        })),
+        {
+          kind: "custom" as const,
+          id: "page-vendors",
+          title: "Vendors",
+          surfaces: ["page"] as const,
+          draws: ["records:vendors" as const],
+        },
+      ],
+      { indirectViews: ["vendors"] },
+    );
+    const connected = page.sections.find(({ id }) => id === "connected");
+    expect(connected?.surfaces).toEqual(["inspector", "native"]);
+    if (!connected) throw new Error("Connected is missing");
+    expect(sectionShows(page, connected, "page")).toEqual([]);
+    expect(sectionShows(page, connected, "inspector")).toEqual([
+      "records:vendors",
+    ]);
+    expect(sectionShows(page, connected, "native")).toEqual([
+      "records:vendors",
+    ]);
+  });
+
+  it("keeps only the first unclaimed sameOutput field in Details and stored-updates", () => {
+    const inDetails = syntheticPage([], {
+      sameOutput: [["field:parentId", "field:position"]],
+    });
+    expect(inDetails.remainder.page.fields).toContain("parentId");
+    expect(inDetails.remainder.page.fields).not.toContain("position");
+
+    const inStored = syntheticPage(
+      [
+        {
+          kind: "facts",
+          id: "setup",
+          title: "Setup",
+          fields: "stored-updates",
+        },
+      ],
+      { sameOutput: [["field:parentId", "field:position"]] },
+    );
+    const setup = inStored.sections.find(({ id }) => id === "setup");
+    expect(setup?.body.kind === "facts" ? setup.body.fields : []).toContain(
+      "parentId",
+    );
+    expect(setup?.body.kind === "facts" ? setup.body.fields : []).not.toContain(
+      "position",
+    );
+    expect(inStored.remainder.page.fields).not.toContain("position");
   });
 
   it("gives stored-updates only what no other section owns", () => {

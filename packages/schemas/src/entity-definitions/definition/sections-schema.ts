@@ -6,6 +6,7 @@ import {
   PAGE_LIMITS,
   PAGE_SURFACES,
   SECTION_WEIGHTS,
+  type FigureOutputKey,
   type OutputKey,
 } from "../../record-page";
 import { flag, orNull, type SchemaPrimitives } from "./primitives";
@@ -18,13 +19,22 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
   const fieldOutput = z.templateLiteral(["field:", name]);
   const relationOutput = z.templateLiteral(["relation:", name]);
   const reportOutput = z.templateLiteral(["report:", reportSlot]);
+  const recordsOutput = z.templateLiteral(["records:", name]);
+  const chartOutput = z.templateLiteral(["chart:", name]);
+  const figureOutputKey: z.ZodType<FigureOutputKey, FigureOutputKey> = z.union(
+    [fieldOutput, relationOutput, reportOutput, recordsOutput, chartOutput],
+    {
+      error:
+        "figures can only show field:, relation:, records:, chart: or report:",
+    },
+  );
   const outputKey: z.ZodType<OutputKey, OutputKey> = z.union(
     [
       fieldOutput,
       relationOutput,
       reportOutput,
-      z.templateLiteral(["records:", name]),
-      z.templateLiteral(["chart:", name]),
+      recordsOutput,
+      chartOutput,
       z.templateLiteral(["view:", name]),
       z.enum(["timeline", "photos", "documents"]),
     ],
@@ -88,12 +98,17 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
     .discriminatedUnion("kind", [
       z.strictObject({
         kind: z.literal("figures"),
-        ...base,
+        id: base.id,
+        title: base.title,
+        surfaces: base.surfaces,
+        /** Figures only render at the top of the side column. */
+        weight: z.literal("reference").optional(),
+        whenEmpty: base.whenEmpty,
         figures: z
           .array(
             z.strictObject({
               title: nonEmptyString(),
-              show: outputKey,
+              show: figureOutputKey,
               /**
                * The self-relation this count also covers (a category's
                * `children`): the label says so, and the table of direct
@@ -151,7 +166,11 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
       }),
     ])
     .superRefine((section, context) => {
-      if (section.rows !== undefined && section.weight !== "answer")
+      if (
+        "rows" in section &&
+        section.rows !== undefined &&
+        section.weight !== "answer"
+      )
         context.addIssue({
           code: "custom",
           path: ["rows"],
@@ -160,7 +179,24 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
     });
 
   return {
-    sections: z.array(sectionSchema),
+    sections: z.array(sectionSchema).superRefine((sections, context) => {
+      for (const surface of PAGE_SURFACES) {
+        const count = sections.reduce(
+          (sum, section) =>
+            "figures" in section &&
+            (section.surfaces ?? PAGE_SURFACES).includes(surface)
+              ? sum + section.figures.length
+              : sum,
+          0,
+        );
+        if (count > PAGE_LIMITS.figures) {
+          context.addIssue({
+            code: "custom",
+            message: `can show at most ${PAGE_LIMITS.figures} figures on the ${surface} surface (got ${count})`,
+          });
+        }
+      }
+    }),
     /**
      * Groups of outputs that state the same thing under different names (a
      * report and the block another report repeats). A section drawing one

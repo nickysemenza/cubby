@@ -42,6 +42,11 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
+import { useReportSectionLoad } from "./detail-slots";
+import {
+  usePageReport,
+  usePageSectionReporter,
+} from "./page/page-loads-context";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
 import { ReportVerb, ReportRefLink } from "./records-ledger";
 
@@ -490,7 +495,7 @@ const syncedStatus = new WeakMap<object, Map<string, string>>();
  * reports a status the record does not show, and the record is refreshed once per new status
  * however many slots read the batch.
  */
-function syncRecordStatus(
+export function syncRecordStatus(
   client: QueryClient,
   id: string,
   serverStatus: string | undefined,
@@ -515,8 +520,10 @@ function useReportBlocks(
   nested: boolean,
 ) {
   const client = useQueryClient();
+  const shared = usePageReport(input.slot);
+  const useShared = input.cursor === undefined && shared !== undefined;
   const batchGroup =
-    input.cursor === undefined ? batchGroupOf(input.slot) : null;
+    !useShared && input.cursor === undefined ? batchGroupOf(input.slot) : null;
   const batched = batchGroup !== null;
   const batch = useQuery({
     ...entityReport.getMany.queryOptions({
@@ -536,44 +543,83 @@ function useReportBlocks(
       scope: { kind: "record", id: input.id },
       cursor: input.cursor,
     }),
-    enabled: !batched,
+    enabled: !useShared && !batched,
   });
-  const report = batch.data?.reports.find(
-    (entry) => entry.slot === input.slot,
-  )?.report;
+  const report = useShared
+    ? shared.report
+    : batch.data?.reports.find((entry) => entry.slot === input.slot)?.report;
   const serverStatus = report?.status;
   const syncRunStatus = batchGroup?.syncRunStatus ?? false;
   useEffect(() => {
     if (syncRunStatus) syncRecordStatus(client, input.id, serverStatus, status);
   }, [syncRunStatus, client, input.id, serverStatus, status]);
-  const blocks = batched
-    ? (report?.blocks ?? [])
-    : mergePages(paged.data?.pages ?? []);
-  const loaded = batched ? batch.isSuccess : paged.isSuccess;
+  const blocks =
+    useShared || batched
+      ? (report?.blocks ?? [])
+      : mergePages(paged.data?.pages ?? []);
+  const loaded = useShared
+    ? shared.isSuccess
+    : batched
+      ? batch.isSuccess
+      : paged.isSuccess;
+  const isError = useShared
+    ? shared.isError
+    : batched
+      ? batch.isError
+      : paged.isError;
+  const isPending = useShared
+    ? shared.isPending
+    : batched
+      ? batch.isPending
+      : paged.isPending;
+  const error = useShared ? shared.error : batched ? batch.error : paged.error;
+  const refetch = useShared
+    ? shared.refetch
+    : () => void (batched ? batch.refetch() : paged.refetch());
+  const isEmpty =
+    loaded &&
+    !isError &&
+    // A report that only says its lists are empty has nothing recorded.
+    blocks.every(
+      (block) =>
+        (block.kind === "records" || block.kind === "table") &&
+        block.rows.length === 0 &&
+        !("actions" in block && block.actions?.length),
+    );
   // Nested reports cannot mark their enclosing workflow empty.
-  useSectionEmpty(
-    !nested &&
-      loaded &&
-      !batch.isError &&
-      !paged.isError &&
-      // A report that only says its lists are empty has nothing recorded.
-      blocks.every(
-        (block) =>
-          (block.kind === "records" || block.kind === "table") &&
-          block.rows.length === 0 &&
-          !("actions" in block && block.actions?.length),
-      ),
+  useSectionEmpty(!nested && isEmpty);
+
+  // Self-report paged reports to the enclosing PageSection so planning stays accurate.
+  const sectionReporter = usePageSectionReporter();
+  const reportToPage =
+    !nested && !useShared && !batched ? sectionReporter?.reportLoad : undefined;
+  useReportSectionLoad(
+    reportToPage ? { reportLoad: reportToPage } : undefined,
+    !reportToPage
+      ? null
+      : isPending && blocks.length === 0
+        ? { state: "pending" }
+        : isError && (blocks.length === 0 || isEmpty)
+          ? { state: "error", error, retry: refetch }
+          : isEmpty
+            ? { state: "empty" }
+            : {
+                state: "ready",
+                hasMore: paged.hasNextPage,
+                error: isError ? error : undefined,
+                retry: isError ? refetch : undefined,
+              },
   );
-  // The server's one line stands for the report while its section is closed.
-  const state = batched ? batch : paged;
+
   return {
-    isPending: state.isPending,
-    isError: state.isError,
-    error: state.error,
-    refetch: () => void state.refetch(),
+    isPending,
+    isError,
+    error,
+    refetch,
     blocks,
+    handledFailure: !nested && sectionReporter?.handledFailure === true,
     more:
-      !batched && paged.hasNextPage
+      !useShared && !batched && paged.hasNextPage
         ? {
             pending: paged.isFetchingNextPage,
             load: () => void paged.fetchNextPage(),
@@ -618,27 +664,30 @@ export function EntityReportSlot({
             </DetailAction>
           ))
         : null}
-      {query.isPending ? (
+      {query.isPending && query.blocks.length === 0 ? (
         <ReportPending />
-      ) : query.isError ? (
-        <ErrorDisplay
-          error={query.error}
-          title="this section"
-          onRetry={query.refetch}
-        />
       ) : (
         <>
-          {query.blocks.length === 0 && (
+          {query.isError && !query.handledFailure ? (
+            <ErrorDisplay
+              error={query.error}
+              title="this section"
+              onRetry={query.refetch}
+            />
+          ) : null}
+          {!query.isError && query.blocks.length === 0 ? (
             <EmptyState size="inline">No items.</EmptyState>
-          )}
-          <ReportBlocks
-            slot={input.slot}
-            scope={JSON.stringify(input)}
-            blocks={query.blocks}
-            record={record}
-            entity={entity}
-            recordsList={recordsList}
-          />
+          ) : null}
+          {query.blocks.length > 0 ? (
+            <ReportBlocks
+              slot={input.slot}
+              scope={JSON.stringify(input)}
+              blocks={query.blocks}
+              record={record}
+              entity={entity}
+              recordsList={recordsList}
+            />
+          ) : null}
           {query.more ? (
             <Button
               type="button"

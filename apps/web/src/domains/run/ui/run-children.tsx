@@ -1,16 +1,24 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import {
+  type DetailSlotComponent,
+  useReportSectionLoad,
+} from "~/entity/entity-detail/detail-slots";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
+import { formatCount } from "~/lib/number-format";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Badge } from "~/ui/primitives/badge";
-import { QueryError } from "~/ui/primitives/error-display";
+import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
+
+const FULL_PAGE_SIZE = 25;
+const pageIndexParam = z.number().int().nonnegative();
 
 const childRunRow = z.object({
   id: z.string(),
@@ -108,23 +116,74 @@ export const RunChildrenSection: DetailSlotComponent<"run"> = ({
   record,
   place,
 }) => {
-  const limit = place?.rows ?? 25;
-  const query = useQuery(
-    entityList.list.queryOptions({
-      entity: "run",
-      filters: { parentRunId: [record.id] },
-      pagination: { pageIndex: 0, pageSize: limit },
-    }),
+  const overviewLimit = place?.rows ?? null;
+  const pageSize = overviewLimit ?? FULL_PAGE_SIZE;
+  const query = useInfiniteQuery(
+    entityList.list.infiniteQueryOptions(
+      {
+        entity: "run",
+        filters: { parentRunId: [record.id] },
+        pagination: { pageIndex: 0, pageSize },
+        includeCount: true,
+      },
+      {
+        pageParamSchema: pageIndexParam,
+        initialPageParam: 0,
+        page: (input, pageIndex) => ({
+          ...input,
+          pagination: { pageIndex, pageSize },
+        }),
+        getNextPageParam: (lastPage) =>
+          lastPage.meta.hasNextPage ? lastPage.meta.pageIndex + 1 : undefined,
+      },
+    ),
   );
 
-  if (query.isPending) return <LoadingLine label="Loading child runs…" />;
-  if (query.isError) return <QueryError query={query} title="child runs" />;
-
-  const items = query.data.items
+  const pages = query.data?.pages ?? [];
+  const rawItems: unknown[] = pages.flatMap(
+    (page) => page.items as readonly unknown[],
+  );
+  const items = rawItems
     .map((item) => childRunRow.safeParse(item))
     .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
+  const visibleItems =
+    overviewLimit === null ? items : items.slice(0, overviewLimit);
+  const lastMeta = pages.at(-1)?.meta;
+  const totalCount =
+    lastMeta?.totalCount !== undefined ? lastMeta.totalCount : undefined;
+  const hasMore =
+    Boolean(query.hasNextPage) ||
+    (overviewLimit !== null &&
+      totalCount !== undefined &&
+      totalCount > overviewLimit);
+  const retry = () => void query.refetch();
 
-  if (items.length === 0) {
+  useReportSectionLoad(
+    place,
+    query.isPending && items.length === 0
+      ? { state: "pending" }
+      : query.isError && items.length === 0
+        ? { state: "error", error: query.error, retry }
+        : items.length === 0 && totalCount === 0 && !query.isError
+          ? { state: "empty", count: 0 }
+          : {
+              state: "ready",
+              count: totalCount ?? items.length,
+              hasMore,
+              error: query.isError ? query.error : undefined,
+              retry: query.isError ? retry : undefined,
+            },
+  );
+
+  if (query.isPending && items.length === 0)
+    return <LoadingLine label="Loading child runs…" />;
+  if (query.isError && items.length === 0) {
+    return place?.reportLoad ? null : (
+      <ErrorDisplay error={query.error} title="child runs" onRetry={retry} />
+    );
+  }
+
+  if (visibleItems.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
         No child runs were started by this run.
@@ -132,45 +191,71 @@ export const RunChildrenSection: DetailSlotComponent<"run"> = ({
     );
   }
 
+  const remaining =
+    totalCount !== undefined ? Math.max(totalCount - items.length, 0) : null;
+
   return (
-    <RecordList aria-label={`Child runs (${countLabel(items.length, "run")})`}>
-      {items.map((child) => {
-        const name = readEnvelopeString(child, "displayName");
-        const state =
-          readEnvelopeString(child, "displayStatus") ?? child.status;
-        const outcome = readEnvelopeString(child, "outcomeLine");
-        const reason = readEnvelopeString(child, "stateReason");
-        const wall = readEnvelopeString(child, "wallTime");
-        const progress = [outcome, reason]
-          .filter((part): part is string => Boolean(part))
-          .join(" · ");
-        return (
-          <RecordRow
-            key={child.id}
-            leading={
-              <RecordDot
-                state={dotStateOf(state)}
-                label={statusLabelOf(state)}
-              />
-            }
-            primary={
-              <RecordPillHost host="mixed">
-                <EntityRefLink
-                  entity="run"
-                  id={child.id}
-                  name={name ?? undefined}
+    <div className="grid min-w-0 gap-2">
+      {query.isError && !place?.reportLoad ? (
+        <ErrorDisplay error={query.error} title="child runs" onRetry={retry} />
+      ) : null}
+      <RecordList
+        aria-label={`Child runs (${countLabel(totalCount ?? visibleItems.length, "run")})`}
+      >
+        {visibleItems.map((child) => {
+          const name = readEnvelopeString(child, "displayName");
+          const state =
+            readEnvelopeString(child, "displayStatus") ?? child.status;
+          const outcome = readEnvelopeString(child, "outcomeLine");
+          const reason = readEnvelopeString(child, "stateReason");
+          const wall = readEnvelopeString(child, "wallTime");
+          const progress = [outcome, reason]
+            .filter((part): part is string => Boolean(part))
+            .join(" · ");
+          return (
+            <RecordRow
+              key={child.id}
+              leading={
+                <RecordDot
+                  state={dotStateOf(state)}
+                  label={statusLabelOf(state)}
                 />
-              </RecordPillHost>
-            }
-            secondary={progress || wall || undefined}
-            trailing={
-              <Badge variant={badgeVariantOf(state)} size="xs">
-                {statusLabelOf(state)}
-              </Badge>
-            }
-          />
-        );
-      })}
-    </RecordList>
+              }
+              primary={
+                <RecordPillHost host="mixed">
+                  <EntityRefLink
+                    entity="run"
+                    id={child.id}
+                    name={name ?? undefined}
+                  />
+                </RecordPillHost>
+              }
+              secondary={progress || wall || undefined}
+              trailing={
+                <Badge variant={badgeVariantOf(state)} size="xs">
+                  {statusLabelOf(state)}
+                </Badge>
+              }
+            />
+          );
+        })}
+      </RecordList>
+      {overviewLimit === null && query.hasNextPage ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="justify-self-start"
+          disabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}
+        >
+          {query.isFetchingNextPage
+            ? "Loading…"
+            : remaining && remaining > 0
+              ? `Load more (${formatCount(remaining)} remaining)`
+              : "Load more"}
+        </Button>
+      ) : null}
+    </div>
   );
 };

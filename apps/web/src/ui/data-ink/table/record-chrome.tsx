@@ -49,6 +49,34 @@ interface Cursor {
 const isActivationKey = (event: KeyboardEvent) =>
   event.key === "Enter" || /^[1-9]$/u.test(event.key);
 
+const isEditableOrInteractive = (element: Element | null): boolean => {
+  if (!(element instanceof HTMLElement)) return false;
+  if (
+    element.isContentEditable ||
+    element.matches(
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="combobox"]',
+    )
+  )
+    return true;
+  if (
+    element.closest(
+      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+    )
+  )
+    return true;
+  return (
+    element.closest(
+      'a[href], button, summary, [role="tab"], [role="menuitem"], [role="button"]',
+    ) !== null
+  );
+};
+
+const isVisibleInHost = (element: HTMLElement, host: HTMLElement): boolean =>
+  element.isConnected &&
+  host.contains(element) &&
+  element.closest("[hidden], [inert]") === null &&
+  element.getClientRects().length > 0;
+
 /**
  * The record page's keys: J/K move a row cursor through the bands' rows in
  * reading order, Enter opens the row, E edits the record, 1-9
@@ -125,11 +153,25 @@ export function useRecordKeys(
         return true;
       }
       if (key === "Enter" && row.current) {
-        // The row's own link, not a button in a cell before it.
+        // Recheck focus host, editable/interactive focus, and row visibility.
+        const focused =
+          event.target instanceof Element
+            ? event.target
+            : document.activeElement;
+        if (isEditableOrInteractive(focused)) return false;
+        const focusedWorkspace = focused?.closest("[data-record-workspace]");
+        if (focusedWorkspace && focusedWorkspace !== root) return false;
+        if (!isVisibleInHost(row.current, root)) {
+          place(null, []);
+          return false;
+        }
+        // The row's own visible link, not a button in a cell before it.
+        const visibleInRow = (selector: string) =>
+          Array.from(row.current!.querySelectorAll<HTMLElement>(selector)).find(
+            (candidate) => isVisibleInHost(candidate, root),
+          );
         const target =
-          row.current.querySelector<HTMLElement>("a[href]") ??
-          row.current.querySelector<HTMLElement>("button") ??
-          row.current;
+          visibleInRow("a[href]") ?? visibleInRow("button") ?? row.current;
         target.click();
         return true;
       }
@@ -302,11 +344,17 @@ export function DossierTabs({
   tabs,
   active,
   onSelect,
+  tabId,
+  panelId,
 }: {
   tabs: readonly DossierTab[];
   active: string;
   /** `keys` steps along the strip; `press` opens one tab. */
   onSelect: (id: string, how: "press" | "keys") => void;
+  /** DOM id for each tab button, paired with the tabpanel's `aria-labelledby`. */
+  tabId?: (id: string) => string;
+  /** DOM id of the controlled `role="tabpanel"`. */
+  panelId?: string;
 }) {
   // Left/Right step across the tabs, Home/End jump to the ends; each
   // arrival selects, like any tab strip.
@@ -344,7 +392,7 @@ export function DossierTabs({
   const navRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const selected = navRef.current?.querySelector<HTMLButtonElement>(
-      '[aria-pressed="true"]',
+      '[role="tab"][aria-selected="true"]',
     );
     if (
       selected &&
@@ -360,22 +408,30 @@ export function DossierTabs({
     }
   }, [active]);
   useOverflowFade(navRef);
-  const tabButton = (tab: DossierTab) => (
-    <button
-      key={tab.id}
-      type="button"
-      aria-pressed={tab.id === active}
-      data-dossier-tab={tab.id}
-      onClick={() => onSelect(tab.id, "press")}
-      onKeyDown={onKeyDown}
-      className={cn("record-tab", tab.id === active && "record-tab-active")}
-    >
-      {tab.label}
-      <TabCount count={tab.count} />
-    </button>
-  );
+  const tabButton = (tab: DossierTab) => {
+    const isSelected = tab.id === active;
+    return (
+      <button
+        key={tab.id}
+        id={tabId?.(tab.id)}
+        type="button"
+        role="tab"
+        aria-selected={isSelected}
+        aria-controls={panelId}
+        tabIndex={isSelected ? 0 : -1}
+        data-dossier-tab={tab.id}
+        onClick={() => onSelect(tab.id, "press")}
+        onKeyDown={onKeyDown}
+        className={cn("record-tab", isSelected && "record-tab-active")}
+      >
+        {tab.label}
+        <TabCount count={tab.count} />
+      </button>
+    );
+  };
   return (
-    <nav
+    <div
+      role="tablist"
       aria-label="Record sections"
       data-dossier-tabs=""
       className="flex min-w-0"
@@ -383,6 +439,6 @@ export function DossierTabs({
       <div ref={navRef} className={cn("record-tabs", OVERFLOW_FADE_X)}>
         {tabs.map(tabButton)}
       </div>
-    </nav>
+    </div>
   );
 }
