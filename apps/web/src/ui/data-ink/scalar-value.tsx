@@ -131,14 +131,13 @@ export function renderScalarValue(
     case "date":
       return <DateDisplay start={value.raw} due={value.due} />;
     case "boolean":
-      return surface === "plain" ? (
-        value.raw ? (
-          "Yes"
-        ) : (
-          "No"
-        )
-      ) : (
+      // Beside its label a fact reads as a word; a dense column keeps the mark.
+      return surface === "list" ? (
         <BooleanValue value={value.raw} />
+      ) : value.raw ? (
+        "Yes"
+      ) : (
+        "No"
       );
     case "number":
       return surface === "plain" ? (

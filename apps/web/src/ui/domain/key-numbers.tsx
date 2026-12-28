@@ -23,9 +23,11 @@ export interface KeyNumber {
   value: ReactNode;
   /** Semantic value and scope for change feedback. */
   change?: ValueChange;
-  /** Strip only: a quiet line under the number ("8 days ago"). */
+  /** Column only: what the number counts, when wider than its label says. */
+  qualifier?: string;
+  /** Strip and column: a quiet line under the number ("8 days ago"). */
   context?: ReactNode;
-  /** Strip only: a small trend beside the number (a twelve-bar spark). */
+  /** Strip and column: a small trend with the number (a twelve-bar spark). */
   spark?: ReactNode;
   /** Money reads in mono inline (CurrencyValue's `.money` does the same). */
   money?: boolean;
@@ -48,9 +50,10 @@ type KeyNumbersProps = {
    * (two-up when narrow) and dashboards. `inline`: one sentence of figures
    * ("$2,481.20 this year · 38 purchases") for list headers and dense places.
    * `tallies`: value-first running counts beneath a step or stage, between
-   * soft hairlines.
+   * soft hairlines. `column`: one figure per row, label at the start and
+   * number at the end, for the top of a side column.
    */
-  layout: "strip" | "inline" | "tallies";
+  layout: "strip" | "inline" | "tallies" | "column";
   /** Accessible name of the region ("Key numbers", "Spend summary"). */
   label: string;
   /** Strip only: a trailing chart cell (the detail monthly spend). */
@@ -120,6 +123,22 @@ export function KeyNumbers({
             <TallyNumber key={item.id ?? item.label} item={item} />
           ))}
         </ul>
+      </section>
+    );
+  }
+  if (layout === "column") {
+    if (items.length === 0) return null;
+    return (
+      <section
+        aria-label={label}
+        className={cn("min-w-0", className)}
+        data-testid={testId}
+      >
+        <dl className="grid min-w-0 gap-3">
+          {items.map((item) => (
+            <ColumnNumber key={item.id ?? item.label} item={item} />
+          ))}
+        </dl>
       </section>
     );
   }
@@ -255,6 +274,48 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
           {item.context}
         </dd>
       )}
+    </div>
+  );
+}
+
+/** The number shares the label's line; its scope and trend share the next. */
+function ColumnNumber({ item }: { item: KeyNumber }) {
+  const labelId = useId();
+  return (
+    <div
+      data-key-number={item.id ?? item.label}
+      className={cn(
+        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3",
+        item.onSelect && "group/number relative cursor-pointer",
+      )}
+    >
+      <dt id={labelId} className="min-w-0 text-sm/5 text-muted-foreground">
+        <span
+          className={cn(
+            item.onSelect &&
+              "underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 group-hover/number:text-foreground",
+          )}
+        >
+          {item.label}
+        </span>
+        {item.qualifier ? (
+          <span className="block text-xs/4.5">{item.qualifier}</span>
+        ) : null}
+      </dt>
+      <dd
+        className={cn(
+          "min-w-0 text-end font-mono text-lg/5 font-normal tracking-[-0.02em] text-foreground-strong tabular-nums",
+          item.tone && TONE_TEXT[item.tone],
+        )}
+      >
+        <Value item={item} labelId={labelId} />
+      </dd>
+      {item.spark != null || item.context != null ? (
+        <dd className="col-span-2 mt-1 flex min-w-0 items-end justify-between gap-3 text-xs/4.5 text-muted-foreground">
+          <span className="min-w-0">{item.spark}</span>
+          <span className="shrink-0 text-end">{item.context}</span>
+        </dd>
+      ) : null}
     </div>
   );
 }

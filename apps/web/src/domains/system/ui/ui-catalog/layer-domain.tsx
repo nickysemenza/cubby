@@ -328,6 +328,25 @@ function KeyNumbersSpecimen() {
           { label: "Done", value: f.bigCount },
         ]}
       />
+      <div className="max-w-74">
+        <KeyNumbers
+          layout="column"
+          label="Side column totals"
+          items={[
+            {
+              label: "Products",
+              qualifier: "including subcategories",
+              value: f.bigCount,
+            },
+            {
+              label: "Spend over 12 months",
+              value: <CurrencyValue value={f.amount * 120} />,
+              spark: <SparkBars values={f.spark} />,
+              context: "8 days ago",
+            },
+          ]}
+        />
+      </div>
       <KeyNumbers layout="strip" label="Loading" items={[]} loadingCount={3} />
     </div>
   );

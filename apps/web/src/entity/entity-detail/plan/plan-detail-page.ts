@@ -38,7 +38,7 @@ export interface DetailPageInput {
 }
 
 /** Details and Connected arrive with what is left for them on this surface. */
-export type PlannedBody =
+type PlannedBody =
   | Exclude<SectionBody, { kind: "details" | "connected" }>
   | { kind: "details"; fields: readonly string[] }
   | { kind: "connected"; relations: readonly string[] };
@@ -70,7 +70,7 @@ export type MoreItem =
   /** Every section on one page, for the browser's own search. */
   | { kind: "all" };
 
-export interface LinkTarget {
+interface LinkTarget {
   /** `record`: only the full page has it. `hidden`: pass its id as `reveal`. */
   place: "header" | "main" | "side" | "tab" | "record" | "hidden";
   /** Unfold it before focusing. */

@@ -2,6 +2,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -353,6 +354,61 @@ function currentAtLine(targets: readonly HTMLElement[], line: number) {
   );
 }
 
+/** Scrolls a section into view, moves focus to it and marks it briefly. */
+export function landOn(target: HTMLElement) {
+  target.scrollIntoView({ behavior: "instant", block: "start" });
+  target.focus({ preventScroll: true });
+  // The instant jump needs a landmark: its destination fades from the info tint.
+  if (!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)
+    target.animate?.(
+      [
+        { backgroundColor: "var(--brand-info-surface)" },
+        { backgroundColor: "transparent" },
+      ],
+      { duration: 240, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    );
+}
+
+/** The section at the reading line of `body`, tracked while the page scrolls. */
+export function useActiveSection(body: RefObject<HTMLElement | null>) {
+  const hydrated = useHydrated();
+  const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const region = body.current;
+    if (!region || !hydrated) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const targets = Array.from(
+        region.querySelectorAll<HTMLElement>("[data-detail-section]"),
+      );
+      const top = targets[0]
+        ? parseFloat(getComputedStyle(targets[0]).scrollMarginTop) || 88
+        : 88;
+      const current =
+        region.getBoundingClientRect().bottom <= window.innerHeight + 1
+          ? targets.at(-1)
+          : (currentAtLine(targets, top + 1) ?? targets[0]);
+      if (current) setActiveId(current.id);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    document.addEventListener("scroll", schedule, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("resize", schedule);
+    return () => {
+      document.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, [body, hydrated]);
+  return [activeId, setActiveId] as const;
+}
+
 /**
  * Band state for one page: the registry of counts and emptiness, the
  * scroll-tracked current band and the URL fragment that selects one.
@@ -378,29 +434,22 @@ export function useIndexedSections() {
     },
     [],
   );
-  const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [activeId, setActiveId] = useActiveSection(bodyRef);
   const locationHash = useLocation({ select: (location) => location.hash });
   const navigate = useNavigate();
-  const focusTarget = useCallback((id: string) => {
-    const target =
-      document.getElementById(id) ??
-      workspaceRef.current?.querySelector<HTMLElement>(
-        `[data-anchor="${CSS.escape(id)}"]`,
-      );
-    if (!target || !workspaceRef.current?.contains(target)) return;
-    target.scrollIntoView({ behavior: "instant", block: "start" });
-    target.focus({ preventScroll: true });
-    // The instant jump needs a landmark: its destination fades from the info tint.
-    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)
-      target.animate?.(
-        [
-          { backgroundColor: "var(--brand-info-surface)" },
-          { backgroundColor: "transparent" },
-        ],
-        { duration: 240, easing: "cubic-bezier(0.2, 0, 0, 1)" },
-      );
-    setActiveId(id);
-  }, []);
+  const focusTarget = useCallback(
+    (id: string) => {
+      const target =
+        document.getElementById(id) ??
+        workspaceRef.current?.querySelector<HTMLElement>(
+          `[data-anchor="${CSS.escape(id)}"]`,
+        );
+      if (!target || !workspaceRef.current?.contains(target)) return;
+      landOn(target);
+      setActiveId(id);
+    },
+    [setActiveId],
+  );
   const selectSection = (id: string) => {
     focusTarget(id);
     void navigate({
@@ -417,39 +466,6 @@ export function useIndexedSections() {
   useEffect(() => {
     if (hydrated && locationHash) focusTarget(normalizedHash(locationHash));
   }, [hydrated, locationHash, focusTarget]);
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body || !hydrated) return;
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const targets = Array.from(
-        body.querySelectorAll<HTMLElement>("[data-detail-section]"),
-      );
-      const top = targets[0]
-        ? parseFloat(getComputedStyle(targets[0]).scrollMarginTop) || 88
-        : 88;
-      const current =
-        body.getBoundingClientRect().bottom <= window.innerHeight + 1
-          ? targets.at(-1)
-          : (currentAtLine(targets, top + 1) ?? targets[0]);
-      if (current) setActiveId(current.id);
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-    update();
-    document.addEventListener("scroll", schedule, {
-      capture: true,
-      passive: true,
-    });
-    window.addEventListener("resize", schedule);
-    return () => {
-      document.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      cancelAnimationFrame(frame);
-    };
-  }, [hydrated]);
   return {
     workspaceRef,
     bodyRef,

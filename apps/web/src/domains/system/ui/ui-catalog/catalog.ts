@@ -218,6 +218,7 @@ const SPECIMEN_SPECS = {
   surfaces: [
     "panel",
     "section",
+    "section-frame",
     ["disclosure", undefined, { compact: true }],
     ["stack", undefined, { compact: true }],
     ["row", undefined, { compact: true }],
@@ -323,7 +324,12 @@ const SPECIMEN_SPECS = {
     [
       "record-workspace",
       undefined,
-      { files: ["ui/data-ink/table/record-workspace.tsx"] },
+      {
+        files: [
+          "ui/data-ink/table/record-workspace.tsx",
+          "ui/data-ink/table/record-chrome.tsx",
+        ],
+      },
     ],
     ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
