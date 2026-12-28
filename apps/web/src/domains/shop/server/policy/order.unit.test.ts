@@ -533,9 +533,12 @@ it("strips NUL bytes from scrubbed Shop text, records, and raw record identity",
   });
 });
 
-it("normalizes Shop delivery status aliases to canonical options and keeps labels/tones", () => {
+it("normalizes Shop delivery status aliases to canonical options and preserves distinct order/pickup states", () => {
   for (const [raw, canonical, label, tone] of [
     ["CONFIRMED", "pending", "Pending", "secondary"],
+    ["partially_fulfilled", "partially_fulfilled", "Partially shipped", "info"],
+    ["fulfilled", "fulfilled", "Shipped", "info"],
+    ["picked_up", "picked_up", "Picked up", "info"],
     ["label-printed", "label_created", "Label created", "secondary"],
     ["carrier_picked_up", "in_transit", "In transit", "info"],
     [
@@ -544,7 +547,8 @@ it("normalizes Shop delivery status aliases to canonical options and keeps label
       "Partially delivered",
       "info",
     ],
-    ["delivery_attempt", "delayed", "Delayed", "warning"],
+    ["delivery_attempt", "attempted_delivery", "Delivery attempted", "warning"],
+    ["on_hold", "delayed", "Delayed", "warning"],
     ["not_delivered", "exception", "Exception", "destructive"],
     ["canceled", "cancelled", "Cancelled", "destructive"],
     ["custom-status", "custom_status", "Custom status", "secondary"],

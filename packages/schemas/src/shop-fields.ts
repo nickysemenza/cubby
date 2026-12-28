@@ -38,10 +38,22 @@ type ShopDeliveryStatusOption = {
 export const SHOP_DELIVERY_STATUS_OPTIONS: readonly ShopDeliveryStatusOption[] =
   [
     { value: "pending", label: "Pending", color: "neutral-status" },
+    {
+      value: "partially_fulfilled",
+      label: "Partially shipped",
+      color: "info",
+    },
+    { value: "fulfilled", label: "Shipped", color: "info" },
     { value: "label_created", label: "Label created", color: "neutral-status" },
+    { value: "ready_for_pickup", label: "Ready for pickup", color: "warning" },
+    { value: "picked_up", label: "Picked up", color: "info" },
     { value: "in_transit", label: "In transit", color: "info" },
     { value: "out_for_delivery", label: "Out for delivery", color: "info" },
-    { value: "ready_for_pickup", label: "Ready for pickup", color: "warning" },
+    {
+      value: "attempted_delivery",
+      label: "Delivery attempted",
+      color: "warning",
+    },
     { value: "delivered", label: "Delivered", color: "positive" },
     {
       value: "delivered_partially",
@@ -60,13 +72,9 @@ const SHOP_DELIVERY_STATUS_ALIASES: Readonly<Record<string, string>> = {
   unfulfilled: "pending",
   label_printed: "label_created",
   label_purchased: "label_created",
-  fulfilled: "in_transit",
-  partially_fulfilled: "in_transit",
-  picked_up: "in_transit",
   carrier_picked_up: "in_transit",
+  delivery_attempt: "attempted_delivery",
   partially_delivered: "delivered_partially",
-  attempted_delivery: "delayed",
-  delivery_attempt: "delayed",
   on_hold: "delayed",
   failure: "exception",
   not_delivered: "exception",
