@@ -53,7 +53,7 @@ struct AuditEntryFoldingTests {
     }
 
     @Test func keepsCaptureAndRepairEditsSeparateFromOtherAPIWrites() throws {
-        let sources: [JSONValue] = [.null, "chrome_capture", "chrome_capture", "pi_repair", "repair_undo"]
+        let sources: [JSONValue] = [.null, "capture", "capture", "pi_repair", "repair_undo"]
         let entries = try sources.enumerated().map { index, source in
             var row = auditObject(String(index), minute: index, channel: "api")
             row["writeSource"] = source

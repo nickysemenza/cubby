@@ -42,6 +42,7 @@ const SHOP_UNDELIVERED = new Set([
   "in_transit",
   "out_for_delivery",
   "label_created",
+  "pending",
   "confirmed",
 ]);
 

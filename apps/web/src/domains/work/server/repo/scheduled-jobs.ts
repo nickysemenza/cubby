@@ -149,7 +149,7 @@ function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
         ...base,
         outcome: "waiting" as const,
         consecutiveFailures: 0,
-        waitCause: "rate_limited",
+        waitCause: "rate_limit",
         availableAt:
           latest.waitingUntil && Date.parse(latest.waitingUntil) > now.getTime()
             ? latest.waitingUntil

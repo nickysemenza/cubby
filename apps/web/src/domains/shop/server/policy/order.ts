@@ -3,7 +3,10 @@ import {
   type ExtractedOrderCandidate,
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
-import { shopOrderSource } from "@cubby/schemas/shop-fields";
+import {
+  normalizeShopDeliveryStatus,
+  shopOrderSource,
+} from "@cubby/schemas/shop-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
@@ -173,7 +176,7 @@ function buildShopOrderRow(
   const myshopifyDomain = validDomain(order.seller?.myshopify_domain);
   const shopifyShopId =
     order.shopify_shop_id ?? order.seller?.shopify_shop_id ?? null;
-  const status = normalizeStatus(order.status);
+  const status = normalizeShopDeliveryStatus(order.status);
   return {
     placedAt,
     sellerName,
@@ -193,7 +196,7 @@ function buildShopOrderRow(
       status,
       // A standalone shipment's own status is its delivery status.
       deliveryStatus:
-        normalizeStatus(order.delivery_status) ??
+        normalizeShopDeliveryStatus(order.delivery_status) ??
         (order.source === "shipment" ? status : null),
       paymentStatus: normalizeStatus(order.payment_status),
       currency: order.currency ?? null,
