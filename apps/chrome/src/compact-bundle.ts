@@ -34,8 +34,6 @@ type BundleLink = {
   href: string;
   text?: string;
   product?: true;
-  photo?: true;
-  textOffset?: number;
 };
 
 /** One structured main-content block in `PageBundle.evidenceDoc`. */
@@ -169,6 +167,7 @@ export type PageBundle = {
 type ChallengeReason = "captcha" | "login_required";
 type BundleLimits = {
   imageLimit?: number;
+  linkLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
   /** Site that may hold the listings of one order. Absent for passive captures. */
@@ -243,6 +242,9 @@ export function compactPageBundle(
   };
   const challengeReason = detectChallenge();
   if (!limits) return { url: location.href, reason: challengeReason };
+  const mode = limits.mode ?? "evidence";
+  const investigation = mode === "investigation";
+  const fullRead = investigation || mode === "evidence";
   const clean = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
   /** Slice up to `max` UTF-16 code units without splitting a surrogate pair. */
@@ -633,6 +635,39 @@ export function compactPageBundle(
     visibility === "hidden" ||
     visibility === "collapse";
 
+  /** `closest` that continues past the shadow roots a page's parts can use. */
+  const near = (element: Element | null, selector: string): Element | null => {
+    for (let at = element; at;) {
+      const found = at.closest(selector);
+      if (found) return found;
+      const root = at.getRootNode();
+      at = root instanceof ShadowRoot ? root.host : null;
+    }
+    return null;
+  };
+  // Chrome runs no entrance effect in a tab nobody is looking at. Transparent
+  // content that is about to fade or slide into its own room on the page is
+  // still to be shown. A menu or tooltip that floats above the page is not.
+  const fadingIn = (element: Element) => {
+    if (
+      !investigation ||
+      !element.checkVisibility({ visibilityProperty: true })
+    )
+      return false;
+    for (let at: Element | null = element; at; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      if (parseFloat(style.opacity) !== 0) continue;
+      if (
+        /absolute|fixed/u.test(style.position) ||
+        (/^[0s, ]*$/u.test(style.transitionDuration) &&
+          style.animationName === "none" &&
+          style.transform === "none" &&
+          style.translate === "none")
+      )
+        return false;
+    }
+    return true;
+  };
   const renderedCache = new WeakMap<Element, boolean>();
   const rendered = (element: Element): boolean => {
     const cached = renderedCache.get(element);
@@ -643,7 +678,8 @@ export function compactPageBundle(
         element.checkVisibility({
           opacityProperty: true,
           visibilityProperty: true,
-        })
+        }) ||
+        fadingIn(element)
       )
         return getComputedStyle(element).contentVisibility !== "hidden";
       const ownStyle = getComputedStyle(element);
@@ -678,8 +714,60 @@ export function compactPageBundle(
   };
 
   const UNREAD_VISIBLE = UNREAD + ",[inert]";
-  const visible = (element: Element) =>
-    !element.closest(UNREAD_VISIBLE) && rendered(element);
+  /** A dialog can hide the whole page behind it. That is still the page. */
+  const unread = (element: Element) => {
+    let at = near(element, UNREAD_VISIBLE);
+    if (!investigation) return at !== null;
+    while (
+      at?.querySelector("h1,main,[role=main]") &&
+      !at.matches(UNREAD_CONTENT)
+    )
+      at = near(at.parentElement, UNREAD_VISIBLE);
+    return at !== null;
+  };
+  const visible = (element: Element) => !unread(element) && rendered(element);
+
+  /**
+   * What the page renders, in reading order, for Pi's own reads: its shadow
+   * roots, slots and same-site frames as well.
+   */
+  const readFlow = () => {
+    const flow: Node[] = [];
+    const skipped = UNREAD_CONTENT.replace(",button,iframe,", ",");
+    const childrenOf = (element: Element): Iterable<Node> => {
+      if (element.shadowRoot) return element.shadowRoot.childNodes;
+      if (element instanceof HTMLSlotElement) {
+        const assigned = element.assignedNodes();
+        return assigned.length ? assigned : element.childNodes;
+      }
+      if (!(element instanceof HTMLIFrameElement)) return element.childNodes;
+      const { body, location: at } = element.contentDocument ?? {};
+      return body && at?.origin === location.origin ? [body] : [];
+    };
+    const stack: Node[] = [document.body ?? document.documentElement];
+    for (let node = stack.pop(); node; node = stack.pop()) {
+      flow.push(node);
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      const element = node as Element;
+      if (
+        element.matches(skipped) ||
+        (!element.checkVisibility() &&
+          getComputedStyle(element).display !== "contents")
+      )
+        flow.pop();
+      else stack.push(...[...childrenOf(element)].reverse());
+    }
+    return flow;
+  };
+  const flow = investigation ? readFlow() : [];
+  const all = <T extends Element>(selector: string): T[] =>
+    investigation
+      ? flow.filter(
+          (node): node is T =>
+            node.nodeType === Node.ELEMENT_NODE &&
+            (node as Element).matches(selector),
+        )
+      : [...document.querySelectorAll<T>(selector)];
 
   /** Readable content, whether or not the page currently shows it. */
   const mounted = (element: Element) => !element.closest(UNREAD);
@@ -758,6 +846,13 @@ export function compactPageBundle(
         last.left - first.right >= 1)
     );
   };
+  /** "$24" with a raised "99" beside it is a price of $24.99. */
+  const raisedCents = (before: string, parent: Element, chunk: string) =>
+    investigation &&
+    /[$€£]\s?\d[\d,]*$/u.test(before) &&
+    /^\s*\d\d\s*$/u.test(chunk) &&
+    (parent.matches("sup") ||
+      /^(?:super|top|text-top)$/u.test(getComputedStyle(parent).verticalAlign));
   const walkText = (root: Element, accept = visible) => {
     let text = "";
     let lastBlock: Element | null = null;
@@ -779,6 +874,7 @@ export function compactPageBundle(
               isSeparatedContainer(parent.parentElement))))
       )
         text += " ";
+      if (raisedCents(text, parent, chunk)) text += ".";
       previous = node;
       text += chunk;
       lastBlock = block;
@@ -828,20 +924,39 @@ export function compactPageBundle(
     before.setEndBefore(image);
     return before.toString().trim() ? undefined : item;
   };
+  // Pi's reads leave a header out of the text only when the page also marks
+  // its main part, so an order number in a bare invoice's header stays.
+  const menus =
+    investigation && document.querySelector("main,[role='main']")
+      ? `${SITE_CHROME},:is(header,[role='banner']):not(:has(h1),:is(main,[role='main'],article) *)`
+      : SITE_CHROME;
+  /** A button can hold an item's name, or say what a closed panel contains. */
+  const onButton = (element: Element) => {
+    const button =
+      investigation && (near(element, "button") as HTMLButtonElement | null);
+    return (
+      !!button &&
+      rendered(element) &&
+      !!button.parentElement &&
+      visible(button.parentElement) &&
+      !LINK_ACTION.test(`${button.innerText} ${button.ariaLabel ?? ""}`)
+    );
+  };
   let textCut = false;
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
     const lines: string[] = [];
     let length = 0;
-    const walker = document.createTreeWalker(
-      document.body ?? document.documentElement,
-      investigation && (imageResult.urls.length || selectedAnchors.size)
-        ? NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
-        : NodeFilter.SHOW_TEXT,
-    );
-    if (sectionStart && walker.root.contains(sectionStart))
-      walker.currentNode = sectionStart;
+    const textNodes = function* () {
+      const walker = document.createTreeWalker(
+        document.body ?? document.documentElement,
+        NodeFilter.SHOW_TEXT,
+      );
+      for (let node = walker.nextNode(); node; node = walker.nextNode())
+        yield node;
+    };
+    const from = sectionStart ? flow.indexOf(sectionStart) + 1 : 0;
     let lastParent: Element | null | undefined = undefined;
     let lastElement: Element | null = null;
     let lastAnchor: Element | null = null;
@@ -862,7 +977,7 @@ export function compactPageBundle(
     };
     // A section can start with a photo or a link before its first text node.
     const enterSection = (element: Element) => {
-      const section = element.closest("main, section, article, aside");
+      const section = near(element, "main, section, article, aside");
       if (section === lastSection) return;
       if (listed) delete listed.point.end;
       listed = undefined;
@@ -879,41 +994,44 @@ export function compactPageBundle(
       lastSection = section;
       lastParent = undefined;
     };
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    for (const node of investigation ? flow.slice(from) : textNodes()) {
       if (textCut) break;
       if (listed && !listed.item.contains(node)) listed = undefined;
-      if (node instanceof Element) {
-        if (positions.length > 200) continue;
-        const anchor = selectedAnchors.get(node);
-        const photo = gallery.get(node);
-        if (anchor || photo) {
-          enterSection(node);
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const element = node as Element;
+        const link = selectedAnchors.get(element);
+        const photo = gallery.get(element);
+        if (link || photo) {
+          enterSection(element);
           const offset = length + clean(current).length;
-          if (anchor) positions.push({ offset, link: links.indexOf(anchor) });
+          if (link) positions.push({ offset, link: links.indexOf(link) });
           if (photo) {
             const point = { offset, image: imageResult.urls.indexOf(photo) };
             positions.push(point);
-            const item = clean(current) ? undefined : photoItem(node);
+            const item = clean(current) ? undefined : photoItem(element);
             if (item) listed = { item, point };
           }
         }
         continue;
       }
-      const parent = node.parentElement;
+      const parent =
+        node.parentElement ??
+        (node.getRootNode() as Partial<ShadowRoot>).host ??
+        null;
       if (
         !parent ||
-        !visible(parent) ||
-        parent.closest(CART_SIDEBAR) ||
-        parent.closest(SITE_CHROME) ||
+        !(visible(parent) || onButton(parent)) ||
+        near(parent, `${CART_SIDEBAR},${menus}`) ||
         isInSupportLinkCluster(parent)
       )
         continue;
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
-      const block = parent.closest(
+      const block = near(
+        parent,
         "p,li,tr,h1,h2,h3,h4,h5,h6,dt,dd,div,section,article,td,th,main,aside",
       );
-      const anchor = parent.closest("a");
+      const anchor = near(parent, "a");
       enterSection(parent);
       if (block !== lastParent) {
         flush();
@@ -933,23 +1051,13 @@ export function compactPageBundle(
       } else {
         lastElement = parent;
       }
-      if (anchor && selectedAnchors.size && chunk.trim()) {
-        const selected = selectedAnchors.get(anchor);
-        if (selected) {
-          selectedAnchors.delete(anchor);
-          const prefix = clean(current);
-          selected.textOffset =
-            length +
-            prefix.length +
-            (prefix && (/\s$/u.test(current) || /^\s/u.test(chunk)) ? 1 : 0);
-        }
-      }
+      if (raisedCents(current, parent, chunk)) current += ".";
       current += chunk;
       if (listed && chunk.trim())
         listed.point.end = length + clean(current).length;
     }
     flush();
-    if (positions.length > 200) positions.length = 0;
+    if (positions.length > 600) positions.length = 0;
     if (textCut || limits.sectionHint)
       for (const point of positions) delete point.end;
     return lines.join("\n");
@@ -965,8 +1073,8 @@ export function compactPageBundle(
     const tables: BundleTable[] = [];
     const roles = "[role='table']:not(table),[role='grid']:not(table)";
     for (const table of [
-      ...document.querySelectorAll("table"),
-      ...document.querySelectorAll<HTMLTableElement>(roles),
+      ...all<HTMLTableElement>("table"),
+      ...all<HTMLTableElement>(roles),
     ]) {
       if (tables.length >= 5 || !visible(table) || table.closest(CART_SIDEBAR))
         continue;
@@ -1022,7 +1130,7 @@ export function compactPageBundle(
 
   const readHeadings = (): string[] => {
     const out: string[] = [];
-    for (const h of document.querySelectorAll("h1, h2, h3")) {
+    for (const h of all("h1, h2, h3")) {
       if (out.length >= 30) break;
       if (!visible(h) || h.closest(SITE_CHROME)) continue;
       const text = clean(walkText(h)).slice(0, 300);
@@ -1243,7 +1351,8 @@ export function compactPageBundle(
     /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay|save\s+changes|send|message|edit|update|write|review|reset)\b/iu;
   const inactiveLink = (anchor: HTMLAnchorElement) =>
     !!anchor.closest(
-      '[inert],[aria-disabled="true"],[download],[role="button"],form',
+      // Some stores wrap the whole page in one form.
+      '[aria-disabled="true"],[download],[role="button"],form:not(:has(h1,main))',
     ) || LINK_ACTION.test(anchor.getAttribute("aria-label") ?? "");
   // An overlay anchor can take its accessible name from a visible heading
   // beside it. Resolve the complete label before checking for action words.
@@ -1282,110 +1391,13 @@ export function compactPageBundle(
       );
     return displayed >= 64 && orderRows.length > 0 && inCard(image);
   };
-  const linkedPhotoDestinations = () => {
-    // A thumbnail can share its destination with a visible title. Reserve
-    // room for that title only if it passes normal navigation checks.
-    const photoHrefs = new Set<string>();
-    const labels = new WeakMap<HTMLAnchorElement, string>();
-    for (const image of document.images) {
-      if (photoHrefs.size >= 40) break;
-      const anchor = image.closest<HTMLAnchorElement>("a[href]");
-      if (
-        !anchor ||
-        !image.alt.trim() ||
-        anchor.closest(AD_OR_CHROME_IMAGE) ||
-        !readableImage(image)
-      )
-        continue;
-      // A visible title can still lead to the product when its thumbnail
-      // fails. Use the reserved slot for link priority only, never as pixels.
-      if (image.naturalWidth < 100 || image.naturalHeight < 100) {
-        if (!rendered(image)) continue;
-        const hasSlot = [image, anchor].some((element) => {
-          const { width, height } = element.getBoundingClientRect();
-          return width >= 32 && height >= 32;
-        });
-        if (!hasSlot) continue;
-      }
-      photoHrefs.add(anchor.href);
-      if (
-        limits.imageLimit &&
-        visible(image) &&
-        (image.naturalWidth <= 2 ||
-          fitsImageSlot(image, Math.min(image.width, image.height))) &&
-        !LINK_ACTION.test(image.alt) &&
-        anchor.querySelectorAll("img").length === 1
-      )
-        labels.set(anchor, sliceSafe(clean(image.alt), 300));
-    }
-    return { photoHrefs, labels };
-  };
+  /**
+   * Every link of the page that Cubby may open, in reading order. The page's
+   * own content precedes its menus, so a long menu can't crowd an item out.
+   */
   const readLinks = (): BundleLink[] => {
-    // Interleave landmarks so a long department menu cannot consume the
-    // entire observation. Keep pagination independent of menu capacity.
-    const sources = new WeakMap<BundleLink, Element>();
-    // Links to the account and its orders come first, as one landmark.
     const ACCOUNT = /(account|(order|purchase)(s|-?history))\/?$/iu;
-    const menus = new Map<Element, BundleLink[]>([[document.body, []]]);
-    const navigation = new Set<string>();
-    const pages = new Map<string, BundleLink>();
-    const details = new Map<string, BundleLink>();
-    const links = new Map<string, BundleLink>();
-    const { photoHrefs, labels } = linkedPhotoDestinations();
-    const photos = new Map<string, BundleLink>();
-    const rememberPhotoLink = (anchor: HTMLAnchorElement, link: BundleLink) => {
-      const { text, href } = link;
-      if (
-        photoHrefs.has(anchor.href) &&
-        !pairedDetails.has(href) &&
-        !anchor.closest(AD_OR_CHROME_IMAGE)
-      ) {
-        // An image-only link uses its own accessible name after navigation
-        // checks. Keep it out of the ordinary text and order link slots.
-        if (!text) {
-          const alt = labels.get(anchor);
-          if (!alt || photos.has(href)) return;
-          link.text = alt;
-        }
-        link.photo = true;
-        if (!photos.has(href) || text) photos.set(href, link);
-      }
-    };
     const here = safeUrl(location.href);
-    // Only a page that prints one order number has items. Its links beside a
-    // price precede other content, so a long menu can't crowd them out.
-    const items = new Map<string, BundleLink>();
-    const oneOrder =
-      investigation &&
-      orderRows.length < 2 &&
-      new Set(
-        lines.flatMap((line) =>
-          labeledOrderIds(line.replaceAll("#:", "#")).map((id) =>
-            id.toUpperCase(),
-          ),
-        ),
-      ).size === 1;
-    const besidePrice = (anchor: HTMLAnchorElement) => {
-      if (
-        !oneOrder ||
-        items.size >= 40 ||
-        ACCOUNT.test(anchor.pathname) ||
-        !visible(anchor) ||
-        anchor.closest(`${SITE_CHROME},header,[role='banner'],${CART_SIDEBAR}`)
-      )
-        return false;
-      let row = anchor.parentElement;
-      while (row && !row.matches("main,[role=main],body")) {
-        if (row.querySelector("h1")) return false;
-        if (HAS_MONEY.test(visibleRowText(row)))
-          return (
-            row.querySelectorAll("a[href]").length <= 12 &&
-            !insideRecommendationSection(anchor, "visible")
-          );
-        row = row.parentElement;
-      }
-      return false;
-    };
     // Any other link that leaves the page's host must be in `pairedDetails`.
     const listing = (url: URL) => {
       const path = decodeStrict(url.pathname)?.at(-1);
@@ -1401,28 +1413,25 @@ export function compactPageBundle(
         !EVIDENCE_ACTION_SEGMENT.test(path!)
       );
     };
-    const anchors = [
-      ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ];
-    const atCapacity = (
-      anchor: HTMLAnchorElement,
-      room: boolean,
-      next: boolean,
-    ) =>
-      links.size >= 50 &&
-      !photoHrefs.has(anchor.href) &&
-      !room &&
-      (pages.size >= 10 || (!next && !anchor.search)) &&
-      !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
-    const navigationCandidate = (
-      anchor: HTMLAnchorElement,
-      isItem: boolean,
-    ) => {
+    const anchors = all<HTMLAnchorElement>("a[href]").filter(
+      (anchor) => anchor.ownerDocument === document,
+    );
+    /** An unnamed link can still be a card's photo, or cover the whole card. */
+    const hasRoom = (anchor: HTMLAnchorElement) =>
+      [anchor, ...anchor.querySelectorAll("img")].some((element) => {
+        const { width, height } = element.getBoundingClientRect();
+        return visible(element) && width >= 32 && height >= 32;
+      });
+    const photoName = (anchor: HTMLAnchorElement) => {
+      const [image, ...others] = anchor.querySelectorAll("img");
+      return image && !others.length && visible(image) ? clean(image.alt) : "";
+    };
+    const navigationCandidate = (anchor: HTMLAnchorElement, menu: boolean) => {
       if (!visible(anchor)) return null;
       if (
         inactiveLink(anchor) ||
-        // Cubby opens an item's address and never runs its row's handler.
-        (isItem ? anchor.matches("[onclick]") : anchor.closest("[onclick]")) ||
+        // Cubby opens an address and never runs its row's handler.
+        anchor.matches("[onclick]") ||
         LINK_ACTION.test(anchor.title)
       )
         return null;
@@ -1434,7 +1443,7 @@ export function compactPageBundle(
       if (
         parsed.origin !== location.origin &&
         !pairedDetails.has(href) &&
-        !(isItem && listing(parsed))
+        !(!menu && listing(parsed))
       )
         return null;
       if (
@@ -1443,14 +1452,13 @@ export function compactPageBundle(
       )
         return null;
       if (href === here) return null;
-      if (navigation.has(href)) return null;
       const path = linkPath(parsed, anchor);
       if (!path) return null;
       // An address names an icon, unless a link to it has a name of its own.
       const named = (link: HTMLAnchorElement) =>
         losslessUrl(link.getAttribute("href")) === href &&
         visible(link) &&
-        (clean(link.ariaLabel) || labels.has(link) || visibleRowText(link));
+        (clean(link.ariaLabel) || photoName(link) || visibleRowText(link));
       let printed = visibleRowText(anchor);
       if (!printed && path === "index" && !anchors.some(named))
         printed =
@@ -1461,11 +1469,19 @@ export function compactPageBundle(
         (historyChild(parsed) && pairedDetails.has(href))
           ? referencedLabel(anchor)
           : "";
-      if (LINK_ACTION.test(printed) || LINK_ACTION.test(referenced))
+      const name = printed || referenced;
+      const label = clean(anchor.getAttribute("aria-label"));
+      const text =
+        (/\p{L}/u.test(name) ? name : label || name) || photoName(anchor);
+      if ([printed, referenced, text].some((words) => LINK_ACTION.test(words)))
         return null;
-      return { href, parsed, path, printed: printed || referenced };
+      if (!text && !hasRoom(anchor)) return null;
+      return { href, parsed, text: sliceSafe(text, 300) };
     };
 
+    type Found = { link: BundleLink; first: boolean; named: boolean };
+    const content = new Map<string, Found>();
+    const site = new Map<string, Found>();
     for (const anchor of anchors) {
       if (
         sectionStart &&
@@ -1475,107 +1491,43 @@ export function compactPageBundle(
         )
       )
         continue;
+      const menu = !!near(anchor, `${menus},${CART_SIDEBAR},[role='menu']`);
+      const candidate = navigationCandidate(anchor, menu);
+      if (!candidate) continue;
+      const { href, parsed, text } = candidate;
+      const found = menu ? site : content;
+      const prior = found.get(href);
+      const link: BundleLink = prior?.link ?? { href };
+      // A photo and a name can lead to the same place. Prefer the name.
+      const named = !!text && text !== photoName(anchor);
+      if (text && (!link.text || (named && !prior?.named))) link.text = text;
+      if (productAnchor(anchor) && parsed.origin === location.origin)
+        link.product = true;
       const next =
         anchor.relList.contains("next") ||
         anchor.relList.contains("prev") ||
+        parsed.searchParams.has("page") ||
         /\/page\/[1-9]\d*\/?$/u.test(anchor.pathname);
-      // Some storefronts render account shortcuts directly in the content.
-      // Give those plain index links one slot per round alongside menus.
-      const menu = anchor.closest(
-        ACCOUNT.test(anchor.pathname)
-          ? "body"
-          : "nav,[role=navigation],header,[role=banner],[role=menu],main,[role=main]",
-      );
-      const group = menu && menus.get(menu);
-      const room = menu && (group ? group.length < 10 : menus.size <= 10);
-      const isItem = !next && besidePrice(anchor);
-      if (!isItem && atCapacity(anchor, Boolean(room), next)) continue;
-      const candidate = navigationCandidate(anchor, isItem);
-      if (!candidate) continue;
-      const { href, parsed, path, printed } = candidate;
-      const product = productAnchor(anchor);
-      const label = clean(anchor.getAttribute("aria-label"));
-      const text = sliceSafe(
-        printed && /\p{L}/u.test(printed) ? printed : label || printed,
-        300,
-      );
-      const link: BundleLink = { href, text };
-      sources.set(link, anchor);
-      rememberPhotoLink(anchor, link);
-      if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
-        if (product && parsed.origin === location.origin) link.product = true;
-        details.set(href, link);
-      } else if (
-        text &&
-        (next || parsed.searchParams.has("page")) &&
-        pages.size < 10
-      ) {
-        pages.set(href, link);
-      } else if (isItem && text) {
-        if (product) link.product = true;
-        items.set(href, link);
-      } else if (menu && room && text && !product && path === "index") {
-        const entries = group ?? [];
-        entries.push(link);
-        menus.set(menu, entries);
-      } else {
-        if (
-          links.size < 50 &&
-          !links.has(href) &&
-          text &&
-          !anchor.closest(SITE_CHROME)
-        ) {
-          if (product) link.product = true;
-          links.set(href, link);
-        }
-        continue;
-      }
-      // A reserved destination never also takes an ordinary link slot.
-      navigation.add(href);
-      links.delete(href);
+      const first =
+        prior?.first ||
+        next ||
+        pairedDetails.has(href) ||
+        ACCOUNT.test(anchor.pathname);
+      found.set(href, { link, first, named: named || !!prior?.named });
+      if (!menu) selectedAnchors.set(anchor, link);
     }
-    if (!menus.get(document.body)?.length) menus.delete(document.body);
-    const rankNavigation = () => {
-      const menuLinks: BundleLink[] = [];
-      for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
-        for (const entries of menus.values()) {
-          const entry = entries[row];
-          if (entry) menuLinks.push(entry);
-          if (menuLinks.length === 10) break;
-        }
-      }
-      // Keep one path out of each landmark and a page continuation before
-      // the order rows and items.
-      // Additional menu entries and page numbers can follow those rows.
-      const pagination = [...pages.values()];
-      const navigationLinks = [...menuLinks, ...pagination];
-      const continuation =
-        pagination.find((link) =>
-          sources.get(link)?.matches('[rel~="next"]'),
-        ) ?? pagination[0];
-      const priority = new Set(menuLinks.slice(0, menus.size));
-      if (continuation) priority.add(continuation);
-      const ranked = [
-        ...(details.size || items.size
-          ? [
-              ...priority,
-              ...details.values(),
-              ...items.values(),
-              ...navigationLinks.filter((link) => !priority.has(link)),
-            ]
-          : navigationLinks),
-        ...links.values(),
-      ].slice(0, 50);
-      const selected = new Set(ranked.map((link) => link.href));
-      for (const [href, link] of photos)
-        if (!selected.has(href)) ranked.push(link);
-      return ranked;
+    // Orders, more pages and the account keep their place on a crowded page.
+    const bounded = (found: Map<string, Found>, limit: number) => {
+      let spare = limit - [...found.values()].filter((f) => f.first).length;
+      return [...found.values()].filter((f) => f.first || spare-- > 0);
     };
-    const ranked = rankNavigation();
-    for (const link of ranked) {
-      const anchor = sources.get(link)!;
-      selectedAnchors.set(anchor, link);
-    }
+    const limit = limits.linkLimit ?? 200;
+    for (const href of content.keys()) site.delete(href);
+    const kept = bounded(content, limit - 30).map(({ link }) => link);
+    const rest = bounded(site, limit - kept.length).map(({ link }) => link);
+    const ranked = [...kept, ...rest].slice(0, limit);
+    for (const [anchor, link] of selectedAnchors)
+      if (!ranked.includes(link)) selectedAnchors.delete(anchor);
     return ranked;
   };
 
@@ -1648,7 +1600,7 @@ export function compactPageBundle(
       );
     };
 
-    const domImages = [...document.images];
+    const domImages = all<HTMLImageElement>("img");
     const hasLayout = domImages.some((img) => {
       const r = img.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
@@ -3387,9 +3339,6 @@ export function compactPageBundle(
     ].find(visible);
   const isRecipe = types.has("recipe") || Boolean(recipeRoot);
   const title = sliceSafe(clean(openGraph["og:title"] ?? document.title), 300);
-  const mode = limits.mode ?? "evidence";
-  const investigation = mode === "investigation";
-  const fullRead = investigation || mode === "evidence";
   const recipeHtml = mode === "evidence" ? readRecipe() : undefined;
   const canonicalUrl =
     safeUrl(
@@ -3553,7 +3502,7 @@ export function compactPageBundle(
     (mode === "context" &&
       (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
 
-  const links = fullRead ? readLinks() : [];
+  const links = investigation ? readLinks() : [];
   const compactText = wantText() ? readText() : "";
   const tables = fullRead ? readTables() : [];
 
@@ -3718,13 +3667,6 @@ export function compactPageBundle(
 
   const passiveContext = investigation ? undefined : computePassiveContext();
   const readiness = computeReadiness();
-  for (const link of links) {
-    if (
-      link.textOffset !== undefined &&
-      (!link.text || !compactText.startsWith(link.text, link.textOffset))
-    )
-      delete link.textOffset;
-  }
   const domSignature = () => {
     const visibleStr = document.body?.innerText ?? "";
     const rawStr = (document.body?.textContent ?? "").slice(0, 65_536);
@@ -3810,6 +3752,15 @@ export function waitForStableDom(options: {
     const waitForMutation = Boolean(options.waitForMutation);
     let done = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
+    let quietAt = 0;
+    // Chrome runs the timers of a tab nobody is looking at once a second. The
+    // worker, whose own timers keep time, calls this until the wait is over.
+    const clock = globalThis as { cubbyTick?: (() => void) | undefined };
+    clock.cubbyTick = () => {
+      if (quietTimer === null || performance.now() < quietAt) return;
+      clearTimeout(quietTimer);
+      finish("quiet");
+    };
 
     const shown = (element: Element) =>
       element.checkVisibility({
@@ -3966,6 +3917,7 @@ export function waitForStableDom(options: {
       )
         return;
       done = true;
+      clock.cubbyTick = undefined;
       if (quietTimer !== null) clearTimeout(quietTimer);
       clearTimeout(maxTimer);
       clearInterval(urlCheck);
@@ -3981,6 +3933,7 @@ export function waitForStableDom(options: {
 
     const bumpQuiet = (): void => {
       if (location.href !== startUrl) return finish("navigation");
+      quietAt = performance.now() + quietMs;
       quietTimer = setTimeout(() => finish("quiet"), quietMs);
     };
 

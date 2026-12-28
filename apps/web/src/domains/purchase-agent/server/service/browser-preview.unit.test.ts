@@ -54,240 +54,171 @@ function makeOrderObservation(
   });
 }
 
-describe("summarizeObservationForModel collapsedItems", () => {
-  it("preserves collapsedItems separately on order pages without altering text or navigation", () => {
-    const collapsedItems = [
-      "Synthetic Kettle 1L — Qty 1 — $36.00",
-      "Synthetic Filter Pack — Qty 2 — $12.00",
-    ];
-    const obs = makeOrderObservation({ collapsedItems });
+type Preview = {
+  text: string;
+  truncated: boolean;
+  omittedTextChars?: number;
+  otherLinks?: string;
+  images?: { ref: string; alt?: string; stagedMediaKey?: string }[];
+  tables?: unknown;
+  collapsedItems?: string[];
+  omittedCollapsedItems?: number;
+  visibleOrders?: { orderId: string; linkRef: string }[];
+};
+const previewOf = (
+  overrides: Partial<BrowserCommandObservation>,
+  compact = false,
+) =>
+  summarizeObservationForModel(
+    "p1",
+    makeOrderObservation(overrides),
+    compact,
+  ) as unknown as Preview;
+const link = (ref: string, label: string) => ({
+  ref,
+  kind: "other" as const,
+  label,
+  href: `https://shop.example/${ref}`,
+});
+const photo = (ref: string, alt: string) => ({
+  ref,
+  src: `https://shop.example/${ref}.jpg`,
+  alt,
+  width: 120,
+  height: 120,
+});
+const spare = "Policy filler text. ".repeat(1_000);
 
-    for (const compact of [false, "auto", true] as const) {
-      const preview = summarizeObservationForModel("p1", obs, compact) as {
-        collapsedItems?: string[];
-        omittedCollapsedItems?: number;
-        text: string;
-        links: Array<{ ref: string; label: string }>;
-      };
-      expect(preview.collapsedItems).toEqual(collapsedItems);
-      expect(preview.omittedCollapsedItems).toBeUndefined();
-      expect(preview.text).toBe(obs.text);
-      expect(preview.text).not.toContain("Synthetic Kettle");
-      expect(preview.links).toHaveLength(1);
-      expect(preview.links[0]).toMatchObject({
-        ref: "l1",
-        label: "Print receipt",
-      });
-    }
-
-    const withoutCollapsed = summarizeObservationForModel(
-      "p1",
-      makeOrderObservation({ collapsedItems: [] }),
-      true,
-    ) as Record<string, unknown>;
-    expect(withoutCollapsed).not.toHaveProperty("collapsedItems");
-    expect(withoutCollapsed).not.toHaveProperty("omittedCollapsedItems");
+describe("summarizeObservationForModel", () => {
+  it("places each link and photo where the page shows it", () => {
+    const text = "Order SYN-5001\nGlass Kettle\n$32.00\nFilter Pack\n$9.00";
+    const kettle = text.indexOf("Glass Kettle") - 1;
+    const filter = text.indexOf("Filter Pack");
+    const preview = previewOf({
+      text,
+      links: [
+        link("l1", "Glass Kettle"),
+        link("l2", "View product"),
+        link("l3", "Orders"),
+      ],
+      images: [
+        photo("i1", "Glass Kettle"),
+        photo("i2", "Blue filter"),
+        {
+          ...photo("i3", "Store card"),
+          stagedMediaKey: parseShortcodeFor("image", "IMG-CCCCC"),
+        },
+      ],
+      positions: [
+        { offset: kettle, ref: "i1" },
+        { offset: kettle, ref: "l1" },
+        { offset: filter, ref: "i2" },
+        { offset: filter, ref: "l2" },
+        { offset: filter, ref: "l2" },
+      ],
+    });
+    expect(preview.text).toBe(
+      "Order SYN-5001\n[i1] [l1] Glass Kettle\n$32.00\n[i2 Blue filter] [l2 View product] Filter Pack\n$9.00",
+    );
+    expect(preview.otherLinks).toBe("[l3 Orders]");
+    expect(preview.images).toEqual([
+      { ref: "i3", alt: "Store card", stagedMediaKey: "IMG-CCCCC" },
+    ]);
+    expect(preview.truncated).toBe(false);
+    expect(JSON.stringify(preview)).not.toContain("https://shop.example/l");
   });
 
-  it.each(["order_list", "product", "recipe", "pdf", "page"] as const)(
-    "omits collapsedItems on non-order %s pages",
-    (kind) => {
-      const base = makeOrderObservation({ kind });
-      const withCollapsed = makeOrderObservation({
-        kind,
-        collapsedItems: ["Synthetic hidden item — $19.00"],
-      });
-
-      for (const compact of [false, "auto", true] as const) {
-        const preview = summarizeObservationForModel(
-          "p1",
-          withCollapsed,
-          compact,
-        ) as Record<string, unknown>;
-        expect(preview).toEqual(
-          summarizeObservationForModel("p1", base, compact),
-        );
-        expect(preview).not.toHaveProperty("collapsedItems");
-        expect(preview).not.toHaveProperty("omittedCollapsedItems");
-      }
-    },
-  );
-
-  it("omits collapsedItems when a login or captcha challenge is detected", () => {
-    const obs = makeOrderObservation({
-      challenge: { detected: true, reason: "login_required" },
-      collapsedItems: ["Synthetic hidden item — $19.00"],
-    });
-    for (const compact of [false, "auto", true] as const) {
-      const preview = summarizeObservationForModel(
-        "p1",
-        obs,
-        compact,
-      ) as Record<string, unknown>;
-      expect(preview).not.toHaveProperty("collapsedItems");
-      expect(preview).not.toHaveProperty("omittedCollapsedItems");
-    }
-  });
-
-  it("preserves collapsedItems in compact preview when visible text and links overflow", () => {
-    const collapsedItems = [
-      "Synthetic Kettle 1L — Qty 1 — $36.00",
-      "Synthetic Mug Set — Qty 1 — $24.00",
-      "Synthetic Saucer — Qty 2 — $14.00",
-    ];
-    const links = Array.from({ length: 65 }, (_, index) => ({
-      ref: `l${index + 1}`,
-      kind: index === 0 ? ("receipt" as const) : ("other" as const),
-      label:
-        index === 0
-          ? "Print receipt"
-          : `Navigation link ${index} ${"x".repeat(95)}`,
-      href: `https://shop.example/nav/${index}`,
-    }));
-    const obs = makeOrderObservation({
-      text: `Order SYN-5001 visible header only.\n${"Policy filler text. ".repeat(500)}`,
-      links,
-      collapsedItems,
-    });
-    expect(jsonBytes(obs)).toBeGreaterThan(PAGE_PREVIEW_BYTES);
-
-    const preview = summarizeObservationForModel("p1", obs, true) as {
-      collapsedItems?: string[];
-      omittedCollapsedItems?: number;
-      links: Array<{ ref: string; label: string }>;
-      omittedLinks?: number;
-      text: string;
-      truncated: boolean;
-    };
-    expect(jsonBytes(preview)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
-    expect(preview.truncated).toBe(true);
-    expect(preview.collapsedItems).toEqual(collapsedItems);
-    expect(preview.omittedCollapsedItems).toBeUndefined();
-    expect(preview.text).not.toContain("Synthetic Kettle");
-    expect(preview.links[0]).toMatchObject({
-      ref: "l1",
-      label: "Print receipt",
-    });
-    expect(preview.omittedLinks).toBe(links.length - preview.links.length);
-    expect(preview.omittedLinks).toBeGreaterThan(0);
+  it("never lets page text pass for a reference", () => {
+    expect(previewOf({ text: "Kettle [l1] [i2 Cup] [note]" }).text).toBe(
+      "Kettle (l1] (i2 Cup] [note]",
+    );
   });
 
   it.each([
-    [true, PAGE_PREVIEW_BYTES],
-    ["auto", 64_000],
-    [false, 64_000],
-  ] as const)(
-    "keeps whole folded rows within the byte budget for compact=%s",
-    (mode, limit) => {
-      const collapsedItems = Array.from(
-        { length: 100 },
-        (_, index) =>
-          `Synthetic item #${index + 1} 🧶 ${"商".repeat(280)}— $19.99`,
-      );
-      const obs = makeOrderObservation({ collapsedItems });
+    [{ offset: 900, ref: "l1" }],
+    [{ offset: 0, ref: "l99" }],
+    [
+      { offset: 12, ref: "i1" },
+      { offset: 5, ref: "l1" },
+    ],
+  ])("lists every link when a position is unsound (%#)", (...positions) => {
+    const page = makeOrderObservation();
+    const preview = previewOf({ positions });
+    expect(preview.text).toBe(page.text);
+    expect(preview.otherLinks).toBe("[l1 Print receipt]");
+  });
 
-      const preview = summarizeObservationForModel("p1", obs, mode) as {
-        collapsedItems?: string[];
-        omittedCollapsedItems?: number;
-        truncated: boolean;
-      };
-      expect(jsonBytes(preview)).toBeLessThanOrEqual(limit);
-      expect(preview.truncated).toBe(true);
-      expect(preview.collapsedItems?.length).toBeGreaterThan(0);
-      expect(preview.collapsedItems?.length).toBeLessThan(
-        collapsedItems.length,
+  it("cuts a long history's text and keeps every order's link", () => {
+    const orders = Array.from({ length: 60 }, (_, i) => ({
+      orderId: `SYN-${3000 + i}`,
+      linkRef: `l${i + 1}`,
+    }));
+    let text = "";
+    const positions = orders.map(({ orderId, linkRef }) => {
+      text += `Order ${orderId} ${"cloth ".repeat(60)}`;
+      const offset = text.length;
+      text += "View order\n";
+      return { offset, ref: linkRef };
+    });
+    const page = {
+      kind: "order_list" as const,
+      text,
+      links: orders.map(({ linkRef }) => link(linkRef, "View order")),
+      positions,
+      visibleOrders: orders,
+    };
+    const cut = previewOf(page, true);
+    expect(jsonBytes(cut)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
+    expect(cut.visibleOrders).toEqual(orders);
+    expect(cut.truncated).toBe(true);
+    expect(cut.omittedTextChars).toBeGreaterThan(0);
+    expect(cut.text).not.toMatch(/\[[^\]]*$/u);
+    const whole = previewOf(page);
+    expect(whole.omittedTextChars).toBeUndefined();
+    expect(whole.text).toContain("[l60] View order");
+  });
+
+  it.each([true, false])(
+    "keeps closed items apart from visible text (compact=%s)",
+    (compact) => {
+      const collapsedItems = ["Synthetic Kettle 1L — Qty 1 — $36.00"];
+      const tables = [{ rows: [["SYN-5001", "Subtotal", "$48.00"]] }];
+      const preview = previewOf(
+        { collapsedItems, tables, text: "Order SYN-5001\n" + spare },
+        compact,
       );
-      expect(preview.collapsedItems).toEqual(
-        collapsedItems.slice(0, preview.collapsedItems!.length),
-      );
-      expect(preview.omittedCollapsedItems).toBe(
-        collapsedItems.length - preview.collapsedItems!.length,
-      );
+      expect(preview.collapsedItems).toEqual(collapsedItems);
+      expect(preview.tables).toEqual(tables);
+      expect(preview.text).not.toContain("Synthetic Kettle");
+      for (const page of [
+        { kind: "page" as const },
+        { challenge: { detected: true } },
+      ])
+        expect(
+          previewOf({ collapsedItems, ...page }, compact),
+        ).not.toHaveProperty("collapsedItems");
     },
   );
 
-  it("keeps tables and reports omittedCollapsedItems when collapsedItems overflow a tabled order", () => {
-    const tables = [
-      {
-        caption: "Order summary",
-        rows: [["SYN-5001", "Subtotal", "$48.00"]],
-        rowAssets: [{ row: 0, linkRefs: ["l1"], imageRef: "i1" }],
-      },
-    ];
-    const collapsedItems = Array.from(
-      { length: 35 },
-      (_, index) =>
-        `Synthetic collapsed row #${index + 1} ${"spec ".repeat(55)}— $12.00`,
-    );
-    const obs = makeOrderObservation({ tables, collapsedItems });
-
-    const preview = summarizeObservationForModel("p1", obs, true) as {
-      tables?: typeof tables;
-      collapsedItems?: string[];
-      omittedCollapsedItems?: number;
-      links: Array<{ ref: string }>;
-    };
-    expect(jsonBytes(preview)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
-    expect(preview.tables).toEqual(tables);
-    expect(preview.links).toHaveLength(1);
-    expect(preview.collapsedItems?.length).toBeGreaterThan(0);
-    expect(preview.omittedCollapsedItems).toBe(
-      collapsedItems.length - preview.collapsedItems!.length,
-    );
-  });
-
-  it("trims visible excerpt when needed to fit collapsedItems under byte budget", () => {
-    const collapsedItems = [
-      "Synthetic Kettle 1L — Qty 1 — $36.00",
-      "Synthetic Filter Pack — Qty 2 — $12.00",
-    ];
-    const identifiers = Object.fromEntries(
-      Array.from({ length: 29 }, (_, index) => [
-        `id_${index}`,
-        "S".repeat(220),
-      ]),
-    );
-    const obs = makeOrderObservation({
-      identifiers,
-      text: `Order SYN-5001\n${"Visible shipping note. ".repeat(100)}`,
-      collapsedItems,
-    });
-
-    const preview = summarizeObservationForModel("p1", obs, true) as {
-      collapsedItems?: string[];
-      omittedCollapsedItems?: number;
-      text?: string;
-    };
-    expect(jsonBytes(preview)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
-    expect(preview.collapsedItems).toEqual(collapsedItems);
-    expect(preview.omittedCollapsedItems).toBeUndefined();
-    expect(preview.text?.length).toBeGreaterThan(0);
-    expect(preview.text?.length).toBeLessThan(1200);
-    expect(preview.text ?? "").not.toContain("Synthetic Kettle");
-  });
-
-  it("reports omittedCollapsedItems when base preview alone exceeds byte budget", () => {
-    const collapsedItems = ["Synthetic Kettle 1L — $36.00"];
-    const obs = makeOrderObservation({
-      title: "商".repeat(400),
-      finalUrl: "https://shop.example/" + "商".repeat(1980),
-      images: Array.from({ length: 40 }, (_, index) => ({
-        ...makeOrderObservation().images[0]!,
-        ref: `i${index + 1}`,
-      })),
-      collapsedItems,
-    });
-
-    const preview = summarizeObservationForModel("p1", obs, true) as {
-      collapsedItems?: string[];
-      omittedCollapsedItems?: number;
-      truncated: boolean;
-    };
-    expect(jsonBytes(preview)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
-    expect(preview.truncated).toBe(true);
-    expect(preview.collapsedItems).toBeUndefined();
-    expect(preview.omittedCollapsedItems).toBe(collapsedItems.length);
-  });
+  it.each([
+    [true, PAGE_PREVIEW_BYTES],
+    [false, 8 * PAGE_PREVIEW_BYTES],
+  ])(
+    "counts the closed items a full preview leaves out (compact=%s)",
+    (compact, limit) => {
+      const collapsedItems = Array.from(
+        { length: 100 },
+        (_, i) => `Synthetic item #${i + 1} 🧶 ${"商".repeat(520)}— $19.99`,
+      );
+      const preview = previewOf({ collapsedItems }, compact);
+      const kept = preview.collapsedItems?.length ?? 0;
+      expect(jsonBytes(preview)).toBeLessThanOrEqual(limit);
+      expect(kept).toBeGreaterThan(0);
+      expect(preview.collapsedItems).toEqual(collapsedItems.slice(0, kept));
+      expect(preview.omittedCollapsedItems).toBe(100 - kept);
+      expect(preview.truncated).toBe(true);
+    },
+  );
 });
 
 it("reads only the requested saved section and preserves its observation time", () => {
@@ -324,139 +255,4 @@ it("leaves ambiguous or partial sections for Chrome", () => {
       savedSection("p1", { ...page, ...changes }, "Order summary"),
     ).toBeUndefined();
   }
-});
-
-describe("summarizeObservationForModel order-detail positions", () => {
-  it("retains valid order-detail photo/link positions including duplicates and non-DOM images", () => {
-    const text =
-      "Order SYN-5001\nGlass Kettle ¥3,200\nFilter Pack A kr 199\nFilter Pack B Free";
-    const positions = [
-      { offset: text.indexOf("Glass Kettle"), ref: "l1" },
-      { offset: text.indexOf("Glass Kettle"), ref: "i2" },
-      { offset: text.indexOf("Filter Pack A"), ref: "i3" },
-      { offset: text.indexOf("Filter Pack B"), ref: "i3" },
-    ];
-    const obs = makeOrderObservation({
-      text,
-      collapsedItems: ["Matcha Bowl · ¥2,400"],
-      images: [
-        {
-          ref: "i1",
-          src: "https://shop.example/images/og-banner.jpg",
-          alt: "",
-          width: 0,
-          height: 0,
-          stagedMediaKey: parseShortcodeFor("image", "IMG-AAAAA"),
-        },
-        {
-          ref: "i2",
-          src: "https://shop.example/images/kettle.jpg",
-          alt: "",
-          width: 120,
-          height: 120,
-          stagedMediaKey: parseShortcodeFor("image", "IMG-BBBBB"),
-        },
-        {
-          ref: "i3",
-          src: "https://shop.example/images/shared.jpg",
-          alt: "Shared Pack",
-          width: 120,
-          height: 120,
-          stagedMediaKey: parseShortcodeFor("image", "IMG-CCCCC"),
-        },
-      ],
-      positions,
-    });
-
-    for (const compact of [false, "auto", true] as const) {
-      const preview = summarizeObservationForModel("p1", obs, compact) as {
-        positions?: typeof positions;
-        flow?: unknown;
-        collapsedItems?: string[];
-        text: string;
-        links: Array<{ ref: string }>;
-        images: Array<{ ref: string }>;
-      };
-      expect(preview.positions).toEqual(positions);
-      expect(preview.flow).toBeUndefined();
-      expect(preview.collapsedItems).toEqual(["Matcha Bowl · ¥2,400"]);
-      expect(preview.text).toBe(text);
-      expect(preview.links).toHaveLength(1);
-      expect(preview.images).toHaveLength(3);
-    }
-  });
-
-  it("omits order-detail positions when compact preview overflows or positions are invalid", () => {
-    const obs = makeOrderObservation({
-      positions: [
-        { offset: 0, ref: "l1" },
-        { offset: 12, ref: "i1" },
-      ],
-    });
-    const overflowing = makeOrderObservation({
-      text: `Order SYN-5001\n${"Policy filler text. ".repeat(500)}`,
-      positions: [
-        { offset: 0, ref: "l1" },
-        { offset: 5000, ref: "i1" },
-      ],
-    });
-    const compactOverflow = summarizeObservationForModel(
-      "p1",
-      overflowing,
-      true,
-    ) as Record<string, unknown>;
-    expect(jsonBytes(compactOverflow)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
-    expect(compactOverflow).not.toHaveProperty("positions");
-
-    const surrogateObs = makeOrderObservation({ text: "Order 🧶 SYN-5001" });
-    const badPatches: Partial<BrowserCommandObservation>[] = [
-      { positions: [{ offset: -1, ref: "l1" }] },
-      { positions: [{ offset: obs.text.length + 1, ref: "l1" }] },
-      {
-        positions: [
-          { offset: 12, ref: "i1" },
-          { offset: 5, ref: "l1" },
-        ],
-      },
-      { positions: [{ offset: 0, ref: "l99" }] },
-      { challenge: { detected: true, reason: "login_required" } },
-      {
-        incomplete: {
-          reason: "busy_indicator",
-          textChars: 10,
-          linkCount: 0,
-          retryable: true,
-        },
-      },
-    ];
-    for (const patch of badPatches) {
-      for (const compact of [false, "auto", true] as const) {
-        expect(
-          summarizeObservationForModel("p1", { ...obs, ...patch }, compact),
-        ).not.toHaveProperty("positions");
-      }
-    }
-    expect(
-      summarizeObservationForModel(
-        "p1",
-        {
-          ...surrogateObs,
-          positions: [{ offset: "Order ".length + 1, ref: "l1" }],
-        },
-        false,
-      ),
-    ).not.toHaveProperty("positions");
-  });
-
-  it("keeps strict full-ref coverage requirement on order_list observations", () => {
-    const obs = makeOrderObservation({
-      kind: "order_list",
-      positions: [{ offset: 0, ref: "l1" }],
-    });
-    for (const compact of [false, "auto", true] as const) {
-      const preview = summarizeObservationForModel("p1", obs, compact);
-      expect(preview).not.toHaveProperty("positions");
-      expect(preview).not.toHaveProperty("flow");
-    }
-  });
 });

@@ -105,15 +105,23 @@ permission, blocked addresses and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to
 `/api/capture/commands/:id/result`. Cubby allows up to eight pages per Run
 or 64 for account reconciliation, including a page attached at launch.
-Each observation can include 24,000 characters of text, 40 navigation links,
-40 image references and parsed tables. On crowded pages Capture can include
-up to 40 extra visible links that share a destination with a labeled photo.
-The usual navigation checks still apply. Capture stages at most four image files per
-page. Pi can inspect the remaining labels and dimensions in the full
-observation. A reference alone doesn't establish a Product match.
+
+In a tab Cubby opened, and only while nobody is looking at it, Capture first
+opens the page's folded items: closed `<details>`, and buttons that show items,
+packages or a receipt breakdown. It never presses a button that names an action,
+such as cancel, return, buy or pay, or one that submits a form or sits in a
+menu, dialog, header or footer. The observation names each one it opened. If a
+button leads to another page, Capture loads the first page again and presses
+nothing.
+
+Each observation can include 24,000 characters of text, 200 links in reading
+order, 40 image references and parsed tables. Menus come after the page's own
+links. Pi sees the text with each link and photo marked where it stands. The
+usual navigation checks still apply. Capture stages at most four image files per
+page. A reference alone doesn't establish a Product match.
 When a page is crowded, Pi can reread from an exact visible heading to
 bring later text and links into view. A missing or repeated heading keeps
-the original view. Capture reserves room for menus and pagination. Pi
+the original view. Pi
 chooses which visible link to follow from its label and destination. A
 product-shaped path alone cannot establish a listing. Capture looks for
 an explicit Product URL in the page's structured markup. Pi can also

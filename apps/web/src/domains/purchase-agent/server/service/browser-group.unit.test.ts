@@ -106,6 +106,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
                 }))
               : [],
             images: [],
+            tables: [],
             text:
               url === third && complete
                 ? "Confirmed from order #SYN-OLD"
@@ -248,12 +249,14 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         details && { opened: 0, total: 2 },
       );
       expect(transcript.includes("View receipt")).toBe(complete);
-      expect(transcript.includes("omittedLinks")).toBe(complete);
+      expect(JSON.stringify(output).includes("omittedTextChars")).toBe(
+        mode !== "full",
+      );
       expect(transcript.includes("SYN-FIRST")).toBe(complete);
-      expect(transcript).not.toContain("SYN-LAST");
+      expect(transcript.includes("SYN-LAST")).toBe(complete);
       expect(transcript).not.toContain("/long-link-");
       expect(transcript).toContain("Listing 1");
-      expect(transcript).not.toContain("Synthetic".repeat(200));
+      expect(transcript).not.toContain("Synthetic".repeat(1_400));
       expect(transcript).toContain(
         mode === "full"
           ? "Listing 8"
@@ -293,6 +296,7 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
                 kind: "order",
                 links: [],
                 images: [],
+                tables: [],
                 text: "Synthetic",
                 identifiers: {},
                 challenge: { detected: false },
@@ -332,26 +336,31 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
                       href: second,
                       ref: "details",
                       label: "Details",
-                      textOffset: "Alpha ".length,
                       kind: "other",
                     },
                     {
                       href: third,
                       ref: "more",
                       label: "Details",
-                      textOffset: "Alpha Details\n---\nBeta ".length,
                       kind: "other",
                     },
                     {
                       href: third + "/missing",
                       ref: "absent",
                       label: "Details",
-                      textOffset: 1,
                       kind: "other",
                     },
                   ],
                   images: [],
+                  tables: [],
                   text: "Alpha Details\n---\nBeta Details",
+                  positions: [
+                    { offset: "Alpha ".length, ref: "details" },
+                    {
+                      offset: "Alpha Details\n---\nBeta ".length,
+                      ref: "more",
+                    },
+                  ],
                   identifiers: {},
                   challenge: { detected: false },
                 }),
@@ -456,9 +465,9 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
       const presentation = seen[0]!.replaceAll("\\", "");
       expect(presentation).toContain('"receiptProductRepair"');
       expect(presentation).toContain('"expenseShortcode":"EXP-TEST1"');
-      expect(presentation).toContain('"precedingText":"Alpha"');
-      expect(presentation).toContain('"precedingText":"Beta"');
-      expect(presentation.match(/precedingText/g)).toHaveLength(2);
+      expect(presentation).toContain("Alpha [details] Details");
+      expect(presentation).toContain("Beta [more] Details");
+      expect(presentation).toContain('"otherLinks":"[absent Details]"');
       expect(seen[0]).not.toContain("internal-seed-id");
       expect(enqueue.mock.calls.map(([call]) => call.url)).toEqual(
         tool === "group" ? [second, third] : [second],

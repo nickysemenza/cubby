@@ -90,13 +90,6 @@ const browserCommandLinkKind = z.enum(["receipt", "order", "product", "other"]);
 const browserCommandLink = z.object({
   ref: z.string().min(1).max(32),
   label: z.string().max(240),
-  /** UTF-16 position of the printed label in observation.text. Presentation only. */
-  textOffset: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(BROWSER_COMMAND_MAX_TEXT_CHARS)
-    .optional(),
   href: z.string().url().max(2_048),
   kind: browserCommandLinkKind,
 });
@@ -175,8 +168,10 @@ export const browserCommandObservation = z.object({
         ref: z.string().min(1).max(32),
       }),
     )
-    .max(200)
+    .max(600)
     .optional(),
+  /** What Capture opened or pressed on the page before it read it. */
+  opened: z.array(z.string().max(80)).max(40).optional(),
   /** Paired `{ orderId, linkRef }` entries extracted on order-history pages. */
   visibleOrders: z.array(browserCommandVisibleOrder).max(60).optional(),
   /** Present when an SPA shell did not finish hydrating within the readiness budget. */

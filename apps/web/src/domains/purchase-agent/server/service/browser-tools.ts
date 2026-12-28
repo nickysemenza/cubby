@@ -501,7 +501,7 @@ async function recordFailedBrowserCommand(args: {
 
 async function executeParkedBrowserCommand(args: {
   kind: "read" | "reread" | "follow";
-  compact?: boolean | "auto";
+  compact?: boolean;
   url: string;
   sectionHint?: string;
   page?: StoredPageRecord;
@@ -730,7 +730,7 @@ const readInput = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return a listing preview with page reference and staged images. History flow interleaves text with [ref, label] or [ref] in page order. l refs are links, i refs are photos. A prior ref in the label slot repeats its label only.",
+      "Return a shorter preview, as grouped pages do. A cut page says so with omittedTextChars.",
     ),
   reason: z
     .string()
@@ -1208,7 +1208,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. To read several known pages, send their approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. A Purchase's items are linked from its order page alone. Open their listings only for a missing cover.",
+          "Read an approved HTTPS page through connected Chrome. text is the page in reading order: [l3] stands before the words link l3 covers, [l4 Name] is a link and [i2 Name] a photo with no printed name, and otherLinks are its menus. Follow a link with browser_follow, its pageRef and l ref. Send several known pages together in urls for shorter previews. A Purchase's items are linked from its order page alone. Open their listings only for a missing cover.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
@@ -1285,7 +1285,7 @@ export function browserRepairExtension(input: {
           return executeParkedBrowserCommand({
             kind: "read",
             url: targetUrl,
-            compact: parsed.compact ?? "auto",
+            compact: parsed.compact,
             label: parsed.reason,
             services,
             generation: await generationFor(api, context),
@@ -1298,7 +1298,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_follow",
         description:
-          "Follow verified links from a saved pageRef. Group independent order links by passing their flow or links refs together in linkRef.",
+          "Follow verified links from a saved pageRef. Group independent order links by passing their refs together in linkRef.",
         parameters: z.toJSONSchema(followInput),
         outputLimits: pageOutputLimits,
         replay: "safe",

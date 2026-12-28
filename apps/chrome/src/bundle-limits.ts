@@ -1,5 +1,6 @@
 import {
   BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
 import {
@@ -39,7 +40,10 @@ export function bundleLimits(
     ...base,
     mode,
     text: extended ? BROWSER_COMMAND_MAX_TEXT_CHARS : 12_000,
-    ...(extended && { imageLimit: BROWSER_COMMAND_MAX_IMAGES }),
+    ...(extended && {
+      imageLimit: BROWSER_COMMAND_MAX_IMAGES,
+      linkLimit: BROWSER_COMMAND_MAX_LINKS,
+    }),
     recipeHtml: RECIPE_HTML_LIMIT,
     ...(sectionHint && { sectionHint }),
     ...(domain && { orderLinkDomain: domain }),
