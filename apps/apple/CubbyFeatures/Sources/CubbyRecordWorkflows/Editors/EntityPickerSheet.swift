@@ -10,6 +10,11 @@ package struct EntityPick: Hashable, Identifiable {
     package let id: String
     package let title: String
 
+    package init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+
     package var selectedRowIdentity: EntityPickerRowIdentity { .selected(id) }
 }
 

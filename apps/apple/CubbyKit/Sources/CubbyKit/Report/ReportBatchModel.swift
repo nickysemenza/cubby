@@ -1,17 +1,45 @@
 import Foundation
 import Observation
 
-/// The Run slots one detail screen shows together. A screen polls them as ONE batched read
-/// (`entityReport.getMany`), so the run loads once per poll however many sections it has.
+/// The Run slots one detail screen polls together as ONE batched read (`entityReport.getMany`),
+/// derived from the Run's declared `presentation.page` sections within the server's 1...16 limit.
+/// Cursor-paged reports (`run.changes`, `run.ai-usage`) stay out of the batch so each loads and
+/// pages independently and preserves later pages across polls.
 public enum RunReportBatch {
-    public static let slots: [ReportSlot] = [
-        .runResults, .runSteps, .runLiveProgress, .runImportStats, .runImportProgressLive,
-        .runImportProgressStopped,
-        .runImportPurchases, .runOpenWork, .runImportTargets,
-        .runImportPreparedOrders, .runImportTimeline,
+    /// The server's `entityReport.getMany` upper bound (`packages/schemas/src/entity-report.ts`).
+    public static let maxBatchSize = 16
+
+    /// Cursor-paged Run reports that must load on their own `ReportSlotModel` rather than the
+    /// shared batch so `Load more` keeps working and later pages survive polls.
+    public static let pagedSlots: Set<ReportSlot> = [
+        .runChanges, .runAiUsage,
     ]
 
-    public static func contains(_ slot: ReportSlot) -> Bool { slots.contains(slot) }
+    /// Derives the distinct batchable report slots from `descriptor.presentation.page.sections`,
+    /// preserving declaration order, excluding cursor-paged slots, and capping at `maxBatchSize`.
+    public static func batchableSlots(
+        for descriptor: EntityDescriptor = EntityCatalog[.run]
+    ) -> [ReportSlot] {
+        var seen = Set<ReportSlot>()
+        var result: [ReportSlot] = []
+        let outputs = descriptor.presentation.page.sections.flatMap { $0.draws + $0.reads }
+        for output in outputs {
+            guard output.hasPrefix("report:") else { continue }
+            let rawSlot = String(output.dropFirst("report:".count))
+            guard !rawSlot.isEmpty else { continue }
+            let slot = ReportSlot(rawValue: rawSlot)
+            guard !pagedSlots.contains(slot), seen.insert(slot).inserted else { continue }
+            result.append(slot)
+            if result.count == maxBatchSize { break }
+        }
+        return result
+    }
+
+    public static var slots: [ReportSlot] { batchableSlots() }
+
+    public static func contains(_ slot: ReportSlot) -> Bool {
+        !pagedSlots.contains(slot) && slots.contains(slot)
+    }
 }
 
 /// One polled read for all of a record's batched slots. The slot models read their report from

@@ -856,4 +856,40 @@ struct ReportSlotModelTests {
         #expect(batch.isLoaded)
         #expect(rowIDs(batch.presentation(for: .runSteps)) == ["a"])
     }
+
+    @Test("Run report batch derives from Run manifest within 1...16 and keeps paged reports separate")
+    func runReportBatchDerivedFromManifest() {
+        let slots = RunReportBatch.batchableSlots(for: EntityCatalog[.run])
+        #expect(!slots.isEmpty)
+        #expect(slots.count <= RunReportBatch.maxBatchSize)
+        #expect(Set(slots).count == slots.count)
+        #expect(!slots.contains(.runChanges))
+        #expect(!slots.contains(.runAiUsage))
+        #expect(!RunReportBatch.contains(.runChanges))
+        #expect(!RunReportBatch.contains(.runAiUsage))
+    }
+
+    @Test("Paged run.changes loads page two independently and survives a poll")
+    func pagedChangesSurvivesPoll() async throws {
+        let service = FakeReports(
+            [],
+            byCursor: [
+                "-": try report(
+                    live: true, status: "running", rows: [row("change-1")], nextCursor: "page-2"),
+                "page-2": try report(
+                    live: true, status: "running", rows: [row("change-2")]),
+            ])
+        // Paged slots never join the batch, so `canLoadMore` stays enabled.
+        #expect(!RunReportBatch.contains(.runChanges))
+        let model = ReportSlotModel(
+            slot: .runChanges, id: "RUN-4K7M", batch: nil, service: service,
+            waitForNextPoll: { try await Gate().pass() })
+        await model.refresh()
+        #expect(model.canLoadMore)
+        await model.loadMore()
+        #expect(rowIDs(model.presentation) == ["change-1", "change-2"])
+        // A poll refreshes page 1 while preserving page 2 underneath.
+        await model.refresh()
+        #expect(rowIDs(model.presentation) == ["change-1", "change-2"])
+    }
 }
