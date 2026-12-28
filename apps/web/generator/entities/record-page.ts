@@ -70,12 +70,6 @@ export interface RecordPageFacts {
     id: string;
     placement: { field: string } | { section: string } | null;
   }[];
-  /**
-   * SECTIONS-SHIM: false for an old declaration, which may leave an output
-   * undrawn, a check in Quality, or a figure over a count nobody can read.
-   * Delete with the shim; always strict.
-   */
-  strict: boolean;
 }
 
 const SURFACE_NAMES: Record<PageSurface, string> = {
@@ -298,7 +292,7 @@ export const resolveRecordPage = (
           `figure "${figure.title}" in ${quoted(section.id)} cannot show ${String(figure.show)}; figures only render field:, relation:, records:, chart: or report:.`,
         );
       checkOutput(figure.show, quoted(section.id));
-      if (facts.strict && !pageReads(figure.show))
+      if (!pageReads(figure.show))
         fail(
           figure.show.startsWith("relation:")
             ? `figure "${figure.title}" in ${quoted(section.id)} counts ${figure.show}, which has no exact count: the record graph cannot reach it, or its list uses another filter. Show a count field, or leave the count to the section with the table.`
@@ -506,7 +500,7 @@ export const resolveRecordPage = (
     for (const output of reads) {
       checkOutput(output, quoted(section.id));
       // A `view:` read names the component's own data; everything else is the page's to load.
-      if (facts.strict && !output.startsWith("view:") && !pageReads(output))
+      if (!output.startsWith("view:") && !pageReads(output))
         fail(
           `${quoted(section.id)} reads ${output}, which only the section drawing it can load. Read a \`view:\` of your own instead.`,
         );
@@ -516,21 +510,19 @@ export const resolveRecordPage = (
       (("fold" in section ? section.fold : undefined) ??
         (weight === "evidence" ? "folded" : "open")) === "folded";
     const tab = "tab" in section && section.tab === "always";
-    if (facts.strict) {
-      checkEmptyAction(section, fail);
-      checkSelfReporting(
-        section,
-        {
-          closed:
-            folded && !tab && !(section.kind === "custom" && section.workflow),
-          pageReads: drawn.some(pageReads),
-          reportsMatter: drawn.some(
-            (output) => output.startsWith("relation:") || !pageReads(output),
-          ),
-        },
-        fail,
-      );
-    }
+    checkEmptyAction(section, fail);
+    checkSelfReporting(
+      section,
+      {
+        closed:
+          folded && !tab && !(section.kind === "custom" && section.workflow),
+        pageReads: drawn.some(pageReads),
+        reportsMatter: drawn.some(
+          (output) => output.startsWith("relation:") || !pageReads(output),
+        ),
+      },
+      fail,
+    );
     return {
       id: section.id,
       title: section.title,
@@ -621,17 +613,15 @@ export const resolveRecordPage = (
   });
   const sections = [...declared, ...generic];
 
-  if (facts.strict) {
-    checkCoverage(
-      facts,
-      {
-        ownerOf: (output, surface) => owners[surface].get(canon(output)),
-        linkedByField,
-      },
-      fail,
-    );
-    checkJumps(sections, fail);
-  }
+  checkCoverage(
+    facts,
+    {
+      ownerOf: (output, surface) => owners[surface].get(canon(output)),
+      linkedByField,
+    },
+    fail,
+  );
+  checkJumps(sections, fail);
 
   const destination = (
     check: RecordPageFacts["checks"][number],
@@ -672,7 +662,7 @@ export const resolveRecordPage = (
         inspector: destination(check, "inspector"),
         native: destination(check, "native"),
       };
-      if (facts.strict && place.page === null) {
+      if (place.page === null) {
         const { placement } = check;
         fail(
           placement === null

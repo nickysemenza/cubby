@@ -1,14 +1,8 @@
 import { z } from "zod";
-import {
-  detailSummarySchema,
-  detailSurfacesSchema,
-} from "../../entity-detail-summary";
-import { listGroupByDimensionsSchema, sortDirection } from "../../pagination";
+import { listGroupByDimensionsSchema } from "../../pagination";
 import { listGroupMetricKeys } from "../list-group-metrics";
 import {
   builtInListViewsList as BUILT_IN_LIST_VIEWS,
-  detailLensSchema,
-  detailSummaryLayoutSchema,
   flag,
   maxDetailLines as MAX_DETAIL_LINES,
   orNull,
@@ -16,8 +10,6 @@ import {
   WAYFINDING_DOMAINS,
   type CompiledEditSection,
   type CompiledRecordGlyph,
-  type DetailLens,
-  type DetailSummaryLayout,
   type SchemaPrimitives,
 } from "./primitives";
 import { buildSectionSchemas, type DeclaredSection } from "./sections-schema";
@@ -88,99 +80,6 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
   const sectionId = z
     .string()
     .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" });
-  // SECTIONS-SHIM: `sectionGroup`, `sectionBase` and `detailSectionSchema` are
-  // the old section shape; delete them with the last unmigrated declaration.
-  /**
-   * The native apps' detail band for a section: a `standalone` section renders
-   * open between Properties and Relations, a `card` slot joins the closed
-   * Evidence band. Web draws every section as a band in declared order; its
-   * first `card` slot or timeline answers the `#evidence` anchor.
-   */
-  const sectionGroup = z
-    .enum(["card", "standalone"])
-    .optional()
-    .default("card");
-  const sectionBase = {
-    id: sectionId,
-    title: nonEmptyString(),
-    group: sectionGroup,
-    surfaces: detailSurfacesSchema,
-  };
-  /**
-   * One detail section, in reading order. `fields` names `display.detail`
-   * fields at most once across the sections (every one that is not
-   * `listHidden` or shown by a summary slot must be named); `relation` renders the target entity's list
-   * filtered by the named descriptor against this record; `timeline` mounts
-   * the entity's timeline capability; `slot` is the one per-platform
-   * hand-written fill, rendered only where a registry provides it.
-   */
-  const detailSectionSchema = z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("fields"),
-      ...sectionBase,
-      /** Stored update fields in declaration order, limited to detail-visible output. */
-      fields: z.union([z.literal("stored-updates"), z.array(fieldKey).min(1)]),
-    }),
-    z.strictObject({
-      kind: z.literal("relation"),
-      ...sectionBase,
-      /** Scalar context displayed above this relation table. */
-      contextFields: list(fieldKey),
-      relation: nonEmptyString("must name a declared relation"),
-      /** Web section-header label for the existing scoped create action. */
-      createLabel: nonEmptyString().optional(),
-      filter: z.strictObject({ descriptor: nonEmptyString() }),
-      columns: orNull(z.array(nonEmptyString()).min(1)),
-      /** Explicit create-field prefill for relation sections whose target
-       * reference is not named by the target filter descriptor (including
-       * multiple-reference fields such as `plantingIds`). */
-      prefill: orNull(
-        z.strictObject({
-          field: fieldKey,
-          intent: nonEmptyString().optional(),
-        }),
-      ),
-      sort: orNull(
-        z.strictObject({
-          field: nonEmptyString(),
-          direction: sortDirection,
-        }),
-      ),
-      limit: orNull(z.number().int().positive()),
-      /**
-       * The target's `model.grouping` field this section opens grouped by
-       * (a Project's Tasks by status). Omitted, the section is ungrouped.
-       */
-      groupBy: orNull(nonEmptyString()),
-      /** Section-specific empty-state copy, replacing the generic
-       * "No <plural> yet." sentence both platforms otherwise render — for
-       * a section whose target's plural name reads awkwardly or
-       * uninformatively on its own (e.g. "No products yet." under "Kit
-       * components"). */
-      empty: orNull(nonEmptyString()),
-      /** Set by the compiler on a section it derived from a `many`
-       * relation nobody declared or omitted; never declared by hand. */
-      derived: flag(false),
-    }),
-    z.strictObject({
-      kind: z.literal("timeline"),
-      ...sectionBase,
-      mode: z.enum(["events", "lifecycles"]).optional().default("events"),
-    }),
-    z.strictObject({
-      kind: z.literal("slot"),
-      id: sectionId,
-      title: orNull(nonEmptyString()),
-      /** Declared computed field whose explanation applies to this slot. */
-      explanationField: orNull(fieldKey),
-      /** Native Run console only: this slot is the Run's next action, so it is
-       * listed ahead of the other slots. */
-      leadsRunConsole: flag(false),
-      group: sectionGroup,
-      surfaces: detailSurfacesSchema,
-    }),
-  ]);
-
   const boardListViewSchema = z.strictObject({
     kind: z.literal("board"),
     id: sectionId,
@@ -289,176 +188,106 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
     /** The roster field naming what kind of record this is: a title tag, and its option `explanation`. */
     kind: orNull(z.strictObject({ field: fieldKey })),
     /**
-     * The record page, in reading order. Guide: `SECTIONS.md`. Required once
-     * SECTIONS-SHIM is gone; until then a declaration has either this or
-     * `detail.sections`.
+     * The record page, in reading order. Guide: `SECTIONS.md`.
      */
-    sections: sectionSchemas.sections.optional(),
+    sections: sectionSchemas.sections,
     sameOutput: sectionSchemas.sameOutput,
     leftOut: sectionSchemas.leftOut,
-    detail: z
-      .strictObject({
-        // SECTIONS-SHIM: `summary`, `variantOverride`, `defaultLens`,
-        // `primarySection`, `summaryLayout`, `side` and `sections` go away.
-        summary: detailSummarySchema.optional().default([]),
-        /**
-         * `journal`: the first (relation) section renders before the
-         * supporting fields, with a "Log entry" create button prefilled
-         * from its filter.
-         */
-        variantOverride: z
-          .enum(["standard", "journal"])
-          .optional()
-          .default("standard"),
-        /** Default lens when opening a detail page without `?lens=`. */
-        defaultLens: detailLensSchema.optional(),
-        /** Relation section that leads desktop browsing on this record. */
-        primarySection: z.string().min(1).optional(),
-        /** Curated Summary presentation archetype shared across Web and Apple. */
-        summaryLayout: detailSummaryLayoutSchema.optional(),
-        hero: z
-          .strictObject({
-            /** An enum or boolean field rendered as the title chip. */
-            chip: orNull(fieldKey),
-            /**
-             * The field the detail read's `breadcrumb` projection walks: a
-             * reference (a location's ancestry, else the one record), or a
-             * placement object carrying `locationId`.
-             */
-            breadcrumb: orNull(fieldKey),
-            /**
-             * A date or timestamp field recording when the thing happened,
-             * shown before the ingest `createdAt`. `label` defaults to the
-             * field's label; `futureLabel` replaces it while the value is
-             * still ahead of today (a meal is "Planned", then "Eaten").
-             */
-            when: orNull(
-              z.strictObject({
-                field: fieldKey,
-                label: z.string().optional(),
-                futureLabel: z.string().optional(),
-              }),
-            ),
-            /** Workflow verbs after the derived `edit` (present with an update contract). */
-            extraActions: list(actionKey),
-          })
-          .prefault({})
-          .transform(({ chip, breadcrumb, when, extraActions }) => ({
-            chip,
-            breadcrumb,
-            when,
-            actions: extraActions,
-          })),
-        /**
-         * Up to four `hero.extraActions` verbs every client offers as the
-         * record's leading buttons, ahead of the More menu.
-         */
-        quickActions: z.array(actionKey).max(4).optional().default([]),
-        /**
-         * Updatable fields offered as tonal action-bar tiles after the quick
-         * actions (four tiles in all); each opens the field's inline editor.
-         */
-        quickFields: list(fieldKey),
-        /** Native phone hero image: a tile beside the title, or a full-width banner. */
-        heroMedia: z.enum(["tile", "banner"]).optional().default("tile"),
-        /** Only these relations contribute dated records to merged activity. */
-        activityRelations: z
-          .array(
+    detail: z.strictObject({
+      hero: z
+        .strictObject({
+          /** An enum or boolean field rendered as the title chip. */
+          chip: orNull(fieldKey),
+          /**
+           * The field the detail read's `breadcrumb` projection walks: a
+           * reference (a location's ancestry, else the one record), or a
+           * placement object carrying `locationId`.
+           */
+          breadcrumb: orNull(fieldKey),
+          /**
+           * A date or timestamp field recording when the thing happened,
+           * shown before the ingest `createdAt`. `label` defaults to the
+           * field's label; `futureLabel` replaces it while the value is
+           * still ahead of today (a meal is "Planned", then "Eaten").
+           */
+          when: orNull(
             z.strictObject({
-              relation: nonEmptyString(),
-              dateField: fieldKey,
+              field: fieldKey,
+              label: z.string().optional(),
+              futureLabel: z.string().optional(),
             }),
-          )
-          .optional()
-          .default([]),
-        /**
-         * Labelled lines under the record's title, in order. Each `field` is a
-         * text, `labelField` or `displayItem` value; references stay links.
-         */
-        lines: z
-          .array(z.strictObject({ label: nonEmptyString(), field: fieldKey }))
-          .max(MAX_DETAIL_LINES)
-          .optional()
-          .default([]),
-        /** A stored AI-written summary of the record, drawn under the lines. */
-        aiSummary: orNull(fieldKey),
-        /**
-         * The detail side column. `needs` is a `displayItems` field listing
-         * what waits on a member; the column also carries the summary facts
-         * and the kind explanation.
-         */
-        side: orNull(z.strictObject({ needs: fieldKey.optional() })),
-        /**
-         * The detail page's authored reading order. Edit sections group a
-         * form; these group a record for reading, so neither derives from
-         * the other. Undeclared `many` relations append derived sections.
-         */
-        sections: z.array(detailSectionSchema).optional(),
-        /** Ambiguous relation back-filters, keyed by relation name. */
-        relationFilterOverrides: z
-          .record(
-            nonEmptyString(),
-            z.strictObject({
-              descriptor: nonEmptyString(),
-              prefill: z
-                .strictObject({
-                  field: nonEmptyString(),
-                  intent: nonEmptyString().optional(),
-                })
-                .nullable()
-                .optional(),
-            }),
-          )
-          .optional()
-          .default({}),
-        /**
-         * `many` relations this page deliberately renders no table for,
-         * each with the reason. Every other `many` relation onto a list
-         * entity gets a derived relation section; a relation whose target
-         * has no list is recorded here by the compiler.
-         */
-        omitRelations: z
-          .record(nonEmptyString(), nonEmptyString("must give a reason"))
-          .optional()
-          .default({}),
-      })
-      .transform(
-        ({
-          sections,
-          summary,
-          activityRelations,
-          lines,
-          aiSummary,
-          side,
-          relationFilterOverrides,
-          variantOverride,
-          primarySection,
-          defaultLens,
-          summaryLayout,
-          hero,
-          quickActions,
-          quickFields,
-          heroMedia,
-          omitRelations,
-        }) => ({
-          variant: variantOverride,
-          primarySection,
-          defaultLens,
-          summaryLayout,
-          summary,
-          hero,
-          quickActions,
-          quickFields,
-          heroMedia,
-          sections,
-          activityRelations,
-          lines,
-          aiSummary,
-          side,
-          relationFilterOverrides,
-          omitRelations,
-        }),
-      ),
+          ),
+          /** Workflow verbs after the derived `edit` (present with an update contract). */
+          extraActions: list(actionKey),
+        })
+        .prefault({})
+        .transform(({ chip, breadcrumb, when, extraActions }) => ({
+          chip,
+          breadcrumb,
+          when,
+          actions: extraActions,
+        })),
+      /**
+       * Up to four `hero.extraActions` verbs every client offers as the
+       * record's leading buttons, ahead of the More menu.
+       */
+      quickActions: z.array(actionKey).max(4).optional().default([]),
+      /**
+       * Updatable fields offered as tonal action-bar tiles after the quick
+       * actions (four tiles in all); each opens the field's inline editor.
+       */
+      quickFields: list(fieldKey),
+      /** Native phone hero image: a tile beside the title, or a full-width banner. */
+      heroMedia: z.enum(["tile", "banner"]).optional().default("tile"),
+      /** Only these relations contribute dated records to merged activity. */
+      activityRelations: z
+        .array(
+          z.strictObject({
+            relation: nonEmptyString(),
+            dateField: fieldKey,
+          }),
+        )
+        .optional()
+        .default([]),
+      /**
+       * Labelled lines under the record's title, in order. Each `field` is a
+       * text, `labelField` or `displayItem` value; references stay links.
+       */
+      lines: z
+        .array(z.strictObject({ label: nonEmptyString(), field: fieldKey }))
+        .max(MAX_DETAIL_LINES)
+        .optional()
+        .default([]),
+      /** A stored AI-written summary of the record, drawn under the lines. */
+      aiSummary: orNull(fieldKey),
+      /** Ambiguous relation back-filters, keyed by relation name. */
+      relationFilterOverrides: z
+        .record(
+          nonEmptyString(),
+          z.strictObject({
+            descriptor: nonEmptyString(),
+            prefill: z
+              .strictObject({
+                field: nonEmptyString(),
+                intent: nonEmptyString().optional(),
+              })
+              .nullable()
+              .optional(),
+          }),
+        )
+        .optional()
+        .default({}),
+      /**
+       * `many` relations this page deliberately renders no table for,
+       * each with the reason. Every other `many` relation onto a list
+       * entity gets a derived relation section; a relation whose target
+       * has no list is recorded here by the compiler.
+       */
+      omitRelations: z
+        .record(nonEmptyString(), nonEmptyString("must give a reason"))
+        .optional()
+        .default({}),
+    }),
     list: z
       .strictObject({
         /** The first view is the default; `table` when omitted. */
@@ -924,17 +753,7 @@ export type CompiledEntityPresentation = Omit<
     /** Every controlled roster field, each in exactly one section. */
     sections: readonly CompiledEditSection[];
   };
-  detail: Omit<
-    EntityPresentation["detail"],
-    "hero" | "sections" | "defaultLens" | "summaryLayout"
-  > & {
-    defaultLens: DetailLens;
-    summaryLayout: DetailSummaryLayout;
-    sections: Array<
-      NonNullable<EntityPresentation["detail"]["sections"]>[number] & {
-        plan?: import("../relation-plan").CompiledRelationSectionPlan;
-      }
-    >;
+  detail: Omit<EntityPresentation["detail"], "hero"> & {
     /** Field keys declaring `display.preview`, in model order. */
     preview: readonly string[];
     hero: Omit<EntityPresentation["detail"]["hero"], "images" | "actions"> & {

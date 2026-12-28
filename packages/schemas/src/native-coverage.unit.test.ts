@@ -93,8 +93,6 @@ describe("native presentation coverage", () => {
         [
           "overview",
           ...entitySummary[key].page.sections.map((section) => section.id),
-          // SECTIONS-SHIM: unmigrated entities still open old detail sections.
-          ...entitySummary[key].detail.sections.map((section) => section.id),
         ],
       ]),
     );

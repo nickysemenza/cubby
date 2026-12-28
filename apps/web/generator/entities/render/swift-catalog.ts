@@ -51,10 +51,6 @@ import {
   NATIVE_FLOWS,
 } from "@cubby/schemas/compiler/native-coverage";
 import {
-  DETAIL_BAND_ANCHORS,
-  onDetailSurface,
-} from "@cubby/schemas/entity-detail-summary";
-import {
   sectionsOn,
   type OutputKey,
   type ResolvedRecordPage,
@@ -510,8 +506,6 @@ const fieldJSON = (
   };
 };
 
-type DetailSection = CompiledEntity["inspector"]["detail"]["sections"][number];
-
 const relationSpecJSON = (section: ResolvedRelation) => ({
   relation: section.relation,
   plan: section.plan,
@@ -527,48 +521,6 @@ const relationSpecJSON = (section: ResolvedRelation) => ({
   limit: section.limit,
   empty: section.empty,
 });
-
-/** SECTIONS-SHIM: the old native section. */
-const detailSectionJSON = (entity: string, section: DetailSection) => {
-  const kind = () => {
-    switch (section.kind) {
-      case "fields":
-        return { fields: { _0: [...section.fields] } };
-      case "relation":
-        return {
-          relation: {
-            _0: relationSpecJSON({
-              ...section,
-              plan:
-                section.plan ??
-                (() => {
-                  throw new Error(
-                    `${entity}.${section.id} has no compiled relation plan`,
-                  );
-                })(),
-            }),
-          },
-        };
-      case "timeline":
-        return {
-          timeline: {
-            mode: section.mode,
-          },
-        };
-      case "slot":
-        return { slot: {} };
-    }
-  };
-  return {
-    id: section.kind === "slot" ? `${entity}.${section.id}` : section.id,
-    title: section.title ?? null,
-    group: section.group,
-    explanationField:
-      section.kind === "slot" ? (section.explanationField ?? null) : null,
-    leadsRunConsole: section.kind === "slot" && section.leadsRunConsole,
-    kind: kind(),
-  };
-};
 
 type EntityChecks = NonNullable<CompiledEntity["dataQuality"]>["checks"];
 
@@ -676,7 +628,12 @@ const recordPageJSON = (
       Object.entries(page.quality).flatMap(([check, place]) =>
         place.native === null
           ? []
-          : [[check, { section: place.native, field: checkedField(checks, check) }]],
+          : [
+              [
+                check,
+                { section: place.native, field: checkedField(checks, check) },
+              ],
+            ],
       ),
     ),
   };
@@ -817,44 +774,14 @@ const presentationJSON = (
   if (page === null) throw new Error(`${entity} has no resolved page.`);
   const entityConnectedViews = connections.views(entity);
   return {
-    // SECTIONS-SHIM: `detailVariant`, `detailDefaultLens`, `detailSummaryLayout`,
-    // `summarySlots`, `detailNeeds` and `detailSections` serve the old native page.
-    detailVariant: detail.variant,
-    detailDefaultLens: detail.defaultLens,
-    detailSummaryLayout: detail.summaryLayout,
+    // SWIFT-PENDING: the old native page's keys, empty until CubbyKit stops reading them.
+    detailVariant: "standard" as const,
+    detailDefaultLens: "summary" as const,
+    detailSummaryLayout: "dossierBrief" as const,
+    summarySlots: [],
+    detailNeeds: null,
+    detailSections: [],
     heroChip: detail.hero.chip ?? null,
-    // Web-only slots and sections never reach the native manifest.
-    summarySlots: detail.summary.flatMap((slot) => {
-      if (!onDetailSurface(slot, "native")) return [];
-      switch (slot.kind) {
-        case "fields":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { fields: { fields: [...slot.fields] } },
-          };
-        case "records":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { records: { viewKey: slot.viewKey } },
-          };
-        case "report":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { report: { slot: slot.slot } },
-          };
-        case "chart":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { chart: { viewKey: slot.viewKey } },
-          };
-        default:
-          return [];
-      }
-    }),
     heroBreadcrumb: detail.hero.breadcrumb ?? null,
     heroWhen: detail.hero.when
       ? {
@@ -885,15 +812,11 @@ const presentationJSON = (
     recordKind: presentation.kind?.field ?? null,
     detailLines: detail.lines.map(({ label, field }) => ({ label, field })),
     detailAISummary: detail.aiSummary,
-    detailNeeds: detail.side?.needs ?? null,
     activityRelations: detail.activityRelations.map((entry) => ({
       relation: entry.relation,
       dateField: entry.dateField,
     })),
     page: recordPageJSON(entity, page, checks),
-    detailSections: detail.sections
-      .filter((section) => onDetailSurface(section, "native"))
-      .map((section) => detailSectionJSON(entity, section)),
     connectedViews: entityConnectedViews.map((view) => ({
       key: view.key,
       title: view.title,
@@ -1534,13 +1457,7 @@ export const renderSwiftEntityCatalog = (
     entities.map((entity) => {
       return [
         entity.key,
-        new Set([
-          ...sectionsOn(recordPageOf(entity), "page").map(({ id }) => id),
-          // SECTIONS-SHIM: the old page's bands and fact groups.
-          ...DETAIL_BAND_ANCHORS,
-          "contents",
-          ...entity.inspector.detail.sections.map(({ id }) => id),
-        ]),
+        new Set(sectionsOn(recordPageOf(entity), "page").map(({ id }) => id)),
       ];
     }),
   );

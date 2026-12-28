@@ -658,8 +658,8 @@ describe("resolveRecordPage", () => {
 });
 
 /** One real declaration, rewritten, through the whole compiler. */
-describe("a migrated declaration", () => {
-  const migrated = async (sections: readonly object[]) => {
+describe("a compiled declaration", () => {
+  const compiled = async (sections: readonly object[]) => {
     const { declarations } = await loadEntityDeclarationBundle();
     return compileEntityDeclarations(
       declarations.map((declaration) =>
@@ -683,9 +683,8 @@ describe("a migrated declaration", () => {
     fields: "stored-updates",
   };
 
-  it("compiles without the shim and keeps its derived tables", async () => {
-    const inspector = await migrated([about]);
-    expect(inspector?.detail.sections).toEqual([]);
+  it("keeps its derived tables", async () => {
+    const inspector = await compiled([about]);
     expect(
       inspector?.page?.sections.flatMap(({ body }) =>
         body.kind === "relation" && body.derived ? [body.relation] : [],
@@ -695,7 +694,7 @@ describe("a migrated declaration", () => {
 
   it("names the entity when two sections own a field", async () => {
     await expect(
-      migrated([
+      compiled([
         { ...about, fields: ["lastRunAt"] },
         { ...about, id: "names", fields: ["lastRunAt"] },
       ]),

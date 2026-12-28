@@ -393,7 +393,6 @@ export type CompiledPresentation = Omit<CompiledEntityPresentation, "page"> & {
     | "detailFields"
     | "readableFields"
     | "storedUpdates"
-    | "strict"
   >;
 };
 /** The resolved page; only a lone `compileEntity` has none. */

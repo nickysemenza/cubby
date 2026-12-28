@@ -5405,7 +5405,7 @@
       }
     },
     {
-      "name": "web-only-section-excluded-on-native-and-nulls-jump",
+      "name": "web-only-section-excluded-on-native",
       "page": {
         "header": {
           "draws": ["field:name"]
@@ -5475,7 +5475,7 @@
                   "title": "Products",
                   "output": "field:computedTotal",
                   "qualifier": null,
-                  "jump": "products"
+                  "jump": null
                 }
               ]
             },
