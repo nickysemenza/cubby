@@ -646,7 +646,8 @@ function ExpensiveQueries({
         columns={(col) => [
           col.text("Query", (row) => row.query, {
             rowHeader: true,
-            truncate: "code",
+            truncate: true,
+            cellClassName: "max-w-48 font-mono text-xs md:max-w-80",
           }),
           col.text("Role", (row) => row.role, { cellClassName: "font-mono" }),
           col.number("Calls", (row) => formatCount(row.calls)),
