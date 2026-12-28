@@ -117,7 +117,7 @@ export function compileRelationResultSchema<
 type UnionOrSingle<Schemas extends readonly ParseableSchema[]> =
   Schemas extends readonly []
     ? z.ZodNever
-    : Schemas extends readonly [infer Only extends z.ZodType]
+    : Schemas extends readonly [infer Only extends ParseableSchema]
       ? Only
       : z.ZodUnion<Schemas>;
 

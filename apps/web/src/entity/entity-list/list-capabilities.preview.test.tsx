@@ -46,9 +46,8 @@ const product = mock(productListItem, {
   overrides: {
     fields: {
       displayImages: fieldValueFixture(
-        entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-          "displayImages"
-        ],
+        entityFieldEnvelopeSchemas.product.list.shape.fields.shape
+          .displayImages,
         [],
       ),
       cost: fieldValueFixture(
@@ -56,13 +55,11 @@ const product = mock(productListItem, {
         { kind: "item", amount: 12 },
       ),
       price: fieldValueFixture(
-        entityFieldEnvelopeSchemas.product.list.shape.fields.shape["price"],
+        entityFieldEnvelopeSchemas.product.list.shape.fields.shape.price,
         12,
       ),
       expenseCount: fieldValueFixture(
-        entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-          "expenseCount"
-        ],
+        entityFieldEnvelopeSchemas.product.list.shape.fields.shape.expenseCount,
         2,
       ),
       expenseTotal: fieldValueFixture(
@@ -70,15 +67,11 @@ const product = mock(productListItem, {
         10,
       ),
       purchaseDate: fieldValueFixture(
-        entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-          "purchaseDate"
-        ],
+        entityFieldEnvelopeSchemas.product.list.shape.fields.shape.purchaseDate,
         "2025-09-03",
       ),
       primaryGtin: fieldValueFixture(
-        entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-          "primaryGtin"
-        ],
+        entityFieldEnvelopeSchemas.product.list.shape.fields.shape.primaryGtin,
         "012345678905",
       ),
     },
@@ -749,7 +742,7 @@ it("bulk-edits all matching identities including an unloaded record", async () =
     overrides: {
       fields: {
         trade: fieldValueFixture(
-          entityFieldEnvelopeSchemas.task.list.shape.fields.shape["trade"],
+          entityFieldEnvelopeSchemas.task.list.shape.fields.shape.trade,
           "other",
         ),
       },

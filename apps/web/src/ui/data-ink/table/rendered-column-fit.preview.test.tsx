@@ -37,7 +37,7 @@ import {
 import { useRenderedColumnWidths } from "./use-rendered-column-widths";
 
 const helper = createCubbyColumnHelper<{ id: string }>();
-const columns = helper.columns([
+const columns = [
   helper.display({
     id: "quality",
     header: "Quality",
@@ -52,7 +52,7 @@ const columns = helper.columns([
     minSize: 48,
     maxSize: 200,
   }),
-]);
+];
 
 function FitFixture({
   location = "Studio",

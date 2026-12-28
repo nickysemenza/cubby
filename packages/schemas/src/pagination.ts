@@ -3,6 +3,7 @@ import {
   UNRESOLVABLE_ENTITY_FILTER,
 } from "./values/filter.ts";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
+import type { ParseableSchema } from "./parseable-schema";
 import { z } from "zod";
 
 /** The one page-size ceiling and default every list boundary shares. */
@@ -501,7 +502,7 @@ export const paginatedMetaSchema = withNativeMeta(
   { nativeRecord: true, nativeConstructible: true },
 );
 
-export function createPaginatedResponseSchema<Entry extends z.ZodTypeAny>(
+export function createPaginatedResponseSchema<Entry extends ParseableSchema>(
   entrySchema: Entry,
 ) {
   return z.object({
@@ -515,7 +516,7 @@ export function createPaginatedResponseSchema<Entry extends z.ZodTypeAny>(
  * When validation fails, error messages include record identifiers (id, name, index).
  */
 export function createPaginatedResponseSchemaWithContext<
-  Entry extends z.ZodTypeAny,
+  Entry extends ParseableSchema,
 >(entrySchema: Entry, entityName: string) {
   const context = z.check<z.output<Entry>[]>((payload) => {
     payload.issues = payload.issues.map((issue) => {

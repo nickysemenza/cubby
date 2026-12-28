@@ -24,6 +24,7 @@
 // - Faker hints live in schema `.meta({ mock: "food.ingredient" })` as dot-paths
 //   (strings, so `@cubby/schemas` stays faker-free); resolved here at gen time.
 
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { faker } from "@faker-js/faker";
 import type { z } from "zod";
 
@@ -50,16 +51,18 @@ type DeepPartial<T> = T extends (infer U)[]
 const MAX_DEPTH = 4;
 
 /** Generate mock data that satisfies `schema`. */
-export function mock<T extends z.ZodType>(
+export function mock<T extends ParseableSchema>(
   schema: T,
   opts: MockOptions<z.infer<T>> = {},
 ): z.infer<T> {
   if (opts.seed !== undefined) faker.seed(opts.seed);
   const fillOptionals = opts.fillOptionals ?? false;
-  const base = gen(schema, 0, fillOptionals);
+  // SAFETY: every ParseableSchema in Cubby is a runtime Zod schema instance.
+  const runtimeSchema = schema as unknown as z.ZodType;
+  const base = gen(runtimeSchema, 0, fillOptionals);
   const merged =
     opts.overrides !== undefined
-      ? mergeWithSchema(schema, base, opts.overrides, 0, fillOptionals)
+      ? mergeWithSchema(runtimeSchema, base, opts.overrides, 0, fillOptionals)
       : base;
   return schema.parse(merged);
 }

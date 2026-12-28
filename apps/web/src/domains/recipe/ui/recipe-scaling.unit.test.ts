@@ -54,17 +54,15 @@ const recipe = (
     ...extra,
     fields: {
       images: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["images"],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.images,
         [],
       ),
       tags: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["tags"],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.tags,
         [],
       ),
       dataQuality: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-          "dataQuality"
-        ],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.dataQuality,
         testCompleteDataQuality(),
       ),
       servings: {

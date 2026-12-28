@@ -3,7 +3,7 @@ import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { productCost } from "@cubby/schemas/product-fields";
 import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { flexRender, type RowData, useTable } from "@tanstack/react-table";
+import { flexRender, type RowData } from "@tanstack/react-table";
 import {
   cleanup,
   fireEvent,
@@ -28,8 +28,8 @@ import {
   type CubbyColumnDef as ColumnDef,
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-  cubbyTableFeatures,
   materializeCubbyColumns,
+  useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
 import { booleanCellOptions } from "~/ui/forms/select-options";
 
@@ -102,8 +102,7 @@ function renderColumn<TRow extends RowData, TValue>(
   wrap?: (children: ReactNode) => ReactNode,
 ) {
   function Harness() {
-    const table = useTable<typeof cubbyTableFeatures, TRow>({
-      features: cubbyTableFeatures,
+    const table = useCubbyTable({
       data: [row],
       columns: columnForTable(column),
     });
@@ -211,8 +210,7 @@ function ImageHarness({ images }: { images: ImagesByRowId }) {
       }),
     [images],
   );
-  const table = useTable({
-    features: cubbyTableFeatures,
+  const table = useCubbyTable({
     data: IMAGE_ROWS,
     columns: useMemo(() => columnForTable(column), [column]),
   });
@@ -272,8 +270,7 @@ describe("createImageColumn", () => {
     });
 
     function PdfHarness() {
-      const table = useTable({
-        features: cubbyTableFeatures,
+      const table = useCubbyTable({
         data: [
           {
             id: "PRD-1",
@@ -332,8 +329,7 @@ describe("createImageColumn", () => {
     );
 
     function DisplayImagesHarness() {
-      const table = useTable({
-        features: cubbyTableFeatures,
+      const table = useCubbyTable({
         data: [
           {
             id: "PRD-1",

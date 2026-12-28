@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { type JSONType, z } from "zod";
 
 import type { MutationContract, QueryContract } from "~/contracts/define";
@@ -100,7 +101,7 @@ export interface McpActionSpec<
    * Optional MCP-only input schema when the MCP tool publishes a uniform
    * surface (e.g. `{ entity, id }`) over a transport-neutral operation contract.
    */
-  readonly input?: z.ZodType<McpInput>;
+  readonly input?: ParseableSchema<McpInput>;
   /** Pure mapper from the parsed MCP `input` to the underlying operation input. */
   readonly mapInput?: (input: McpInput) => MemberInput<Op>;
   /**
@@ -112,7 +113,7 @@ export interface McpActionSpec<
     input: MemberInput<Op>,
   ) => Projected;
   /** The published output when `project` changes the member's shape. */
-  readonly output?: z.ZodType<Projected>;
+  readonly output?: ParseableSchema<Projected>;
   readonly destructive?: true;
   readonly openWorld?: true;
   /**

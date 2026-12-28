@@ -35,6 +35,14 @@ export function locationReadFixture(input: unknown): InfLocation {
       },
     });
   }
+  const inventoryItemAmountSchema =
+    inventoryItemForTree instanceof z.ZodObject &&
+    inventoryItemForTree.shape.fields instanceof z.ZodObject &&
+    inventoryItemForTree.shape.fields.shape.amount instanceof z.ZodType
+      ? inventoryItemForTree.shape.fields.shape.amount
+      : null;
+  if (!inventoryItemAmountSchema)
+    throw new Error("Expected inventoryItemForTree.shape.fields.shape.amount");
   const inventoryItems =
     record.inventoryItems === undefined
       ? undefined
@@ -47,7 +55,7 @@ export function locationReadFixture(input: unknown): InfLocation {
                   ...item,
                   fields: {
                     amount: fieldValueFixture(
-                      inventoryItemForTree.shape.fields.shape.amount,
+                      inventoryItemAmountSchema,
                       item.amount,
                     ),
                   },

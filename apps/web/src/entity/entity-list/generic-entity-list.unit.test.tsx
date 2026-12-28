@@ -270,9 +270,8 @@ describe("listPage", () => {
       overrides: {
         fields: {
           displayImages: fieldValueFixture(
-            entityFieldEnvelopeSchemas.ledgerParty.list.shape.fields.shape[
-              "displayImages"
-            ],
+            entityFieldEnvelopeSchemas.ledgerParty.list.shape.fields.shape
+              .displayImages,
             [],
           ),
         },

@@ -19,7 +19,6 @@ import type { ReportDependency } from "~/server/generic/entity-report/repo/depen
 type EntityReadSchemas = EntityBindingSchemas & {
   id: ParseableSchema<string>;
   filters: z.ZodObject;
-  detail: z.ZodObject;
 };
 
 export type LoadedKernelBinding = EntityKernelCoreBinding<

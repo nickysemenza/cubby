@@ -43,10 +43,10 @@ export async function renderDirectNativeArtifacts(
   }
   for (const entity of NATIVE_DETAIL_ENTITIES) {
     const parsed = z.enum(detailEntities).parse(entity);
-    records.set(
-      `${pascalCase(entity)}Detail`,
-      getEntityDetailOutputSchema(parsed),
-    );
+    const detailSchema = getEntityDetailOutputSchema(parsed);
+    if (!(detailSchema instanceof z.ZodType))
+      throw new Error(`Missing ZodType detail schema for ${entity}`);
+    records.set(`${pascalCase(entity)}Detail`, detailSchema);
   }
   const contract = collectNativeContract(
     contracts,

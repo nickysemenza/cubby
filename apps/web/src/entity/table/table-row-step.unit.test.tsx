@@ -11,7 +11,9 @@ import {
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import {
+  createCubbyColumnCollection,
   createCubbyColumnHelper,
+  materializeCubbyColumns,
   useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
 import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
@@ -53,9 +55,13 @@ function Harness({
 }) {
   const columns = useMemo(
     () =>
-      helper.columns([
-        helper.accessor("name", { header: "Name", meta: { filterConfig } }),
-      ]),
+      materializeCubbyColumns(
+        createCubbyColumnCollection<Row>((add) =>
+          add(
+            helper.accessor("name", { header: "Name", meta: { filterConfig } }),
+          ),
+        ),
+      ),
     [filterConfig],
   );
   const table = useCubbyTable({

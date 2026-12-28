@@ -56,7 +56,7 @@ function getLedgerFields<TData extends RowData>(
       // evidence for the full result set's facet counts.
       const counts = new Map<unknown, number>();
       for (const row of table.getCoreRowModel().rows) {
-        const value = row.getValue<unknown>(column.id);
+        const value = row.getValue(column.id);
         for (const item of Array.isArray(value) ? value : [value]) {
           counts.set(item, (counts.get(item) ?? 0) + 1);
         }
