@@ -17,12 +17,14 @@ import {
   browserMediaReservation,
   browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
   entityExternalId,
   expense,
+  financialTransactionAllocation,
   product,
   productCatalogLookup,
   productCoverLookup,
@@ -939,5 +941,329 @@ describe("Sibling retailer captures and observed Products", () => {
         { urls: [], skus: ["SKU-SIBLING"] },
       ),
     ).toEqual([listed.id]);
+  });
+
+  it("promotes an Amazon Purchase to Whole Foods Market on a WFM delivery page and restores it cleanly on undo", async () => {
+    const s = await setup();
+    const orderId = "111-0000000-0000201";
+    const day = "2026-02-14";
+    const tx = await s.charge(24, day, "Synthetic marketplace");
+    const placeholder = await insert(s.db, "purchase", {
+      vendorId: s.amazon.id,
+      vendorAccountId: s.amazonAccount.id,
+      orderId,
+      date: day,
+      statedTotal: moneyToMinor(24),
+    });
+    await insert(s.db, "expense", {
+      purchaseId: placeholder.id,
+      name: "Synthetic marketplace",
+      cost: moneyToMinor(24),
+      date: day,
+      costType: "materials",
+      trade: "other",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+      bookingTransactionCode: tx.shortcode,
+    });
+    await getDb(s.db)
+      .insert(financialTransactionAllocation)
+      .values({
+        transactionId: tx.id,
+        purchaseId: placeholder.id,
+        amountMinor: moneyToMinor(24),
+      });
+
+    const clipped = await s.clipPage(
+      {
+        destination: "order",
+        orderId,
+        pageUrl: `https://www.amazon.com/uff/your-account/order-details?orderID=${orderId}`,
+        title: "Order Details",
+        compactText: `Whole Foods Market delivery\nOrder # ${orderId}\nSynthetic Apples $14.00\nSynthetic Oats $10.00\nTotal $24.00`,
+        evidenceDoc: {
+          blocks: [
+            { id: "b1", text: "Whole Foods Market delivery", groupId: "g0" },
+            { id: "b2", text: "Synthetic Apples 14.00", groupId: "g1" },
+            { id: "b3", text: "Synthetic Oats 10.00", groupId: "g2" },
+          ],
+          links: [],
+          images: [],
+        },
+      },
+      {
+        orderId,
+        orderedAt: day,
+        merchantName: null,
+        currency: "USD",
+        subtotal: 24,
+        total: 24,
+        lines: [
+          {
+            title: "Synthetic Apples",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 14,
+            sku: null,
+            sourceBlockIds: ["b2"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic Oats",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 10,
+            sku: null,
+            sourceBlockIds: ["b3"],
+            productLinkId: null,
+            imageId: null,
+          },
+        ],
+        charges: [],
+        payments: [
+          {
+            tender: "card",
+            label: "Card ending 0000",
+            amount: 24,
+            cardLastFour: "0000",
+          },
+        ],
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment",
+        confidence: "high",
+        warnings: [],
+      },
+    );
+    expect(clipped.status).toBe(200);
+    expect(clipped.body).toEqual(
+      expect.objectContaining({ stage: "itemized" }),
+    );
+    const booked = await s.purchasesOf(orderId);
+    expect(booked).toHaveLength(1);
+    expect(booked[0]).toMatchObject({
+      id: placeholder.id,
+      vendorId: s.grocery.id,
+      vendorAccountId: s.groceryAccount.id,
+    });
+
+    await s.undo(orderId);
+    const [restored] = await repositoryQueries(s.db)
+      .select({
+        vendorId: purchase.vendorId,
+        vendorAccountId: purchase.vendorAccountId,
+        orderId: purchase.orderId,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, placeholder.id));
+    expect(restored).toEqual({
+      vendorId: s.amazon.id,
+      vendorAccountId: s.amazonAccount.id,
+      orderId,
+    });
+  });
+
+  it("keeps an ordinary Amazon order shipped to Amazon Counter at Whole Foods Market under Amazon", async () => {
+    const s = await setup();
+    const orderId = "111-0000000-0000202";
+    const day = "2026-02-15";
+    await s.charge(18, day, "Synthetic marketplace");
+    const clipped = await s.clipPage(
+      {
+        destination: "order",
+        orderId,
+        pageUrl: `https://www.amazon.com/gp/css/order-history?orderID=${orderId}`,
+        title: "Your Orders",
+        compactText: `Order # ${orderId}\nShip to\nAmazon Counter at Whole Foods Market\nSynthetic Cable $18.00`,
+        evidenceDoc: {
+          blocks: [
+            {
+              id: "b1",
+              text: "Ship to Amazon Counter at Whole Foods Market",
+              groupId: "g0",
+            },
+            { id: "b2", text: "Synthetic Cable 18.00", groupId: "g1" },
+          ],
+          links: [],
+          images: [],
+        },
+      },
+      {
+        orderId,
+        orderedAt: day,
+        // Even if an extractor pre-populates "Whole Foods Market" from the pickup
+        // address text, unverified page evidence must strip it and keep Amazon.
+        merchantName: "Whole Foods Market",
+        currency: "USD",
+        subtotal: 18,
+        total: 18,
+        lines: [
+          {
+            title: "Synthetic Cable",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 18,
+            sku: null,
+            sourceBlockIds: ["b2"],
+            productLinkId: null,
+            imageId: null,
+          },
+        ],
+        charges: [],
+        payments: [
+          {
+            tender: "card",
+            label: "Card ending 0000",
+            amount: 18,
+            cardLastFour: "0000",
+          },
+        ],
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment",
+        confidence: "high",
+        warnings: [],
+      },
+    );
+    expect(clipped.status).toBe(200);
+    expect(clipped.body).toEqual(
+      expect.objectContaining({ stage: "itemized" }),
+    );
+    const booked = await s.purchasesOf(orderId);
+    expect(booked).toHaveLength(1);
+    expect(booked[0]).toMatchObject({
+      vendorId: s.amazon.id,
+      vendorAccountId: s.amazonAccount.id,
+    });
+  });
+
+  it("promotes an already-itemized Amazon Purchase when a later WFM detail page prints identical lines, and restores it on undo", async () => {
+    const s = await setup();
+    const orderId = "111-0000000-0000203";
+    const day = "2026-02-01";
+    const lines = [
+      { title: "Synthetic Spinach", quantity: 1, amount: 9 },
+      { title: "Synthetic Berries", quantity: 1, amount: 11 },
+    ];
+    // First clip on ordinary Amazon order URL books it under Amazon.
+    const first = await s.submit({
+      orderId,
+      grandTotal: 20,
+      lines,
+    });
+    expect(first.status).toBe(200);
+    const [bookedFirst] = await s.purchasesOf(orderId);
+    expect(bookedFirst).toMatchObject({
+      vendorId: s.amazon.id,
+      vendorAccountId: s.amazonAccount.id,
+    });
+
+    // Later detail page on /uff/your-account/order-details with identical lines
+    // proves Whole Foods Market and must NOT be swallowed by repeated/enrich fast path.
+    const second = await s.clipPage(
+      {
+        destination: "order",
+        orderId,
+        pageUrl: `https://www.amazon.com/uff/your-account/order-details?orderID=${orderId}`,
+        title: "Order Details",
+        compactText: `Whole Foods Market delivery\nOrder # ${orderId}\nSynthetic Spinach $9.00\nSynthetic Berries $11.00\nTotal $20.00`,
+        evidenceDoc: {
+          blocks: [
+            { id: "b1", text: "Whole Foods Market delivery", groupId: "g0" },
+            { id: "b2", text: "Synthetic Spinach 9.00", groupId: "g1" },
+            { id: "b3", text: "Synthetic Berries 11.00", groupId: "g2" },
+          ],
+          links: [],
+          images: [],
+        },
+      },
+      {
+        orderId,
+        orderedAt: day,
+        merchantName: "Whole Foods Market",
+        currency: "USD",
+        subtotal: 20,
+        total: 20,
+        lines: [
+          {
+            title: "Synthetic Spinach",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 9,
+            sku: null,
+            sourceBlockIds: ["b2"],
+            productLinkId: null,
+            imageId: null,
+          },
+          {
+            title: "Synthetic Berries",
+            quantity: 1,
+            unit: null,
+            unitPrice: null,
+            amount: 11,
+            sku: null,
+            sourceBlockIds: ["b3"],
+            productLinkId: null,
+            imageId: null,
+          },
+        ],
+        charges: [],
+        payments: [
+          {
+            tender: "card",
+            label: "Card ending 0000",
+            amount: 20,
+            cardLastFour: "0000",
+          },
+        ],
+        refunds: [],
+        tenderNotes: [],
+        tender: "single_payment",
+        confidence: "high",
+        warnings: [],
+      },
+    );
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(expect.objectContaining({ stage: "itemized" }));
+    const afterSecond = await s.purchasesOf(orderId);
+    expect(afterSecond).toHaveLength(1);
+    expect(afterSecond[0]).toMatchObject({
+      id: bookedFirst!.id,
+      vendorId: s.grocery.id,
+      vendorAccountId: s.groceryAccount.id,
+    });
+
+    const [bookedRow] = await repositoryQueries(s.db)
+      .select({ shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, bookedFirst!.id));
+    const purchaseShortcode = parseShortcodeFor(
+      "purchase",
+      bookedRow!.shortcode,
+    );
+    const writes = await readUndoableWrites(
+      s.db,
+      s.member.ledgerPartyId,
+      purchaseShortcode,
+    );
+    const latestWrite = writes.find(({ kind }) => kind === "itemize_purchase");
+    expect(latestWrite).toBeDefined();
+    await undoRepairWrite(s.db, ctx.actor, s.member.ledgerPartyId, {
+      purchaseShortcode,
+      receiptRef: latestWrite!.receiptRef,
+    });
+    const [restored] = await s.purchasesOf(orderId);
+    expect(restored).toMatchObject({
+      id: bookedFirst!.id,
+      vendorId: s.amazon.id,
+      vendorAccountId: s.amazonAccount.id,
+    });
+    expect(await s.linesOf(bookedFirst!.id)).toHaveLength(2);
   });
 });

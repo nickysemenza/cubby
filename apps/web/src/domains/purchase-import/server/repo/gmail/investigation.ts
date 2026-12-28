@@ -324,6 +324,7 @@ async function readCandidate(
   const reversalOrderKeys =
     reversal && !truncated && nextByteOffset === null
       ? extractMailKeys({
+          sender: from,
           subject,
           text: text ?? "",
           links: links.map(({ href }) => href),

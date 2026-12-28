@@ -2257,6 +2257,7 @@ async function assertRetainedCarrierShipment(
   const content = mailReadContent(mail.content, {});
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
   const keys = extractMailKeys({
+    sender: mail.sender,
     subject: mail.subject,
     text,
     links: content.links.map((link) => link.href),
@@ -4236,6 +4237,7 @@ async function convergeResolvedCancellation(
   if (!onlyTarget) return;
   const fullContent = readCompleteMail(mail.content);
   const keys = extractMailKeys({
+    sender: mail.sender,
     subject: mail.subject,
     text: fullContent.text,
     links: fullContent.links,

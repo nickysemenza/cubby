@@ -6,6 +6,10 @@ import { vendorEmailSenderPolicies } from "@cubby/schemas/vendor-import-fields";
 import { and, eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  isMoreSpecificSiblingVendor,
+  siblingRetailerDomains,
+} from "~/domains/purchase-money/server/policy/sibling-retailers";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   broadcastSender,
@@ -55,6 +59,30 @@ const namesOneSeller = (address: string): boolean =>
   (/\+[^@]+@/u.test(address) &&
     SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? ""));
 
+async function isLessSpecificSiblingSenderForVendor(
+  db: Db,
+  address: string,
+  vendorId: VendorId,
+): Promise<boolean> {
+  const domain = distinctSenderDomain(address);
+  if (!domain) return false;
+  const [row] = await unwrapDb(db)
+    .select({
+      website: vendor.website,
+      browserDomains: vendor.browserDomains,
+    })
+    .from(vendor)
+    .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+    .limit(1);
+  if (!row) return false;
+  const siblings = siblingRetailerDomains(row);
+  if (!siblings.includes(domain)) return false;
+  return isMoreSpecificSiblingVendor(row, {
+    website: `https://${domain}`,
+    browserDomains: [],
+  });
+}
+
 /** Accepted receipt evidence can add an address that names one seller. A member's
  * exclusion is never automatically reversed. */
 export async function learnAcceptedSender(
@@ -65,6 +93,8 @@ export async function learnAcceptedSender(
 ): Promise<boolean> {
   const address = senderAddress(sender);
   if (!address || !namesOneSeller(address)) return false;
+  if (await isLessSpecificSiblingSenderForVendor(db, address, vendorId))
+    return false;
   const [proof] = await readSenderAttributions(db, [address]);
   return proof ? learnFromProof(db, proof, vendorId, actor) : false;
 }
@@ -227,6 +257,8 @@ export async function learnAcceptedSenders(
     .select({
       id: vendor.id,
       code: vendor.shortcode,
+      website: vendor.website,
+      browserDomains: vendor.browserDomains,
       senderCount: sql<number>`cardinality(${vendor.orderEmailSenders})`,
     })
     .from(vendor)
@@ -236,6 +268,23 @@ export async function learnAcceptedSenders(
         sql`${vendor.shortcode} = ANY(${textArrayParam(candidates.map(({ code }) => code))})`,
       ),
     );
+  const vendorByCode = new Map(vendors.map((row) => [row.code, row]));
+  const eligibleCandidates = candidates.filter(({ proof, code }) => {
+    const row = vendorByCode.get(code);
+    if (!row) return false;
+    const domain = distinctSenderDomain(proof.sender);
+    if (
+      domain &&
+      siblingRetailerDomains(row).includes(domain) &&
+      isMoreSpecificSiblingVendor(row, {
+        website: `https://${domain}`,
+        browserDomains: [],
+      })
+    )
+      return false;
+    return true;
+  });
+  if (!eligibleCandidates.length) return [];
   const capacity = new Map(
     vendors.map(({ code, id, senderCount }) => [
       code,
@@ -243,7 +292,7 @@ export async function learnAcceptedSenders(
     ]),
   );
   // Allocate Vendor slots in proof order, then acquire address locks in order.
-  const eligible = candidates
+  const eligible = eligibleCandidates
     .flatMap(({ proof, code }) => {
       const seller = capacity.get(code);
       if (!seller || seller.remaining <= 0) return [];

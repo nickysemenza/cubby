@@ -42,6 +42,7 @@ import {
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import { TRACKING_LINK_LIFETIME_MS } from "~/domains/shipment/server/repo/tracking-portals";
 import { householdLocalDate } from "~/lib/household-date";
+import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb, withTransactionOn } from "~/server/db/helpers/core";
@@ -159,12 +160,60 @@ function trackingKeys(text: string, links: readonly string[]) {
   return [...found].map(([number, carrier]) => ({ carrier, number }));
 }
 
+const AMAZON_ORDER_DETAILS_RE = /\border\s+details:\s*(\d{3}-\d{7}-\d{7})\b/giu;
+const AMAZON_GROCERY_DETAIL_PATH_RE =
+  /^\/(?:uff\/your-account\/order-details|fopo\/order-details)(?:\/|$)/iu;
+
+function isAmazonOrWholeFoodsSender(
+  sender: string | null | undefined,
+): boolean {
+  const address = senderAddress(sender ?? null);
+  const domain = address ? distinctSenderDomain(address) : null;
+  return domain === "amazon.com" || domain === "wholefoodsmarket.com";
+}
+
+function amazonOrderDetailsIds(
+  text: string,
+  links: readonly string[],
+  isAmazonSender: boolean,
+): string[] {
+  const found = new Set<string>();
+  if (isAmazonSender) {
+    for (const match of text.matchAll(AMAZON_ORDER_DETAILS_RE)) {
+      if (match[1]) found.add(match[1]);
+    }
+  }
+  const visitUrl = (raw: string, depth: number) => {
+    if (depth > 2) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      // SILENT: ignore malformed link URLs in untrusted mail content.
+      return;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "amazon.com" && !host.endsWith(".amazon.com")) return;
+    if (AMAZON_GROCERY_DETAIL_PATH_RE.test(parsed.pathname)) {
+      const orderId =
+        parsed.searchParams.get("orderID") ??
+        parsed.searchParams.get("orderId");
+      if (orderId && /^\d{3}-\d{7}-\d{7}$/u.test(orderId)) found.add(orderId);
+    }
+    const wrapped = parsed.searchParams.get("U");
+    if (wrapped) visitUrl(wrapped, depth + 1);
+  };
+  for (const href of links) visitUrl(href, 0);
+  return [...found];
+}
+
 /**
  * The one extractor every caller shares. Order keys are the identifiers
  * `purchase_cues` reads (order, invoice, receipt, confirmation and similar
  * cues) minus anything recognised as carrier tracking.
  */
 export function extractMailKeys(input: {
+  sender?: string | null;
   subject: string | null;
   text: string;
   links: readonly string[];
@@ -173,10 +222,14 @@ export function extractMailKeys(input: {
   const tracking = trackingKeys(body, input.links);
   const numbers = new Set(tracking.map((key) => key.number));
   const { cues } = htmlWasm.purchase_cues(body);
+  const amazonIds = amazonOrderDetailsIds(
+    body,
+    input.links,
+    isAmazonOrWholeFoodsSender(input.sender),
+  );
   const orderKeys = [
     ...new Set(
-      cues
-        .filter((cue) => isMailIdentifier(cue.trim()))
+      [...cues.filter((cue) => isMailIdentifier(cue.trim())), ...amazonIds]
         .map(normalizeOrderKey)
         .filter(
           (key) =>
@@ -196,6 +249,25 @@ type KeyedMail = Pick<
   Partial<Pick<RetainedMail, "sender" | "receivedAt">>;
 
 /**
+ * Whether a cached empty `orderKeys` array on an Amazon or Whole Foods Market
+ * email should be refreshed once to pick up `Order Details:` / `/uff/` / `/fopo/`
+ * order numbers.
+ */
+export function needsAmazonOrderKeyRefresh(input: {
+  sender?: string | null;
+  subject?: string | null;
+  orderKeys: readonly string[] | null | undefined;
+  structuredSignals: EmailStructuredSignals | null | undefined;
+}): boolean {
+  if (!input.orderKeys || input.orderKeys.length > 0) return false;
+  if (input.structuredSignals?.amazonOrderKeyVersion === 1) return false;
+  const address = senderAddress(input.sender ?? null);
+  const domain = address ? distinctSenderDomain(address) : null;
+  if (domain === "amazon.com") return true;
+  return /\bwhole\s+foods\s+market\b/iu.test(input.subject ?? "");
+}
+
+/**
  * The keys and structured signals of one retained original, from the compact
  * text its read shows. Structured markup is read from the full HTML, and
  * tracking links from every compacted link, not only the read's bounded page.
@@ -212,6 +284,7 @@ export function retainedMailEvidence(
   // The read page drops long links, images and trailing text for display.
   // Only accept Narvar's parcel image format, never fetch remote images.
   const keys = extractMailKeys({
+    sender: mail.sender,
     subject: mail.subject,
     text,
     links: links.map((link) => link.href),
@@ -255,6 +328,7 @@ export function retainedMailEvidence(
     trackingKeys: [...found.values()],
     structuredSignals: {
       trackingIndexVersion: 2,
+      amazonOrderKeyVersion: 1,
       ...(images.length && images.length <= 50
         ? { resolvedTracking: images }
         : {}),
@@ -337,6 +411,15 @@ export async function refreshStaleMailKeysPage(
         ),
         or(
           sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
+          and(
+            sql`jsonb_typeof(${emailTable.orderKeys}) = 'array'`,
+            sql`jsonb_array_length(${emailTable.orderKeys}) = 0`,
+            sql`${emailTable.structuredSignals}->>'amazonOrderKeyVersion' IS DISTINCT FROM '1'`,
+            or(
+              sql`lower(coalesce(${emailTable.sender}, '')) LIKE '%amazon.com%'`,
+              sql`lower(coalesce(${emailTable.subject}, '')) LIKE '%whole foods market%'`,
+            ),
+          ),
           and(
             eq(emailTable.classification, "related"),
             or(
@@ -433,7 +516,14 @@ async function readMailEvidenceForMails(
   for (const mail of mails) {
     const row = stored.get(mail.id);
     const signals = emailStructuredSignals.safeParse(row?.structuredSignals);
+    const staleEmptyAmazonOrderDetails = needsAmazonOrderKeyRefresh({
+      sender: mail.sender ?? mail.content.headers?.from ?? null,
+      subject: mail.subject,
+      orderKeys: row?.orderKeys,
+      structuredSignals: signals.success ? signals.data : null,
+    });
     if (
+      !staleEmptyAmazonOrderDetails &&
       row?.orderKeys &&
       row.trackingKeys &&
       signals.success &&
