@@ -174,7 +174,8 @@ export const openRepairAsk = () => sql<boolean>`EXISTS (
   FROM ${purchase}
   LEFT JOIN ${expense} ON ${expense.id}::text = ${needsYouQuestion.metadata}->'repairAsk'->${"item"}->>'id'
     AND ${expense.purchaseId} = ${purchase.id} AND ${notDeleted("Expense")}
-  WHERE ${purchase.id} = ${needsYouQuestion.primaryEntityId}
+  WHERE (${needsYouQuestion.metadata} ? 'repairAsk')
+    AND ${purchase.id} = ${needsYouQuestion.primaryEntityId}
     AND ${notDeleted("Purchase")}
     AND ${memberOwnsPurchase({ ledgerPartyId: sql`${needsYouQuestion.memberPartyId}` })}
     AND CASE WHEN (${needsYouQuestion.metadata}->'repairAsk') ? ${"item"} THEN ${expense.id} IS NOT NULL

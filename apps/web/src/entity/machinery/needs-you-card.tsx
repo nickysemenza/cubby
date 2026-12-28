@@ -64,7 +64,9 @@ export function NeedsYouCard({
   const shown =
     item.clusterCount > 1 && showClusterReview
       ? inlineActions(item).slice(0, 2)
-      : item.kind === "duplicate_or_conflict" || !showClusterReview
+      : item.kind === "duplicate_or_conflict" ||
+          item.actions.some((action) => action.kind === "repair_choice") ||
+          !showClusterReview
         ? orderedActions(item)
         : orderedActions(item).slice(0, 3);
   const emphasized = (action: NeedsYouActionWire, index: number) =>

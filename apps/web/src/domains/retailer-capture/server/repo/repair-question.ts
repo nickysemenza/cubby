@@ -120,38 +120,37 @@ export async function askMember(
         eq(needsYouQuestion.status, "open"),
       ),
     );
-  // What another owner was asked cannot be answered by this one, and settled
-  // questions stay closed rather than being reopened.
-  const standsRows: {
+  // Dismiss rows owned by another member or legacy rows without `repairAsk`.
+  // Same-member rows (including settled siblings) stay in `markShared` so a
+  // listing seen on two items stays marked shared; settled same-slot rows are
+  // dismissed before upserting so undoing an order page cannot resurrect two.
+  const memberRows: {
     row: (typeof openRows)[number];
     ask: RepairAsk;
   }[] = [];
   for (const row of openRows) {
-    if (row.memberPartyId !== memberPartyId || !row.stillOpen) {
-      if (row.memberPartyId !== memberPartyId)
-        await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+    const existingAsk = readRepairAsk(row.metadata);
+    if (row.memberPartyId !== memberPartyId || !existingAsk) {
+      await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
       continue;
     }
-    const existingAsk = readRepairAsk(row.metadata);
-    if (existingAsk) standsRows.push({ row, ask: existingAsk });
+    memberRows.push({ row, ask: existingAsk });
   }
-  const existing = standsRows.find(({ ask: one }) => one.slot === ask.slot);
+  const sameSlot = memberRows.filter(({ ask: one }) => one.slot === ask.slot);
+  const existing = sameSlot.find(({ row }) => row.stillOpen);
+  const staleSameSlot = sameSlot.filter(({ row }) => !row.stillOpen);
   if (held && !existing) return false;
-  if (held && existing) {
-    await dismissNeedsYouByDedupeKey(tx, existing.row.dedupeKey);
-    return false;
-  }
-  // This Run did ask, also when the question already says so.
-  await recordRepairAsk(tx, ask);
+  if (!held) await recordRepairAsk(tx, ask);
   // Only the Run and its page differ, and an answer works from either.
   if (
+    !held &&
     existing &&
     existing.ask.shown === ask.shown &&
     (await isAnswerable(tx, existing.ask))
   )
     return true;
-  const siblings = standsRows.filter(({ ask: one }) => one.slot !== ask.slot);
-  const incoming: RepairAsk = existing?.ask.shared
+  const siblings = memberRows.filter(({ ask: one }) => one.slot !== ask.slot);
+  const incoming: RepairAsk = sameSlot.some(({ ask: one }) => one.shared)
     ? { ...ask, shared: true }
     : ask;
   const all = markShared([...siblings.map(({ ask: one }) => one), incoming]);
@@ -167,6 +166,12 @@ export async function askMember(
         })
         .where(eq(needsYouQuestion.id, row.id));
     }
+  }
+  for (const { row } of staleSameSlot)
+    await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+  if (held) {
+    if (existing) await dismissNeedsYouByDedupeKey(tx, existing.row.dedupeKey);
+    return false;
   }
   const nextAsk = bySlot.get(ask.slot)!;
   await upsertNeedsYouQuestion(tx, {

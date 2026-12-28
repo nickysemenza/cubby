@@ -173,7 +173,7 @@ export const needsYouQuestion = pgTable(
  * What a repair Run asks a purchase's member. It is that member's alone and
  * closes by itself, so only the Needs you reads, which check both, show it.
  */
-export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsk', false)`;
+export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsk' OR ${needsYouQuestion.metadata} ? 'repairAsks', false)`;
 
 /** Repair asks stay private to their member and require a live resolution check. */
 export const openQuestionForMember = (

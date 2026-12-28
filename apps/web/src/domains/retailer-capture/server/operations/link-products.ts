@@ -366,7 +366,19 @@ async function linkLine(
   const saved = await openLine(tx, target.id, line);
   const others = saved.others.map(({ name }) => name);
   // The line keeps its cut name, by which the order's next mail finds it.
-  const item = { ...saved, name: uncutTitle(cited.page, saved.name, others) };
+  // Keep same-title doubt active even after the twin item is linked, so
+  // answering the first twin does not invalidate the sibling's question digest.
+  const item = {
+    ...saved,
+    name: uncutTitle(cited.page, saved.name, others),
+    doubt:
+      saved.doubt ??
+      (saved.others.some(
+        (other) => foldTitle(other.name) === foldTitle(saved.name),
+      )
+        ? "Another item on this purchase has the same title."
+        : null),
+  };
   const evidence = orderItemEvidence(
     cited.page,
     cited.pages,
@@ -724,7 +736,10 @@ export async function openLine(
     );
   const doubt = row.takenBack
     ? "A link for this item was undone or declined before."
-    : others.some((other) => foldTitle(other.name) === foldTitle(row.name))
+    : others.some(
+          (other) =>
+            !other.productId && foldTitle(other.name) === foldTitle(row.name),
+        )
       ? "Another item on this purchase has the same title."
       : null;
   return { ...row, others, doubt };
