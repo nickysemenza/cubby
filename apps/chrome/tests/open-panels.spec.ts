@@ -1,7 +1,7 @@
 import { connect, launch } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test, type Page } from "@playwright/test";
-import { compactPageBundle } from "../src/compact-bundle.ts";
+import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
 import { openPanels } from "../src/open-panels.ts";
 
 const PAGE = "https://fixture.test/orders/1";
@@ -153,12 +153,99 @@ test("Pi reads what a page draws outside its plain text", async ({ page }) => {
   expect(saved.compactText).not.toMatch(/Oak Spoon|\$24\.99|Tea Towel/u);
 });
 
+test("tabs show their words together and a long list loads in parts", async ({
+  page,
+}) => {
+  await show(
+    page,
+    `<style>.off{display:none}</style><script>var pressed=[],more=0</script><main><h1>Order SYN-1</h1>
+      <div role="tablist"><button role="tab" aria-selected="true" aria-controls="a">Overview</button>
+      <button role="tab" aria-selected="false" aria-controls="b" onclick="pressed.push('tab')">Items (1)</button>
+      <button role="tab" aria-selected="false" aria-controls="c">Returns</button></div>
+      <div role="tabpanel" id="a">Total $32.00</div>
+      <div role="tabpanel" id="b" class="off" aria-hidden="true">Glass Kettle $32.00</div>
+      <div role="tabpanel" id="c" hidden>Start a return</div>
+      <ul><li>First order</li></ul>
+      ${button("Load older orders", "", "if(++more<3)document.querySelector('ul').insertAdjacentHTML('beforeend','<li>Older order '+more+'</li>')")}</main>`,
+  );
+  const rounds = [];
+  for (let round = 0; round < 5; round++)
+    rounds.push((await page.evaluate(openPanels, PAGE)).opened);
+  expect(rounds).toEqual([
+    ["Items (1)", "Load older orders"],
+    ["Load older orders"],
+    ["Load older orders"],
+    [],
+    [],
+  ]);
+  expect(await page.evaluate("pressed")).not.toContain("tab");
+  const { compactText } = await read(page, "investigation");
+  expect(compactText).toContain("Total $32.00");
+  expect(compactText).toContain("Glass Kettle $32.00");
+  expect(compactText).toContain("Older order 2");
+  expect(compactText).not.toContain("Start a return");
+});
+
+test("a same-site frame keeps its links, from its own address", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/frames/receipt", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<p><a href="../p/lamp">Desk Lamp</a> $40.00</p>',
+    }),
+  );
+  await page.route(PAGE, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe></main>',
+    }),
+  );
+  await page.goto(PAGE);
+  await expect(
+    page.frameLocator("iframe").getByText("Desk Lamp"),
+  ).toBeVisible();
+  const seen = await read(page, "investigation");
+  expect(seen.compactText).toContain("Desk Lamp $40.00");
+  expect(seen.links).toEqual([
+    { href: "https://fixture.test/p/lamp", text: "Desk Lamp" },
+  ]);
+});
+
+test("a finished page with few words does not use up the wait", async ({
+  page,
+}) => {
+  const wait = async (body: string) => {
+    await show(page, body);
+    const started = Date.now();
+    const result = await page.evaluate(waitForStableDom, {
+      quietMs: 100,
+      maxWaitMs: 4_000,
+      stillMs: 1_000,
+    });
+    return { ready: result.ready, ms: Date.now() - started };
+  };
+  const thin = await wait("<main><h1>Not found</h1></main>");
+  expect(thin.ready).toBe(false);
+  expect(thin.ms).toBeGreaterThanOrEqual(1_000);
+  expect(thin.ms).toBeLessThan(2_500);
+  expect(
+    (await wait("<main><h1>Order</h1><p>Loading…</p></main>")).ms,
+  ).toBeGreaterThanOrEqual(4_000);
+  const parts = await wait(
+    `<main><h1>Order</h1><div id="card"></div></main><script>document.getElementById("card").attachShadow({mode:"open"}).innerHTML='<p>${"Glass Kettle $32.00 ".repeat(8)}</p>'</script>`,
+  );
+  expect(parts.ready).toBe(true);
+  expect(parts.ms).toBeLessThan(1_000);
+});
+
 test("a product's own address survives the query parts a store adds", async ({
   page,
 }) => {
   const links = [
     "/gp/product/B0KETTLE?ref_=x&brandId=QUJD&fpw=alm",
     "/p/mug?color=blue",
+    "/p/mug?color=green&size=m",
     "/p/cup?shade=1",
     "/p/cup?shade=2",
     "/p/bowl?token=abcdef",
@@ -170,6 +257,8 @@ test("a product's own address survives the query parts a store adds", async ({
   );
   expect((await read(page, "investigation")).links).toEqual([
     { href: "https://fixture.test/gp/product/B0KETTLE", text: "Thing 0" },
+    { href: "https://fixture.test/p/mug?color=blue", text: "Thing 1" },
+    { href: "https://fixture.test/p/mug?color=green&size=m", text: "Thing 2" },
   ]);
 });
 

@@ -313,6 +313,7 @@ export function compactPageBundle(
           "variant",
           "id",
           "v",
+          ...(investigation ? ["color", "colour", "size", "style"] : []),
         ]);
         if (
           limits.orderLinkDomain &&
@@ -882,6 +883,12 @@ export function compactPageBundle(
     return text;
   };
 
+  /** A frame's relative links start from its own address. */
+  const printedHref = (anchor: HTMLAnchorElement) =>
+    anchor.ownerDocument === document
+      ? anchor.getAttribute("href")
+      : anchor.href;
+
   const focusedHeading = () => {
     // Move the same bounded, filtered walk to a visible heading. Treat the
     // hint literally. Ambiguous or missing headings keep the original view.
@@ -1413,12 +1420,10 @@ export function compactPageBundle(
         !EVIDENCE_ACTION_SEGMENT.test(path!)
       );
     };
-    const anchors = all<HTMLAnchorElement>("a[href]").filter(
-      (anchor) => anchor.ownerDocument === document,
-    );
+    const anchors = all<HTMLAnchorElement>("a[href]");
     const queries = new Map<string, Set<string | undefined>>();
     for (const anchor of anchors) {
-      const raw = anchor.getAttribute("href");
+      const raw = printedHref(anchor);
       const href = safeUrl(raw);
       if (!raw || !href) continue;
       const signatures = queries.get(href) ?? new Set();
@@ -1463,7 +1468,7 @@ export function compactPageBundle(
         LINK_ACTION.test(anchor.title)
       )
         return null;
-      const rawHref = anchor.getAttribute("href");
+      const rawHref = printedHref(anchor);
       const href = safeUrl(rawHref);
       if (!href || href.length > 2000) return null;
       const parsed = new URL(href);
@@ -1485,7 +1490,7 @@ export function compactPageBundle(
       if (!path) return null;
       // An address names an icon, unless a link to it has a name of its own.
       const named = (link: HTMLAnchorElement) =>
-        losslessUrl(link.getAttribute("href")) === href &&
+        losslessUrl(printedHref(link)) === href &&
         visible(link) &&
         (clean(link.ariaLabel) || photoName(link) || visibleRowText(link));
       let printed = visibleRowText(anchor);
@@ -1515,8 +1520,9 @@ export function compactPageBundle(
       if (
         sectionStart &&
         !(
+          anchor.ownerDocument === document &&
           sectionStart.compareDocumentPosition(anchor) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+            Node.DOCUMENT_POSITION_FOLLOWING
         )
       )
         continue;
@@ -3658,6 +3664,9 @@ export function compactPageBundle(
         if (label) text = text.replace(label, " ");
       }
     }
+    // Web components keep their words out of the page's plain text.
+    if (investigation && flow.some((node) => node.getRootNode() !== document))
+      text += " " + compactText;
     const primaryChars = clean(text).length;
     const linkCount = primaryRoot?.querySelectorAll("a[href]").length ?? 0;
     const pending = '[aria-busy="true"], [role="progressbar"]';
@@ -3765,6 +3774,8 @@ export function waitForStableDom(options: {
   maxWaitMs: number;
   /** When true, wait for at least one meaningful DOM mutation before starting the quiet timer. */
   waitForMutation?: boolean;
+  /** Take a finished page as it is once nothing has changed for this long. */
+  stillMs?: number;
   /** Compact DOM signature observed during the previous `compactPageBundle` read. */
   previousSignature?: string | undefined;
 }): Promise<{
@@ -3813,6 +3824,16 @@ export function waitForStableDom(options: {
           if (label) text = text.replace(label, " ");
         }
       }
+      // Web components keep their words out of the page's plain text.
+      if (text.length < 600)
+        for (let roots: ParentNode[] = root ? [root] : []; roots.length;) {
+          roots = roots
+            .flatMap((one) => [...one.querySelectorAll("*")])
+            .flatMap(({ shadowRoot }) => shadowRoot ?? []);
+          for (const one of roots)
+            for (const child of (one as ShadowRoot).children)
+              if (!child.matches("style,script")) text += renderedText(child);
+        }
       const primaryChars = text.replace(/\s+/gu, " ").trim().length;
       const hasLd = Boolean(
         document.querySelector('script[type="application/ld+json"]'),
@@ -3872,6 +3893,7 @@ export function waitForStableDom(options: {
         primaryChars,
         ready,
         busy,
+        loading: busy || looksLikeLoading,
         text,
         assets,
         links: navigation.length ? JSON.stringify(navigation) : null,
@@ -3942,9 +3964,10 @@ export function waitForStableDom(options: {
       if (
         reason === "quiet" &&
         samePage &&
-        (!ready || (waitForMutation && !mutated))
+        (!ready || (waitForMutation && !mutated)) &&
+        !isStill(stats.loading)
       )
-        return;
+        return stillAfter();
       done = true;
       clock.cubbyTick = undefined;
       if (quietTimer !== null) clearTimeout(quietTimer);
@@ -3958,6 +3981,24 @@ export function waitForStableDom(options: {
         ready,
         primaryChars,
       });
+    };
+
+    let changedAt = performance.now();
+    const isStill = (loading: boolean) =>
+      options.stillMs !== undefined &&
+      !loading &&
+      document.readyState === "complete" &&
+      performance.now() - changedAt >= options.stillMs;
+    const stillAfter = () => {
+      if (options.stillMs === undefined) return;
+      quietAt = Math.max(
+        performance.now() + quietMs,
+        changedAt + options.stillMs,
+      );
+      quietTimer = setTimeout(
+        () => finish("quiet"),
+        quietAt - performance.now(),
+      );
     };
 
     const bumpQuiet = (): void => {
@@ -3974,7 +4015,11 @@ export function waitForStableDom(options: {
         )
       )
         busyTouched = true;
-      if (quietTimer === null) bumpQuiet();
+      changedAt = performance.now();
+      if (quietTimer === null || quietAt > changedAt + quietMs) {
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        bumpQuiet();
+      }
     });
 
     const target = document.body ?? document.documentElement;
@@ -3997,5 +4042,6 @@ export function waitForStableDom(options: {
       (!waitForMutation || options.previousSignature !== undefined)
     )
       bumpQuiet();
+    else stillAfter();
   });
 }

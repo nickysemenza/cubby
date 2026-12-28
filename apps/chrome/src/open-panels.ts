@@ -1,6 +1,6 @@
 /**
  * Opens the closed parts of a page that can hold what an order bought: its
- * folded packages, "Show 3 more items" and receipt breakdowns.
+ * folded packages, "Show 3 more items", unselected tabs and receipt breakdowns.
  *
  * Only for a tab that Cubby opened and nobody is looking at. It never touches
  * a form, a menu, a dialog or the site's own header and footer, and it presses
@@ -22,7 +22,7 @@ export function openPanels(expectedUrl: string) {
   // A button with no stated panel must say that it shows the rest of a list.
   // A bare "View all" often leaves the page.
   const SHOWS_REST =
-    /^(?:show|view|see|load|display)\s+(?:more|the\s+rest|(?:all\s+)?\d+|all\s+(?:items|products|packages|details))\b/iu;
+    /^(?:show|view|see|load|display)\s+(?:more|older|earlier|previous|the\s+rest|(?:all\s+)?\d+|all\s+(?:items|products|packages|details))\b/iu;
   const words = (value: string | null | undefined) =>
     (value ?? "").replace(/\s+/gu, " ").trim();
   const record = (name?: string) =>
@@ -64,9 +64,38 @@ export function openPanels(expectedUrl: string) {
     details.open = true;
     record(details.querySelector("summary")?.innerText);
   }
-  const size = () => document.body.innerText.length;
-  for (const button of find<HTMLElement>("button,[role=button]")) {
+  // A tab hides what another one shows. Uncover its words without a press.
+  for (const tab of find("[role=tab]:not([aria-selected=true])")) {
     if (outcome.opened.length >= LIMIT) break;
+    const name = words((tab as HTMLElement).innerText);
+    const root = tab.getRootNode() as Document | ShadowRoot;
+    const panel =
+      root.getElementById(tab.getAttribute("aria-controls") ?? "") ??
+      (tab.id &&
+        root.querySelector(
+          `[role=tabpanel][aria-labelledby="${CSS.escape(tab.id)}"]`,
+        ));
+    if (
+      !(panel instanceof HTMLElement) ||
+      seen(panel) ||
+      !words(panel.textContent) ||
+      ACTION.test(name) ||
+      !seen(tab) ||
+      !inside(tab)
+    )
+      continue;
+    for (const hidden of ["hidden", "inert", "aria-hidden"])
+      panel.removeAttribute(hidden);
+    panel.style.setProperty("display", "block", "important");
+    panel.style.setProperty("visibility", "visible", "important");
+    if (inside(panel) && seen(panel)) record(name);
+  }
+  // Capture's own world remembers what it pressed, so nothing closes again.
+  const memory = globalThis as { cubbyPressed?: WeakMap<Element, number> };
+  const pressed = (memory.cubbyPressed ??= new WeakMap());
+  const size = () => document.body.innerText.length;
+  /** The button's words when pressing it only shows more of this page. */
+  const showsMore = (button: HTMLElement) => {
     const label = words(button.innerText);
     const name = words(`${label} ${button.ariaLabel ?? ""} ${button.title}`);
     const popup = button.getAttribute("aria-haspopup") ?? "false";
@@ -84,24 +113,38 @@ export function openPanels(expectedUrl: string) {
       !seen(button) ||
       !inside(button)
     )
-      continue;
-    const closed = button.getAttribute("aria-expanded") === "false";
+      return null;
     const id = button.getAttribute("aria-controls");
     const panel = id
       ? (button.getRootNode() as Document | ShadowRoot).getElementById(id)
       : null;
     if (panel && (!inside(panel) || panel.querySelector("form,input,select")))
-      continue;
+      return null;
+    const rest = SHOWS_REST.test(label);
+    // Only a list that grew can load its next part.
+    if (
+      pressed.has(button) &&
+      (button.hasAttribute("aria-expanded") ||
+        !rest ||
+        size() <= pressed.get(button)!)
+    )
+      return null;
     const holdsItems =
       !!panel?.querySelector("img") || MONEY.test(panel?.textContent ?? "");
-    if (
-      !(closed && (holdsItems || SHOWS.test(name) || besidePrice(button))) &&
-      !SHOWS_REST.test(label)
-    )
-      continue;
+    const closed = button.getAttribute("aria-expanded") === "false";
+    return rest ||
+      (closed && (holdsItems || SHOWS.test(name) || besidePrice(button)))
+      ? label || name
+      : null;
+  };
+  for (const button of find<HTMLElement>("button,[role=button]")) {
+    if (outcome.opened.length >= LIMIT) break;
+    const name = showsMore(button);
+    if (!name) continue;
     const before = size();
+    pressed.set(button, before);
     button.click();
-    record(label || name);
+    record(name);
     if (location.href !== expectedUrl) break;
     outcome.waiting ||= size() <= before;
   }

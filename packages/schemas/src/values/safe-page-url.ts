@@ -17,6 +17,10 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "sku",
   "v",
   "variant",
+  "color",
+  "colour",
+  "size",
+  "style",
   "region_country",
 ]);
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;

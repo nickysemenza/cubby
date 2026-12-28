@@ -1014,6 +1014,7 @@ async function openGuardedBackgroundTab(options: {
       {
         quietMs: 350,
         maxWaitMs: options.maxWaitMs ?? 8_500,
+        ...(options.command && { stillMs: 3_000 }),
         navigationOnly:
           options.homepageDiscovery === true &&
           requestedIsRoot &&
@@ -1097,6 +1098,7 @@ async function readReadyBundle(
       {
         quietMs: 350,
         maxWaitMs,
+        stillMs: 1_500,
         waitForMutation: true,
         previousSignature: bundle.domSignature,
       },
@@ -1107,7 +1109,7 @@ async function readReadyBundle(
     const next = await read();
     if (!next) break;
     bundle = next;
-    if (wait.ready) break;
+    if (wait.ready || !wait.mutated) break;
   }
   return bundle;
 }
@@ -1674,24 +1676,30 @@ async function executeClaimedAgentCommand(
  * them. Null when a button led to another page.
  */
 async function showPanels(tabId: number, documentId: string, url: string) {
-  const [panels] = await chrome.scripting
-    .executeScript({
-      target: { tabId, documentIds: [documentId] },
-      func: openPanels,
-      args: [url],
-    })
-    .catch(() => []);
-  if (!panels?.result?.opened.length) return [];
-  await waitForTabDom(
-    tabId,
-    {
-      quietMs: 350,
-      maxWaitMs: 2_500,
-      waitForMutation: panels.result.waiting,
-    },
-    documentId,
-    true,
-  );
+  const opened: string[] = [];
+  // A panel can hold another, and a long list can load in parts.
+  for (let round = 0; round < 4; round++) {
+    const [panels] = await chrome.scripting
+      .executeScript({
+        target: { tabId, documentIds: [documentId] },
+        func: openPanels,
+        args: [url],
+      })
+      .catch(() => []);
+    if (!panels?.result?.opened.length) break;
+    opened.push(...panels.result.opened);
+    await waitForTabDom(
+      tabId,
+      {
+        quietMs: 350,
+        maxWaitMs: 2_500,
+        waitForMutation: panels.result.waiting,
+      },
+      documentId,
+      true,
+    );
+  }
+  if (!opened.length) return opened;
   const [now] = await chrome.scripting
     .executeScript({
       target: { tabId, documentIds: [documentId] },
@@ -1699,7 +1707,7 @@ async function showPanels(tabId: number, documentId: string, url: string) {
     })
     .catch(() => []);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  return now?.result === url && !tab?.pendingUrl ? panels.result.opened : null;
+  return now?.result === url && !tab?.pendingUrl ? opened.slice(0, 40) : null;
 }
 
 // Resolve only declared image candidates in the worker under the same
