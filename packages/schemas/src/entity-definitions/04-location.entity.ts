@@ -251,6 +251,7 @@ const { definition, readSchemas } = defineEntityModel(
           title: "Inventory",
           relation: "inventory",
           weight: "answer",
+          whenEmpty: "create:inventory",
           filter: { descriptor: "locationId" },
           columns: [
             "amount",
@@ -267,6 +268,7 @@ const { definition, readSchemas } = defineEntityModel(
           title: "Child locations",
           relation: "children",
           weight: "answer",
+          whenEmpty: "create:location",
           createLabel: "Add child location",
           filter: { descriptor: "parent" },
           empty: "No child locations yet.",
@@ -297,6 +299,7 @@ const { definition, readSchemas } = defineEntityModel(
           title: "Garden log",
           relation: "garden-entries",
           filter: { descriptor: "locationId" },
+          columns: ["kind", "observedOn", "notes", "harvestAmount"],
           sort: { field: "observedOn", direction: "desc" },
         },
         {

@@ -186,6 +186,13 @@ export function guideWindowsFor(key: GardenGuideKey | null): GuideWindows {
 const monthsText = (months: number[] | null): string | null =>
   months ? formatMonths(months) : null;
 
+const START_LABELS = {
+  direct: "Direct sow",
+  tray: "Start in tray",
+  indoor: "Start indoors",
+  bought: "Buy starts",
+} as const;
+
 /**
  * One clause per declared start route, read against this month: seed routes
  * (`direct`, `tray`, `indoor`) against the sow window, `bought` against the
@@ -198,20 +205,25 @@ export function plantRoutesFor(
 ): string | null {
   if (key === null) return null;
   const { sow, transplant } = guideBandMonthsFor(key);
+  const windowLabel = (months: number[] | null) =>
+    months === null
+      ? "no guide window"
+      : months.includes(month)
+        ? "now"
+        : formatMonths(months);
   const clause = (label: string, months: number[] | null) =>
     months === null
       ? `${label} (no guide window)`
-      : months.includes(month)
-        ? `${label} now`
-        : `${label} ${formatMonths(months)}`;
+      : `${label} ${windowLabel(months)}`;
   return gardenPractice[key].starts
     .map((start) => {
+      const heading = START_LABELS[start];
       if (start === "bought")
-        return `bought: ${clause("plant out", transplant)}`;
+        return `${heading}: ${clause("plant out", transplant)}`;
+      if (start === "direct") return `${heading}: ${windowLabel(sow)}`;
       const sowing = clause("sow", sow);
-      if (start === "direct" || transplant === null)
-        return `${start}: ${sowing}`;
-      return `${start}: ${sowing}, plant out ${monthsText(transplant)}`;
+      if (transplant === null) return `${heading}: ${sowing}`;
+      return `${heading}: ${sowing}, plant out ${monthsText(transplant)}`;
     })
     .join(" · ");
 }

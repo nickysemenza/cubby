@@ -235,6 +235,7 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Plantings",
         relation: "plantings",
         weight: "answer",
+        whenEmpty: "create:planting",
         filter: { descriptor: "plantId" },
       },
       {
@@ -297,9 +298,10 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "gardenGuideKey",
+        label: "Guide",
         searchKeyword: true,
         column: true,
-        kind: "text",
+        kind: "enum",
         nullable: true,
         control: {
           kind: "select",

@@ -71,6 +71,7 @@ export const { definition, readSchemas } = defineEntityModel({
         title: "Journal",
         relation: "entries",
         weight: "answer",
+        whenEmpty: "create:gardenEntry",
         createLabel: "Log entry",
         filter: { descriptor: "journalPlantingId" },
         prefill: { field: "plantingIds" },
