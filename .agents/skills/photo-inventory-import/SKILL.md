@@ -65,8 +65,11 @@ so a later order line can match exactly. See
 
 Expect ordinary phone uploads in no particular order. Group images into one physical item from description, OCR text and visible
 features, with capture order and adjacency as hints. Front, back, then labels is a helpful
-sequence, never a requirement. Every close-up of a size tag, care label, box, or
-other identifying label is `purpose: "label"`, never `item`.
+sequence, never a requirement. Set each photo's `purpose` deliberately:
+
+- `purpose: "item"`: the item itself, including retail packaging that is how the product is normally seen (such as a food box, a bottle, or a sealed kit).
+- `purpose: "packaging"`: protective or storage packaging that hides the item — a closed dust bag, garment bag, closed shoebox, or shipping box. Packaging photos stay in the gallery and serve as the cover only when no `item` photo exists.
+- `purpose: "label"`: every close-up of a size tag, care label, barcode sticker, or other identifying label — never `item` or `packaging`.
 
 Attach a label to a garment only when the photos support that pairing. Do not
 guess or skip a label-only or ambiguous photo: propose it as its own group
@@ -110,7 +113,7 @@ writes require `review` with `observedName`, `stockIntent` and null
 confirmation and settles its group in one transaction.
 
 Each group: `product` is `{ kind: "existing", existingId }` or
-`{ kind: "create", create: {...} }`; `images` (`purpose: "item" | "label"`) and
+`{ kind: "create", create: {...} }`; `images` (`purpose: "item" | "packaging" | "label"`) and
 `skip` (with reason) partition every image in the run exactly once. When a
 `create` group proves one live Product (and no photo-lineage veto excludes it),
 the server pre-binds it to `existing`, saves the draft in

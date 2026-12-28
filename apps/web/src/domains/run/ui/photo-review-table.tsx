@@ -1,4 +1,5 @@
 import { type LocationShortcode } from "@cubby/schemas/identifiers";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
 import {
   functionalUpdate,
@@ -177,10 +178,20 @@ const grouping: readonly LocalGroupOption<ReviewRow>[] = [
 const getRowId = (row: ReviewRow) => row.id;
 const canSelect = (row: ReviewRow) => row.proposal.state === "proposed";
 const helper = createCubbyColumnHelper<ReviewRow>();
+const PHOTO_PURPOSE_RANK: Record<ProductImagePurpose, number> = {
+  item: 0,
+  packaging: 1,
+  label: 2,
+};
 const photosOf = (proposal: PhotoGroupProposal, images: ImagesById) =>
-  [...proposal.images, ...proposal.skip].flatMap((photo) =>
-    photoTile(images.get(photo.id)),
-  );
+  [
+    ...proposal.images
+      .slice()
+      .sort(
+        (a, b) => PHOTO_PURPOSE_RANK[a.purpose] - PHOTO_PURPOSE_RANK[b.purpose],
+      ),
+    ...proposal.skip,
+  ].flatMap((photo) => photoTile(images.get(photo.id)));
 const photoDensity = { density: "photos" } as const;
 
 function BrandName({ proposal }: { proposal: PhotoGroupProposal }) {

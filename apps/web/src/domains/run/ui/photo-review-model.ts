@@ -1,4 +1,5 @@
 import type { ImageProcessingJobState } from "@cubby/schemas/image-processing";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type {
   PhotoExtraViewMerge,
   PhotoGroupProposal,
@@ -355,7 +356,7 @@ export function moveImage(
   proposals: readonly PhotoGroupProposal[],
   imageId: ImageId,
   toGroupKey: string | null,
-  options?: { purpose?: "item" | "label" },
+  options?: { purpose?: ProductImagePurpose },
 ): ProposalEdit {
   const source = proposals.find(
     (proposal) =>
@@ -595,7 +596,7 @@ export type RegroupAction =
       imageId: ImageId;
       fromGroupKey: string | null;
       toGroupKey: string;
-      purpose?: "item" | "label";
+      purpose?: ProductImagePurpose;
     }
   | {
       kind: "split";
@@ -649,14 +650,21 @@ const FIELD_LABELS: Record<PhotoApparelFieldKey | "model", string> = {
 };
 
 function photoRosterLabel(
-  images: readonly { purpose: "item" | "label" }[],
+  images: readonly { purpose: ProductImagePurpose }[],
   skipCount: number,
 ): string {
   const items = images.filter((image) => image.purpose === "item").length;
+  const packaging = images.filter(
+    (image) => image.purpose === "packaging",
+  ).length;
   const labels = images.filter((image) => image.purpose === "label").length;
   const parts: string[] = [];
   if (items)
     parts.push(`${items} ${items === 1 ? "item photo" : "item photos"}`);
+  if (packaging)
+    parts.push(
+      `${packaging} ${packaging === 1 ? "packaging photo" : "packaging photos"}`,
+    );
   if (labels) parts.push(`${labels} ${labels === 1 ? "label" : "labels"}`);
   if (skipCount) parts.push(`${skipCount} skipped`);
   return parts.length ? parts.join(" + ") : "0 photos";
@@ -750,7 +758,7 @@ function mergeSourceStockSummary(
 
 /** What the server stages for a new group once it applies the run's defaults. */
 function newGroupStockSummary(
-  purpose: "item" | "label",
+  purpose: ProductImagePurpose,
   defaults: PhotoRunDefaults | null,
 ): string {
   if (purpose === "label" || defaults?.stockIntent !== "receive")
@@ -763,10 +771,11 @@ function newGroupStockSummary(
 const NO_MERGE_BLOCKS = { extra_views: null, additional_copies: null };
 
 function firstPhotoId(
-  images: readonly { id: ImageId; purpose: "item" | "label" }[],
+  images: readonly { id: ImageId; purpose: ProductImagePurpose }[],
 ): ImageId | null {
   return (
     images.find((entry) => entry.purpose === "item")?.id ??
+    images.find((entry) => entry.purpose === "packaging")?.id ??
     images[0]?.id ??
     null
   );

@@ -81,6 +81,10 @@ import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode
 
 import { withRecordEmoji } from "./entity-emoji";
 
+const packagingPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.packaging,
+);
 const imageEntity = sqlEnumConstant(entitySchema, entitySchema.enum.image);
 const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
@@ -290,6 +294,7 @@ const displayCandidateColumns = (alias: string): SQL =>
         `group${index}Id`,
       ]),
       "subjectMatchRank",
+      "purposeRank",
       "sortOrder",
       "createdAt",
       "imageId",
@@ -327,6 +332,12 @@ const displayAttachmentCondition = (target: Entity, alias: string): SQL => {
     ? sql`TRUE`
     : sql`${aliasColumn(alias, "purpose")} <> ${sqlEnumConstant(productImagePurpose, purpose)}`;
 };
+
+/** Packaging photos stay in the gallery but sort after every item photo. */
+const displayAttachmentPurposeRank = (target: Entity, alias: string): SQL =>
+  target === "product"
+    ? sql`CASE WHEN ${aliasColumn(alias, "purpose")} = ${packagingPurpose} THEN 1 ELSE 0 END`
+    : sql`0::integer`;
 
 /** Human-readable label, domain date, and short caption projected from the terminal image owner. */
 const ownerMetadataSql = (
@@ -434,6 +445,7 @@ const directStorageBranch = (
         SELECT i.key, i.shortcode, 0 AS priority,
                ${displayGroupColumns([])},
                0::integer AS "subjectMatchRank",
+               ${displayAttachmentPurposeRank(entity, attachmentHop?.alias ?? "")} AS "purposeRank",
                ${sortOrder} AS "sortOrder", ${createdAt} AS "createdAt", i.id AS "imageId",
                ${entity}::text AS "ownerKind",
                s.id AS "ownerId",
@@ -461,6 +473,7 @@ const shipmentParcelItemsBranch = (root: BranchRoot = requestedRoot): SQL => {
         SELECT i.key, i.shortcode, 1::integer AS priority,
                ${displayGroupColumns([{ createdAt: sql`si."createdAt"`, id: sql`p.id` }])},
                0::integer AS "subjectMatchRank",
+               ${displayAttachmentPurposeRank("product", "ea")} AS "purposeRank",
                ea."sortOrder" AS "sortOrder", ea."createdAt" AS "createdAt", i.id AS "imageId",
                ${sqlEnumConstant(entitySchema, "product")}::text AS "ownerKind",
                p.id AS "ownerId",
@@ -638,6 +651,7 @@ const displaySourceBranch = (
   const projection = sql`i.key, i.shortcode, ${source.priority}::integer AS priority,
     ${displayGroupColumns(groups)},
     ${subjectMatchRank} AS "subjectMatchRank",
+    ${displayAttachmentPurposeRank(source.target, attachmentHop?.alias ?? "")} AS "purposeRank",
     ${sortOrder} AS "sortOrder",
     ${createdAt} AS "createdAt", i.id AS "imageId",
     ${ownerKind}::text AS "ownerKind",
@@ -834,7 +848,7 @@ const sharedProjectMediaSql = (selected: readonly DisplayBranch[]) => {
         sql` UNION ALL `,
       )}) shared
       ORDER BY shared."anchorId", shared."imageId", shared.priority,
-        ${displayGroupOrder("shared")}, shared."subjectMatchRank", shared."sortOrder", shared."createdAt"
+        ${displayGroupOrder("shared")}, shared."subjectMatchRank", shared."purposeRank", shared."sortOrder", shared."createdAt"
     )`);
     branches.push(first.read);
   }
@@ -878,7 +892,7 @@ export const entityDisplayImagePresenceSql = async (
   const branches = selected.map(({ branch }) => branch);
   if (entity === "image")
     branches.push(sql`
-    SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0::integer AS "subjectMatchRank", 0 AS "sortOrder", i."createdAt", i.id AS "imageId",
+    SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])}, 0::integer AS "subjectMatchRank", 0::integer AS "purposeRank", 0 AS "sortOrder", i."createdAt", i.id AS "imageId",
            ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
            NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
            ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "sourceClass", ${sqlEnumConstant(imageDisplaySourceClass, "own")}::text AS "ruleId", true AS "galleryEligible",
@@ -1226,6 +1240,7 @@ async function resolveRankedDisplayMedia(
         FROM (
         SELECT i.key, i.shortcode, 0 AS priority, ${displayGroupColumns([])},
                0::integer AS "subjectMatchRank",
+               0::integer AS "purposeRank",
                0 AS "sortOrder", i."createdAt", i.id AS "imageId",
                ${sqlEnumConstant(entitySchema, "image")}::text AS "ownerKind", i.id AS "ownerId", i.filename::text AS "ownerLabel",
                NULL::text AS "viaKind", NULL::uuid AS "viaId", ARRAY[]::uuid[] AS "hopIds",
@@ -1239,6 +1254,7 @@ async function resolveRankedDisplayMedia(
         ORDER BY raw_candidates."imageId", raw_candidates.priority,
                  ${displayGroupOrder("raw_candidates")},
                  raw_candidates."subjectMatchRank",
+                 raw_candidates."purposeRank",
                  raw_candidates."sortOrder", raw_candidates."createdAt"
   `;
   const isPinnedExpr = sql`(COALESCE(pref."coverMode", ${sqlEnumConstant(entityImageCoverMode, "auto")}) = ${sqlEnumConstant(entityImageCoverMode, "pinned")} AND pref."coverImageId" = candidates."imageId" AND hidden."imageId" IS NULL)`;
@@ -1246,6 +1262,7 @@ async function resolveRankedDisplayMedia(
                     CASE WHEN candidates."galleryEligible" THEN 0 ELSE 1 END,
                     candidates.priority, ${displayGroupOrder("candidates")},
                     candidates."subjectMatchRank",
+                    candidates."purposeRank",
                     candidates."sortOrder", candidates."createdAt", candidates."imageId"`;
   const hiddenFilter =
     mode === "chain" ? sql`TRUE` : sql`hidden."imageId" IS NULL`;

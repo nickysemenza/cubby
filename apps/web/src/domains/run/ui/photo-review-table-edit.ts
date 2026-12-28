@@ -61,7 +61,7 @@ export function canEditPhotoField(
   const receiving =
     (proposal.review?.stockIntent ?? (stock ? "receive" : "evidence")) ===
       "receive" &&
-    proposal.images.some((image) => image.purpose === "item") &&
+    proposal.images.some((image) => image.purpose !== "label") &&
     (!stock?.mode || stock.mode === "create") &&
     !stock?.existingEntryId &&
     !stock?.anotherCopy;

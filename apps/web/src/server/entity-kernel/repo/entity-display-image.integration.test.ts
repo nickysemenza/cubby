@@ -31,7 +31,12 @@ import {
   locationSearch,
 } from "~/domains/location/server/repo/crud";
 import { buildLocationTree } from "~/domains/location/server/repo/tree";
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import {
+  getProductCoverImageUrlsByProductIds,
+  getProductImagesByProductIds,
+  productScaffold,
+  updateProduct,
+} from "~/domains/product/server/repo/crud";
 import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
@@ -2595,6 +2600,279 @@ describe("entity display image resolver", () => {
       const afterDeletePin = await resolveEntityDisplayMedia(ctx.db, [ref]);
       expect(afterDeletePin.displayCovers.get(key)?.image).toBeNull();
       expect(afterDeletePin.displayImages.get(key)).toEqual([]);
+    });
+
+    it("ranks item photos ahead of packaging for product and inventory covers, falls back to packaging only when no item exists, honors pinned packaging, and follows product.update purpose flips", async () => {
+      const location = await createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Synthetic Closet" }),
+        ctx.actor,
+      );
+
+      // 1. Packaging first by capture order (sortOrder 0), then item (sortOrder 1), plus label (sortOrder 2).
+      const tote = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic Canvas Tote" }),
+        ctx.actor,
+      );
+      const toteEntry = await createInventoryFixture(
+        ctx.db,
+        {
+          productId: tote.id,
+          locationId: location.id,
+          amount: { value: 1, unit: "each" },
+        },
+        ctx.actor,
+      );
+      const dustBag = await makeImage();
+      const canvasTote = await makeImage();
+      const careTag = await makeImage();
+      await insertEntityAttachments(ctx.db, [
+        {
+          entityId: tote.entityId,
+          imageId: dustBag.id,
+          sortOrder: 0,
+          purpose: "packaging",
+        },
+        {
+          entityId: tote.entityId,
+          imageId: canvasTote.id,
+          sortOrder: 1,
+          purpose: "item",
+        },
+        {
+          entityId: tote.entityId,
+          imageId: careTag.id,
+          sortOrder: 2,
+          purpose: "label",
+        },
+      ]);
+
+      const toteRef = {
+        entityKind: "product" as const,
+        entityId: tote.entityId,
+      };
+      const toteKey = entityRefKey("product", tote.entityId);
+      const entryRef = {
+        entityKind: "inventory" as const,
+        entityId: toteEntry.entityId,
+      };
+      const entryKey = entityRefKey("inventory", toteEntry.entityId);
+
+      const toteMedia = await resolveEntityDisplayMedia(ctx.db, [
+        toteRef,
+        entryRef,
+      ]);
+      const toteCovers = await resolveEntityDisplayCovers(ctx.db, [
+        toteRef,
+        entryRef,
+      ]);
+      // Item wins cover on both Product and Inventory; packaging stays in gallery after item; label excluded.
+      expect(toteMedia.displayCovers.get(toteKey)?.image?.id).toBe(
+        canvasTote.shortcode,
+      );
+      expect(toteCovers.displayCovers.get(toteKey)?.image?.id).toBe(
+        canvasTote.shortcode,
+      );
+      expect(
+        toteMedia.displayImages.get(toteKey)?.map((img) => img.id),
+      ).toEqual([canvasTote.shortcode, dustBag.shortcode]);
+      expect(toteMedia.displayCovers.get(entryKey)?.image?.id).toBe(
+        canvasTote.shortcode,
+      );
+      expect(toteCovers.displayCovers.get(entryKey)?.image?.id).toBe(
+        canvasTote.shortcode,
+      );
+      expect(
+        (await getProductImagesByProductIds(ctx.db, [tote.entityId]))[
+          tote.entityId
+        ]?.map((img) => img.id),
+      ).toEqual([canvasTote.shortcode, dustBag.shortcode]);
+      expect(
+        (
+          await getProductCoverImageUrlsByProductIds(ctx.db, [tote.entityId])
+        ).get(tote.entityId),
+      ).toBe(getR2PublicUrl(canvasTote.key));
+
+      // 2. Pinned packaging wins over item.
+      await setEntityCoverPreference(ctx.db, {
+        entity: { entityKind: "product", entityId: tote.id },
+        mode: "pinned",
+        imageId: dustBag.shortcode,
+      });
+      const pinnedMedia = await resolveEntityDisplayMedia(ctx.db, [toteRef]);
+      const pinnedCovers = await resolveEntityDisplayCovers(ctx.db, [toteRef]);
+      expect(pinnedMedia.displayCovers.get(toteKey)).toMatchObject({
+        coverMode: "pinned",
+        image: { id: dustBag.shortcode, pinned: true },
+      });
+      expect(pinnedCovers.displayCovers.get(toteKey)).toMatchObject({
+        coverMode: "pinned",
+        image: { id: dustBag.shortcode, pinned: true },
+      });
+
+      // Reset to auto for the purpose-flip check below.
+      await setEntityCoverPreference(ctx.db, {
+        entity: { entityKind: "product", entityId: tote.id },
+        mode: "auto",
+      });
+
+      // 3. Only packaging -> packaging is cover on both Product and Inventory.
+      const boxedShoes = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic Boxed Boots" }),
+        ctx.actor,
+      );
+      const boxedEntry = await createInventoryFixture(
+        ctx.db,
+        {
+          productId: boxedShoes.id,
+          locationId: location.id,
+          amount: { value: 1, unit: "each" },
+        },
+        ctx.actor,
+      );
+      const shoebox = await makeImage();
+      const boxLabel = await makeImage();
+      await insertEntityAttachments(ctx.db, [
+        {
+          entityId: boxedShoes.entityId,
+          imageId: shoebox.id,
+          sortOrder: 0,
+          purpose: "packaging",
+        },
+        {
+          entityId: boxedShoes.entityId,
+          imageId: boxLabel.id,
+          sortOrder: 1,
+          purpose: "label",
+        },
+      ]);
+      const boxedRef = {
+        entityKind: "product" as const,
+        entityId: boxedShoes.entityId,
+      };
+      const boxedKey = entityRefKey("product", boxedShoes.entityId);
+      const boxedEntryRef = {
+        entityKind: "inventory" as const,
+        entityId: boxedEntry.entityId,
+      };
+      const boxedEntryKey = entityRefKey("inventory", boxedEntry.entityId);
+      const boxedMedia = await resolveEntityDisplayMedia(ctx.db, [
+        boxedRef,
+        boxedEntryRef,
+      ]);
+      const boxedCovers = await resolveEntityDisplayCovers(ctx.db, [
+        boxedRef,
+        boxedEntryRef,
+      ]);
+      expect(boxedMedia.displayCovers.get(boxedKey)?.image?.id).toBe(
+        shoebox.shortcode,
+      );
+      expect(boxedCovers.displayCovers.get(boxedKey)?.image?.id).toBe(
+        shoebox.shortcode,
+      );
+      expect(
+        boxedMedia.displayImages.get(boxedKey)?.map((img) => img.id),
+      ).toEqual([shoebox.shortcode]);
+      expect(boxedMedia.displayCovers.get(boxedEntryKey)?.image?.id).toBe(
+        shoebox.shortcode,
+      );
+      expect(boxedCovers.displayCovers.get(boxedEntryKey)?.image?.id).toBe(
+        shoebox.shortcode,
+      );
+
+      // 4. product.update flips the first photo from item -> packaging (via pendingImagePurposes alone) and cover follows.
+      const jacket = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic Garment Jacket" }),
+        ctx.actor,
+      );
+      const jacketEntry = await createInventoryFixture(
+        ctx.db,
+        {
+          productId: jacket.id,
+          locationId: location.id,
+          amount: { value: 1, unit: "each" },
+        },
+        ctx.actor,
+      );
+      const garmentBag = await makeImage();
+      const jacketPhoto = await makeImage();
+      await insertEntityAttachments(ctx.db, [
+        {
+          entityId: jacket.entityId,
+          imageId: garmentBag.id,
+          sortOrder: 0,
+          purpose: "item",
+        },
+        {
+          entityId: jacket.entityId,
+          imageId: jacketPhoto.id,
+          sortOrder: 1,
+          purpose: "item",
+        },
+      ]);
+      const jacketRef = {
+        entityKind: "product" as const,
+        entityId: jacket.entityId,
+      };
+      const jacketKey = entityRefKey("product", jacket.entityId);
+      const jacketEntryRef = {
+        entityKind: "inventory" as const,
+        entityId: jacketEntry.entityId,
+      };
+      const jacketEntryKey = entityRefKey("inventory", jacketEntry.entityId);
+
+      // Initially both are item, so sortOrder 0 (garmentBag) is cover.
+      expect(
+        (
+          await resolveEntityDisplayCovers(ctx.db, [jacketRef])
+        ).displayCovers.get(jacketKey)?.image?.id,
+      ).toBe(garmentBag.shortcode);
+
+      // Flip garmentBag to packaging without passing pendingImageIds.
+      await updateProduct(
+        ctx.db,
+        jacket.entityId,
+        {
+          pendingImagePurposes: { [garmentBag.shortcode]: "packaging" },
+        },
+        ctx.actor,
+      );
+      const flippedMedia = await resolveEntityDisplayMedia(ctx.db, [
+        jacketRef,
+        jacketEntryRef,
+      ]);
+      expect(flippedMedia.displayCovers.get(jacketKey)?.image?.id).toBe(
+        jacketPhoto.shortcode,
+      );
+      expect(flippedMedia.displayCovers.get(jacketEntryKey)?.image?.id).toBe(
+        jacketPhoto.shortcode,
+      );
+      expect(
+        flippedMedia.displayImages.get(jacketKey)?.map((img) => img.id),
+      ).toEqual([jacketPhoto.shortcode, garmentBag.shortcode]);
+
+      // Flip back to item -> garmentBag (sortOrder 0) regains cover.
+      await updateProduct(
+        ctx.db,
+        jacket.entityId,
+        {
+          pendingImagePurposes: { [garmentBag.shortcode]: "item" },
+        },
+        ctx.actor,
+      );
+      const revertedCovers = await resolveEntityDisplayCovers(ctx.db, [
+        jacketRef,
+        jacketEntryRef,
+      ]);
+      expect(revertedCovers.displayCovers.get(jacketKey)?.image?.id).toBe(
+        garmentBag.shortcode,
+      );
+      expect(revertedCovers.displayCovers.get(jacketEntryKey)?.image?.id).toBe(
+        garmentBag.shortcode,
+      );
     });
   });
 });

@@ -234,7 +234,7 @@ async function hasImage(db: Database | DrizzleTransaction, productId: string) {
     .where(
       and(
         eq(entityAttachment.entityId, productId),
-        // A label photo is never a cover, so it does not count as one.
+        // Neither a label nor a packaging photo counts as an item cover.
         eq(entityAttachment.purpose, "item"),
         notDeleted(entityAttachment),
       ),

@@ -3,6 +3,10 @@ import {
   attachableImageEntity,
   attachmentRoleForEntity,
 } from "@cubby/schemas/image";
+import {
+  productImagePurpose,
+  type ProductImagePurpose,
+} from "@cubby/schemas/image-summary";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
@@ -33,6 +37,7 @@ import { Overlay } from "~/ui/surfaces/overlay";
 
 const PURPOSE_OPTIONS: readonly PickerOption[] = [
   { value: "item", label: "Item photo" },
+  { value: "packaging", label: "Packaging photo" },
   { value: "label", label: "Label or tag" },
 ];
 
@@ -48,7 +53,7 @@ export function AttachExistingImageDialog({
 }) {
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<ComboboxItem | null>(null);
-  const [purpose, setPurpose] = useState<"item" | "label">("item");
+  const [purpose, setPurpose] = useState<ProductImagePurpose>("item");
   const queryClient = useQueryClient();
   const attachedIds = new Set(image.associations.map((item) => item.entityId));
   const targetSearch = useInfiniteQuery({
@@ -143,7 +148,7 @@ export function AttachExistingImageDialog({
               options={PURPOSE_OPTIONS}
               value={purpose}
               onValueChange={(value) =>
-                setPurpose(value === "label" ? "label" : "item")
+                setPurpose(productImagePurpose.catch("item").parse(value))
               }
             />
           </>

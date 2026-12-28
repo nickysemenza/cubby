@@ -39,6 +39,12 @@ grouping, ownership, and location rules.
    exceptions. Without a destination, propose receive without inventory so the
    member picks once on web instead of downgrading to reference.
    Hold label-only or ambiguous photos in their own unresolved groups.
+   Classify every attached photo's `purpose`: use `"packaging"` for protective or
+   storage packaging that hides the item (a closed dust bag, garment bag, closed
+   shoebox, or shipping box) so the item photo becomes the automatic cover; keep
+   retail packaging that is how the product is normally seen (a food box, bottle,
+   or sealed kit) as `"item"`; mark tag, care-label, and barcode close-ups as
+   `"label"`.
 3. Cover every pending image once with `run.propose_groups` (`resultDetail: "compact"`).
    In external sessions include `_runExecution: { run: "{{runId}}", operationId }`
    and structured `review` decisions. A Run the member paused refuses proposals.

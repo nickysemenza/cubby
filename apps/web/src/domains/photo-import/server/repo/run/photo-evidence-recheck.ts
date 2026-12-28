@@ -6,6 +6,7 @@
  * kept and flagged. Facts a member entered, changed or cleared stay put.
  */
 import { normalizeGtin } from "@cubby/schemas/external-id";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type {
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
@@ -23,7 +24,7 @@ import {
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 type PhotoFacts = NonNullable<PhotoGroupReview["productChanges"]>;
-type Purpose = "item" | "label";
+type Purpose = ProductImagePurpose;
 export type PhotoEvidenceText = {
   /** Legible print: OCR and label readings. */
   printed: string;
@@ -198,7 +199,9 @@ export function photoDeparture(
   const departed = [...before.keys()].filter((id) => !current.has(id));
   const departedLabels = departed.filter((id) => before.get(id) === "label");
   const relabelled = [...before].flatMap(([id, purpose]) =>
-    purpose === "label" && current.get(id) === "item" ? [id] : [],
+    purpose === "label" && current.has(id) && current.get(id) !== "label"
+      ? [id]
+      : [],
   );
   return {
     departed,
@@ -233,12 +236,19 @@ export function recheckPhotoFacts(input: {
   );
   const own = sources.find((source) => source.groupKey === input.groupKey);
   const itemRemains = [...current.values()].includes("item");
+  // Packaging photos hide the item, so their visual descriptions never support
+  // garment facts (color, fit, notes, tags, name).
   const text = (ids: readonly string[], described = false) =>
     ids
       .flatMap((id) => {
         const photo = photos.get(id);
         return photo
-          ? [photo.printed, ...(described ? [photo.description] : [])]
+          ? [
+              photo.printed,
+              ...(described && current.get(id) !== "packaging"
+                ? [photo.description]
+                : []),
+            ]
           : [];
       })
       .join("\n");

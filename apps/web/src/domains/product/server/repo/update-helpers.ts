@@ -5,6 +5,7 @@ import {
   storedExternalIdUrl,
 } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type { UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
@@ -446,7 +447,7 @@ export async function syncProductImages(
   tx: DrizzleTransaction,
   productId: ProductId,
   pendingImageIds: string[] | undefined,
-  pendingImagePurposes: Record<string, "item" | "label"> | undefined,
+  pendingImagePurposes: Record<string, ProductImagePurpose> | undefined,
   removeImageIds: string[] | undefined,
   imageOrder?: string[],
 ): Promise<string[]> {
@@ -541,6 +542,36 @@ export async function syncProductImages(
             notDeleted(entityAttachment),
           ),
         );
+    }
+  }
+
+  // Allow direct purpose updates on already-attached images without requiring
+  // callers (such as MCP `entity.update`) to repeat them in `pendingImageIds`.
+  if (pendingImagePurposes) {
+    const handledCodes = new Set(pendingImageIds ?? []);
+    const directCodes = Object.keys(pendingImagePurposes).filter(
+      (shortcode) => !handledCodes.has(shortcode),
+    );
+    if (directCodes.length > 0) {
+      const resolvedDirect = await resolveLiveShortcodes(
+        tx,
+        directCodes,
+        "image",
+      );
+      for (const [shortcode, imageId] of resolvedDirect) {
+        const purpose = pendingImagePurposes[shortcode];
+        if (!purpose) continue;
+        await tx
+          .update(entityAttachment)
+          .set({ purpose })
+          .where(
+            and(
+              eq(entityAttachment.entityId, productId),
+              eq(entityAttachment.imageId, imageId),
+              notDeleted(entityAttachment),
+            ),
+          );
+      }
     }
   }
 

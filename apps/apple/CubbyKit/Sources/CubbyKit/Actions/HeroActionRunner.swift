@@ -334,7 +334,7 @@ public struct HeroActionRunner: Sendable {
 
     // MARK: - Collection actions
 
-    /// Attaches an existing image to a record. A purpose (item photo or label) only applies to a
+    /// Attaches an existing image to a record. A purpose (item photo, packaging, or label) only applies to a
     /// Product, and the server rejects it on any other record, so it is dropped for the rest.
     private func attachExistingImage(_ body: JSONValue, changed: EntityKey) async throws -> HeroActionOutcome
     {

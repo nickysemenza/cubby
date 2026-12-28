@@ -135,7 +135,7 @@ async function productGalleryFingerprint(
   return fingerprint;
 }
 
-/** A live item image; a label photo is never a cover, so it does not count. */
+/** A live item image; neither a label nor a packaging photo counts as an item cover. */
 async function hasLiveItemCover(
   db: RepositoryQueryInput,
   productId: ProductId,

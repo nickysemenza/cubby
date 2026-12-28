@@ -1102,6 +1102,7 @@ export const nativeCollectionActionPlans = {
         default: "item",
         options: [
           { value: "item", label: "Item photo" },
+          { value: "packaging", label: "Packaging photo" },
           { value: "label", label: "Label or tag" },
         ],
       },

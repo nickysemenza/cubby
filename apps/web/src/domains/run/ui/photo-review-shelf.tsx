@@ -33,6 +33,7 @@ export function representativePhoto(
 ) {
   return imagesById.get(
     proposal.images.find((image) => image.purpose === "item")?.id ??
+      proposal.images.find((image) => image.purpose === "packaging")?.id ??
       proposal.images[0]?.id ??
       "",
   );

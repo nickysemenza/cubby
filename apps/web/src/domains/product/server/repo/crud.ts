@@ -284,6 +284,10 @@ const labelPurpose = sqlEnumConstant(
   productImagePurpose,
   productImagePurpose.enum.label,
 );
+const packagingPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.packaging,
+);
 
 const qb = new QueryBuilder();
 
@@ -1270,7 +1274,11 @@ export const getProductImagesByProductIds = async (
         notDeleted(image),
       ),
     )
-    .orderBy(asc(entityAttachment.sortOrder), asc(entityAttachment.createdAt));
+    .orderBy(
+      sql`CASE WHEN ${entityAttachment.purpose} = ${packagingPurpose} THEN 1 ELSE 0 END ASC`,
+      asc(entityAttachment.sortOrder),
+      asc(entityAttachment.createdAt),
+    );
 
   for (const row of rows) {
     const [mapped] = mapImages([row.image]);

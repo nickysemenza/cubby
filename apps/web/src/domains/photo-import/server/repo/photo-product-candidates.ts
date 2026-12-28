@@ -1049,7 +1049,7 @@ async function loadTopProductOwnPhotos(
       shortcode: image.shortcode,
       key: image.key,
       capturedAt: image.capturedAt,
-      rn: sql<number>`row_number() OVER (PARTITION BY ${entityAttachment.entityId} ORDER BY ${entityAttachment.sortOrder} ASC, ${entityAttachment.createdAt} ASC, ${entityAttachment.id} ASC)`.as(
+      rn: sql<number>`row_number() OVER (PARTITION BY ${entityAttachment.entityId} ORDER BY CASE WHEN ${entityAttachment.purpose} = ${"packaging"} THEN 1 ELSE 0 END ASC, ${entityAttachment.sortOrder} ASC, ${entityAttachment.createdAt} ASC, ${entityAttachment.id} ASC)`.as(
         "rn",
       ),
     })

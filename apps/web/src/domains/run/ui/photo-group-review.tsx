@@ -10,6 +10,7 @@ import {
   parseShortcodeFor,
   productCategoryShortcode,
 } from "@cubby/schemas/identifiers";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type {
   PhotoGroupApprovalResult,
   PhotoGroupProposal,
@@ -516,6 +517,21 @@ const emptyReviewCopy = (runStatus: string, hasAgent: boolean) => {
   };
 };
 
+const PHOTO_PURPOSE_SORT_RANK: Record<ProductImagePurpose, number> = {
+  item: 0,
+  packaging: 1,
+  label: 2,
+};
+
+const PHOTO_PURPOSE_OPTIONS: readonly {
+  value: ProductImagePurpose;
+  label: string;
+}[] = [
+  { value: "item", label: "item" },
+  { value: "packaging", label: "packaging" },
+  { value: "label", label: "label" },
+];
+
 function ImageMenu({
   imageId,
   groupKey,
@@ -527,7 +543,7 @@ function ImageMenu({
 }: {
   imageId: ImageShortcode;
   groupKey: string | null;
-  purpose: "item" | "label" | null;
+  purpose: ProductImagePurpose | null;
   proposals: readonly PhotoGroupProposal[];
   save: Save;
   onRegroup: (action: RegroupAction) => void;
@@ -538,7 +554,7 @@ function ImageMenu({
       proposal.state === "proposed" && proposal.groupKey !== groupKey,
   );
   const owner = proposals.find((proposal) => proposal.groupKey === groupKey);
-  const setPurpose = (next: "item" | "label") => {
+  const setPurpose = (next: ProductImagePurpose) => {
     if (!owner) return;
     void save(() => {
       const input = toGroupInput(owner);
@@ -567,16 +583,16 @@ function ImageMenu({
       <DropdownMenuContent align="end" className="w-60">
         {groupKey ? (
           <>
-            <DropdownMenuItem
-              onClick={() => setPurpose(purpose === "item" ? "label" : "item")}
-            >
-              Mark as {purpose === "item" ? "label" : "item"} photo
-            </DropdownMenuItem>
-            {purpose === null ? (
-              <DropdownMenuItem onClick={() => setPurpose("label")}>
-                Mark as label photo
+            {PHOTO_PURPOSE_OPTIONS.filter(
+              (option) => option.value !== purpose,
+            ).map((option) => (
+              <DropdownMenuItem
+                key={option.value}
+                onClick={() => setPurpose(option.value)}
+              >
+                Mark as {option.label} photo
               </DropdownMenuItem>
-            ) : null}
+            ))}
             <DropdownMenuItem
               onClick={() =>
                 onRegroup({
@@ -663,6 +679,28 @@ function ImageMenu({
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>
+                  Attach as packaging photo to
+                </DropdownMenuLabel>
+                {targets.map((target) => (
+                  <DropdownMenuItem
+                    key={`packaging-${target.groupKey}`}
+                    onClick={() =>
+                      onRegroup({
+                        kind: "move",
+                        imageId,
+                        fromGroupKey: null,
+                        toGroupKey: target.groupKey,
+                        purpose: "packaging",
+                      })
+                    }
+                  >
+                    <span className="truncate">{proposalName(target)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
             </>
           )
         ) : null}
@@ -704,12 +742,14 @@ function GroupPhotos({
   // A skipped photo keeps its reason on hover and stays dimmed.
   const entries = new Map<
     string,
-    { purpose: "item" | "label" | null; reason?: string }
+    { purpose: ProductImagePurpose | null; reason?: string }
   >([
     ...proposal.images
       .slice()
       .sort(
-        (a, b) => Number(b.purpose === "item") - Number(a.purpose === "item"),
+        (a, b) =>
+          PHOTO_PURPOSE_SORT_RANK[a.purpose] -
+          PHOTO_PURPOSE_SORT_RANK[b.purpose],
       )
       .map((entry) => [entry.id, { purpose: entry.purpose }] as const),
     ...proposal.skip.map(
@@ -750,9 +790,11 @@ function GroupPhotos({
               >
                 {purpose === "item"
                   ? "Item"
-                  : purpose === "label"
-                    ? "Label"
-                    : "Skipped"}
+                  : purpose === "packaging"
+                    ? "Packaging"
+                    : purpose === "label"
+                      ? "Label"
+                      : "Skipped"}
               </Badge>
               {editable ? (
                 <div className="absolute top-1 right-1 z-20">

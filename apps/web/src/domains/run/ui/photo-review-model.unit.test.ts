@@ -943,3 +943,86 @@ it("changes a draft destination without resetting ownership or count", () => {
     ),
   ).toThrow("Open the item review");
 });
+
+describe("packaging photo purpose in review model", () => {
+  it("preserves packaging purpose on move, reports packaging counts, prefers item over packaging for preview covers, and allows table receive edits on packaging-only groups", () => {
+    const imgBag = img("IMG-PKG2");
+    const imgItem = img("IMG-AAA4");
+    const imgTag = img("IMG-TAG2");
+    const closet = loc("LOC-4K7M");
+    const dest = loc("LOC-4K7N");
+    const bagGroup = proposal("bag-a", [], "proposed", {
+      images: [
+        { id: imgBag, purpose: "packaging" },
+        { id: imgItem, purpose: "item" },
+        { id: imgTag, purpose: "label" },
+      ],
+      inventory: {
+        locationId: closet,
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+      },
+      review: {
+        observedName: "Synthetic tote",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+    });
+    const packagingOnly = proposal("bag-b", [], "proposed", {
+      images: [
+        { id: imgTag, purpose: "label" },
+        { id: imgBag, purpose: "packaging" },
+      ],
+      inventory: {
+        locationId: closet,
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+      },
+      review: {
+        observedName: "Boxed boots",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+    });
+
+    const imagesById = new Map([
+      [imgBag, photo("IMG-PKG2")],
+      [imgItem, photo("IMG-AAA4")],
+      [imgTag, photo("IMG-TAG2")],
+    ]);
+    const preview = buildRegroupPreview([bagGroup], imagesById, {
+      kind: "split",
+      imageId: imgBag,
+      fromGroupKey: "bag-a",
+    });
+    expect(preview.sides[0]?.coverImageId).toBe(imgItem);
+    expect(preview.sides[0]?.photosBefore).toBe(
+      "1 item photo + 1 packaging photo + 1 label",
+    );
+    expect(preview.sides[0]?.photosAfter).toBe("1 item photo + 1 label");
+    expect(preview.sides[1]?.photosAfter).toBe("1 packaging photo");
+
+    const packagingOnlyPreview = buildRegroupPreview(
+      [packagingOnly],
+      imagesById,
+      {
+        kind: "split",
+        imageId: imgTag,
+        fromGroupKey: "bag-b",
+      },
+    );
+    expect(packagingOnlyPreview.sides[0]?.coverImageId).toBe(imgBag);
+
+    const moved = moveImage([bagGroup], imgBag, null);
+    expect(moved.groups[1]?.images).toEqual([
+      { id: imgBag, purpose: "packaging" },
+    ]);
+
+    expect(
+      editPhotoTableGroup(packagingOnly, { locationId: dest }).inventory
+        ?.locationId,
+    ).toBe(dest);
+  });
+});

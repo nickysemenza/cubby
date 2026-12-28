@@ -1,4 +1,5 @@
 import type { DecisionStep } from "@cubby/schemas/decision-step";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type { PhotoFieldCrossCheck } from "@cubby/schemas/photo-import-run";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
 
@@ -213,7 +214,7 @@ export type SavedSize = {
   size?: string | null;
   sizeSystem?: string | null;
 };
-export type PrintedPhoto = { purpose: "item" | "label"; text: string };
+export type PrintedPhoto = { purpose: ProductImagePurpose; text: string };
 
 /**
  * Why the size approval would save cannot be right, or null. Reads the saved

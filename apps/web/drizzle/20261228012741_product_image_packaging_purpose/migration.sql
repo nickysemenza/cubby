@@ -1,0 +1,1 @@
+ALTER TABLE "EntityAttachment" DROP CONSTRAINT "EntityAttachment_purpose_check", ADD CONSTRAINT "EntityAttachment_purpose_check" CHECK ("purpose" IS NULL OR "purpose" IN ('item', 'packaging', 'label'));

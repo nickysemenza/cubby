@@ -16,6 +16,7 @@ import {
   type ProductId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import {
   photoGroupReview,
@@ -114,7 +115,7 @@ import { fieldPlan } from "~/server/ai/fields/repo/plan";
 type ResolvedAttach = {
   code: ImageShortcode;
   imageId: ImageId;
-  purpose: "item" | "label";
+  purpose: ProductImagePurpose;
 };
 type ResolvedSkip = {
   code: ImageShortcode;

@@ -6,8 +6,11 @@ import {
 } from "@cubby/schemas/external-id";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { isDisplayableImageFile } from "@cubby/schemas/image";
-import type { ImageAnalysisSummary } from "@cubby/schemas/image";
+import {
+  isDisplayableImageFile,
+  type ImageAnalysisSummary,
+  type ProductImagePurpose,
+} from "@cubby/schemas/image";
 import type {
   RawInventoryListProduct,
   RawProductInventoryEmbed,
@@ -46,12 +49,12 @@ type ProductImageRow =
   | MappableImageRecord
   | {
       image: MappableImageRecord;
-      purpose?: "item" | "label" | null;
+      purpose?: ProductImagePurpose | null;
       deletedAt?: Date | null;
     };
 
-const productImagePurposeOf = (row: ProductImageRow): "item" | "label" =>
-  "image" in row && row.purpose === "label" ? "label" : "item";
+const productImagePurposeOf = (row: ProductImageRow): ProductImagePurpose =>
+  "image" in row && row.purpose ? row.purpose : "item";
 
 const productImageShortcodeOf = (row: ProductImageRow): string =>
   ("image" in row ? row.image : row).shortcode;
@@ -83,7 +86,8 @@ const mapProductImages = (
   );
 
 /**
- * Split a Product's joined image rows into item/label galleries.
+ * Split a Product's joined image rows into gallery (item, then packaging) and
+ * label galleries.
  *
  * `analysisSummaries`, when supplied, is a pre-loaded batch (the
  * detail images binding) keyed by image shortcode — never loaded here, so a list
@@ -93,9 +97,13 @@ export const splitProductImages = (
   rows: ProductImageRow[] | null | undefined,
   analysisSummaries?: Map<string, ImageAnalysisSummary>,
 ) => {
-  const itemRows = (rows ?? []).filter(
-    (row) => productImagePurposeOf(row) === "item",
-  );
+  const itemRows = (rows ?? [])
+    .filter((row) => productImagePurposeOf(row) !== "label")
+    .sort(
+      (a, b) =>
+        Number(productImagePurposeOf(a) === "packaging") -
+        Number(productImagePurposeOf(b) === "packaging"),
+    );
   const labelRows = (rows ?? []).filter(
     (row) => productImagePurposeOf(row) === "label",
   );
