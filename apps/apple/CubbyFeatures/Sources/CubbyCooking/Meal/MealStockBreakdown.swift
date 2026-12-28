@@ -54,7 +54,7 @@ struct MealStockBreakdown: View {
                     StockIngredient(item: item, mealID: mealID)
                 }
             } else if failure == nil {
-                ProgressView("Checking earlier meals")
+                LoadingIndicator(label: "Checking earlier meals")
             }
             if let range = ShoppingListInput.throughMealDay(day) {
                 OpenOnWebButton(

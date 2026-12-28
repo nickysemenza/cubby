@@ -668,6 +668,10 @@ struct FieldsSectionView: View {
                     FieldValueStatus(raw: row.raw, field: field)
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
+                if exactKeys && descriptor.key == .product && field.key == "owners" {
+                    ProductOwnerButton(productID: ProductCode(row.id))
+                        .padding(.top, CubbyTokens.Space.xs)
+                }
             }
             .frame(
                 minHeight: exactKeys
@@ -805,6 +809,7 @@ struct FieldsSectionView: View {
 
     var visibleFields: [FieldDescriptor] {
         candidateFields.filter { field in
+            if exactKeys && descriptor.key == .product && field.key == "owners" { return true }
             if missingFieldChecks[field.key] != nil { return true }
             if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
             if NativePresentationCoverage.detailHandoff(field) != nil { return true }

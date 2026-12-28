@@ -2,6 +2,7 @@ import CubbyAPI
 import CubbyAPISupport
 import CubbyAppCore
 import CubbyAppServices
+import CubbyCooking
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
@@ -660,6 +661,20 @@ struct RecordPageSectionView: View {
                     TaskDependencyCardContent(
                         descriptor: descriptor, row: row, onAction: onAction)
                 }
+            } else if descriptor.key == .usdaFood {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction
+                ) {
+                    EmptyView()
+                } content: {
+                    USDASummaryFields(descriptor: descriptor, row: row, keys: fields)
+                }
             } else {
                 let shownKeys =
                     excludedFactKeys.isEmpty ? fields : fields.filter { !excludedFactKeys.contains($0) }
@@ -1034,6 +1049,80 @@ struct RecordPageSectionView: View {
 
         case "run.telemetry":
             runTelemetrySection
+
+        case "product.product-group":
+            ProductGroupDetailSlot(row: row, inListSection: false) { load in
+                loads.setCustomLoad("view:product-group", load)
+            }
+
+        case "recipe.workflow":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                RecipeWorkflowDetailSlot(
+                    row: row,
+                    reportBatch: reportBatch,
+                    onSettingChange: { setting in
+                        Task { await loads.setReportSetting(setting) }
+                    }
+                )
+            }
+
+        case "cookbook.toc":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                CookbookContentsSlot(
+                    cookbookID: row.id,
+                    extraction: FieldEnvelope.of(row.raw, key: "needsReextract"),
+                    rowLimit: section.rows,
+                    onOpenAll: section.viewAll != nil ? { onOpenFullSection(section.id) } : nil,
+                    showsExtractionReport: false
+                )
+            }
+
+        case "meal.composition":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                MealCompositionSlot(row: row, onChanged: onChanged)
+            }
 
         default:
             // Respect `native-coverage.ts` handoffs first (even when the section's `draws`

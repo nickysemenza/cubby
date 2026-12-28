@@ -516,6 +516,11 @@ final class RecordPageLoadStore {
 
     private func fieldRecorded(key: String, row: EntityRow) -> Bool {
         guard let field = descriptor.field(key) else { return false }
+        if descriptor.key == .product && key == "owners" { return true }
+        if descriptor.key == .usdaFood {
+            guard let value = row.raw[key], value != .null else { return false }
+            return value.arrayValue?.isEmpty != true
+        }
         if field.detailRenderer == .runPurchase {
             return RunFieldPresentation.purchaseRef(in: row.raw) != nil
         }

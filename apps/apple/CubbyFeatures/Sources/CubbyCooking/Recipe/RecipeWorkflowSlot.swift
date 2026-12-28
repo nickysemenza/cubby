@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
@@ -9,96 +10,256 @@ import SwiftUI
     import UIKit
 #endif
 
-/// `recipe.workflow`: scale a recipe and cook it step by step. Scaling is Rust through CubbyKit's
-/// `RecipeScaling` (the same code web runs as WASM); the scale and the cook-mode position are
-/// local view state, never written back, as on web where they live only in the URL. What the
-/// pantry covers, why the totals are incomplete, the unscaled weight a weight target measures
-/// against, and the AI walkthrough are the server's reports (`recipe.availability`,
-/// `recipe.costing-coverage`, `recipe.walkthrough`): this loads and draws them.
+/// `recipe.workflow`: ONE switcher (`Standard | Formula | Cook | Prep | Matrix`, defaulting to
+/// `Standard`) over ONE shared scale and ONE shared set of sub-recipe decisions. Scaling is Rust
+/// through CubbyKit's `RecipeScaling`; changing scale or Make / Already made updates the page's
+/// shared report batch via `onSettingChange` so `Availability`, `Totals coverage`, cost, and
+/// weight follow the picked scale. Cook mode stays mounted across view switches so active
+/// countdown timers and ticked steps survive.
 package struct RecipeWorkflowDetailSlot: View {
     let row: EntityRow
+    var reportBatch: ReportBatchModel? = nil
+    var onSettingChange: ((ReportSetting?) -> Void)? = nil
 
-    package init(row: EntityRow) {
+    package init(
+        row: EntityRow,
+        reportBatch: ReportBatchModel? = nil,
+        onSettingChange: ((ReportSetting?) -> Void)? = nil
+    ) {
         self.row = row
+        self.reportBatch = reportBatch
+        self.onSettingChange = onSettingChange
     }
 
     package var body: some View {
         if let plan = RecipeCookPlan(recipe: row.raw), !plan.sections.isEmpty {
-            RecipeWorkflowView(plan: plan, recipeID: row.id)
+            RecipeWorkflowView(
+                plan: plan,
+                raw: row.raw,
+                recipeID: row.id,
+                reportBatch: reportBatch,
+                onSettingChange: onSettingChange
+            )
             RecipeIdentitySection(row: row)
         } else {
-            RecipeIdentitySection(row: row)
-            Text("This recipe has no ingredients or method yet.").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                RecipeIdentitySection(row: row)
+                Text("This recipe has no ingredients or method yet.").foregroundStyle(.secondary)
+            }
         }
     }
 }
 
 struct RecipeWorkflowView: View {
+    enum Mode: String, CaseIterable, Hashable {
+        case standard, formula, cook, prep, matrix
+
+        var title: String {
+            switch self {
+            case .standard: "Standard"
+            case .formula: "Formula"
+            case .cook: "Cook"
+            case .prep: "Prep"
+            case .matrix: "Matrix"
+            }
+        }
+    }
+
     let plan: RecipeCookPlan
+    var raw: JSONValue = .null
     /// The recipe's code, for the server's reports; nil in a preview.
     var recipeID: String?
+    var reportBatch: ReportBatchModel? = nil
+    var onSettingChange: ((ReportSetting?) -> Void)? = nil
+
+    @State private var mode: Mode = .standard
     @State private var factor = 1.0
+    @State private var alreadyMade: Set<Int> = []
     @State private var customText = ""
     @State private var weightText = ""
     @State private var weightOpen = false
     @State private var customOpen = false
+    @State private var previousCooks: [RecipePreviousCooksOutItemsItem] = []
     @Environment(AppModel.self) private var appModel
-    /// The unscaled total weight in grams, from the server's costing report; nil until it loads
-    /// or when no ingredient line reaches grams.
-    @State private var baseWeight: Double?
-    @State private var coverageLoaded = false
+    /// Unscaled weight in grams captured from `recipe.costing-coverage` when no shared batch exists.
+    @State private var fallbackBaseWeight: Double?
+    @State private var fallbackCoverageLoaded = false
 
     private static let presets: [(label: String, factor: Double)] = [
         ("½×", 0.5), ("1×", 1), ("2×", 2), ("3×", 3),
     ]
 
+    private var summaryModel: RecipeSummaryModel {
+        RecipeSummaryModel(plan: plan, raw: raw)
+    }
+
+    private var currentSetting: ReportSetting? {
+        RecipeWorkflowSetting.make(factor: factor, alreadyMade: alreadyMade, model: summaryModel)
+    }
+
+    /// Unscaled total weight in grams: the server multiplies `weightGrams` by `setting.scale`, so
+    /// dividing by the batch's active scale yields the true 1× weight without compounding.
+    private var baseWeight: Double? {
+        if let presentation = reportBatch?.presentation(for: .recipeCostingCoverage),
+            let reported = presentation.figureValue("weightGrams")
+        {
+            let batchScale = reportBatch?.setting?.scale ?? 1.0
+            return batchScale > 0 ? reported / batchScale : reported
+        }
+        return fallbackBaseWeight
+    }
+
+    private var coverageLoaded: Bool {
+        if let reportBatch { return reportBatch.isLoaded }
+        return fallbackCoverageLoaded
+    }
+
     var body: some View {
+        let model = summaryModel
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            if let recipeID {
-                ReportDetailSlot(slot: .recipeAvailability, id: recipeID)
-                    .transformPreference(DetailSectionEmpty.self) { $0 = false }
-            }
-            // The resulting yield leads; the multiplier is how to change it.
+            ChoiceStrip("Recipe view", selection: $mode, options: Mode.allCases.map { ($0, $0.title) })
+                .accessibilityIdentifier("recipe.workflow.mode")
+
             if let makes = plan.yieldLabel(factor: factor) {
                 Text("Makes \(makes)").font(.headline)
                     .accessibilityIdentifier("recipe.workflow.yield")
             }
+
             scaleControls
-            let formattedLines = plan.allLines(factor: factor)
-            ForEach(plan.sections) { section in
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    if let name = section.name {
-                        Text(name).font(.headline)
-                    }
-                    ForEach(section.ingredients) { line in
-                        Text(formattedLines[line.id] ?? plan.line(line, factor: factor))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+
+            if let latest = previousCooks.first {
+                lastTimeCard(latest)
+            }
+
+            // Cook mode stays mounted while hidden so countdown timers and ticked steps survive
+            // switching between Standard, Formula, Cook, Prep, and Matrix.
+            RecipeWorkflowCookView(
+                model: model,
+                recipeID: recipeID,
+                factor: factor,
+                alreadyMade: $alreadyMade
+            )
+            .frame(height: mode == .cook ? nil : 0, alignment: .top)
+            .clipped()
+            .opacity(mode == .cook ? 1 : 0)
+            .allowsHitTesting(mode == .cook)
+            .disabled(mode != .cook)
+            .accessibilityHidden(mode != .cook)
+
+            switch mode {
+            case .standard:
+                standardBody
+            case .formula:
+                RecipeWorkflowFormulaView(model: model, factor: factor, alreadyMade: $alreadyMade)
+            case .cook:
+                EmptyView()
+            case .prep:
+                RecipeWorkflowPrepView(
+                    model: model, recipeID: recipeID, factor: factor, alreadyMade: $alreadyMade)
+            case .matrix:
+                RecipeWorkflowMatrixView(model: model, factor: factor)
+            }
+        }
+        .onChange(of: currentSetting) { _, next in
+            onSettingChange?(next)
+        }
+        .task(id: recipeID) {
+            await loadPreviousCooks()
+        }
+    }
+
+    @ViewBuilder
+    private var standardBody: some View {
+        let formattedLines = plan.allLines(factor: factor)
+        ForEach(plan.sections) { section in
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if let name = section.name {
+                    Text(name).font(.headline)
+                }
+                ForEach(section.ingredients) { line in
+                    Text(formattedLines[line.id] ?? plan.line(line, factor: factor))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Button {
-                appModel.recipeCooking.open(recipeID: recipeID, plan: plan, factor: factor)
-            } label: {
-                Label("Start cooking", icon: .cook)
-                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(plan.steps.isEmpty)
-            .accessibilityIdentifier("recipe.workflow.cook")
-            if plan.steps.isEmpty {
-                Text("This recipe has no method steps to cook through.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let recipeID {
-                RecipeCoverageSection(
-                    recipeID: recipeID, baseWeight: $baseWeight,
-                    loaded: $coverageLoaded)
+        }
+        Button {
+            appModel.recipeCooking.open(recipeID: recipeID, plan: plan, factor: factor)
+        } label: {
+            Label("Start cooking", icon: .cook)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(plan.steps.isEmpty)
+        .accessibilityIdentifier("recipe.workflow.cook")
+        if plan.steps.isEmpty {
+            Text("This recipe has no method steps to cook through.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let recipeID {
+            if reportBatch != nil {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    CubbySectionHeader("AI walkthrough", style: .group)
-                    ReportDetailSlot(slot: .recipeWalkthrough, id: recipeID)
+                    CubbySectionHeader("Totals coverage", style: .group)
+                    ReportDetailSlot(slot: .recipeCostingCoverage, id: recipeID)
                         .transformPreference(DetailSectionEmpty.self) { $0 = false }
                 }
-                .accessibilityIdentifier("recipe.walkthrough")
+                .accessibilityIdentifier("recipe.costingCoverage")
+            } else {
+                RecipeCoverageSection(
+                    recipeID: recipeID, baseWeight: $fallbackBaseWeight,
+                    loaded: $fallbackCoverageLoaded)
+            }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                CubbySectionHeader("AI walkthrough", style: .group)
+                ReportDetailSlot(slot: .recipeWalkthrough, id: recipeID)
+                    .transformPreference(DetailSectionEmpty.self) { $0 = false }
+            }
+            .accessibilityIdentifier("recipe.walkthrough")
+        }
+    }
+
+    private func loadPreviousCooks() async {
+        guard let recipeID else { return }
+        if let result = try? await appModel.client.recipePreviousCooks(
+            RecipePreviousCooksInput(id: recipeID, limit: 5)
+        ) {
+            previousCooks = result.items
+        }
+    }
+
+    private func lastTimeCard(_ latest: RecipePreviousCooksOutItemsItem) -> some View {
+        let grams = latest.actualYieldGrams ?? latest.estimatedYieldGrams
+        let containers = latest.yieldDetails?.containers.map(\.label).joined(separator: " + ")
+        let summaryParts: [String] = [
+            "\(ValueFormat.count(latest.scale, maxFractionDigits: 2))×",
+            grams.map { "Made \($0) g" },
+            containers,
+        ].compactMap { $0 }
+        let scaleDiffers = abs(latest.scale - factor) > 0.005
+
+        return SheetCard {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Last time · \(latest.date.rawValue)")
+                        .cubbyEyebrow()
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Text(summaryParts.joined(separator: " · "))
+                        .font(.cubbyData)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(1)
+                }
+                if let note = latest.cookNote, !note.isEmpty {
+                    Text("“\(note)”")
+                        .font(.cubbyEditorialBody)
+                        .foregroundStyle(CubbyTokens.foreground)
+                }
+                if scaleDiffers {
+                    let scaleText = ValueFormat.count(latest.scale, maxFractionDigits: 2)
+                    Button("Use \(scaleText)× scale") {
+                        factor = latest.scale
+                    }
+                    .buttonStyle(CubbyButtonStyle(role: .secondary))
+                    .padding(.top, CubbyTokens.Space.xs)
+                }
             }
         }
     }

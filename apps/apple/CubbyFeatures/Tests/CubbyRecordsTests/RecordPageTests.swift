@@ -1,4 +1,5 @@
 import CubbyAPI
+import CubbyCooking
 import CubbyKit
 import CubbyRecordUI
 import Foundation
@@ -1110,5 +1111,113 @@ struct RecordPageTests {
         #expect(invDescriptor.presentation.heroActions.contains(.moveTo))
         #expect(invDescriptor.presentation.heroActions.contains(.adjustAmount))
         #expect(invDescriptor.presentation.page.sections.contains { $0.id == "photos" })
+    }
+
+    @Test("Group 3 kitchen and catalog: recipe setting, meal shopping, product owners, USDA fields")
+    func groupThreeKitchenAndCatalogRules() throws {
+        // RecipeWorkflowSetting builds scale and sub-recipe on_hand decisions.
+        let recipeRaw: JSONValue = [
+            "id": "RCP-1001",
+            "name": "Synthetic Tart",
+            "sections": [
+                [
+                    "name": "Main",
+                    "ingredients": [
+                        [
+                            "id": "line-dough",
+                            "type": "recipe",
+                            "recipe": ["id": "RCP-1002", "name": "Pastry dough"],
+                            "amounts": [["value": 300, "unit": "g"]],
+                        ],
+                        [
+                            "id": "line-apples",
+                            "type": "ingredient",
+                            "ingredient": ["id": "ING-1001", "name": "Apples"],
+                            "amounts": [["value": 500, "unit": "g"]],
+                        ],
+                    ],
+                ]
+            ],
+        ]
+        #expect(RecipeWorkflowSetting.make(factor: 1.0, alreadyMade: [], raw: recipeRaw) == nil)
+        let scaled = try #require(
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [], raw: recipeRaw))
+        #expect(scaled.scale == 2.0)
+        #expect(scaled.decisions == nil)
+        let withDecision = try #require(
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [0], raw: recipeRaw))
+        #expect(withDecision.scale == 2.0)
+        #expect(withDecision.decisions?["line-dough"]?.subRecipeMode == .onHand)
+
+        // MealCompositionPolicy limits Shopping strictly to cooked meals with recipes.
+        let cookedWithRecipe: JSONValue = [
+            "id": "ML-1001",
+            "date": "2026-12-30",
+            "mealKind": "cooked",
+            "recipes": [["id": "mr-1", "recipeId": "RCP-1001", "scale": 1]],
+        ]
+        let leftoversWithRecipe: JSONValue = [
+            "id": "ML-1002",
+            "date": "2026-12-30",
+            "mealKind": "leftovers",
+            "recipes": [["id": "mr-2", "recipeId": "RCP-1001", "scale": 1]],
+        ]
+        let takeoutWithRecipe: JSONValue = [
+            "id": "ML-1003",
+            "date": "2026-12-30",
+            "mealKind": "takeout",
+            "recipes": [["id": "mr-3", "recipeId": "RCP-1001", "scale": 1]],
+        ]
+        let cookedEmpty: JSONValue = [
+            "id": "ML-1004",
+            "date": "2026-12-30",
+            "mealKind": "cooked",
+            "recipes": [],
+        ]
+        #expect(MealCompositionPolicy.showsShopping(in: cookedWithRecipe) == true)
+        #expect(MealCompositionPolicy.showsShopping(in: leftoversWithRecipe) == false)
+        #expect(MealCompositionPolicy.showsShopping(in: takeoutWithRecipe) == false)
+        #expect(MealCompositionPolicy.showsShopping(in: cookedEmpty) == false)
+        #expect(
+            MealCompositionPolicy.defaultMode(
+                in: cookedWithRecipe, hasOwnPhotos: false, today: "2026-12-28") == .shopping)
+        #expect(
+            MealCompositionPolicy.defaultMode(
+                in: cookedWithRecipe, hasOwnPhotos: true, today: "2026-12-28") == .dishes)
+
+        // Product keeps Identity visible so Set owner is always reachable.
+        let productDescriptor = EntityCatalog[.product]
+        let bareProduct = try #require(
+            productDescriptor.row(from: ["id": "PRD-1001", "name": "Synthetic Item"]))
+        let productStore = RecordPageLoadStore(descriptor: productDescriptor, recordID: bareProduct.id)
+        #expect(
+            productStore.loadOf(
+                "field:owners", row: bareProduct, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .ready())
+
+        // USDA Food JSON sections plan ready when non-empty and hide when null/empty.
+        let usdaDescriptor = EntityCatalog[.usdaFood]
+        let usdaRow = try #require(
+            usdaDescriptor.row(from: [
+                "id": "171413",
+                "fdc_id": 171413,
+                "description": "Synthetic Flour",
+                "nutritionInfo": ["nutrientSummary": [["name": "Energy", "amount": 364, "unit": "kcal"]]],
+                "portionInfoRaw": [],
+                "brandedFoodInfo": .null,
+            ]))
+        let usdaStore = RecordPageLoadStore(descriptor: usdaDescriptor, recordID: usdaRow.id)
+        #expect(
+            usdaStore.loadOf(
+                "field:nutritionInfo", row: usdaRow, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .ready())
+        #expect(
+            usdaStore.loadOf(
+                "field:portionInfoRaw", row: usdaRow, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .empty)
+        #expect(
+            usdaStore.loadOf(
+                "field:brandedFoodInfo", row: usdaRow, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .empty)
     }
 }
