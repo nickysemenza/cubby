@@ -214,7 +214,7 @@ describe("ShipmentTrackingSlot", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("EX849201442AU")).toBeInTheDocument();
     expect(screen.getByText("Checked 36 minutes ago")).toBeInTheDocument();
-    expect(screen.getByText(/Conflicting ETA:/)).toBeInTheDocument();
+    expect(screen.getByText(/Another estimate says/)).toBeInTheDocument();
     expect(screen.getByText("Shop order")).toBeInTheDocument();
 
     // Day-grouped newest-first timeline with formatted local wall-clock times (never raw ISO).

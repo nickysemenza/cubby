@@ -248,79 +248,62 @@ const { definition, readSchemas } = defineEntityModel({
         },
       ],
     },
+    sections: [
+      {
+        kind: "custom",
+        id: "tracking",
+        title: "Tracking",
+        weight: "answer",
+        draws: [
+          "report:shipment.tracking",
+          "field:deliveryStatus",
+          "field:expectedDeliveryWindow",
+          "field:trackingNumber",
+        ],
+        explains: "deliveryStatus",
+      },
+      {
+        kind: "facts",
+        id: "package",
+        title: "Package",
+        fields: [
+          "purpose",
+          "purchaseId",
+          "orderId",
+          "products",
+          "vendorId",
+          "carrierId",
+          "extraTrackingNumbers",
+          "name",
+          "notes",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "scans",
+        title: "Scan summary",
+        fields: [
+          "firstEventDate",
+          "lastEventDate",
+          "eventSpanHours",
+          "eventCount",
+        ],
+        fold: "folded",
+      },
+    ],
+    leftOut: [
+      {
+        output: "timeline",
+        surfaces: ["page", "inspector", "native"],
+        reason: "Tracking lists every scan this one span is drawn from.",
+      },
+    ],
     detail: {
       omitRelations: {
         "tracking-emails": "Shown with witnessed paths in Connected records.",
         "tracking-shop-orders":
           "Shown with witnessed paths in Connected records.",
       },
-      summary: [
-        {
-          kind: "records",
-          id: "purchase",
-          title: "Purchase",
-          viewKey: "relation:purchase",
-        },
-        {
-          kind: "records",
-          id: "carrier",
-          title: "Carrier",
-          viewKey: "relation:carrier",
-        },
-        {
-          kind: "fields",
-          id: "delivery-status",
-          title: "Status",
-          fields: ["deliveryStatus"],
-        },
-        {
-          kind: "fields",
-          id: "expected-delivery",
-          title: "Expected delivery",
-          fields: ["expectedDeliveryWindow"],
-        },
-        {
-          kind: "report",
-          id: "tracking-observation",
-          title: "Tracking observation",
-          slot: "shipment.tracking",
-        },
-      ],
-
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: ["purpose"],
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: [
-            "deliveryStatus",
-            "expectedDeliveryWindow",
-            "id",
-            "name",
-            "purchaseId",
-            "products",
-            "orderId",
-            "vendorId",
-            "carrierId",
-            "trackingNumber",
-            "extraTrackingNumbers",
-            "notes",
-            "firstEventDate",
-            "lastEventDate",
-            "eventSpanHours",
-            "eventCount",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-        { kind: "slot", id: "tracking", title: "Tracking evidence" },
-      ],
     },
   },
   model: {
@@ -333,7 +316,7 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     fields: [
       readField("id", "identifier", shortcodeSchema("shipment"), {
-        display: { list: false },
+        display: { detail: false, list: false },
       }),
       {
         display: { detail: false, list: false },
@@ -1323,7 +1306,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Parcel items recorded",
           message:
             "Find item evidence for this specific parcel in a shipping email, fulfillment or tracking page. An order alone cannot establish what was in the box.",
-          placement: { section: "tracking" },
+          placement: { field: "products" },
         },
         {
           id: "shipment_item_integrity",
@@ -1334,7 +1317,7 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "No parcel item conflicts",
           message:
             "Check the linked expense, product and total units across parcels against the purchase. A return is counted separately.",
-          placement: { section: "tracking" },
+          placement: { field: "products" },
         },
         {
           id: "shipment_chronology",
