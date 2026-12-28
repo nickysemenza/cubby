@@ -51,6 +51,8 @@ export interface DetailPageInput {
    * `create:<entity>` and `include-descendants`.
    */
   can: (action: string) => boolean;
+  /** Whether this record has a custom section at all; one it lacks takes no tab, slot or link in More. */
+  applies?: (sectionId: string) => boolean;
   /** The opening order a workflow section uses. Fixed by the caller for the visit. */
   opening?: "live" | "finished";
   /** An empty section to show anyway: a link named it, or More's Add opened it. */
@@ -239,6 +241,11 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       };
     };
     const { body, empty } = section;
+    if (body.kind === "custom" && input.applies?.(id) === false) {
+      place("hidden");
+      hidden.push(plan);
+      continue;
+    }
     const stays =
       plan.state !== "empty" ||
       // An answer report stays in the main column to show its own empty sentence.

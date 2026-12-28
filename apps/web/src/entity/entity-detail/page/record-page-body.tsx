@@ -477,7 +477,7 @@ function PageSheet<E extends GenericDetailEntity>({
     quality,
     operations,
   });
-  const planned = planDetailPage({
+  const plan = planDetailPage({
     page,
     surface,
     loadOf,
@@ -490,18 +490,14 @@ function PageSheet<E extends GenericDetailEntity>({
         registeredActions,
         sectionActions,
       }),
+    applies: (sectionId) =>
+      detailSlotsFor(entity)?.[sectionId]?.applies?.(
+        record as never,
+        opening,
+      ) !== false,
     opening,
     reveal: "id" in visit ? visit.id : (adding?.id ?? undefined),
   });
-  // A section its slot says this record does not have gets no tab either.
-  const applies = ({ id, body }: (typeof planned.tabs)[number]) =>
-    body.kind !== "custom" ||
-    detailSlotsFor(entity)?.[id]?.applies?.(record as never, opening) !== false;
-  const plan = {
-    ...planned,
-    tabs: planned.tabs.filter(applies),
-    moreTabs: planned.moreTabs.filter(applies),
-  };
 
   const fullViews = new Map(
     [...plan.tabs, ...plan.moreTabs].map((section) => [section.id, section]),
