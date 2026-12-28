@@ -88,6 +88,7 @@ struct DetailNeedsRow: View {
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
