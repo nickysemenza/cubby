@@ -556,7 +556,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
 export function PageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E>,
 ) {
-  const { entity, record, section, operations, place, fold } = props;
+  const { entity, record, page, section, operations, place, fold } = props;
   const { body, state, rows } = section;
   const { id } = record;
   const foldedClosed = isFoldedClosed(fold);
@@ -598,7 +598,22 @@ export function PageSection<E extends GenericDetailEntity>(
       return (
         <Frame
           {...props}
-          summary={foldedClosed ? <FoldedReportSummary slot={slot} /> : null}
+          summary={
+            foldedClosed ? (
+              <FoldedReportSummary slot={slot}>
+                {/* A section that loads on opening has no digest yet. */}
+                <FoldedFactsSummary
+                  entity={entity}
+                  record={record}
+                  fields={
+                    page.sections.find(({ id: key }) => key === section.id)
+                      ?.loadOnOpen?.summary ?? []
+                  }
+                  none={null}
+                />
+              </FoldedReportSummary>
+            ) : null
+          }
           actions={
             <>
               {body.explains ? (

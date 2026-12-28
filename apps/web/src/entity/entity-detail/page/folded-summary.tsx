@@ -27,8 +27,15 @@ const FACTS = 3;
 const NOT_RECORDED = formatText(null, undefined, true);
 
 /** The report's digest, reusing the page's loaded batch. */
-export function FoldedReportSummary({ slot }: { slot: ReportSlot }) {
-  return usePageReport(slot)?.report?.digest ?? null;
+export function FoldedReportSummary({
+  slot,
+  children = null,
+}: {
+  slot: ReportSlot;
+  /** Said while there is no digest. */
+  children?: ReactNode;
+}) {
+  return usePageReport(slot)?.report?.digest ?? children;
 }
 
 /** A structured value has no short form of its own, so a list of them counts. */
@@ -77,10 +84,13 @@ export function FoldedFactsSummary<E extends GenericDetailEntity>({
   entity,
   record,
   fields,
+  none = "Nothing recorded",
 }: {
   entity: E;
   record: DetailRecordOf<E>;
   fields: readonly string[];
+  /** Said when none of `fields` is recorded. */
+  none?: ReactNode;
 }) {
   const queryClient = useQueryClient();
   const model = entityMetadata(queryClient, entity).fields.fields;
@@ -90,7 +100,7 @@ export function FoldedFactsSummary<E extends GenericDetailEntity>({
     const text = factText(queryClient, entity, record, field);
     return text === null ? [] : [{ key, label: field.label, text }];
   });
-  if (facts.length === 0) return "Nothing recorded";
+  if (facts.length === 0) return none;
   return facts.slice(0, FACTS).map(({ key, label, text }, index) => (
     <Fragment key={key}>
       {index > 0 ? " · " : null}

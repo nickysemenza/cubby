@@ -425,6 +425,26 @@ describe("resolveRecordPage refuses", () => {
       /section "log" sets selfReporting, but the page reads everything it draws/u,
     ],
     [
+      "loading on opening in a section that starts open",
+      () =>
+        syntheticPage(
+          [mail({ loadOnOpen: { reason: "Grows with the mailbox." } })],
+          { reports: ["vendor.mail-search"] },
+        ),
+      /section "mail" sets loadOnOpen, but it starts open/u,
+    ],
+    [
+      "loading on opening with no report to wait for",
+      () =>
+        syntheticPage([
+          closed({
+            draws: ["field:notes"],
+            loadOnOpen: { reason: "Grows with the log." },
+          }),
+        ]),
+      /section "log" sets loadOnOpen, but the page loads no report for it/u,
+    ],
+    [
       "an empty table offering a record it cannot add",
       () => syntheticPage([{ ...productTable, whenEmpty: "create:vendor" }]),
       /section "products" keeps create:vendor, but its table adds product/u,

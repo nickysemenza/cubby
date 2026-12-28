@@ -16,7 +16,6 @@ import {
   isPageRead,
   type OutputKey,
   type PageSurface,
-  readsWhenOpened,
   type ResolvedRecordPage,
   type ResolvedSection,
   sectionShows,
@@ -207,8 +206,8 @@ export function mergeSectionReport(
  * How far every read behind a record page has got, in the terms the planner
  * uses, and how to try a failed one again. Each output names one query shared
  * by planning and drawing, so counts, figures and sections never disagree.
- * Evidence reports wait until their section is open (`readsWhenOpened`); until
- * then they are pending, which keeps the closed section in place.
+ * A `loadOnOpen` section's reports are pending until it is open, which keeps
+ * the closed section in place.
  */
 export function usePageLoads<E extends GenericDetailEntity>({
   entity,
@@ -316,42 +315,61 @@ export function usePageLoads<E extends GenericDetailEntity>({
     ...sectionShows(page, section, surface),
     ...section.reads,
   ];
-  const [onOpening, atOnce] = partition(sections, readsWhenOpened);
-  const readAtOnce = new Set(reportSlotsOf(atOnce.flatMap(outputsOf)));
-  // A closed section's reports keep what they last read, but neither read nor poll.
+  // Closed evidence loads beside the rest, not with it, so a slow report there
+  // holds nothing up. What grows with the record's history waits to be opened.
+  const [onOpening, withPage] = partition(
+    sections,
+    ({ loadOnOpen }) => loadOnOpen !== null,
+  );
+  const [aside, first] = partition(
+    withPage,
+    ({ weight, folded, tab }) => weight === "evidence" && (folded || tab),
+  );
+  const anyOpen = (group: readonly ResolvedSection[]) =>
+    group.some((section) => isOpen(section.id));
+  const batched = new Set<ReportSlot>();
   const reportBatches = [
-    ...chunkReportSlots([...readAtOnce]).map((slots) => ({
-      slots,
-      atOnce: true,
-      open: true,
+    { group: first, reads: true, polls: true },
+    { group: aside, reads: true, polls: anyOpen(aside) },
+    ...onOpening.map((section) => ({
+      group: [section],
+      reads: isOpen(section.id),
+      polls: isOpen(section.id),
     })),
-    ...onOpening.flatMap((section) =>
-      chunkReportSlots(
-        reportSlotsOf(outputsOf(section)).filter(
-          (slot) => !readAtOnce.has(slot),
-        ),
-      ).map((slots) => ({ slots, atOnce: false, open: isOpen(section.id) })),
-    ),
-  ];
+  ].flatMap(({ group, reads, polls }, index) => {
+    const slots = reportSlotsOf(group.flatMap(outputsOf)).filter(
+      (slot) => !batched.has(slot),
+    );
+    for (const slot of slots) batched.add(slot);
+    return chunkReportSlots(slots).map((chunked) => ({
+      slots: chunked,
+      reads,
+      polls,
+      /** Read for the page itself, so its run status is current. */
+      first: index === 0,
+      onOpening: index > 1,
+    }));
+  });
   const useReportSetting =
     useEntityWebPlugin(entity)?.useReportSetting ?? useNoReportSetting;
   // SAFETY: the plugin registered for `entity` reads that entity's record.
   const setting = useReportSetting(record as never);
   const pollReports = entity === "run";
   const reportBatchQueries = useQueries({
-    queries: reportBatches.map(({ slots, open }) => ({
+    queries: reportBatches.map(({ slots, reads, polls }) => ({
       ...entityReport.getMany.queryOptions({ id, slots, setting }),
-      enabled: hydrated && open,
-      refetchInterval: pollReports
-        ? (state: {
-            state: {
-              data?: { reports: readonly { report: { live?: boolean } }[] };
-            };
-          }) =>
-            state.state.data?.reports.some((entry) => entry.report.live)
-              ? LIVE_REPORT_POLL_MS
-              : false
-        : false,
+      enabled: hydrated && reads,
+      refetchInterval:
+        pollReports && polls
+          ? (state: {
+              state: {
+                data?: { reports: readonly { report: { live?: boolean } }[] };
+              };
+            }) =>
+              state.state.data?.reports.some((entry) => entry.report.live)
+                ? LIVE_REPORT_POLL_MS
+                : false
+          : false,
     })),
   });
 
@@ -364,7 +382,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
     ? reportBatchQueries
         // A closed section's last read can hold a status the run has left.
         .flatMap((query, index) =>
-          reportBatches[index]?.atOnce ? (query.data?.reports ?? []) : [],
+          reportBatches[index]?.first ? (query.data?.reports ?? []) : [],
         )
         .find((entry) => entry.report.status !== undefined)?.report.status
     : undefined;
@@ -511,7 +529,8 @@ export function usePageLoads<E extends GenericDetailEntity>({
                   ),
                 };
               // It was opened to be read, so it stays and says it is empty.
-              if (!reportBatches[batchIndex]?.atOnce) return { state: "ready" };
+              if (reportBatches[batchIndex]?.onOpening)
+                return { state: "ready" };
               return {
                 state: "empty",
                 figure: (report?.figure ?? report?.digest ?? null) !== null,

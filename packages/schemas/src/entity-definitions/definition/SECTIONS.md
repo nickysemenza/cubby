@@ -58,7 +58,18 @@ Relation tables that can create a record or include descendants offer that from 
 
 A closed section stays unmounted and reads nothing until it is opened. The page still knows whether it is empty when it can read one of its outputs itself: a field, a report, a chart, `records:`, or a relation the record graph counts.
 
-An `evidence` section's reports are the exception: they wait until its fold or tab is open. Until then the section always shows, without a digest, and once opened it stays and says when it is empty.
+A closed `evidence` section's reports load with the page, in a batch of their own, so a slow or failed one holds nothing else up. The page hides the section when they are empty and shows their digest on the fold. A closed one never polls.
+
+`loadOnOpen` is only for a report whose read grows with the record's history, such as a run's operations or debug log. Give the reason:
+
+```ts
+loadOnOpen: {
+  reason: "Lists every operation the run recorded.",
+  summary: ["wallTime"],
+},
+```
+
+Its reports are read when its fold or tab opens. Until then the page cannot tell whether it is empty, so the section always shows, and once opened it says when there is nothing. `summary` names fields that stand on the fold in place of a digest. Leave it out when no field says something true about the section.
 
 When a closed `relation`, `report` or `custom` section draws only what its own component can read (a `view:`, a report that loads a page at a time, an uncounted relation), the generator asks you to choose:
 
@@ -176,7 +187,7 @@ You get these without declaring anything. Don't rebuild them in a component.
 - **Checks.** Gaps lists a check only while the section that owns it is folded, in another tab or drawing nothing.
 - **Facts.** A fact's filter link shows on hover. On touch, tapping the label names it and tapping anywhere else on the row edits the value.
 - **Zero figures.** A context line of nothing but zeros is dropped under a 0.
-- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest; an `evidence` one only after it has been opened. A custom section passes `summary` to `useReportSectionLoad`.
+- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest; one with `loadOnOpen` shows its `summary` fields until it has been opened. A custom section passes `summary` to `useReportSectionLoad`.
 - **An empty overview.** When nothing fills the main column, the page says so in one line.
 
 ## Errors you will meet
@@ -196,6 +207,7 @@ Each starts with `<entity>.presentation.sections:`.
 | `figure "…" jumps to "…", which is not …`               | Use an id that exists on each of the figure's surfaces. A derived table's id is in the generated page    |
 | `figure "…" counts …, which has no exact count`         | See Counts                                                                                               |
 | `… starts folded and only its own component …`          | Set `selfReporting`                                                                                      |
+| `… sets loadOnOpen, but …`                              | The section starts open, or the page loads no report for it. Delete it                                   |
 | `… keeps create:…`                                      | The table adds something else or nothing. Fix or drop `whenEmpty`                                        |
 | `… reads …, which only the section drawing it can load` | Read a `view:` of the component's own                                                                    |
 | `… uses a reserved section id`                          | Rename it. The generic sections' ids, `tabpanel`, `side-details` and anything starting `tab-` are taken  |

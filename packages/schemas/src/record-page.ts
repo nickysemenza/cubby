@@ -154,18 +154,6 @@ export const isPageRead = (
   return true;
 };
 
-/**
- * Whether a section's reports wait until it is opened. Evidence is a run's
- * history, its logs, how a record was made: slow to read and seldom wanted, so
- * its closed fold or tab shows without them.
- */
-export const readsWhenOpened = ({
-  weight,
-  folded,
-  tab,
-}: Pick<ResolvedSection, "weight" | "folded" | "tab">): boolean =>
-  weight === "evidence" && (folded || tab);
-
 /** Overview limits, baked into each resolved section so no client restates them. */
 export const PAGE_LIMITS = {
   figures: 3,
@@ -242,6 +230,12 @@ export interface ResolvedSection {
    * or hidden. Any other closed section mounts, and reads, when opened.
    */
   selfReporting: boolean;
+  /**
+   * Its reports grow with the record's history, so they are read only once it
+   * is opened. Until then it always shows, with `summary`'s fields in place of
+   * a digest. Null: they load with the page.
+   */
+  loadOnOpen: { summary: readonly string[] } | null;
   /** Always its own tab, never on the overview. */
   tab: boolean;
   /** Rows, tiles or lines on the overview; null is unlimited. */

@@ -116,7 +116,7 @@ describe("shared page report loader", () => {
     expect(getSingleCalls).toHaveLength(0);
   });
 
-  it("reads evidence reports only while their section is open, and keeps one failure to its report", async () => {
+  it("reads a growing report only while its section is open, and keeps one failure to its report", async () => {
     restore();
     restore = overrideOperationDispatch(async (operation, input) => {
       calls.push({ operation, input });
@@ -198,6 +198,50 @@ describe("shared page report loader", () => {
     expect(screen.getByText("diagnostics fine")).toBeTruthy();
     expect(screen.getByText("Synthetic log failure")).toBeTruthy();
     expect(asked()).not.toContain("run.import-timeline");
+  });
+
+  it("reads closed evidence beside the page's own reports, and hides it when empty", async () => {
+    restore();
+    restore = overrideOperationDispatch(async (operation, input) => {
+      calls.push({ operation, input });
+      return {
+        ok: true,
+        data:
+          operation === "entityReport.getMany"
+            ? {
+                reports: (input as { slots: string[] }).slots.map((slot) => ({
+                  slot,
+                  report: { blocks: [] },
+                })),
+              }
+            : { nodes: [], edges: [], branches: [], truncated: false },
+      } as never;
+    });
+    const record = mock(getEntityDetailOutputSchema("product"), {
+      seed: 4,
+      overrides: { id: testShortcode("product", "shared-loads") },
+    });
+    const page = entityMetadata(harness.queryClient, "product").summary.page;
+    function Harness() {
+      const { loadOf } = usePageLoads({
+        entity: "product",
+        record,
+        page,
+        surface: "page",
+        quality: null,
+        operations: {},
+        isOpen: () => false,
+      });
+      return <output>{loadOf("report:product.labels")?.state}</output>;
+    }
+    render(<Harness />, { wrapper: harness.wrapper });
+    await screen.findByText("empty");
+    const batches = calls.flatMap(({ operation, input }) =>
+      operation === "entityReport.getMany"
+        ? [(input as { slots: string[] }).slots]
+        : [],
+    );
+    expect(batches).toContainEqual(["product.labels", "product.runs"]);
   });
 
   it("lets a custom view section report pending, error with retry, empty and ready transitions", async () => {

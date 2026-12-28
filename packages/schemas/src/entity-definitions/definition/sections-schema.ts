@@ -74,6 +74,20 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
    */
   const selfReporting = z.boolean().optional();
 
+  /**
+   * Only for a section that starts closed and whose reports grow with the
+   * record's history. The page reads them when the section opens, so until
+   * then it always shows. Any other closed section's reports load with the
+   * page, which hides it when empty and draws its digest.
+   */
+  const loadOnOpen = z
+    .strictObject({
+      reason: nonEmptyString(),
+      /** Fields that stand in for the digest while it is closed. */
+      summary: list(nonEmptyString()),
+    })
+    .optional();
+
   const relationSpec = {
     selfReporting,
     relation: nonEmptyString("must name a declared relation"),
@@ -148,6 +162,7 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
         kind: z.literal("report"),
         ...base,
         selfReporting,
+        loadOnOpen,
         report: reportSlot,
         /** The computed field whose Why applies to this report. */
         explains: orNull(nonEmptyString()),
@@ -167,6 +182,7 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
         kind: z.literal("custom"),
         ...base,
         selfReporting,
+        loadOnOpen,
         /** Every output the component shows. */
         draws: z.array(outputKey).min(1),
         /** Outputs it needs but does not show. The page loads each of them. */
