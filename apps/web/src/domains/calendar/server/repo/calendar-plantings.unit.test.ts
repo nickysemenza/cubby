@@ -2,12 +2,12 @@ import { calendarPlantingItem } from "@cubby/schemas/calendar";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { plantingCalendarSourceFixture } from "~/domains/calendar/calendar-source.fixtures";
 import { calendarCardFor } from "~/domains/calendar/server/policy/calendar-card";
 import {
   type CalendarPlantingRow,
   mapPlantingItems,
 } from "~/domains/calendar/server/repo/calendar-plantings";
-import { plantingCalendarSourceFixture } from "~/domains/calendar/ui/calendar-source.fixtures";
 
 const baseRow = (
   overrides: Partial<CalendarPlantingRow> = {},

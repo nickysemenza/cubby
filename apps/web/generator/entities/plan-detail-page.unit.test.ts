@@ -8,15 +8,13 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  productTable,
-  syntheticPage,
-} from "../../../../generator/entities/record-page.fixture";
-import {
   planDetailPage,
   type PlannedSection,
   type ReadLoad,
-} from "./plan-detail-page";
-import { recordSectionLink } from "./record-section-link";
+} from "~/entity/entity-detail/plan/plan-detail-page";
+import { recordSectionLink } from "~/entity/entity-detail/plan/record-section-link";
+
+import { productTable, syntheticPage } from "./record-page.fixture";
 
 const plan = (
   page: ResolvedRecordPage,
@@ -424,7 +422,7 @@ it("links only to sections the entity has", () => {
 
 describe("planDetailPage golden vectors (shared with Swift)", () => {
   const vectorPath = new URL(
-    "../../../../../../packages/schemas/golden-vectors/detail-page-plan.json",
+    "../../../../packages/schemas/golden-vectors/detail-page-plan.json",
     import.meta.url,
   );
   const { cases } = JSON.parse(readFileSync(vectorPath, "utf8")) as {

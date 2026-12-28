@@ -12,7 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   mealCalendarSourceFixture,
   purchaseCalendarSourceFixture,
-} from "~/domains/calendar/ui/calendar-source.fixtures";
+} from "~/domains/calendar/calendar-source.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { mock } from "~/lib/test/mock-schema";
 

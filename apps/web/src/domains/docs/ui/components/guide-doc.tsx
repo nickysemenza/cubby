@@ -1,4 +1,4 @@
-import type { GuideSegment } from "../guide-segments";
+import type { GuideSegment } from "../../guide-segments";
 import { MermaidDiagram } from "./mermaid-diagram";
 import { Prose } from "./prose";
 

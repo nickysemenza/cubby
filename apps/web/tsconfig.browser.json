@@ -35,9 +35,7 @@
     "src/lib/recipe-decisions.unit.test.ts",
     "src/lib/recipe-signature.unit.test.ts",
     "src/lib/unit-mapping-utils.unit.test.ts",
-    "src/entity/problems/problem-registry.unit.test.ts",
-    "src/integrations/tanstack-query/mutation-attempt.unit.test.ts",
-    "src/domains/plot/ui/plot-evidence-inspector.unit.test.ts"
+    "src/integrations/tanstack-query/mutation-attempt.unit.test.ts"
   ],
   "compilerOptions": {
     "types": ["vite/client"]

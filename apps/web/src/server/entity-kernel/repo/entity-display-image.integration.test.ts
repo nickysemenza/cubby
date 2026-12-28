@@ -9,7 +9,6 @@ import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
 import { createDevice } from "~/domains/device/server/repo/device";
 import { createExpense } from "~/domains/expense/server/repo/crud";
@@ -46,7 +45,7 @@ import {
   resolveOccurrenceAccountForManualAcceptance,
 } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { createFinancialEvidenceFixture } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
-import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
+import { declaredListReadProjectionFromMetadata } from "~/entity/entity-list/list-read-demand-core";
 import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.location.gen";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -67,6 +66,7 @@ import {
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
+import { loadEntityMetadata } from "~/server/entity-kernel/metadata/read.boundary";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {
   setEntityCoverPreference,
@@ -1648,8 +1648,11 @@ describe("entity display image resolver", () => {
       ]);
       // The browser injects an image column even though Planting declares no
       // image field; its selected request must keep the borrowed cover.
-      const queryClient = await metadataQueryClient();
-      const fields = declaredListReadProjection(queryClient, "planting");
+      const { primary } = await loadEntityMetadata("planting");
+      const fields = declaredListReadProjectionFromMetadata(
+        primary,
+        "planting",
+      );
       if (!fields) throw new Error("Missing planting list projection");
       const context = entityKernelContextSchema.parse(
         createTestRequestContext(ctx.db, {

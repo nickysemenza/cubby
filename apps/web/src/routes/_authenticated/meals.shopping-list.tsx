@@ -5,7 +5,7 @@ import {
   parseExcludedMeals,
   shoppingListSearchDefaults,
   shoppingListSearchSchema,
-} from "~/domains/meal/ui/meal-search";
+} from "~/domains/meal/meal-search";
 import { shoppingListRead } from "~/domains/meal/ui/use-shopping-list";
 import { pageTitle } from "~/lib/page-title";
 

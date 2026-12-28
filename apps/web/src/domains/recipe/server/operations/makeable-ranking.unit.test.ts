@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   mealSuggestionFilters,
   suggestionsAtCoverage,
-} from "~/domains/meal/ui/meal-search";
+} from "~/domains/meal/meal-search";
 
 import {
   MAKEABLE_CANDIDATE_CAP,

@@ -13,7 +13,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { plantingCalendarSourceFixture } from "~/domains/calendar/ui/calendar-source.fixtures";
+import { plantingCalendarSourceFixture } from "~/domains/calendar/calendar-source.fixtures";
 import {
   entityReadFixture,
   fieldValueFixture,

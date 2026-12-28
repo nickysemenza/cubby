@@ -13,7 +13,7 @@ import { householdDateTime } from "~/lib/household-date";
 import { createDatabase } from "~/server/db/database-runtime";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-import { aggregateSleepByWakeDate } from "../sleep-aggregation";
+import { aggregateSleepByWakeDate } from "../../sleep-aggregation";
 import { buildTimeSpine } from "../spine";
 import { mergeLeanBodyMassDays, runHealthPlotSource } from "./health";
 

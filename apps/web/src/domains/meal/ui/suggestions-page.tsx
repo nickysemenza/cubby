@@ -17,12 +17,12 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { AddToMeal } from "./add-to-meal";
 import {
   type MealSuggestionFilter,
   mealSuggestionFilters,
   suggestionsAtCoverage,
-} from "./meal-search";
+} from "../meal-search";
+import { AddToMeal } from "./add-to-meal";
 
 const PLACEHOLDER_CARDS = 6;
 const NAME_WIDTHS = ["w-3/5", "w-2/5", "w-1/2"];

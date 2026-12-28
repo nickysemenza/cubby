@@ -15,7 +15,7 @@ import { computeDualCost } from "~/lib/quantity-presentation";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 
-import { getDefaultShoppingRange } from "./meal-search";
+import { getDefaultShoppingRange } from "../meal-search";
 import {
   buildShoppingRows,
   partitionShoppingRows,

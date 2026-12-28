@@ -4,7 +4,6 @@ import type {
   ListGroupMetric,
   ListGroupSummary,
 } from "@cubby/schemas/pagination";
-import type { ColumnFiltersState } from "@tanstack/react-table";
 
 import {
   FILTER_NONE,
@@ -13,6 +12,8 @@ import {
 } from "~/entity/filters";
 import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
 import { shiftPlainDate, shiftPlainDateMonths } from "~/lib/household-date";
+
+type ColumnFiltersState = Array<{ id: string; value: unknown }>;
 
 type GroupingChoice = EntityMetadataSlice["listFields"]["grouping"][number];
 

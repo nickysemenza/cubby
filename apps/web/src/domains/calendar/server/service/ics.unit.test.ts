@@ -11,7 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   mealCalendarSourceFixture,
   taskCalendarSourceFixture,
-} from "~/domains/calendar/ui/calendar-source.fixtures";
+} from "~/domains/calendar/calendar-source.fixtures";
 import { mock } from "~/lib/test/mock-schema";
 
 import { createIcsDocument, type IcsOptions } from "./ics";

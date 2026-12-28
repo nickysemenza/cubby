@@ -4,7 +4,7 @@ import {
   parseExcludedMeals,
   type ShoppingListView,
   serializeExcludedMeals,
-} from "~/domains/meal/ui/meal-search";
+} from "~/domains/meal/meal-search";
 import { ShoppingListPage } from "~/domains/meal/ui/shopping-list-page";
 import { Page } from "~/entity/page/page";
 import { Picker } from "~/ui/forms/picker";

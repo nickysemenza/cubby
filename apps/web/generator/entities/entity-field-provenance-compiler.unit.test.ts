@@ -3,13 +3,10 @@ import declaredVendorAccount from "@cubby/schemas/compiler/entity-definitions/21
 import { parseEntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  compileEntity,
-  validateEntityIdentities,
-} from "../../generator/entities/compile";
-import { loadEntityDeclarationBundle } from "../../generator/entities/declarations";
-import { deriveInverseRelations } from "../../generator/entities/derive";
-import { renderEntitySchemaArtifacts } from "../../generator/entities/render/schema-contracts";
+import { compileEntity, validateEntityIdentities } from "./compile";
+import { loadEntityDeclarationBundle } from "./declarations";
+import { deriveInverseRelations } from "./derive";
+import { renderEntitySchemaArtifacts } from "./render/schema-contracts";
 
 // Other entities declare the relations these sections list; compiled alone, a
 // page drops them.
