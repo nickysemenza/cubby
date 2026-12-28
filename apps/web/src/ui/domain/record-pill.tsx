@@ -282,7 +282,10 @@ export function RecordPill({
           // Visual only: a link's accessible name stays the record's own name.
           <span
             aria-hidden
-            className="shrink-0 font-mono text-muted-foreground"
+            className={cn(
+              "font-mono text-muted-foreground",
+              singleLine ? "min-w-0 overflow-hidden" : "shrink-0",
+            )}
           >
             {type}
           </span>
@@ -298,7 +301,7 @@ export function RecordPill({
             className={cn(
               "min-w-0",
               singleLine
-                ? "flex items-baseline gap-1"
+                ? "flex min-w-[2ch] shrink-[1000] items-baseline gap-1"
                 : "leading-4 break-words whitespace-normal",
             )}
           >
@@ -331,8 +334,10 @@ export function RecordPill({
             className={cn(
               "min-w-0",
               state === "deleted" && "line-through",
+              // The title gives way first, down to a few letters; the type and
+              // badge follow, so a narrow pill never outgrows its box.
               singleLine
-                ? "truncate"
+                ? "min-w-[2ch] shrink-[1000] truncate"
                 : "leading-4 break-words whitespace-normal",
             )}
           >
@@ -352,7 +357,12 @@ export function RecordPill({
           </span>
         ) : null}
         {badge ? (
-          <span className="shrink-0 rounded-inner-chip bg-fill-3 px-1 py-px font-mono text-2xs font-normal text-foreground-secondary">
+          <span
+            className={cn(
+              "rounded-inner-chip bg-fill-3 px-1 py-px font-mono text-2xs font-normal text-foreground-secondary",
+              singleLine ? "min-w-0 truncate" : "shrink-0",
+            )}
+          >
             {badge}
           </span>
         ) : null}

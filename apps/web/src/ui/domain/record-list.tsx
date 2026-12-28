@@ -3,6 +3,7 @@ import { cn } from "cn";
 import {
   createContext,
   type CSSProperties,
+  type MouseEventHandler,
   type ReactNode,
   useContext,
   useMemo,
@@ -211,6 +212,8 @@ export function RecordRow({
   stacked?: boolean;
   className?: string;
   "data-testid"?: string;
+  onMouseEnter?: MouseEventHandler<HTMLElement>;
+  onMouseLeave?: MouseEventHandler<HTMLElement>;
 }) {
   const columnOf = useContext(RecordColumnsContext);
   return (
