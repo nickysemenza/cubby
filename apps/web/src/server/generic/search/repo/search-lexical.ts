@@ -120,7 +120,7 @@ export function buildLexicalTsQuerySql(query: string): SQL {
 const SEARCH_VECTOR_PART_CHARS = 24_000;
 const TYPO_WORD_SIMILARITY = 0.4;
 
-export function dualSearchVector(value: SQL): SQL {
+function dualSearchVector(value: SQL): SQL {
   const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
   return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
 }
