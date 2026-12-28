@@ -569,10 +569,12 @@ another name, or several, or when the page speaks against the choice. A Product 
 gains no listing.
 
 A title Cubby linked before keeps its meaning. If the same whole title on the store's other
-Purchases only ever meant one Product, that Product is linked, also when the Run offers a new one. If
-the page links a listing nobody has, the Product must have no page at the store, and gains this
-one. Cubby still asks when another Product has the title as its name, when the page speaks against
-the choice, or after a member undid such a link or left the item without a Product.
+Purchases only ever meant one Product, and their names share a word, that Product is linked, also
+when the Run offers a new one. If the page links a listing nobody has, the Product must have no page
+at the store, and gains this one. Cubby still asks when another item of the order has the title,
+when another Product has it as its name, when the page speaks against the choice or states a size,
+color or model the Product lacks, or after a member undid such a link or left the item without a
+Product.
 
 Some mails cut an item's name short and end it in dots. The page's title then
 stands for it, if that is the one thing the page prints that starts with the

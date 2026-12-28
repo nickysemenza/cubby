@@ -101,6 +101,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       itemized,
       stocked,
       keepAddress,
+      storeBeside,
       reasons,
       newMug,
       mugRow,
@@ -1808,13 +1809,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       describe("an item whose title was linked before", () => {
         const TITLE = "Tall pine mug, glazed";
+        const NEXT = "TEST-1003";
         /** Its Product, and another order of the same title. The page links a
          * listing only when it is given one. */
-        const bought = async (title = TITLE) => {
+        const bought = async (title = TITLE, items = 1) => {
           const home = await household();
           const known = await stocked(home, "Pine mug");
           const buy = (orderId: string, more = "", listing?: string) =>
-            itemized([title], {
+            itemized(orderId === NEXT ? Array(items).fill(title) : [title], {
               home,
               orderId,
               page: orderPage(
@@ -1824,7 +1826,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               ),
             });
           const linked = async (orderId: string, existing = known) => {
-            const { code } = await buy(orderId);
+            const { code, target } = await buy(orderId);
             const [item] = await q()
               .select({ id: product.id })
               .from(product)
@@ -1833,6 +1835,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               .update(expense)
               .set({ productId: item!.id })
               .where(eq(expense.shortcode, code));
+            return { code, target, productId: item!.id };
           };
           return { home, known, buy, linked };
         };
@@ -1894,11 +1897,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         it.each<
           [
             string,
-            (item: Awaited<ReturnType<typeof bought>>) => Promise<unknown>,
+            (
+              item: Awaited<ReturnType<typeof bought>> & {
+                first: { target: { id: Item["target"]["id"] } };
+              },
+            ) => Promise<unknown>,
             {
               title?: string;
               more?: string;
               listing?: string;
+              items?: number;
             }?,
           ]
         >([
@@ -1928,13 +1936,71 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 .where(eq(product.shortcode, known)),
             { more: "\nSize: 8 oz" },
           ],
+          [
+            "that listing is on another address of the store",
+            async ({ home, known }) =>
+              keepAddress(home, known, `https://www.${HOST}/items/old-mug`, {
+                seen: home.vendor.id,
+              }),
+            { listing: LISTING },
+          ],
+          ...["Color: Blue", "Model Number: BL-200", "Large"].map(
+            (more): [string, () => Promise<void>, object] => [
+              `the page adds "${more}", which the Product lacks`,
+              async () => {},
+              { more: `\n${more}` },
+            ],
+          ),
+          [
+            "another item of the order has that title, also a linked one",
+            async () => {},
+            { items: 2 },
+          ],
+          [
+            "the Product's name has nothing of the title",
+            async ({ known }) =>
+              q()
+                .update(product)
+                .set({ name: "Sourdough bread" })
+                .where(eq(product.shortcode, known)),
+          ],
+          [
+            "a mail's cut title meant another Product",
+            async ({ home, linked }) => {
+              const { code } = await linked(
+                "TEST-1005",
+                await stocked(home, "Oak mug"),
+              );
+              await q()
+                .update(expense)
+                .set({ name: "Tall pine mug, gl..." })
+                .where(eq(expense.shortcode, code));
+            },
+          ],
+          [
+            "it was bought at another store",
+            async ({ home, first }) => {
+              const { id } = await storeBeside(home);
+              await q()
+                .update(purchase)
+                .set({ vendorId: id })
+                .where(eq(purchase.id, first.target.id));
+            },
+          ],
           ["the title is too short", async () => {}, { title: "Mug" }],
         ])("still asks when %s", async (_, change, given = {}) => {
-          const before = await bought(given.title);
-          await before.linked("TEST-1002");
-          await change(before);
-          const next = await before.buy("TEST-1003", given.more, given.listing);
-          expect(await link(next, { existing: before.known })).toMatchObject({
+          const before = await bought(given.title, given.items);
+          const first = await before.linked("TEST-1002");
+          await change({ ...before, first });
+          const next = await before.buy(NEXT, given.more, given.listing);
+          const [code, other] = next.codes.toReversed();
+          if (other)
+            await q()
+              .update(expense)
+              .set({ productId: first.productId })
+              .where(eq(expense.shortcode, other));
+          const item = { ...next, code: code! };
+          expect(await link(item, { existing: before.known })).toMatchObject({
             reason: "needs_choice",
           });
         });
