@@ -12,6 +12,8 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -69,23 +71,14 @@ export function ExpenseCategoryReview({ id }: { id: string }) {
   const query = useQuery(entityDetailFor("expense").queryOptions(id));
   if (query.isError)
     return (
-      <Description>
-        Could not load the expense.{" "}
-        <button
-          type="button"
-          className="text-link"
-          onClick={() => void query.refetch()}
-        >
-          Retry
-        </button>
-      </Description>
+      <InlineLoadFailure
+        title="the expense"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
     );
-  if (!query.data)
-    return (
-      <Description>
-        {query.isPending ? "Loading expense…" : "Expense unavailable"}
-      </Description>
-    );
+  if (query.isPending) return <LoadingLine label="Loading expense…" />;
+  if (!query.data) return <Description>Expense unavailable</Description>;
   return <CategoryScope expense={query.data} />;
 }
 
@@ -127,7 +120,8 @@ export function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
     controls.kind === "editable" &&
     fieldValueOf(expense.fields.lineKind) === "principal";
   return (
-    <Stack gap="xs">
+    // An inherited value's row keeps to one line; the review text may wrap.
+    <Stack gap="xs" className="min-w-0 whitespace-normal">
       {renderDetailFieldValue(queryClient, "expense", expense, categoryField)}
       {canUseDetail && (
         <Disclosure summary="Review spending category">
