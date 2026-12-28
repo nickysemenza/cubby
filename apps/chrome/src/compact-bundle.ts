@@ -168,6 +168,8 @@ type ChallengeReason = "captcha" | "login_required";
 type BundleLimits = {
   imageLimit?: number;
   linkLimit?: number;
+  /** Query parts a followed link may keep, in lowercase. Absent for passive captures. */
+  viewParams?: readonly string[];
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
   /** Site that may hold the listings of one order. Absent for passive captures. */
@@ -313,7 +315,6 @@ export function compactPageBundle(
           "variant",
           "id",
           "v",
-          ...(investigation ? ["color", "colour", "size", "style"] : []),
         ]);
         if (
           limits.orderLinkDomain &&
@@ -325,7 +326,15 @@ export function compactPageBundle(
         const kept = new URLSearchParams();
         for (const pair of url.search.slice(1).split("&")) {
           const [name, value] = decodePair(pair).map((forms) => forms?.at(-1));
-          if (!name || value === undefined || !ALLOWLIST.has(name)) continue;
+          if (
+            !name ||
+            value === undefined ||
+            !(
+              limits.viewParams?.includes(name.toLowerCase()) ||
+              ALLOWLIST.has(name)
+            )
+          )
+            continue;
           if (name === "page" && !/^[1-9][0-9]{0,5}$/u.test(value)) continue;
           if (!secretValue(value)) kept.append(name, value);
         }
@@ -747,7 +756,7 @@ export function compactPageBundle(
     };
     const stack: Node[] = [document.body ?? document.documentElement];
     for (let node = stack.pop(); node; node = stack.pop()) {
-      flow.push(node);
+      if (node.nodeType === Node.TEXT_NODE) flow.push(node);
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       const element = node as Element;
       if (
@@ -755,8 +764,9 @@ export function compactPageBundle(
         (!element.checkVisibility() &&
           getComputedStyle(element).display !== "contents")
       )
-        flow.pop();
-      else stack.push(...[...childrenOf(element)].reverse());
+        continue;
+      flow.push(element);
+      for (const child of [...childrenOf(element)].reverse()) stack.push(child);
     }
     return flow;
   };
@@ -1109,7 +1119,7 @@ export function compactPageBundle(
             inactiveLink(anchor)
           )
             continue;
-          const href = losslessUrl(anchor.getAttribute("href"));
+          const href = losslessUrl(printedHref(anchor));
           if (href && links.some((link) => link.href === href)) hrefs.add(href);
           if (hrefs.size === 8) break;
         }
@@ -1319,7 +1329,7 @@ export function compactPageBundle(
       words.length * 2 >= parts.length &&
       others.length <= 3 &&
       others.every((part) =>
-        /^(?:\p{L}{1,5}\d{1,4}|\d{1,4}\p{L}{1,5}|(?=.{1,18}$)\p{Lu}?\p{Ll}+\p{Lu}\p{Ll}+)$/u.test(
+        /^(?:[\p{L}\d]{1,7}|(?=.{1,18}$)\p{Lu}?\p{Ll}+\p{Lu}\p{Ll}+)$/u.test(
           part,
         ),
       )
@@ -1421,32 +1431,19 @@ export function compactPageBundle(
       );
     };
     const anchors = all<HTMLAnchorElement>("a[href]");
-    const queries = new Map<string, Set<string | undefined>>();
-    for (const anchor of anchors) {
-      const raw = printedHref(anchor);
-      const href = safeUrl(raw);
-      if (!raw || !href) continue;
-      const signatures = queries.get(href) ?? new Set();
-      queries.set(href, signatures.add(inspectQueryLoss(raw, href)?.sig));
-    }
     /**
-     * Stores add their own query parts to a product's address. The path alone
-     * names the product, unless a part picks its variant or tells it from
-     * another link here.
+     * Stores add their own query parts to a product's address. It still names
+     * the product when all that is dropped says how the member got there. An
+     * unfamiliar part can pick a variant, so its link is left out.
      */
+    const ARRIVAL =
+      /^_|^(?:utm|cm|mc|sc|pf|pd|pr|hsa|ga|ref)_|^(?:ref|from|pos|position|via|th|fpw|srsltid|(?:alm)?brand_?id)$/iu;
     const namesProduct = (raw: string, href: string) => {
       const loss = inspectQueryLoss(raw, href);
       return (
         !!loss &&
-        queries.get(href)?.size === 1 &&
         PRODUCT_HREF_PATH.test(new URL(href).pathname) &&
-        loss.dropped.every(
-          ({ name }) =>
-            !SECRET_QUERY_KEY.test(name) &&
-            !/colou?r|size|style|varia|option|swatch|model|sku|item|product|select|config|^p?id$/iu.test(
-              name,
-            ),
-        )
+        loss.dropped.every(({ name }) => ARRIVAL.test(name))
       );
     };
     /** An unnamed link can still be a card's photo, or cover the whole card. */
@@ -3796,11 +3793,12 @@ export function waitForStableDom(options: {
     // Chrome runs the timers of a tab nobody is looking at once a second. The
     // worker, whose own timers keep time, calls this until the wait is over.
     const clock = globalThis as { cubbyTick?: (() => void) | undefined };
-    clock.cubbyTick = () => {
+    const tick = () => {
       if (quietTimer === null || performance.now() < quietAt) return;
       clearTimeout(quietTimer);
       finish("quiet");
     };
+    clock.cubbyTick = tick;
 
     const shown = (element: Element) =>
       element.checkVisibility({
@@ -3969,7 +3967,7 @@ export function waitForStableDom(options: {
       )
         return stillAfter();
       done = true;
-      clock.cubbyTick = undefined;
+      if (clock.cubbyTick === tick) clock.cubbyTick = undefined;
       if (quietTimer !== null) clearTimeout(quietTimer);
       clearTimeout(maxTimer);
       clearInterval(urlCheck);

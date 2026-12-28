@@ -60,6 +60,9 @@ export function savedSection(
   );
 }
 
+/** A page cannot print a reference of its own. */
+const plain = (words: string) => words.replace(/\[(?=[li]\d)/gu, "(");
+
 /**
  * The page's text with a reference wherever a link or photo stands: `[l3]`
  * before the words it links, `[l4 Blue kettle]` when the page prints no name
@@ -77,9 +80,7 @@ function readingOrder({
       ...images.map(({ ref, alt }) => [ref, alt] as const),
     ].map(([ref, label]) => [ref, label.trim().slice(0, 160)]),
   );
-  // A page cannot print a reference of its own.
-  const printed = (from: number, to?: number) =>
-    text.slice(from, to).replace(/\[(?=[li]\d)/gu, "(");
+  const printed = (from: number, to?: number) => plain(text.slice(from, to));
   const isPlaced = positions.every(
     ({ offset, ref }, i) =>
       labels.has(ref) &&
@@ -104,7 +105,7 @@ function readingOrder({
     const label = labels.get(ref)!;
     const isPrinted =
       text.startsWith(label, at) || (ref.startsWith("i") && named.has(label));
-    flow += label && !isPrinted ? `[${ref} ${label}] ` : `[${ref}] `;
+    flow += label && !isPrinted ? `[${ref} ${plain(label)}] ` : `[${ref}] `;
     named.add(label);
     placed.add(ref);
   }
@@ -121,7 +122,7 @@ export function summarizeObservationForModel(
   const { flow, labels, placed } = readingOrder(obs);
   const chars = Array.from(flow);
   const menus = obs.links.flatMap(({ ref }) =>
-    placed.has(ref) ? [] : [`[${ref} ${labels.get(ref)}]`],
+    placed.has(ref) ? [] : [`[${ref} ${plain(labels.get(ref)!)}]`],
   );
   const products = obs.links.filter(({ kind }) => kind === "product");
   const images = obs.images.flatMap(({ ref, alt, stagedMediaKey }) =>

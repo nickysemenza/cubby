@@ -1673,12 +1673,18 @@ async function executeClaimedAgentCommand(
 
 /**
  * Opens the page's closed item panels, waits for what they show and names
- * them. Null when a button led to another page.
+ * them. Null when a button led to another page. Ends once the member has the
+ * tab or presses Stop.
  */
-async function showPanels(tabId: number, documentId: string, url: string) {
+async function showPanels(
+  tabId: number,
+  documentId: string,
+  url: string,
+  stillOurs: () => Promise<boolean>,
+) {
   const opened: string[] = [];
   // A panel can hold another, and a long list can load in parts.
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 4 && (await stillOurs()); round++) {
     const [panels] = await chrome.scripting
       .executeScript({
         target: { tabId, documentIds: [documentId] },
@@ -1763,11 +1769,13 @@ async function prepareHiddenPage(
   documentId: string,
   command: ClaimedAgentCommand,
   panels: boolean,
-  stillBound: () => Promise<boolean>,
+  stillOurs: () => Promise<boolean>,
 ) {
   const { url } = settledTab;
   if (!url || settledTab.active) return [];
-  const opened = panels ? await showPanels(tabId, documentId, url) : [];
+  const opened = panels
+    ? await showPanels(tabId, documentId, url, stillOurs)
+    : [];
   if (!opened) return null;
   const permitted = await permittedGallery(
     tabId,
@@ -1775,7 +1783,7 @@ async function prepareHiddenPage(
     url,
     command.skipImages,
   ).catch(() => []);
-  if (permitted.length && (await stillBound()) && agentTab === tabId)
+  if (permitted.length && (await stillOurs()))
     await chrome.scripting
       .executeScript({
         target: { tabId, documentIds: [documentId] },
@@ -1855,8 +1863,15 @@ async function observeAgentPage(
     const documentId = guarded.documentId ?? observed?.documentId;
     const opened =
       documentId && !guarded.documentId
-        ? await prepareHiddenPage(guarded, documentId, command, panels, () =>
-            stillBound(command.url),
+        ? await prepareHiddenPage(
+            guarded,
+            documentId,
+            command,
+            panels,
+            async () =>
+              (await stillBound(command.url)) &&
+              !read.stopped &&
+              agentTab === guarded.tabId,
           )
         : [];
     if (!opened && agentTab === guarded.tabId) {

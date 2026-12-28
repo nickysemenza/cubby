@@ -16,9 +16,10 @@ export function openPanels(expectedUrl: string) {
   const OUTSIDE =
     "header:not(:is(main,article) *),nav,footer,aside,form:not(:has(h1,main)),dialog,[role=banner],[role=navigation],[role=contentinfo],[role=search],[role=menu],[role=menubar],[role=listbox],[role=dialog],[role=alertdialog],[role=tooltip],[aria-modal=true],:is([aria-hidden=true],[inert]):not(:has(h1,main)),[contenteditable]";
   const ACTION =
-    /\b(?:sign|log)\s*(?:in|out|off|up)\b|\b(?:cancel\w*|returns?|refunds?|replace|exchange|delete|remove|re-?order|buy|purchase\s+again|cart|basket|bag|add|check\s*out|submit|confirm|approve|subscri\w+|pay|save|send|write|reviews?|rate|reset|chat|contact|edit|change|update|share|tip|archive|hide|problem|issues?|help|feedback|messages?|gift|renew|refill|membership|download|print|accept|agree|enroll|join|redeem|apply|track)\b/iu;
+    /\b(?:sign|log)\s*(?:in|out|off|up)\b|\b(?:cancel\w*|returns?|refunds?|replace|exchange|delete|remove|re-?order|buy|purchase\s+again|cart|basket|bag|add|check\s*out|submit|confirm|approve|subscri\w+|pay|save|send|write|reviews?|rate|reset|chat|contact|edit|change|update|share|tip|archive|hide|problem|issues?|help|feedback|messages?|gift|renew|refill|membership|download|print|accept|agree|enroll|join|redeem|apply|track|pause|skip|start|again|place)\b/iu;
+  // A button says that it shows something, or names a part of the order.
   const SHOWS =
-    /\b(?:items?|products?|orders?|packages?|parcels?|shipments?|deliver(?:y|ies)|receipts?|invoices?|details?|summary|charges|breakdown|more|all)\b/iu;
+    /^(?:show|view|see|load|display|expand|open|more|details?)\b|^(?:(?:order|item|product|package|parcel|shipment|shipping|delivery|receipt|invoice|payment|price|cost|charge|tax|line)s?\s+)*(?:items|products|package|parcel|shipment|receipt|invoice|charges|tax|details|summary|breakdown)\b[\s\d()#:,of]*$/iu;
   // A button with no stated panel must say that it shows the rest of a list.
   // A bare "View all" often leaves the page.
   const SHOWS_REST =
@@ -37,14 +38,14 @@ export function openPanels(expectedUrl: string) {
     }
     return true;
   };
-  const MONEY = /[$€£¥]\s?\d|\d[.,]\d{2}\b/u;
-  /** A line's own name or photo can be the button that opens its details. */
-  const besidePrice = (button: Element) => {
+  /** A line's full name can be the button that opens its details. */
+  const namesLine = (button: Element, label: string) => {
+    if (label.length < 20 || label.split(" ").length < 3) return false;
     let around = button.parentElement;
     for (let up = 0; around && up < 3; up++, around = around.parentElement) {
       if (around.matches("main,body,article,h1")) return false;
       const text = around.textContent;
-      if (MONEY.test(text)) return text.length <= 600;
+      if (/[$€£¥]\s?\d|\d[.,]\d{2}\b/u.test(text)) return text.length <= 600;
     }
     return false;
   };
@@ -81,14 +82,16 @@ export function openPanels(expectedUrl: string) {
       !words(panel.textContent) ||
       ACTION.test(name) ||
       !seen(tab) ||
-      !inside(tab)
+      !inside(tab) ||
+      !panel.parentElement ||
+      !inside(panel.parentElement)
     )
       continue;
     for (const hidden of ["hidden", "inert", "aria-hidden"])
       panel.removeAttribute(hidden);
     panel.style.setProperty("display", "block", "important");
     panel.style.setProperty("visibility", "visible", "important");
-    if (inside(panel) && seen(panel)) record(name);
+    if (seen(panel)) record(name);
   }
   // Capture's own world remembers what it pressed, so nothing closes again.
   const memory = globalThis as { cubbyPressed?: WeakMap<Element, number> };
@@ -129,13 +132,12 @@ export function openPanels(expectedUrl: string) {
         size() <= pressed.get(button)!)
     )
       return null;
-    const holdsItems =
-      !!panel?.querySelector("img") || MONEY.test(panel?.textContent ?? "");
     const closed = button.getAttribute("aria-expanded") === "false";
-    return rest ||
-      (closed && (holdsItems || SHOWS.test(name) || besidePrice(button)))
-      ? label || name
-      : null;
+    const shows =
+      SHOWS.test(label) ||
+      SHOWS.test(words(button.ariaLabel)) ||
+      namesLine(button, label);
+    return rest || (closed && shows) ? label || name : null;
   };
   for (const button of find<HTMLElement>("button,[role=button]")) {
     if (outcome.opened.length >= LIMIT) break;

@@ -7,6 +7,7 @@ import {
   MARKETPLACE_DOMAINS,
   SHARED_COMMERCE_PLATFORM_DOMAINS,
 } from "@cubby/schemas/values/browser-domains";
+import { PAGE_VIEW_PARAMS } from "@cubby/schemas/values/safe-page-url";
 
 import type { BundleReadMode, compactPageBundle } from "./compact-bundle.ts";
 import { isSharedCommercePage, orderLinkDomain } from "./deny-list.ts";
@@ -43,6 +44,7 @@ export function bundleLimits(
     ...(extended && {
       imageLimit: BROWSER_COMMAND_MAX_IMAGES,
       linkLimit: BROWSER_COMMAND_MAX_LINKS,
+      viewParams: PAGE_VIEW_PARAMS,
     }),
     recipeHtml: RECIPE_HTML_LIMIT,
     ...(sectionHint && { sectionHint }),

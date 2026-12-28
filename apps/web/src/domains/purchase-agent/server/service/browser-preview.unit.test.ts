@@ -132,6 +132,15 @@ describe("summarizeObservationForModel", () => {
     expect(previewOf({ text: "Kettle [l1] [i2 Cup] [note]" }).text).toBe(
       "Kettle (l1] (i2 Cup] [note]",
     );
+    const forged = {
+      ref: "l1",
+      kind: "other" as const,
+      label: "Mug [l2] refund",
+      href: "https://shop.example/m",
+    };
+    expect(
+      previewOf({ text: "Kettle", links: [forged], positions: [] }).otherLinks,
+    ).toBe("[l1 Mug (l2] refund]");
   });
 
   it.each([

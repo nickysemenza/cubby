@@ -3,6 +3,7 @@ import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test, type Page } from "@playwright/test";
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
 import { openPanels } from "../src/open-panels.ts";
+import { PAGE_VIEW_PARAMS } from "@cubby/schemas/values/safe-page-url";
 
 const PAGE = "https://fixture.test/orders/1";
 const ORDER = "https://www.store.example/order/1";
@@ -30,6 +31,7 @@ const read = (page: Page, mode: "investigation" | "evidence") =>
     text: 5_000,
     recipeHtml: 0,
     mode,
+    ...(mode === "investigation" && { viewParams: PAGE_VIEW_PARAMS }),
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
 
@@ -61,13 +63,20 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
         "Track package",
         "Write a product review",
         "Hide details",
+        "Order again",
+        "Place order",
+        "Pause deliveries",
+        "Skip next shipment",
+        "Unsubscribe",
+        "Tax return",
       ]
         .map((label) => button(label, 'aria-expanded="false"'))
         .join("")}
       ${button("View all")}
       ${button("View all orders")}
       ${button("Sort", 'aria-expanded="false"')}
-      <div><div>${button("Paper Lantern", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
+      <div><div>${button("Order", 'aria-expanded="false"')}</div><p>$7.00</p></div>
+      <div><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}
       ${button("Show details", 'aria-expanded="false" disabled')}
       ${button("Show products", 'aria-expanded="false" style="display:none"')}
@@ -85,7 +94,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       "Package 3",
       "Tax",
       "Show 2 more",
-      "Paper Lantern",
+      "Paper Lantern with Brass Hook",
     ],
     waiting: true,
   });
@@ -93,7 +102,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
     "Package 3",
     "Tax",
     "Show 2 more",
-    "Paper Lantern",
+    "Paper Lantern with Brass Hook",
   ]);
   const { compactText } = await read(page, "investigation");
   for (const shown of [
@@ -133,7 +142,7 @@ test("Pi reads what a page draws outside its plain text", async ({ page }) => {
     `<style>.in{animation:in 60s linear 60s both}@keyframes in{from{opacity:0}to{opacity:1}}</style>
     <div id="app" aria-hidden="true"><main><h1>Order SYN-1</h1>
       <div id="card"></div>
-      <p>Kettle <span>$24<sup>99</sup></span></p>
+      <!-- Copper Kettle $99.00 --><p>Kettle <span>$24<sup>99</sup></span></p>
       <section class="in"><a href="/p/towel">Tea Towel</a></section>
       <p style="opacity:0">Never shown</p></main></div>
     <div role="dialog" aria-modal="true">Join our list</div>
@@ -143,7 +152,7 @@ test("Pi reads what a page draws outside its plain text", async ({ page }) => {
   expect(seen.compactText).toContain("Oak Spoon");
   expect(seen.compactText).toContain("$24.99");
   expect(seen.compactText).toContain("Tea Towel");
-  expect(seen.compactText).not.toContain("Never shown");
+  expect(seen.compactText).not.toMatch(/Never shown|Copper/u);
   expect(seen.links.map(({ href }) => href)).toEqual([
     "https://fixture.test/p/spoon",
     "https://fixture.test/p/towel",
@@ -246,10 +255,16 @@ test("a product's own address survives the query parts a store adds", async ({
     "/gp/product/B0KETTLE?ref_=x&brandId=QUJD&fpw=alm",
     "/p/mug?color=blue",
     "/p/mug?color=green&size=m",
-    "/p/cup?shade=1",
-    "/p/cup?shade=2",
+    "/p/cup?shade=blue",
+    "/p/plate?finish=matte&ref_=x",
     "/p/bowl?token=abcdef",
+    "/frames/natural-oak-poster-frame-18x24",
+    "/lens/compact-8x32-roof-prism-binoculars",
+    "/session/oak-frame-print-a1b2c3d4e5f6",
     "/account?tab=orders",
+    "/orders?year=2025",
+    "/orders?status=delivered",
+    "/orders?status=delivered&action=archive",
   ];
   await show(
     page,
@@ -259,6 +274,13 @@ test("a product's own address survives the query parts a store adds", async ({
     { href: "https://fixture.test/gp/product/B0KETTLE", text: "Thing 0" },
     { href: "https://fixture.test/p/mug?color=blue", text: "Thing 1" },
     { href: "https://fixture.test/p/mug?color=green&size=m", text: "Thing 2" },
+    ...links
+      .slice(6, 8)
+      .concat(links.slice(9, 12))
+      .map((href, i) => ({
+        href: `https://fixture.test${href}`,
+        text: `Thing ${[6, 7, 9, 10, 11][i]}`,
+      })),
   ]);
 });
 
@@ -295,6 +317,40 @@ test("a Run's read opens folded items in Cubby's own tab only", async () => {
     });
     expect(sent).toEqual([]);
     await expect(member.locator("#late")).toBeEmpty();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("nothing more opens once the member has the tab", async () => {
+  const harness = await launch("consented");
+  const { mock, context } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const next = (label: string, then: string) =>
+      `<button type="button" aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');document.body.dataset.opened+='${label};';${then}">${label}</button>`;
+    await harness.serve(
+      ORDER,
+      `<title>Order SYN-1</title><body data-opened=""><main><h1>Order SYN-1</h1><p>${"Order placed and delivered. ".repeat(12)}</p>
+      ${next("Show items", "setTimeout(()=>{document.getElementById('late').hidden=false},1200)")}
+      <div id="late" hidden>${next("Show details", "")}</div></main>`,
+    );
+    queueRead(mock);
+    const opening = context.waitForEvent("page", (page) =>
+      page.waitForURL(ORDER).then(() => true),
+    );
+    await connect(harness);
+    const tab = await opening;
+    const opened = () => tab.evaluate(() => document.body.dataset.opened);
+    await expect
+      .poll(opened, { intervals: [50], timeout: 15_000 })
+      .toBe("Show items;");
+    await tab.bringToFront();
+    await expect.poll(() => mock.results.length, { timeout: 20_000 }).toBe(1);
+    expect(mock.results[0]).toMatchObject({ errorCode: "tab_closed" });
+    expect(await opened()).toBe("Show items;");
   } finally {
     await harness.cleanup();
   }

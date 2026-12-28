@@ -1,16 +1,10 @@
 import { normalizeBrowserDomain } from "./browser-domains";
 
-/**
- * The only query parameters a stored or reopened page may carry: read-only
- * identifiers of an order, listing or variant. Any other parameter (a token,
- * signature, email, tracking tag, redirect target, or an action such as
- * `action=cancel`) refuses the URL.
- */
-const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+/** Which part of a page an address shows. Pi's reader follows these too. */
+export const PAGE_VIEW_PARAMS = [
   "page",
   "id",
   "orderid",
-  "purchaseorderid",
   "order_id",
   "ordernumber",
   "order_number",
@@ -21,6 +15,28 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "colour",
   "size",
   "style",
+  // One part of a long order list.
+  "year",
+  "month",
+  "period",
+  "range",
+  "timefilter",
+  "status",
+  "filter",
+  "tab",
+  "view",
+  "offset",
+  "startindex",
+] as const;
+/**
+ * The only query parameters a stored or reopened page may carry: read-only
+ * identifiers of an order, listing or variant, or a part of a list. Any other
+ * parameter (a token, signature, email, tracking tag, redirect target, or an
+ * action such as `action=cancel`) refuses the URL.
+ */
+const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+  ...PAGE_VIEW_PARAMS,
+  "purchaseorderid",
   "region_country",
 ]);
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
