@@ -37,31 +37,17 @@ export async function cookbookRecentRecipesSummary(
   return [
     {
       kind: "records",
-      title: "Recipes cooked recently",
-      rows: [
-        ...rows.map((row) => ({
-          entity: "recipe",
-          id: row.id,
-          title: row.name,
-          trailing: countLabel(row.count, "meal"),
-          time: row.latest
-            ? ({ kind: "date", value: row.latest } satisfies ReportTime)
-            : undefined,
-        })),
-        ...(rows.length
-          ? [
-              {
-                entity: null,
-                id: null,
-                title: "All Recipes in this Cookbook",
-                trailing: null,
-                listLink: { entity: "recipe", filters: { cookbookId: code } },
-              },
-            ]
-          : []),
-      ],
+      rows: rows.map((row) => ({
+        entity: "recipe",
+        id: row.id,
+        title: row.name,
+        trailing: countLabel(row.count, "meal"),
+        time: row.latest
+          ? ({ kind: "date", value: row.latest } satisfies ReportTime)
+          : undefined,
+      })),
       totalCount: rows[0]?.total ?? 0,
-      empty: "No Meals recorded for this Cookbook's Recipes.",
+      empty: "No meals use this cookbook’s recipes yet.",
     },
   ];
 }
