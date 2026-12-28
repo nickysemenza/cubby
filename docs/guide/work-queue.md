@@ -633,7 +633,8 @@ and Today. Only the owner sees the question and can answer it. A Purchase has
 one open question at most, with one part for each item and one for the order
 page. A later Run updates the part it asks about again. The Run does not wait
 for the answer. A part closes by itself once the item has a Product, the page
-is saved, or the Purchase stops needing it.
+is saved, or the Purchase stops needing it. When the owner says the order is
+right, Cubby saves it and starts one repair Run to read its items.
 
 The owner's Apple devices with background alerts on are told. If the owner started the Run,
 that is once, two minutes after its first question. Everything else, and what was asked in the

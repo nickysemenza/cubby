@@ -84,6 +84,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
           answerRepairQuestion(
             tx,
             context.actorContext,
+            party,
             row,
             input.actionIds ?? [input.actionId],
           ),

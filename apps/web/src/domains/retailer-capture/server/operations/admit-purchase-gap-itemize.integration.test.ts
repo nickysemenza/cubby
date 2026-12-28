@@ -81,6 +81,7 @@ import {
 } from "./admit-purchase-gap.fixtures";
 import { answerRepairQuestion } from "./answer-repair-question";
 import type { ActiveGrant } from "./capture-endpoint";
+import { partyOf } from "./itemize-purchase.fixtures";
 import { linkProducts } from "./link-products";
 import { saveOrderPage, undoRepairWrite } from "./save-order-page";
 
@@ -1024,7 +1025,8 @@ describe("a repair Run that Cubby starts by itself", () => {
         { questionId: asked!.id, actionId: yes },
         {
           memberPartyId: home.party.id,
-          answer: (tx, row) => answerRepairQuestion(tx, ctx.actor, row, [yes]),
+          answer: (tx, row) =>
+            answerRepairQuestion(tx, ctx.actor, partyOf(home), row, [yes]),
         },
       );
       expect(await questions()).toEqual([]);

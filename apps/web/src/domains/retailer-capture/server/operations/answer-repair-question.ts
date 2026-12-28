@@ -3,8 +3,10 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { eq } from "drizzle-orm";
 
+import type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { markNeedsYouAnswered } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   needsYouQuestion,
@@ -20,6 +22,7 @@ import {
   type RepairChoice,
 } from "../repo/repair-ask";
 import { leaveAsIs } from "../repo/repair-question";
+import { startPurchaseRepairRun } from "./browser-repair";
 import { linkLines } from "./link-products";
 import {
   RepairDoubt,
@@ -33,11 +36,13 @@ import { writeOrderPage } from "./save-order-page";
  * write its Run could not make, on the page it read, with a receipt of its
  * own. What was not answered stays open. Every part is looked at again before
  * anything is written. If one is not what the member saw, nothing is, and the
- * question is brought up to date.
+ * question is brought up to date. A saved order starts one Run with the answer,
+ * because its items are still to be read. An item's answer leaves nothing open.
  */
 export async function answerRepairQuestion(
   tx: Database,
   actor: ActorContext,
+  party: CurrentParty,
   row: Pick<NeedsYouQuestionRow, "id" | "metadata" | "primaryEntityId">,
   answers: readonly string[],
 ): Promise<{ notice: string } | { error: Error }> {
@@ -97,7 +102,37 @@ export async function answerRepairQuestion(
       userId: actor.userId,
     });
   else await file();
-  return { notice: `Saved ${countLabel(picks.size, "answer")}.` };
+  const saved = `Saved ${countLabel(picks.size, "answer")}.`;
+  const order = [...picks].find(([, choice]) => choice === "save")?.[0];
+  return {
+    notice:
+      order && (await readOrder(tx, actor, party, order))
+        ? `${saved} Cubby is reading the order for its items.`
+        : saved,
+  };
+}
+
+/** Read the saved order. The answer stands also when no Run can start. */
+async function readOrder(
+  tx: Database,
+  { userId }: ActorContext,
+  party: CurrentParty,
+  { purchaseShortcode }: RepairAsk,
+) {
+  try {
+    await withTransactionDatabase(tx, (inner) =>
+      startPurchaseRepairRun(
+        inner,
+        { userId, name: party.name, email: null },
+        party,
+        { purchaseShortcode, mode: "repair" },
+      ),
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof AppError) return false;
+    throw error;
+  }
 }
 
 const nothingSaved = (reasons: string[]) =>
