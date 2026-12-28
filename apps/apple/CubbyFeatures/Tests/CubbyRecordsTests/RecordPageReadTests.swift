@@ -306,13 +306,13 @@ struct RecordPageReadTests {
 
         store.attach(client: client)
         let batch = try #require(store.reportBatch)
-        for slot in ["vendor.frequent-products", "vendor.email-summary", "vendor.mail-search"] {
+        for slot in ["vendor.frequent-products", "vendor.mail-search"] {
             #expect(try #require(store.reportBatches).contains(ReportSlot(rawValue: slot)))
         }
         await batch.refresh()
         #expect(batch.loadError == nil)
         #expect(load(store, "report:vendor.frequent-products", vendor) == .ready())
-        #expect(load(store, "report:vendor.email-summary", vendor) == .ready())
+        #expect(load(store, "report:vendor.mail-search", vendor) == .ready())
 
         down.isOn = true
         await batch.refresh()

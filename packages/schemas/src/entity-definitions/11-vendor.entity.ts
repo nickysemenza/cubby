@@ -749,9 +749,7 @@ const { definition, readSchemas } = defineEntityModel({
         tab: "always",
       },
     ],
-    // The summary lists the newest of the same mail.
     sameOutput: [
-      ["relation:emails", "report:vendor.email-summary"],
       ["field:purchasedCategories", "records:purchased-categories"],
       ["relation:transactions", "records:settlement-transactions"],
     ],

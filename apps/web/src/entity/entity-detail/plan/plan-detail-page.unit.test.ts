@@ -278,7 +278,7 @@ describe("planDetailPage", () => {
   });
 
   it("keeps a figure whose report has a number but no rows, and hides the rows", () => {
-    const report = "report:vendor.email-summary" as const;
+    const report = "report:vendor.mail-search" as const;
     const mail = syntheticPage([
       {
         kind: "figures",
@@ -290,7 +290,7 @@ describe("planDetailPage", () => {
         kind: "report",
         id: "mail",
         title: "Mail",
-        report: "vendor.email-summary",
+        report: "vendor.mail-search",
       },
     ]);
     const stated = plan(mail, { [report]: { state: "empty", figure: true } });

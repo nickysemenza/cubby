@@ -236,8 +236,6 @@ const { definition, readSchemas } = defineEntityModel({
         fields: ["lastRunAt", "lastSuccessAt"],
       },
     ],
-    // The summary lists the newest of the same mail.
-    sameOutput: [["relation:emails", "report:vendorAccount.email-summary"]],
     detail: {
       activityRelations: [{ relation: "purchases", dateField: "date" }],
     },
@@ -499,7 +497,6 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: true,
       repository: "~/domains/vendor-account/server/repo/vendor-account",
     },
   },
