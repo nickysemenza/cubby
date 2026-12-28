@@ -481,7 +481,9 @@ export function RubricPane({
             <RecordField
               key={entity}
               entity={entity}
-              SearchProvider={referenceEntitySearch(entity)}
+              SearchProvider={referenceEntitySearch(entity, {
+                allowGroupOnly: true,
+              })}
               record={record}
               onChange={(next) => show({ entity, record: next })}
             />

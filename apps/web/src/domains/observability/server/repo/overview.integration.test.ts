@@ -3,6 +3,7 @@ import {
   dataChecksByEntity,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { BROAD_MAIL_DEFERRED_REASON } from "@cubby/schemas/mailbox-research";
 import { withTestDb } from "tooling/test/test-setup";
@@ -124,7 +125,11 @@ describe("observability overview", () => {
 
   it("describes every check of each scored type and explains one record", async () => {
     for (const entity of scoredEntities) {
-      const { rules, record } = await loadQualityRubric(ctx.db, { entity });
+      const { rules, record } = await loadQualityRubric(
+        ctx.db,
+        { entity },
+        null,
+      );
       expect(record).toBeNull();
       expect(new Set(rules.map((rule) => rule.key))).toEqual(
         new Set(dataChecksByEntity[entity].options),
@@ -133,15 +138,17 @@ describe("observability overview", () => {
     const product = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic explained",
     });
-    const { rules, record } = await loadQualityRubric(ctx.db, {
-      entity: "product",
-      record: product.shortcode,
-    });
+    const { rules, record } = await loadQualityRubric(
+      ctx.db,
+      { entity: "product", record: product.shortcode.toLowerCase() },
+      null,
+    );
     expect(rules.find((rule) => rule.key === "product_image")).toMatchObject({
       when: expect.arrayContaining([
         { kind: "fact", text: "has inventory", holds: false },
       ]),
-      pass: [{ kind: "fact", text: "has photo", holds: false }],
+      // The rule does not apply, so its pass condition has no result.
+      pass: [{ kind: "fact", text: "has photo", holds: null }],
     });
     const states = Object.fromEntries(
       record!.checks.map((check) => [check.check, check.state]),
@@ -185,6 +192,40 @@ describe("observability overview", () => {
     const enabled = await overview();
     expect(enabled?.unassessed).toBe(held?.unassessed);
     expect(held!.notApplicable - enabled!.notApplicable).toBe(2);
+  });
+
+  it("explains a member's private record to that member only", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+    });
+    const mail = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mailbox",
+      messageId: "private-message",
+      checksum: "c".repeat(64),
+      status: "pending",
+      receivedAt: new Date(),
+    });
+    const seenBy = async (member: string | null) => {
+      const { rules, record } = await loadQualityRubric(
+        ctx.db,
+        { entity: "email", record: mail.shortcode },
+        member === null ? null : parseEntityId("ledgerParty", member),
+      );
+      const evaluated = rules
+        .flatMap((rule) => [...(rule.when ?? []), ...rule.pass])
+        .some((segment) => segment.holds !== null);
+      return { record: record !== null, evaluated };
+    };
+    expect(await seenBy(party.id)).toEqual({ record: true, evaluated: true });
+    for (const stranger of [other.id, null])
+      expect(await seenBy(stranger)).toEqual({
+        record: false,
+        evaluated: false,
+      });
   });
 
   it("counts retained mail at source grain without scheduling Gmail and reports safe Shop counters", async () => {

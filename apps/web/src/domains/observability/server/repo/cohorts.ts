@@ -119,7 +119,7 @@ export async function readCohorts(db: Database) {
    SELECT f.kind, jsonb_object_agg(f.key, jsonb_build_object('open', f.open, 'applicable', f.applicable)) AS counts
    FROM (
      SELECT q.kind, c.key,
-       coalesce(sum(q.copies) FILTER (WHERE c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))), 0)::int AS open,
+       coalesce(sum(q.copies) FILTER (WHERE c.val = ${state.gap}), 0)::int AS open,
        coalesce(sum(q.copies) FILTER (WHERE c.val <> ${state.not_applicable}), 0)::int AS applicable
      FROM patterns q CROSS JOIN LATERAL jsonb_each_text(q.checks) AS c(key, val)
      GROUP BY q.kind, c.key

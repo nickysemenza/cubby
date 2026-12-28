@@ -16,6 +16,7 @@ import type {
 import {
   describeCondition,
   evaluateRule,
+  holds,
   type FactLabels,
   type QualityRule,
 } from "./rules";
@@ -115,7 +116,12 @@ export function defineStoredEntityChecks<
       when: rule.when
         ? describeCondition(rule.when, entry.facts, record)
         : null,
-      pass: describeCondition(rule.pass, entry.facts, record),
+      // A pass condition may rely on `when`, so it has no result without it.
+      pass: describeCondition(
+        rule.pass,
+        entry.facts,
+        record && (!rule.when || holds(rule.when, record)) ? record : undefined,
+      ),
     }));
   return {
     entity: entry.entity,

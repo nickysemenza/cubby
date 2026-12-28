@@ -299,7 +299,7 @@ export const qualityOverviewData = z.object({
         terminalExempt: count,
         diagnosticGaps: count.optional(),
       }),
-      /** Published records each check applies to and is open on, by check id. Absent on snapshots retained before it was counted. */
+      /** Published records each check applies to and has a gap on, by check id. Unlike `blockers`, a gap waiting on evidence is not open here, so the number matches the list filter it links to. Absent on snapshots retained before it was counted. */
       checkCounts: z
         .record(z.string(), z.object({ open: count, applicable: count }))
         .optional(),

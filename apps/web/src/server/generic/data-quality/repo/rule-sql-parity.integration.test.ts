@@ -19,6 +19,7 @@ const storedRows = z.array(
   z.object({
     id: z.string(),
     checks: z.record(z.string(), entityQualityCheckState),
+    live: z.record(z.string(), entityQualityCheckState),
   }),
 );
 
@@ -33,15 +34,20 @@ describe("checks decided in both SQL and TypeScript agree", () => {
   const expectParity = async (entity: "product" | "vendor") => {
     const entry = storedEntryFor(entity);
     const { rows } = await unwrapDb(ctx.db).execute<Record<string, unknown>>(
-      sql`SELECT ${entry.table.id} AS id, '{}'::jsonb ${liveChecksOverlaySql(entry)} AS checks FROM ${entry.table}`,
+      sql`SELECT ${entry.table.id} AS id, '{}'::jsonb ${liveChecksOverlaySql(entry)} AS checks,
+        jsonb_build_object(${sql.join(
+          Object.entries(entry.liveChecks!(entry.table)).map(
+            ([key, state]) => sql`${key}::text, ${state}`,
+          ),
+          sql`, `,
+        )}) AS live FROM ${entry.table}`,
     );
-    const stored = new Map(
-      storedRows.parse(rows).map((row) => [row.id, row.checks]),
-    );
+    const stored = new Map(storedRows.parse(rows).map((row) => [row.id, row]));
     const seen = new Map<string, Set<EntityQualityCheckState>>();
     for (const record of await entry.evaluate(ctx.db, [...stored.keys()])) {
-      const overlay = stored.get(record.id)!;
+      const { checks: overlay, live } = stored.get(record.id)!;
       expect(record.checks).toMatchObject(overlay);
+      expect(record.checks).toMatchObject(live);
       for (const [key, state] of Object.entries(overlay))
         seen.set(key, (seen.get(key) ?? new Set()).add(state));
     }

@@ -89,7 +89,7 @@ function factsOf<R>({ any: _any, custom: _custom, ...facts }: Condition<R>) {
   return Object.entries(facts) as [string & keyof R, AnyMatcher][];
 }
 
-const holds = <R>(condition: Condition<R>, record: R): boolean =>
+export const holds = <R>(condition: Condition<R>, record: R): boolean =>
   factsOf(condition).every(([key, matcher]) => matches(record[key], matcher)) &&
   (condition.any?.some((option) => holds(option, record)) ?? true) &&
   (condition.custom?.test(record) ?? true);
