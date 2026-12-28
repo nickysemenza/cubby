@@ -116,7 +116,10 @@ import {
   loadPurchaseFinancialAggregates,
   type PurchaseFinancialAggregate,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
-import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
+import {
+  joinActiveManualRun,
+  lockManualStarts,
+} from "~/domains/run/server/repo/active-manual-run";
 import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-lifecycle";
 import {
   controlRun,
@@ -248,6 +251,7 @@ import {
   receiptStart,
 } from "../repo/repair-receipt";
 import { repairLeftWork, repairSummary } from "../repo/repair-writes";
+import { readSignInWait } from "../repo/sign-in-wait";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
   unassignedOrders,
@@ -470,6 +474,7 @@ async function insertRepairRun(
     trigger: "scheduled" | "manual";
     cause: "scheduled" | "member_request" | "source_discovered";
     clientKey: string | null;
+    predecessorRunId?: RunId;
     notes: string;
     input: PurchaseRepairRunInput;
     seeded: BrowserCommandObservation | undefined;
@@ -3040,6 +3045,43 @@ async function ownRepairRun(
     : null;
 }
 
+/** Do once more what an ended Run could not, now that its member is past the
+ * page that stopped it. That proves no login, so the new Run still has to. */
+const startAfterSignIn = (
+  db: Database,
+  { userId }: { userId: UserId },
+  party: CurrentParty,
+  runId: RunId,
+  wait: NonNullable<Awaited<ReturnType<typeof readSignInWait>>>,
+  options: Pick<RepairStartOptions, "beforeWrite" | "targetGrantId"> = {},
+) =>
+  admitRepairRun(
+    db,
+    {
+      actor: { userId, name: party.name, email: null },
+      party,
+      vendorId: wait.vendorId,
+      vendorAccountId: wait.vendorAccountId,
+      notes: wait.notes ?? "",
+      input: wait.input,
+      predecessorRunId: runId,
+    },
+    {
+      ...(options.targetGrantId && { targetGrantId: options.targetGrantId }),
+      beforeWrite: async (tx) => {
+        await options.beforeWrite?.(tx);
+        const member = { userId, ledgerPartyId: party.id };
+        await lockManualStarts(
+          repositoryQueries(tx),
+          member,
+          "purchase_repair",
+        );
+        if (!(await readSignInWait(tx, runId)))
+          throw refused("Cubby already went on with this.");
+      },
+    },
+  );
+
 export async function respondBrowserIntervention(
   db: Database,
   actor: { userId: UserId },
@@ -3050,13 +3092,10 @@ export async function respondBrowserIntervention(
   options?: {
     beforeWrite?: (tx: Database) => Promise<void>;
     beforeDeliver?: () => Promise<void>;
+    targetGrantId?: string;
   },
 ) {
   const input = browserInterventionDecisionInput.parse(rawInput);
-  const numericTaskId = Number(taskId);
-  if (!Number.isSafeInteger(numericTaskId) || numericTaskId <= 0) {
-    throw unsupported("Invalid taskId.");
-  }
   const scope = await ownRepairRun(db, actor, party, runShortcodeValue);
   if (!scope) {
     throw createAppError(
@@ -3065,7 +3104,15 @@ export async function respondBrowserIntervention(
     );
   }
   if (scope.public.status !== "running") {
-    throw refused(`Run is ${scope.public.status} and cannot continue.`);
+    const wait = await readSignInWait(db, scope.public.runId);
+    if (wait?.id !== input.interventionId || input.action !== "continue")
+      throw refused(`Run is ${scope.public.status} and cannot continue.`);
+    await startAfterSignIn(db, actor, party, scope.public.runId, wait, options);
+    return { delivered: true };
+  }
+  const numericTaskId = Number(taskId);
+  if (!Number.isSafeInteger(numericTaskId) || numericTaskId <= 0) {
+    throw unsupported("Invalid taskId.");
   }
 
   // Verify the matching pending intervention BEFORE mutating Run scope or waking Pi.
@@ -3204,6 +3251,17 @@ export async function respondBrowserIntervention(
         "Could not wake the browser investigation agent; please retry.",
     );
   }
+  // Who skips a sign-in is not asked for it again when the Run ends.
+  if (
+    input.action === "cancel" &&
+    (pending.kind === "sign_in" || pending.kind === "captcha")
+  )
+    await repositoryQueries(db)
+      .update(runTable)
+      .set({
+        input: sql`${runTable.input} || ${JSON.stringify({ signInSkipped: true })}::jsonb`,
+      })
+      .where(eq(runTable.id, scope.public.runId));
 
   return { delivered: true };
 }
@@ -4473,8 +4531,22 @@ export async function readBrowserRunStatusForGrant(
       ? readBrowserProgressFromAgent(row.id)
       : Promise.resolve(null),
   ]);
-  const pendingIntervention =
-    row.status === "running" ? progress?.pendingIntervention : null;
+  // A Run that ended at a sign-in says so, and goes on in another after it.
+  const wait =
+    row.status !== "running" && commands.some((c) => c.status === "failed")
+      ? await readSignInWait(db, row.id)
+      : null;
+  const pendingIntervention = wait
+    ? {
+        interventionId: wait.id,
+        taskId: wait.id,
+        kind: wait.kind,
+        prompt: undefined,
+        openUrl: wait.url,
+      }
+    : row.status === "running"
+      ? progress?.pendingIntervention
+      : null;
   const pendingCommand = commands.find(
     (c) => c.status === "pending" || c.status === "claimed",
   );
@@ -4537,6 +4609,7 @@ export async function respondBrowserInterventionForGrant(
     {
       beforeWrite: (tx) => fenceGrant(tx, grant),
       beforeDeliver: () => withGrantFence(db, grant, async () => undefined),
+      targetGrantId: grant.grantId,
     },
   );
   return {

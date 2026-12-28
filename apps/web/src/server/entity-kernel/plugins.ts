@@ -111,15 +111,18 @@ export async function loadQuestionHooks() {
   const [
     { needsYouQuestionNow, openNeedsYouInScope },
     { openRepairAsks, readRunAsks, repairQuestionView },
+    { readSignInWait },
   ] = await Promise.all([
     import("~/domains/needs-you/server/repo/needs-you"),
     import("~/domains/retailer-capture/server/repo/repair-ask"),
+    import("~/domains/retailer-capture/server/repo/sign-in-wait"),
   ]);
   return {
     needsYouQuestionNow,
     openNeedsYouInScope,
     openRepairAsks,
     readRunAsks,
+    readSignInWait,
     repairQuestionView,
   };
 }

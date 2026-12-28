@@ -1,8 +1,9 @@
 /**
- * Runs that wait for the member at a site's sign-in or bot check. The tab says
- * what is needed, one desktop notice points there, and the Run goes on once
- * that tab is past the page. The worker sleeps through most of a wait, so all
- * of it is in `chrome.storage.session`.
+ * Runs that need the member at a site's sign-in or bot check. The tab says
+ * what is needed, one desktop notice points there, and Cubby goes on once the
+ * member is past the page: in the same Run, or in a new one if that has ended.
+ * The worker sleeps through most of a wait, so all of it is in
+ * `chrome.storage.session`.
  */
 import { cubby, isHttpsUrl, type RunStatusResponse } from "./api.ts";
 import { isCubbyOrigin } from "./config-sync.ts";
@@ -17,8 +18,8 @@ import {
   type Connection,
 } from "./state.ts";
 
-/** As long as Cubby keeps a question open. */
-const WAIT_MS = 30 * 60_000;
+/** As long as Cubby goes on after a Run that ended there. */
+const WAIT_MS = 24 * 60 * 60_000;
 const NOTICE = "member-wait:";
 const CHECK = "member-wait-check";
 const NEEDED = {
@@ -33,6 +34,9 @@ export type MemberWait = {
   url: string;
   tabId: number;
   until: number;
+  /** What alone shows that it is over: orders, for a site that answered with
+   * its homepage, or this tab, for a bot check. */
+  only?: "orders" | "tab";
   /** Set once the Run asks. Until then it may still go on without them. */
   ask?: { interventionId: string; taskId: string; kind: keyof typeof NEEDED };
   /** The tab is past the page, so the question has its answer. */
@@ -103,24 +107,23 @@ async function advance(wait: MemberWait): Promise<Partial<MemberWait> | null> {
   )
     return null;
   const read = state.paused ? null : await readRun(connection, run, grantId);
+  if (read?.status === 404) return null;
   if (!read?.ok) return {};
   let { ask, until } = wait;
   const asked = read.body.pendingIntervention;
-  if (
-    read.body.status !== "running" ||
-    (ask && ask.interventionId !== asked?.interventionId)
-  )
-    return null;
+  // A Run that stops waiting says what it still needs once it has ended.
+  if (!asked) return read.body.status === "running" ? { ask: undefined } : null;
+  if (ask?.interventionId !== asked.interventionId) ask = undefined;
   if (
     !ask &&
-    (asked?.kind === "sign_in" || asked?.kind === "captcha") &&
+    (asked.kind === "sign_in" || asked.kind === "captcha") &&
     sameSite(asked.openUrl ?? wait.url, wait.url)
   ) {
     const { interventionId, taskId, kind } = asked;
     if (interventionId && taskId) ask = { interventionId, taskId, kind };
     until = Date.now() + WAIT_MS;
   }
-  if (!ask) return {};
+  if (!ask) return { ask };
   const { kind: _kind, ...question } = ask;
   const sent =
     wait.passed &&
@@ -152,10 +155,13 @@ export const checkWaits = (inTurn = false) =>
     return (await Promise.all(waits.map(check))).some(Boolean);
   });
 
-/** The page at `url` in `tabId` asks for no sign-in and no check. */
-export async function passWaits(tabId: number, url: string) {
+/** The page at `url` in `tabId` asks for no sign-in and no check. Orders show
+ * a sign-in in any tab. */
+export async function passWaits(tabId: number, url: string, orders = false) {
   const here = (wait: MemberWait) =>
-    wait.tabId === tabId && sameSite(wait.url, url);
+    sameSite(wait.url, url) &&
+    ((orders && wait.only !== "tab") ||
+      (wait.tabId === tabId && wait.only !== "orders"));
   if (!(await readWaits()).some(here)) return false;
   await changeWaits((waits) =>
     waits.map((wait) => ({ ...wait, passed: wait.passed || here(wait) })),
