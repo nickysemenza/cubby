@@ -892,7 +892,7 @@ const HEADER_FIT_MAX = 160;
  * Tuned against the 1440px list sweep: a status pill or Yes/No fits, while
  * free text and relation labels truncate with their full value in a title.
  */
-function defaultColumnSize(meta: CubbyColumnMeta | undefined) {
+function defaultColumnSize<TData>(meta: CubbyColumnMeta<TData> | undefined) {
   if (meta?.entityColumnRole === "identity") return IDENTITY_FIT_MAX;
   const kind = meta?.valueKind;
   if (kind === "boolean") return 56;

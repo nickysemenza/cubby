@@ -1,8 +1,13 @@
 import {
-  type CellContext,
   type CellData,
-  type Column,
-  type ColumnDef,
+  type ColumnFiltersState,
+  type ColumnOrderState,
+  type ColumnPinningPosition,
+  type ColumnPinningState,
+  type ColumnSizingState,
+  type ColumnVisibilityState,
+  type columnResizingState,
+  constructRow,
   columnFilteringFeature,
   columnOrderingFeature,
   columnPinningFeature,
@@ -14,7 +19,7 @@ import {
   createPaginatedRowModel,
   createSortedRowModel,
   createTableHook,
-  type FilterFn,
+  type ExpandedState,
   filterFn_arrIncludes,
   filterFn_arrIncludesSome,
   filterFn_equals,
@@ -23,21 +28,25 @@ import {
   filterFn_inNumberRange,
   filterFn_weakEquals,
   metaHelper,
-  type ReactTable,
-  type Row,
+  type OnChangeFn,
+  type PaginationState,
   type RowData,
   rowExpandingFeature,
   rowPaginationFeature,
   rowSelectionFeature,
+  type RowSelectionState,
   rowSortingFeature,
+  type SortDirection,
   sortFn_alphanumeric,
   sortFn_basic,
   sortFn_datetime,
   sortFn_text,
-  type TableState,
+  type SortingState,
+  type SubscribeSource,
   tableFeatures,
+  type Updater,
 } from "@tanstack/react-table";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import type { CubbyColumnMeta, CubbyTableMeta } from "./table-meta";
 
@@ -55,7 +64,7 @@ import type { CubbyColumnMeta, CubbyTableMeta } from "./table-meta";
  * registries — an unregistered name skips the filter (every row passes) and
  * sorts with `basic`. Keys are TanStack's conventional auto names.
  */
-export const cubbyTableFeatures = tableFeatures({
+const cubbyTableFeatures = tableFeatures({
   columnFilteringFeature,
   columnOrderingFeature,
   columnPinningFeature,
@@ -132,44 +141,363 @@ export function isUnpaged(pageSize: number): boolean {
   return pageSize >= UNPAGED.pageSize;
 }
 
+/*
+ * The table surface Cubby uses, as flat interfaces.
+ *
+ * TanStack derives each of these by intersecting a conditional map over every
+ * registered feature, and instantiates that map again for each row type. These
+ * name the members Cubby calls once instead. Add a member here when a caller
+ * needs it; `useCubbyTable`, `createCubbyColumnHelper` and
+ * `constructCubbyRow` are the only places the two vocabularies meet.
+ */
+
+interface CubbyTableState {
+  sorting: SortingState;
+  columnFilters: ColumnFiltersState;
+  pagination: PaginationState;
+  expanded: ExpandedState;
+  rowSelection: RowSelectionState;
+  columnOrder: ColumnOrderState;
+  columnPinning: ColumnPinningState;
+  columnVisibility: ColumnVisibilityState;
+  columnSizing: ColumnSizingState;
+  columnResizing: columnResizingState;
+}
+
 type StructuralTableState = ReturnType<
   typeof cubbyStructuralTableStateSelector
 >;
 
-type AppTableOptions<TData extends RowData> = Parameters<
-  typeof cubbyTableHook.useAppTable<TData>
->[0];
-type AppTable<TData extends RowData, TSelected> = ReturnType<
-  typeof cubbyTableHook.useAppTable<TData, TSelected>
->;
+interface CubbyTableOptions<in out TData extends RowData> {
+  data: readonly TData[];
+  columns: readonly CubbyColumnDef<TData>[];
+  meta?: CubbyTableMeta;
+  initialState?: Partial<CubbyTableState>;
+  state?: Partial<CubbyTableState>;
+  getRowId?: (row: TData, index: number) => string;
+  getSubRows?: (row: TData, index: number) => readonly TData[] | undefined;
+
+  enableSorting?: boolean;
+  enableMultiSort?: boolean;
+  enableSortingRemoval?: boolean;
+  maxMultiSortColCount?: number;
+  sortDescFirst?: boolean;
+  manualSorting?: boolean;
+  onSortingChange?: OnChangeFn<SortingState>;
+
+  enableFilters?: boolean;
+  manualFiltering?: boolean;
+  filterFromLeafRows?: boolean;
+  onColumnFiltersChange?: OnChangeFn<ColumnFiltersState>;
+
+  manualPagination?: boolean;
+  rowCount?: number;
+  onPaginationChange?: OnChangeFn<PaginationState>;
+
+  enableRowSelection?: boolean | ((row: CubbyRow<TData>) => boolean);
+  enableRowRangeSelection?: boolean;
+  onRowSelectionChange?: OnChangeFn<RowSelectionState>;
+
+  getRowCanExpand?: (row: CubbyRow<TData>) => boolean;
+  paginateExpandedRows?: boolean;
+  autoResetExpanded?: boolean;
+  onExpandedChange?: OnChangeFn<ExpandedState>;
+
+  onColumnVisibilityChange?: OnChangeFn<ColumnVisibilityState>;
+}
+
+interface CubbyRowModel<in out TData extends RowData> {
+  rows: CubbyRow<TData>[];
+  flatRows: CubbyRow<TData>[];
+}
+
+interface CubbySubscribe {
+  <TSource>(props: {
+    source: SubscribeSource<TSource>;
+    selector?: undefined;
+    children: (state: TSource) => ReactNode;
+  }): ReactNode;
+  <TSource, TSelected>(props: {
+    source: SubscribeSource<TSource>;
+    selector: (state: TSource) => TSelected;
+    children: (state: TSelected) => ReactNode;
+  }): ReactNode;
+}
+
+/** The core instance a row or a cell context points back to. */
+interface CubbyTableCore<in out TData extends RowData> {
+  readonly options: Readonly<CubbyTableOptions<TData>>;
+  /** Live per-slice state, for the subscriptions the owner does not render. */
+  readonly atoms: {
+    readonly [K in keyof CubbyTableState]: SubscribeSource<CubbyTableState[K]>;
+  };
+
+  getCoreRowModel: () => CubbyRowModel<TData>;
+  getFilteredRowModel: () => CubbyRowModel<TData>;
+  getPrePaginatedRowModel: () => CubbyRowModel<TData>;
+  getRowModel: () => CubbyRowModel<TData>;
+  getSelectedRowModel: () => CubbyRowModel<TData>;
+  getFilteredSelectedRowModel: () => CubbyRowModel<TData>;
+  getRow: (id: string) => CubbyRow<TData>;
+
+  getColumn: (columnId: string) => CubbyColumn<TData> | undefined;
+  getAllLeafColumns: () => CubbyColumn<TData>[];
+  getStartLeafColumns: () => CubbyColumn<TData>[];
+  getCenterLeafColumns: () => CubbyColumn<TData>[];
+  getEndLeafColumns: () => CubbyColumn<TData>[];
+  getVisibleLeafColumns: () => CubbyColumn<TData>[];
+  getStartVisibleLeafColumns: () => CubbyColumn<TData>[];
+  getCenterVisibleLeafColumns: () => CubbyColumn<TData>[];
+  getEndVisibleLeafColumns: () => CubbyColumn<TData>[];
+
+  getHeaderGroups: () => CubbyHeaderGroup<TData>[];
+  getStartHeaderGroups: () => CubbyHeaderGroup<TData>[];
+  getCenterHeaderGroups: () => CubbyHeaderGroup<TData>[];
+  getEndHeaderGroups: () => CubbyHeaderGroup<TData>[];
+  getStartFooterGroups: () => CubbyHeaderGroup<TData>[];
+  getCenterFooterGroups: () => CubbyHeaderGroup<TData>[];
+  getEndFooterGroups: () => CubbyHeaderGroup<TData>[];
+
+  setSorting: (updater: Updater<SortingState>) => void;
+  setColumnFilters: (updater: Updater<ColumnFiltersState>) => void;
+  resetColumnFilters: (defaultState?: boolean) => void;
+  setColumnOrder: (updater: Updater<ColumnOrderState>) => void;
+  setColumnPinning: (updater: Updater<ColumnPinningState>) => void;
+  setColumnSizing: (updater: Updater<ColumnSizingState>) => void;
+  setColumnVisibility: (updater: Updater<ColumnVisibilityState>) => void;
+  resetColumnVisibility: (defaultState?: boolean) => void;
+
+  getPageCount: () => number;
+  getRowCount: () => number;
+  getCanNextPage: () => boolean;
+  getCanPreviousPage: () => boolean;
+  nextPage: () => void;
+  previousPage: () => void;
+  setPageIndex: (updater: Updater<number>) => void;
+  setPageSize: (updater: Updater<number>) => void;
+
+  setExpanded: (updater: Updater<ExpandedState>) => void;
+  setRowSelection: (updater: Updater<RowSelectionState>) => void;
+  resetRowSelection: (defaultState?: boolean) => void;
+  getIsAllPageRowsSelected: () => boolean;
+  getIsSomePageRowsSelected: () => boolean;
+  toggleAllPageRowsSelected: (value?: boolean) => void;
+
+  getIsAllRowsExpanded: () => boolean;
+  toggleAllRowsExpanded: (expanded?: boolean) => void;
+}
+
+/** The table its React owner holds; only this one carries rendered state. */
+export interface CubbyTable<
+  in out TData extends RowData,
+> extends CubbyTableCore<TData> {
+  /** The structural state the table owner renders from. */
+  readonly state: Readonly<StructuralTableState>;
+  Subscribe: CubbySubscribe;
+}
+
+export interface CubbyRow<in out TData extends RowData> {
+  id: string;
+  index: number;
+  depth: number;
+  original: TData;
+  subRows: CubbyRow<TData>[];
+  table: CubbyTableCore<TData>;
+  /** Columns are heterogeneous, so a read by id must narrow its own value. */
+  getValue: (columnId: string) => unknown;
+
+  getVisibleCells: () => CubbyCell<TData>[];
+  getStartVisibleCells: () => CubbyCell<TData>[];
+  getCenterVisibleCells: () => CubbyCell<TData>[];
+  getEndVisibleCells: () => CubbyCell<TData>[];
+
+  getCanSelect: () => boolean;
+  getIsSelected: () => boolean;
+  getToggleSelectedHandler: (options?: {
+    selectChildren?: boolean;
+  }) => (event: unknown) => void;
+  toggleSelected: (value?: boolean) => void;
+
+  getCanExpand: () => boolean;
+  getIsExpanded: () => boolean;
+  getToggleExpandedHandler: () => () => void;
+  toggleExpanded: (expanded?: boolean) => void;
+}
+
+export interface CubbyColumn<
+  in out TData extends RowData,
+  TValue extends CellData = CellData,
+> {
+  id: string;
+  columnDef: CubbyColumnDef<TData, TValue>;
+  accessorFn?: (row: TData, index: number) => TValue;
+
+  getSize: () => number;
+  resetSize: () => void;
+  getCanResize: () => boolean;
+
+  getCanHide: () => boolean;
+  getIsVisible: () => boolean;
+  toggleVisibility: (value?: boolean) => void;
+
+  getCanPin: () => boolean;
+  getIsPinned: () => ColumnPinningPosition;
+
+  getIsFiltered: () => boolean;
+
+  getCanSort: () => boolean;
+  getFirstSortDir: () => SortDirection;
+  getIsSorted: () => false | SortDirection;
+  getSortIndex: () => number;
+  getToggleSortingHandler: () => ((event: unknown) => void) | undefined;
+  toggleSorting: (desc?: boolean, isMulti?: boolean) => void;
+  clearSorting: () => void;
+}
+
+interface CubbyCell<
+  in out TData extends RowData,
+  TValue extends CellData = CellData,
+> {
+  id: string;
+  column: CubbyColumn<TData, TValue>;
+  row: CubbyRow<TData>;
+  getValue: () => TValue;
+  getContext: () => CubbyCellContext<TData, TValue>;
+}
+
+export interface CubbyCellContext<
+  in out TData extends RowData,
+  TValue extends CellData = CellData,
+> {
+  column: CubbyColumn<TData, TValue>;
+  row: CubbyRow<TData>;
+  table: CubbyTableCore<TData>;
+  getValue: () => TValue;
+}
+
+export interface CubbyHeader<
+  in out TData extends RowData,
+  TValue extends CellData = CellData,
+> {
+  id: string;
+  index: number;
+  colSpan: number;
+  isPlaceholder: boolean;
+  column: CubbyColumn<TData, TValue>;
+  getSize: () => number;
+  getResizeHandler: () => (event: unknown) => void;
+  getContext: () => CubbyHeaderContext<TData, TValue>;
+}
+
+interface CubbyHeaderGroup<in out TData extends RowData> {
+  id: string;
+  headers: CubbyHeader<TData>[];
+}
+
+interface CubbyHeaderContext<
+  in out TData extends RowData,
+  TValue extends CellData = CellData,
+> {
+  column: CubbyColumn<TData, TValue>;
+  table: CubbyTableCore<TData>;
+}
+
+export type CubbyFilterFn<TData extends RowData> = (
+  row: CubbyRow<TData>,
+  columnId: string,
+  // oxlint-disable-next-line typescript/no-explicit-any -- each filter owns its value type
+  filterValue: any,
+) => boolean;
+
+type CubbySortFn<TData extends RowData> = (
+  left: CubbyRow<TData>,
+  right: CubbyRow<TData>,
+  columnId: string,
+) => number;
+
+/** What a column declares beyond where its value comes from. */
+interface CubbyColumnOptions<
+  in out TData extends RowData,
+  TValue extends CellData,
+> {
+  id?: string;
+  header?: string | ((context: CubbyHeaderContext<TData, TValue>) => ReactNode);
+  cell?: string | ((context: CubbyCellContext<TData, TValue>) => ReactNode);
+  footer?: string | ((context: CubbyHeaderContext<TData, TValue>) => ReactNode);
+  meta?: CubbyColumnMeta<TData>;
+
+  size?: number;
+  minSize?: number;
+  maxSize?: number;
+  enableResizing?: boolean;
+  enableHiding?: boolean;
+  enablePinning?: boolean;
+
+  filterFn?:
+    | "auto"
+    | keyof typeof cubbyTableFeatures.filterFns
+    | CubbyFilterFn<TData>;
+
+  enableSorting?: boolean;
+  sortDescFirst?: boolean;
+  sortFn?:
+    | "auto"
+    | keyof typeof cubbyTableFeatures.sortFns
+    | CubbySortFn<TData>;
+  sortUndefined?: false | -1 | 1 | "first" | "last";
+}
+
+export interface CubbyColumnDef<
+  in out TData extends RowData,
+  TValue extends CellData = CellData,
+> extends CubbyColumnOptions<TData, TValue> {
+  accessorKey?: string;
+  accessorFn?: (row: TData, index: number) => TValue;
+  /** A header group's children. */
+  columns?: readonly CubbyColumnDef<TData>[];
+}
+
+/** TanStack names a column by its id, or by a header that is plain text. */
+type ColumnIdentity = { id: string } | { header: string };
+
+export interface CubbyColumnHelper<in out TData extends RowData> {
+  accessor: {
+    <TKey extends keyof TData & string>(
+      key: TKey,
+      column: CubbyColumnOptions<TData, TData[TKey]>,
+    ): CubbyColumnDef<TData, TData[TKey]>;
+    <TValue extends CellData>(
+      accessorFn: (row: TData, index: number) => TValue,
+      column: CubbyColumnOptions<TData, TValue> & { id: string },
+    ): CubbyColumnDef<TData, TValue>;
+  };
+  display: (
+    column: CubbyColumnOptions<TData, unknown> & ColumnIdentity,
+  ) => CubbyColumnDef<TData>;
+}
 
 /** Selection and live resize deltas have their own subscriptions in the grid. */
 export function useCubbyTable<TData extends RowData>(
-  options: AppTableOptions<TData>,
-  selector?: undefined,
-): AppTable<TData, StructuralTableState>;
-export function useCubbyTable<TData extends RowData, TSelected>(
-  options: AppTableOptions<TData>,
-  selector: (state: TableState<CubbyTableFeatures>) => TSelected,
-): AppTable<TData, TSelected>;
-export function useCubbyTable<TData extends RowData, TSelected>(
-  options: AppTableOptions<TData>,
-  selector?: (state: TableState<CubbyTableFeatures>) => TSelected,
-) {
+  options: CubbyTableOptions<TData>,
+): CubbyTable<TData> {
   const tableOptions = useMemo(() => withUnpagedDefault(options), [options]);
-  return cubbyTableHook.useAppTable<TData, TSelected | StructuralTableState>(
-    tableOptions,
-    selector ?? cubbyStructuralTableStateSelector,
-  );
+  // SAFETY: `CubbyTableOptions` and `CubbyTable` name a subset of what this
+  // table's registered features accept and return, over the same TData.
+  return cubbyTableHook.useAppTable(
+    tableOptions as AppTableOptions<TData>,
+    cubbyStructuralTableStateSelector,
+  ) as CubbyTable<TData>;
 }
+
+type AppTableOptions<TData extends RowData> = Parameters<
+  typeof cubbyTableHook.useAppTable<TData>
+>[0];
 
 /**
  * The table owner renders row and column layout. Selection controls and resize
  * handles subscribe to their own atoms so they can update independently.
  */
-function cubbyStructuralTableStateSelector(
-  state: TableState<CubbyTableFeatures>,
-) {
+function cubbyStructuralTableStateSelector(state: CubbyTableState) {
   return {
     sorting: state.sorting,
     columnFilters: state.columnFilters,
@@ -182,37 +510,31 @@ function cubbyStructuralTableStateSelector(
   };
 }
 
-type CubbyTableFeatures = typeof cubbyTableFeatures;
-export type CubbyTable<TData extends RowData> = ReactTable<
-  CubbyTableFeatures,
-  TData,
-  StructuralTableState
->;
-export type CubbyRow<TData extends RowData> = Row<CubbyTableFeatures, TData>;
-export type CubbyColumn<
-  TData extends RowData,
-  TValue extends CellData = CellData,
-> = Column<CubbyTableFeatures, TData, TValue>;
-export type CubbyColumnDef<
-  TData extends RowData,
-  TValue extends CellData = CellData,
-> = ColumnDef<CubbyTableFeatures, TData, TValue>;
-export type CubbyColumnHelper<TData extends RowData> = ReturnType<
-  typeof cubbyTableHook.createAppColumnHelper<TData>
->;
-export type CubbyCellContext<
-  TData extends RowData,
-  TValue extends CellData = CellData,
-> = CellContext<CubbyTableFeatures, TData, TValue>;
-export type CubbyFilterFn<TData extends RowData> = FilterFn<
-  CubbyTableFeatures,
-  TData
->;
-
 export function createCubbyColumnHelper<
   TData extends RowData,
 >(): CubbyColumnHelper<TData> {
-  return cubbyTableHook.createAppColumnHelper<TData>();
+  // SAFETY: TanStack's helper returns the definition it is given beside its
+  // accessor, which is what `CubbyColumnHelper` types over the same TData.
+  return cubbyTableHook.createAppColumnHelper<TData>() as CubbyColumnHelper<TData>;
+}
+
+/** A row for a record outside the table's loaded data. */
+export function constructCubbyRow<TData extends RowData>(
+  table: CubbyTable<TData>,
+  id: string,
+  original: TData,
+  index: number,
+): CubbyRow<TData> {
+  // SAFETY: every `CubbyTable` comes from `useCubbyTable`, so it is the
+  // TanStack table `constructRow` reads its row prototype from, and `CubbyRow`
+  // names a subset of the row that prototype carries.
+  return constructRow(
+    table as ReturnType<typeof cubbyTableHook.useAppTable<TData>>,
+    id,
+    original,
+    index,
+    0,
+  ) as CubbyRow<TData>;
 }
 
 /** A visitor preserves one column's captured accessor value type. */
@@ -284,7 +606,7 @@ export function createCubbyColumnCollection<TData extends RowData>(
 }
 
 /**
- * The sole TanStack interop boundary for heterogeneous definitions.
+ * The sole boundary where heterogeneous definitions become one array.
  *
  * SAFETY: a collection only admits a `CubbyColumnDef<TData, TValue>` through
  * its generic collector. TanStack stores every definition with that captured
@@ -293,11 +615,11 @@ export function createCubbyColumnCollection<TData extends RowData>(
  */
 export function materializeCubbyColumns<TData extends RowData>(
   columns: CubbyColumnCollection<TData>,
-): ColumnDef<CubbyTableFeatures, TData, CellData>[] {
+): CubbyColumnDef<TData>[] {
   return columns.visit(
     (definition) =>
       // SAFETY: the generic collector captured this definition's TValue; TanStack
       // consumes the outer array opaquely and never exposes a cross-column TValue.
-      definition as ColumnDef<CubbyTableFeatures, TData, CellData>,
+      definition as CubbyColumnDef<TData>,
   );
 }

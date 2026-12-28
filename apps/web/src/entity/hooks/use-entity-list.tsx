@@ -13,7 +13,6 @@ import type {
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
-import { constructRow } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -98,9 +97,10 @@ import {
 } from "~/ui/data-ink/table/bulk-actions.types";
 import { reconcileRowSelection } from "~/ui/data-ink/table/row-selection";
 import { SectionPhaseMark } from "~/ui/data-ink/table/section-header";
-import type {
-  CubbyColumnCollection,
-  CubbyRow,
+import {
+  constructCubbyRow,
+  type CubbyColumnCollection,
+  type CubbyRow,
 } from "~/ui/data-ink/table/table-features";
 import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
 import { useTableConfig } from "~/ui/data-ink/table/use-table-config";
@@ -1499,7 +1499,7 @@ export function useEntityList<
           "The list scope changed while checking the action. Select the records again.",
         );
       return records.map((record, index) =>
-        constructRow(table, record.id, record, index, 0),
+        constructCubbyRow<TData>(table, record.id, record, index),
       );
     },
     [selectionScope, effectiveBuildFilters, tableState, queryOptions, table],
