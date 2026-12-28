@@ -92,78 +92,37 @@ const { definition, readSchemas } = defineEntityModel(
           "Start tracking what you have and where it lives. Scan a barcode or add it by hand.",
         actionLabel: "Add to Inventory",
       },
+      sections: [
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            { title: "Amount", show: "field:amount" },
+            { title: "Estimated value", show: "field:valuation" },
+            { title: "Last verified", show: "field:verifiedAt" },
+          ],
+        },
+        {
+          kind: "facts",
+          id: "about",
+          title: "About",
+          fields: ["productId", "placement", "ownerLedgerPartyId"],
+        },
+        {
+          kind: "facts",
+          id: "source",
+          title: "Source",
+          fields: ["sourcePurchaseId", "sourceExpenseId"],
+        },
+      ],
       detail: {
-        summary: [
-          {
-            kind: "fields",
-            id: "amount",
-            title: "Amount",
-            fields: ["amount"],
-          },
-          {
-            kind: "fields",
-            id: "last-verified",
-            title: "Last verified",
-            fields: ["verifiedAt"],
-          },
-          {
-            kind: "fields",
-            id: "estimated-value",
-            title: "Estimated value",
-            fields: ["valuation"],
-          },
-          {
-            kind: "fields",
-            id: "ownership",
-            title: "Ownership",
-            // The resolved owner (or Household/Unknown), not the raw trace.
-            fields: ["ownerLedgerPartyId"],
-          },
-          {
-            kind: "records",
-            id: "product",
-            title: "Product",
-            viewKey: "relation:product",
-            // The web summary already links this field.
-            surfaces: ["native"],
-          },
-          {
-            kind: "records",
-            id: "location",
-            title: "Location",
-            viewKey: "relation:location",
-            // The web summary already links this field.
-            surfaces: ["native"],
-          },
-        ],
         hero: {
           breadcrumb: "locationId",
           extraActions: ["moveTo", "adjustAmount"],
         },
         // A deliberate member edit of the count, not a recount: verifiedAt is untouched.
         quickActions: ["moveTo", "adjustAmount"],
-        sections: [
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Record",
-            fields: [
-              "productId",
-              "locationId",
-              "amount",
-              "placement",
-              "ownerLedgerPartyId",
-              "sourceExpenseId",
-              "sourcePurchaseId",
-            ],
-          },
-          {
-            kind: "fields",
-            id: "coverage",
-            title: "Coverage and summaries",
-            fields: ["verifiedAt"],
-          },
-        ],
       },
       list: {
         rail: [{ field: "amount", sub: "verifiedAt" }, { field: "valuation" }],
