@@ -12,7 +12,11 @@ import type {
   BulkActionResult,
 } from "~/ui/data-ink/table/bulk-actions.types";
 
-import { verbActionId, verbBulkAction } from "./action-verb-ui";
+import {
+  VerbRefusalProvider,
+  verbActionId,
+  verbBulkAction,
+} from "./action-verb-ui";
 import type { ActionVerbId } from "./action-verbs";
 import type {
   EntityActionArity,
@@ -21,6 +25,7 @@ import type {
   EntityActionPlacement,
   EntityActionSurface,
 } from "./entity-action-definition";
+import { serverRefusal } from "./server-action-state";
 
 /**
  * The minimum a row must carry for a registered action to act on it.
@@ -338,11 +343,14 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
   ): EntityActionAvailability => {
     if (!handles.run) return HIDDEN;
     const context = { entity, surface, rows };
-    return (
+    const own =
       handles.availability?.(context) ??
       definition.availability?.(context) ??
-      AVAILABLE
-    );
+      AVAILABLE;
+    if (own.status !== "available") return own;
+    // The server's answer closes a verb its own module would still offer.
+    const refusal = serverRefusal(rows, definition.verb);
+    return refusal === null ? own : { status: "disabled", reason: refusal };
   };
 
   const actionMetadata = (
@@ -405,9 +413,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
     );
   const rowMenuItems = (row: EntityActionRow) =>
     rowCapable.map(({ definition, handles }) => (
-      <Fragment key={definition.id ?? definition.verb}>
+      <VerbRefusalProvider
+        key={definition.id ?? definition.verb}
+        value={serverRefusal([row], definition.verb)}
+      >
         {handles.rowMenuItem(row)}
-      </Fragment>
+      </VerbRefusalProvider>
     ));
 
   const rowQuickAction = (row: EntityActionRow) => {

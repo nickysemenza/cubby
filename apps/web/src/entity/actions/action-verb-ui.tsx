@@ -1,5 +1,10 @@
 import type { RowData } from "@tanstack/react-table";
-import type { ComponentProps, ReactElement } from "react";
+import {
+  type ComponentProps,
+  createContext,
+  type ReactElement,
+  useContext,
+} from "react";
 
 import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
 import { Button } from "~/ui/primitives/button";
@@ -7,6 +12,10 @@ import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { Spinner } from "~/ui/primitives/spinner";
 
 import { type ActionVerbId, verbDef } from "./action-verbs";
+
+/** Why the server refuses the row's verb; every item under it says so. */
+const VerbRefusalContext = createContext<string | null>(null);
+export const VerbRefusalProvider = VerbRefusalContext.Provider;
 
 /**
  * A row-menu entry for a registered verb.
@@ -50,7 +59,7 @@ export function VerbMenuItem({
   render,
   onSelect,
   disabled,
-  disabledReason,
+  disabledReason: ownReason,
 }: {
   verb: ActionVerbId;
   /** A typed `<Link>`, for a verb that navigates. */
@@ -65,6 +74,8 @@ export function VerbMenuItem({
   disabledReason?: string;
 }) {
   const { label, icon: Icon, tone } = verbDef(verb);
+  const refusal = useContext(VerbRefusalContext);
+  const disabledReason = ownReason ?? refusal;
   const isDisabled = disabled === true || disabledReason != null;
   const menuItemProps: ComponentProps<typeof DropdownMenuItem> = {};
   if (disabledReason != null) {
