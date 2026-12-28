@@ -143,7 +143,10 @@ package struct EntityDetailView: View {
             )
             .sheet(isPresented: $showingRunEvidence) {
                 NavigationStack {
-                    RunEvidenceView(runID: model?.row?.id ?? id, context: model?.row?.title)
+                    RunEvidenceView(
+                        runID: model?.row?.id ?? id,
+                        context: model?.row?.title,
+                        section: RunEvidenceView.section(for: model?.row))
                 }
             }
             #if os(iOS)

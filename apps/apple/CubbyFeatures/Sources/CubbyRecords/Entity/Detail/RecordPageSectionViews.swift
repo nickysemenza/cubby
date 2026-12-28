@@ -1129,9 +1129,6 @@ struct RecordPageSectionView: View {
             }
 
         case "purchase.financial-settlement":
-            let raised = reportBatch?.presentation(for: .purchaseFinancialSettlement).map {
-                RecordPageNotice.raisedReportWarnings(slot: .purchaseFinancialSettlement, in: $0)
-            }
             RecordPageSectionFrame(
                 section: section,
                 place: place,
@@ -1153,12 +1150,8 @@ struct RecordPageSectionView: View {
                     ).filtered
                 }
             }
-            .recordPageNotices(raised?.notices ?? [])
 
         case "purchase.reconciliation":
-            let raised = reportBatch?.presentation(for: .purchaseReconciliation).map {
-                RecordPageNotice.raisedReportWarnings(slot: .purchaseReconciliation, in: $0)
-            }
             let handoff = DetailSlotRegistry.handoff(slot: customID, row: row)
             RecordPageSectionFrame(
                 section: section,
@@ -1185,7 +1178,6 @@ struct RecordPageSectionView: View {
                     )
                 }
             }
-            .recordPageNotices(raised?.notices ?? [])
 
         default:
             // Respect `native-coverage.ts` handoffs first (even when the section's `draws`
@@ -1281,12 +1273,7 @@ struct RecordPageSectionView: View {
         let status = row.raw["status"]?.stringValue ?? ""
         let isLive = section.opening == .live
         let isEnded = RunWorkPresentation.isEnded(in: row.raw)
-        let workNotices = RunWorkPresentation.pageNotices(
-            runID: row.id,
-            in: row.raw,
-            commands: runCommands,
-            busyCommandID: busyRunCommandID,
-            onCommand: onRunCommand)
+        let workHandoffs = RunWorkPresentation.workHandoffs(runID: row.id, purpose: purpose)
         let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
             in: row.raw, review: runSession?.review)
         let photos = runSession.map(RunPhotoReview.init(session:)) ?? .pending
@@ -1317,7 +1304,7 @@ struct RecordPageSectionView: View {
             || (awaitsPhotos && photos == .pending)
         let outcome =
             (!showsPhotoProgress && emptyPhotoBatchMessage == nil && !photosFailed
-                && !showsRepairLink && visibleSlots.isEmpty && !isStillLoading)
+                && !showsRepairLink && workHandoffs.isEmpty && visibleSlots.isEmpty && !isStillLoading)
             ? RunWorkPresentation.emptyWorkOutcome(in: row.raw)
             : nil
         let hasBodyContent =
@@ -1325,6 +1312,7 @@ struct RecordPageSectionView: View {
             || emptyPhotoBatchMessage != nil
             || photosFailed
             || showsRepairLink
+            || !workHandoffs.isEmpty
             || !visibleSlots.isEmpty
             || isStillLoading
             || outcome != nil
@@ -1389,6 +1377,10 @@ struct RecordPageSectionView: View {
                             }
                         }
 
+                        ForEach(workHandoffs) { handoff in
+                            handoffRow(label: handoff.label, target: handoff.target)
+                        }
+
                         if isStillLoading {
                             LoadingIndicator(label: "Loading run work")
                         }
@@ -1409,7 +1401,6 @@ struct RecordPageSectionView: View {
                     .accessibilityHidden(true)
             }
         }
-        .recordPageNotices(workNotices)
     }
 
     @ViewBuilder

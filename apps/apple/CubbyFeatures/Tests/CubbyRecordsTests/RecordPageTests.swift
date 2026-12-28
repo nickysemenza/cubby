@@ -576,19 +576,9 @@ struct RecordPageTests {
     }
 
     @Test(
-        "Page notices sit under the title on iPhone, above main on iPad and Mac, carry actions, and suppress duplicate header reasons"
+        "Page notices come from page-level data, track command revisions, carry actions, and suppress duplicate header reasons"
     )
     func pageNoticesPlacementActionsAndHeaderDeduplication() throws {
-        #expect(
-            RecordPageNotice.slotPlacement(usesSideColumn: false, usesMacInspector: false)
-                == .underTitleBeforeFacts)
-        #expect(
-            RecordPageNotice.slotPlacement(usesSideColumn: true, usesMacInspector: false)
-                == .aboveMainColumn)
-        #expect(
-            RecordPageNotice.slotPlacement(usesSideColumn: false, usesMacInspector: true)
-                == .aboveMainColumn)
-
         let descriptor = EntityCatalog[.run]
         let failedRaw: JSONValue = [
             "id": "RUN-FAIL1",
@@ -1301,5 +1291,178 @@ struct RecordPageTests {
         #expect(ref?.entity == .product)
         #expect(ref?.id == "PRD-1001")
         #expect(ref?.name == "Sample bagged grain, 500 g")
+    }
+
+    @Test("Page-level notices publish Purchase warnings and Run notices regardless of active tab")
+    func pageLevelNoticesFromPurchaseBatchAndRunRow() async throws {
+        let purchaseRow = EntityRow(
+            id: "PUR-9001", title: "Order", subtitle: nil, imageURL: nil, raw: ["id": "PUR-9001"])
+        let warningReportJSON = """
+            {
+              "slot": "purchase.reconciliation",
+              "blocks": [
+                { "kind": "note", "text": "Expenses are $12 short of stated total.", "tone": "warning", "strong": true }
+              ]
+            }
+            """
+        let warningOut = try JSONDecoder().decode(
+            EntityReportOut.self, from: Data(warningReportJSON.utf8))
+        actor StaticBatchService: ReportServing {
+            let report: EntityReportOut
+            init(report: EntityReportOut) { self.report = report }
+            func report(slot: ReportSlot, id: String, cursor: String?) async throws -> EntityReportOut {
+                report
+            }
+            func report(
+                slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+            ) async throws -> EntityReportOut { report }
+            func reports(slots: [ReportSlot], id: String) async throws -> [(ReportSlot, EntityReportOut)] {
+                try await reports(slots: slots, id: id, setting: nil)
+            }
+            func reports(
+                slots: [ReportSlot], id: String, setting: ReportSetting?
+            ) async throws -> [(ReportSlot, EntityReportOut)] {
+                [(.purchaseReconciliation, report)]
+            }
+            func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
+        }
+        let batch = ReportBatchModel(
+            id: "PUR-9001",
+            slots: [.purchaseReconciliation, .purchaseFinancialSettlement],
+            service: StaticBatchService(report: warningOut)
+        )
+        await batch.refresh()
+        let purchaseNotices = RecordPageNotice.pageLevelNotices(
+            descriptor: EntityCatalog[.purchase],
+            row: purchaseRow,
+            reportBatch: batch)
+        #expect(purchaseNotices.count == 1)
+        #expect(purchaseNotices.first?.title == "Expenses are $12 short of stated total.")
+
+        let stuckRow = EntityRow(
+            id: "RUN-STUCK9",
+            title: "Run",
+            subtitle: nil,
+            imageURL: nil,
+            raw: [
+                "id": "RUN-STUCK9",
+                "purpose": "photo_inventory",
+                "status": "running",
+                "stalled": true,
+                "stallReason": "Worker missed heartbeat",
+                "availableCommands": [
+                    [
+                        "id": "resume", "label": "Resume", "description": "Resume run",
+                        "tone": "primary", "confirm": false, "revision": "rev-1",
+                    ]
+                ],
+            ])
+        let rev1 = RunCommand(
+            id: "resume", label: "Resume", description: "Resume run",
+            tone: .primary, confirm: false, revision: "rev-1")
+        let rev2 = RunCommand(
+            id: "resume", label: "Resume", description: "Resume run",
+            tone: .primary, confirm: false, revision: "rev-2")
+        let notices1 = RecordPageNotice.pageLevelNotices(
+            descriptor: EntityCatalog[.run], row: stuckRow, reportBatch: nil, runCommands: [rev1])
+        let notices2 = RecordPageNotice.pageLevelNotices(
+            descriptor: EntityCatalog[.run], row: stuckRow, reportBatch: nil, runCommands: [rev2])
+        #expect(notices1.count == 1)
+        #expect(notices1.first?.actions.first?.revision == "rev-1")
+        #expect(notices2.first?.actions.first?.revision == "rev-2")
+        // Finding #10: changing only command revision must change action equality.
+        #expect(notices1 != notices2)
+    }
+
+    @Test("Run opening stays unset after a failed load and settles once status arrives")
+    func runOpeningWaitsForKnownStatus() async {
+        let state = RunScreenState(runID: "RUN-LIVE1")
+        // Simulate failed initial detail read: no row, no status.
+        state.recordOpeningIfKnown()
+        #expect(state.opening == nil)
+
+        // Retry succeeds with a running status -> opening locks to .live.
+        let runningRow = EntityRow(
+            id: "RUN-LIVE1", title: "Live run", subtitle: nil, imageURL: nil,
+            raw: ["id": "RUN-LIVE1", "status": "running", "purpose": "photo_inventory"])
+        state.receive(runningRow, sentAt: .now)
+        #expect(state.opening == .live)
+
+        // Subsequent completion does not flip opening order mid-visit.
+        let finishedRow = EntityRow(
+            id: "RUN-LIVE1", title: "Live run", subtitle: nil, imageURL: nil,
+            raw: ["id": "RUN-LIVE1", "status": "completed", "purpose": "photo_inventory"])
+        state.receive(finishedRow, sentAt: .now)
+        #expect(state.opening == .live)
+    }
+
+    @Test(
+        "Run Work keeps Execution error rows, unsupported blocks, purpose handoffs, and evidence/trace hash"
+    )
+    func runWorkErrorsHandoffsAndEvidenceFragment() throws {
+        let reportJSON = """
+            {
+              "slot": "run.steps",
+              "blocks": [
+                {
+                  "kind": "records",
+                  "title": "Execution",
+                  "empty": "None",
+                  "rows": [
+                    {
+                      "entity": null,
+                      "id": null,
+                      "title": "run:abc123",
+                      "trailing": null,
+                      "stateKind": "failed",
+                      "lines": [{ "text": "Provider returned HTTP 502", "tone": "destructive" }]
+                    },
+                    {
+                      "entity": null,
+                      "id": null,
+                      "title": "attempt 1",
+                      "trailing": null,
+                      "stateKind": "done",
+                      "lines": [{ "text": "Started on worker", "tone": "muted" }]
+                    }
+                  ]
+                },
+                { "kind": "future_block" }
+              ]
+            }
+            """
+        let decoded = try JSONDecoder().decode(EntityReportOut.self, from: Data(reportJSON.utf8))
+        let presentation = ReportPresentation(decoded)
+        let kept = RunWorkPresentation.filterWorkBlocks(
+            slot: .runSteps, blocks: presentation.blocks, isLive: false, isEnded: true)
+        #expect(kept.count == 2)
+        if case .records(let records) = kept[0] {
+            #expect(records.rows.map(\.title) == ["run:abc123"])
+        } else {
+            Issue.record("Expected Execution error row to be kept")
+        }
+        if case .unsupported(let raw) = kept[1] {
+            #expect(raw["kind"]?.stringValue == "future_block")
+        } else {
+            Issue.record("Expected unsupported block to be kept")
+        }
+
+        // Finding #13: Decisions and Evaluation progress handoffs under main's purpose checks.
+        if let aiPurpose = SharedConstants.ownedAiWorkRunPurposes.first {
+            #expect(
+                RunWorkPresentation.workHandoffs(runID: "RUN-1", purpose: aiPurpose)
+                    .contains { $0.id == "run.evaluations" })
+        }
+        if let stepPurpose = SharedConstants.stepRunPurposes.first {
+            #expect(
+                RunWorkPresentation.workHandoffs(runID: "RUN-1", purpose: stepPurpose)
+                    .contains { $0.id == "run.decisions" })
+        }
+        #expect(RunWorkPresentation.workHandoffs(runID: "RUN-1", purpose: "purchase_repair").isEmpty)
+
+        // Hosted Run evidence fragment: #evidence for purchase_repair, #trace for other purposes.
+        #expect(RunEvidenceView.section(for: "purchase_repair") == "evidence")
+        #expect(RunEvidenceView.section(for: "photo_inventory") == "trace")
+        #expect(RunEvidenceView.section(for: nil as String?) == "evidence")
     }
 }

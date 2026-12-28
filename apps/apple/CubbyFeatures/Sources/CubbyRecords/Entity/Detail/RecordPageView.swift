@@ -335,6 +335,18 @@ struct RecordPageContent: View {
 
     // MARK: Layout (iPhone / Wide iPad / Mac)
 
+    private var effectiveNotices: [RecordPageNoticeItem] {
+        RecordPageNotice.merged(
+            pageLevel: RecordPageNotice.pageLevelNotices(
+                descriptor: descriptor,
+                row: row,
+                reportBatch: reportBatch,
+                runCommands: runCommands,
+                busyRunCommandID: busyRunCommandID,
+                onRunCommand: onRunCommand),
+            sectionPublished: pageNotices)
+    }
+
     /// One stable container for the main column at every width so rotating an iPad, resizing a Mac
     /// window across 700pt, or toggling the details column never tears down main-column view state
     /// (recipe view/scale/checkoffs/timers, drafts, etc.).
@@ -344,7 +356,7 @@ struct RecordPageContent: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
-                        RecordPageNoticeStack(notices: pageNotices)
+                        RecordPageNoticeStack(notices: effectiveNotices)
                         if !usesSideColumn && !usesMacInspector {
                             phoneFactsRegion(plan: plan)
                         } else if usesMacInspector && !showsInspector {
@@ -409,7 +421,7 @@ struct RecordPageContent: View {
 
     private var suppressesHeaderStateReason: Bool {
         RecordPageNotice.suppressesHeaderReason(
-            notices: pageNotices,
+            notices: effectiveNotices,
             state: descriptor.recordState(in: row.raw))
     }
 
@@ -474,7 +486,7 @@ struct RecordPageContent: View {
     /// page notice directly beneath the header.
     @ViewBuilder
     private var runActionBar: some View {
-        let noticeActionIDs = Set(pageNotices.flatMap { $0.actions.map(\.id) })
+        let noticeActionIDs = Set(effectiveNotices.flatMap { $0.actions.map(\.id) })
         let barCommands = RunCommandPlacement.partition(runCommands).bar.filter {
             !noticeActionIDs.contains($0.id)
         }

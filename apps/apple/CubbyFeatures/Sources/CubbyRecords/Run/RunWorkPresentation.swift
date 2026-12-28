@@ -142,6 +142,7 @@ enum RunWorkPresentation {
                         : (command.tone == .primary ? .primary : .secondary),
                     isBusy: busyCommandID == command.id,
                     isDisabled: busyCommandID != nil,
+                    revision: command.revision,
                     accessibilityIdentifier: "run.work.stallNotice.action.\(command.id)",
                     perform: { onCommand?(command) }
                 )
@@ -218,6 +219,35 @@ enum RunWorkPresentation {
         return "No photos have been uploaded for this batch."
     }
 
+    /// Reviewed web handoffs inside Run Work for Run types that publish evaluation progress or
+    /// decisions on web (`ownedAiWorkRunPurposes` and `stepRunPurposes`).
+    struct WorkHandoff: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let target: WebHandoff.Target
+    }
+
+    static func workHandoffs(runID: String, purpose: String) -> [WorkHandoff] {
+        var handoffs: [WorkHandoff] = []
+        if SharedConstants.ownedAiWorkRunPurposes.contains(purpose) {
+            handoffs.append(
+                WorkHandoff(
+                    id: "run.evaluations",
+                    label: "Open evaluation progress on web",
+                    target: .record(id: runID, section: RecordSectionKey.Run.work)
+                ))
+        }
+        if SharedConstants.stepRunPurposes.contains(purpose) {
+            handoffs.append(
+                WorkHandoff(
+                    id: "run.decisions",
+                    label: "Open decisions on web",
+                    target: .record(id: runID, section: RecordSectionKey.Run.work)
+                ))
+        }
+        return handoffs
+    }
+
     /// Ordered Work report slots drawn inside Work. Excludes `run.results` because the Records
     /// changed figure and the Changes tab own "Changed by this Run" and "Records changed".
     static func orderedWorkSlots(declaredDraws: [String], isLive: Bool) -> [ReportSlot] {
@@ -281,9 +311,17 @@ enum RunWorkPresentation {
                 result.append(.stats(title: title, figures: figures))
 
             case .records(var records):
-                if records.title?.localizedCaseInsensitiveCompare("Execution") == .orderedSame
-                    || records.title?.localizedCaseInsensitiveCompare("Records changed") == .orderedSame
-                {
+                if records.title?.localizedCaseInsensitiveCompare("Records changed") == .orderedSame {
+                    continue
+                }
+                if records.title?.localizedCaseInsensitiveCompare("Execution") == .orderedSame {
+                    // Keep any Execution row that carries an error; drop routine attempt metadata.
+                    let errorRows = records.rows.filter { row in
+                        !isLooseStopRow(row) && carriesError(row)
+                    }
+                    guard !errorRows.isEmpty else { continue }
+                    records.rows = errorRows
+                    result.append(.records(records))
                     continue
                 }
                 let keptRows = records.rows.filter { row in
@@ -325,7 +363,7 @@ enum RunWorkPresentation {
                 result.append(.chart(chart))
 
             case .unsupported:
-                continue
+                result.append(block)
             }
         }
         return result
@@ -362,17 +400,33 @@ enum RunWorkPresentation {
     }
 
     private static func isExecutionOrLooseStopRow(_ row: ReportPresentation.RecordRow) -> Bool {
+        if isLooseStopRow(row) { return true }
         let lowerTitle = row.title.lowercased()
         if lowerTitle.contains("run:") || lowerTitle.hasPrefix("attempt ") {
-            return true
-        }
-        if row.commands.contains(where: { command in
-            let label = command.label.lowercased()
-            return label == "stop run" || label == "cancel run" || command.id == "cancel"
-        }) {
-            return true
+            return !carriesError(row)
         }
         return false
+    }
+
+    private static func isLooseStopRow(_ row: ReportPresentation.RecordRow) -> Bool {
+        row.commands.contains { command in
+            let label = command.label.lowercased()
+            return label == "stop run" || label == "cancel run" || command.id == "cancel"
+        }
+    }
+
+    private static func carriesError(_ row: ReportPresentation.RecordRow) -> Bool {
+        if row.lines.contains(where: { $0.tone == .destructive || $0.tone == .warning }) {
+            return true
+        }
+        if row.badges.contains(where: { $0.tone == .destructive || $0.tone == .warning }) {
+            return true
+        }
+        if let state = row.stateKind?.lowercased(), ["failed", "error", "stalled"].contains(state) {
+            return true
+        }
+        let haystack = ([row.title] + row.lines.map(\.text)).joined(separator: " ").lowercased()
+        return haystack.contains("error") || haystack.contains("failed")
     }
 
     private static func cleanProgressDetail(_ detail: String, isEnded: Bool) -> String {

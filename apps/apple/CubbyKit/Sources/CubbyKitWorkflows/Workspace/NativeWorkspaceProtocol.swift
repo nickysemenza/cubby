@@ -3,7 +3,7 @@ import CubbyKitCore
 import Foundation
 
 public enum NativeWorkspaceSurface: Sendable {
-    case runEvidence(String)
+    case runEvidence(String, section: String = "evidence")
     case connections(entity: String?, id: String?)
     /// The Work queue, optionally opened to one group or question and narrowed to one domain.
     case work(cluster: String?, question: UUID? = nil, domain: NeedsYouDomainFilter? = nil)
@@ -65,7 +65,7 @@ public struct NativeWorkspacePolicy: Sendable {
 
     public func workspaceURL(_ surface: NativeWorkspaceSurface) -> URL {
         switch surface {
-        case .runEvidence(let id): return evidenceURL(id: id)
+        case .runEvidence(let id, let section): return evidenceURL(id: id, section: section)
         case .work(let cluster, let question, let domain):
             var parts = URLComponents(url: baseURL.appending(path: "work"), resolvingAgainstBaseURL: false)!
             parts.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "work")]
@@ -114,7 +114,7 @@ public struct NativeWorkspacePolicy: Sendable {
 
     public func isWorkspaceDocument(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
-        case .runEvidence(let id): return isEvidenceDocument(url, id: id)
+        case .runEvidence(let id, _): return isEvidenceDocument(url, id: id)
         case .work:
             guard trusts(url), url.path == baseURL.appending(path: "work").path,
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -149,7 +149,7 @@ public struct NativeWorkspacePolicy: Sendable {
 
     public func isWorkspaceEntry(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {
         switch surface {
-        case .runEvidence(let id): return isEvidence(url, id: id)
+        case .runEvidence(let id, let section): return isEvidence(url, id: id, section: section)
         case .connections, .work, .explore, .records: return isWorkspaceDocument(url, surface: surface)
         }
     }
@@ -162,15 +162,15 @@ public struct NativeWorkspacePolicy: Sendable {
             && port(url) == port(baseURL) && url.user == nil && url.password == nil
     }
 
-    public func evidenceURL(id: String) -> URL {
+    public func evidenceURL(id: String, section: String = "evidence") -> URL {
         var parts = URLComponents(url: baseURL.appending(path: id), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "run-evidence")]
-        parts.fragment = "evidence"
+        parts.fragment = section
         return parts.url!
     }
 
-    public func isEvidence(_ url: URL, id: String) -> Bool {
-        url.fragment == "evidence" && isEvidenceDocument(url, id: id)
+    public func isEvidence(_ url: URL, id: String, section: String = "evidence") -> Bool {
+        url.fragment == section && isEvidenceDocument(url, id: id)
     }
 
     public func isEvidenceDocument(_ url: URL, id: String) -> Bool {
