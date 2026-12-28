@@ -154,7 +154,7 @@ function routePageArtifacts(
           'import type { ServerRouteMethodTable } from "~/server/http/routes/route-stubs.gen";',
           "",
           "type Check<Page, Implementation extends Page> = Implementation;",
-          "type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? A : never) : never;",
+          "type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? ([keyof A] extends [keyof B] ? ([keyof B] extends [keyof A] ? A : never) : never) : never) : never;",
           "",
           "type RawServerRouteStubTable = {",
           ...stubTableEntries,

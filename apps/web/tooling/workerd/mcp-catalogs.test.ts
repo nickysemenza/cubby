@@ -26,6 +26,7 @@ function writeFile(root: string, rel: string, content: string): string {
 function createSyntheticRepo(root: string): void {
   writeFile(root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
   writeFile(root, "tsconfig.json", "{}\n");
+  writeFile(root, "apps/web/tsconfig.base.json", "{}\n");
   writeFile(root, "apps/web/tsconfig.json", "{}\n");
   writeFile(root, "apps/web/tooling/workerd/mcp-catalogs.ts", "// plugin\n");
   writeFile(root, "apps/web/tooling/workerd/catalog-input.ts", "// entry\n");

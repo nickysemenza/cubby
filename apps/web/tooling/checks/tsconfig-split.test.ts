@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +55,15 @@ const ALLOWED_BROWSER_SERVER_FILES = new Set([
   "src/start.ts",
 ]);
 
+// Shrink-only baseline of pre-existing `.tsx` tests shadowed by same-basename
+// `.ts` siblings in the same tsconfig (`src/domains/plot/ui`).
+const SHADOWED_SIBLING_TSX = new Set([
+  "src/domains/plot/ui/plot-facets.unit.test.tsx",
+  "src/domains/plot/ui/plot-highlight.unit.test.tsx",
+  "src/domains/plot/ui/plot-ledger.unit.test.tsx",
+  "src/domains/plot/ui/plot-relationship.unit.test.tsx",
+]);
+
 test("split browser and server tsconfigs cover every apps/web source file and stay decoupled", () => {
   const browserFiles = listProgramFiles("tsconfig.browser.json");
   const serverFiles = listProgramFiles("tsconfig.server.json");
@@ -62,25 +71,28 @@ test("split browser and server tsconfigs cover every apps/web source file and st
   const browserRel = toWebRelative(browserFiles);
   const serverRel = toWebRelative(serverFiles);
 
-  // 1. Complete coverage of every .ts/.tsx file under apps/web. TypeScript
-  // skips a `.tsx` file when a sibling `.ts` with the same basename is in the
-  // same tsconfig (pre-existing unit/ui test pairs in `domains/plot/ui`).
+  // 1. Complete coverage of every .ts/.tsx file under apps/web.
   const allWebSources = globSync(["**/*.ts", "**/*.tsx"], {
     cwd: webRoot,
     exclude: ["node_modules/**", "dist/**", "artifacts/**", ".cloudflare/**"],
   })
     .map((file) => file.replaceAll("\\", "/"))
     .sort();
-  const sameProgramSiblingTs = (file: string) => {
-    if (!file.endsWith(".tsx")) return false;
-    const siblingTs = file.slice(0, -1);
-    return browserRel.has(siblingTs) !== serverRel.has(siblingTs);
-  };
+  const allWebSourceSet = new Set(allWebSources);
+  const staleShadowed = [...SHADOWED_SIBLING_TSX].filter(
+    (file) =>
+      !allWebSourceSet.has(file) || browserRel.has(file) || serverRel.has(file),
+  );
+  assert.deepEqual(
+    staleShadowed,
+    [],
+    `Remove obsolete entries from SHADOWED_SIBLING_TSX:\n${staleShadowed.join("\n")}`,
+  );
   const uncovered = allWebSources.filter(
     (file) =>
       !browserRel.has(file) &&
       !serverRel.has(file) &&
-      !sameProgramSiblingTs(file),
+      !SHADOWED_SIBLING_TSX.has(file),
   );
   assert.deepEqual(
     uncovered,
@@ -129,4 +141,14 @@ test("split browser and server tsconfigs cover every apps/web source file and st
     [],
     `Browser route/UI registry files leaked into tsconfig.server.json:\n${leakedServerRoutes.join("\n")}`,
   );
+});
+
+test("tools/tsc.ts refuses -p on the solution tsconfig without -b", () => {
+  const result = spawnSync(
+    process.execPath,
+    [typeChecker, "--noEmit", "-p", resolve(webRoot, "tsconfig.json")],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /solution tsconfig/u);
 });

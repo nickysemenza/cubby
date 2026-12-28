@@ -1,7 +1,28 @@
 // Type-only parity checks between `#web/*` browser declaration stubs and their
 // server implementations (checked by `tsconfig.server.json`).
 
-type Check<Boundary, Implementation extends Boundary> = Implementation;
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+// Under `skipLibCheck`, a broken import inside a hand-written `.d.ts` degrades
+// to `any` instead of reporting an error. Reject `any` in parameter and return
+// positions and assert bidirectional assignability so stub drift fails here.
+type RejectAnySignature<T> =
+  IsAny<T> extends true
+    ? never
+    : T extends (...args: infer Args) => infer Return
+      ? [true] extends [
+          | { [K in keyof Args]: IsAny<Args[K]> }[number]
+          | IsAny<Return>
+          | IsAny<Awaited<Return>>,
+        ]
+        ? never
+        : T
+      : T;
+
+type Check<
+  Boundary extends { [K in keyof Boundary]: RejectAnySignature<Boundary[K]> },
+  Implementation extends Boundary,
+> = Boundary extends Implementation ? Implementation : never;
 
 export type VerifiedServerBoundaryModules = {
   "#web/browser-operation-dispatch": Check<
