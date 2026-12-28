@@ -41,6 +41,12 @@ import {
   assertIndividualOwner,
   loadEffectiveInventoryOwnership,
 } from "./ownership";
+import {
+  loadWardrobeCare,
+  mergeWardrobeCare,
+  saveWardrobeCare,
+  splitWardrobeCare,
+} from "./wardrobe-care";
 
 const withOwnershipConfirmation = async <Result>(
   db: Database,
@@ -141,6 +147,15 @@ export const applyInventoryOwnershipInTransaction = async (
       "Confirming ownership must leave the leased inventory entry intact.",
     );
   const movedAmount = { value: transferValue, unit: sourceAmount.unit };
+  const care = await loadWardrobeCare(
+    tx,
+    target ? [source.id, target.id] : [source.id],
+  );
+  const { remaining: remainingCare, moved: movedCare } = splitWardrobeCare(
+    care.get(source.id),
+    sourceAmount,
+    transferValue,
+  );
   const audit: AuditEntryInput[] = [];
   const resultIds: InventoryId[] = [];
 
@@ -152,6 +167,12 @@ export const applyInventoryOwnershipInTransaction = async (
         `Cannot combine ${sourceAmount.unit} with ${targetAmount.unit}; reconcile the units first.`,
       );
     }
+    const mergedCare = mergeWardrobeCare(
+      care.get(target.id),
+      targetAmount,
+      movedCare,
+      movedAmount,
+    );
     const nextTargetAmount = {
       value: targetAmount.value + transferValue,
       unit: targetAmount.unit,
@@ -162,6 +183,7 @@ export const applyInventoryOwnershipInTransaction = async (
       amountToColumns(nextTargetAmount),
       eq(inventoryEntry.id, target.id),
     );
+    if (mergedCare) await saveWardrobeCare(tx, target.id, mergedCare);
     const changes = computeChanges(
       inventoryAuditRow(target),
       inventoryAuditRow(updatedTarget),
@@ -190,6 +212,7 @@ export const applyInventoryOwnershipInTransaction = async (
       ...ownership,
       ...amountToColumns(movedAmount),
     });
+    if (movedCare) await saveWardrobeCare(tx, created.id, movedCare);
     audit.push({
       entityKind: "inventory",
       entityId: created.id,
@@ -220,6 +243,7 @@ export const applyInventoryOwnershipInTransaction = async (
       amountToColumns(remaining),
       eq(inventoryEntry.id, source.id),
     );
+    if (remainingCare) await saveWardrobeCare(tx, source.id, remainingCare);
     const changes = computeChanges(
       inventoryAuditRow(source),
       inventoryAuditRow(updatedSource),

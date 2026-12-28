@@ -51,10 +51,11 @@ export async function enqueueFieldFillAfterCommit(
   db: Database | DrizzleTransaction,
   entity: ShortcodeEntity,
   recordId: string,
+  fields?: readonly string[],
 ) {
   if (!getBackgroundQueue()) return;
   await runAfterCommit(db, {
-    key: `field_fill:${recordScopeKey(entity, recordId)}`,
+    key: `field_fill:${recordScopeKey(entity, recordId)}${fields ? `:${fields.join(",")}` : ""}`,
     items: [],
     flush: async () =>
       afterResponse(async () => {
@@ -63,6 +64,7 @@ export async function enqueueFieldFillAfterCommit(
           kind: "field_fill",
           entity,
           recordId,
+          ...(fields ? { fields: [...fields] } : {}),
         }).catch((error) => {
           log.error("field_fill_enqueue_failed", {
             entity,
@@ -247,6 +249,7 @@ export function holdFieldsValues<V extends object>(
   entity: string,
   written: V,
   mode: "create" | "update" = "update",
+  explicitNoneOnCreate: readonly (keyof V & string)[] = [],
 ): HeldFieldsValues<V> {
   const plan = fieldsPlanOf(entity);
   return {
@@ -260,7 +263,9 @@ export function holdFieldsValues<V extends object>(
         (mode === "create"
           ? Object.fromEntries(
               Object.entries(written).flatMap(([key, value]) =>
-                value === null || value === undefined
+                value === undefined ||
+                (value === null &&
+                  !explicitNoneOnCreate.some((field) => field === key))
                   ? []
                   : [[key, { from: null, to: value }] as const],
               ),

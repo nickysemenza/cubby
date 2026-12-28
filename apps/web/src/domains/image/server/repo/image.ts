@@ -88,7 +88,10 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
-import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
+import {
+  loadImageRepresentations,
+  queueGarmentPhotoFields,
+} from "~/domains/image-processing/server/repo/image-processing";
 import {
   imageProcessingIssueExpression,
   loadImageProcessingIssues,
@@ -435,6 +438,8 @@ export const attachExistingImageToEntity = async (
             : { from: [], to: [input.imageId] },
         },
       });
+      if (entity.entity === "product")
+        await queueGarmentPhotoFields(tx, imageId, entity.id);
     }
     await recordChange(tx, {
       kind: "source",

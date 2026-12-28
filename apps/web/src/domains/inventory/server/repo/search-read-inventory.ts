@@ -7,7 +7,10 @@ import { alias } from "drizzle-orm/pg-core";
 import { inventoryAmountSql } from "~/domains/inventory/server/repo/helpers";
 import { loadLocationSearchFacts } from "~/domains/location/server/repo/search-read-location";
 import { loadAllGtins } from "~/domains/product/server/repo/gtin";
-import { productCodeKeywords } from "~/domains/product/server/repo/search-read-product";
+import {
+  normalizeProductSearchKeywords,
+  productSearchKeywordsSql,
+} from "~/domains/product/server/repo/search-read-product";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -114,10 +117,10 @@ export const inventorySearch = {
     )`,
   },
   facts: loadLocationSearchFacts,
-  normalizeKeywords: productCodeKeywords,
+  normalizeKeywords: normalizeProductSearchKeywords,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.inventory}, ie."id"::text, ie."shortcode", p."name", l."name", ${categorySummarySql(sql`p."categoryId"`)}->>${"name"}, p."aliases",
-        ARRAY[l."name", l."type", ${productBrandNameSql(sql`p."brandId"`)}]::text[] ||
+        ARRAY[l."name"::text, l."type"::text] || ${productSearchKeywordsSql} ||
         COALESCE((SELECT array_agg(pei."externalId") FROM "EntityExternalId" pei
                   WHERE pei."entityId" = p."id" AND pei."source" = ${GTIN_SOURCE} AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
                  ARRAY[]::text[])

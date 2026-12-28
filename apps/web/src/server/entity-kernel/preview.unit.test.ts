@@ -224,6 +224,60 @@ describe("previewEntity field suggestions", () => {
     expect(mocks.suggestFields).not.toHaveBeenCalled();
   });
 
+  it("lets a completed Product discard through without suggesting a trade", async () => {
+    mocks.resolveExpense.mockResolvedValue({
+      trade: {
+        mode: "none",
+        storedValue: null,
+        value: null,
+        fallbackValue: null,
+        source: "none",
+        sourceEntity: null,
+        matchesFallback: true,
+        canReset: false,
+      },
+    });
+    const data = {
+      name: "Synthetic jacket donation",
+      productId: "PRD-4K7M",
+      productQuantity: -0.5,
+      cost: 0,
+      costType: "tools",
+      date: "2026-06-03",
+    };
+    const preview = (
+      fields: Record<string, string | number | boolean | null>,
+      suggest: boolean,
+    ) =>
+      previewEntity(
+        kernelContext,
+        {
+          entity: "expense",
+          data: { ...data, ...fields },
+          context: { suggest, targets: ["trade"] },
+        },
+        ports,
+      );
+
+    expect(await preview({}, true)).toMatchObject({
+      canCommit: true,
+      proposed: { lineKind: "principal", trade: null },
+      suggestions: {},
+    });
+    expect(mocks.suggestFields).not.toHaveBeenCalled();
+    const changes: Record<string, string | number | boolean | null>[] = [
+      { cost: null },
+      { productQuantity: null },
+      { future: true },
+    ];
+    for (const change of changes) {
+      expect(await preview(change, false)).toMatchObject({
+        canCommit: false,
+        errors: [{ path: ["trade"] }],
+      });
+    }
+  });
+
   it("autofills only unresolved inherited targets and reviews explicit None in a provided batch", async () => {
     const fieldResolutions = {
       projectId: {

@@ -1,3 +1,4 @@
+import { fkEdge } from "./edges";
 import { relatedFilterTriplet } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
@@ -49,6 +50,29 @@ import { z } from "zod";
 const { definition, readSchemas } = defineEntityModel(
   {
     key: "inventory",
+    edges: [
+      fkEdge({
+        column: "InventoryWardrobeCare.inventoryEntryId",
+        from: "row:InventoryWardrobeCare",
+        to: "inventory",
+        ownership: {
+          kind: "excluded",
+          reason:
+            "Wardrobe transactions own care transfers and undo snapshots.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "garment care",
+          description:
+            "Care markers and fit notes for the pieces in this inventory entry.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Soft-deleted inventory retains care for undo. Hard deletion cascades.",
+          },
+        },
+      }),
+    ],
     names: { singular: "Inventory Item", plural: "Inventory" },
     route: {
       listColumns: {
@@ -1293,6 +1317,7 @@ const { definition, readSchemas } = defineEntityModel(
     },
     extensions: {
       ports: {
+        reports: true,
         fieldEnvelope: {
           module: "~/domains/inventory/server/repo/field-envelope",
           export: "projectInventoryFieldEnvelopes",

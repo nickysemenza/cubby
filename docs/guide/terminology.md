@@ -306,7 +306,9 @@ inheriting record. Scalar edits retain explicit-write meaning.
 - Task trade: own choice → nearest ancestor task trade while ancestors share
   the task's effective project → effective project default. Principal expense trade: own choice → purchase trade
   default → effective project default. Adjustment expense trade: own choice →
-  its principals' trades through the joint allocation. An unresolved required trade blocks writes;
+  its principals' trades through the joint allocation. An unresolved required
+  trade blocks writes. A completed principal Expense with a Product, zero cost,
+  a negative quantity, and no Purchase or Project assignment may omit trade.
   Other is available only as a deliberate classification.
 
 Equal-to-fallback overrides can be reset when the field declares that policy.
@@ -328,7 +330,7 @@ Derived project shares are neither new expenses nor settlement allocations.
 
 CalDAV task creation requires a valid `X-CUBBY-TRADE` property. Clients that cannot
 supply classification create the task in Cubby first; edits that omit trade preserve
-its existing assignment intent. Individual and bulk discard require an explicit trade.
+its existing assignment intent.
 
 ---
 
@@ -650,6 +652,15 @@ _Avoid_: derived, computed, default; "Use no value"
 **My stuff**:
 The Inventory entries whose Owner is the viewing member. Wardrobe narrows My stuff to the apparel category family. Books (`books` family) and Records (`music` family) include both the viewing member (`@me`) and explicitly shared stock (`@household`); another member's stuff is My stuff with that member as Owner.
 _Avoid_: my products, belongings
+
+**Wardrobe**:
+The apparel saved view opens on the viewing member’s stock. A brand narrows the current results. Opening the full vendor leaves that scope. A change to the title, type, size, brand or colors applies to everyone who owns that exact Product. Fit notes and care markers stay with the Inventory entry.
+
+**Color family**:
+A searchable color shared across garments. A patterned item can match two families. The maker’s shade stays on the Product. Two agreeing photo angles can fill an undecided family. A measured swatch can illustrate that family only while it agrees. A member’s correction or explicit None takes precedence.
+
+**Needs tailoring and To discard**:
+Both markers can apply to the same piece. A tailoring reminder is optional. Marking a piece To discard keeps it in stock until someone confirms it has left.
 
 **Background result alert**:
 An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest. A member hears only about records that are Mine to them, or whose owner is unknown. When another member's package is delivered, they hear whose it is and nothing else.

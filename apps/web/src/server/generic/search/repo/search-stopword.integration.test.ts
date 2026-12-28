@@ -13,13 +13,19 @@ import {
 import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import {
+  createInventoryFixture,
+  createLocationFixture,
   createProductIdentityFixture,
+  listInventoryFixture,
+  listProductsFixture,
+  makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
 import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
+  refreshSearchDocument,
 } from "./search-document";
 
 // English full text drops stopwords, so a brand such as "The Loom" must not
@@ -59,6 +65,10 @@ describe("search with stopwords in a name", () => {
     { name: "Basket for the berry patch" },
     { name: "Crate of the berries" },
     { name: "Berry bowl" },
+    { name: "Synthetic wool cardigan", brand: "Q.Wren" },
+    { name: "Synthetic cotton cardigan", brand: "Q Wren Studio" },
+    { name: "Synthetic linen cardigan", brand: "QWren Sport" },
+    { name: "Synthetic crew cardigan", brand: "Quinton" },
   ];
   const branded = ["Wool blanket", "The Loom apron"];
 
@@ -92,16 +102,16 @@ describe("search with stopwords in a name", () => {
     entityKinds: ["product" as const],
     limit: 20,
   });
+  const flatHits = (query: string) =>
+    findLexicalSearchCandidates(ctx.db, input(query));
+  const groupedHits = async (query: string) =>
+    (await findGroupedSearchHits(ctx.db, input(query))).groups.map((group) =>
+      group.kind === "product" ? group.bestMatch : group.primary,
+    );
   const flat = async (query: string) =>
-    (await findLexicalSearchCandidates(ctx.db, input(query)))
-      .map((hit) => hit.title)
-      .sort();
+    (await flatHits(query)).map((hit) => hit.title).sort();
   const grouped = async (query: string) =>
-    (await findGroupedSearchHits(ctx.db, input(query))).groups
-      .map((group) =>
-        group.kind === "product" ? group.bestMatch.title : group.primary.title,
-      )
-      .sort();
+    (await groupedHits(query)).map((hit) => hit.title).sort();
   const listed = async (query: string) =>
     (
       await unwrapDb(ctx.db)
@@ -114,9 +124,73 @@ describe("search with stopwords in a name", () => {
           ),
         )
         .orderBy(lexicalRelevance("product", product.id, query))
-    )
-      .map((row) => row.name)
-      .sort();
+    ).map((row) => row.name);
+
+  it("finds maker spellings, colors and garment types in global search and both lists", async () => {
+    const name = "Synthetic canvas shell";
+    const item = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name,
+        brandId: await findOrCreateVendor(ctx.db, "Q.Wren"),
+        color: "Synthetic ultramarine",
+        colorFamily: "Blue",
+        secondaryColorFamily: "Gray",
+        garmentType: "Jacket",
+      }),
+      ctx.actor,
+    );
+    const location = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic storage" }),
+      ctx.actor,
+    );
+    const entry = await createInventoryFixture(
+      ctx.db,
+      {
+        productId: item.id,
+        locationId: location.id,
+        placement: "stock",
+        amount: { value: 1, unit: "each" },
+      },
+      ctx.actor,
+    );
+    await refreshSearchDocument(ctx.db, "product", item.entityId);
+    await refreshSearchDocument(ctx.db, "inventory", entry.entityId);
+    for (const query of [
+      "q.wren",
+      "q wren",
+      "qwren",
+      "q w",
+      "q.wren shell",
+      "q wren shell",
+      "qwren shell",
+      "ultramarine canvas",
+      "blue outerwear",
+      "gray outerwear",
+      "jacket",
+      "outerwear",
+    ]) {
+      const hits = await findLexicalSearchCandidates(ctx.db, {
+        query,
+        limit: 20,
+      });
+      expect(
+        hits
+          .filter((hit) => hit.matchKind !== "fuzzy")
+          .map((hit) => hit.entityId),
+      ).toEqual(expect.arrayContaining([item.entityId, entry.entityId]));
+
+      const filters = { ids: [item.id], searchQuery: query };
+      const products = await listProductsFixture(ctx.db, filters);
+      expect(products.data.map((row) => row.name)).toContain(name);
+
+      const inventory = await listInventoryFixture(ctx.db, {
+        searchQuery: query,
+      });
+      expect(inventory.data.map((row) => row.id)).toContain(entry.id);
+    }
+  });
 
   it.each([
     // The notes, the caption and the title "Looms" say "loom" without "the".
@@ -145,8 +219,41 @@ describe("search with stopwords in a name", () => {
     const sorted = [...expected].sort();
     expect(await flat(query)).toEqual(sorted);
     expect(await grouped(query)).toEqual(sorted);
-    expect(await listed(query)).toEqual(sorted);
+    expect((await listed(query)).sort()).toEqual(sorted);
   });
+
+  it.each([
+    "qwren synthetic cardigan",
+    "q.wren synthetic cardigan",
+    "q wren synthetic cardigan",
+    "synthetic q wren cardigan",
+  ])(
+    "ranks maker matches for %s before the fuzzy title match",
+    async (query) => {
+      const makerMatches = [
+        "Synthetic cotton cardigan",
+        "Synthetic linen cardigan",
+        "Synthetic wool cardigan",
+      ];
+      const fuzzyMatch = "Synthetic crew cardigan";
+      for (const search of [flatHits, groupedHits]) {
+        const hits = await search(query);
+        expect(
+          hits
+            .filter((hit) => hit.matchKind !== "fuzzy")
+            .map((hit) => hit.title)
+            .sort(),
+        ).toEqual(makerMatches);
+        expect(hits.at(-1)).toMatchObject({
+          title: fuzzyMatch,
+          matchKind: "fuzzy",
+        });
+      }
+      const list = await listed(query);
+      expect(list.slice(0, -1).sort()).toEqual(makerMatches);
+      expect(list.at(-1)).toEqual(fuzzyMatch);
+    },
+  );
 
   it("still matches a half-typed stopword", async () => {
     expect(await flat("the")).toEqual(

@@ -250,10 +250,10 @@ export const productContract = defineContract(
     discard: mutation({
       exposure: "capability",
       description:
-        "Soft-delete a Product that the member has decided to discard. It does not merge duplicate identity; use merge_preview first when another Product may represent the same item.",
+        "Record units leaving the household as a zero-cost Expense without a trade. Optionally remove those units from inventory in the same transaction. The Product record stays available for its history.",
       destructive: true,
       command: {
-        label: "Discard product",
+        label: "Discard units",
         confirmation: null,
         affectedEntities: ["product", "inventory", "expense"],
         resultFields: [{ label: "Stored quantity", path: "storedQuantity" }],

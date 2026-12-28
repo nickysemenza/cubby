@@ -38,12 +38,17 @@ import type {
   ProductDiscardPreviewInput,
   ProductDiscardPreviewOut,
 } from "@cubby/schemas/product";
-import { tradeSchema, type Trade } from "@cubby/schemas/task-fields";
 import { and, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  assertWardrobeReminderRetained,
+  loadWardrobeCare,
+  saveWardrobeCare,
+  wardrobeCareAfterDiscard,
+} from "~/domains/inventory/server/repo/wardrobe-care";
 import { describeDiscard } from "~/domains/product/server/repo/discard-preview";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import {
@@ -63,7 +68,6 @@ import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 
 export type DiscardProductInput = {
-  trade: Trade;
   productId: ProductId;
   quantity: number;
   date: string | null;
@@ -135,7 +139,7 @@ const writeDiscardLine = async (
     // A Product may only hang off a principal line.
     lineKind: "principal",
     costType: "tools",
-    trade: tradeSchema.parse(input.trade),
+    trade: null,
     url: null,
     notes: input.reason,
     future: false,
@@ -175,7 +179,8 @@ const writeDiscardLine = async (
           notDeleted(inventoryEntry),
         ),
       )
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!entry) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
@@ -204,13 +209,26 @@ const writeDiscardLine = async (
     //
     // {@link discardFromInventoryEntries} is the ONE caller that refuses it
     // instead — see the guard there for why a multi-row selection is not the
-    // place to trust a number over the shelf.
-    const remaining = entry.amountValue - Math.abs(input.quantity);
+    // place to trust a number over the shelf. Wardrobe care also needs an
+    // exact number of pieces to keep each marker cohort consistent.
+    const discarded = Math.abs(input.quantity);
+    const remaining = entry.amountValue - discarded;
+    const care = (await loadWardrobeCare(tx, [entry.id])).get(entry.id);
+    const nextCare = care
+      ? wardrobeCareAfterDiscard(
+          care,
+          entry.amountValue,
+          discarded,
+          entry.amountUnit,
+        )
+      : undefined;
+    assertWardrobeReminderRetained(care, nextCare);
     if (remaining > 0) {
       await tx
         .update(inventoryEntry)
         .set({ amountValue: remaining })
         .where(eq(inventoryEntry.id, entry.id));
+      if (nextCare) await saveWardrobeCare(tx, entry.id, nextCare);
       await logAuditEntry(tx, actor, {
         entityKind: "inventory",
         entityId: entry.id,
@@ -318,7 +336,6 @@ export const discardProductUnits = async (
   });
 
 export type DiscardFromInventoryInput = {
-  trade: Trade;
   items: readonly { inventoryEntryId: InventoryId; quantity: number }[];
   date: string | null;
   reason: string | null;
@@ -426,7 +443,6 @@ export const discardFromInventoryEntries = async (
           {
             productId: entry.productId,
             quantity: item.quantity,
-            trade: input.trade,
             date: input.date,
             reason: input.reason,
             inventoryEntryId: entry.id,

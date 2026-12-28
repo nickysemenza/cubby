@@ -65,7 +65,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 export async function loadSplitOriginal(
   db: Database,
   expenseId: ExpenseShortcode,
-): Promise<SplitOriginal> {
+): Promise<SplitOriginal & { future: boolean }> {
   const original = await readExpense(db, expenseId);
   if (!original) throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
   const dbc = getDb(db);
@@ -107,6 +107,7 @@ export async function loadSplitOriginal(
   return {
     name: original.name,
     cost: original.cost,
+    future: original.future,
     costType: original.costType,
     trade: original.trade,
     spendingCategoryId: original.spendingCategoryId,
@@ -283,10 +284,13 @@ export async function checkSplitFor(
         });
         await validateExpenseInheritance(db, {
           lineKind,
+          cost: preparedPart.cost,
+          future: original.future,
           projectId: preparedPart.projectId
             ? await resolveOrThrow(db, "project", preparedPart.projectId)
             : null,
           productId,
+          productQuantity: preparedPart.productQuantity,
           purchaseId,
           trade: preparedPart.trade,
         });

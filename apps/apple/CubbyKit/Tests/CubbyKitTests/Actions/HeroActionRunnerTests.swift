@@ -162,12 +162,13 @@ struct HeroActionRunnerTests {
         let values = try HeroActionRunner.resolvedValues(
             operation.fields,
             values: [
-                "quantity": 2, "trade": "other", "date": "2026-06-03", "reason": "  ",
+                "quantity": 2, "date": "2026-06-03", "reason": "  ",
                 "adjustInventory": false, "inventoryEntryId": "INV-4K7M",
             ])
         let body = HeroActionRunner.fill(operation.body, rowID: "PRD-4K7M", values: values)
         #expect(body["productId"] == "PRD-4K7M")
         #expect(body["quantity"] == 2)
+        #expect(body["trade"] == nil)
         // Mirrors the web dialog: a blank reason is null, and a shelf is only sent while the
         // shelf toggle is on.
         #expect(body["reason"] == .null)
@@ -194,7 +195,7 @@ struct HeroActionRunnerTests {
         _ = try await runner.perform(
             plan, on: .product, row: Self.row("PRD-4K7M"),
             values: [
-                "quantity": 2, "trade": "other", "date": "2026-06-03", "adjustInventory": true,
+                "quantity": 2, "date": "2026-06-03", "adjustInventory": true,
                 "inventoryEntryId": "INV-4K7M",
             ], confirmed: true)
         let request = try #require(recorder.requests.first)
@@ -203,6 +204,7 @@ struct HeroActionRunnerTests {
         #expect(request.body["productId"] == "PRD-4K7M")
         #expect(request.body["inventoryEntryId"] == "INV-4K7M")
         #expect(request.body["date"] == "2026-06-03")
+        #expect(request.body["trade"] == nil)
     }
 
     nonisolated private static let twoShelves = Data(

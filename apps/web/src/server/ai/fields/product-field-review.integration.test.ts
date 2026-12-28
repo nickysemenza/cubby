@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { updateProductCategory } from "~/domains/product-category/server/repo/product-category";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { garmentDecisionFields } from "~/domains/product/server/repo/garment-evidence";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { runFieldAnswerCount } from "~/domains/run/server/repo/run-field-answers";
 import type { DecisionPort } from "~/server/ai/decision-model";
@@ -125,6 +126,124 @@ describe("Product field review and correction", () => {
       action: "clear",
       suggestionId,
     });
+
+  it("fills apparel from corroborated item photos and respects corrections and explicit None", async () => {
+    const db = getDb(ctx.db);
+    const [apparel] = await db
+      .select({ id: productCategory.id })
+      .from(productCategory)
+      .where(eq(productCategory.feature, "apparel"));
+    if (!apparel) throw new Error("Missing synthetic Apparel category");
+    const category = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic photo apparel",
+      parentId: apparel.id,
+    });
+    const createFixture = (name: string, isApparel: boolean) =>
+      insertFieldsFixture(ctx.db, "product", {
+        name,
+        categoryId: isApparel ? category.id : null,
+        color: "Synthetic Midnight",
+      });
+    const subject = await createFixture("Synthetic striped pullover", true);
+    const cleared = await createFixture("Synthetic porch pullover", true);
+    const unrelated = await createFixture("Synthetic gear sleeve", false);
+    for (const [view, hashDigit] of [
+      ["front", "1"],
+      ["back", "2"],
+    ] as const) {
+      const photo = await createUploadedImageRecord(ctx.db, {
+        key: `tests/synthetic-garment-${view}.jpg`,
+        filename: `${view}.jpg`,
+        contentType: "image/jpeg",
+        size: 64,
+      });
+      const sha256 = hashDigit.repeat(64);
+      await db.update(image).set({ sha256 }).where(eq(image.id, photo.id));
+      await insertEntityAttachments(
+        ctx.db,
+        [subject, cleared, unrelated].map(({ id }) => ({
+          entityId: id,
+          imageId: photo.id,
+          purpose: "item",
+          sortOrder: view === "front" ? 0 : 1,
+        })),
+      );
+      await db.insert(aiAnalysis).values({
+        entityKind: "image",
+        entityId: photo.id,
+        feature: "image-description",
+        model: "synthetic",
+        promptVersion: "4",
+        inputFingerprint: JSON.stringify({ sourceContentHash: sha256 }),
+        result: {
+          description: "Synthetic black and white striped sweater",
+          cutoutEligibility: "eligible",
+          claims: [],
+          garment: {
+            view,
+            type: "Sweater",
+            primary: "Black",
+            secondary: "White",
+            colorUncertain: false,
+          },
+        },
+      });
+    }
+    const propose = vi.fn(() => {
+      throw new Error("Saved garment evidence requires no extra model call");
+    });
+    const fill = (recordId: string) =>
+      runFieldFillJob(
+        ctx.db,
+        { entity: "product", recordId, fields: [...garmentDecisionFields] },
+        { produce: propose },
+      );
+    const read = async (id: typeof subject.id) => {
+      const [row] = await db
+        .select({
+          color: product.color,
+          colorFamily: product.colorFamily,
+          secondaryColorFamily: product.secondaryColorFamily,
+          garmentType: product.garmentType,
+        })
+        .from(product)
+        .where(eq(product.id, id));
+      return row;
+    };
+
+    await updateProduct(ctx.db, cleared.id, { colorFamily: null }, ctx.actor);
+    await fill(subject.id);
+    await fill(cleared.id);
+    await fill(unrelated.id);
+    expect(await read(subject.id)).toEqual({
+      color: "Synthetic Midnight",
+      colorFamily: "Black",
+      secondaryColorFamily: "White",
+      garmentType: "Sweater",
+    });
+    expect(await read(cleared.id)).toMatchObject({
+      colorFamily: null,
+      secondaryColorFamily: null,
+      garmentType: "Sweater",
+    });
+    expect(await read(unrelated.id)).toMatchObject({
+      colorFamily: null,
+      secondaryColorFamily: null,
+      garmentType: null,
+    });
+    await updateProduct(
+      ctx.db,
+      subject.id,
+      { colorFamily: "Navy", secondaryColorFamily: null },
+      ctx.actor,
+    );
+    await fill(subject.id);
+    expect(await read(subject.id)).toMatchObject({
+      colorFamily: "Navy",
+      secondaryColorFamily: null,
+    });
+    expect(propose).not.toHaveBeenCalled();
+  });
 
   it("treats category clears, including old held blanks, as resets without releasing other blanks", async () => {
     const { show, original } = await fixture();

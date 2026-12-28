@@ -344,7 +344,6 @@ export async function discardProductWorkflow(
     {
       productId,
       quantity: input.quantity,
-      trade: input.trade,
       date: input.date,
       reason: input.reason,
       inventoryEntryId,

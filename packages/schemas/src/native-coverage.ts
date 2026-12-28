@@ -25,7 +25,6 @@ import {
 } from "./expense-fields";
 import type { CollectionActionId } from "./entity-definitions/collection-actions";
 import type { SectionActionId } from "./entity-section-actions";
-import { TRADE_LABELS, tradeValues } from "./task-fields";
 import { purchaseSettlementKinds } from "./financial-transaction-fields";
 import { actionAvailabilityRules } from "./action-availability";
 import type { Entity } from "./entity-core";
@@ -799,11 +798,6 @@ export type NativeHeroActionPlan = {
     }
 );
 
-const tradeOptions = tradeValues.map((value) => ({
-  value,
-  label: TRADE_LABELS[value],
-}));
-
 /**
  * Reviewed plans for the `implemented` hero actions; the keys are exactly those verbs
  * (asserted by the unit test). Emitted into `native-coverage.json`.
@@ -846,13 +840,6 @@ export const nativeHeroActionPlans = {
     },
     fields: [
       { key: "quantity", label: "Units discarded", kind: "number", default: 1 },
-      {
-        key: "trade",
-        label: "Trade",
-        kind: "choice",
-        default: "other",
-        options: tradeOptions,
-      },
       // Required on the wire (nullable, no default): the generated client omits a nil optional
       // instead of sending null, so the form always sends a date.
       { key: "date", label: "Date", kind: "date", default: "today" },
@@ -874,7 +861,6 @@ export const nativeHeroActionPlans = {
     body: {
       productId: "$row.id",
       quantity: "$field.quantity",
-      trade: "$field.trade",
       date: "$field.date",
       reason: "$field.reason",
       adjustInventory: "$field.adjustInventory",

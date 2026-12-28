@@ -6,7 +6,6 @@ import type {
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { tradeSchema } from "@cubby/schemas/task-fields";
 /**
  * ProductDiscardDialog — record that units were thrown away or written off.
  *
@@ -44,7 +43,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 const formSchema = z.object({
-  trade: tradeSchema,
   quantity: z.number().positive(),
   date: z.string().nullable(),
   reason: z.string(),
@@ -180,9 +178,9 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
     [entries],
   );
 
-  const [adjustInventory, inventoryEntryId, quantity, trade] = useWatch({
+  const [adjustInventory, inventoryEntryId, quantity] = useWatch({
     control: form.control,
-    name: ["adjustInventory", "inventoryEntryId", "quantity", "trade"],
+    name: ["adjustInventory", "inventoryEntryId", "quantity"],
   });
   const {
     selectedEntry,
@@ -215,7 +213,6 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
       productId: product.id,
       quantity: values.quantity,
       date: values.date,
-      trade: values.trade,
       reason: values.reason.trim() || null,
       adjustInventory: values.adjustInventory,
       inventoryEntryId: values.adjustInventory
@@ -247,11 +244,8 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
               {
                 key: "discard",
                 label: "What left?",
-                status: quantity > 0 && trade ? "done" : "needs_input",
-                summary:
-                  quantity > 0
-                    ? `${countLabel(quantity, "unit")}${trade ? ` · ${trade}` : ""}`
-                    : null,
+                status: quantity > 0 ? "done" : "needs_input",
+                summary: quantity > 0 ? countLabel(quantity, "unit") : null,
                 action: "remove",
                 blockedReason: null,
               },
@@ -287,11 +281,7 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
                   placeholder="1"
                   fraction
                 />
-                <DiscardLineFields
-                  form={form}
-                  productId={product.id}
-                  productName={product.name}
-                />
+                <DiscardLineFields form={form} />
               </Stack>
             ) : entries.length === 0 ? (
               <Description>

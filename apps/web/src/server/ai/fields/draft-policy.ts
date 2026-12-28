@@ -2,6 +2,7 @@ import { resolveExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import { z } from "zod";
 
+import { isStandaloneExpenseDiscard } from "~/domains/expense/server/policy/expense-discard";
 import { resolveDraftExpenseFields } from "~/domains/expense/server/repo/expense-inheritance";
 import { resolveDraftEvidenceFields } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { resolveDraftTaskFields } from "~/domains/task/server/repo/task-project-inheritance";
@@ -36,18 +37,21 @@ const policies = {
   expense: {
     contextKeys: [],
     requiresTrade: (draft) =>
-      draft.lineKind === undefined ||
-      draft.lineKind === "principal" ||
-      draft.lineKind === "auto",
+      (draft.lineKind === undefined ||
+        draft.lineKind === "principal" ||
+        draft.lineKind === "auto") &&
+      !isStandaloneExpenseDiscard(draft),
     normalize: (draft) => ({
       ...draft,
       lineKind: resolveExpenseLineKind(draft),
     }),
     resolve: (db, draft, ports) => ports.resolveExpense(db, draft),
     previewTarget: (field, draft) =>
-      field !== "projectId" ||
-      draft.lineKind === undefined ||
-      draft.lineKind === "principal",
+      field === "trade"
+        ? !isStandaloneExpenseDiscard(draft)
+        : field !== "projectId" ||
+          draft.lineKind === undefined ||
+          draft.lineKind === "principal",
   },
   task: {
     contextKeys: ["assigneeId", "assigneeMode"],
@@ -71,6 +75,8 @@ function policyFor(entity: string): DraftPolicy | undefined {
 export const inheritanceDraftSchema = z.looseObject({
   name: z.string().nullable().optional(),
   lineKind: z.string().optional(),
+  cost: z.number().nullable().optional(),
+  future: z.boolean().optional(),
   projectId: z.string().nullable().optional(),
   projectMode: z.string().optional(),
   subjectProductId: z.string().nullable().optional(),
@@ -79,6 +85,7 @@ export const inheritanceDraftSchema = z.looseObject({
   assigneeMode: z.enum(["inherit", "explicit"]).optional(),
   parentTaskId: z.string().nullable().optional(),
   productId: z.string().nullable().optional(),
+  productQuantity: z.number().nullable().optional(),
   purchaseId: z.string().nullable().optional(),
   trade: z.string().nullable().optional(),
 });

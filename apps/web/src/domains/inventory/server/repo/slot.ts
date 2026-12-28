@@ -6,6 +6,7 @@ import type {
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import type { WardrobeCare } from "@cubby/schemas/wardrobe";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { inventoryEntry } from "~/server/db/retained-tables";
@@ -62,6 +63,7 @@ export const inventorySnapshotToken = async (
     amountValue: number;
     amountUnit: string;
   }>,
+  careById?: ReadonlyMap<string, WardrobeCare>,
 ): Promise<string> => {
   const snapshot = rows
     .map((row) => ({
@@ -74,6 +76,7 @@ export const inventorySnapshotToken = async (
       // Unit before value: the key order the jsonb column used to hand back,
       // so a token issued before the column split still matches.
       amount: { unit: row.amountUnit, value: row.amountValue },
+      care: careById?.get(row.id),
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return sha256Hex(JSON.stringify(snapshot));

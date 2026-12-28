@@ -1,0 +1,557 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "9da40239-0917-49e2-921b-3e30d7cb2086",
+  "prevIds": [
+    "f58604a7-5e28-4021-873d-a31b973c734a"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "WardrobeWriteReceipt"
+      ],
+      "writes": [
+        "s|tbl|public.WardrobeWriteReceipt",
+        "n|tbl|public.WardrobeWriteReceipt",
+        "e|tbl|public.WardrobeWriteReceipt",
+        "n|rel|public.WardrobeWriteReceipt",
+        "n|type|public.WardrobeWriteReceipt",
+        "n|rel|public.WardrobeWriteReceipt_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryWardrobeCare"
+      ],
+      "writes": [
+        "s|tbl|public.InventoryWardrobeCare",
+        "n|tbl|public.InventoryWardrobeCare",
+        "e|tbl|public.InventoryWardrobeCare",
+        "n|rel|public.InventoryWardrobeCare",
+        "n|type|public.InventoryWardrobeCare",
+        "n|rel|public.InventoryWardrobeCare_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "colorFamily"
+      ],
+      "writes": [
+        "s|col|public.Product.colorFamily",
+        "n|col|public.Product.colorFamily",
+        "e|col|public.Product.colorFamily"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "secondaryColorFamily"
+      ],
+      "writes": [
+        "s|col|public.Product.secondaryColorFamily",
+        "n|col|public.Product.secondaryColorFamily",
+        "e|col|public.Product.secondaryColorFamily"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "garmentType"
+      ],
+      "writes": [
+        "s|col|public.Product.garmentType",
+        "n|col|public.Product.garmentType",
+        "e|col|public.Product.garmentType"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "colorSwatchHex"
+      ],
+      "writes": [
+        "s|col|public.Product.colorSwatchHex",
+        "n|col|public.Product.colorSwatchHex",
+        "e|col|public.Product.colorSwatchHex"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "WardrobeWriteReceipt"
+      ],
+      "writes": [
+        "s|fk|public.WardrobeWriteReceipt.WardrobeWriteReceipt_userId_user_id_fkey",
+        "n|fk|public.WardrobeWriteReceipt.WardrobeWriteReceipt_userId_user_id_fkey",
+        "e|fk|public.WardrobeWriteReceipt.WardrobeWriteReceipt_userId_user_id_fkey",
+        "n|con|public.WardrobeWriteReceipt.WardrobeWriteReceipt_userId_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.WardrobeWriteReceipt",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.WardrobeWriteReceipt.userId",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryWardrobeCare"
+      ],
+      "writes": [
+        "s|fk|public.InventoryWardrobeCare.InventoryWardrobeCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "n|fk|public.InventoryWardrobeCare.InventoryWardrobeCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "e|fk|public.InventoryWardrobeCare.InventoryWardrobeCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "n|con|public.InventoryWardrobeCare.InventoryWardrobeCare_inventoryEntryId_InventoryEntry_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryWardrobeCare",
+        "n|sch|public",
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|col|public.InventoryWardrobeCare.inventoryEntryId",
+        "n|col|public.InventoryEntry.id",
+        "e|uniqueness|public.InventoryEntry.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryWardrobeCare"
+      ],
+      "writes": [
+        "s|fk|public.InventoryWardrobeCare.InventoryWardrobeCare_reminderTaskId_Task_id_fkey",
+        "n|fk|public.InventoryWardrobeCare.InventoryWardrobeCare_reminderTaskId_Task_id_fkey",
+        "e|fk|public.InventoryWardrobeCare.InventoryWardrobeCare_reminderTaskId_Task_id_fkey",
+        "n|con|public.InventoryWardrobeCare.InventoryWardrobeCare_reminderTaskId_Task_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryWardrobeCare",
+        "n|sch|public",
+        "n|tbl|public.Task",
+        "n|sch|public",
+        "n|col|public.InventoryWardrobeCare.reminderTaskId",
+        "n|col|public.Task.id",
+        "e|uniqueness|public.Task.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "WardrobeWriteReceipt",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "InventoryWardrobeCare",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "colorFamily",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "secondaryColorFamily",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "garmentType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "colorSwatchHex",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "userId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "requestId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "fingerprint",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "result",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "inverse",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "inventoryEntryId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "tailoringOnlyCount",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "discardOnlyCount",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "bothCount",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "fitNotes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "reminderTaskId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "WardrobeWriteReceipt_userId_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "userId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "InventoryWardrobeCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "inventoryEntryId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "InventoryEntry",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "InventoryWardrobeCare_reminderTaskId_Task_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "reminderTaskId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Task",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WardrobeWriteReceipt",
+        "name": "WardrobeWriteReceipt_pkey",
+        "columns": [
+          "userId",
+          "requestId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "InventoryWardrobeCare_pkey",
+        "columns": [
+          "inventoryEntryId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "InventoryWardrobeCare_count_check",
+        "value": "\"tailoringOnlyCount\" >= 0 AND \"discardOnlyCount\" >= 0 AND \"bothCount\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryWardrobeCare",
+        "name": "InventoryWardrobeCare_reminder_check",
+        "value": "\"reminderTaskId\" IS NULL OR \"tailoringOnlyCount\" > 0 OR \"bothCount\" > 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

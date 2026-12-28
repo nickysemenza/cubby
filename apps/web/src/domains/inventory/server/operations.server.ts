@@ -51,6 +51,11 @@ import {
 } from "~/domains/inventory/server/repo/product-owner";
 import { receiveExpenseInventory } from "~/domains/inventory/server/repo/receive";
 import { getStockElsewhere } from "~/domains/inventory/server/repo/scan";
+import { readWardrobe } from "~/domains/inventory/server/repo/wardrobe-read";
+import {
+  editWardrobe,
+  undoWardrobe,
+} from "~/domains/inventory/server/repo/wardrobe-write";
 import { getReceivingContext } from "~/domains/inventory/server/service/receiving-context.service";
 import {
   resolveScanStrays as resolveScanStraysService,
@@ -242,7 +247,6 @@ export async function bulkDiscardInventoryWorkflow(
           ),
           quantity: item.quantity,
         })),
-        trade: input.trade,
         date: input.date,
         reason: input.reason,
       },
@@ -517,6 +521,12 @@ export async function receiveExpenseInventoryWorkflow(
 }
 
 export const inventoryHandlers = implementOperationDomain(inventoryContract, {
+  wardrobe: (context, input) =>
+    readWardrobe(context.db, context.actorContext, input),
+  editWardrobe: (context, input) =>
+    editWardrobe(context.db, context.actorContext, input),
+  undoWardrobe: (context, input) =>
+    undoWardrobe(context.db, context.actorContext, input),
   receiveExpense: async (context, input) => {
     const result = await receiveExpenseInventoryWorkflow(
       context.db,

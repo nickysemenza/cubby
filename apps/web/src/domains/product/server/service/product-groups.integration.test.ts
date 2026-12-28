@@ -304,7 +304,6 @@ describe("product groups", () => {
         productId: small.id,
         quantity: 1,
         date: "2026-09-22",
-        trade: "other",
         reason: null,
         inventoryEntryId: null,
       },

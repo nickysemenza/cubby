@@ -5,10 +5,19 @@ import {
   financeReviewContext,
   undecidedFieldValue,
 } from "@cubby/schemas/field-suggestion-policy";
-import { runEntityId } from "@cubby/schemas/identifiers";
+import { measuredGarmentColorFamily } from "@cubby/schemas/garment";
+import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  garmentEvidenceValue,
+  isGarmentDecisionField,
+} from "~/domains/product/server/repo/garment-evidence";
+import {
+  loadGarmentPhotoEvidence,
+  measureGarmentSwatch,
+} from "~/domains/product/server/repo/garment-photo-evidence";
 import {
   deferPurchaseVendorOrderIdentity,
   purchasePatchTouchesOrderIdentity,
@@ -81,7 +90,7 @@ import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
 import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
-import { jsonSnapshot } from "~/server/lib/canonical-json";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import {
   enqueueBackgroundJob,
@@ -298,10 +307,53 @@ async function fieldQuestionAnswer(
     reason: "The requesting run was cancelled or retired",
   } as const;
   if (owner && (await fieldWorkStopped(db, owner))) return stopped;
+  if (input.garmentPhotos?.length === 0)
+    return { kind: "skipped", reason: "No eligible garment photo evidence" };
   const feature = FIELD_SUGGESTION_FEATURE;
   const inputHash = await fieldPredictionHash(db, input);
   const stored = await readFieldAnswer(db, input, inputHash);
   if (stored) return stored;
+  if (
+    input.garmentPhotos &&
+    isGarmentDecisionField(input.entity, input.field)
+  ) {
+    const value = garmentEvidenceValue(
+      input.field,
+      input.row,
+      input.garmentPhotos,
+    );
+    if (!value)
+      return { kind: "skipped", reason: "No corroborated garment evidence" };
+    const swatch =
+      input.field === "colorFamily"
+        ? await measureGarmentSwatch(value, input.garmentPhotos)
+        : null;
+    const output: FieldAnswer = {
+      proposal: { value, label: value, confidence: 1, runnerUp: null },
+      outcome: "pick",
+      ...(swatch ? { swatchHex: swatch } : {}),
+    };
+    const saved = await withTransactionDatabase(db, async (tx) => {
+      if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
+      return insertAnswer(tx, {
+        inputHash,
+        feature: feature.feature,
+        producer: "source",
+        promptVersion: feature.promptVersion,
+        output,
+        runId,
+        field: input.field,
+        recordKey: recordScopeKey(input.entity, input.recordId),
+      });
+    });
+    if (saved === null) return stopped;
+    if (!saved) {
+      const winner = await readFieldAnswer(db, input, inputHash);
+      if (winner) return winner;
+      throw new Error("The concurrent garment answer disappeared");
+    }
+    return { kind: "answered", inputHash, output };
+  }
   let fundingWait: ReturnType<typeof findFundingWait>;
   for (const includedModel of fieldPredictionModels) {
     const question = { ...input, includedModel };
@@ -442,6 +494,22 @@ async function liveReferences(
   );
 }
 
+/** A reference names a live record; a value naming a removed record is not written. */
+async function resolveLiveFieldValue(
+  db: Database,
+  field: FieldPlan,
+  value: FieldValue,
+) {
+  if (!field.reference) return value;
+  const live = await liveReferences(db, field, value);
+  return liveReferenceValue(
+    value,
+    field.reference,
+    (_entity, ref) => (live.has(ref) ? ref : null),
+    field.undecided,
+  );
+}
+
 type WriteResult = { kind: "written" } | { kind: "skipped"; reason: string };
 
 /**
@@ -458,6 +526,7 @@ async function writeFieldValue(
   value: FieldValue,
   inputHash: string,
   runId: string | null,
+  garment?: { input: FieldAskInput; swatchHex?: string },
 ): Promise<WriteResult> {
   const subject = recordScopeKey(plan.entity, recordId);
   return withEntityWrite(db, plan.entity, async (tx) => {
@@ -476,6 +545,17 @@ async function writeFieldValue(
       )
     )
       return { kind: "skipped", reason: "A person holds this value" };
+    if (garment) {
+      const photos = await loadGarmentPhotoEvidence(tx, recordId, true);
+      if (
+        Object.entries(garment.input.row).some(
+          ([key, before]) => valueKey(fieldJson(row[key])) !== valueKey(before),
+        ) ||
+        canonicalJson(photos) !==
+          canonicalJson(garment.input.garmentPhotos ?? [])
+      )
+        return { kind: "skipped", reason: "The garment evidence changed" };
+    }
     if (
       plan.entity === "product" &&
       field.key === "brandId" &&
@@ -509,7 +589,14 @@ async function writeFieldValue(
     const provenance: FieldAuditProvenance = {
       scope: { kind: FIELDS_SCOPE, key: subject },
       version: FIELD_FILL_VERSION,
-      inputs: [{ kind: "answer", inputHash }],
+      inputs: [
+        { kind: "answer", inputHash },
+        ...[
+          ...new Set(
+            garment?.input.garmentPhotos?.map(({ analysisId }) => analysisId),
+          ),
+        ].map((analysisId) => ({ kind: "image_analysis", analysisId })),
+      ],
     };
     const revision = await fieldWriteRevision(
       tx,
@@ -522,7 +609,13 @@ async function writeFieldValue(
         kind: "field_write_revision",
         revision: String(BigInt(revision) + 1n),
       });
-    const fieldPatch = { [field.key]: value };
+    const fieldPatch = {
+      [field.key]: value,
+      ...(garment &&
+        field.key === "colorFamily" && {
+          colorSwatchHex: value === null ? null : (garment.swatchHex ?? null),
+        }),
+    };
     await writeRowsWithIdentityGuard(tx, {
       table: plan.table,
       change: {
@@ -572,6 +665,72 @@ async function writeFieldValue(
   });
 }
 
+/** A cutout may finish after a family was chosen. Fill only the derived shade
+ * in that case, while the family and its evidence still agree. */
+async function refreshGarmentSwatch(
+  db: Database,
+  plan: EntityFieldsPlan,
+  targets: readonly FieldPlan[],
+  recordId: string,
+  row: FieldsRow,
+) {
+  const family = row.colorFamily;
+  if (
+    plan.entity !== "product" ||
+    !targets.some(({ key }) => key === "colorFamily") ||
+    typeof family !== "string" ||
+    (typeof row.colorSwatchHex === "string" &&
+      measuredGarmentColorFamily(row.colorSwatchHex) === family)
+  )
+    return;
+  const photos = await loadGarmentPhotoEvidence(db, recordId);
+  const shade = await measureGarmentSwatch(family, photos);
+  if (!shade) return;
+  const productId = parseEntityId("product", recordId);
+  await withEntityWrite(db, "product", async (tx) => {
+    const [row] = await repositoryQueries(tx)
+      .select({
+        id: product.id,
+        deletedAt: product.deletedAt,
+        colorFamily: product.colorFamily,
+        colorSwatchHex: product.colorSwatchHex,
+      })
+      .from(product)
+      .where(eq(product.id, productId))
+      .for("update");
+    if (
+      !row ||
+      row.deletedAt ||
+      row.colorFamily !== family ||
+      (row.colorSwatchHex &&
+        measuredGarmentColorFamily(row.colorSwatchHex) === family)
+    )
+      return;
+    const current = await loadGarmentPhotoEvidence(tx, recordId, true);
+    if (canonicalJson(current) !== canonicalJson(photos)) return;
+    await repositoryQueries(tx)
+      .update(product)
+      .set({ colorSwatchHex: shade })
+      .where(eq(product.id, row.id));
+  });
+}
+
+function hasFieldBasis(
+  entity: string,
+  field: FieldPlan,
+  row: FieldsRow,
+  context: Awaited<ReturnType<typeof savedSuggestionContext>>,
+) {
+  return (
+    field.scoped ||
+    field.basis.some((key) => !blank(row[key])) ||
+    (context && financeReviewContext(entity, field.key)) ||
+    (isProductSavedContext(context) &&
+      field.key === "categoryId" &&
+      context.basis.classificationEvidence !== null)
+  );
+}
+
 /**
  * Ask and apply one record's field questions. Offers stay in the picker.
  * Inherited fields and independent answers under overrides never write
@@ -595,6 +754,7 @@ export async function runFieldFillJob(
   if (!targets.length) return [];
   const row = await readLiveRow(db, plan, recordId);
   if (!row) return [];
+  await refreshGarmentSwatch(db, plan, targets, recordId, row);
   const subject = recordScopeKey(plan.entity, recordId);
   const [decisions, inheritedByRecord, replaced] = await Promise.all([
     readFieldDecisions(db, plan.entity, subject),
@@ -618,7 +778,10 @@ export async function runFieldFillJob(
       row[field.key],
     );
     const vetoed = decisions.vetoes.get(field.key) ?? [];
-    const ruledOut = !currentUndecided && vetoed.includes(valueKey(current));
+    const ruledOut =
+      !isGarmentDecisionField(plan.entity, field.key) &&
+      !currentUndecided &&
+      vetoed.includes(valueKey(current));
     const independent = independentPrediction(plan.entity, field.key);
     const held =
       heldByPerson(decisions, field.key) || (independent && !currentUndecided);
@@ -627,17 +790,7 @@ export async function runFieldFillJob(
       (held || (field.fillOnly && !currentUndecided && !ruledOut))
     )
       continue;
-    if (
-      !field.scoped &&
-      !field.basis.some((key) => !blank(row[key])) &&
-      !(context && financeReviewContext(plan.entity, field.key)) &&
-      !(
-        isProductSavedContext(context) &&
-        field.key === "categoryId" &&
-        context.basis.classificationEvidence !== null
-      )
-    )
-      continue;
+    if (!hasFieldBasis(plan.entity, field, row, context)) continue;
     if (
       context &&
       !isProductSavedContext(context) &&
@@ -749,18 +902,7 @@ export async function runFieldFillJob(
       outcomes.push(outcome("kept", "Another record decides this field"));
       continue;
     }
-    // A reference names a live record; a value naming a removed record is not written.
-    let value: FieldValue | undefined = verdict.value;
-    if (field.reference) {
-      const reference = field.reference;
-      const live = await liveReferences(db, field, verdict.value);
-      value = liveReferenceValue(
-        verdict.value,
-        reference,
-        (_entity, ref) => (live.has(ref) ? ref : null),
-        field.undecided,
-      );
-    }
+    const value = await resolveLiveFieldValue(db, field, verdict.value);
     if (value === undefined) {
       outcomes.push(outcome("skipped", "The answer names a removed record"));
       continue;
@@ -774,7 +916,13 @@ export async function runFieldFillJob(
       value,
       answered.inputHash,
       runId,
+      askInput.garmentPhotos && {
+        input: askInput,
+        swatchHex: answered.output.swatchHex,
+      },
     );
+    if (written.kind === "written" && askInput.garmentPhotos)
+      row[field.key] = value;
     outcomes.push(
       written.kind === "written"
         ? outcome("written", verdict.reason)

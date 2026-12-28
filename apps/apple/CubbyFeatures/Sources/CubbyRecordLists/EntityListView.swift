@@ -269,6 +269,18 @@ package struct EntityListView: View {
     }
 
     package var body: some View {
+        #if os(iOS)
+            if key == .inventory, initialSavedView?.id == "wardrobe" {
+                WardrobeView()
+            } else {
+                genericBody
+            }
+        #else
+            genericBody
+        #endif
+    }
+
+    private var genericBody: some View {
         Group {
             if let model {
                 content(model)
@@ -954,6 +966,12 @@ package struct EntityListView: View {
         Menu("Saved views", systemImage: CubbyIcon.filter.systemName) {
             ForEach(descriptor.presentation.savedViews) { savedView in
                 Button {
+                    #if os(iOS)
+                        if key == .inventory, savedView.id == "wardrobe" {
+                            appModel.navigator.push(.entityList(.inventory, savedView: savedView.id))
+                            return
+                        }
+                    #endif
                     Task { await model.apply(savedView: savedView) }
                 } label: {
                     if model.activeSavedView?.id == savedView.id {

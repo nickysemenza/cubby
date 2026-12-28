@@ -39,6 +39,14 @@ import {
   scanAtLocationInput,
   scanAtLocationOut,
 } from "@cubby/schemas/scan";
+import {
+  editWardrobeInput,
+  editWardrobeOut,
+  undoWardrobeInput,
+  undoWardrobeOut,
+  wardrobeInput,
+  wardrobeOut,
+} from "@cubby/schemas/wardrobe";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -47,6 +55,40 @@ const inventoryItemsRead = z.array(inventoryFieldEnvelopeSchemas.detail);
 export const inventoryContract = defineContract(
   "inventory",
   {
+    wardrobe: query({
+      native: { method: "wardrobe" },
+      exposure: "view",
+      readPolicy: "strong",
+      input: wardrobeInput,
+      output: wardrobeOut,
+      cache: {
+        tags: [
+          ["inventory"],
+          ["product"],
+          ["productCategory"],
+          ["location"],
+          ["vendor"],
+          ["image"],
+          ["task"],
+        ],
+      },
+    }),
+    editWardrobe: mutation({
+      native: { method: "editWardrobe" },
+      exposure: "view",
+      note: "Wardrobe presents shared-product impact and physical disposal confirmation before saving an edit.",
+      input: editWardrobeInput,
+      output: editWardrobeOut,
+      invalidates: ["inventory", "product", "task", "expense"],
+    }),
+    undoWardrobe: mutation({
+      native: { method: "undoWardrobe" },
+      exposure: "view",
+      note: "Undo a save using the copy of its undo token held by the Wardrobe view.",
+      input: undoWardrobeInput,
+      output: undoWardrobeOut,
+      invalidates: ["inventory", "product", "task", "expense"],
+    }),
     receiveExpense: mutation({
       native: { method: "receiveExpense" },
       description:

@@ -515,6 +515,177 @@ describe("mergeProducts", () => {
         .limit(1)
     )[0];
 
+  const garmentFacts = {
+    garmentType: "T-shirt",
+    colorFamily: "Blue",
+    secondaryColorFamily: "White",
+  } as const;
+  const blueShade = "#4779AB";
+
+  const garmentCases: Array<{
+    scenario: string;
+    keeperFacts: Partial<ProductRepoCreateInput>;
+    keeperShade?: string;
+    donorFacts: Partial<ProductRepoCreateInput>;
+    donorShade: string;
+    clear?: {
+      garmentType?: null;
+      colorFamily?: null;
+      secondaryColorFamily?: null;
+    };
+    expected: Pick<
+      typeof product.$inferSelect,
+      "garmentType" | "colorFamily" | "secondaryColorFamily" | "colorSwatchHex"
+    >;
+  }> = [
+    {
+      scenario: "compatible donor",
+      keeperFacts: {},
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: blueShade },
+    },
+    {
+      scenario: "swapped families",
+      keeperFacts: { colorFamily: "Blue" },
+      donorFacts: {
+        ...garmentFacts,
+        colorFamily: "White",
+        secondaryColorFamily: "Blue",
+      },
+      donorShade: "#FFFFFF",
+      expected: {
+        ...garmentFacts,
+        secondaryColorFamily: null,
+        colorSwatchHex: null,
+      },
+    },
+    {
+      scenario: "conflicting secondary family",
+      keeperFacts: { colorFamily: "Blue", secondaryColorFamily: "White" },
+      donorFacts: { ...garmentFacts, secondaryColorFamily: "Green" },
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: null },
+    },
+    {
+      scenario: "shade that disagrees with its family",
+      keeperFacts: {},
+      donorFacts: garmentFacts,
+      donorShade: "#FFFFFF",
+      expected: { ...garmentFacts, colorSwatchHex: null },
+    },
+    {
+      scenario: "stale keeper shade",
+      keeperFacts: garmentFacts,
+      keeperShade: "#FFFFFF",
+      donorFacts: garmentFacts,
+      donorShade: "#FFFFFF",
+      expected: { ...garmentFacts, colorSwatchHex: null },
+    },
+    {
+      scenario: "valid keeper shade",
+      keeperFacts: garmentFacts,
+      keeperShade: "#386DA2",
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: "#386DA2" },
+    },
+    {
+      scenario: "explicit None",
+      keeperFacts: garmentFacts,
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      clear: {
+        garmentType: null,
+        colorFamily: null,
+        secondaryColorFamily: null,
+      },
+      expected: {
+        garmentType: null,
+        colorFamily: null,
+        secondaryColorFamily: null,
+        colorSwatchHex: null,
+      },
+    },
+    {
+      scenario: "explicit None for secondary only",
+      keeperFacts: garmentFacts,
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      clear: { secondaryColorFamily: null },
+      expected: {
+        ...garmentFacts,
+        secondaryColorFamily: null,
+        colorSwatchHex: null,
+      },
+    },
+  ];
+
+  it.each(garmentCases)(
+    "previews and merges garment facts for $scenario",
+    async ({
+      keeperFacts,
+      keeperShade,
+      donorFacts,
+      donorShade,
+      clear,
+      expected,
+    }) => {
+      const keeper = await seedProduct("Synthetic garment keeper", keeperFacts);
+      const donor = await seedProduct("Synthetic garment donor", donorFacts);
+      // The derived shade is read-only at the product write boundary.
+      if (keeperShade) {
+        await getDb(ctx.db)
+          .update(product)
+          .set({ colorSwatchHex: keeperShade })
+          .where(eq(product.id, keeper.id));
+      }
+      await getDb(ctx.db)
+        .update(product)
+        .set({ colorSwatchHex: donorShade })
+        .where(eq(product.id, donor.id));
+      if (clear) {
+        await executeEntity(kernelCtx(ctx), {
+          action: "update",
+          entity: "product",
+          id: keeper.shortcode,
+          data: clear,
+        });
+      }
+
+      const preview = await previewProductMergeDecisions(ctx.db, {
+        keepId: keeper.id,
+        mergeId: donor.id,
+      });
+      expect(
+        Object.fromEntries(
+          preview.decisions.map(({ field, result }) => [field, result]),
+        ),
+      ).toMatchObject({
+        "Garment type": expected.garmentType ?? "—",
+        "Color family": expected.colorFamily ?? "—",
+        "Secondary color family": expected.secondaryColorFamily ?? "—",
+        "Photo shade": expected.colorSwatchHex ?? "—",
+      });
+
+      await mergeProducts(
+        ctx.db,
+        { keepId: keeper.shortcode, mergeIds: [donor.shortcode] },
+        TEST_ACTOR,
+      );
+      const [survivor] = await getDb(ctx.db)
+        .select({
+          garmentType: product.garmentType,
+          colorFamily: product.colorFamily,
+          secondaryColorFamily: product.secondaryColorFamily,
+          colorSwatchHex: product.colorSwatchHex,
+        })
+        .from(product)
+        .where(eq(product.id, keeper.id));
+      expect(survivor).toEqual(expected);
+    },
+  );
+
   it.each(["update", "bulkUpdate"] as const)(
     "leaves apparel facts a member emptied through %s empty after a merge",
     async (action) => {

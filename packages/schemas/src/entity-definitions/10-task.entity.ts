@@ -100,6 +100,25 @@ const { definition, readSchemas } = defineEntityModel({
           "Image associations are soft-deleted with the task, and each file is\n      deleted too unless something else still references it.",
       },
     }),
+    fkEdge({
+      column: "InventoryWardrobeCare.reminderTaskId",
+      from: "row:InventoryWardrobeCare",
+      to: "task",
+      ownership: {
+        kind: "excluded",
+        reason: "Wardrobe transactions own care transfers and undo snapshots.",
+      },
+      toEnd: {
+        role: "reference",
+        label: "wardrobe reminder",
+        description: "A tailoring reminder linked to garment care.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Wardrobe readers omit deleted reminders. Hard deletion clears the link.",
+        },
+      },
+    }),
   ],
 
   names: { singular: "Task", plural: "Tasks" },

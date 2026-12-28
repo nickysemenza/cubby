@@ -1,4 +1,5 @@
 import type { AiAnalysisRuntime } from "@cubby/schemas/ai";
+import { entitySchema } from "@cubby/schemas/entity";
 import {
   parseEntityId,
   type ImageId,
@@ -27,7 +28,10 @@ import type {
   ImageProcessingJobState,
   ImageProcessingTerminalResult as ImageProcessingResult,
 } from "@cubby/schemas/image-processing";
-import type { ImageRepresentations } from "@cubby/schemas/image-summary";
+import {
+  productImagePurpose,
+  type ImageRepresentations,
+} from "@cubby/schemas/image-summary";
 import { runTargetState } from "@cubby/schemas/purchase-import";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
@@ -76,8 +80,11 @@ import {
 import { readConfirmedDescription } from "~/domains/image/server/repo/image-description-read";
 import { MAIL_UPLOAD_REASONS } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/domains/photo-import/server/repo/run/photo-run-advance";
+import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
+import { garmentDecisionFields } from "~/domains/product/server/repo/garment-evidence";
 import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
 import type { DatabaseChanges } from "~/lib/doorbell";
+import { enqueueFieldFillAfterCommit } from "~/server/ai/fields/repo/field-decisions";
 import {
   generateImageKey,
   PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
@@ -2575,6 +2582,7 @@ async function applyImageCompletion(
     });
     const pictureChanged =
       outcome.kind === "subject_lift" && outcome.status === "completed";
+    if (pictureChanged) await queueGarmentPhotoFields(tx, job.imageId);
     const completionChange = await imageProcessingRecordChanges(tx, {
       jobIds: [job.id],
       statusImageIds: [job.imageId],
@@ -2722,7 +2730,31 @@ async function insertDescriptionAnalysis(
     })
     .onConflictDoNothing()
     .returning({ id: aiAnalysis.id });
-  if (created) await refreshImageEvidence(db, input.imageId, "analysis");
+  if (created) {
+    await refreshImageEvidence(db, input.imageId, "analysis");
+    if (input.result.garment) await queueGarmentPhotoFields(db, input.imageId);
+  }
+}
+
+export async function queueGarmentPhotoFields(
+  db: Database | DrizzleTransaction,
+  imageId: ImageId,
+  productId?: string,
+) {
+  const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
+    SELECT DISTINCT p.id FROM "EntityAttachment" attachment
+    JOIN "Product" p ON p.id = attachment."entityId" AND ${notDeleted("p")}
+    WHERE attachment."imageId" = ${imageId}::uuid AND ${notDeleted("attachment")}
+      AND attachment."entityKind" = ${entitySchema.enum.product}
+      AND attachment.purpose = ${productImagePurpose.enum.item}
+      AND ${categoryFeatureSql(sql`p."categoryId"`, "apparel")}
+      ${productId ? sql`AND p.id = ${productId}::uuid` : sql``}
+  `);
+  await Promise.all(
+    rows.map(({ id }) =>
+      enqueueFieldFillAfterCommit(db, "product", id, garmentDecisionFields),
+    ),
+  );
 }
 
 export async function saveImageDescriptionAnalysis(

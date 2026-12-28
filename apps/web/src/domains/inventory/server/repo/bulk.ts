@@ -14,8 +14,8 @@ import type {
   InventoryPlacement,
 } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
-import { and, eq, inArray, max } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import type { WardrobeCare } from "@cubby/schemas/wardrobe";
+import { and, asc, eq, inArray, max, or } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { match } from "ts-pattern";
 
@@ -24,19 +24,15 @@ import {
   inventorySnapshotToken,
   type InventoryRawOwnership,
 } from "~/domains/inventory/server/repo/slot";
-import type { InventoryEntryDeepDB } from "~/domains/inventory/server/repo/types";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { relations } from "~/server/db/helpers/relations";
 import {
   amountToColumns,
   parseInventoryAmount,
 } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -55,6 +51,16 @@ import {
   inventoryAuditUpdate,
 } from "./helpers";
 import { assertIndividualOwner } from "./ownership";
+import {
+  assertWardrobeReminderRetained,
+  loadWardrobeCare,
+  mergeWardrobeCare,
+  saveWardrobeCare,
+  splitWardrobeCare,
+  wardrobeCareAfterRecount,
+} from "./wardrobe-care";
+
+type InventoryRow = typeof inventoryEntry.$inferSelect;
 
 export type ResolvedReconcileSessionPayload = {
   locationId: LocationId;
@@ -103,7 +109,11 @@ export const getInventoryLocationSnapshotToken = async (
         notDeleted(inventoryEntry),
       ),
     );
-  return await inventorySnapshotToken(rows);
+  const care = await loadWardrobeCare(
+    db,
+    rows.map((row) => row.id),
+  );
+  return await inventorySnapshotToken(rows, care);
 };
 
 /** The written entries, read back through the declared read after commit. */
@@ -213,20 +223,18 @@ const loadAddedInventoryTargets = async (
   productIds: ProductId[],
 ) => {
   if (productIds.length === 0) return [];
-  return await getRelationalDb(tx).query.inventoryEntry.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(inventoryEntry.locationId, locationId),
-            inArray(inventoryEntry.productId, productIds),
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    ...relations.inventory.full,
-  });
+  return tx
+    .select()
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.locationId, locationId),
+        inArray(inventoryEntry.productId, productIds),
+        notDeleted(inventoryEntry),
+      ),
+    )
+    .orderBy(asc(inventoryEntry.id))
+    .for("update");
 };
 
 type AddedInventoryResult = {
@@ -239,7 +247,8 @@ const applyAddedInventoryItem = async (
   tx: DrizzleTransaction,
   locationId: LocationId,
   item: ResolvedInventoryBulkAddItem,
-  existing: InventoryEntryDeepDB | undefined,
+  existing: InventoryRow | undefined,
+  care: WardrobeCare | undefined,
 ): Promise<AddedInventoryResult> => {
   if (existing) {
     const before = parseInventoryAmount(existing);
@@ -253,6 +262,7 @@ const applyAddedInventoryItem = async (
       value: before.value + item.amount.value,
       unit: before.unit,
     };
+    wardrobeCareAfterRecount(care, before, nextAmount);
     const updateCols: Partial<typeof inventoryEntry.$inferInsert> = {
       ...amountToColumns(nextAmount),
     };
@@ -345,6 +355,10 @@ export const addInventoryEntries = async (
         existingItems.map((entry) => [inventorySlotKey(entry), entry]),
       );
 
+      const care = await loadWardrobeCare(
+        tx,
+        existingItems.map((entry) => entry.id),
+      );
       const resultIds: string[] = [];
       const auditEntries: AuditEntryInput[] = [];
       let createdCount = 0;
@@ -365,6 +379,7 @@ export const addInventoryEntries = async (
           locationId,
           item,
           existing,
+          existing && care.get(existing.id),
         );
         resultIds.push(applied.id);
         auditEntries.push(applied.audit);
@@ -416,7 +431,8 @@ type PlannedRow = {
   value: number;
   unit: string;
   /** The row as loaded, for `computeChanges`. Null for a row this move creates. */
-  original: InventoryEntryDeepDB | null;
+  original: InventoryRow | null;
+  care: WardrobeCare | undefined;
 };
 
 type InventoryMovePlan = {
@@ -425,8 +441,9 @@ type InventoryMovePlan = {
 };
 
 const buildInventoryMovePlan = (
-  sourceEntries: InventoryEntryDeepDB[],
-  destinationEntries: InventoryEntryDeepDB[],
+  sourceEntries: InventoryRow[],
+  destinationEntries: InventoryRow[],
+  care: Map<InventoryId, WardrobeCare>,
 ): InventoryMovePlan => {
   const plannedBySlot = new Map<string, PlannedRow>();
   for (const entry of [...sourceEntries, ...destinationEntries]) {
@@ -443,6 +460,7 @@ const buildInventoryMovePlan = (
       value: parsed.value,
       unit: parsed.unit,
       original: entry,
+      care: care.get(entry.id),
     });
   }
   return {
@@ -503,6 +521,20 @@ const applyInventoryMoveItem = (
   const target = plan.plannedBySlot.get(targetSlot);
   const movingUnit = item.quantity?.unit ?? source.unit;
   assertMoveUnitsMatch(movingUnit, source, target);
+  const amount = { value: source.value, unit: source.unit };
+  const { remaining: remainingCare, moved } = splitWardrobeCare(
+    source.care,
+    amount,
+    moveQuantity,
+  );
+  if (target) {
+    target.care = mergeWardrobeCare(
+      target.care,
+      { value: target.value, unit: target.unit },
+      moved,
+      { value: moveQuantity, unit: movingUnit },
+    );
+  }
   const remaining = source.value - moveQuantity;
   if (remaining === 0 && target) {
     target.value += moveQuantity;
@@ -515,6 +547,7 @@ const applyInventoryMoveItem = (
     plan.slotByEntryId.set(item.inventoryEntryId, targetSlot);
   } else {
     source.value = remaining;
+    source.care = remainingCare;
     if (target) target.value += moveQuantity;
     else {
       plan.plannedBySlot.set(targetSlot, {
@@ -527,6 +560,7 @@ const applyInventoryMoveItem = (
         value: moveQuantity,
         unit: movingUnit,
         original: null,
+        care: moved,
       });
     }
   }
@@ -536,8 +570,9 @@ const applyInventoryMoveItem = (
 const persistInventoryMovePlan = async (
   tx: DrizzleTransaction,
   payload: ResolvedMoveInventoryEntriesPayload,
-  sourceEntries: InventoryEntryDeepDB[],
-  destinationEntries: InventoryEntryDeepDB[],
+  sourceEntries: InventoryRow[],
+  destinationEntries: InventoryRow[],
+  care: Map<InventoryId, WardrobeCare>,
   plan: InventoryMovePlan,
   resultSlots: string[],
   actor: ActorContext,
@@ -588,6 +623,7 @@ const persistInventoryMovePlan = async (
           ownerLedgerPartyId: row.ownerLedgerPartyId,
           ...amountToColumns({ value: row.value, unit: row.unit }),
         });
+        if (row.care) await saveWardrobeCare(tx, created.id, row.care);
         idBySlot.set(key, created.id);
         occupantBySlot.set(key, created.id);
         auditEntries.push({
@@ -610,6 +646,9 @@ const persistInventoryMovePlan = async (
         },
         eq(inventoryEntry.id, row.id),
       );
+      if (row.care && row.care !== care.get(row.id)) {
+        await saveWardrobeCare(tx, row.id, row.care);
+      }
       occupantBySlot.delete(inventorySlotKey(row.original));
       occupantBySlot.set(key, row.id);
       const changes = computeChanges(
@@ -686,21 +725,35 @@ export const moveInventoryEntries = async (
       const sourceIds = uniq(
         payload.items.map((item) => item.inventoryEntryId),
       );
-      const sourceEntries = await getRelationalDb(
-        tx,
-      ).query.inventoryEntry.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
+      const sourceProducts = tx
+        .select({ productId: inventoryEntry.productId })
+        .from(inventoryEntry)
+        .where(
+          and(
+            inArray(inventoryEntry.id, sourceIds),
+            notDeleted(inventoryEntry),
+          ),
+        );
+      const locked = await tx
+        .select()
+        .from(inventoryEntry)
+        .where(
+          and(
+            notDeleted(inventoryEntry),
+            or(
+              inArray(inventoryEntry.id, sourceIds),
               and(
-                inArray(inventoryEntry.id, sourceIds),
-                notDeleted(inventoryEntry),
+                inArray(inventoryEntry.productId, sourceProducts),
+                inArray(inventoryEntry.locationId, targetLocationIds),
               ),
             ),
-        },
-        ...relations.inventory.full,
-      });
+          ),
+        )
+        .orderBy(asc(inventoryEntry.id))
+        .for("update");
+      const sourceEntries = locked.filter((entry) =>
+        sourceIds.includes(entry.id),
+      );
       const sourceById = new Map(sourceEntries.map((e) => [e.id, e]));
       for (const id of sourceIds) {
         if (!sourceById.has(id)) {
@@ -711,28 +764,18 @@ export const moveInventoryEntries = async (
         }
       }
 
-      const productIds = uniq(sourceEntries.map((e) => e.productId));
-      // Rows already sitting at any destination for any product in play. These
-      // plus the sources are every row the plan can read or write.
-      const destinationEntries =
-        productIds.length > 0
-          ? await getRelationalDb(tx).query.inventoryEntry.findMany({
-              where: {
-                RAW: (table: PgTable) =>
-                  relationalSql(
-                    table,
-                    and(
-                      inArray(inventoryEntry.productId, productIds),
-                      inArray(inventoryEntry.locationId, targetLocationIds),
-                      notDeleted(inventoryEntry),
-                    ),
-                  ),
-              },
-              ...relations.inventory.full,
-            })
-          : [];
-
-      const plan = buildInventoryMovePlan(sourceEntries, destinationEntries);
+      const destinationEntries = locked.filter((entry) =>
+        targetLocationIds.includes(entry.locationId),
+      );
+      const care = await loadWardrobeCare(
+        tx,
+        locked.map((entry) => entry.id),
+      );
+      const plan = buildInventoryMovePlan(
+        sourceEntries,
+        destinationEntries,
+        care,
+      );
       // Destination slots in request order — the response echoes the rows the
       // caller asked to fill, deduped, not every row the plan touched.
       const resultSlots: string[] = [];
@@ -749,6 +792,7 @@ export const moveInventoryEntries = async (
         payload,
         sourceEntries,
         destinationEntries,
+        care,
         plan,
         resultSlots,
         actor,
@@ -822,20 +866,22 @@ export const reconcileLocationSession = async (
       // The converse — flipping a row stock→installed mid-session — SHOULD
       // throw: the row leaves `liveIds` while still in `expectedIds`, so the
       // snapshot genuinely changed. That is asserted, not accidental.
-      const existing = await getRelationalDb(tx).query.inventoryEntry.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                eq(inventoryEntry.locationId, locationId),
-                stockOnly(),
-                notDeleted(inventoryEntry),
-              ),
-            ),
-        },
-        ...relations.inventory.full,
-      });
+      const existing = await tx
+        .select()
+        .from(inventoryEntry)
+        .where(
+          and(
+            eq(inventoryEntry.locationId, locationId),
+            stockOnly(),
+            notDeleted(inventoryEntry),
+          ),
+        )
+        .orderBy(asc(inventoryEntry.id))
+        .for("update");
+      const sourceCare = await loadWardrobeCare(
+        tx,
+        existing.map((entry) => entry.id),
+      );
       const latestRows = await tx
         .select({ latest: max(inventoryEntry.updatedAt) })
         .from(inventoryEntry)
@@ -847,7 +893,10 @@ export const reconcileLocationSession = async (
           ),
         );
       const latest = latestRows[0]?.latest ?? null;
-      const currentSnapshotToken = await inventorySnapshotToken(existing);
+      const currentSnapshotToken = await inventorySnapshotToken(
+        existing,
+        sourceCare,
+      );
       const liveIds = new Set(existing.map((entry) => entry.id));
       const expectedSet = new Set(expectedIds);
       const resolutionSet = new Set(resolutionIds);
@@ -905,7 +954,13 @@ export const reconcileLocationSession = async (
                   notDeleted(inventoryEntry),
                 ),
               )
+              .orderBy(asc(inventoryEntry.id))
+              .for("update")
           : [];
+      const targetCare = await loadWardrobeCare(
+        tx,
+        targetRows.map((entry) => entry.id),
+      );
       // Keyed by placement too, or a relocate folds a stock row into a fixture
       // of the same product at the destination and hard-deletes the source —
       // silent data loss with no error.
@@ -951,12 +1006,20 @@ export const reconcileLocationSession = async (
             auditEntries.push(inventoryAuditUpdate(before.id));
           })
           .with({ kind: "adjust" }, async ({ amount: adjusted }) => {
+            const care = sourceCare.get(before.id);
+            const nextCare = wardrobeCareAfterRecount(
+              care,
+              parseInventoryAmount(before),
+              adjusted,
+            );
             const updated = await updateAndReturn(
               tx,
               inventoryEntry,
               { ...amountToColumns(adjusted), verifiedAt: now },
               eq(inventoryEntry.id, before.id),
             );
+            if (nextCare && nextCare !== care)
+              await saveWardrobeCare(tx, updated.id, nextCare);
             recomputeNeeded = true;
             resultIds.push(updated.id);
             const changes = computeChanges(
@@ -967,6 +1030,7 @@ export const reconcileLocationSession = async (
             auditEntries.push(inventoryAuditUpdate(before.id, changes));
           })
           .with({ kind: "remove" }, async () => {
+            assertWardrobeReminderRetained(sourceCare.get(before.id));
             const removed = await tx
               .update(inventoryEntry)
               .set({ deletedAt: now })
@@ -994,6 +1058,12 @@ export const reconcileLocationSession = async (
                   `Cannot relocate ${sourceAmount.unit} into ${targetAmount.unit}; reconcile the units first.`,
                 );
               }
+              const mergedCare = mergeWardrobeCare(
+                targetCare.get(target.id),
+                targetAmount,
+                sourceCare.get(before.id),
+                sourceAmount,
+              );
               const nextAmount = {
                 value: targetAmount.value + sourceAmount.value,
                 unit: sourceAmount.unit,
@@ -1004,6 +1074,10 @@ export const reconcileLocationSession = async (
                 { ...amountToColumns(nextAmount), verifiedAt: now },
                 eq(inventoryEntry.id, target.id),
               );
+              if (mergedCare) {
+                await saveWardrobeCare(tx, target.id, mergedCare);
+                targetCare.set(target.id, mergedCare);
+              }
               const targetChanges = computeChanges(
                 inventoryAuditRow(target),
                 inventoryAuditRow(updatedTarget),
@@ -1029,6 +1103,8 @@ export const reconcileLocationSession = async (
               const changes = computeChanges(before, updated, ["locationId"]);
               auditEntries.push(inventoryAuditUpdate(before.id, changes));
               resultIds.push(updated.id);
+              const care = sourceCare.get(before.id);
+              if (care) targetCare.set(before.id, care);
               rememberTargetRow(targetKey, updated);
             }
             recomputeNeeded = true;

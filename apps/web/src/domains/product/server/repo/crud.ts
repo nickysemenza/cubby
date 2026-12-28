@@ -79,6 +79,7 @@ import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-re
 import { loadIngredientRecipeUsages } from "~/domains/ingredient/server/repo/recipe-usages";
 import { productOwnerFilterSql } from "~/domains/inventory/server/repo/ownership";
 import { loadStoredInventoryValuations } from "~/domains/inventory/server/repo/valuation";
+import { assertNoWardrobeRemindersForDeletion } from "~/domains/inventory/server/repo/wardrobe-care";
 import { parseLocationType } from "~/domains/location/server/repo/parse-type";
 import {
   loadLocationAncestorsWithIds,
@@ -1632,12 +1633,24 @@ type ProductCreationProof =
       distinctFrom: readonly { productId: string }[];
     };
 
+function assertDistinctGarmentColors(
+  primary: string | null | undefined,
+  secondary: string | null | undefined,
+) {
+  if (primary != null && primary === secondary)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose a secondary color family different from the primary color family.",
+    );
+}
+
 export async function createProvenProduct(
   tx: DrizzleTransaction,
   data: InsertProductData,
   proof: ProductCreationProof,
   actor: ActorContext,
 ): Promise<typeof product.$inferSelect> {
+  assertDistinctGarmentColors(data.colorFamily, data.secondaryColorFamily);
   const {
     ingredientId,
     unitMappings,
@@ -1715,6 +1728,7 @@ export async function createProvenProduct(
       ingredientId: ingredientId ?? null,
     },
     "create",
+    ["colorFamily", "secondaryColorFamily", "garmentType"],
   );
   // An explicit `shortcode` only comes from the import/restore path, which
   // replays an existing code; everything else mints one through
@@ -2190,6 +2204,18 @@ export async function updateProduct<TOutput>(
       aliases: resolvedTextCollection("aliases", aliases),
       tags: resolvedTextCollection("tags", tags),
     };
+    if (
+      columnData.colorFamily !== undefined ||
+      columnData.secondaryColorFamily !== undefined
+    )
+      assertDistinctGarmentColors(
+        columnData.colorFamily === undefined
+          ? beforeProduct.colorFamily
+          : columnData.colorFamily,
+        columnData.secondaryColorFamily === undefined
+          ? beforeProduct.secondaryColorFamily
+          : columnData.secondaryColorFamily,
+      );
     if (ingredientId !== undefined) updateData.ingredientId = ingredientId;
     const resultingExternalIds = desiredExternalIds ?? [
       ...(incomingGtin === undefined
@@ -2919,11 +2945,16 @@ export const deleteProducts = (
       entity: "product",
       ids,
       actor,
-      beforeDelete: (tx, ids) =>
-        lockProductIdentifierParents(
+      beforeDelete: async (tx, ids) => {
+        await assertNoWardrobeRemindersForDeletion(tx, {
+          kind: "product",
+          ids,
+        });
+        await lockProductIdentifierParents(
           tx,
           ids.map((entityId) => ({ entityId, entityKind: "product" })),
-        ),
+        );
+      },
     });
     return { ...removal, ingredientIds };
   });

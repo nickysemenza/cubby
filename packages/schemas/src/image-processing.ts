@@ -9,6 +9,7 @@ import {
 import { suggestionChildHandle } from "./suggestion-reference";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
+import { garmentColorFamily, garmentType } from "./garment";
 import {
   imageProcessingJobKind,
   imageProcessingJobState,
@@ -82,6 +83,16 @@ export const imageDescriptionClaim = z.object({
   imageId: imageShortcode.optional(),
 });
 
+export const garmentPhotoObservation = z.object({
+  view: z.enum(["front", "back", "side", "detail", "unknown"]),
+  type: garmentType.nullable(),
+  primary: garmentColorFamily.nullable(),
+  secondary: garmentColorFamily.nullable(),
+  /** Whether the garment is obscured, poorly lit, reflective, or its colors are hard to separate from the scene. */
+  colorUncertain: z.boolean(),
+});
+export type GarmentPhotoObservation = z.infer<typeof garmentPhotoObservation>;
+
 /** The portable, provider-neutral analysis result retained for history. */
 export const imageDescriptionResult = z.object({
   description: z.string().trim().min(1).max(4_000),
@@ -98,6 +109,8 @@ export const imageDescriptionResult = z.object({
     .nullable()
     .optional(),
   claims: z.array(imageDescriptionClaim).max(40),
+  /** Omitted on older analyses and on-device descriptions. */
+  garment: garmentPhotoObservation.nullable().optional(),
 });
 export type ImageDescriptionResult = z.infer<typeof imageDescriptionResult>;
 
@@ -106,8 +119,8 @@ export const IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION = 1;
 export const IMAGE_PROCESSING_PROTOCOL_VERSION = 1;
 
 // Cloud extraction evolves independently of the installed companion command protocol.
-export const IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION = 3;
-export const IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION = 2;
+export const IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION = 4;
+export const IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION = 3;
 
 const isoDateTime = z.iso.datetime({ offset: true });
 const positiveInt = z.int().positive();

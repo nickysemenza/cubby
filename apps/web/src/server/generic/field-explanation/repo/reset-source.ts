@@ -48,8 +48,11 @@ const expenseInheritanceReset: ResetResolver = async (
     .pick({
       name: true,
       lineKind: true,
+      cost: true,
+      future: true,
       projectId: true,
       productId: true,
+      productQuantity: true,
       purchaseId: true,
       trade: true,
       costType: true,

@@ -1,5 +1,6 @@
 /** The saved Answer shape shared by field producers and review readers. */
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
+import { garmentSwatchHex } from "@cubby/schemas/garment";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   CHAT_CLASSIFIER_MODEL,
@@ -9,6 +10,8 @@ import {
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
+import { loadGarmentPhotoEvidence } from "~/domains/product/server/repo/garment-photo-evidence";
 import { loadProductSuggestionContextById } from "~/domains/product/server/repo/product-suggestion-context";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson } from "~/server/ai/policy/field-rules";
@@ -88,6 +91,7 @@ export const fieldAnswer = z.object({
     .nullable(),
   /** Why there is or is not a proposal: `pick`, `guess`, `none`, or a skip reason. */
   outcome: z.string(),
+  swatchHex: garmentSwatchHex.optional(),
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
 
@@ -117,6 +121,23 @@ export async function fieldQuestionInput(
   row: FieldsRow,
   context?: SavedSuggestionContext,
 ): Promise<FieldAskInput> {
+  if (isGarmentDecisionField(plan.entity, field.key)) {
+    const keys = new Set([
+      ...field.basis,
+      field.key,
+      ...(field.key === "colorFamily" ? ["secondaryColorFamily"] : []),
+    ]);
+    return {
+      entity: plan.entity,
+      field: field.key,
+      recordId,
+      row: Object.fromEntries(
+        [...keys].map((key) => [key, fieldJson(row[key])]),
+      ),
+      precedents: [],
+      garmentPhotos: await loadGarmentPhotoEvidence(db, recordId),
+    };
+  }
   const reviewed = itemizationReviewEntity(plan.entity, field.key);
   if (reviewed) {
     const itemization = await loadItemizationEvidence(db, reviewed, recordId);
@@ -272,7 +293,9 @@ async function answerHashes(
   { input, predictionHash }: FieldAnswerQuestion,
 ) {
   const researchHash =
-    input.itemization || financeReviewContext(input.entity, input.field)
+    input.itemization ||
+    input.garmentPhotos ||
+    financeReviewContext(input.entity, input.field)
       ? null
       : await fieldResearchHash(input);
   // The original expense sweep included icons in its key. Keep exact hits
@@ -330,7 +353,7 @@ function matchFieldAnswer(
     const row = byHash.get(hash);
     if (
       !row ||
-      row.producer !== "model" ||
+      row.producer !== (input.garmentPhotos ? "source" : "model") ||
       row.recordKey !== recordScopeKey(input.entity, input.recordId) ||
       row.field !== input.field
     )

@@ -16,6 +16,7 @@ import { minorToMoney } from "@cubby/schemas/values/money";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
 
+import { isStandaloneExpenseDiscard } from "~/domains/expense/server/policy/expense-discard";
 import { parseExpenseCategoryResolution } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   resolveLiveJoinName,
@@ -527,12 +528,11 @@ const expenseTradeFieldResolution = (
     source,
     sourceEntity,
     matchesFallback: effectiveTrade === (row.fallbackTrade ?? null),
-    // A principal line must keep a trade from somewhere (Expense, Purchase, or
-    // effective Project) — offering reset with no fallback would only send the
-    // write into validateExpenseInheritance's "requires a trade" error.
     canReset:
       row.trade !== null &&
-      (row.lineKind !== "principal" || (row.fallbackTrade ?? null) !== null),
+      (row.lineKind !== "principal" ||
+        (row.fallbackTrade ?? null) !== null ||
+        isStandaloneExpenseDiscard(row)),
   };
 };
 

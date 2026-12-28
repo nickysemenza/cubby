@@ -20,7 +20,6 @@ export {
   type ProductOwnershipEvidenceOut,
   type ProductNutritionDisplay,
 } from "./product-read-fields";
-import { tradeSchema } from "./task-fields";
 import { impliedClassification } from "./classification-field-policy";
 import {
   productCategoryFeature,
@@ -346,12 +345,11 @@ export {
 /**
  * Record that units of a Product were thrown away, given away, or written off.
  *
- * Mints a $0 Expense carrying a NEGATIVE `productQuantity` — the signal that
+ * Mints a trade-free $0 Expense carrying a NEGATIVE `productQuantity` — the signal that
  * distinguishes a discard from a free acquisition — and, when asked, takes the
  * same units off the shelf in the same transaction.
  */
 export const productDiscardInput = z.object({
-  trade: tradeSchema,
   productId: productShortcode,
   quantity: z
     .number()

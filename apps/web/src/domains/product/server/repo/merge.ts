@@ -8,6 +8,7 @@ import {
   type ExternalIdKind,
   externalIdKind,
 } from "@cubby/schemas/external-id";
+import { measuredGarmentColorFamily } from "@cubby/schemas/garment";
 import {
   type InventoryId,
   type ProductId,
@@ -27,6 +28,7 @@ import {
   isProjectResourceFeature,
   projectResourceFeatureLabels,
 } from "@cubby/schemas/product-category-relations";
+import type { WardrobeCare } from "@cubby/schemas/wardrobe";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
@@ -34,12 +36,18 @@ import { sumBy, uniq } from "es-toolkit";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
+import {
+  loadWardrobeCare,
+  mergeWardrobeCare,
+  saveWardrobeCare,
+} from "~/domains/inventory/server/repo/wardrobe-care";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
   resolveProductCategory,
 } from "~/domains/product-category/server/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/domains/product/server/repo/conversion-coverage";
+import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { discardMergedCatalogEntries } from "~/domains/product/server/repo/product-groups";
 import { normalizeProvenModel } from "~/domains/product/server/repo/proven-identity";
@@ -53,6 +61,8 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
+  isTransaction,
+  unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -89,7 +99,7 @@ import {
   present,
   sideEffect,
 } from "~/server/entity-kernel/repo/impact";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
@@ -135,6 +145,10 @@ const CARRIED_COLUMNS = [
   "fdc_id",
   "model",
   "color",
+  "garmentType",
+  "colorFamily",
+  "secondaryColorFamily",
+  "colorSwatchHex",
   "size",
   "sizeSystem",
   "fit",
@@ -162,6 +176,10 @@ const CARRIED_FIELD_LABELS = {
   fdc_id: "USDA food identity",
   model: "model",
   color: "color",
+  garmentType: "garment type",
+  colorFamily: "color family",
+  secondaryColorFamily: "secondary color family",
+  colorSwatchHex: "photo shade",
   size: "size",
   sizeSystem: "size system",
   fit: "fit",
@@ -187,6 +205,16 @@ type ProductMergeRow = Omit<ProductMergeSource, "id" | "shortcode"> & {
   shortcode: ProductShortcode;
 };
 type ProductCarriedValues = Partial<Pick<ProductMergeRow, CarriedColumn>>;
+
+function matchingPhotoShade(
+  row: Pick<ProductMergeRow, "colorFamily" | "colorSwatchHex">,
+): string | null {
+  return row.colorFamily &&
+    row.colorSwatchHex &&
+    measuredGarmentColorFamily(row.colorSwatchHex) === row.colorFamily
+    ? row.colorSwatchHex
+    : null;
+}
 
 interface ProductMergeSummary {
   /** The survivor, as a public shortcode. */
@@ -286,13 +314,13 @@ const inventorySlot = (row: InventoryRow) =>
 
 /**
  * The same-location fold, computed without writing so both the mutation and
- * `previewMergeProducts` run one implementation. Throws nothing — a unit
- * mismatch comes back as data, so the preview can report it as a blocker
- * instead of only surfacing after the mutation has been attempted.
+ * `previewMergeProducts` run one implementation. Unit and care conflicts
+ * come back as data so the preview can report them before a write.
  */
 const planInventoryFold = (args: {
   keeperRows: InventoryRow[];
   loserRows: InventoryRow[];
+  careById: ReadonlyMap<InventoryId, WardrobeCare>;
 }) => {
   // Keyed by placement as well as location: the loser's spare on the shelf and
   // the keeper's unit wired into the wall are the same product in the same room
@@ -307,7 +335,34 @@ const planInventoryFold = (args: {
       .filter((row) => row.amount.unit !== into.amount.unit)
       .map((row) => ({ row, into })),
   );
-  return { ...plan, mismatches };
+  const mergedCare = new Map<InventoryId, WardrobeCare>();
+  const careConflicts: Array<{ row: InventoryRow; message: string }> = [];
+  for (const { into, rows } of plan.absorb) {
+    let care = args.careById.get(into.id);
+    let amount = into.amount;
+    for (const row of rows) {
+      if (row.amount.unit !== amount.unit) break;
+      try {
+        care = mergeWardrobeCare(
+          care,
+          amount,
+          args.careById.get(row.id),
+          row.amount,
+        );
+        amount = { value: amount.value + row.amount.value, unit: amount.unit };
+      } catch (error) {
+        if (
+          !(error instanceof AppError) ||
+          error.reason !== "CONSTRAINT_VIOLATION"
+        )
+          throw error;
+        careConflicts.push({ row, message: error.message });
+        break;
+      }
+    }
+    if (care) mergedCare.set(into.id, care);
+  }
+  return { ...plan, mismatches, mergedCare, careConflicts };
 };
 
 type UnitMappingRow = {
@@ -707,29 +762,30 @@ const loadLoserAssociations = async <TTable extends PgTable>(
  * the module and are translated to shortcodes by the operation-preview router.
  */
 async function buildProductMergePlan(
-  db: DrizzleClient | DrizzleTransaction,
+  dbHandle: Database | DrizzleTransaction,
   input: { keepId: ProductId; loserIds: ProductId[] },
   options?: {
     allowMissingKeeper?: false;
-    keeperClearedFields?: ReadonlySet<string>;
+    keeperHeldFields?: ReadonlySet<string>;
   },
 ): Promise<ProductMergePlan>;
 async function buildProductMergePlan(
-  db: DrizzleClient | DrizzleTransaction,
+  dbHandle: Database | DrizzleTransaction,
   input: { keepId: ProductId; loserIds: ProductId[] },
   options: {
     allowMissingKeeper: true;
-    keeperClearedFields?: ReadonlySet<string>;
+    keeperHeldFields?: ReadonlySet<string>;
   },
 ): Promise<ProductMergePlan | null>;
 async function buildProductMergePlan(
-  db: DrizzleClient | DrizzleTransaction,
+  dbHandle: Database | DrizzleTransaction,
   input: { keepId: ProductId; loserIds: ProductId[] },
   options?: {
     allowMissingKeeper?: boolean;
-    keeperClearedFields?: ReadonlySet<string>;
+    keeperHeldFields?: ReadonlySet<string>;
   },
 ): Promise<ProductMergePlan | null> {
+  const db = unwrapDb(dbHandle);
   const requestedIds = [input.keepId, ...input.loserIds];
   // Deliberately sequential: this function also runs on one transaction
   // client, and pg deprecates submitting another query while that client is
@@ -747,6 +803,10 @@ async function buildProductMergePlan(
         fdc_id: product.fdc_id,
         model: product.model,
         color: product.color,
+        garmentType: product.garmentType,
+        colorFamily: product.colorFamily,
+        secondaryColorFamily: product.secondaryColorFamily,
+        colorSwatchHex: product.colorSwatchHex,
         size: product.size,
         sizeSystem: product.sizeSystem,
         fit: product.fit,
@@ -784,28 +844,36 @@ async function buildProductMergePlan(
   });
   const liveLoserIds = losers.map((row) => row.id);
   const ids = [input.keepId, ...liveLoserIds];
+  const inventoryQuery = db
+    .select({
+      id: inventoryEntry.id,
+      productId: inventoryEntry.productId,
+      locationId: inventoryEntry.locationId,
+      placement: inventoryEntry.placement,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+      amountValue: inventoryEntry.amountValue,
+      amountUnit: inventoryEntry.amountUnit,
+    })
+    .from(inventoryEntry)
+    .where(
+      and(inArray(inventoryEntry.productId, ids), notDeleted(inventoryEntry)),
+    )
+    .orderBy(asc(inventoryEntry.id));
   const inventoryRows = (
-    await db
-      .select({
-        id: inventoryEntry.id,
-        productId: inventoryEntry.productId,
-        locationId: inventoryEntry.locationId,
-        placement: inventoryEntry.placement,
-        ownershipMode: inventoryEntry.ownershipMode,
-        ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
-        amountValue: inventoryEntry.amountValue,
-        amountUnit: inventoryEntry.amountUnit,
-      })
-      .from(inventoryEntry)
-      .where(
-        and(inArray(inventoryEntry.productId, ids), notDeleted(inventoryEntry)),
-      )
+    await (isTransaction(dbHandle)
+      ? inventoryQuery.for("update")
+      : inventoryQuery)
   ).map(({ amountValue, amountUnit, ...row }): InventoryRow => ({
     ...row,
     id: parseEntityId("inventory", row.id),
     productId: parseEntityId("product", row.productId),
     amount: { value: amountValue, unit: amountUnit },
   }));
+  const inventoryCare = await loadWardrobeCare(
+    dbHandle,
+    inventoryRows.map((row) => row.id),
+  );
   const componentRows = await loadComponentRows(db);
   const unitMappingRows = (
     await db
@@ -991,18 +1059,71 @@ async function buildProductMergePlan(
   const carriedFields: CarriedColumn[] = [];
   const isEmpty = (value: ProductMergeRow[CarriedColumn]): boolean =>
     value == null || value === "";
+  const carry = <K extends CarriedColumn>(
+    column: K,
+    value: ProductMergeRow[K],
+  ) => {
+    carried[column] = value;
+    carriedFields.push(column);
+  };
   const carryColumn = <K extends CarriedColumn>(column: K): void => {
     if (!isEmpty(keeper[column])) return;
-    if (options?.keeperClearedFields?.has(column)) return;
+    if (options?.keeperHeldFields?.has(column)) return;
     const donor = losers.find((row) => !isEmpty(row[column]));
-    if (donor) {
-      carried[column] = donor[column];
-      carriedFields.push(column);
-    }
+    if (donor) carry(column, donor[column]);
   };
   for (const column of CARRIED_COLUMNS) {
-    if (column !== "notes") carryColumn(column);
+    if (
+      column !== "notes" &&
+      column !== "colorFamily" &&
+      column !== "secondaryColorFamily" &&
+      column !== "colorSwatchHex"
+    ) {
+      carryColumn(column);
+    }
   }
+
+  // Match the ordered families. A donor can fill a secondary only if its
+  // primary agrees with the keeper's or the primary chosen in merge order.
+  const colorDonors = losers.filter(
+    (row) =>
+      row.colorFamily !== null &&
+      row.colorFamily !== row.secondaryColorFamily &&
+      row.colorFamily !== keeper.secondaryColorFamily &&
+      (!keeper.colorFamily || row.colorFamily === keeper.colorFamily) &&
+      (!keeper.secondaryColorFamily ||
+        !row.secondaryColorFamily ||
+        row.secondaryColorFamily === keeper.secondaryColorFamily),
+  );
+  const primary =
+    keeper.colorFamily ??
+    (options?.keeperHeldFields?.has("colorFamily")
+      ? null
+      : (colorDonors[0]?.colorFamily ?? null));
+  const samePrimary = colorDonors.filter((row) => row.colorFamily === primary);
+  const secondary =
+    keeper.secondaryColorFamily ??
+    (options?.keeperHeldFields?.has("secondaryColorFamily")
+      ? null
+      : (samePrimary.find((row) => row.secondaryColorFamily !== null)
+          ?.secondaryColorFamily ?? null));
+  if (primary !== keeper.colorFamily) carry("colorFamily", primary);
+  if (secondary !== keeper.secondaryColorFamily)
+    carry("secondaryColorFamily", secondary);
+
+  // A shade is evidence for the primary color of the row it came from.
+  const shade =
+    matchingPhotoShade(keeper) ??
+    samePrimary
+      .filter(
+        (row) =>
+          !row.secondaryColorFamily || row.secondaryColorFamily === secondary,
+      )
+      .map(matchingPhotoShade)
+      .find((hex) => hex !== null) ??
+    null;
+  if (shade !== keeper.colorSwatchHex) carry("colorSwatchHex", shade);
+
   const notes = mergeNotes(keeper.notes, ...losers.map((row) => row.notes));
   if (notes !== keeper.notes) {
     carried.notes = notes;
@@ -1015,7 +1136,10 @@ async function buildProductMergePlan(
     losers,
     inventory: {
       rows: inventoryRows,
-      ...planInventoryFold(partitionByKeeper(inventoryRows, input.keepId)),
+      ...planInventoryFold({
+        ...partitionByKeeper(inventoryRows, input.keepId),
+        careById: inventoryCare,
+      }),
     },
     components: planProductComponentMerge({
       keepId: input.keepId,
@@ -1146,6 +1270,7 @@ const evaluateMergeBlockers = (
     ]),
     distinctIsbns: isbns.length > 1 ? isbns : [],
     inventoryMismatches: plan.inventory.mismatches,
+    careConflicts: plan.inventory.careConflicts,
     componentCycle: plan.components.cycle,
     componentConflicts: plan.components.kit.conflicts,
     projectResourceIneligible:
@@ -1181,6 +1306,12 @@ const validateProductMergePlan = async (
     throw createAppError(
       "PRODUCT_MERGE_INVENTORY_UNIT_MISMATCH",
       `Cannot merge products stocked in the same location under different units (${detail}). Convert one entry first.`,
+    );
+  }
+  if (blockers.careConflicts.length > 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      blockers.careConflicts.map(({ message }) => message).join(" "),
     );
   }
   // Both component refusals are computed before anything is written so
@@ -1319,18 +1450,21 @@ const productMergeSurvivorChanges = (
  * fills the survivor's null columns from them, then soft-deletes them through
  * {@link finalizeMerge} — which is also what cascades their embeddings.
  */
-async function loadKeeperClearedFields(
+async function loadKeeperHeldFields(
   db: Database,
   keepId: ProductId,
 ): Promise<Set<string>> {
   const inForce = await assignmentsInForce(db, "product", keepId, [
     ...CARRIED_COLUMNS,
   ]);
-  const cleared = new Set<string>();
-  for (const [field, entry] of inForce) {
-    if (entry.kind === "none") cleared.add(field);
-  }
-  return cleared;
+  return new Set(
+    [...inForce]
+      .filter(
+        ([field, entry]) =>
+          entry.kind === "none" || isGarmentDecisionField("product", field),
+      )
+      .map(([field]) => field),
+  );
 }
 
 export const mergeProducts = async (
@@ -1370,13 +1504,13 @@ export const mergeProducts = async (
     );
 
     const txDb = databaseForTransaction(tx);
-    const keeperClearedFields = await loadKeeperClearedFields(txDb, keepId);
+    const keeperHeldFields = await loadKeeperHeldFields(txDb, keepId);
     // Rebuild after the locks: preview is advisory, while this is the plan the
     // executor is allowed to trust.
     const plan = await buildProductMergePlan(
       tx,
       { keepId, loserIds },
-      { keeperClearedFields },
+      { keeperHeldFields },
     );
     const { keeper, losers } = plan;
     if (losers.length === 0) {
@@ -1562,12 +1696,11 @@ export const previewMergeProducts = async (
   if (losers.length === 0) {
     return { blockers: [], changes: [], sideEffects: [] };
   }
-  const dbClient = getDb(db);
-  const keeperClearedFields = await loadKeeperClearedFields(db, keepId);
+  const keeperHeldFields = await loadKeeperHeldFields(db, keepId);
   const plan = await buildProductMergePlan(
-    dbClient,
+    db,
     { keepId, loserIds: losers },
-    { allowMissingKeeper: true, keeperClearedFields },
+    { allowMissingKeeper: true, keeperHeldFields },
   );
   if (plan === null) {
     return { blockers: [], changes: [], sideEffects: [] };
@@ -1699,6 +1832,14 @@ const previewMergeProductsFromPlan = async (
       "stock entries that can't be merged",
       "Two entries in the same location carry different units, so their quantities can't be summed. Convert one first.",
       byProduct(evaluated.inventoryMismatches.map(({ row }) => row)),
+      "InventoryEntry.productId",
+    ),
+    customImpact(
+      "block",
+      "block-wardrobe-care-conflict",
+      "stock entries with conflicting garment care",
+      evaluated.careConflicts.map(({ message }) => message).join(" "),
+      byProduct(evaluated.careConflicts.map(({ row }) => row)),
       "InventoryEntry.productId",
     ),
     customImpact(
@@ -1982,10 +2123,11 @@ export async function previewProductMergeDecisions(
   input: { keepId: ProductId; mergeId: ProductId },
 ) {
   assertDistinctMergeTargets("product", input.keepId, [input.mergeId]);
+  const keeperHeldFields = await loadKeeperHeldFields(db, input.keepId);
   const plan = await buildProductMergePlan(
-    getDb(db),
+    db,
     { keepId: input.keepId, loserIds: [input.mergeId] },
-    { allowMissingKeeper: true },
+    { allowMissingKeeper: true, keeperHeldFields },
   );
   if (!plan || plan.losers.length !== 1)
     throw createAppError(
@@ -2066,6 +2208,9 @@ export async function previewProductMergeDecisions(
     ["Stock tracking", "stockTracked"],
     ["Kind", "kind"],
     ["USDA food identity", "fdc_id"],
+    ["Garment type", "garmentType"],
+    ["Color family", "colorFamily"],
+    ["Secondary color family", "secondaryColorFamily"],
   ] as const) {
     const carried = plan.carriedFields.includes(column);
     add(
@@ -2080,6 +2225,16 @@ export async function previewProductMergeDecisions(
           : "keep",
     );
   }
+  const keeperShade = matchingPhotoShade(plan.keeper);
+  const incomingShade = matchingPhotoShade(incoming);
+  const resultShade = plan.carried.colorSwatchHex ?? keeperShade;
+  add(
+    "Photo shade",
+    value(keeperShade),
+    value(incomingShade),
+    value(resultShade),
+    resultShade === keeperShade ? "keep" : "fill",
+  );
   add(
     "Category",
     category(plan.keeper.categoryId),
@@ -2220,6 +2375,8 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
               : {}),
           })
           .where(eq(inventoryEntry.id, into.id));
+        const care = inventoryPlan.mergedCare.get(into.id);
+        if (care) await saveWardrobeCare(tx, into.id, care);
         const entries: AuditEntryInput[] = [
           {
             entityKind: "inventory",

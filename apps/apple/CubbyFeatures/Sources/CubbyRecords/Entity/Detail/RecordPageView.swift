@@ -54,6 +54,7 @@ struct RecordPageContent: View {
     @State private var wide = false
     @State private var activeTab = RecordPageTabs.overview
     @State private var detailsExpanded = false
+    @State private var inventoryHistoryExpanded = false
     @State private var expandedFolds: Set<String> = []
     @State private var machineryExpanded = false
     @State private var rawExpanded = false
@@ -160,6 +161,14 @@ struct RecordPageContent: View {
     private var usesCompactTaskChecklist: Bool {
         #if os(iOS)
             descriptor.key == .task && horizontalSizeClass == .compact && !wide
+        #else
+            false
+        #endif
+    }
+
+    private var usesCompactInventory: Bool {
+        #if os(iOS)
+            descriptor.key == .inventory && horizontalSizeClass == .compact && !wide
         #else
             false
         #endif
@@ -275,7 +284,9 @@ struct RecordPageContent: View {
                 guard let choice else { return }
                 menu.choice = nil
                 switch choice {
-                case .tab(let id): activeTab = id
+                case .tab(let id):
+                    inventoryHistoryExpanded = true
+                    activeTab = id
                 case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
                 }
             }
@@ -405,15 +416,20 @@ struct RecordPageContent: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
                         RecordPageNoticeStack(notices: effectiveNotices)
-                        if !usesSideColumn && !usesMacInspector {
-                            phoneFactsRegion(plan: plan)
-                        } else if usesMacInspector && !showsInspector {
-                            // Keep key figures and Needs you visible when the Mac Details column is hidden.
-                            figuresCards(plan: plan)
-                            needsCard
+                        if usesCompactInventory {
+                            compactInventoryOverview
+                            compactInventoryHistory(plan: plan)
+                        } else {
+                            if !usesSideColumn && !usesMacInspector {
+                                phoneFactsRegion(plan: plan)
+                            } else if usesMacInspector && !showsInspector {
+                                // Keep key figures and Needs you visible when the Mac Details column is hidden.
+                                figuresCards(plan: plan)
+                                needsCard
+                            }
+                            tabBar(plan: plan)
+                            mainColumnSections(plan: plan)
                         }
-                        tabBar(plan: plan)
-                        mainColumnSections(plan: plan)
                     }
                     .padding(CubbyTokens.Space.md)
                     .frame(maxWidth: usesSideColumn ? 860 : (usesMacInspector ? 920 : 780))
@@ -515,6 +531,7 @@ struct RecordPageContent: View {
                         entity: descriptor.key,
                         actions: barActions,
                         busy: actionsBusy,
+                        primaryActionID: usesCompactInventory ? "moveTo" : nil,
                         perform: onAction
                     )
                 }
@@ -630,6 +647,41 @@ struct RecordPageContent: View {
     }
 
     // MARK: Phone Facts (figures -> first 4 facts -> All details fold)
+
+    private var compactInventoryOverview: some View {
+        SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
+            FieldsSectionView(
+                descriptor: descriptor,
+                row: row,
+                keys: ["locationId", "amount"],
+                exactKeys: true,
+                showsUnrecordedSummary: false)
+        }
+    }
+
+    private func compactInventoryHistory(plan: DetailPagePlanner.Plan) -> some View {
+        SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
+            DisclosureGroup(isExpanded: $inventoryHistoryExpanded) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    phoneFactsRegion(plan: plan)
+                    tabBar(plan: plan)
+                    mainColumnSections(plan: plan)
+                }
+                .padding(.top, CubbyTokens.Space.sm)
+            } label: {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("Details & history")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Text("Purchase, evidence, and activity")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+            }
+            .accessibilityIdentifier("detail.inventory.history")
+        }
+    }
 
     private func recordedFactCount(for section: DetailPagePlanner.PlannedSection) -> Int {
         switch section.body {
@@ -964,6 +1016,7 @@ struct RecordPageContent: View {
         guard let target = plan.linkTargets[sectionID],
             let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
         else { return }
+        if usesCompactInventory { inventoryHistoryExpanded = true }
         if target.place == .hidden { revealedSectionID = sectionID }
         activeTab = RecordPageTabs.tab(
             showing: section,
