@@ -1075,7 +1075,7 @@ _Avoid_: citation status, verified field
 The weight and severity of an assessed check: **essential** (`3×`, halves the score while open), **core** (`2×`), or **polish** (`1×`).
 _Avoid_: priority, importance level, severity bucket
 
-**Defect**:
+**Defect** (shown to members as "Problem"):
 A broken invariant or unresolved **Needs you** conflict on a record. A passing defect never adds points to a completeness score; an open defect forces the `defect` band and caps any numeric score below `100`.
 _Avoid_: hard error, critical gap
 

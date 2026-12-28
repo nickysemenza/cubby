@@ -58,6 +58,24 @@
 .record-page-side > :first-child {
   border-top: 0;
 }
+/* What needs the member leads. Empty, it leaves no gap. */
+.record-page-notices {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+}
+.record-page-notices:empty {
+  display: none;
+}
+.record-page-needs:not(:empty) + .record-page-figures {
+  border-top: 1px solid var(--hairline-soft);
+}
+/* The notice under the title gives the state's reason in full. */
+:has(.record-page-notices [data-says-state-reason])
+  [data-record-status]
+  [data-state-reason] {
+  display: none;
+}
 .record-page-side-block:not(:empty),
 .record-page-figures {
   padding: var(--section-frame-pad);
@@ -73,6 +91,42 @@
 .record-page-side .ledger[data-ledger="facts"] > .ledger-row {
   border-top: 0;
   align-items: baseline;
+}
+/* Touch: a compact row whose whole width edits its value. Links and other
+   controls in the row sit above that target and keep their own tap. */
+@media (hover: none) {
+  .record-page-side .ledger[data-ledger="facts"] > .ledger-row {
+    position: relative;
+    min-height: 2.125rem;
+    padding-block: 0.25rem;
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    :is([data-cell-edit-trigger], [data-row-edit]) {
+    position: static;
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    :is([data-cell-edit-trigger], [data-row-edit])::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    > [data-ledger-slot="actions"] {
+    align-self: center;
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    :is(a, button):not([data-cell-edit-trigger], [data-row-edit]) {
+    position: relative;
+    z-index: 1;
+  }
 }
 /* The column is narrow: an explanation shown only on hover floats over the row
    instead of holding width its value needs. */
@@ -137,15 +191,34 @@
 @container record (min-width: 47.5rem) {
   .record-page-columns {
     grid-template-columns: minmax(0, 1fr) 18.5rem;
-    gap: 0.875rem;
+    /* An empty notice row must not push the content down. */
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 0 0.875rem;
   }
   .record-page-main {
     grid-column: 1;
-    grid-row: 1;
+    grid-row: 2;
   }
   .record-page-side {
+    display: flex;
+    flex-direction: column;
     grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .record-page-notices {
+    grid-column: 1;
     grid-row: 1;
+    margin-bottom: 0.875rem;
+  }
+  /* Beside the content, the figures keep the top of the column. */
+  .record-page-figures {
+    order: -1;
+  }
+  .record-page-needs:not(:empty) + .record-page-figures {
+    border-top: 0;
+  }
+  .record-page-needs:not(:empty):has(+ .record-page-figures) {
+    border-top: 1px solid var(--hairline-soft);
   }
   .record-page-details-toggle {
     display: none;

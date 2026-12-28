@@ -471,7 +471,7 @@ it("keeps a sparse category short and offers what it hides from More", async () 
     .toBeVisible();
 });
 
-it("names a missing fact once in its row and once in Gaps", async () => {
+it("names a missing fact in its row and not again in Gaps", async () => {
   const sparse = sparseCategory();
   open({
     ...sparse,
@@ -507,7 +507,7 @@ it("names a missing fact once in its row and once in Gaps", async () => {
   expect(
     mark?.querySelector("[data-quality-label]")?.getBoundingClientRect().width,
   ).toBeLessThanOrEqual(1);
-  expect(screen.getByRole("link", { name: "Description" })).toBeVisible();
+  expect(document.querySelector("[data-side-gaps]")).toBeEmptyDOMElement();
 });
 
 it("holds places while reads run, then says what failed and retries it", async () => {
@@ -679,7 +679,9 @@ it("reviews a spending change in a guarded dialog", async () => {
 it("orders a phone: title, figures, four facts, All details, then content", async () => {
   await page.viewport(390, 844);
   open(fullCategory());
-  await screen.findByRole("table", { name: /Elbows/u });
+  // Tables read as two-line rows, with the table one tap away.
+  const elbows = await screen.findByRole("list", { name: /Elbows/u });
+  expect(screen.queryByRole("table", { name: /Elbows/u })).toBeNull();
   const top = (id: string) => section(id).getBoundingClientRect().top;
   const side = screen.getByRole("complementary", { name: "Record details" });
   const toggle = within(side).getByRole("button", { name: "All details" });
@@ -698,6 +700,12 @@ it("orders a phone: title, figures, four facts, All details, then content", asyn
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
     document.documentElement.clientWidth,
   );
+  const catalog = elbows.closest<HTMLElement>("[data-catalog-table]");
+  if (!catalog) throw new Error("Missing catalog table");
+  await userEvent.click(
+    within(catalog).getByRole("button", { name: "Show as table" }),
+  );
+  expect(screen.getByRole("table", { name: /Elbows/u })).toBeVisible();
 });
 
 it("draws one record on a page and in an inspector without sharing ids", async () => {
@@ -828,7 +836,7 @@ it("gives an uncounted relation a View all tab from its list count and switches 
   });
 });
 
-it("links Category's missing spending category gap to its Spending section, not to itself in Gaps", async () => {
+it("says a missing spending category once, in Spending", async () => {
   const sparse = sparseCategory();
   open({
     ...sparse,
@@ -858,25 +866,12 @@ it("links Category's missing spending category gap to its Spending section, not 
     },
   });
 
-  const spending = section("spending-classification");
-  const gapsBlock = document.querySelector("[data-side-gaps]");
-  expect(gapsBlock).not.toBeNull();
-
-  // The gap evidence row lives inside Spending, not on the Gaps list item.
-  const gapLink = within(gapsBlock as HTMLElement).getByRole("link", {
-    name: "Spending category",
-  });
-  const targetId = gapLink.getAttribute("href")?.replace(/^#/u, "");
-  expect(targetId).toBeTruthy();
-  const targetEl = targetId ? document.getElementById(targetId) : null;
-  expect(targetEl).not.toBeNull();
-  expect(spending.contains(targetEl)).toBe(true);
-  expect(gapsBlock!.contains(targetEl)).toBe(false);
-
-  await userEvent.click(gapLink);
-  await waitFor(() =>
-    expect(spending.contains(document.activeElement)).toBe(true),
-  );
+  expect(
+    section("spending-classification").querySelector(
+      '[data-quality-state="gap"]',
+    ),
+  ).toHaveTextContent("Spending category · Missing data");
+  expect(document.querySelector("[data-side-gaps]")).toBeEmptyDOMElement();
 });
 
 it("gates More Add actions on member permission and executes edit/create actions", async () => {
