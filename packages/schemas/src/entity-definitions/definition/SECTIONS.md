@@ -1,0 +1,170 @@
+# Declaring a record page
+
+`presentation.sections` lists what a record's page shows, in order. The generator gives every field, relation and report one owner and writes the result to `presentation.page`. Web, Swift, data-quality placement, link targets and the server's reads all use that result.
+
+- Schema: `sections-schema.ts`
+- Resolver: `apps/web/generator/entities/record-page.ts`
+- Resolved types: `packages/schemas/src/record-page.ts`
+- Planner: `apps/web/src/entity/entity-detail/plan/plan-detail-page.ts`
+
+## The rules
+
+1. **One owner.** On each surface, one section draws an output. The header is an owner too: title, emoji, chip, breadcrumb, date, state, kind, progress, `lines` and `aiSummary` are taken before any section.
+2. **Sharing a read is fine.** A custom section lists what it draws in `draws` and anything else it needs in `reads`.
+3. **A figure can be a digest.** It may repeat an output only if `jump` names the section that draws it.
+4. **You don't declare the rest.** Relations with no owner get a table where one can be derived. Details, Connected, Photos, Documents and Activity then show whatever is left. Declare a section only to name it, move it or give it a different body.
+
+## Section kinds
+
+| Kind       | Draws                                                                            | Use it for                                                                  |
+| ---------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `figures`  | 1 to 3 values                                                                    | The numbers that answer the page                                            |
+| `facts`    | `fields`, or `"stored-updates"` for every stored editable field nobody else owns | A named group of fields                                                     |
+| `relation` | One many relation, plus `contextFields` above it                                 | A table with its own columns, filter or sort                                |
+| `report`   | One `<entity>.<slot>` report                                                     | A server report with the standard body                                      |
+| `chart`    | Monthly spend over a connection view                                             | `relation:<key>` or a curated view                                          |
+| `timeline` | The timeline                                                                     | `events` or `lifecycles`                                                    |
+| `custom`   | Whatever `draws` lists                                                           | A component. The section id is its key in the entity plugin's `detailSlots` |
+
+Output keys are `field:`, `relation:`, `records:`, `chart:`, `report:` and `view:` plus a key, or `timeline`, `photos`, `documents`. Report slots are listed in `packages/schemas/src/entity-report-slots.ts`. Use `view:<id>` for data only one component reads.
+
+## Options every section has
+
+| Option      | Default                                           | Meaning                                                                                                             |
+| ----------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `weight`    | `reference` for figures and facts, else `content` | `answer`, `content` and `evidence` fill the main column in that order. `reference` is the side column               |
+| `fold`      | `folded` for evidence, else `open`                | Whether it starts folded                                                                                            |
+| `tab`       | none                                              | `"always"` keeps it off the overview                                                                                |
+| `surfaces`  | all                                               | Any of `page`, `inspector`, `native`                                                                                |
+| `rows`      | 6 rows, or 10 lines for a custom section          | An `answer` section's own limit. Other weights cannot set it. A custom `answer` or workflow has no limit by default |
+| `whenEmpty` | none                                              | The action that keeps the section in place at zero: a section action id or `create:<entity>`                        |
+
+Relation tables that can create a record or include descendants offer that from More when empty, so most need no `whenEmpty`. Fact groups with an editable field do the same with `edit`.
+
+`presentation.sameOutput` groups outputs that state one thing under two names. Drawing one owns them all.
+
+## Example: a plain record
+
+An invented `kite` with a maker, notes and flights.
+
+```ts
+sections: [
+  { kind: "facts", id: "build", title: "Build", fields: ["makerId", "span"] },
+  { kind: "facts", id: "about", title: "About", fields: "stored-updates" },
+],
+```
+
+`about` takes every stored editable field except the title, `makerId` and `span`. The flights table is derived. Computed fields land in Details.
+
+## Example: a tree with two different counts
+
+An invented `shelfGroup`. `kiteCountAll` covers the group and its subgroups; the table lists the group's own kites. Those are different facts, so both show.
+
+```ts
+sections: [
+  {
+    kind: "figures",
+    id: "totals",
+    title: "Totals",
+    figures: [
+      {
+        title: "Kites",
+        show: "field:kiteCountAll",
+        including: "subgroups",
+        jump: "kites",
+      },
+    ],
+  },
+  {
+    kind: "relation",
+    id: "subgroups",
+    title: "Subgroups",
+    relation: "subgroups",
+    weight: "answer",
+    filter: { descriptor: "parentId" },
+  },
+  {
+    kind: "relation",
+    id: "kites",
+    title: "Kites",
+    relation: "kites",
+    filter: { descriptor: "groupId" },
+  },
+],
+```
+
+`including` names the relation from the record to its own kind. The figure's label becomes "including subgroups". `field:kiteCountAll` and `relation:kites` are separate outputs, so nothing clashes.
+
+If the header breadcrumb draws the whole ancestry, group it with the parent field: `sameOutput: [["field:path", "field:parentId"]]`. Leave them apart when it draws only the parent.
+
+## Example: a workflow with one long-lived owner
+
+An invented `launch` that runs, asks questions and finishes.
+
+```ts
+sections: [
+  {
+    kind: "custom",
+    id: "launch-work",
+    title: "Launch",
+    weight: "answer",
+    workflow: true,
+    draws: ["report:launch.progress", "report:launch.findings"],
+    reads: ["field:status"],
+  },
+  {
+    kind: "custom",
+    id: "launch-trace",
+    title: "Trace",
+    weight: "evidence",
+    draws: ["report:launch.trace"],
+  },
+],
+```
+
+`workflow: true` places the section in every state and keeps it mounted, so drafts and selection survive the record finishing. The planner passes it `opening: "live"` or `"finished"`, which decides what its component puts first. Fix that value when the page opens. Questions, review stage and other facts stay separate inputs to the component, read from the record.
+
+## Drawing the plan
+
+```ts
+const plan = planDetailPage({ page, surface, loadOf, can, opening, reveal });
+```
+
+- `loadOf(output)` says how far each read has got. `undefined` is pending. Map every `field:` key to the record read, or it stays pending.
+- Only `empty`, or `ready` with a count of 0, can hide a section. An error keeps its place and lists the reads to retry.
+- `can(action)` answers for this member and this record.
+- `linkTargets` says where each section went. For `hidden`, plan again with `reveal` set to its id.
+
+Link with `recordSectionLink("vendor", id, "purchases")`. A section that entity doesn't have fails to compile.
+
+## Migrating an entity
+
+1. Replace `detail.sections` with `presentation.sections`. Delete `detail.summary`, `variantOverride`, `defaultLens`, `primarySection`, `summaryLayout` and `side`.
+2. Keep `detail.hero`, `lines`, `aiSummary`, `quickActions`, `quickFields`, `activityRelations` and `omitRelations`.
+3. Turn each old `slot` into a `report` or `custom` section, and list its real outputs in `draws`.
+4. Run `pnpm generate` and fix what it names.
+
+A migrated entity has an empty `detail.sections`, so switch its page to the planner in the same change.
+
+## Errors you will meet
+
+Each starts with `<entity>.presentation.sections:`.
+
+| Error                                             | What to do                                                                                               |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `section "a" and section "b" both draw …`         | Delete one, move it to `reads`, or make the figure a digest with `jump`                                  |
+| `the page header and section "a" both draw …`     | Drop the field from the section                                                                          |
+| `… (same output as …)`                            | A `sameOutput` group already has an owner                                                                |
+| `no section draws report:…`                       | Give it an owner, group it with its twin in `sameOutput`, or delete the report                           |
+| `quality rule … has no placement`                 | Set the rule's `placement` to the field or section showing its evidence                                  |
+| `quality rule … points at …`                      | The field or section is gone. Point at its new owner; `images` and `documents` follow whoever draws them |
+| `figure "…" jumps to "…", which is not a section` | Use an existing id. A derived table's id is in the generated page                                        |
+| `… uses a generic section's id`                   | Rename it. `details`, `connected`, `photos`, `documents` and `activity` are taken                        |
+| `… has no field left`                             | Other sections own every stored editable field. Delete the section                                       |
+| `… names field …, which is not a readable field`  | Check the key against the model                                                                          |
+
+The resolver checks declared outputs only. If a custom component quietly repeats a number, review has to catch it.
+
+## Removing the shim
+
+`sections-shim.ts` reads old declarations as new sections until every entity has moved. `rg SECTIONS-SHIM` finds each piece to delete.
