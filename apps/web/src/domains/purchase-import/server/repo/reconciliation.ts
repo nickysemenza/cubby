@@ -37,6 +37,7 @@ import {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
 import {
@@ -2737,7 +2738,7 @@ function acceptedFingerprint(state: Awaited<ReturnType<typeof acceptedState>>) {
         statedTotal: state.target.statedTotal?.toString() ?? null,
       },
       expenses: state.expenses.map((row) => ({
-        ...row,
+        ...expenseReceiptRow(row),
         cost: row.cost?.toString() ?? null,
       })),
     }),

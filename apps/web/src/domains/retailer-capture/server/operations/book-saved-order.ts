@@ -34,6 +34,7 @@ import { isUndoHold } from "~/domains/purchase-money/server/repo/purchase-itemiz
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -294,7 +295,7 @@ async function printsRecordedLines(
       title: expense.name,
       cost: expense.cost,
       lineKind: expense.lineKind,
-      quantity: expense.productQuantity,
+      quantity: expensePackCount(),
     })
     .from(expense)
     .where(
@@ -823,7 +824,8 @@ async function enrichLines(
       name: expense.name,
       cost: expense.cost,
       lineKind: expense.lineKind,
-      productQuantity: expense.productQuantity,
+      packCount: expensePackCount(),
+      measured: sql<boolean>`"Expense"."productQuantityUnit" IS NOT NULL`,
       productId: product.id,
       productShortcode: product.shortcode,
       productName: product.name,
@@ -907,7 +909,9 @@ async function enrichLines(
             hasCover: !!line.hasCover,
           }
         : null;
-    const price = unitPriceFor(line.cost, line.productQuantity, row.quantity);
+    const price = line.measured
+      ? null
+      : unitPriceFor(line.cost, line.packCount, row.quantity);
     let outcome: LineOutcome = "skipped";
     if (linked && !url) outcome = { ...linked, listing: "own" };
     else if (

@@ -29,6 +29,7 @@ import {
   parseExpenseCategoryResolution,
   resolveAggregateExpenseCategories,
 } from "~/domains/expense/server/repo/expense-category-resolution";
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import {
   accountPurchaserKey,
   liveHouseholdSpendingAccount,
@@ -204,7 +205,7 @@ async function bookingGraph(
 
 /** Retained booking fingerprints keep Expense cost on the dollar-number wire. */
 const dollarExpense = (row: typeof expense.$inferSelect) => ({
-  ...row,
+  ...expenseReceiptRow(row),
   cost: nullableMinorToMoney(row.cost),
 });
 const dollarJoinedExpense = <

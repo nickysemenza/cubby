@@ -4,6 +4,7 @@ import { and, eq, notExists, sql, isNull } from "drizzle-orm";
 
 import { recordParcelReceipt } from "~/domains/shipment/server/repo/parcel-receipt";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -117,7 +118,7 @@ async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
         .select({
           id: expense.id,
           productId: product.id,
-          quantity: expense.productQuantity,
+          quantity: expensePackCount(),
           // A product-only sibling or missing quantity leaves the available
           // count unknown, even if another sibling has a precise line.
           assigned: sql<number | null>`(

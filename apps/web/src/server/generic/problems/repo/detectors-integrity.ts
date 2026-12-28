@@ -70,7 +70,10 @@ import {
   type EntityLinkKind,
 } from "@cubby/schemas/entity-link-catalog";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
-import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import {
+  expenseEconomicRoleSchema,
+  productQuantityUnitSchema,
+} from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
@@ -109,6 +112,7 @@ import { getTableConfig, IndexedColumn, PgTable } from "drizzle-orm/pg-core";
 
 import { normalizeTitle } from "~/lib/recipe-normalization";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -911,6 +915,7 @@ type CancellationConservationRow = {
   expenseIds: string[];
   netCents: string | number;
   netQuantity: string | number;
+  mass: boolean;
 };
 
 /**
@@ -936,6 +941,7 @@ export async function findCancellationConservationViolations(
     expenseLineKindSchema.enum.tip,
     expenseLineKindSchema.enum.fee,
   ];
+  const massUnit = productQuantityUnitSchema.enum;
   const result = await getDb(db).execute<CancellationConservationRow>(sql`
     (
       WITH unlinked_offsets AS (
@@ -960,7 +966,7 @@ export async function findCancellationConservationViolations(
           pr.shortcode AS "productShortcode",
           array_agg(e.shortcode ORDER BY e.shortcode) AS product_expense_codes,
           sum(coalesce(e."costMinor", 0))::bigint AS product_cents,
-          sum(coalesce(e."productQuantity", 0))::double precision AS product_qty
+          coalesce(sum(${expensePackCount("e")}), 0)::double precision AS product_qty
         FROM "Expense" e
         JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
         WHERE ${notDeleted("e")}
@@ -975,7 +981,8 @@ export async function findCancellationConservationViolations(
         pl."productShortcode" AS "productId",
         pl.product_expense_codes || uo.offset_codes AS "expenseIds",
         pl.product_cents AS "netCents",
-        pl.product_qty AS "netQuantity"
+        pl.product_qty AS "netQuantity",
+        false AS mass
       FROM unlinked_offsets uo
       JOIN product_legs pl ON pl."purchaseId" = uo."purchaseId"
       JOIN "Purchase" p ON p.id = uo."purchaseId" AND ${notDeleted("p")}
@@ -990,7 +997,8 @@ export async function findCancellationConservationViolations(
         NULL::text AS "productId",
         coalesce(array_agg(e.shortcode ORDER BY e.shortcode) FILTER (WHERE e.id IS NOT NULL), ARRAY[]::text[]) AS "expenseIds",
         coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0)::bigint AS "netCents",
-        0::double precision AS "netQuantity"
+        0::double precision AS "netQuantity",
+        false AS mass
       FROM "Purchase" p
       LEFT JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
         AND ${sql.raw(actualExpenseSql("e"))}
@@ -1007,21 +1015,35 @@ export async function findCancellationConservationViolations(
     )
     UNION ALL
     (
-      SELECT
-        ${kinds.cancelled_product_nonzero_quantity}::text AS kind,
-        p.shortcode AS "purchaseId",
-        pr.shortcode AS "productId",
-        array_agg(e.shortcode ORDER BY e.shortcode) AS "expenseIds",
-        coalesce(sum(e."costMinor"), 0)::bigint AS "netCents",
-        coalesce(sum(CASE WHEN e."costMinor" > 0 THEN abs(e."productQuantity") WHEN e."costMinor" < 0 THEN -abs(e."productQuantity") ELSE e."productQuantity" END), 0)::double precision AS "netQuantity"
-      FROM "Purchase" p
-      JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
-      JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
-      WHERE ${notDeleted("p")}
-        AND p."lifecycleDisposition" = ${cancelledDisposition}
-      GROUP BY p.id, p.shortcode, pr.id, pr.shortcode
-      HAVING abs(coalesce(sum(CASE WHEN e."costMinor" > 0 THEN abs(e."productQuantity") WHEN e."costMinor" < 0 THEN -abs(e."productQuantity") ELSE e."productQuantity" END), 0)) > 1e-9
-      ORDER BY abs(coalesce(sum(CASE WHEN e."costMinor" > 0 THEN abs(e."productQuantity") WHEN e."costMinor" < 0 THEN -abs(e."productQuantity") ELSE e."productQuantity" END), 0)) DESC, p.shortcode
+      WITH normalized AS (
+        SELECT p.shortcode AS "purchaseId", pr.shortcode AS "productId",
+          e.shortcode, e."costMinor",
+          e."productQuantityUnit" IS NOT NULL AS mass,
+          e."productQuantity" * CASE e."productQuantityUnit"
+            WHEN ${massUnit.kilogram} THEN 1000
+            WHEN ${massUnit.pound} THEN 453.59237
+            WHEN ${massUnit.ounce} THEN 28.349523125
+            ELSE 1
+          END AS quantity
+        FROM "Purchase" p
+        JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+        JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
+        WHERE ${notDeleted("p")}
+          AND p."lifecycleDisposition" = ${cancelledDisposition}
+      ), balances AS (
+        SELECT "purchaseId", "productId", mass,
+          array_agg(shortcode ORDER BY shortcode) AS "expenseIds",
+          coalesce(sum("costMinor"), 0)::bigint AS "netCents",
+          coalesce(sum(CASE WHEN "costMinor" > 0 THEN abs(quantity)
+            WHEN "costMinor" < 0 THEN -abs(quantity) ELSE quantity END), 0)::double precision AS "netQuantity"
+        FROM normalized
+        GROUP BY "purchaseId", "productId", mass
+      )
+      SELECT ${kinds.cancelled_product_nonzero_quantity}::text AS kind,
+        "purchaseId", "productId", "expenseIds", "netCents", "netQuantity", mass
+      FROM balances
+      WHERE abs("netQuantity") > 1e-9
+      ORDER BY abs("netQuantity") DESC, "purchaseId", "productId", mass
       LIMIT ${ROW_CAP}
     )
   `);
@@ -1041,7 +1063,7 @@ export async function findCancellationConservationViolations(
         ? `Purchase ${purchaseId} has an unlinked negative cancellation offset leaving ${netCents}¢ on ${productId ?? "a product"} (${expenseIds.join(", ")}).`
         : row.kind === "cancelled_purchase_nonzero_net"
           ? `Cancelled Purchase ${purchaseId} has non-zero net vendor spend (${netCents}¢) with no settlement.`
-          : `Cancelled Purchase ${purchaseId} leaves non-zero net quantity (${netQuantity}) on ${productId ?? "a product"}.`;
+          : `Cancelled Purchase ${purchaseId} leaves non-zero net quantity (${netQuantity}${row.mass ? " g" : ""}) on ${productId ?? "a product"}.`;
     return problemDetectors.cancellationConservationViolations.item.parse({
       kind: row.kind,
       purchaseId,
