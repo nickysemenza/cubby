@@ -106,6 +106,24 @@ export async function loadRecordPartyHooks() {
   return { isMine, isMineSql, loadRecordParties, partyEntities };
 }
 
+/** Lazy loader for what Needs you asks a member, repair questions included. */
+export async function loadQuestionHooks() {
+  const [
+    { needsYouQuestionNow, openNeedsYouInScope },
+    { openRepairAsks, readRunAsks, repairQuestionView },
+  ] = await Promise.all([
+    import("~/domains/needs-you/server/repo/needs-you"),
+    import("~/domains/retailer-capture/server/repo/repair-ask"),
+  ]);
+  return {
+    needsYouQuestionNow,
+    openNeedsYouInScope,
+    openRepairAsks,
+    readRunAsks,
+    repairQuestionView,
+  };
+}
+
 /** Promote staged R2 uploads before a gallery write transaction opens. */
 export async function runWithStagedUploads<T>(
   db: Database,

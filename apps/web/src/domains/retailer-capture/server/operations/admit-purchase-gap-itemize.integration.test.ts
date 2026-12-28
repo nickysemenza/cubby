@@ -50,6 +50,7 @@ import { outer } from "~/server/db/helpers/related";
 import { vendorAccount } from "~/server/db/schema";
 import {
   auditLog,
+  deviceAlertDelivery,
   email,
   expense,
   financialAccount,
@@ -62,6 +63,11 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import {
+  admitDailyQuestions,
+  DAILY_QUESTIONS_KEY_PREFIX,
+} from "~/server/generic/push/repo/admission";
+import { givePhone } from "~/server/generic/push/repo/delivery.fixtures";
 
 import { signedInSince } from "../repo/browser-evidence";
 import { revokeMemberGrant } from "../repo/grants";
@@ -982,7 +988,25 @@ describe("a repair Run that Cubby starts by itself", () => {
         detailUrl: `${ORIGIN}/account/orders/SYN-1001`,
       };
       await q().insert(browserOrderLocator).values(saved);
+      await givePhone(
+        ctx.db,
+        { party: home.party, userId: ctx.actor.userId },
+        "a",
+      );
       expect(await save()).toMatchObject({ reason: "needs_choice" });
+      // Its member's phone hears of it once, in the next daily notice.
+      const told = () =>
+        q()
+          .select({ key: deviceAlertDelivery.creationKey })
+          .from(deviceAlertDelivery);
+      expect(await told()).toEqual([]);
+      expect(await admitDailyQuestions(ctx.db)).toBe(true);
+      expect(await admitDailyQuestions(ctx.db)).toBe(false);
+      await q()
+        .update(deviceAlertDelivery)
+        .set({ creationKey: `${DAILY_QUESTIONS_KEY_PREFIX}2026-01-01` });
+      expect(await admitDailyQuestions(ctx.db)).toBe(false);
+      expect(await told()).toHaveLength(1);
       const [asked] = await questions();
       const [part] = (asked && "parts" in asked && asked.parts) || [];
       expect(part).toMatchObject({ title: "Order SYN-1001" });

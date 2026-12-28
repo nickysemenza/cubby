@@ -635,6 +635,11 @@ page. A later Run updates the part it asks about again. The Run does not wait
 for the answer. A part closes by itself once the item has a Product, the page
 is saved, or the Purchase stops needing it.
 
+The owner's Apple devices with background alerts on are told. If the owner started the Run,
+that is once, two minutes after its first question. Everything else, and what was asked in the
+quiet hours, comes in one notice at the first daytime check. A question settled before then is
+left out. An MCP client reads the same questions from `cubby.needs_you.opened`.
+
 These four are every change a repair Run makes by itself. A member can make
 each of them for the Run too. The list is `PURCHASE_REPAIR_WRITES`. The Run's
 catalog, its client, the write gate and the Run's capabilities all read it.
