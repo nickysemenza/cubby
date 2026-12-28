@@ -28,6 +28,7 @@ import {
   type RunReportSlot,
 } from "~/domains/run/server/repo/report-run";
 import { runResultsBlocks } from "~/domains/run/server/repo/report-run-results";
+import { readRunCommands } from "~/domains/run/server/repo/run-commands";
 import {
   loadRunDetail,
   loadRunLog,
@@ -173,6 +174,13 @@ const runProgress = reportDependency(async (execution) => {
   const { code } = await execution.read(runBase);
   return getRunLiveProgress(execution.request.db, code);
 });
+const runCommands = reportDependency(async (execution) => {
+  const id = await execution.read(runId);
+  const { db, actor } = execution.request;
+  return (
+    (await readRunCommands(db, [id], actor)).get(id)?.availableCommands ?? []
+  );
+});
 const runSteps = reportDependency(async (execution) =>
   readRunSteps(execution.request.db, await execution.read(runId)),
 );
@@ -278,7 +286,7 @@ export const RUN_REPORTS = {
     const progress = await execution.read(runProgress);
     return {
       blocks: progress
-        ? liveProgressBlocks(code, progress)
+        ? liveProgressBlocks(code, progress, await execution.read(runCommands))
         : [{ kind: "note", text: "Run progress is unavailable." }],
     };
   }),

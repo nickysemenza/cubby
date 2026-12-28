@@ -10,6 +10,7 @@ import {
   countRunTargets,
   runTargetState,
 } from "@cubby/schemas/purchase-import";
+import type { RunCommand } from "@cubby/schemas/run-commands";
 import {
   hasImportRunReports,
   runStepDeclaration,
@@ -806,40 +807,32 @@ function progressAge(progress: RunLiveProgress): string | null {
 function workflowBlocks(
   runId: RunDetail["publicId"],
   progress: RunLiveProgress,
+  commands: readonly RunCommand[],
 ): ReportBlock[] {
   const workflow = progress.workflow;
   if (!workflow) return [];
   const state = workflow.instance
     ? phaseLabel(workflow.instance.state).toLowerCase()
     : "status unavailable";
-  const actions: ReportCommand[] =
+  const shown =
     progress.status === "running"
-      ? [
-          {
-            id: "cancel",
-            label: "Cancel run",
-            prominent: false,
-            confirm: "Cancel this Run? Work already saved stays saved.",
-            request: operationCommandRequest(runContract, "control", {
-              runId,
-              action: "cancel",
-            }),
-          },
-        ]
+      ? "cancel"
       : progress.status === "failed"
-        ? [
-            {
-              id: "retry",
-              label: "Retry run",
-              prominent: true,
-              confirm: null,
-              request: operationCommandRequest(runContract, "control", {
-                runId,
-                action: "retry",
-              }),
-            },
-          ]
-        : [];
+        ? "retry"
+        : null;
+  const actions = commands
+    .filter((command) => command.id === shown)
+    .map((command): ReportCommand => ({
+      id: command.id,
+      label: command.label,
+      prominent: command.tone !== "destructive",
+      confirm: command.confirm ? command.description : null,
+      request: operationCommandRequest(runContract, "command", {
+        runId,
+        command: command.id,
+        revision: command.revision,
+      }),
+    }));
   return [
     records(
       [
@@ -1156,6 +1149,7 @@ function progressRows(events: RunLiveProgress["progress"]): Row[] {
 export function liveProgressBlocks(
   runId: RunDetail["publicId"],
   progress: RunLiveProgress,
+  commands: readonly RunCommand[],
 ): ReportBlock[] {
   const active = progress.status === "running";
   const age = progressAge(progress);
@@ -1163,7 +1157,7 @@ export function liveProgressBlocks(
     ...workProgressBlocks(progress.workProgress),
     note(progressHeadline(progress), undefined, true),
     ...(age ? [note(age)] : []),
-    ...workflowBlocks(runId, progress),
+    ...workflowBlocks(runId, progress, commands),
     ...(progress.discovery
       ? [discoveryCountsBlock(progress.discovery, active)]
       : []),
