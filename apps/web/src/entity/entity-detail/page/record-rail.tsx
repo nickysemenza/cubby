@@ -5,7 +5,7 @@ import {
   isAuditableEntity,
 } from "@cubby/schemas/entity-manifest";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { z } from "zod";
@@ -43,6 +43,7 @@ import {
   useQualityAssessment,
 } from "../record-quality";
 import { RecordTraceStrip } from "../record-trace-strip";
+import { PageTargetLink } from "./page-target";
 
 // Machinery fact glyphs outside the eager core and entity sets.
 registerAttributeIcons({
@@ -66,25 +67,14 @@ const heading =
 
 /** "3 min ago by Alex": the record's latest change, linked to Activity. */
 function ChangedLink({ entry }: { entry: AuditEntry }) {
-  const navigate = useNavigate();
   const now = useDisplayNow();
   const who = writerOf(entry);
   return (
-    <a
-      href="#activity"
+    <PageTargetLink
+      target="activity"
       data-record-changed
       title={formatInstant(entry.createdAt, "timestampExact")}
       className="w-fit rounded-sm text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={(event) => {
-        event.preventDefault();
-        void navigate({
-          to: ".",
-          search: true,
-          hash: "activity",
-          resetScroll: false,
-          hashScrollIntoView: false,
-        });
-      }}
     >
       <time dateTime={new Date(entry.createdAt).toISOString()}>
         {now === undefined
@@ -92,7 +82,7 @@ function ChangedLink({ entry }: { entry: AuditEntry }) {
           : formatRelative(entry.createdAt, now)}
       </time>
       {who ? ` by ${who}` : null}
-    </a>
+    </PageTargetLink>
   );
 }
 

@@ -3,8 +3,9 @@ import {
   RETAINED_SECTION_ALIASES,
   type PageSurface,
   type ResolvedRecordPage,
+  sectionsOn,
 } from "@cubby/schemas/record-page";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   type RefObject,
   useCallback,
@@ -13,8 +14,11 @@ import {
   useState,
 } from "react";
 
+import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { landOn } from "~/ui/data-ink/table/indexed-sections";
+
+import type { GenericDetailEntity } from "../detail-record";
 
 /** A section's full view has its own fragment: `#tab:products`. */
 export const TAB_PREFIX = "tab:";
@@ -74,9 +78,12 @@ const drawn = (element: HTMLElement) => element.getClientRects().length > 0;
  * the tab or fold that holds its section, waits for it to be drawn, then
  * focuses it: on a cold load, on back and forward, and when the same link is
  * followed twice. An inspector keeps this to itself, because the fragment
- * belongs to the page behind it.
+ * belongs to the page behind it, and sends what it does not draw to the
+ * record's full page.
  */
 export function usePageLinks({
+  entity,
+  recordId,
   page,
   surface,
   extra,
@@ -85,6 +92,8 @@ export function usePageLinks({
   domId,
   anchorOf,
 }: {
+  entity: GenericDetailEntity;
+  recordId: string;
   page: Pick<ResolvedRecordPage, "sections">;
   surface: PageSurface;
   /** A view the page adds beside its resolved sections. */
@@ -98,6 +107,7 @@ export function usePageLinks({
 }) {
   const hydrated = useHydrated();
   const navigate = useNavigate();
+  const router = useRouter();
   const hash = useLocation({
     select: (location) => location.hash.replace(/^#/u, ""),
   });
@@ -131,6 +141,17 @@ export function usePageLinks({
           land: "id" in behind ? [target, domId(behind.id)] : [target],
         };
   };
+  /** Whether this surface can show the target; an inspector has no tabs. */
+  const holds = (target: string): boolean => {
+    if (owner) return true;
+    const visit = resolve(target)?.visit;
+    if (visit === undefined || visit.kind === "all" || visit.kind === "full")
+      return false;
+    if (visit.kind !== "section") return true;
+    return sectionsOn(page, surface).some(
+      (section) => section.id === visit.id && !section.tab,
+    );
+  };
   const follow = (target: string, focus: boolean) => {
     waiting.current?.();
     waiting.current = undefined;
@@ -143,9 +164,9 @@ export function usePageLinks({
     setVisit(link.visit);
     landing.current = focus && link.land.length > 0 ? link.land : null;
   };
-  const latest = useRef({ follow, hash, anchorOf });
+  const latest = useRef({ follow, holds, hash, anchorOf });
   useEffect(() => {
-    latest.current = { follow, hash, anchorOf };
+    latest.current = { follow, holds, hash, anchorOf };
   });
 
   // The fragment decides on arrival and on every change, back and forward too.
@@ -242,6 +263,13 @@ export function usePageLinks({
 
   const open = useCallback(
     (target: string, { focus = true, replace = false } = {}) => {
+      if (!latest.current.holds(target)) {
+        void navigate({
+          ...browserEntityDetailLink(entity, recordId),
+          hash: target,
+        });
+        return;
+      }
       if (!owner || latest.current.hash === target) {
         latest.current.follow(target, focus);
         return;
@@ -256,7 +284,18 @@ export function usePageLinks({
         hashScrollIntoView: false,
       });
     },
-    [navigate, owner],
+    [navigate, owner, entity, recordId],
   );
-  return { visit, open };
+  /** Where a link to the target leads when it is opened elsewhere. */
+  const hrefOf = useCallback(
+    (target: string) =>
+      owner
+        ? `#${target}`
+        : router.buildLocation({
+            ...browserEntityDetailLink(entity, recordId),
+            hash: target,
+          }).href,
+    [router, owner, entity, recordId],
+  );
+  return { visit, open, hrefOf };
 }

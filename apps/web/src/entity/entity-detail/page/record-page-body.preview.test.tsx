@@ -736,6 +736,54 @@ it("draws one record on a page and in an inspector without sharing ids", async (
   expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
 });
 
+it("sends an inspector's tab and Activity links to the record's full page", async () => {
+  answers["auditLog.list"] = () => ({
+    entries: [
+      {
+        entryKey: "change-1",
+        entityKind: "productCategory",
+        entityId: FULL,
+        canonicalEntityId: null,
+        entityName: "Synthetic fittings",
+        displayImage: null,
+        action: "update",
+        changes: {},
+        references: {},
+        userId: "synthetic-user",
+        channel: "system",
+        oauthClient: null,
+        device: null,
+        runId: null,
+        createdAt: new Date(),
+        user: null,
+        writeSource: null,
+      },
+    ],
+  });
+  open(fullCategory(), "inspector");
+  const at = () => {
+    const { pathname, hash } = harness.router.state.location;
+    return `${pathname}#${hash}`;
+  };
+  await screen.findByRole("table", { name: /Elbows/u });
+  await userEvent.click(screen.getByRole("button", { name: /^\d+ more$/u }));
+  await waitFor(() => expect(at()).toContain(`${FULL}#tab:catalog`));
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "How Cubby knows this" }),
+  );
+  const changed = await waitFor(() => {
+    const link = document.querySelector<HTMLAnchorElement>(
+      "[data-record-changed]",
+    );
+    if (!link) throw new Error("No latest change");
+    return link;
+  });
+  expect(changed.getAttribute("href")).toContain(`${FULL}#activity`);
+  await userEvent.click(changed);
+  await waitFor(() => expect(at()).toContain(`${FULL}#activity`));
+});
+
 it("offers retry on a failed figure and keeps stale data visible on refetch error", async () => {
   let failSpend = true;
   const spendRead = answers["entity.monthlyExpenseSpend"];

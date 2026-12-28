@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { PageTargetLink } from "~/entity/entity-detail/page/page-target";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
 import { useEntityMetadata } from "~/entity/metadata";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -258,13 +259,13 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
           Review these decisions
         </Button>
       ) : null}
-      <a
-        href="#tab:telemetry"
+      <PageTargetLink
+        target="tab:telemetry"
         className="inline-flex items-center gap-1 text-link hover:underline"
       >
         <StackIcon aria-hidden className="size-3" />
         Telemetry & passes
-      </a>
+      </PageTargetLink>
     </>
   );
 
