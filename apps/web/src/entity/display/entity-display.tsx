@@ -10,6 +10,7 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldAssignmentActions } from "@cubby/schemas/field-envelope-presentation";
 import { tagFilterEntity } from "@cubby/schemas/filter-options";
+import { summaryFactGroups } from "@cubby/schemas/summary-fact-groups";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { flexRender } from "@tanstack/react-table";
 import { type ReactNode } from "react";
@@ -398,20 +399,17 @@ export function entityPreviewFacts<TRecord extends object>(
   fullWidth?: boolean;
 }[] {
   const { preview } = entityMetadata(queryClient, entity).summary.detail;
-  const { detail, titleField } = entityMetadata(queryClient, entity).summary;
-  const sectionFields = detail.sections.flatMap((item) =>
-    item.kind === "fields" ? item.fields : [],
-  );
+  const summary = entityMetadata(queryClient, entity).summary;
+  const { detail, titleField } = summary;
+  const { figures, groups } = summaryFactGroups(summary);
   const whenField = detail.hero.when?.field;
   const keys = detail.preview.length
     ? detail.preview
     : [
         ...new Set([
-          ...detail.summary.flatMap((slot) =>
-            slot.kind === "fields" ? slot.fields : [],
-          ),
+          ...figures,
           ...(whenField ? [whenField] : []),
-          ...sectionFields,
+          ...groups.flat(),
         ]),
       ].filter(
         (key) =>

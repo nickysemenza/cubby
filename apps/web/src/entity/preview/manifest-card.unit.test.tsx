@@ -173,7 +173,7 @@ describe("Tight Ledger hover preview", () => {
     const cells = Array.from(grid!.children) as HTMLElement[];
 
     // Multi-value spending categories and incomplete project span full width;
-    // paired scalars (Cost+Date, Economic role+Line kind) pack without voids.
+    // paired scalars (Cost+Date, Line kind+Economic role) pack without voids.
     const labels = cells.map(
       (cell) => cell.querySelector(".eyebrow")?.textContent?.trim() ?? "",
     );
@@ -181,20 +181,20 @@ describe("Tight Ledger hover preview", () => {
       "Cost",
       "Date",
       "Spending category",
-      "Economic role",
-      "Line kind",
       "Project",
+      "Line kind",
+      "Economic role",
     ]);
 
     const categoryCell = cells[2]!;
-    const projectCell = cells[5]!;
+    const projectCell = cells[3]!;
     expect(categoryCell).toHaveAttribute("data-full-width", "true");
     expect(categoryCell.className).toContain("col-span-2");
     expect(projectCell).toHaveAttribute("data-full-width", "true");
     expect(projectCell.className).toContain("col-span-2");
     expect(cells[0]).not.toHaveAttribute("data-full-width");
     expect(cells[1]).not.toHaveAttribute("data-full-width");
-    expect(cells[3]).not.toHaveAttribute("data-full-width");
+    expect(cells[5]).not.toHaveAttribute("data-full-width");
     expect(cells[4]).not.toHaveAttribute("data-full-width");
 
     // Spending category pills render as 1-line leaf pills (no visible ancestors),
