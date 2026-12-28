@@ -80,6 +80,7 @@ export function usePageLinks({
   page,
   surface,
   extra,
+  allTarget,
   workspace,
   domId,
   anchorOf,
@@ -88,6 +89,8 @@ export function usePageLinks({
   surface: PageSurface;
   /** A view the page adds beside its resolved sections. */
   extra?: string;
+  /** Focus target when opening `#all` (e.g. the tabpanel), so focus never drops. */
+  allTarget?: string;
   workspace: RefObject<HTMLElement | null>;
   domId: (id: string) => string;
   /** What draws a quality check's own anchor. */
@@ -101,6 +104,7 @@ export function usePageLinks({
   const owner = surface === "page";
   const [visit, setVisit] = useState<PageVisit>({ kind: "overview" });
   const landing = useRef<readonly string[] | null>(null);
+  const waiting = useRef<(() => void) | undefined>(undefined);
   const held = useRef<(() => void) | undefined>(undefined);
   /** Whether the next fragment change moves focus; links do, tabs keep it. */
   const quiet = useRef(false);
@@ -108,7 +112,8 @@ export function usePageLinks({
   const resolve = (target: string): PageLink | null => {
     if (target === "" || target === "overview")
       return { visit: { kind: "overview" }, land: [] };
-    if (target === "all") return { visit: { kind: "all" }, land: [] };
+    if (target === "all")
+      return { visit: { kind: "all" }, land: allTarget ? [allTarget] : [] };
     if (MACHINERY_IDS.has(target))
       return { visit: { kind: "machinery" }, land: [domId(target)] };
     if (target.startsWith(TAB_PREFIX)) {
@@ -127,10 +132,12 @@ export function usePageLinks({
         };
   };
   const follow = (target: string, focus: boolean) => {
+    waiting.current?.();
+    waiting.current = undefined;
     const link = resolve(target);
     if (link === null) {
-      // Not a section: an element the page already draws keeps its place.
-      if (owner && document.getElementById(target)) landing.current = [target];
+      // Not a section: keep waiting for an element that may mount later.
+      if (owner && focus && target !== "") landing.current = [target];
       return;
     }
     setVisit(link.visit);
@@ -177,7 +184,8 @@ export function usePageLinks({
     return () => document.removeEventListener("click", again);
   }, [owner]);
 
-  // After every render: the target may only now have its tab, fold or place.
+  // After every render: the target may only now have its tab, fold or place,
+  // or it may mount asynchronously after a lazy chunk or query resolves.
   useEffect(() => {
     const root = workspace.current;
     if (landing.current === null || !root) return;
@@ -189,14 +197,48 @@ export function usePageLinks({
           (element): element is HTMLElement =>
             element !== null && root.contains(element) && drawn(element),
         );
+    const land = (element: HTMLElement) => {
+      landing.current = null;
+      waiting.current?.();
+      waiting.current = undefined;
+      held.current?.();
+      landOn(element);
+      held.current = holdInPlace(element, root, best);
+    };
     const target = best();
-    if (!target) return;
-    landing.current = null;
-    held.current?.();
-    landOn(target);
-    held.current = holdInPlace(target, root, best);
+    if (target) {
+      land(target);
+      return;
+    }
+    if (typeof MutationObserver === "undefined") return;
+    waiting.current?.();
+    const observer = new MutationObserver(() => {
+      const mounted = best();
+      if (mounted) land(mounted);
+    });
+    const timer = setTimeout(() => {
+      stop();
+      if (landing.current === wanted) landing.current = null;
+    }, 10_000);
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "id", "style", "class"],
+    });
+    waiting.current = stop;
   });
-  useEffect(() => () => held.current?.(), []);
+  useEffect(
+    () => () => {
+      waiting.current?.();
+      held.current?.();
+    },
+    [],
+  );
 
   const open = useCallback(
     (target: string, { focus = true, replace = false } = {}) => {

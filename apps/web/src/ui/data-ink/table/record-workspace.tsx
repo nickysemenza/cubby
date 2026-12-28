@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
@@ -240,6 +240,12 @@ export function RecordWorkspace({
   // keeps Needs you at the top of its single column.
   const showMachinery = machinery != null && (!fine || overviewShown);
   const railNeeds = tabs && needs != null && machinery != null;
+  const tabPrefix = useId();
+  const tabId = (id: string) => `${tabPrefix}-tab-${id}`;
+  const panelId = `${tabPrefix}-panel`;
+  const panelProps = tabs
+    ? { role: "tabpanel" as const, id: panelId, "aria-labelledby": tabId(tab) }
+    : {};
   return (
     <div
       ref={workspaceRef}
@@ -248,21 +254,11 @@ export function RecordWorkspace({
     >
       <SectionIndexRegistryContext.Provider value={registerSection}>
         {keys && !hosted ? (
-          <div className="record-sticky" data-stuck={titleGone || undefined}>
-            <div
-              aria-hidden={!titleGone}
-              // Out of the tab order until it shows.
-              inert={!titleGone}
-              className="record-sticky-line"
-            >
-              {compact != null ? (
-                <span className="record-sticky-identity">{compact}</span>
-              ) : null}
-              {current ? (
-                <span className="record-sticky-current">{current}</span>
-              ) : null}
-            </div>
-          </div>
+          <RecordStickyLine
+            titleGone={titleGone}
+            compact={compact}
+            current={current}
+          />
         ) : null}
         {title != null ? (
           <div ref={titleRef} className="record-title">
@@ -286,45 +282,49 @@ export function RecordWorkspace({
                 <DossierTabs
                   tabs={tabList}
                   active={tab}
+                  tabId={tabId}
+                  panelId={panelId}
                   onSelect={(id) => setTab(id)}
                 />
               </div>
             ) : null}
-            {figures != null && overviewShown ? (
-              <div className="record-figures">{figures}</div>
-            ) : null}
-            {needs != null && !railNeeds && overviewShown ? (
-              <div className="record-needs-slot">{needs}</div>
-            ) : null}
-            <SectionBands
-              sections={bands}
-              states={sectionStates}
-              shown={tabs ? shown : undefined}
-              soloId={
-                fine && tabs && tabbed.some((section) => section.id === tab)
-                  ? tab
-                  : undefined
-              }
-            />
-            {activity != null ? (
-              <section
-                id={ACTIVITY}
-                tabIndex={-1}
-                aria-label="Activity"
-                data-detail-section
-                data-section-title="Activity"
-                hidden={!activityShown}
-                className="record-band"
-              >
-                <header className="record-band-gutter">
-                  <h2 className="record-band-title">Activity</h2>
-                </header>
-                <div className="record-band-body">{activity}</div>
-              </section>
-            ) : null}
-            {footer != null ? (
-              <div className="record-footer">{footer}</div>
-            ) : null}
+            <div {...panelProps} className="contents">
+              {figures != null && overviewShown ? (
+                <div className="record-figures">{figures}</div>
+              ) : null}
+              {needs != null && !railNeeds && overviewShown ? (
+                <div className="record-needs-slot">{needs}</div>
+              ) : null}
+              <SectionBands
+                sections={bands}
+                states={sectionStates}
+                shown={tabs ? shown : undefined}
+                soloId={
+                  fine && tabs && tabbed.some((section) => section.id === tab)
+                    ? tab
+                    : undefined
+                }
+              />
+              {activity != null ? (
+                <section
+                  id={ACTIVITY}
+                  tabIndex={-1}
+                  aria-label="Activity"
+                  data-detail-section
+                  data-section-title="Activity"
+                  hidden={!activityShown}
+                  className="record-band"
+                >
+                  <header className="record-band-gutter">
+                    <h2 className="record-band-title">Activity</h2>
+                  </header>
+                  <div className="record-band-body">{activity}</div>
+                </section>
+              ) : null}
+              {footer != null ? (
+                <div className="record-footer">{footer}</div>
+              ) : null}
+            </div>
           </div>
           {showMachinery ? (
             <aside
@@ -346,6 +346,34 @@ export function RecordWorkspace({
           />
         ) : null}
       </SectionIndexRegistryContext.Provider>
+    </div>
+  );
+}
+
+function RecordStickyLine({
+  titleGone,
+  compact,
+  current,
+}: {
+  titleGone: boolean;
+  compact?: ReactNode;
+  current?: string;
+}) {
+  return (
+    <div className="record-sticky" data-stuck={titleGone || undefined}>
+      <div
+        aria-hidden={!titleGone}
+        // Out of the tab order until it shows.
+        inert={!titleGone}
+        className="record-sticky-line"
+      >
+        {compact != null ? (
+          <span className="record-sticky-identity">{compact}</span>
+        ) : null}
+        {current ? (
+          <span className="record-sticky-current">{current}</span>
+        ) : null}
+      </div>
     </div>
   );
 }

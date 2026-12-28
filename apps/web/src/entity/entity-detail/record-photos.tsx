@@ -46,12 +46,18 @@ export function recordPhotos<E extends GenericDetailEntity>(
   const { images } = detailFiles(entity, record);
   const cover = rowDisplayCover(record);
   const borrowed = rowDisplayImages(record);
+  const fallbacks = rowDisplayFallbacks(record);
   return {
     images,
     borrowed,
-    fallbacks: rowDisplayFallbacks(record),
+    fallbacks,
     cover,
-    count: images.length || borrowed.length || cover.count,
+    count:
+      images.length ||
+      borrowed.length ||
+      fallbacks.length ||
+      cover.count ||
+      (cover.image ? 1 : 0),
   };
 }
 
@@ -162,30 +168,41 @@ export function PhotoStrip<E extends GenericDetailEntity>({
   explainImageChain,
 }: PhotosInput<E> & { limit: number }) {
   const [index, setIndex] = useState<number | null>(null);
-  const { images, borrowed, cover } = recordPhotos(entity, record);
+  const { images, borrowed, fallbacks, cover } = recordPhotos(entity, record);
+  const toDisplayStripPhoto = (
+    image: (typeof borrowed)[number],
+  ): StripPhoto => ({
+    id: image.id,
+    filename: image.ownerLabel || image.caption || image.id,
+    url: selectImageRepresentationUrl(image, {
+      surface: "viewer",
+      entityKind: entity,
+    }),
+    metadata: {
+      representations: image.representations,
+      sourceClass: image.sourceClass,
+      ownerRef: image.ownerRef,
+      ownerLabel: image.ownerLabel,
+      viaRef: image.viaRef,
+      ruleId: image.ruleId ?? undefined,
+      observedAt: image.observedAt,
+      caption: image.caption,
+      captureDeviceLabel: image.captureDeviceLabel,
+      pinned: image.pinned,
+    },
+  });
+  const displayFallback =
+    borrowed.length > 0
+      ? borrowed
+      : fallbacks.length > 0
+        ? fallbacks
+        : cover.image
+          ? [cover.image]
+          : [];
   const photos: StripPhoto[] =
     images.length > 0
       ? images.map(({ id, filename, url }) => ({ id, filename, url }))
-      : borrowed.map((image) => ({
-          id: image.id,
-          filename: image.ownerLabel || image.caption || image.id,
-          url: selectImageRepresentationUrl(image, {
-            surface: "viewer",
-            entityKind: entity,
-          }),
-          metadata: {
-            representations: image.representations,
-            sourceClass: image.sourceClass,
-            ownerRef: image.ownerRef,
-            ownerLabel: image.ownerLabel,
-            viaRef: image.viaRef,
-            ruleId: image.ruleId ?? undefined,
-            observedAt: image.observedAt,
-            caption: image.caption,
-            captureDeviceLabel: image.captureDeviceLabel,
-            pinned: image.pinned,
-          },
-        }));
+      : displayFallback.map(toDisplayStripPhoto);
   return (
     <>
       <PhotoGrid

@@ -322,6 +322,79 @@ function buildDossierTabs(
   return tabs;
 }
 
+/** Sections whose loader reports its own state must stay mounted when folded. */
+function isSelfReportingSection(section: {
+  body: PlannedSection["body"];
+}): boolean {
+  return (
+    section.body.kind === "custom" ||
+    section.body.kind === "relation" ||
+    (section.body.kind === "report" &&
+      isPagedReportSlot(section.body.report as never))
+  );
+}
+
+/** Decide which main-column / tab-only / hidden-self-reporting sections mount. */
+function collectMainSections(
+  planMain: readonly PlannedSection[],
+  fullViews: Map<string, PlannedSection>,
+  hiddenSelfReporting: readonly PlannedSection[],
+  inMain: Set<string>,
+  view: string,
+): Array<{ section: PlannedSection; solo: boolean; hidden: boolean }> {
+  const hiddenIds = new Set(hiddenSelfReporting.map((section) => section.id));
+  const candidates = [
+    ...planMain,
+    ...[...fullViews.values()].filter((section) => !inMain.has(section.id)),
+    ...hiddenSelfReporting,
+  ];
+  const entries: Array<{
+    section: PlannedSection;
+    solo: boolean;
+    hidden: boolean;
+  }> = [];
+  for (const section of candidates) {
+    const isHiddenSelf = hiddenIds.has(section.id);
+    const full = !isHiddenSelf && (view === ALL || view === section.id);
+    const shown =
+      !isHiddenSelf && (full || (view === OVERVIEW && inMain.has(section.id)));
+    const keepWorkflow =
+      section.body.kind === "custom" && section.body.workflow;
+    if (!shown && !isHiddenSelf && !inMain.has(section.id) && !keepWorkflow)
+      continue;
+    entries.push({
+      section: full
+        ? (fullViews.get(section.id) ?? {
+            ...section,
+            rows: null,
+            viewAll: null,
+            folded: false,
+          })
+        : section,
+      solo: view === section.id,
+      hidden: !shown,
+    });
+  }
+  return entries;
+}
+
+/** Count recorded facts in a side section for the phone fact budget. */
+function countSectionRecordedFacts<E extends GenericDetailEntity>(
+  queryClient: ReturnType<typeof useQueryClient>,
+  entity: E,
+  record: DetailRecordOf<E>,
+  section: PlannedSection,
+): number {
+  if (section.body.kind === "custom") return 1;
+  if (section.body.kind !== "facts" && section.body.kind !== "details")
+    return 0;
+  const shown = section.body.fields;
+  return entityMetadata(queryClient, entity).fields.fields.filter(
+    (field) =>
+      shown.includes(field.key) && fieldRecorded(entity, record, field),
+  ).length;
+}
+
 function PageSheet<E extends GenericDetailEntity>({
   entity,
   record,
@@ -361,11 +434,14 @@ function PageSheet<E extends GenericDetailEntity>({
     const section = page.quality[check.check]?.[surface];
     return section ? { kind: "section", id: section } : null;
   };
+  const tabId = useCallback((tab: string) => domId(`tab-${tab}`), [domId]);
+  const panelId = domId("tabpanel");
   const similar = similarBand(queryClient, { entity, recordId: id });
   const { visit, open } = usePageLinks({
     page,
     surface,
     extra: similar ? SIMILAR : undefined,
+    allTarget: owner ? panelId : undefined,
     workspace: workspaceRef,
     domId,
     anchorOf,
@@ -485,14 +561,6 @@ function PageSheet<E extends GenericDetailEntity>({
       ),
     [page.sections, reportSectionLoad],
   );
-  const selfReporting = (section: {
-    body: PlannedSection["body"];
-    draws?: readonly string[];
-  }) =>
-    section.body.kind === "custom" ||
-    section.body.kind === "relation" ||
-    (section.body.kind === "report" &&
-      isPagedReportSlot(section.body.report as never));
   const draw = (
     section: PlannedSection,
     place: "main" | "side",
@@ -518,7 +586,7 @@ function PageSheet<E extends GenericDetailEntity>({
               open: folds[section.id] ?? false,
               onOpenChange: (next) =>
                 setFolds((previous) => ({ ...previous, [section.id]: next })),
-              keepMounted: selfReporting(section),
+              keepMounted: isSelfReportingSection(section),
             }
           : undefined
       }
@@ -546,53 +614,21 @@ function PageSheet<E extends GenericDetailEntity>({
     opening,
   );
   // A section with its own view is the same instance wherever it is drawn.
-  const mainSections = [
-    ...plan.main,
-    ...[...fullViews.values()].filter((section) => !inMain.has(section.id)),
-    ...hiddenSelfReporting,
-  ].flatMap((section) => {
-    const isHiddenSelf = hiddenSelfReporting.some((h) => h.id === section.id);
-    const full = !isHiddenSelf && (view === ALL || view === section.id);
-    const shown =
-      !isHiddenSelf && (full || (view === OVERVIEW && inMain.has(section.id)));
-    if (
-      !shown &&
-      !isHiddenSelf &&
-      !inMain.has(section.id) &&
-      !(section.body.kind === "custom" && section.body.workflow)
-    )
-      return [];
-    return [
-      draw(
-        full
-          ? (fullViews.get(section.id) ?? {
-              ...section,
-              rows: null,
-              viewAll: null,
-              folded: false,
-            })
-          : section,
-        "main",
-        { solo: view === section.id, hidden: !shown },
-      ),
-    ];
-  });
+  const mainSections = collectMainSections(
+    plan.main,
+    fullViews,
+    hiddenSelfReporting,
+    inMain,
+    view,
+  ).map(({ section, solo, hidden }) => draw(section, "main", { solo, hidden }));
   const drawnInMain = (section: PlannedSection) =>
     fullViews.has(section.id) && (view === ALL || view === section.id);
 
   const figures = plan.side.flatMap(({ id: key, title, body }) =>
     body.kind === "figures" ? [{ id: key, title, figures: body.figures }] : [],
   );
-  const recordedFacts = (section: PlannedSection) => {
-    if (section.body.kind === "custom") return 1;
-    if (section.body.kind !== "facts" && section.body.kind !== "details")
-      return 0;
-    const shown = section.body.fields;
-    return entityMetadata(queryClient, entity).fields.fields.filter(
-      (field) =>
-        shown.includes(field.key) && fieldRecorded(entity, record, field),
-    ).length;
-  };
+  const recordedFacts = (section: PlannedSection) =>
+    countSectionRecordedFacts(queryClient, entity, record, section);
   const besideMain = plan.side.filter(
     (section) => section.body.kind !== "figures" && !drawnInMain(section),
   );
@@ -714,6 +750,8 @@ function PageSheet<E extends GenericDetailEntity>({
                 <DossierTabs
                   tabs={tabs}
                   active={view}
+                  tabId={tabId}
+                  panelId={panelId}
                   onSelect={(tab, how) =>
                     open(fullViews.has(tab) ? `${TAB_PREFIX}${tab}` : tab, {
                       focus: false,
@@ -731,29 +769,41 @@ function PageSheet<E extends GenericDetailEntity>({
                 />
               </div>
             ) : null}
-            {summary && (view === OVERVIEW || view === ALL) ? (
-              <div className="record-page-summary">
-                <RecordAiSummary
-                  text={summary.text}
-                  attribution={
-                    summary.writtenAt
-                      ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
-                      : "Summary by Cubby"
+            <div
+              {...(owner
+                ? {
+                    role: "tabpanel" as const,
+                    id: panelId,
+                    "aria-labelledby": tabId(view),
+                    tabIndex: -1,
                   }
-                />
-              </div>
-            ) : null}
-            {mainSections}
-            {similar && (view === SIMILAR || view === ALL) ? (
-              <SectionFrame id={domId(SIMILAR)} title={similar.title}>
-                {similar.content}
-              </SectionFrame>
-            ) : null}
-            {isDebugEnabled ? (
-              <SectionFrame title="Raw details">
-                <JsonRenderer input={record} pretty />
-              </SectionFrame>
-            ) : null}
+                : {})}
+              className="min-w-0 outline-none"
+            >
+              {summary && (view === OVERVIEW || view === ALL) ? (
+                <div className="record-page-summary">
+                  <RecordAiSummary
+                    text={summary.text}
+                    attribution={
+                      summary.writtenAt
+                        ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                        : "Summary by Cubby"
+                    }
+                  />
+                </div>
+              ) : null}
+              {mainSections}
+              {similar && (view === SIMILAR || view === ALL) ? (
+                <SectionFrame id={domId(SIMILAR)} title={similar.title}>
+                  {similar.content}
+                </SectionFrame>
+              ) : null}
+              {isDebugEnabled ? (
+                <SectionFrame title="Raw details">
+                  <JsonRenderer input={record} pretty />
+                </SectionFrame>
+              ) : null}
+            </div>
           </div>
         </div>
         {owner ? (

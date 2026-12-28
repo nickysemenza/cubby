@@ -10,6 +10,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { finalizeCatalogTableSection } from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
+import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
@@ -386,12 +387,12 @@ const section = (id: string) => {
   return element;
 };
 const tab = (name: RegExp) =>
-  within(screen.getByRole("navigation", { name: "Record sections" })).getByRole(
-    "button",
+  within(screen.getByRole("tablist", { name: "Record sections" })).getByRole(
+    "tab",
     { name },
   );
 const selected = () =>
-  document.querySelector('[data-dossier-tab][aria-pressed="true"]')
+  document.querySelector('[data-dossier-tab][aria-selected="true"]')
     ?.textContent;
 const visible = (id: string) =>
   (document.getElementById(id)?.getClientRects().length ?? 0) > 0;
@@ -740,22 +741,22 @@ it("gives an uncounted relation a View all tab from its list count and switches 
     testShortcode("productCategory", `many-child-${index}`),
   );
   // Simulate an overridden relation that countedDetailRelations skips.
-  const metaKey = ["entity-metadata", "productCategory"] as const;
+  const metaKey = entityMetadataQueryOptions("productCategory").queryKey;
   const originalMeta =
-    harness.queryClient.getQueryData<Record<string, unknown>>(metaKey);
-  if (
-    originalMeta &&
-    typeof originalMeta.summary === "object" &&
-    originalMeta.summary
-  ) {
-    const summary = originalMeta.summary as { detail: Record<string, unknown> };
+    harness.queryClient.getQueryData<
+      import("~/entity/metadata").EntityMetadataBundle
+    >(metaKey);
+  if (originalMeta) {
     harness.queryClient.setQueryData(metaKey, {
       ...originalMeta,
-      summary: {
-        ...summary,
-        detail: {
-          ...summary.detail,
-          relationFilterOverrides: { children: { descriptor: "parentId" } },
+      primary: {
+        ...originalMeta.primary,
+        summary: {
+          ...originalMeta.primary.summary,
+          detail: {
+            ...originalMeta.primary.summary.detail,
+            relationFilterOverrides: { children: { descriptor: "parentId" } },
+          },
         },
       },
     });
@@ -896,6 +897,217 @@ it("gates More Add actions on member permission and executes edit/create actions
   });
   await userEvent.click(addStock);
   expect(onEdit).toHaveBeenCalledTimes(1);
+});
+
+it("implements ARIA tabs with roving tabindex and keeps focus when choosing All from More", async () => {
+  open(fullCategory());
+  await screen.findByRole("table", { name: /Elbows/u });
+
+  const tablist = screen.getByRole("tablist", { name: "Record sections" });
+  const tabs = within(tablist).getAllByRole("tab");
+  const overviewTab = tab(/^Overview/u);
+  const productsTab = tab(/^Products/u);
+  expect(overviewTab).toHaveAttribute("aria-selected", "true");
+  expect(overviewTab).toHaveAttribute("tabindex", "0");
+  expect(productsTab).toHaveAttribute("aria-selected", "false");
+  expect(productsTab).toHaveAttribute("tabindex", "-1");
+  expect(tabs.filter((t) => t.getAttribute("tabindex") === "0")).toHaveLength(
+    1,
+  );
+
+  const panelId = overviewTab.getAttribute("aria-controls");
+  expect(panelId).toBeTruthy();
+  const panel = screen.getByRole("tabpanel");
+  expect(panel.id).toBe(panelId);
+  expect(panel).toHaveAttribute("aria-labelledby", overviewTab.id);
+
+  await userEvent.click(screen.getByRole("button", { name: "More" }));
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "All sections" }),
+  );
+  await waitFor(() => expect(selected()).toBe("All sections"));
+  // Focus must not drop to document.body after choosing All sections from More.
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(
+    document.activeElement === panel ||
+      panel.contains(document.activeElement) ||
+      tablist.contains(document.activeElement),
+  ).toBe(true);
+});
+
+it("observes and focuses a fragment target that mounts asynchronously later", async () => {
+  let resolveChildren: ((value: unknown) => void) | undefined;
+  const listRead = answers["entity.list"];
+  answers["entity.list"] = (input) =>
+    new Promise((resolve) => {
+      resolveChildren = () => resolve(listRead?.(input));
+    });
+  await harness.router.navigate({ to: ".", hash: "late-target" });
+  open(fullCategory());
+
+  // Mount the delayed target inside the workspace after initial render.
+  const late = document.createElement("div");
+  late.id = "late-target";
+  late.tabIndex = -1;
+  late.textContent = "Delayed target";
+  document.querySelector("[data-record-workspace]")?.append(late);
+
+  await waitFor(() => expect(document.activeElement).toBe(late));
+  resolveChildren?.(undefined);
+});
+
+it("does not trigger Enter on a previously selected row that is now hidden", async () => {
+  open(fullCategory());
+  const firstLink = await within(section("subcategories")).findByRole("link", {
+    name: "Synthetic branch 1",
+  });
+  const clicked = vi.fn((event: Event) => event.preventDefault());
+  firstLink.addEventListener("click", clicked);
+
+  // Move row cursor to the first subcategory row.
+  await userEvent.keyboard("j");
+  await waitFor(() =>
+    expect(document.querySelector("[data-row-cursor]")).not.toBeNull(),
+  );
+
+  // Switch to the Photos tab so subcategories is now hidden.
+  await userEvent.click(tab(/^Photos/u));
+  await waitFor(() => expect(visible("subcategories")).toBe(false));
+  // Move focus off the tab button onto the tabpanel, then press Enter.
+  screen.getByRole("tabpanel").focus();
+  await userEvent.keyboard("{Enter}");
+  expect(clicked).not.toHaveBeenCalled();
+});
+
+it("keeps fallback-only images visible and supports viewer order, keyboard and touch", async () => {
+  const fallbackOnly = mock(categoryDetail, {
+    seed: 9,
+    overrides: {
+      id: SPARSE,
+      name: "Fallback category",
+      description: null,
+      aliases: [],
+      parentId: null,
+      sortOrder: 0,
+      groupOnly: false,
+      spendingCategoryMode: "inherit",
+      spendingCategoryName: null,
+      spendingCategoryEmoji: null,
+      spendingCategoryMapping: {
+        state: "unmapped",
+        category: null,
+        source: null,
+        path: "Fallback category",
+      },
+      displayCover: { image: null, count: 0, coverMode: "auto" },
+      displayFallbacks: [photo(0), photo(1), photo(2)],
+      attachments: [],
+      fields: {
+        displayImages: computed([]),
+        emoji: unset(),
+        feature: unset(),
+        commodity: unset(),
+        stockTracked: unset(),
+        spendingCategoryId: computed(null),
+        parentName: computed(null),
+        productCount: computed(0),
+        dataQuality: computed(null),
+      },
+    },
+  });
+  open(fallbackOnly);
+  const photosSection = await waitFor(() => section("photos"));
+  const thumbs = within(photosSection).getAllByRole("button", {
+    name: /^View Copper elbow/u,
+  });
+  expect(thumbs).toHaveLength(3);
+
+  // Open the first thumbnail: viewer preserves order (1 of 3) and steps via keyboard and touch.
+  await userEvent.click(thumbs[0]!);
+  await screen.findByText(/1 of 3/u);
+  await userEvent.keyboard("{ArrowRight}");
+  await screen.findByText(/2 of 3/u);
+  await userEvent.keyboard("{ArrowLeft}");
+  await screen.findByText(/1 of 3/u);
+  await userEvent.keyboard("{ArrowRight}");
+  await screen.findByText(/2 of 3/u);
+
+  const stage = document.querySelector<HTMLElement>(
+    "[data-photo-viewer-stage]",
+  )!;
+  expect(stage).not.toBeNull();
+  const makeTouch = (clientX: number, clientY: number) =>
+    new Touch({ identifier: 1, target: stage, clientX, clientY });
+  stage.dispatchEvent(
+    new TouchEvent("touchstart", {
+      bubbles: true,
+      touches: [makeTouch(240, 120)],
+    }),
+  );
+  stage.dispatchEvent(
+    new TouchEvent("touchend", {
+      bubbles: true,
+      changedTouches: [makeTouch(120, 120)],
+    }),
+  );
+  await screen.findByText(/3 of 3/u);
+});
+
+it("keeps a tab-only workflow section mounted when leaving its tab so edits survive", async () => {
+  // Mark Category's `spending-classification` section as tab-only + workflow: true for this test.
+  const metaKey = entityMetadataQueryOptions("productCategory").queryKey;
+  const originalMeta =
+    harness.queryClient.getQueryData<
+      import("~/entity/metadata").EntityMetadataBundle
+    >(metaKey);
+  if (originalMeta) {
+    harness.queryClient.setQueryData(metaKey, {
+      ...originalMeta,
+      primary: {
+        ...originalMeta.primary,
+        summary: {
+          ...originalMeta.primary.summary,
+          page: {
+            ...originalMeta.primary.summary.page,
+            sections: originalMeta.primary.summary.page.sections.map((sec) =>
+              sec.id === "spending-classification" && sec.body.kind === "custom"
+                ? {
+                    ...sec,
+                    tab: true,
+                    body: { ...sec.body, workflow: true },
+                  }
+                : sec,
+            ),
+          },
+        },
+      },
+    });
+  }
+
+  open(sparseCategory());
+  const spendingTab = await waitFor(() => tab(/^Spending/u));
+  await userEvent.click(spendingTab);
+  await waitFor(() => expect(visible("spending-classification")).toBe(true));
+
+  // Attach a DOM marker (equivalent to preserved React state/draft) on the mounted subtree.
+  const spendingEl = section("spending-classification");
+  const inner = spendingEl.querySelector<HTMLElement>(
+    '[data-slot="section-frame-body"]',
+  )!;
+  inner.dataset.draftMarker = "kept";
+
+  // Leave the tab for Overview and come back: the workflow section stayed mounted.
+  await userEvent.click(tab(/^Overview/u));
+  await waitFor(() => expect(visible("spending-classification")).toBe(false));
+  expect(document.getElementById("spending-classification")).toBe(spendingEl);
+
+  await userEvent.click(tab(/^Spending/u));
+  await waitFor(() => expect(visible("spending-classification")).toBe(true));
+  expect(
+    section("spending-classification").querySelector<HTMLElement>(
+      '[data-slot="section-frame-body"]',
+    )?.dataset.draftMarker,
+  ).toBe("kept");
 });
 
 /** Commands answer once the page is hydrated. */
