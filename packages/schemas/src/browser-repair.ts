@@ -18,6 +18,7 @@ import {
   shortcodeSchema,
   vendorAccountShortcode,
   vendorShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 
 /**
@@ -550,9 +551,7 @@ export const browserRepairProposalPayload = z.object({
     .optional(),
   actions: z.array(browserRepairAction).max(25),
   /** SHA-256 digests of the photos those actions used. */
-  stagedMediaDigests: z
-    .record(imageShortcode, z.string().regex(/^[a-f0-9]{64}$/u))
-    .optional(),
+  stagedMediaDigests: z.record(imageShortcode, sha256HexSchema).optional(),
 });
 export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
@@ -573,10 +572,7 @@ export const browserRepairUndoRecord = z.object({
   /** Timestamp of created Product right after creation, so Undo only deletes untouched Products. */
   createdProductUpdatedAt: z.string().optional(),
   attachedImageShortcode: z.string().optional(),
-  attachmentRevision: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
+  attachmentRevision: sha256HexSchema.optional(),
   purchaseShortcode: z.string().optional(),
   vendorId: z.string().optional(),
   orderKey: z.string().optional(),

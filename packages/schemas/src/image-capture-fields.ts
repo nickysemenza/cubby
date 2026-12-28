@@ -1,4 +1,4 @@
-import { runShortcode } from "./identifier-fields";
+import { runShortcode, sha256HexSchema } from "./identifier-fields";
 import { z } from "zod";
 
 /**
@@ -60,7 +60,7 @@ export const imageSourceEvidence = z.object({
   runId: runShortcode,
   confidence: z.literal("high"),
   probability: z.number().finite().min(0).max(1),
-  evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  evidenceFingerprint: sha256HexSchema,
   value: z.enum(["own", "catalog", "screenshot"]),
 });
 export type ImageSourceEvidence = z.infer<typeof imageSourceEvidence>;

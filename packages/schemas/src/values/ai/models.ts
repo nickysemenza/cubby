@@ -14,7 +14,7 @@ import { recordKeys } from "../record";
  * upgrade changes this file. `cubby/no-model-id-literal` enforces it.
  */
 
-const chatTierSchema = z.enum(["fast", "standard", "quality"]);
+export const chatTierSchema = z.enum(["fast", "standard", "quality"]);
 export type ChatTier = z.infer<typeof chatTierSchema>;
 
 interface ChatProviderDeclaration {

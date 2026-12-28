@@ -3,7 +3,7 @@ import {
   productIdentityProofTier,
   productIdentityProvenBasis,
 } from "./external-id";
-import { entityIdSchema } from "./identifier-fields";
+import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import type { RunTargetState } from "./activity-fields";
 import {
   DISTINCT_FROM_QUOTE_MAX,
@@ -547,7 +547,7 @@ export function withStoredQuotes(candidate: unknown) {
 
 /** Accepted ordered-item identity remains independent of later catalog or ledger edits. */
 export const acceptedSourceOrder = z.object({
-  checksum: z.string().regex(/^[a-f0-9]{64}$/),
+  checksum: sha256HexSchema,
   extraction: importExtractionOutcome,
 });
 export type AcceptedSourceOrder = z.infer<typeof acceptedSourceOrder>;
@@ -601,10 +601,7 @@ const sourceReconciliationLineBinding = z.object({
   /** Known accepted originals only; the host freezes the original preparation. */
   newProduct: newProductResolution
     .extend({
-      preparedFingerprint: z
-        .string()
-        .regex(/^[a-f0-9]{64}$/)
-        .optional(),
+      preparedFingerprint: sha256HexSchema.optional(),
     })
     .optional(),
 });
@@ -647,7 +644,7 @@ export type PrepareSourceOrderReconciliationInput = z.infer<
   typeof prepareSourceOrderReconciliationInput
 >;
 export const sourceOrderReconciliationReview = z.object({
-  reviewedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  reviewedFingerprint: sha256HexSchema,
   resolution: sourceOrderReconciliationResolution,
   source: importSourceIdentity,
   orderKey: z.string(),
@@ -741,18 +738,15 @@ export const proposedImportFix = z.object({
   purchaseId: entityIdSchema("purchase"),
   source: importSourceIdentity,
   orderKey: z.string(),
-  acceptedChecksum: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .nullable(),
+  acceptedChecksum: sha256HexSchema.nullable(),
   proposedExtraction: importExtractionOutcome,
-  reviewedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  reviewedFingerprint: sha256HexSchema,
   retainedPreparation:
     commitAcceptedSourceOrderReconciliationInput.shape.reviewedPreparation
       .unwrap()
       .extend({
         sourceOrderId: z.uuid(),
-        evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        evidenceFingerprint: sha256HexSchema,
       })
       .optional(),
   otherPreparations: z
@@ -944,7 +938,7 @@ const preparedImportOrderInput = z
       kind: importSourceKind.exclude(["browser_order"]),
     }),
     via: mailAdmissionPath.optional(),
-    evidenceChecksum: z.string().regex(/^[a-f0-9]{64}$/),
+    evidenceChecksum: sha256HexSchema,
     extractionRevision: z.string().trim().min(1).max(200),
     extraction: importExtractionOutcome
       .refine(
@@ -1069,8 +1063,8 @@ export const preparePurchaseImportOut = z.object({
       itemOperationId: importItemOperationId,
       source: importSourceIdentity,
       orderId: z.string().nullable(),
-      targetFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-      evidenceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+      targetFingerprint: sha256HexSchema,
+      evidenceFingerprint: sha256HexSchema,
       vendorCandidates: z.array(preparedVendorCandidate).max(20).default([]),
       lines: z.array(
         z.object({

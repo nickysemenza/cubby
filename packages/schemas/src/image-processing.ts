@@ -1,3 +1,4 @@
+import { entityAttachmentRoleValues } from "./entity-attachment";
 import { computedFieldEnvelope } from "./field-envelope";
 import { imageRepresentations } from "./image-summary";
 import {
@@ -567,7 +568,7 @@ import { imageAnalysisSummarySchema } from "./image-identification";
 import { imageSuggestionSnapshotSchema } from "./image-suggestion-snapshot";
 export const imageProcessingIssue = z.enum(["failed", "review_needed"]);
 export const imageAssociationEntity = imageAssociationStorage.keyof();
-export const imageAssociationRole = z.enum(["attachment", "cover", "logo"]);
+export const imageAssociationRole = z.enum(entityAttachmentRoleValues);
 export const imageAssociationSchema = z.object({
   entityKind: imageAssociationEntity,
   entityId: z.string().min(1),

@@ -1,4 +1,4 @@
-import { entityIdSchema } from "./identifier-fields";
+import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import { aiProvenance, capturedFieldInput } from "./ai-evaluation";
 import { z } from "zod";
 import { suggestionChildHandle } from "./suggestion-reference";
@@ -8,7 +8,7 @@ import {
   mailboxClassificationStage,
 } from "./mailbox-research.js";
 
-const originalDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const originalDigest = sha256HexSchema;
 const originalBinding = z.object({
   provider: z.literal("gmail"),
   ledgerPartyId,

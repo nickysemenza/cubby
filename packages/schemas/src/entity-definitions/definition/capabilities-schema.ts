@@ -5,6 +5,11 @@ import {
   dataQualityFacetName,
 } from "../../data-quality-facets";
 import { fieldPolicyValue } from "../../field-policy-fields";
+import {
+  borrowedImageDisplaySourceClassValues,
+  imageDisplayOrderingSchema,
+  imageStorageSchema,
+} from "../../image-summary";
 import { photoCategoryKeys } from "../../photo-categories";
 import {
   exceptionPoliciesList as exceptionPolicies,
@@ -47,22 +52,16 @@ export const buildCapabilitiesSchemas = (
    * display fallbacks and import routes are separate facts: a displayed image
    * must never become an implicit attachment or identity assertion.
    */
-  const imageStorageMetadataSchema = z.union(
-    [z.literal(false), z.enum(["gallery", "cover", "logo"])],
-    { error: 'must be false, "gallery", "cover" or "logo"' },
-  );
+  const imageStorageMetadataSchema = imageStorageSchema;
   const imageRelationPathSchema = z.array(nonEmptyString()).min(1);
-  const imageDisplaySourceClassSchema = z.enum([
-    "subject-evidence",
-    "catalog-reference",
-    "context",
-    "brand-mark",
-  ]);
+  const imageDisplaySourceClassSchema = z.enum(
+    borrowedImageDisplaySourceClassValues,
+  );
   const imageDisplaySourceMetadataSchema = z.strictObject({
     ruleId: nonEmptyString().optional(),
     relationPath: imageRelationPathSchema,
     sourceClass: imageDisplaySourceClassSchema,
-    ordering: z.enum(["declared", "newest", "oldest"]).default("declared"),
+    ordering: imageDisplayOrderingSchema.default("declared"),
     orderByField: nonEmptyString().optional(),
     galleryEligible: z.boolean().optional(),
   });
@@ -70,7 +69,7 @@ export const buildCapabilitiesSchemas = (
     // An empty path is the record's own gallery images (no relation hop).
     relationPath: z.array(nonEmptyString()),
     priority: z.number().int().nonnegative(),
-    ordering: z.enum(["declared", "newest", "oldest"]),
+    ordering: imageDisplayOrderingSchema,
   });
   const imageIngressBindingValueSchema = z.union([
     z.string(),

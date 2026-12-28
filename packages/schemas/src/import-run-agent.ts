@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
-import { runEntityId } from "./identifier-fields";
+import { runEntityId, sha256HexSchema } from "./identifier-fields";
 import { runPurpose } from "./run-fields";
 
 /** Purposes coordinated by the durable import-run agent. */
@@ -162,10 +162,10 @@ export function scriptOperationScope(operationId: string) {
   const [, invocation, claim, deadline] = z
     .tuple([
       z.literal("script"),
-      z.string().regex(/^[a-f0-9]{64}$/u),
+      sha256HexSchema,
       z.uuid(),
       z.coerce.number().int().positive(),
-      z.string().regex(/^[a-f0-9]{64}$/u),
+      sha256HexSchema,
     ])
     .parse(operationId.split(":"));
   return { invocation, claim, deadline };

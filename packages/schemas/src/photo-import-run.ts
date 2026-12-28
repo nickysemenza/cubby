@@ -39,6 +39,7 @@ import {
   expenseShortcode,
   purchaseShortcode,
   vendorShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 import { optionalAiUnavailableSchema } from "./ai";
 import { decisionStep } from "./decision-step";
@@ -1086,7 +1087,7 @@ const photoImportFinalizeImage = z
   .object({
     imageId: imageShortcode,
     position: z.int().nonnegative(),
-    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    sha256: sha256HexSchema,
     width: z.int().positive(),
     height: z.int().positive(),
     /**

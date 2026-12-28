@@ -122,10 +122,10 @@ test("split browser, server, and tooling tsconfigs cover every apps/web source f
     `Server-only packages leaked into tsconfig.browser.json:\n${leakedBrowserPackages.slice(0, 10).join("\n")}`,
   );
 
-  // 3. Server program must not reach browser UI, routeTree.gen.ts, router.tsx, routes, UI registry, generator, or browser/build-only packages.
+  // 3. Server program must not reach browser UI, React TSX files, routeTree.gen.ts, router.tsx, routes, UI registry, generator, or browser/build-only packages.
   const leakedServerFiles = [...serverRel]
     .filter((file) =>
-      /^(?:src\/(?:routes\/|routeTree\.gen\.ts$|router\.tsx$|domains\/registry\.tsx$|ui\/|domains\/[^/]+\/ui\/)|generator\/)/u.test(
+      /^(?:src\/(?:routes\/|routeTree\.gen\.ts$|router\.tsx$|domains\/registry\.tsx$|ui\/|domains\/[^/]+\/ui\/|.*\.tsx$)|generator\/)/u.test(
         file,
       ),
     )

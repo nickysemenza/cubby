@@ -8,7 +8,7 @@ import {
 } from "./ai-evaluation";
 import type { MailReclassificationCheckpoint } from "./email-actions.js";
 import { z } from "zod";
-import { entityIdSchema } from "./identifier-fields";
+import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import {
   ATTENTION_RUN_PURPOSES,
   RUN_KINDS,
@@ -225,7 +225,7 @@ export const mailResearchRunInput = z.object({
     .array(
       z.object({
         orderMailId: z.uuid(),
-        checksum: z.string().regex(/^[a-f0-9]{64}$/),
+        checksum: sha256HexSchema,
       }),
     )
     .min(1)
@@ -235,10 +235,7 @@ export const mailResearchRunInput = z.object({
    * retained bytes) this Run attempts. The revision fence reads it from every
    * frozen roster, independently of the replay `clientKey` a release clears.
    */
-  evidenceRevision: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
+  evidenceRevision: sha256HexSchema.optional(),
   receiptRepair: receiptRepairHandoff.optional(),
 });
 type MailResearchRunInput = z.infer<typeof mailResearchRunInput>;
@@ -249,7 +246,7 @@ export const productResearchRunInput = z.object({
     .array(
       z.object({
         productId: z.uuid(),
-        contextFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        contextFingerprint: sha256HexSchema,
       }),
     )
     .min(1)
@@ -265,11 +262,11 @@ export const purchaseValidationResearchRunInput = z.strictObject({
       z.strictObject({
         purchaseId: z.uuid(),
         manualEvidenceUnavailable: z.boolean().default(false),
-        contextFingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+        contextFingerprint: sha256HexSchema,
         selectedSource: z
           .strictObject({
             sourceOrderId: z.uuid(),
-            checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+            checksum: sha256HexSchema,
           })
           .nullable(),
       }),
@@ -372,7 +369,7 @@ const researchObjective = z.discriminatedUnion("kind", [
     kind: z.literal("receipt_hunt"),
     huntId: z.uuid(),
     imageId: z.uuid(),
-    checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+    checksum: sha256HexSchema,
   }),
 ]);
 export const researchObjectivesRunInput = z.strictObject({

@@ -1,9 +1,9 @@
-import { entityIdSchema } from "./identifier-fields";
+import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import { z } from "zod";
 import { confidence } from "./ai.js";
 import { importExtractionOutcome } from "./purchase-import.js";
 
-const checksum = z.string().regex(/^[a-f0-9]{64}$/);
+const checksum = sha256HexSchema;
 export const emailCandidateSource = z
   .object({
     sourceKey: z.string().min(1).max(512),

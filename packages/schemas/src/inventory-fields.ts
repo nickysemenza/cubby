@@ -35,7 +35,7 @@ import { imageOut } from "./entity-definitions/field-primitives";
 import { unitMappingOut } from "./unitmapping";
 import { locationListRefOut } from "./location-fields";
 import { displayImagesField } from "./display-images";
-const productInventoryEmbedFields = {
+export const productInventoryEmbedFields = {
   id: productShortcode,
   name: z.string(),
   primaryGtin: storedGtin.nullable(),
@@ -54,18 +54,10 @@ const productInventoryEmbedFields = {
 const rawProductInventoryEmbed = z.object(productInventoryEmbedFields);
 export type RawProductInventoryEmbed = z.infer<typeof rawProductInventoryEmbed>;
 
-const rawInventoryListProduct = z.object({
-  id: productShortcode,
-  name: z.string(),
-  brandName: z.string().nullable(),
-  primaryGtin: storedGtin.nullable(),
-  fdc_id: fdcId.nullable(),
-  category: rawProductCategory.nullable(),
-  categoryFeature: productCategoryFeature.nullable(),
-  expectedQuantity: z.number().int().positive().nullable(),
-  model: z.string().nullable(),
-  price: moneyNullable,
-  usdaUnavailable: z.boolean().nullable(),
+const rawInventoryListProduct = rawProductInventoryEmbed.omit({
+  notes: true,
+  createdAt: true,
+  updatedAt: true,
 });
 export type RawInventoryListProduct = z.infer<typeof rawInventoryListProduct>;
 

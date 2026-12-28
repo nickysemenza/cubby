@@ -1,16 +1,11 @@
-import { fdcId } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { timestampedFields } from "../base-entity";
 import { amount } from "../codec";
 import { displayImagesField } from "../display-images";
-import { storedGtin } from "../external-id";
 import { inventoryShortcode, productShortcode } from "../identifier-fields";
+import { productInventoryEmbedFields } from "../inventory-fields";
 import { locationListRefOut } from "../location-fields";
 import { moneyNullable } from "../money";
-import {
-  productCategoryFeature,
-  rawProductCategorySummary,
-} from "../product-category-fields";
 import { listLabel } from "./label-field";
 
 const inventoryItemForTree = z.object({
@@ -24,23 +19,7 @@ export type InventoryItemForTree = z.infer<typeof inventoryItemForTree>;
 export function locationReadSchemas<S extends z.ZodRawShape>(
   base: z.ZodObject<S>,
 ) {
-  const locationProductCategory = rawProductCategorySummary;
-
-  const locationInventoryProductOut = z.object({
-    id: productShortcode,
-    name: z.string(),
-    primaryGtin: storedGtin.nullable(),
-    fdc_id: fdcId.nullable(),
-    brandName: z.string().nullable(),
-    model: z.string().nullable(),
-    notes: z.string().nullable(),
-    expectedQuantity: z.number().int().positive().nullable(),
-    category: locationProductCategory.nullable(),
-    categoryFeature: productCategoryFeature.nullable(),
-    price: moneyNullable,
-    usdaUnavailable: z.boolean().nullable(),
-    ...timestampedFields,
-  });
+  const locationInventoryProductOut = z.object(productInventoryEmbedFields);
 
   const locationInventoryWithProductOut = z.object({
     id: inventoryShortcode,

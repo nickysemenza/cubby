@@ -5,6 +5,7 @@ import {
   vendorAccountShortcode,
   purchaseShortcode,
   runShortcode,
+  sha256HexSchema,
 } from "./identifier-fields.js";
 import {
   EMAIL_RECLASSIFY_LIMIT,
@@ -15,7 +16,7 @@ import {
 
 import { emailClassificationObservationInput } from "./email-observations.js";
 
-const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const sha256 = sha256HexSchema;
 
 /** One Email at the checksum the member reviewed. */
 export const emailAtChecksum = z

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { listGroupByDimensionsSchema } from "../../pagination";
+import { listGroupByDimensionsSchema, sortDirection } from "../../pagination";
 import { listGroupMetricKeys } from "../list-group-metrics";
 import {
   builtInListViewsList as BUILT_IN_LIST_VIEWS,
@@ -98,15 +98,13 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           value: z.string(),
           limit: z.number().int().min(1).max(100),
           orderBy: fieldKey.optional(),
-          direction: z.enum(["asc", "desc"]).optional(),
+          direction: sortDirection.optional(),
         }),
       )
       .optional()
       .default([]),
     sort: z
-      .array(
-        z.object({ orderBy: fieldKey, direction: z.enum(["asc", "desc"]) }),
-      )
+      .array(z.object({ orderBy: fieldKey, direction: sortDirection }))
       .min(1),
     reorder: orNull(z.object({ operation: nonEmptyString() })),
   });

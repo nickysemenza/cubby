@@ -5,13 +5,28 @@ import { z } from "zod";
 export const productImagePurpose = z.enum(["item", "packaging", "label"]);
 export type ProductImagePurpose = z.infer<typeof productImagePurpose>;
 
-export const imageDisplaySourceClassValues = [
-  "own",
+export const borrowedImageDisplaySourceClassValues = [
   "subject-evidence",
   "catalog-reference",
   "context",
   "brand-mark",
 ] as const;
+
+export const imageDisplaySourceClassValues = [
+  "own",
+  ...borrowedImageDisplaySourceClassValues,
+] as const;
+
+export const imageStorageSchema = z.union(
+  [z.literal(false), z.enum(["gallery", "cover", "logo"])],
+  { error: 'must be false, "gallery", "cover" or "logo"' },
+);
+
+export const imageDisplayOrderingSchema = z.enum([
+  "declared",
+  "newest",
+  "oldest",
+]);
 export type ImageDisplaySourceClass =
   (typeof imageDisplaySourceClassValues)[number];
 export type BorrowedImageDisplaySourceClass = Exclude<

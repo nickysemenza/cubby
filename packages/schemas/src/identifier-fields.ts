@@ -271,3 +271,6 @@ export type {
 } from "@cubby/schemas/values/shortcode";
 
 export type SpendingCategoryId = EntityId<"spendingCategory">;
+
+/** Lowercase 64-character SHA-256 hex digest. */
+export const sha256HexSchema = z.string().regex(/^[a-f0-9]{64}$/u);

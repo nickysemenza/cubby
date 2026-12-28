@@ -1,3 +1,8 @@
+import {
+  borrowedImageDisplaySourceClassValues,
+  imageDisplayOrderingSchema,
+  imageStorageSchema,
+} from "./image-summary";
 import { relatedRecordSignalSchema } from "./related-record-signals";
 import { traversableProvenance } from "./relationship-paths";
 import { z } from "zod";
@@ -81,12 +86,8 @@ const mcpOp = z.enum([
   "merge",
 ]);
 
-const imageStorage = z.union([
-  z.literal(false),
-  z.enum(["gallery", "cover", "logo"]),
-]);
 const imagePolicy = z.object({
-  storage: imageStorage,
+  storage: imageStorageSchema,
   excludedDisplayPurpose: z.literal("label").nullable().optional(),
   preserveGalleryProjection: z.boolean().optional(),
   displaySources: z
@@ -95,13 +96,8 @@ const imagePolicy = z.object({
         ruleId: z.string().optional(),
         relationPath: z.array(z.string()).readonly(),
         priority: z.number().int().nonnegative(),
-        sourceClass: z.enum([
-          "subject-evidence",
-          "catalog-reference",
-          "context",
-          "brand-mark",
-        ]),
-        ordering: z.enum(["declared", "newest", "oldest"]),
+        sourceClass: z.enum(borrowedImageDisplaySourceClassValues),
+        ordering: imageDisplayOrderingSchema,
         orderByField: z.string().nullable(),
         galleryEligible: z.boolean(),
         identityEvidence: z.literal(false),
@@ -136,7 +132,7 @@ const imagePolicy = z.object({
         ]),
         relationPath: z.array(z.string()).readonly().optional(),
         bindings: z.array(z.unknown()).readonly().optional(),
-        storage: imageStorage.optional(),
+        storage: imageStorageSchema.optional(),
         enabled: z.boolean().optional(),
         disabledReason: z.string().optional(),
       }),
@@ -163,10 +159,7 @@ export const entityDescriptor = z.object({
   /** Manifest-owned storage, display fallback and importer route policy. */
   images: imagePolicy,
   /** How direct images attach; display imagery is resolved for every entity. */
-  imageStorage: z.union([
-    z.literal(false),
-    z.enum(["gallery", "cover", "logo"]),
-  ]),
+  imageStorage: imageStorageSchema,
   /**
    * Every list row carries a server-resolved `displayImages` array.
    */

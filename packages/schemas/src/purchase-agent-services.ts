@@ -9,7 +9,11 @@
  */
 import { expenseLineBasisSchema } from "./expense-line-kind";
 import { financialReconciliationSummary } from "./financial-reconciliation";
-import { emailShortcode, imageShortcode } from "./identifier-fields";
+import {
+  emailShortcode,
+  imageShortcode,
+  sha256HexSchema,
+} from "./identifier-fields";
 import {
   receiptImageContext,
   mailAttachmentOriginal,
@@ -26,7 +30,12 @@ import { nutrientKey } from "./nutrition";
 import { shopifyVariantId } from "./product";
 import { purchaseShortcode, runShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
-import { aiCallCostFields } from "./ai-cost";
+import {
+  aiCacheStatus,
+  aiCallCostFields,
+  aiUsageStatus,
+  nullableAiTokenUsageFields,
+} from "./ai-cost";
 import {
   BROWSER_READ_BATCH_SIZE,
   browserCommandKind,
@@ -192,16 +201,13 @@ export const agentUsageEvent = purchaseAgentEventRef.extend({
   feature: z.literal("purchase_import_agent"),
   operation: z.string(),
   attempt: z.number(),
-  inputTokens: z.number().nullable(),
-  outputTokens: z.number().nullable(),
-  cacheReadTokens: z.number().nullable(),
-  cacheWriteTokens: z.number().nullable(),
+  ...nullableAiTokenUsageFields,
   durationMs: z.number(),
-  status: z.enum(["succeeded", "failed"]),
+  status: aiUsageStatus,
   /** Selected before the request left; `unknown` if none was selected. */
   transport: aiUsageTransport,
   gatewayLogId: z.string().optional(),
-  gatewayCacheStatus: z.enum(["hit", "miss"]).optional(),
+  gatewayCacheStatus: aiCacheStatus.optional(),
   /** A failed turn's provider error, scrubbed and bounded when recorded. */
   failure: z.string().min(1).optional(),
   /** OpenAI served the turn at the flex tier. */
@@ -717,7 +723,7 @@ const purchaseRepairContextResult = z.object({
 const repairVendorAccount =
   purchaseRepairContextResult.shape.vendorAccount.unwrap();
 const repairEvidenceCursor = z.object({
-  revision: z.string().regex(/^[a-f0-9]{64}$/u),
+  revision: sha256HexSchema,
   offset: z.int().positive(),
 });
 export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { entitySchema } from "../entity-core";
+import { sortDirection } from "../pagination";
 
 /** Static relation semantics resolved once against the complete entity graph. */
 export const relationSectionPlanSchema = z.object({
@@ -17,7 +18,7 @@ export const relationSectionPlanSchema = z.object({
     .nullable(),
   seedMultiple: z.boolean(),
   columns: z.array(z.string()).nullable(),
-  sort: z.object({ field: z.string(), direction: z.enum(["asc", "desc"]) }),
+  sort: z.object({ field: z.string(), direction: sortDirection }),
   limit: z.number().int().positive().nullable(),
   pageSize: z.number().int().positive(),
   groupBy: z.string().nullable(),

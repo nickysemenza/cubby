@@ -1,4 +1,9 @@
-import { aiCallCostFields } from "./ai-cost";
+import {
+  aiCallCostFields,
+  aiUsageCacheStatus,
+  aiUsageStatus,
+  optionalNullableAiTokenUsageFields,
+} from "./ai-cost";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { entitySchema } from "./entity-core";
@@ -108,20 +113,15 @@ const aiUsageTelemetrySchema = z.strictObject({
   // continue to validate and land as ungrouped historical telemetry.
   jobKind: z.string().min(1).nullable().optional(),
   jobId: z.string().min(1).nullable().optional(),
-  inputTokens: z.number().int().nonnegative().nullable(),
-  outputTokens: z.number().int().nonnegative().nullable(),
-  // Prompt-cache token counts, when the provider reports them. Optional keeps
-  // telemetry queued by the preceding deployment forward-compatible.
-  cacheReadTokens: z.number().int().nonnegative().nullable().optional(),
-  cacheWriteTokens: z.number().int().nonnegative().nullable().optional(),
+  ...optionalNullableAiTokenUsageFields,
   attempt: z.number().int().nonnegative().optional(),
-  status: z.enum(["succeeded", "failed"]).optional(),
+  status: aiUsageStatus.optional(),
   gatewayLogId: z.string().min(1).nullable().optional(),
   // Optional so messages queued by the preceding deployment still validate.
   failure: z.string().min(1).nullable().optional(),
   durationMs: z.number().int().nonnegative(),
-  cacheStatus: z.enum(["hit", "miss", "none"]).nullable(),
-  applicationCacheStatus: z.enum(["hit", "miss", "none"]).nullable().optional(),
+  cacheStatus: aiUsageCacheStatus.nullable(),
+  applicationCacheStatus: aiUsageCacheStatus.nullable().optional(),
   // What carried the call. Optional only so messages queued by the preceding
   // deployment still validate; the consumer files those as `unknown`.
   transport: aiUsageTransport.optional(),

@@ -5,12 +5,14 @@ import {
   financialTransactionShortcode,
   purchaseShortcode,
   runShortcode,
+  sha256HexSchema,
   vendorShortcode,
 } from "./identifier-fields";
+import { currencyCode } from "./money";
 
 export const ORDER_EXPORT_MAX_BYTES = 2_000_000;
 export const ORDER_EXPORT_PAGE_SIZE = 20;
-const fingerprint = z.string().regex(/^[a-f0-9]{64}$/u);
+const fingerprint = sha256HexSchema;
 
 export const orderExportInput = z.strictObject({
   csv: z.string().min(1).max(ORDER_EXPORT_MAX_BYTES),
@@ -21,7 +23,7 @@ export const orderExportInput = z.strictObject({
 const orderExportAmount = z.object({
   label: z.string(),
   minor: z.number().int(),
-  currency: z.string().regex(/^[A-Z]{3}$/u),
+  currency: currencyCode,
 });
 
 const orderExportRow = z.object({

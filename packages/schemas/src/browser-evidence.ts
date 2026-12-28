@@ -5,6 +5,7 @@ import {
   runShortcode,
   shipmentShortcode,
   vendorAccountShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 
 export const BROWSER_EVIDENCE_VERSION = 1 as const;
@@ -30,7 +31,7 @@ export const browserCaptureMs = z.object({
 });
 export type BrowserCaptureMs = z.infer<typeof browserCaptureMs>;
 
-const identityDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const identityDigest = sha256HexSchema;
 
 export const httpsOrigin = z
   .url({ protocol: /^https$/u })

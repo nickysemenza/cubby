@@ -1,12 +1,11 @@
 import { z } from "zod";
 
 import {
-  plotAggregationSchema,
   plotGroupBySchema,
-  plotMissingPolicySchema,
   plotSemanticToneSchema,
-  plotSeriesRoleSchema,
-  plotUnitSchema,
+  plotSeriesMetaBaseFields,
+  plotSeriesOutCommonFields,
+  plotSeriesQualitySchema,
 } from "./plot-primitives";
 
 /**
@@ -332,30 +331,10 @@ export type PlotFormulaEvaluationStatus = z.infer<
   typeof plotFormulaEvaluationStatusSchema
 >;
 
-const plotFormulaQualitySchema = z.enum([
-  "observed",
-  "missing",
-  "partial",
-  "estimated",
-  "projected",
-]);
-export type PlotFormulaQuality = z.infer<typeof plotFormulaQualitySchema>;
+export type PlotFormulaQuality = z.infer<typeof plotSeriesQualitySchema>;
 
 const plotFormulaSeriesMetaSchema = z
-  .object({
-    sampleCount: z.number().int().nonnegative().optional(),
-    sampleCounts: z.array(z.number().int().nonnegative()).optional(),
-    eligibleCounts: z.array(z.number().int().nonnegative()).optional(),
-    exclusions: z
-      .array(
-        z.object({
-          reason: z.string().min(1),
-          count: z.number().int().nonnegative(),
-        }),
-      )
-      .optional(),
-    quality: z.array(plotFormulaQualitySchema).optional(),
-  })
+  .object(plotSeriesMetaBaseFields)
   .optional();
 
 const plotFormulaProvenanceSchema = z.object({
@@ -377,27 +356,9 @@ const plotFormulaProvenanceSchema = z.object({
  * tables, and inspectors while carrying typed dependency provenance for drills.
  */
 export const plotFormulaSeriesOutSchema = z.object({
-  id: z.string(),
-  requestId: z.string(),
+  ...plotSeriesOutCommonFields,
   /** Primary dependency metric ID or `formula:<id>` when constant/unavailable. */
   metric: z.string(),
-  label: z.string(),
-  unit: plotUnitSchema,
-  missingPolicy: plotMissingPolicySchema,
-  aggregation: plotAggregationSchema,
-  role: plotSeriesRoleSchema,
-  rank: z.number().int().nonnegative(),
-  additive: z.boolean(),
-  countNoun: z.tuple([z.string().min(1), z.string().min(1)]),
-  semanticTone: plotSemanticToneSchema.nullable(),
-  breakdownKey: z.string().nullable(),
-  breakdownLabel: z.string().nullable(),
-  emoji: z.string().nullable(),
-  values: z.array(z.number().nullable()),
-  compareValues: z.array(z.number().nullable()).nullable(),
-  total: z.number().nullable(),
-  compareTotal: z.number().nullable(),
-  count: z.number().int().nonnegative().nullable(),
   /** Formulas never collapse into a single entity drill; use `formula.dependencies`. */
   drill: z.null(),
   meta: plotFormulaSeriesMetaSchema,

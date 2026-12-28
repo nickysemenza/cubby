@@ -1,6 +1,6 @@
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
-import { expenseEconomicRoleSchema } from "./expense-fields";
+import { costTypeSchema, expenseEconomicRoleSchema } from "./expense-fields";
 import {
   financialTransactionShortcode,
   financialAccountShortcode,
@@ -12,7 +12,7 @@ import {
   emailShortcode,
   ledgerPartyShortcode,
 } from "./identifiers";
-import { shortcodeSchema } from "./identifier-fields";
+import { shortcodeSchema, sha256HexSchema } from "./identifier-fields";
 import { tradeSchema } from "./task-fields";
 import { wholeCentAmount } from "./money";
 import { financialTransactionAllocationInput } from "./financial-transaction";
@@ -58,7 +58,7 @@ export const financialSpendingRequest = z.object({
   reviewedVendorName: z.string().trim().min(1).optional(),
   spendingCategoryId: spendingCategoryShortcode.optional(),
   /** Reviewed classification for a newly created aggregate; absence keeps source defaults. */
-  costType: z.enum(["materials", "tools", "services"]).optional(),
+  costType: costTypeSchema.optional(),
   /** Creation-only reviewed intent; empty resets to defaults, null-party means unknown. */
   beneficiaries: ledgerAttributions.optional(),
   rejectedPurchaseIds: z.array(purchaseShortcode).default([]),
@@ -74,7 +74,7 @@ export const financialBookingInput = z.object({
   purchaseId: purchaseShortcode.nullable().default(null),
   vendorId: vendorShortcode.nullable().default(null),
   spendingCategoryId: spendingCategoryShortcode.nullable().default(null),
-  costType: z.enum(["materials", "tools", "services"]).default("materials"),
+  costType: costTypeSchema.default("materials"),
   trade: tradeSchema.default("other"),
   economicRole: expenseEconomicRoleSchema.default("vendor"),
   purchaserId: ledgerPartyShortcode.nullable().default(null),
@@ -354,7 +354,7 @@ export type FinancialAmountRevisionPreview = z.infer<
 >;
 
 /** The digest naming one applied revision; Undo names it. */
-const amountRevisionToken = z.string().regex(/^[0-9a-f]{64}$/u);
+const amountRevisionToken = sha256HexSchema;
 
 export const financialAmountRevisionResult = z.object({
   revision: amountRevisionToken,

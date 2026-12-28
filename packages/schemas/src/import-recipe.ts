@@ -1,4 +1,4 @@
-import { entityIdSchema } from "./identifier-fields";
+import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook";
 import { z } from "zod";
 import { batchProgressEvent } from "./batch";
@@ -38,7 +38,7 @@ const bundlePath = z
         .some((part) => part === ".." || part === "." || part === ""),
     "Unsafe bundle path",
   );
-const bundleDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const bundleDigest = sha256HexSchema;
 export const cookbookBundleImageSchema = z.object({
   source_path: bundlePath,
   path: bundlePath,

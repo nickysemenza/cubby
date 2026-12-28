@@ -3,7 +3,7 @@ import {
   sourceTransactionRecordDisposition,
   sourceTransactionRecordDispositionReason,
 } from "./source-transaction-record-fields";
-import { shortcodeSchema } from "./identifier-fields";
+import { shortcodeSchema, sha256HexSchema } from "./identifier-fields";
 
 export const sourceOccurrenceIdentityKind = z.enum([
   "legacy",
@@ -22,7 +22,7 @@ export const sourceOccurrenceReviewState = z.enum([
 
 const sourceResolutionReview = z.object({
   expectedDisposition: sourceTransactionRecordDisposition,
-  expectedFactFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  expectedFactFingerprint: sha256HexSchema,
   expectedOccurrenceVersion: z.number().int().positive(),
   expectedAcceptedTransactionId: shortcodeSchema(
     "financialTransaction",

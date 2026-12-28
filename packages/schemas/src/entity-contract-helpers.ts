@@ -44,7 +44,7 @@ type RelatedFilterFieldSpec =
   | Readonly<{ kind: "relatedPresence" }>
   | Readonly<{ kind: "relatedSearch" }>;
 
-const relatedPresenceSchema = () => z.enum(["has", "none"]).optional();
+const relatedPresenceSchema = () => presenceFilter;
 const relatedSearchSchema = () => z.string().optional();
 
 type PartyFilterOf<S> = S extends z.ZodTypeAny
