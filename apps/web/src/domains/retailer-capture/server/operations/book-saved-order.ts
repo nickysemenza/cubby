@@ -1,7 +1,6 @@
 import {
   normalizeBrowserDomain,
   type BrowserEnrichmentOutcome,
-  type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -101,6 +100,7 @@ import {
   orderPageKey,
   replayAliases,
   resolveEvidenceBindings,
+  type BoundOrderLine,
   type ClipPurchase,
   type ClipStoreVendor,
 } from "./clip-handler";
@@ -178,7 +178,7 @@ export type MatchedOrder = {
   purchaseShortcode: PurchaseShortcode | null;
   reviewReasons: string[];
   vendor: ClipStoreVendor | null;
-  lines: BrowserLineEvidence[];
+  lines: BoundOrderLine[];
   /** Remembered only once the lines are enriched, so a failure tries again. A
    * `matched` order is remembered with its booking instead. */
   memory: OrderMemory | null;
@@ -314,7 +314,7 @@ async function printsRecordedLines(
   );
 }
 
-const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
+const hasBoundAssets = (lines: readonly BoundOrderLine[]) =>
   lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
 const isSiblingVendorPromotion = (
@@ -768,7 +768,7 @@ async function enrichLines(
   input: {
     purchase: ClipPurchase;
     vendor: ClipStoreVendor;
-    lines: readonly BrowserLineEvidence[];
+    lines: readonly BoundOrderLine[];
     pageUrl: string;
     linkUnlinkedProducts: boolean;
   },
@@ -909,9 +909,10 @@ async function enrichLines(
             hasCover: !!line.hasCover,
           }
         : null;
-    const price = line.measured
-      ? null
-      : unitPriceFor(line.cost, line.packCount, row.quantity);
+    const price =
+      line.measured || row.measured
+        ? null
+        : unitPriceFor(line.cost, line.packCount, row.quantity);
     let outcome: LineOutcome = "skipped";
     if (linked && !url) outcome = { ...linked, listing: "own" };
     else if (

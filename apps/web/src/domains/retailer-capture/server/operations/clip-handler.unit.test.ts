@@ -1403,7 +1403,11 @@ describe("round 2 containment", () => {
         undefined,
         "shop.example.test",
       );
-      expect(boundLines[0]?.title).toBe(bookedName);
+      expect(boundLines[0]).toMatchObject({
+        title: bookedName,
+        quantity: 1.2,
+        measured: true,
+      });
       expect(titlesMatch(boundLines[0]!.title, bookedName)).toBe(true);
     });
 

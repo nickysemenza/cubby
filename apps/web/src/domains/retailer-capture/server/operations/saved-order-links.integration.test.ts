@@ -1,4 +1,3 @@
-import type { BrowserLineEvidence } from "@cubby/schemas/browser-companion";
 import { browserPageReference } from "@cubby/schemas/browser-repair";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
@@ -29,6 +28,7 @@ import { entityAttachment, expense, image, product } from "~/server/db/schema";
 
 import { readUndoableWrites } from "../repo/repair-writes";
 import { enrichSavedOrder } from "./book-saved-order";
+import type { BoundOrderLine } from "./clip-handler";
 import {
   HOST,
   itemizePurchaseFixture,
@@ -98,10 +98,7 @@ describe("adding the links and photos of a booked order's page", () => {
     };
     const purchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
     /** Add what the page's row for the item cites. */
-    const enrich = async (
-      row: Partial<BrowserLineEvidence> = {},
-      isAsked = false,
-    ) =>
+    const enrich = async (row: Partial<BoundOrderLine> = {}, isAsked = false) =>
       enrichSavedOrder(
         ctx.db,
         { ...ctx.actor, writeSource: "pi_repair" },
@@ -204,6 +201,31 @@ describe("adding the links and photos of a booked order's page", () => {
       expect(checked).toBe(true);
       expect(await listings()).toEqual([LISTING]);
       expect(await available()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { label: "pack count", row: { quantity: 2 }, expectedPrice: 2.5 },
+    {
+      label: "measured quantity",
+      row: { quantity: 2, measured: true as const },
+      expectedPrice: null,
+    },
+  ])(
+    "creates a Product from a printed $label",
+    async ({ row, expectedPrice }) => {
+      const saved = await ordered();
+      expect((await saved.line()).productId).toBeNull();
+
+      const enriched = await saved.enrich(row, true);
+      expect(enriched?.linkedProductsCount).toBe(1);
+      const { productId } = await saved.line();
+      expect(productId).not.toBeNull();
+      const [created] = await q()
+        .select({ price: product.price })
+        .from(product)
+        .where(eq(product.id, productId!));
+      expect(created?.price).toBe(expectedPrice);
     },
   );
 

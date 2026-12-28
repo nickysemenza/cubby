@@ -19,6 +19,7 @@ import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
+import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import {
   canonicalOrderId,
   normalizeOrderKey,
@@ -597,6 +598,9 @@ function isRowOf(
   return prints(line.amount) && !rivals.some((other) => prints(other.amount));
 }
 
+/** Internal order row with the measurement status of the printed quantity. */
+export type BoundOrderLine = BrowserLineEvidence & { measured?: true };
+
 /**
  * Deterministically resolve and verify LLM-cited `sourceBlockIds`,
  * `productLinkId`, `imageId`, and `sku` against `evidenceDoc`.
@@ -628,7 +632,7 @@ export function resolveEvidenceBindings(
   tables: BrowserCommandObservation["tables"] = [],
 ): {
   lineLinks: Map<number, LineLinks>;
-  boundLines: BrowserLineEvidence[];
+  boundLines: BoundOrderLine[];
   /** What the verified row of each line prints. */
   rowTexts: Map<number, string>;
 } {
@@ -643,13 +647,14 @@ export function resolveEvidenceBindings(
   );
 
   const lineLinks = new Map<number, LineLinks>();
-  const boundLines: BrowserLineEvidence[] = [];
+  const boundLines: BoundOrderLine[] = [];
   const rowTexts = new Map<number, string>();
   const usedStagedKeys = new Set<string>();
 
   order.lines.forEach((line, lineIndex) => {
-    const baseRow: BrowserLineEvidence = {
+    const baseRow: BoundOrderLine = {
       title: bookedLineTitle(line),
+      ...(line.unit && isMeasureUnit(line.unit) ? { measured: true } : {}),
       ...(line.quantity !== null && line.quantity > 0
         ? { quantity: line.quantity }
         : {}),
