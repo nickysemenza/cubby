@@ -301,7 +301,7 @@ private struct RunPausedHandoff: View {
             Label("Run paused", icon: .paused)
                 .font(.subheadline.weight(.medium))
             OpenOnWebButton(
-                target: .record(key: .run, id: runID, section: "import-controls"),
+                target: .record(id: runID, section: RecordSectionKey.Run.importControls),
                 label: "Open run controls on web")
         }
     }

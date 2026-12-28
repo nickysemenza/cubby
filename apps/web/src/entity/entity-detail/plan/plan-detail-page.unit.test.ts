@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type {
   OutputKey,
   PageSurface,
@@ -9,7 +10,11 @@ import {
   productTable,
   syntheticPage,
 } from "../../../../generator/entities/record-page.fixture";
-import { planDetailPage, type ReadLoad } from "./plan-detail-page";
+import {
+  planDetailPage,
+  type PlannedSection,
+  type ReadLoad,
+} from "./plan-detail-page";
 import { recordSectionLink } from "./record-section-link";
 
 const plan = (
@@ -263,4 +268,75 @@ it("links only to sections the entity has", () => {
     recordSectionLink(entity, "VEN-TEST", "workflow");
   };
   expect(either).toBeTypeOf("function");
+});
+
+describe("planDetailPage golden vectors (shared with Swift)", () => {
+  const vectorPath = new URL(
+    "../../../../../../packages/schemas/golden-vectors/detail-page-plan.json",
+    import.meta.url,
+  );
+  const { cases } = JSON.parse(readFileSync(vectorPath, "utf8")) as {
+    cases: {
+      name: string;
+      page: ResolvedRecordPage;
+      loads: Record<string, ReadLoad>;
+      can: string[];
+      opening: "live" | "finished" | null;
+      reveal: string | null;
+      expected: unknown;
+    }[];
+  };
+
+  const serialize = (section: PlannedSection) => ({
+    id: section.id,
+    title: section.title,
+    state: section.state,
+    bodyKind: section.body.kind,
+    retry: section.retry,
+    count: section.count,
+    rows: section.rows,
+    viewAll: section.viewAll,
+    folded: section.folded,
+    emptyActions: section.emptyActions,
+    opening: section.opening,
+    ...(section.body.kind === "figures"
+      ? {
+          figureOutputs: section.body.figures.map((figure) => figure.output),
+          figureJumps: section.body.figures.map((figure) => figure.jump),
+          figureQualifiers: section.body.figures.map(
+            (figure) => figure.qualifier,
+          ),
+        }
+      : section.body.kind === "facts" || section.body.kind === "details"
+        ? { fields: section.body.fields }
+        : section.body.kind === "connected"
+          ? { relations: section.body.relations }
+          : {}),
+  });
+
+  it("matches every native golden vector", () => {
+    expect(cases.length).toBeGreaterThan(0);
+    for (const vector of cases) {
+      const actual = planDetailPage({
+        page: vector.page,
+        surface: "native",
+        loadOf: (output) => vector.loads[output],
+        can: (action) => vector.can.includes(action),
+        opening: vector.opening ?? undefined,
+        reveal: vector.reveal ?? undefined,
+      });
+      expect(
+        {
+          header: actual.header,
+          main: actual.main.map(serialize),
+          side: actual.side.map(serialize),
+          tabs: actual.tabs.map(serialize),
+          moreTabs: actual.moreTabs.map(serialize),
+          more: actual.more,
+          linkTargets: actual.linkTargets,
+        },
+        vector.name,
+      ).toEqual(vector.expected);
+    }
+  });
 });

@@ -1396,6 +1396,60 @@ export const renderEntityManifest = (
   };
 };
 
+const renderRecordSectionKeys = (
+  entities: readonly CompiledEntity[],
+  anchors: ReadonlyMap<string, ReadonlySet<string>>,
+): string => {
+  const namespaces = entities.map((entity) => {
+    const entityCase = swiftCaseName(entity.key);
+    const typeName = capitalize(swiftIdentifier(entity.key));
+    const seen = new Set<string>();
+    const ids = sectionsOn(recordPageOf(entity), "page")
+      .map(({ id }) => id)
+      .filter((id) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    const members = ids.map(
+      (id) =>
+        `        public static let ${swiftCaseName(id)} = RecordSectionKey(.${entityCase.replaceAll("`", "")}, ${swiftString(id)})`,
+    );
+    return [`    public enum ${typeName} {`, ...members, "    }"].join("\n");
+  });
+  const validEntries = entities.map((entity) => {
+    const entityCase = swiftCaseName(entity.key).replaceAll("`", "");
+    const allowed = [...(anchors.get(entity.key) ?? [])].sort();
+    return `        .${entityCase}: [${allowed.map(swiftString).join(", ")}],`;
+  });
+  return [
+    "/// A section anchor on an entity's web record page, generated from the resolved pages.",
+    "public struct RecordSectionKey: Hashable, Sendable {",
+    "    public let entity: EntityKey",
+    "    public let rawValue: String",
+    "",
+    "    fileprivate init(_ entity: EntityKey, _ rawValue: String) {",
+    "        self.entity = entity",
+    "        self.rawValue = rawValue",
+    "    }",
+    "",
+    "    /// Validates a section anchor from generated metadata against the entity's web page.",
+    "    public init?(entity: EntityKey, rawValue: String) {",
+    "        guard Self.valid[entity]?.contains(rawValue) == true else { return nil }",
+    "        self.entity = entity",
+    "        self.rawValue = rawValue",
+    "    }",
+    "",
+    "    private static let valid: [EntityKey: Set<String>] = [",
+    ...validEntries,
+    "    ]",
+    "",
+    ...namespaces,
+    "}",
+    "",
+  ].join("\n");
+};
+
 /**
  * Renders the native entity catalog vocabulary: an enumerable `EntityKey`
  * (into the `CubbyAPISupport` target, where the generated client's `Entity`
@@ -1721,7 +1775,9 @@ export const renderSwiftEntityCatalog = (
       source:
         generatedHeader +
         "// swift-format-ignore-file\n\n" +
-        vocabularyEnums.map(renderVocabularyEnum).join("\n"),
+        vocabularyEnums.map(renderVocabularyEnum).join("\n") +
+        "\n" +
+        renderRecordSectionKeys(entities, anchors),
     },
     {
       relativePath:
