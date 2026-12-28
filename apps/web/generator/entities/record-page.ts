@@ -45,6 +45,8 @@ export interface RecordPageFacts {
     /** The record field holding this `one` relation, which links to it. */
     field: string | null;
   }[];
+  /** Connection views no single relation reaches: the vendors behind a category's products. */
+  indirectViews?: readonly string[];
   /** The entity's own report slots (`<entity>.<slot>`), without the operator view. */
   reports: readonly string[];
   /** Stored editable fields shown in detail, for `fields: "stored-updates"`. */
@@ -414,6 +416,13 @@ export const resolveRecordPage = (
       },
     };
   });
+  // Links reached through another record have no table of their own, so
+  // Connected is their one place even when every direct relation is drawn.
+  const indirect = (facts.indirectViews ?? [])
+    .map((view) => `records:${view}` as const)
+    .filter((output) =>
+      PAGE_SURFACES.every((surface) => !isOwned(output, surface)),
+    );
   const unowned = (output: OutputKey) =>
     PAGE_SURFACES.filter((surface) => !isOwned(output, surface));
   const generic = GENERIC.flatMap((entry): ResolvedSection[] => {
@@ -426,7 +435,8 @@ export const resolveRecordPage = (
           );
         case "connected":
           return PAGE_SURFACES.filter(
-            (surface) => remainder[surface].relations.length > 0,
+            (surface) =>
+              indirect.length > 0 || remainder[surface].relations.length > 0,
           );
         case "photos":
           return facts.photos === null ? [] : unowned("photos");
@@ -437,8 +447,10 @@ export const resolveRecordPage = (
       }
     })();
     if (surfaces.length === 0) return [];
-    const output =
-      entry.id === "details" || entry.id === "connected" ? [] : [entry.id];
+    const output = (() => {
+      if (entry.id === "details") return [];
+      return entry.id === "connected" ? indirect : [entry.id];
+    })();
     return [
       {
         id: entry.id,

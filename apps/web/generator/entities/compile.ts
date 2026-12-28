@@ -8,6 +8,7 @@ import {
 import type { RawReadSchemas } from "@cubby/schemas/entity-definitions/definition";
 import {
   compiledFieldDisplay,
+  indirectConnectionViews,
   resolveFieldDisplay,
   schemaAtReadPath,
   resolveRelationSectionPlans,
@@ -3683,6 +3684,7 @@ const resolveRecordPages = (
         ].some(({ kind }) => kind === "local-path" || kind === "query"),
         field: referenceField(relation),
       })),
+      indirectViews: indirectConnectionViews(entity.key),
       reports: reportSlot.options.filter(
         (slot) => slot.startsWith(`${entity.key}.`) && !isOperatorSlot(slot),
       ),

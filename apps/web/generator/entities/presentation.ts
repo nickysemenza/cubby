@@ -1651,6 +1651,16 @@ const validateRelationPresentation = (
     );
 };
 
+/** The entity's curated views that pass through another record on every route. */
+export const indirectConnectionViews = (entity: string): readonly string[] =>
+  (
+    Object.entries(curatedConnectionViews).find(
+      ([key]) => key === entity,
+    )?.[1] ?? []
+  ).flatMap((view) =>
+    view.routes.every((route) => route.length > 1) ? [view.key] : [],
+  );
+
 type ConnectionOutput = {
   id: string;
   kind: "chart" | "records";

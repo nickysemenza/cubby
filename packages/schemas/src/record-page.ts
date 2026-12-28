@@ -181,9 +181,13 @@ export const sectionShows = (
         (key) => `field:${key}` as const,
       );
     case "connected":
-      return page.remainder[surface].relations.map(
-        (key) => `relation:${key}` as const,
-      );
+      return [
+        ...page.remainder[surface].relations.map(
+          (key) => `relation:${key}` as const,
+        ),
+        // Links reached through another record.
+        ...section.draws,
+      ];
     default:
       return section.draws;
   }

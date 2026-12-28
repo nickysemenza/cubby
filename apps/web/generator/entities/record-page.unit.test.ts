@@ -1,4 +1,5 @@
 import vendorAccount from "@cubby/schemas/compiler/entity-definitions/21-vendorAccount.entity";
+import { sectionShows } from "@cubby/schemas/record-page";
 import { describe, expect, it } from "vite-plus/test";
 
 import { compileEntityDeclarations } from "./compile.ts";
@@ -133,6 +134,27 @@ describe("resolveRecordPage", () => {
       "children",
       "products",
     ]);
+  });
+
+  it("keeps Connected for links no single relation reaches", () => {
+    // Every direct relation has a table, so only a view through them is left.
+    const relations = ["seller", "parent", "brand", "children", "products"];
+    const shown = (indirectViews: string[]) =>
+      syntheticPage(
+        relations.map((relation) => ({
+          kind: "custom" as const,
+          id: relation,
+          title: relation,
+          draws: [`relation:${relation}` as const],
+        })),
+        { indirectViews },
+      );
+    expect(shown([]).sections.map(({ id }) => id)).not.toContain("connected");
+    const kept = shown(["vendors"]);
+    const connected = kept.sections.find(({ id }) => id === "connected");
+    expect(connected?.draws).toEqual(["records:vendors"]);
+    if (!connected) throw new Error("Connected is missing");
+    expect(sectionShows(kept, connected, "page")).toEqual(["records:vendors"]);
   });
 
   it("gives stored-updates only what no other section owns", () => {
