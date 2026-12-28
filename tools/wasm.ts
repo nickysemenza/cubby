@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -65,6 +65,10 @@ export function wasmBuildEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
+  // Use the wasm-pack this checkout pins, even when run outside pnpm.
+  env.PATH = [join(ROOT, "node_modules/.bin"), env.PATH]
+    .filter(Boolean)
+    .join(delimiter);
   env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
   if (!env.CI) {
     env.CARGO_BUILD_JOBS ??= "3";

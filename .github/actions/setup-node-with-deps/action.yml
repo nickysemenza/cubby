@@ -1,10 +1,6 @@
 name: "Setup Node.js with Dependencies"
-description: "Sets up Node.js and pnpm, installs dependencies, and optionally installs wasm-pack"
+description: "Sets up Node.js and pnpm, and installs dependencies"
 inputs:
-  wasm:
-    description: Install wasm-pack for downstream builds when set to "toolchain".
-    required: false
-    default: "false"
   ignore-scripts:
     description: Skip dependency lifecycle scripts.
     required: false
@@ -50,10 +46,12 @@ runs:
           sleep 15
           pnpm install "${install_args[@]}"
         }
+        # Without its install script, wasm-pack downloads its program on first
+        # use. Do that here once, so parallel builds don't race on it.
+        if [[ "$IGNORE_SCRIPTS" == "true" ]]; then
+          node_modules/.bin/wasm-pack --version || {
+            sleep 15
+            node_modules/.bin/wasm-pack --version
+          }
+        fi
       shell: bash
-
-    - name: Install wasm-pack
-      if: inputs.wasm == 'toolchain'
-      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-      with:
-        tool: wasm-pack

@@ -46,7 +46,6 @@ jobs:
           ref: ${{ env.REF }}
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: toolchain
           workspace-filter: "cubby @cubby/web... @cubby/chrome..."
       - name: Prepare Swift and Safari inputs before the Apple cache lookup
         run: pnpm exec vp run contracts && pnpm run safari-extension

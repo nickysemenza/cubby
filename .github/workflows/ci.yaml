@@ -145,7 +145,6 @@ jobs:
         with:
           workspace-filter: "cubby"
           ignore-scripts: "true"
-          wasm: toolchain
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: ". -> target"
@@ -170,7 +169,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/chrome..."
-          wasm: toolchain
       - name: Generate Apple inputs
         id: generated
         run: |
@@ -201,8 +199,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
-        with:
-          wasm: toolchain
       - name: Validate workspace
         run: pnpm check && pnpm --filter @cubby/web types:check && bash apps/apple/tooling/apple-check.sh lint
       - name: Database schema check
@@ -263,7 +259,6 @@ jobs:
         with:
           # Only `node` runs repo-wide `scripts` tests that touch other workspaces.
           workspace-filter: ${{ matrix.shard != 'node' && 'cubby @cubby/web...' || '' }}
-          wasm: toolchain
       - name: Setup Chromium
         if: matrix.shard == 'browser'
         uses: ./.github/actions/setup-playwright
@@ -306,7 +301,6 @@ jobs:
         with:
           workspace-filter: "cubby @cubby/web..."
           ignore-scripts: "true"
-          wasm: toolchain
       - run: pnpm exec vp run build-cf
 
   playwright:
@@ -326,7 +320,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/web..."
-          wasm: toolchain
       - uses: ./.github/actions/setup-playwright
       - name: Restore prerequisites for fresh tests
         if: ${{ inputs.fresh-tests && !inputs.fresh }}
@@ -363,7 +356,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/chrome..."
-          wasm: toolchain
       # The headless shell used in web shards cannot load extensions.
       - uses: ./.github/actions/setup-playwright
         with:
@@ -520,8 +512,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
-        with:
-          wasm: toolchain
       - uses: ./.github/actions/setup-playwright
       - name: Run Playwright purchase import tests
         run: pnpm exec vp run e2e-purchase-import
@@ -551,8 +541,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
-        with:
-          wasm: toolchain
       - run: MAIL_PROMPT_BASELINE_ONLY=1 pnpm --dir apps/web eval:mail-prompts
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
