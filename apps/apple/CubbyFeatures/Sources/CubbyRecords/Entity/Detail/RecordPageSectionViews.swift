@@ -154,11 +154,16 @@ struct RecordPageFiguresView: View {
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
     private var usesCompactRow: Bool {
-        figures.count == 3
+        figures.count >= 2 && figures.count <= 3
             && !dynamicTypeSize.isAccessibilitySize
             && !figures.contains {
                 if case .chart = $0.kind { true } else { false }
             }
+    }
+
+    private func isLiveWallTime(_ figure: RecordPageFigure) -> Bool {
+        guard descriptor.key == .run, case .fields(let keys) = figure.kind else { return false }
+        return keys.first == "wallTime"
     }
 
     var body: some View {
@@ -203,6 +208,11 @@ struct RecordPageFiguresView: View {
     private func reading(for figure: RecordPageFigure) -> ResolvedFigureReading {
         switch figure.kind {
         case .fields(let keys):
+            if descriptor.key == .run && keys.first == "chargedCost" {
+                return ResolvedFigureReading(
+                    value: RunFieldPresentation.aiCostLabel(in: row.raw),
+                    context: figure.qualifier, isLoading: false, isError: false)
+            }
             let field = keys.first.flatMap(descriptor.field)
             let valueText: String = {
                 guard let field else { return "—" }
@@ -274,6 +284,8 @@ struct RecordPageFiguresView: View {
                 ProgressView()
                     .controlSize(.small)
                     .frame(minHeight: 20, alignment: .leading)
+            } else if isLiveWallTime(figure) {
+                RunLiveWallTimeText(row: row, font: .headline, color: CubbyTokens.foreground)
             } else {
                 Text(reading.value ?? "—")
                     .font(.headline.monospacedDigit())
@@ -376,6 +388,8 @@ struct RecordPageFiguresView: View {
                 Spacer(minLength: CubbyTokens.Space.sm)
                 if reading.isLoading {
                     LoadingIndicator(label: "Loading \(figure.title)")
+                } else if isLiveWallTime(figure) {
+                    RunLiveWallTimeText(row: row, font: .headline, color: CubbyTokens.foreground)
                 } else {
                     Text(reading.value ?? "—")
                         .font(.headline.monospacedDigit())
@@ -870,6 +884,9 @@ struct RecordPageSectionView: View {
         case "run.work":
             runWorkSection
 
+        case "run.children":
+            runChildrenSection
+
         case "run.evidence":
             if row.raw["purpose"]?.stringValue == "purchase_repair" {
                 RecordPageSectionFrame(
@@ -1001,6 +1018,10 @@ struct RecordPageSectionView: View {
             EmptyView()
         } content: {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if let stallNotice = RunFieldPresentation.stallNotice(in: row.raw) {
+                    RunStallBannerView(notice: stallNotice)
+                }
+
                 if purpose == "photo_inventory" {
                     if let runSession {
                         RunPhotoProgressContent(runID: row.id, session: runSession)
@@ -1060,9 +1081,44 @@ struct RecordPageSectionView: View {
                     && purpose != "purchase_repair"
                     && (failureCode?.isEmpty ?? true)
                     && (dispatchError?.isEmpty ?? true)
+                    && RunFieldPresentation.stallNotice(in: row.raw) == nil
+                    && (loads.runRelationLoads["purchases"]?.rows.isEmpty ?? true)
                 {
                     emptyLine("No work recorded for this run yet.")
                 }
+
+                if let purchases = loads.runRelationLoads["purchases"]?.rows, !purchases.isEmpty {
+                    RunAffectedPurchasesView(rows: purchases)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var runChildrenSection: some View {
+        let state = loads.runRelationLoads["children"]
+        let rows = state?.rows ?? []
+        let shown = section.rows.map { Array(rows.prefix($0)) } ?? rows
+        let countLabel =
+            (state?.totalCount ?? 0) > 0 ? ValueFormat.count(state?.totalCount ?? 0) : nil
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countLabel,
+            summaryLine: countLabel.map { "\($0) runs" },
+            isExpanded: isExpanded,
+            failureMessage: state?.error,
+            onRetry: { @MainActor @Sendable in
+                await loads.loadRunRelation("children", client: appModel.client)
+            },
+            loadsItself: true
+        ) {
+            viewAllButton
+        } content: {
+            if let state, !state.loaded && state.error == nil {
+                LoadingIndicator(label: "Loading child runs")
+            } else {
+                RunChildrenListView(rows: shown)
             }
         }
     }
@@ -1151,6 +1207,12 @@ struct RecordPageSectionView: View {
                         shownStatus: row.raw["status"]?.stringValue
                     )
                 }
+                if let imageJobs = loads.runRelationLoads["image-jobs"], imageJobs.totalCount > 0 {
+                    RunImageJobsFoldView(
+                        rows: imageJobs.rows,
+                        totalCount: imageJobs.totalCount
+                    )
+                }
                 if !fieldKeys.isEmpty {
                     FieldsSectionView(
                         descriptor: descriptor,
@@ -1232,9 +1294,9 @@ struct RecordPageSectionView: View {
     private var connectedSection: some View {
         let filteredViews =
             connectedRecords?.preview.map {
-                RecordPageLoadStore.directConnectedViews(descriptor: descriptor, preview: $0)
+                RecordPageLoadStore.filterConnectedPreviewViews(descriptor: descriptor, preview: $0)
             } ?? []
-        let total = filteredViews.reduce(0) { $0 + $1.directItems.count }
+        let total = filteredViews.reduce(0) { $0 + $1.totalCount }
         let graphTotal = (connectedRecords?.preview?.views ?? []).reduce(0) { $0 + $1.totalCount }
         let countSummary: String? =
             total > 0
@@ -1254,7 +1316,7 @@ struct RecordPageSectionView: View {
             EmptyView()
         } content: {
             let sampleItems = filteredViews.flatMap { entry in
-                entry.directItems.prefix(2).map { item in
+                entry.items.prefix(2).map { item in
                     RecordReference(
                         entity: item.target.entityKind,
                         id: item.target.entityId,

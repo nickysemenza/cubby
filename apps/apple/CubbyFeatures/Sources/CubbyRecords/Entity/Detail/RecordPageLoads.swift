@@ -19,6 +19,7 @@ final class RecordPageLoadStore {
 
     private(set) var chartLoads: [String: ChartState] = [:]
     private(set) var recordViewLoads: [String: RecordsViewState] = [:]
+    private(set) var runRelationLoads: [String: RunRelationState] = [:]
     private(set) var customLoads: [String: DetailPagePlanner.ReadLoad] = [:]
     private(set) var timeline: EntityTimelineOut?
     private(set) var timelineError: String?
@@ -44,6 +45,18 @@ final class RecordPageLoadStore {
         var error: String?
         var load: DetailPagePlanner.ReadLoad {
             if let page { return page.totalCount == 0 ? .empty : .ready(count: page.totalCount) }
+            if error != nil { return .error }
+            return .pending
+        }
+    }
+
+    struct RunRelationState {
+        var rows: [EntityRow] = []
+        var totalCount: Int = 0
+        var loaded = false
+        var error: String?
+        var load: DetailPagePlanner.ReadLoad {
+            if loaded { return totalCount == 0 ? .empty : .ready(count: totalCount) }
             if error != nil { return .error }
             return .pending
         }
@@ -114,6 +127,44 @@ final class RecordPageLoadStore {
             if hasActivity {
                 group.addTask { await self.loadActivity(client: client, replacing: replacing) }
             }
+            if self.descriptor.key == .run {
+                for rel in ["children", "purchases", "image-jobs"]
+                where outputs.contains("relation:\(rel)") {
+                    group.addTask { await self.loadRunRelation(rel, client: client) }
+                }
+            }
+        }
+    }
+
+    func loadRunRelation(_ relationKey: String, client: CubbyClient) async {
+        let target: (EntityDescriptor, String)? =
+            switch relationKey {
+            case "children": (EntityCatalog[.run], "parentRunId")
+            case "purchases": (EntityCatalog[.purchase], "runId")
+            case "image-jobs": (EntityCatalog[.imageJob], "runId")
+            default: nil
+            }
+        guard let (targetDescriptor, filterKey) = target else { return }
+        do {
+            let page = try await client.list(
+                targetDescriptor,
+                page: 1,
+                pageSize: 25,
+                filters: EntityFilterState([filterKey: [recordID]])
+            )
+            try Task.checkCancellation()
+            runRelationLoads[relationKey] = RunRelationState(
+                rows: page.items,
+                totalCount: page.meta.totalCount ?? page.items.count,
+                loaded: true,
+                error: nil
+            )
+        } catch  where Task.isCancelled || error.isCancellation {
+        } catch {
+            Diagnostics.report(error, context: "recordPage.runRelation.\(relationKey)")
+            var existing = runRelationLoads[relationKey] ?? RunRelationState()
+            existing.error = error.userMessage
+            runRelationLoads[relationKey] = existing
         }
     }
 
@@ -264,6 +315,8 @@ final class RecordPageLoadStore {
                 if let model = relationSections.first(where: { $0.spec.relation == rel }) {
                     await model.list.loadInitial()
                     await model.loadConnectionEvidence()
+                } else if descriptor.key == .run {
+                    await loadRunRelation(rel, client: client)
                 }
             } else if output.hasPrefix("chart:") {
                 await loadChart(viewKey: String(output.dropFirst("chart:".count)), client: client)
@@ -304,6 +357,8 @@ final class RecordPageLoadStore {
                     case .failed(let message), .unavailable(let message): return message
                     default: break
                     }
+                } else if let error = runRelationLoads[rel]?.error {
+                    return error
                 }
             } else if output.hasPrefix("chart:") {
                 if let error = chartLoads[String(output.dropFirst("chart:".count))]?.error {
@@ -324,34 +379,63 @@ final class RecordPageLoadStore {
         return nil
     }
 
-    /// Filters `preview.views` to views declared on the page's `connected` section (excluding
-    /// entities already owned by another section) and direct 1-hop links only; indirect links
-    /// stay in the Connections graph.
-    static func directConnectedViews(
+    struct FilteredConnectedView {
+        let view: ConnectedRecordsPreviewOutputViewsItem
+        let items: [ConnectedRecord]
+        let totalCount: Int
+    }
+
+    /// Filters `preview.views` matching web's `filterConnectedPreviewViews`: keeps only
+    /// connections not already owned by another section on the resolved page. Any 1-hop path
+    /// through a relationship outside the page's `connected` remainder is excluded.
+    static func filterConnectedPreviewViews(
         descriptor: EntityDescriptor,
         preview: ConnectedRecordsPreviewOutput
-    ) -> [(view: ConnectedRecordsPreviewOutputViewsItem, directItems: [ConnectedRecord])] {
-        let connectedDraws =
-            descriptor.presentation.page.sections
-            .first { if case .connected = $0.body { true } else { false } }?.draws ?? []
-        let allowedKeys = Set(
-            connectedDraws.compactMap { output -> String? in
-                guard output.hasPrefix("records:") else { return nil }
-                return String(output.dropFirst("records:".count))
-            })
-        return preview.views.compactMap { view in
-            if !allowedKeys.isEmpty {
-                let stripped =
-                    view.viewKey.hasPrefix("entity:")
-                    ? String(view.viewKey.dropFirst("entity:".count))
-                    : view.viewKey
-                guard allowedKeys.contains(view.viewKey) || allowedKeys.contains(stripped) else {
-                    return nil
-                }
+    ) -> [FilteredConnectedView] {
+        let allowedRelations: [String]? =
+            descriptor.presentation.page.sections.compactMap { section -> [String]? in
+                if case .connected(let relations) = section.body { return relations }
+                return nil
+            }.first
+        return filterConnectedPreviewViews(
+            views: preview.views,
+            allowedRelations: allowedRelations
+        )
+    }
+
+    static func filterConnectedPreviewViews(
+        views: [ConnectedRecordsPreviewOutputViewsItem],
+        allowedRelations: [String]?
+    ) -> [FilteredConnectedView] {
+        let nonEmpty = views.filter { $0.totalCount > 0 }
+        guard let allowedRelations else {
+            return nonEmpty.map {
+                FilteredConnectedView(view: $0, items: $0.items, totalCount: $0.totalCount)
             }
-            let direct = view.items.filter { $0.shortestHops <= 1 }
-            guard !direct.isEmpty else { return nil }
-            return (view: view, directItems: direct)
+        }
+        let allowed = Set(allowedRelations)
+        func keepItem(_ item: ConnectedRecord) -> Bool {
+            if item.paths.isEmpty { return true }
+            let directKeys: [String] = item.paths.compactMap { path in
+                let steps = path.dropFirst().filter { $0.via != nil }
+                guard steps.count == 1 else { return nil }
+                return steps[0].via?.relationshipKey
+            }
+            if directKeys.isEmpty { return true }
+            return directKeys.contains { allowed.contains($0) }
+        }
+        return nonEmpty.compactMap { view in
+            if view.items.isEmpty {
+                return FilteredConnectedView(view: view, items: [], totalCount: view.totalCount)
+            }
+            let items = view.items.filter(keepItem)
+            guard !items.isEmpty else { return nil }
+            let excluded = view.items.count - items.count
+            return FilteredConnectedView(
+                view: view,
+                items: items,
+                totalCount: max(items.count, view.totalCount - excluded)
+            )
         }
     }
 
@@ -369,8 +453,9 @@ final class RecordPageLoadStore {
                 .first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
         if connectedDraws.contains(output) {
             if let preview = connectedRecords?.preview {
-                let directViews = Self.directConnectedViews(descriptor: descriptor, preview: preview)
-                let total = directViews.reduce(0) { $0 + $1.directItems.count }
+                let filtered = Self.filterConnectedPreviewViews(
+                    descriptor: descriptor, preview: preview)
+                let total = filtered.reduce(0) { $0 + $1.totalCount }
                 return total == 0 ? .empty : .ready(count: total)
             }
             if connectedRecords?.error != nil { return .error }
@@ -379,22 +464,28 @@ final class RecordPageLoadStore {
         if output.hasPrefix("field:") {
             let key = String(output.dropFirst("field:".count))
             if Self.bookkeepingFields.contains(key) { return .empty }
+            if descriptor.key == .run && key == "chargedCost" {
+                return RunFieldPresentation.hasAiCost(in: row.raw) ? .ready() : .empty
+            }
             return fieldRecorded(key: key, row: row) ? .ready() : .empty
         }
         if output.hasPrefix("relation:") {
             let rel = String(output.dropFirst("relation:".count))
-            guard let model = relationSections.first(where: { $0.spec.relation == rel }) else {
-                // Custom sections that draw a relation without a RelationSectionModel (e.g.
-                // productCategory.catalog drawing `relation:products`) report via `customLoads`.
-                return .ready()
+            if let model = relationSections.first(where: { $0.spec.relation == rel }) {
+                switch model.list.phase {
+                case .idle, .loading: return .pending
+                case .failed, .unavailable: return .error
+                case .loaded:
+                    let count = model.list.meta?.totalCount ?? model.list.rows.count
+                    return count == 0 ? .empty : .ready(count: count)
+                }
             }
-            switch model.list.phase {
-            case .idle, .loading: return .pending
-            case .failed, .unavailable: return .error
-            case .loaded:
-                let count = model.list.meta?.totalCount ?? model.list.rows.count
-                return count == 0 ? .empty : .ready(count: count)
+            if descriptor.key == .run, ["children", "purchases", "image-jobs"].contains(rel) {
+                return runRelationLoads[rel]?.load ?? .pending
             }
+            // Custom sections that draw a relation without a RelationSectionModel (e.g.
+            // productCategory.catalog drawing `relation:products`) report via `customLoads`.
+            return .ready()
         }
         if output.hasPrefix("records:") {
             let key = String(output.dropFirst("records:".count))
@@ -466,6 +557,17 @@ final class RecordPageLoadStore {
 
     private func fieldRecorded(key: String, row: EntityRow) -> Bool {
         guard let field = descriptor.field(key) else { return false }
+        if field.detailRenderer == .runPurchase {
+            return RunFieldPresentation.purchaseRef(in: row.raw) != nil
+        }
+        if field.detailRenderer == .runStartedBy {
+            return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+                || RunFieldPresentation.startedByText(in: row.raw) != nil
+        }
+        if field.detailRenderer == .runWallTime {
+            return RunFieldPresentation.isActive(in: row.raw)
+                || EntityFieldValue.text(in: row.raw, field: field, surface: "detail") != nil
+        }
         if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
         if NativePresentationCoverage.detailHandoff(field) != nil { return true }
         if EntityFieldValue.reference(in: row.raw, field: field) != nil { return true }

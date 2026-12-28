@@ -1,5 +1,6 @@
 import CubbyAPI
 import CubbyKit
+import CubbyRecordUI
 import Foundation
 import Testing
 
@@ -179,9 +180,8 @@ struct RecordPageTests {
         #expect(DetailHeaderLine.text(descriptor: descriptor, row: row) == nil)
     }
 
-    @Test("Connected excludes entities owned by page sections and indirect multi-hop records")
+    @Test("Connected drops direct links outside the resolved page remainder")
     func connectedFiltersToDirectUnownedLinks() throws {
-        let descriptor = EntityCatalog[.productCategory]
         let previewData = Data(
             """
             {
@@ -194,7 +194,15 @@ struct RecordPageTests {
                   "evidence": false,
                   "items": [{
                     "target": {"entityKind": "product", "entityId": "PRD-2222", "label": "Shelf"},
-                    "paths": [],
+                    "paths": [[
+                      {"entityKind": "productCategory", "entityId": "CAT-2234", "label": "Supplies"},
+                      {
+                        "entityKind": "product",
+                        "entityId": "PRD-2222",
+                        "label": "Shelf",
+                        "via": {"relationshipKey": "products", "label": "Products", "sourceKey": "productCategory", "provenance": []}
+                      }
+                    ]],
                     "shortestHops": 1
                   }]
                 },
@@ -206,13 +214,29 @@ struct RecordPageTests {
                   "evidence": false,
                   "items": [
                     {
-                      "target": {"entityKind": "purchase", "entityId": "PUR-2222", "label": "Indirect order"},
-                      "paths": [],
-                      "shortestHops": 2
+                      "target": {"entityKind": "purchase", "entityId": "PUR-2222", "label": "Unowned direct order"},
+                      "paths": [[
+                        {"entityKind": "productCategory", "entityId": "CAT-2234", "label": "Supplies"},
+                        {
+                          "entityKind": "purchase",
+                          "entityId": "PUR-2222",
+                          "label": "Unowned direct order",
+                          "via": {"relationshipKey": "purchases", "label": "Purchases", "sourceKey": "productCategory", "provenance": []}
+                        }
+                      ]],
+                      "shortestHops": 1
                     },
                     {
-                      "target": {"entityKind": "purchase", "entityId": "PUR-3333", "label": "Direct order"},
-                      "paths": [],
+                      "target": {"entityKind": "purchase", "entityId": "PUR-3333", "label": "Owned direct link"},
+                      "paths": [[
+                        {"entityKind": "productCategory", "entityId": "CAT-2234", "label": "Supplies"},
+                        {
+                          "entityKind": "purchase",
+                          "entityId": "PUR-3333",
+                          "label": "Owned direct link",
+                          "via": {"relationshipKey": "subcategories", "label": "Subcategories", "sourceKey": "productCategory", "provenance": []}
+                        }
+                      ]],
                       "shortestHops": 1
                     }
                   ]
@@ -221,10 +245,68 @@ struct RecordPageTests {
             }
             """.utf8)
         let preview = try JSONDecoder().decode(ConnectedRecordsPreviewOutput.self, from: previewData)
-        let filtered = RecordPageLoadStore.directConnectedViews(descriptor: descriptor, preview: preview)
+        let filtered = RecordPageLoadStore.filterConnectedPreviewViews(
+            views: preview.views,
+            allowedRelations: ["purchases"]
+        )
         #expect(filtered.count == 1)
         #expect(filtered.first?.view.viewKey == "purchases")
-        #expect(filtered.first?.directItems.map(\.target.entityId) == ["PUR-3333"])
+        #expect(filtered.first?.items.map(\.target.entityId) == ["PUR-2222"])
+        #expect(filtered.first?.totalCount == 1)
+    }
+
+    @Test("Run presentation hides zero-call AI cost, resolves Started by, and explains stuck runs")
+    func runDetailRenderersAndStallNotice() throws {
+        let zeroRaw: JSONValue = [
+            "id": "RUN-ZERO1",
+            "purpose": "photo_inventory",
+            "status": "running",
+            "stalled": true,
+            "actorName": "Alex Morgan",
+            "ledgerPartyId": "PTY-2222",
+            "ledgerPartyName": "Alex Morgan",
+            "chargedCost": 0,
+            "chargedUnpricedCount": 0,
+            "availableCommands": [
+                [
+                    "id": "pause",
+                    "label": "Pause",
+                    "description": "Pauses this run.",
+                    "tone": "outline",
+                    "confirm": false,
+                    "revision": "rev-1",
+                ],
+                [
+                    "id": "wake_now",
+                    "label": "Wake now",
+                    "description": "Wakes waiting work now.",
+                    "tone": "outline",
+                    "confirm": true,
+                    "revision": "rev-1",
+                ],
+            ],
+        ]
+        #expect(RunFieldPresentation.hasAiCost(in: zeroRaw) == false)
+        #expect(RunFieldPresentation.aiCostLabel(in: zeroRaw) == "$0")
+        #expect(RunFieldPresentation.startedByPartyRef(in: zeroRaw)?.id == "PTY-2222")
+        #expect(RunFieldPresentation.purchaseRef(in: zeroRaw) == nil)
+
+        let notice = try #require(RunFieldPresentation.stallNotice(in: zeroRaw))
+        #expect(notice.title == "Run is stuck")
+        #expect(notice.reason.contains("15 minutes"))
+        #expect(notice.nextStep?.contains("Pause or Wake now") == true)
+
+        let pricedRaw: JSONValue = [
+            "id": "RUN-COST1",
+            "chargedCost": 0.0042,
+            "chargedUnpricedCount": 0,
+            "chargedCostLabel": "$0.0042",
+            "purchaseId": "PUR-4444",
+            "purchaseName": "Hardware order",
+        ]
+        #expect(RunFieldPresentation.hasAiCost(in: pricedRaw) == true)
+        #expect(RunFieldPresentation.aiCostLabel(in: pricedRaw) == "$0.0042")
+        #expect(RunFieldPresentation.purchaseRef(in: pricedRaw)?.id == "PUR-4444")
     }
 
     @Test("Run poll tick does not refetch the whole record when status is unchanged")

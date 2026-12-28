@@ -745,6 +745,19 @@ struct FieldsSectionView: View {
             if field.detailRenderer == .recipeSource {
                 return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
             }
+            if field.detailRenderer == .runPurchase {
+                return RunFieldPresentation.purchaseRef(in: row.raw) != nil
+            }
+            if field.detailRenderer == .runStartedBy {
+                return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+                    || RunFieldPresentation.startedByText(in: row.raw) != nil
+            }
+            if field.detailRenderer == .runWallTime {
+                return RunFieldPresentation.isActive(in: row.raw) || displayText(field) != nil
+            }
+            if field.detailRenderer == .runAiCost {
+                return RunFieldPresentation.hasAiCost(in: row.raw)
+            }
             if field.itemsPath != nil {
                 return !field.detailItems(in: row.raw).isEmpty
             }
@@ -815,6 +828,55 @@ struct FieldsSectionView: View {
             let source = RecipeSourcePresentation.parse(row.raw.recordValue(field.key))
         {
             recipeSourceRow(field, source: source)
+        } else if field.detailRenderer == .runStartedBy {
+            LabeledContent {
+                if let partyRef = RunFieldPresentation.startedByPartyRef(in: row.raw) {
+                    RecordReferenceLink(
+                        ref: partyRef, style: .field, alignment: .trailing, hasMenu: false)
+                } else if let name = RunFieldPresentation.startedByText(in: row.raw) {
+                    Text(name)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runPurchase,
+            let purchaseRef = RunFieldPresentation.purchaseRef(in: row.raw)
+        {
+            LabeledContent {
+                RecordReferenceLink(
+                    ref: purchaseRef, style: .field, alignment: .trailing, hasMenu: false)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runWallTime {
+            LabeledContent {
+                RunLiveWallTimeText(
+                    row: row, font: .cubbyBody, color: CubbyTokens.graphiteSecondary)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runAiCost {
+            LabeledContent {
+                Text(RunFieldPresentation.aiCostLabel(in: row.raw))
+                    .font(.cubbyBody.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(1)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
         } else if let items = EntityFieldValue.resolvedItems(in: row.raw, field: field, surface: "detail") {
             ResolvedListRows(
                 field: field, subject: EntityRef(entity: descriptor.key, id: row.id), items: items)
