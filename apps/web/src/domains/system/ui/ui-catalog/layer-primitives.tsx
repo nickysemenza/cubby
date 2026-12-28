@@ -585,7 +585,7 @@ function KbdSpecimen() {
       <Demo label="KeyHint">
         <KeyHint keys={["J", "K"]}>Move</KeyHint>
         <KeyHint keys={["Space"]}>Peek</KeyHint>
-        <KeyHint keys={["⌘", "Enter"]}>Open dossier</KeyHint>
+        <KeyHint keys={["⌘", "Enter"]}>Open record</KeyHint>
       </Demo>
     </div>
   );

@@ -314,10 +314,16 @@ function Frame<E extends GenericDetailEntity>({
   children: ReactNode;
 }) {
   const { id, state, body, count } = section;
+  const [total, setTotal] = useState<string>();
   const reporter = useMemo(
     () =>
       reportLoad
-        ? { sectionId: id, reportLoad, handledFailure: failure !== null }
+        ? {
+            sectionId: id,
+            reportLoad,
+            handledFailure: failure !== null,
+            reportTotal: setTotal,
+          }
         : null,
     [failure, id, reportLoad],
   );
@@ -350,7 +356,11 @@ function Frame<E extends GenericDetailEntity>({
       id={domId}
       title={section.title}
       place={place}
-      count={count === null || count === 0 ? null : formatCount(count)}
+      count={
+        count === null || count === 0
+          ? null
+          : [formatCount(count), total].filter(Boolean).join(" · ")
+      }
       summary={summary}
       actions={actions}
       loading={state === "pending" && !LOADS_ITSELF.has(body.kind)}

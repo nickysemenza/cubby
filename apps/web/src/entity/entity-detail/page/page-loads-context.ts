@@ -42,6 +42,8 @@ const PageSectionReporterContext = createContext<{
   sectionId: string;
   reportLoad: (load: SectionLoadReport) => void;
   handledFailure: boolean;
+  /** The money its rows add up to, worded for the heading. */
+  reportTotal?: (total: string | undefined) => void;
 } | null>(null);
 
 export const PageLoadsProvider = PageLoadsContext.Provider;

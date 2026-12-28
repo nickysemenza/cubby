@@ -58,6 +58,8 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { formatCurrency } from "~/lib/number-format";
+import { additiveForRecord } from "~/ui/data-ink/table/bulk/table-money";
 import {
   createCubbyColumnHelper,
   createCubbyColumnCollection,
@@ -374,6 +376,20 @@ type EntityRelationTableProps = {
    */
   fillViewport?: boolean;
 };
+
+/** The server's sum of the table's first summed money column. */
+function relationMoneyTotal(table: CubbyTable<RelationRow>) {
+  const sums = table.options.meta?.serverTotals?.sums;
+  const money = table
+    .getAllLeafColumns()
+    .find(
+      (column) =>
+        column.columnDef.meta?.valueKind === "money" &&
+        additiveForRecord(column) &&
+        sums?.[column.id] !== undefined,
+    );
+  return money ? sums?.[money.id] : undefined;
+}
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
 const relationSkeletonRows = (
@@ -867,6 +883,18 @@ function LiveEntityRelationTable({
     overviewLimit,
     active: !filtered && !subtree,
   });
+  const reportTotal = sectionReporter?.reportTotal;
+  // A filtered or widened table no longer adds up to the heading's count, and
+  // one row already shows its own amount.
+  const moneyTotal =
+    filtered || subtree || (list.totalCount ?? 0) < 2
+      ? undefined
+      : relationMoneyTotal(list.workbench.table);
+  useEffect(() => {
+    reportTotal?.(
+      moneyTotal === undefined ? undefined : formatCurrency(moneyTotal),
+    );
+  }, [moneyTotal, reportTotal]);
 
   if (!fillViewport && list.workbench.error && list.data.length === 0) {
     return sectionReporter?.handledFailure === true ? null : (
