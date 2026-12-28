@@ -24,7 +24,7 @@ export const cellEditGroup = cva(
   "group/cell-edit relative flex min-w-0 items-center",
   {
     variants: {
-      surface: { inline: "gap-1", ledger: "gap-1", table: "w-full" },
+      surface: { inline: "gap-1", ledger: "gap-0", table: "w-full" },
     },
   },
 );
