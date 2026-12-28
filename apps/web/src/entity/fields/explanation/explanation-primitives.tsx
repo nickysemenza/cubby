@@ -219,18 +219,21 @@ export function allocationShareOf(
 /** Amount and basis on one line; only a missing or suggested part is called out. */
 export function AllocationShareFacts({
   amount,
-  basis,
+  partyBasis,
   incomplete = false,
   suggested = false,
-}: Partial<AllocationShare> & { amount: number | null }) {
+}: Pick<AllocationShare, "amount" | "suggested"> & {
+  incomplete?: boolean;
+  partyBasis?: string;
+}) {
   return (
     <span className="inline-flex shrink-0 items-baseline gap-x-1.5 text-xs whitespace-nowrap">
       <span className="font-mono text-foreground tabular-nums">
         {amount === null ? "Unpriced" : formatCurrency(amount)}
       </span>
-      {basis ? (
+      {partyBasis ? (
         <span className="text-foreground-secondary">
-          · {humanizeExplanationToken(basis)}
+          · {humanizeExplanationToken(partyBasis)}
         </span>
       ) : null}
       {suggested ? (
@@ -314,7 +317,7 @@ function ReadableExplanationRecord({
           {typeof weight === "number" ? (
             <AllocationShareFacts
               amount={weight / 100}
-              basis={basis ?? undefined}
+              partyBasis={basis ?? undefined}
             />
           ) : basis ? (
             <span className="shrink-0 text-muted-foreground">

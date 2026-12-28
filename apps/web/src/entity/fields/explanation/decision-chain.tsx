@@ -363,6 +363,9 @@ export function FieldDecisionSummary({
         </div>
       </div>
 
+      {allocation?.method ? (
+        <p className="text-xs text-muted-foreground">{allocation.method}</p>
+      ) : null}
       {allocation ? <AllocationShares shares={allocation.shares} /> : null}
 
       {data && origin ? (

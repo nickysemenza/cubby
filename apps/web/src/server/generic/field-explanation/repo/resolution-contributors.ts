@@ -587,11 +587,11 @@ async function allocatedExpenseEvidence(
   const result = await unwrapDb(db).execute(
     sql`
     WITH shares AS (${expenseJointAllocationSql(selection, undefined, { suggested: field === "spendingCategoryId" })}), evidence AS (
-      SELECT a.*,${value} AS value,e.shortcode,e.name,p.shortcode AS "purchaseCode",
+      SELECT a.*,${value} AS value,e.shortcode,e.name,e."costMinor"::text AS "itemCostMinor",p.shortcode AS "purchaseCode",
         COALESCE(p."displayLabel",p."orderId") AS "purchaseName"
       FROM shares a LEFT JOIN "Expense" e ON e.id=a."principalExpenseId" AND ${notDeleted("e")}
       LEFT JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
-    ) SELECT shortcode,name,"purchaseCode","purchaseName",value,"attributedCents",basis,incomplete,"categoryIncomplete",suggested,
+    ) SELECT shortcode,name,"purchaseCode","purchaseName",value,"attributedCents","itemCostMinor",basis,incomplete,"categoryIncomplete",suggested,
       (SELECT count(*)::int FROM evidence) AS total,
       (SELECT count(DISTINCT value) FILTER (WHERE value <> 'null'::jsonb)::int FROM evidence) AS distinct_values
     FROM evidence ORDER BY shortcode NULLS LAST LIMIT ${CONTRIBUTOR_LIMIT + 1}`,
@@ -606,6 +606,7 @@ async function allocatedExpenseEvidence(
         purchaseName: z.string().nullable(),
         value: z.json(),
         attributedCents: z.string().nullable(),
+        itemCostMinor: z.string().nullable(),
         basis: z.string(),
         incomplete: z.boolean(),
         categoryIncomplete: z.boolean(),
@@ -621,6 +622,25 @@ async function allocatedExpenseEvidence(
   const labels = await shortcodeLabels(db, [...codes]);
   const truncated = rows.length > CONTRIBUTOR_LIMIT;
   for (const row of rows.slice(0, CONTRIBUTOR_LIMIT)) {
+    const amount =
+      row.attributedCents === null
+        ? "Unpriced share"
+        : `${formatCurrency(Number(row.attributedCents) / 100)} share`;
+    const itemCost =
+      row.itemCostMinor === null
+        ? null
+        : formatCurrency(Math.abs(Number(row.itemCostMinor)) / 100);
+    const basis =
+      itemCost !== null
+        ? `${itemCost} ${row.basis === "refund" ? "item refund" : "item cost"}`
+        : row.basis === "default"
+          ? "No eligible items"
+          : null;
+    const status = row.suggested
+      ? SUGGESTED_CATEGORY_LABEL
+      : row.incomplete || row.categoryIncomplete
+        ? "Incomplete"
+        : null;
     let detail: Evidence | undefined;
     let chain: Evidence["chain"] = {
       kind: "records",
@@ -662,7 +682,7 @@ async function allocatedExpenseEvidence(
             ? "Purchase default project"
             : field === "costType"
               ? "Adjustment cost type"
-              : "No principal line to inherit from",
+              : "No eligible item to follow",
         trailing: valueText(row.value, "expense", field, labels, undefined),
         state:
           row.value !== null
@@ -683,11 +703,11 @@ async function allocatedExpenseEvidence(
                 ? "purchase"
                 : null,
             id: row.shortcode ?? row.purchaseCode,
-            title: row.name ?? row.purchaseName ?? "No principal line",
+            title: row.name ?? row.purchaseName ?? "No eligible item",
             trailing: valueText(row.value, "expense", field, labels, undefined),
             lines: [
               {
-                text: `${row.attributedCents === null ? "Unpriced share" : formatCurrency(Number(row.attributedCents) / 100)}; ${row.basis} allocation basis${row.suggested ? `; ${SUGGESTED_CATEGORY_LABEL}` : row.incomplete || row.categoryIncomplete ? "; incomplete evidence" : ""}`,
+                text: [amount, basis, status].filter(Boolean).join(" · "),
               },
             ],
           },
@@ -703,7 +723,10 @@ async function allocatedExpenseEvidence(
         kind: "records",
         presentation: "timeline",
         rows: [],
-        empty: "Follows contributing items",
+        empty:
+          rows[0]?.basis === "default"
+            ? "No eligible items"
+            : "Follows contributing items",
         footer: `${rows[0]?.total ?? 0} allocation shares`,
       },
       contributors,

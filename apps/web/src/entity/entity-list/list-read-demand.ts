@@ -2,6 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import { fieldSuggestionContextKeys } from "@cubby/schemas/field-suggestion";
 import type { QueryClient } from "@tanstack/react-query";
 
+import { referenceAllocationsKey } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 
 export const DEFAULT_LIST_COLUMN_VISIBILITY = {
@@ -169,6 +170,10 @@ export const declaredListReadProjection: ListReadProjection = (
     if (read) wanted.add(read);
     const label = rootOf(field.display.labelPath);
     if (label) wanted.add(label);
+    if (field.reference && !field.reference.multiple) {
+      const allocations = referenceAllocationsKey(field.key);
+      if (readable.has(allocations)) wanted.add(allocations);
+    }
   }
   for (const read of declaredPresentationReads(metadata))
     if (readable.has(read)) wanted.add(read);

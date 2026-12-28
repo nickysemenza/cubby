@@ -65,6 +65,9 @@ const nullableString = z.string().nullable();
 const optionalBoolean = z.boolean().optional();
 const allocationShares = z.array(z.looseObject({})).optional();
 
+export const referenceAllocationsKey = (key: string) =>
+  `${key.replace(/Ids?$/u, "")}Allocations`;
+
 const referenceIds = z.union([z.string(), z.array(z.string())]).nullish();
 
 const referenceObjectValue = referenceObject.nullish();
@@ -229,7 +232,7 @@ export function readDisplayReferenceField<TRecord extends object>(
   const stem = field.key.replace(/Ids?$/u, "");
   const allocations = readRecordField(
     record,
-    `${stem}Allocations`,
+    referenceAllocationsKey(field.key),
     allocationShares,
   );
   const shares = (allocations ?? []).map((share) => ({
@@ -253,7 +256,7 @@ export function readDisplayReferenceField<TRecord extends object>(
       }
     return {
       entity: normalized.entity,
-      items: [...items.values()],
+      items: shares.length === 0 ? normalized.items : [...items.values()],
       unclassifiedAllocations: shares
         .filter((share) => !share.id)
         .map((share) => ({ amount: share.amount })),
