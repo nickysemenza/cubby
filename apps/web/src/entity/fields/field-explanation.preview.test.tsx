@@ -881,7 +881,10 @@ for (const width of [1366, 375] as const) {
     );
     const ui = within(panel);
 
-    expect(ui.getByText("Synthetic independent classifier")).toBeVisible();
+    // The panel fades in, so its text is found before it is visible.
+    await waitFor(() =>
+      expect(ui.getByText("Synthetic independent classifier")).toBeVisible(),
+    );
     expect(ui.getByText("93% confidence")).toBeVisible();
     expect(ui.queryByText(/saves on its own/)).not.toBeInTheDocument();
     // Every declared priority (>10 rows) renders immediately in order with no collapse.
