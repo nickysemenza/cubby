@@ -14,6 +14,8 @@ private struct RunMismatch: LocalizedError {
 @MainActor @Observable
 public final class RunConsoleSession {
     public private(set) var snapshot: RunSnapshot?
+    /// When the read behind `snapshot` was sent, so a screen can tell it from a newer record read.
+    public private(set) var snapshotReadAt: ContinuousClock.Instant?
     public private(set) var review: PhotoRunReviewResponse?
     public private(set) var error: String?
     public private(set) var actionError: String?
@@ -56,6 +58,7 @@ public final class RunConsoleSession {
         guard !Task.isCancelled else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
+        let sentAt = ContinuousClock.now
         do {
             let next = try await loadSnapshot()
             try Task.checkCancellation()
@@ -68,6 +71,7 @@ public final class RunConsoleSession {
                 throw RunMismatch("The photo review belongs to another Run.")
             }
             snapshot = next
+            snapshotReadAt = sentAt
             review = nextReview
             error = nil
         } catch is CancellationError {

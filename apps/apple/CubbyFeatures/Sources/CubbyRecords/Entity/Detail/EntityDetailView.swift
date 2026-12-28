@@ -40,9 +40,7 @@ package struct EntityDetailView: View {
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     @State private var sidecarLoadState = FullRecordSidecarState()
-    @State private var pageMoreItems: [DetailPagePlanner.MoreItem] = []
-    @State private var revealSectionID: String?
-    @State private var openTabID: String?
+    @State private var pageMenu = RecordPageMenu()
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var widthClass
         @State private var showingConnections = false
@@ -279,53 +277,8 @@ package struct EntityDetailView: View {
             }
         }
         if Self.usesRecordPage(key) {
-            pageMoreMenuItems
+            RecordPageMenuItems(menu: pageMenu)
         }
-    }
-
-    @ViewBuilder private var pageMoreMenuItems: some View {
-        let sections = pageMoreItems.compactMap { item -> (String, String)? in
-            if case .section(let id, let title) = item { return (id, title) }
-            return nil
-        }
-        let adds = pageMoreItems.compactMap { item -> (String, String, [String])? in
-            if case .add(let id, let title, let actions) = item { return (id, title, actions) }
-            return nil
-        }
-        if !sections.isEmpty || pageMoreItems.contains(.all) {
-            Section("Sections") {
-                ForEach(sections, id: \.0) { id, title in
-                    Button(title) { openTabID = id }
-                }
-                if pageMoreItems.contains(.all) {
-                    Button("All sections") { openTabID = "__all__" }
-                }
-            }
-        }
-        if !adds.isEmpty {
-            Section("Add") {
-                ForEach(adds, id: \.0) { id, title, actions in
-                    Button("Add \(title.lowercased())", systemImage: CubbyIcon.add.systemName) {
-                        handlePageAdd(sectionID: id, actions: actions)
-                    }
-                }
-            }
-        }
-    }
-
-    private func handlePageAdd(sectionID: String, actions: [String]) {
-        if let rel = relationSections.first(where: { $0.id == sectionID }),
-            rel.target.key.nativeActions.contains(.create),
-            rel.spec.plan.seed != nil
-        {
-            creatingRelation = rel
-            return
-        }
-        if actions.contains("edit"), key.nativeActions.contains(.update) {
-            editing = EditorRequest()
-            return
-        }
-        revealSectionID = sectionID
     }
 
     @ViewBuilder private func moreItem(_ action: PlacedAction, row: EntityRow) -> some View {
@@ -343,7 +296,8 @@ package struct EntityDetailView: View {
 
     /// Create related records, the Run's evidence, and Connections: beside Add photo in More.
     @ViewBuilder private func createItems(row: EntityRow) -> some View {
-        relationCreationMenuItems
+        // A record page plans its own Add items; this menu knows nothing of what they permit.
+        if !Self.usesRecordPage(key) { relationCreationMenuItems }
         if key == .run {
             // The evidence sheet is presented from this view: a sheet owned by a menu item is
             // torn down with the menu.
@@ -363,11 +317,7 @@ package struct EntityDetailView: View {
 
     @ViewBuilder private var relationCreationMenuItems: some View {
         let declared = relationSections.filter { section in
-            let inSpec =
-                Self.usesRecordPage(key)
-                ? descriptor.presentation.page.sections.contains(where: { $0.id == section.id })
-                : descriptor.presentation.detailSections.contains(where: { $0.id == section.id })
-            return inSpec
+            descriptor.presentation.detailSections.contains(where: { $0.id == section.id })
                 && section.target.key.nativeActions.contains(.create)
                 && section.spec.plan.seed != nil
         }
@@ -439,12 +389,11 @@ package struct EntityDetailView: View {
                         actionsBusy: actions?.isBusy ?? false,
                         onAddPhoto: key.acceptsImageAttach ? { addPhoto(row) } : nil,
                         onEdit: key.nativeActions.contains(.update) ? { editing = EditorRequest() } : nil,
-                        onCreateRelation: { creatingRelation = $0 },
                         onOpenConnections: { openConnections(row: row) },
-                        onMoreItemsChanged: { pageMoreItems = $0 },
-                        externalRevealSectionID: $revealSectionID,
-                        externalOpenTabID: $openTabID
+                        menu: pageMenu
                     )
+                    // The page's loads and open tab belong to one record.
+                    .id(row.id)
                 } else {
                     EntityDetailContent(
                         descriptor: descriptor, row: row, requestedID: id,
@@ -554,7 +503,7 @@ package struct EntityDetailView: View {
     /// Pull-to-refresh is a `@Sendable` closure, so the token bump stays on the
     /// main actor beside the reload.
     private func pullToRefresh() async {
-        detailRefreshToken += 1
+        if !Self.usesRecordPage(key) { detailRefreshToken += 1 }
         await refresh()
     }
 
@@ -566,8 +515,11 @@ package struct EntityDetailView: View {
         if let row {
             ensureFullRecordSidecars(for: row.id)
         }
+        // A record page rereads everything it declares, its tables included.
+        let pageOwnsReads = Self.usesRecordPage(key)
+        if pageOwnsReads { detailRefreshToken += 1 }
         await EntityDetailConcurrency.refreshSecondary(
-            relationSections: relationSections,
+            relationSections: pageOwnsReads ? [] : relationSections,
             connectedRecords: connectedRecords,
             quality: quality,
             row: row,

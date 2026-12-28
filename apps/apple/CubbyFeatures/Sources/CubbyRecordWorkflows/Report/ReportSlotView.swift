@@ -35,6 +35,8 @@ package struct ReportDetailSlot: View {
     package var transform: ((ReportPresentation) -> ReportPresentation)?
     /// When true, renders nothing instead of an "Empty / No items" placeholder when no blocks remain.
     package var hidesWhenEmpty: Bool
+    /// False where the page around the slot draws the shared batch's failure once, with its Retry.
+    package var showsFailure: Bool
 
     package struct Glance {
         package let cellID: String
@@ -58,6 +60,7 @@ package struct ReportDetailSlot: View {
         shownStatus: String? = nil,
         glance: Glance? = nil,
         hidesWhenEmpty: Bool = false,
+        showsFailure: Bool = true,
         transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) {
         self.slot = slot
@@ -66,6 +69,7 @@ package struct ReportDetailSlot: View {
         self.shownStatus = shownStatus
         self.glance = glance
         self.hidesWhenEmpty = hidesWhenEmpty
+        self.showsFailure = showsFailure
         self.transform = transform
     }
 
@@ -74,7 +78,7 @@ package struct ReportDetailSlot: View {
             if let model {
                 ReportSlotContent(
                     model: model, host: host, glance: glance,
-                    hidesWhenEmpty: hidesWhenEmpty, transform: transform
+                    hidesWhenEmpty: hidesWhenEmpty, showsFailure: showsFailure, transform: transform
                 )
                 .id("\(slot.rawValue)|\(id)")
             } else if let glance {
@@ -90,10 +94,12 @@ package struct ReportDetailSlot: View {
             // model then would orphan it: `ReportSlotContent` keeps its identity, never fires
             // `onAppear` for the new model, and the slot stays on "Loading" forever.
             if let model, model.slot == slot, model.id == id { return }
-            // A run's batched slots share one polled read through the screen's store.
+            // The slots a page declares share one read through its store.
             let batch =
-                RunReportBatch.contains(slot)
-                ? batchStore?.batch(service: appModel.client, id: id, shownStatus: shownStatus) : nil
+                batchStore.flatMap { store in
+                    store.contains(slot)
+                        ? store.batch(service: appModel.client, id: id, shownStatus: shownStatus) : nil
+                }
             let next = ReportSlotModel(
                 slot: slot, id: id, shownStatus: shownStatus, batch: batch, service: appModel.client)
             next.onRecordStale = { [appModel] in appModel.recordEntityMutation(keys: [.run]) }
@@ -123,6 +129,7 @@ private struct ReportSlotContent: View {
     let host: ReportHost?
     var glance: ReportDetailSlot.Glance?
     var hidesWhenEmpty = false
+    var showsFailure = true
     var transform: ((ReportPresentation) -> ReportPresentation)?
     @Environment(AppModel.self) private var appModel
 
@@ -179,7 +186,7 @@ private struct ReportSlotContent: View {
                         ReportBlocksView(report: displayReport, host: host, model: model)
                     }
                 }
-                if let failure = model.failure {
+                if showsFailure, let failure = model.failure {
                     InlineLoadFailure(message: failure) { await model.refresh() }
                 }
                 if model.canLoadMore {
@@ -202,8 +209,10 @@ private struct ReportSlotContent: View {
                     }
                 }
             } else if let message = model.failure {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    InlineLoadFailure(message: message) { await model.refresh() }
+                if showsFailure {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        InlineLoadFailure(message: message) { await model.refresh() }
+                    }
                 }
             } else {
                 LoadingIndicator(label: "Loading")

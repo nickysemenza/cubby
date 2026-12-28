@@ -242,10 +242,11 @@ package struct CategoryCatalogView: View {
         await catalogLoad.refresh {
             try await client.productCatalog(.init(categoryId: targetID))
         }
-        if let value = catalogLoad.value {
-            onLoadState?(.ready(count: value.productCount))
-        } else if catalogLoad.failure != nil {
-            onLoadState?(.error)
+        if catalogLoad.value != nil || catalogLoad.failure != nil {
+            onLoadState?(
+                .resolved(
+                    catalogLoad.value.map { .ready(count: $0.productCount) },
+                    failed: catalogLoad.failure != nil))
         }
         await loadSubcategoriesIfNeeded(force: true)
     }

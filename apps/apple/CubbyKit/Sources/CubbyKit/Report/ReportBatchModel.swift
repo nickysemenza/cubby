@@ -23,7 +23,10 @@ public enum RunReportBatch {
     ) -> [ReportSlot] {
         var seen = Set<ReportSlot>()
         var result: [ReportSlot] = []
-        let outputs = descriptor.presentation.page.sections.flatMap { $0.draws + $0.reads }
+        // A figure's report counts too: a figure section does not repeat it in `draws`.
+        let outputs = descriptor.presentation.page.sections.flatMap {
+            DetailPagePlanner.sectionShows($0) + $0.draws + $0.reads
+        }
         for output in outputs {
             guard output.hasPrefix("report:") else { continue }
             let rawSlot = String(output.dropFirst("report:".count))
@@ -72,6 +75,8 @@ public final class ReportBatchModel: PolledReadOwner {
     /// Counts completed reads, so a screen can re-read what it draws beside the reports (a photo
     /// Run's review) on the same clock.
     public private(set) var revision = 0
+    /// When the read behind `status` was sent, so a screen can tell it from a newer record read.
+    public private(set) var readAt: ContinuousClock.Instant?
 
     public let id: String
     /// The status the detail screen currently shows; set again after the record reloads.
@@ -103,6 +108,7 @@ public final class ReportBatchModel: PolledReadOwner {
     /// reads again, so a change made just before (an action) is never hidden behind a stale poll.
     public func refresh() async {
         await poll.read {
+            let sentAt = ContinuousClock.now
             do {
                 var next: [ReportSlot: ReportPresentation] = [:]
                 for chunk in RunReportBatch.chunked(slots) {
@@ -117,6 +123,7 @@ public final class ReportBatchModel: PolledReadOwner {
                     if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
                 }
                 loadFailure = nil
+                readAt = sentAt
                 isLoaded = true
                 revision += 1
             } catch {
@@ -145,11 +152,15 @@ public final class ReportBatchModel: PolledReadOwner {
 /// One batch per record on a detail screen; the screen owns the store, so batches end with it.
 @MainActor
 public final class ReportBatchStore {
+    /// The slots one read answers for: a Run's unless the page is another entity's.
+    public let slots: [ReportSlot]
     private var batches: [String: ReportBatchModel] = [:]
     /// Called when the server reports a status the screen's record does not show.
     public var onRecordStale: (() -> Void)?
 
-    public init() {}
+    public init(slots: [ReportSlot] = RunReportBatch.slots) { self.slots = slots }
+
+    public func contains(_ slot: ReportSlot) -> Bool { slots.contains(slot) }
 
     public func batch(service: any ReportServing, id: String, shownStatus: String?)
         -> ReportBatchModel
@@ -158,7 +169,8 @@ public final class ReportBatchStore {
             existing.shownStatus = shownStatus
             return existing
         }
-        let batch = ReportBatchModel(id: id, shownStatus: shownStatus, service: service)
+        let batch = ReportBatchModel(
+            id: id, slots: slots, shownStatus: shownStatus, service: service)
         batch.onRecordStale = { [weak self] in self?.onRecordStale?() }
         batches[id] = batch
         return batch

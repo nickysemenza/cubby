@@ -25,22 +25,26 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
     var isExpanded: Binding<Bool>? = nil
     var failureMessage: String? = nil
     var onRetry: (@MainActor @Sendable () async -> Void)? = nil
-    /// Bodies that draw their own loading/error UI (relation, custom, report, timeline, activity)
-    /// skip the outer pending placeholder so they mount and start their own reads.
+    /// Bodies that say for themselves that they are loading skip the outer placeholder, so they
+    /// mount. A failure is always the frame's, unless its section passes none.
     var loadsItself = false
     @ViewBuilder let actions: Actions
     @ViewBuilder let content: Content
+    @Environment(\.keepsFoldedContent) private var keepsFoldedContent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+        let open = isExpanded?.wrappedValue ?? true
+        VStack(alignment: .leading, spacing: 0) {
             if let isExpanded {
                 foldedHeader(isExpanded: isExpanded)
-                if isExpanded.wrappedValue {
-                    bodyContent
-                }
             } else {
                 headerRow
-                bodyContent
+            }
+            // One place for the body, folded or not, so its state outlives the fold.
+            if open || keepsFoldedContent {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { bodyContent }
+                    .padding(.top, open ? CubbyTokens.Space.sm : 0)
+                    .keptMounted(hidden: !open)
             }
         }
         .padding(place == .side ? CubbyTokens.Space.md : CubbyTokens.Space.md)
@@ -144,9 +148,13 @@ struct RecordPageFiguresView: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     let title: String
+    /// Figures whose last read failed, whatever they still show.
+    let retry: [String]
     let figures: [RecordPageFigure]
     let loads: RecordPageLoadStore
     let loadOf: (String) -> DetailPagePlanner.ReadLoad?
+    let relationSections: [RelationSectionModel]
+    let connectedRecords: ConnectedRecordsPreviewModel?
     var reportBatch: ReportBatchModel? = nil
     let onJump: (String) -> Void
 
@@ -195,6 +203,18 @@ struct RecordPageFiguresView: View {
                         figureRow(figure)
                     }
                 }
+                if let message = loads.failureMessage(
+                    for: retry, relationSections: relationSections,
+                    connectedRecords: connectedRecords, reportBatch: reportBatch)
+                {
+                    InlineLoadFailure(message: message) {
+                        await loads.retry(
+                            outputs: retry, client: appModel.client,
+                            relationSections: relationSections,
+                            connectedRecords: connectedRecords, reportBatch: reportBatch)
+                    }
+                    .padding(.top, CubbyTokens.Space.sm)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("recordPage.figures")
@@ -228,53 +248,29 @@ struct RecordPageFiguresView: View {
             return ResolvedFigureReading(
                 value: valueText, context: figure.qualifier, isLoading: false, isError: false)
 
-        case .records(let viewKey) where viewKey.hasPrefix("relation:"):
-            let load = loadOf(viewKey) ?? .pending
-            return ResolvedFigureReading(
-                value: load.count.map { ValueFormat.count($0) }, context: figure.qualifier,
-                isLoading: load.state == .pending, isError: load.state == .error)
-
-        case .records(let viewKey):
-            let state = loads.recordViewLoads[viewKey]
-            if let page = state?.page {
-                return ResolvedFigureReading(
-                    value: ValueFormat.count(page.totalCount), context: figure.qualifier,
-                    isLoading: false, isError: false)
-            }
-            if state?.error != nil {
-                return ResolvedFigureReading(
-                    value: "—", context: figure.qualifier, isLoading: false, isError: true)
-            }
-            return ResolvedFigureReading(
-                value: nil, context: figure.qualifier, isLoading: true, isError: false)
+        case .records:
+            return reading(figure) { $0.count.map { ValueFormat.count($0) } }
 
         case .report(let rawSlot):
-            guard !rawSlot.isEmpty else {
-                return ResolvedFigureReading(
-                    value: "—", context: figure.qualifier, isLoading: false, isError: false)
-            }
-            let slot = ReportSlot(rawValue: rawSlot)
-            if let presentation = reportBatch?.presentation(for: slot) {
-                let figureValue = presentation.glance?.figure ?? "—"
-                let context = presentation.glance?.context ?? figure.qualifier
-                return ResolvedFigureReading(
-                    value: figureValue, context: context, isLoading: false, isError: false)
-            }
-            if reportBatch?.loadError != nil {
-                return ResolvedFigureReading(
-                    value: "—", context: figure.qualifier, isLoading: false, isError: true)
-            }
-            if reportBatch?.isLoaded == true {
-                return ResolvedFigureReading(
-                    value: "—", context: figure.qualifier, isLoading: false, isError: false)
-            }
-            return ResolvedFigureReading(
-                value: nil, context: figure.qualifier, isLoading: true, isError: false)
+            let glance = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))?.glance
+            return reading(figure, context: glance?.context) { _ in glance?.figure }
 
         case .chart:
-            return ResolvedFigureReading(
-                value: nil, context: figure.qualifier, isLoading: false, isError: false)
+            return reading(figure) { _ in nil }
         }
+    }
+
+    /// A value the page has read, or why there is none: still loading, failed, or read and unknown,
+    /// which draws "—" and never 0.
+    private func reading(
+        _ figure: RecordPageFigure, context: String? = nil,
+        value: (DetailPagePlanner.ReadLoad) -> String?
+    ) -> ResolvedFigureReading {
+        let load = loadOf(figure.outputKey) ?? .pending
+        let value = value(load)
+        return ResolvedFigureReading(
+            value: value, context: context ?? figure.qualifier,
+            isLoading: value == nil && load.state == .pending, isError: load.state == .error)
     }
 
     @ViewBuilder
@@ -354,12 +350,12 @@ struct RecordPageFiguresView: View {
     private func figureContent(_ figure: RecordPageFigure) -> some View {
         switch figure.kind {
         case .chart(let viewKey):
-            let chart = loads.chartLoads[viewKey]
+            let chart = loads.charts[viewKey]
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     figureHeading(figure, subtext: figure.qualifier)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    if let points = chart?.points {
+                    if let points = chart?.value {
                         let total = points.reduce(0.0) { $0 + ($1.value ?? 0) }
                         Text(ValueFormat.currency(total))
                             .font(.headline.monospacedDigit())
@@ -372,7 +368,7 @@ struct RecordPageFiguresView: View {
                         LoadingIndicator(label: "Loading \(figure.title)")
                     }
                 }
-                if let points = chart?.points, !points.isEmpty {
+                if let points = chart?.value, !points.isEmpty {
                     HStack(alignment: .bottom, spacing: CubbyTokens.Space.md) {
                         SpendMiniSparkline(points: points)
                             .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
@@ -382,10 +378,6 @@ struct RecordPageFiguresView: View {
                                 .foregroundStyle(CubbyTokens.interaction)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                    }
-                } else if let error = chart?.error {
-                    InlineLoadFailure(message: error) {
-                        await loads.loadChart(viewKey: viewKey, client: appModel.client)
                     }
                 }
             }
@@ -471,8 +463,8 @@ struct RecordPageSectionView: View {
     var showsUnrecordedSummary = true
     var isExpanded: Binding<Bool>? = nil
     let onChanged: () -> Void
-    let onCreateRelation: (RelationSectionModel) -> Void
-    let onCreateProductInCategory: () -> Void
+    /// Runs the page's one Add dispatcher with actions this section was permitted.
+    let onAdd: ([String]) -> Void
     let onOpenFullSection: (String) -> Void
     let onOpenPhotosSheet: () -> Void
     let onOpenConnections: () -> Void
@@ -615,12 +607,7 @@ struct RecordPageSectionView: View {
                 viewAllButton
             } content: {
                 if !rawSlot.isEmpty {
-                    ReportDetailSlot(
-                        slot: ReportSlot(rawValue: rawSlot),
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue
-                    )
+                    reportSlot(ReportSlot(rawValue: rawSlot))
                 } else {
                     emptyLine("Unsupported report: \(rawSlot)")
                 }
@@ -639,7 +626,12 @@ struct RecordPageSectionView: View {
             ) {
                 EmptyView()
             } content: {
-                GlanceSpendCell(label: section.title, source: subject, viewKey: viewKey)
+                let chart = loads.charts[viewKey]
+                GlanceSpendCell(
+                    label: section.title, source: subject, viewKey: viewKey,
+                    shared: .init(points: chart?.value, failed: chart?.error != nil) {
+                        await loads.loadChart(viewKey: viewKey, client: appModel.client)
+                    })
             }
 
         case .timeline:
@@ -655,17 +647,13 @@ struct RecordPageSectionView: View {
             ) {
                 EmptyView()
             } content: {
-                if let error = loads.timelineError {
-                    InlineLoadFailure(message: error) {
-                        await loads.loadTimeline(client: appModel.client)
-                    }
-                } else if let timeline = loads.timeline {
+                if let timeline = loads.timeline.value {
                     if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty {
-                        emptyLine("No timeline events yet.")
+                        if loads.timeline.error == nil { emptyLine("No timeline events yet.") }
                     } else {
                         EntityTimelineView(timeline: timeline)
                     }
-                } else {
+                } else if loads.timeline.error == nil {
                     LoadingIndicator(label: "Loading timeline")
                 }
             }
@@ -687,6 +675,23 @@ struct RecordPageSectionView: View {
         }
     }
 
+    /// One report the page reads in its shared batch, whose failure the frame draws; a cursor-paged
+    /// report reads on its own and draws its own.
+    private func reportSlot(
+        _ slot: ReportSlot, hidesWhenEmpty: Bool = false,
+        transform: ((ReportPresentation) -> ReportPresentation)? = nil
+    ) -> ReportDetailSlot {
+        ReportDetailSlot(
+            slot: slot,
+            id: row.id,
+            host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+            shownStatus: row.raw["status"]?.stringValue,
+            hidesWhenEmpty: hidesWhenEmpty,
+            showsFailure: RunReportBatch.pagedSlots.contains(slot),
+            transform: transform
+        )
+    }
+
     // MARK: Relation
 
     @ViewBuilder
@@ -699,8 +704,8 @@ struct RecordPageSectionView: View {
                 ?? countText,
             summaryLine: summaryLine,
             isExpanded: isExpanded,
-            failureMessage: nil,
-            onRetry: nil,
+            failureMessage: failureMessage,
+            onRetry: retryAction,
             loadsItself: true
         ) {
             HStack(spacing: CubbyTokens.Space.sm) {
@@ -733,7 +738,7 @@ struct RecordPageSectionView: View {
                     model.spec.plan.seed != nil
                 {
                     Button {
-                        onCreateRelation(model)
+                        onAdd(["create:\(model.target.key.rawValue)"])
                     } label: {
                         Label("Add", icon: .add)
                             .font(.caption.weight(.medium))
@@ -761,7 +766,7 @@ struct RecordPageSectionView: View {
                     relationRows(model: model)
                 }
             } else {
-                emptyLine(spec.empty ?? "None yet.")
+                LoadingIndicator(label: "Loading \(section.title)")
             }
         }
     }
@@ -769,58 +774,35 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private func relationRows(model: RelationSectionModel) -> some View {
         let list = model.list
-        switch list.phase {
-        case .idle, .loading:
-            LoadingIndicator(label: "Loading \(model.target.plural)")
-        case .unavailable(let message), .failed(let message):
-            InlineLoadFailure(message: message) {
-                await list.loadInitial()
-                await model.loadConnectionEvidence()
-            }
-        case .loaded:
-            if list.rows.isEmpty {
-                emptyLine(model.spec.empty ?? "None yet.")
-            } else {
-                let shownRows =
-                    section.rows.map { Array(list.rows.prefix($0)) } ?? list.rows
-                let contextFields = model.suppliedContextFields
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 {
-                            SheetCardDivider(inset: 0)
-                        }
-                        let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
-                        HStack(spacing: 0) {
-                            RelationRowCommand(entity: model.target.key, row: item) {
-                                Task { await list.refresh() }
-                            }
-                            NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
-                                EntityRowView(
-                                    key: model.target.key,
-                                    row: item,
-                                    columns: model.spec.columns,
-                                    contextFields: contextFields,
-                                    showsFallbackImage: !hasCommand
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
-                        }
-                        .padding(.vertical, CubbyTokens.Space.xs)
+        RecordPageList(
+            list: list, limit: section.rows, noun: model.target.plural,
+            empty: model.spec.empty ?? "None yet.",
+            onLoadedMore: { await model.loadConnectionEvidence() }
+        ) { shownRows in
+            let contextFields = model.suppliedContextFields
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 {
+                        SheetCardDivider(inset: 0)
                     }
-                }
-                if section.rows == nil && list.hasMore {
-                    Button("Load more") {
-                        Task {
-                            await list.loadNextPage()
-                            await model.loadConnectionEvidence()
+                    let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
+                    HStack(spacing: 0) {
+                        RelationRowCommand(entity: model.target.key, row: item) {
+                            Task { await list.refresh() }
                         }
+                        NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
+                            EntityRowView(
+                                key: model.target.key,
+                                row: item,
+                                columns: model.spec.columns,
+                                contextFields: contextFields,
+                                showsFallbackImage: !hasCommand
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(CubbyTokens.interaction)
-                    .buttonStyle(.plain)
-                    .frame(minHeight: CubbyTokens.hitTarget)
-                    .disabled(list.activity != .idle)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                 }
             }
         }
@@ -847,7 +829,7 @@ struct RecordPageSectionView: View {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     if section.emptyActions.contains("create:product") {
                         Button {
-                            onCreateProductInCategory()
+                            onAdd(["create:product"])
                         } label: {
                             Label("Add", icon: .add)
                                 .font(.caption.weight(.medium))
@@ -932,12 +914,7 @@ struct RecordPageSectionView: View {
             ) {
                 EmptyView()
             } content: {
-                ReportDetailSlot(
-                    slot: .runChanges,
-                    id: row.id,
-                    host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                    shownStatus: row.raw["status"]?.stringValue
-                )
+                reportSlot(.runChanges)
             }
 
         case "run.telemetry":
@@ -947,7 +924,7 @@ struct RecordPageSectionView: View {
             // Any manifest section drawing a report renders through `ReportDetailSlot` without
             // hardcoding Run section IDs; other custom sections fall back to `DetailSlotRegistry`
             // or a labelled web handoff to the section's typed `RecordSectionKey`.
-            if let reportSlot = firstReportSlot(in: section) {
+            if let slot = firstReportSlot(in: section) {
                 RecordPageSectionFrame(
                     section: section,
                     place: place,
@@ -961,12 +938,7 @@ struct RecordPageSectionView: View {
                     headerExplain(explains)
                     viewAllButton
                 } content: {
-                    ReportDetailSlot(
-                        slot: reportSlot,
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue
-                    )
+                    reportSlot(slot)
                 }
             } else if let slotView = DetailSlotRegistry.view(slot: customID, row: row) {
                 RecordPageSectionFrame(
@@ -1014,8 +986,12 @@ struct RecordPageSectionView: View {
         let stallNotice = RunFieldPresentation.stallNotice(in: row.raw)
         let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
             in: row.raw, review: runSession?.review)
+        let photos = runSession.map(RunPhotoReview.init(session:)) ?? .pending
         let emptyPhotoBatchMessage = RunWorkPresentation.emptyPhotoBatchMessage(
-            in: row.raw, review: runSession?.review)
+            in: row.raw, photos: photos)
+        // A finished photo run says nothing about its photos until its review has answered.
+        let awaitsPhotos = RunWorkPresentation.awaitsPhotoReview(in: row.raw)
+        let photosFailed = awaitsPhotos && photos == .failed
         let showsRepairLink = purpose == "purchase_repair"
         let declaredDraws =
             descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
@@ -1033,12 +1009,14 @@ struct RecordPageSectionView: View {
         let openWorkSlots = visibleSlots.filter { $0 == .runOpenWork }
         let currentWorkSlots = visibleSlots.filter { $0 != .runOpenWork }
         let isStillLoading =
-            reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false
+            (reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false)
+            || (awaitsPhotos && photos == .pending)
         let hasWorkContent =
             failureNotice != nil
             || stallNotice != nil
             || showsPhotoProgress
             || emptyPhotoBatchMessage != nil
+            || photosFailed
             || showsRepairLink
             || !visibleSlots.isEmpty
 
@@ -1083,17 +1061,10 @@ struct RecordPageSectionView: View {
                 }
 
                 ForEach(openWorkSlots, id: \.self) { slot in
-                    ReportDetailSlot(
-                        slot: slot,
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue,
-                        hidesWhenEmpty: true,
-                        transform: {
-                            RunWorkPresentation.filterWorkReport(
-                                slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
-                        }
-                    )
+                    reportSlot(slot, hidesWhenEmpty: true) {
+                        RunWorkPresentation.filterWorkReport(
+                            slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
+                    }
                 }
 
                 // 2. Current work: photo processing (only when active or has photos), repair link,
@@ -1112,6 +1083,9 @@ struct RecordPageSectionView: View {
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("run.work.emptyPhotoBatch")
+                } else if photosFailed {
+                    InlineLoadFailure(message: "Couldn’t load this run’s photos.") { onChanged() }
+                        .accessibilityIdentifier("run.work.photosFailed")
                 }
 
                 if showsRepairLink {
@@ -1122,20 +1096,13 @@ struct RecordPageSectionView: View {
                 }
 
                 ForEach(currentWorkSlots, id: \.self) { slot in
-                    ReportDetailSlot(
-                        slot: slot,
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue,
-                        hidesWhenEmpty: true,
-                        transform: {
-                            RunWorkPresentation.filterWorkReport(
-                                slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
-                        }
-                    )
+                    reportSlot(slot, hidesWhenEmpty: true) {
+                        RunWorkPresentation.filterWorkReport(
+                            slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
+                    }
                 }
 
-                if !hasWorkContent && isStillLoading {
+                if isStillLoading {
                     LoadingIndicator(label: "Loading run work")
                 }
 
@@ -1156,29 +1123,26 @@ struct RecordPageSectionView: View {
 
     @ViewBuilder
     private var runChildrenSection: some View {
-        let state = loads.runRelationLoads["children"]
-        let rows = state?.rows ?? []
-        let shown = section.rows.map { Array(rows.prefix($0)) } ?? rows
-        let countLabel =
-            (state?.totalCount ?? 0) > 0 ? ValueFormat.count(state?.totalCount ?? 0) : nil
+        let count = section.count.flatMap { $0 > 0 ? ValueFormat.count($0) : nil }
         RecordPageSectionFrame(
             section: section,
             place: place,
-            countText: countLabel,
-            summaryLine: countLabel.map { "\($0) runs" },
+            countText: count,
+            summaryLine: count.map { "\($0) runs" },
             isExpanded: isExpanded,
-            failureMessage: state?.error,
-            onRetry: { @MainActor @Sendable in
-                await loads.loadRunRelation("children", client: appModel.client)
-            },
+            failureMessage: failureMessage,
+            onRetry: retryAction,
             loadsItself: true
         ) {
             viewAllButton
         } content: {
-            if let state, !state.loaded && state.error == nil {
-                LoadingIndicator(label: "Loading child runs")
+            if let list = loads.runRelations["children"] {
+                RecordPageList(
+                    list: list, limit: section.rows, noun: "child runs",
+                    empty: "No child runs were started by this run."
+                ) { RunChildrenListView(rows: $0) }
             } else {
-                RunChildrenListView(rows: shown)
+                LoadingIndicator(label: "Loading child runs")
             }
         }
     }
@@ -1228,34 +1192,14 @@ struct RecordPageSectionView: View {
         } content: {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if hasDiagnostics || reportBatch?.isLoaded == false {
-                    ReportDetailSlot(
-                        slot: .runDiagnostics,
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue,
-                        transform: RunTelemetryPresentation.formatDiagnostics
-                    )
+                    reportSlot(.runDiagnostics, transform: RunTelemetryPresentation.formatDiagnostics)
                 }
-                ReportDetailSlot(
-                    slot: .runAiUsage,
-                    id: row.id,
-                    host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                    shownStatus: row.raw["status"]?.stringValue
-                )
+                reportSlot(.runAiUsage)
                 if hasDebugLog {
-                    ReportDetailSlot(
-                        slot: .runImportDebugLog,
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue,
-                        transform: RunTelemetryPresentation.formatDiagnostics
-                    )
+                    reportSlot(.runImportDebugLog, transform: RunTelemetryPresentation.formatDiagnostics)
                 }
-                if let imageJobs = loads.runRelationLoads["image-jobs"], imageJobs.totalCount > 0 {
-                    RunImageJobsFoldView(
-                        rows: imageJobs.rows,
-                        totalCount: imageJobs.totalCount
-                    )
+                if let imageJobs = loads.runRelations["image-jobs"] {
+                    RunImageJobsFoldView(list: imageJobs)
                 }
                 if !fieldKeys.isEmpty {
                     FieldsSectionView(
@@ -1489,29 +1433,31 @@ struct RecordPageSectionView: View {
             countText: countText,
             summaryLine: summaryLine,
             isExpanded: isExpanded,
-            failureMessage: nil,
-            onRetry: nil,
+            failureMessage: failureMessage,
+            onRetry: retryAction,
             loadsItself: true
         ) {
             EmptyView()
         } content: {
-            if let error = loads.activityError {
-                InlineLoadFailure(message: error) {
-                    await loads.loadActivity(client: appModel.client, replacing: false)
-                }
-            } else if !loads.activityLoaded {
-                LoadingIndicator(label: "Loading activity")
-            } else if loads.activityEvents.isEmpty {
-                emptyLine("No activity yet.")
-            } else {
+            let events = loads.activity.value ?? []
+            if !events.isEmpty {
                 DetailActivitySection(
-                    events: loads.activityEvents,
+                    events: events,
                     isLoadingMore: loads.loadingOlderActivity,
                     hasMore: loads.activityCursor != nil,
                     onLoadMore: {
                         Task { await loads.loadOlderActivity(client: appModel.client) }
                     }
                 )
+                if let error = loads.olderActivityError {
+                    InlineLoadFailure(message: error) {
+                        await loads.loadOlderActivity(client: appModel.client)
+                    }
+                }
+            } else if loads.activity.value != nil && loads.activity.error == nil {
+                emptyLine("No activity yet.")
+            } else if loads.activity.error == nil {
+                LoadingIndicator(label: "Loading activity")
             }
         }
     }
@@ -1552,6 +1498,68 @@ struct RecordPageSectionView: View {
             .font(.subheadline)
             .foregroundStyle(CubbyTokens.graphiteSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The rows of one paged list as a section draws them. Only an answered read may say it is empty;
+/// a failed first read or refresh is the frame's to draw, beside the rows this keeps.
+struct RecordPageList<Rows: View>: View {
+    let list: GenericEntityListModel
+    /// The overview's cap; nil is the full view, which pages.
+    let limit: Int?
+    let noun: String
+    let empty: String
+    var onLoadedMore: @MainActor () async -> Void = {}
+    @ViewBuilder let rows: ([EntityRow]) -> Rows
+
+    /// What the list may say in place of rows.
+    enum Placeholder: Equatable { case loading, empty }
+
+    static func placeholder(for list: GenericEntityListModel) -> Placeholder? {
+        guard list.rows.isEmpty else { return nil }
+        let load = DetailPagePlanner.ReadLoad.of(list)
+        return switch load.state {
+        case .pending: .loading
+        case .error: nil
+        case .empty, .ready: .empty
+        }
+    }
+
+    var body: some View {
+        switch Self.placeholder(for: list) {
+        case .loading:
+            LoadingIndicator(label: "Loading \(noun)")
+        case .empty:
+            Text(empty)
+                .font(.subheadline)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case nil:
+            if !list.rows.isEmpty {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    rows(limit.map { Array(list.rows.prefix($0)) } ?? list.rows)
+                    if limit == nil { nextPage }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var nextPage: some View {
+        if let error = list.nextPageError {
+            InlineLoadFailure(message: error) { await loadMore() }
+        } else if list.hasMore {
+            Button("Load more") { Task { await loadMore() } }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(CubbyTokens.interaction)
+                .buttonStyle(.plain)
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .disabled(list.activity != .idle)
+        }
+    }
+
+    private func loadMore() async {
+        await list.loadNextPage()
+        await onLoadedMore()
     }
 }
 
