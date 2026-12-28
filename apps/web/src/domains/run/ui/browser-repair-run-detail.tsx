@@ -441,6 +441,7 @@ function EvidenceDrawer({
   return (
     <Panel tone="default">
       <Disclosure
+        keepFolded
         summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
         open={open}
         onOpenChange={onOpenChange}

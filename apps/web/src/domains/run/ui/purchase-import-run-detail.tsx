@@ -238,11 +238,23 @@ function RunControls({ run }: { run: RunDetail }) {
  * The inputs a restart copies. Lineage, cause and attempt are the Run's own
  * fields; the header's Why line and the Retries key facts draw them.
  */
+function restartInputsMeta(inputs: unknown): string {
+  if (typeof inputs === "object" && inputs !== null && !Array.isArray(inputs)) {
+    const count = Object.keys(inputs).length;
+    if (count > 0) return `${count} ${count === 1 ? "field" : "fields"} · JSON`;
+  }
+  return "JSON";
+}
+
 function RestartInputs({ run }: { run: RunDetail }) {
   if (!run.restartInputs) return null;
   return (
     <Panel tone="default">
-      <Disclosure summary="Restart inputs">
+      <Disclosure
+        trace
+        summary="Restart inputs"
+        meta={restartInputsMeta(run.restartInputs)}
+      >
         <Description size="xs">
           Exactly what “Start new run with same inputs” copies. Proposals,
           decisions, and the agent conversation are not carried over.

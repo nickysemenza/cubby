@@ -3834,6 +3834,7 @@ function SettledGroup({
       </Row>
       {committed && proposal.review?.fieldSuggestions?.length ? (
         <Disclosure
+          keepFolded
           summary={`Applied field reviews · ${proposal.review.fieldSuggestions.length}`}
         >
           <RecordList aria-label="Applied field reviews">
@@ -3850,7 +3851,11 @@ function SettledGroup({
                 }
                 secondary="Applied with this item approval · saved changes are in Product activity"
                 trailing={
-                  <Disclosure summary="Review provenance">
+                  <Disclosure
+                    trace
+                    summary="Review provenance"
+                    meta="Suggestion ID"
+                  >
                     <code className="text-2xs break-all">{suggestion.id}</code>
                   </Disclosure>
                 }

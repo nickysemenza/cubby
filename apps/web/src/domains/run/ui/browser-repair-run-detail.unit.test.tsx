@@ -10,6 +10,8 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { toast } from "sonner";
 import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
+import { Unfolded } from "~/ui/surfaces/disclosure";
+
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
 
 // The timing suite can load this view before the reference mock in a shared worker.
@@ -972,4 +974,95 @@ it("separates a saved order from an unlinked store page even when their numbers 
   expect(row.textContent).not.toContain("p2");
   expect(screen.getByText(/No explicit purchase link/)).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("keeps applied repair evidence folded inside Unfolded while leaving findings-only findings open", () => {
+  const { rerender } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Unfolded>
+        <BrowserRepairRunView
+          run={fromPartial({
+            publicId: "RUN-FOLD1",
+            status: "completed",
+            startedAt: "2026-11-01T00:00:00Z",
+            endedAt: "2026-11-01T00:00:05Z",
+          })}
+          browserState={fromPartial({
+            stage: "completed",
+            visitedPages: [
+              {
+                pageRef: "p1",
+                url: "https://store.example/orders/901",
+                title: "Order 901",
+                kind: "orderDetail",
+              },
+            ],
+            latestProposal: {
+              status: "applied",
+              proposal: {
+                summary: "Applied tracking update.",
+                findings: [
+                  {
+                    id: "f1",
+                    severity: "info",
+                    title: "Carrier matched invoice",
+                    detail: "Carrier code matched receipt.",
+                  },
+                ],
+                actions: [],
+              },
+            },
+          })}
+        />
+      </Unfolded>
+    </QueryClientProvider>,
+  );
+
+  const evidenceTrigger = screen.getByRole("button", {
+    name: /Evidence · 1 page · 0 photos · 1 finding/,
+  });
+  expect(evidenceTrigger.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("Carrier matched invoice")).toBeNull();
+
+  rerender(
+    <QueryClientProvider client={new QueryClient()}>
+      <Unfolded>
+        <BrowserRepairRunView
+          run={fromPartial({
+            publicId: "RUN-FOLD2",
+            status: "completed",
+            startedAt: "2026-11-01T00:00:00Z",
+            endedAt: "2026-11-01T00:00:05Z",
+          })}
+          browserState={fromPartial({
+            stage: "completed",
+            visitedPages: [],
+            latestProposal: {
+              status: "findings_only",
+              proposal: {
+                summary: "No changes saved.",
+                findings: [
+                  {
+                    id: "f2",
+                    severity: "warning",
+                    title: "Order total differs from receipt",
+                    detail: "Check shipping adjustment.",
+                  },
+                ],
+                actions: [],
+              },
+            },
+          })}
+        />
+      </Unfolded>
+    </QueryClientProvider>,
+  );
+
+  const findingsTrigger = screen.getByRole("button", {
+    name: /Evidence · 0 pages · 0 photos · 1 finding/,
+  });
+  expect(findingsTrigger.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    screen.getAllByText("Order total differs from receipt").length,
+  ).toBeGreaterThan(0);
 });

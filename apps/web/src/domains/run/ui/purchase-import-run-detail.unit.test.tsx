@@ -1,4 +1,5 @@
 import { shortcode } from "@cubby/schemas/identifiers";
+import { agentUsageEvent } from "@cubby/schemas/purchase-agent-services";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
@@ -17,7 +18,9 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { Unfolded } from "~/ui/surfaces/disclosure";
 
+import { AgentTokenAccounting } from "./agent-context-breakdown";
 import {
   RunImportAgentActive,
   RunImportAgentStopped,
@@ -409,6 +412,107 @@ it("shows durable progress and diagnostics alongside photo group review", async 
   expect(screen.queryByText("Extracted order details")).not.toBeInTheDocument();
   expect(
     await screen.findByText("No agent messages have been recorded yet."),
+  ).toBeInTheDocument();
+});
+
+it("keeps Restart inputs JSON and matching token accounting folded inside Unfolded while leaving mismatches open", async () => {
+  detailRun = {
+    ...run,
+    restartInputs: {
+      purpose: "mail_import",
+      trigger: "manual",
+      coordinatorModel: "test-model",
+      vendor: null,
+      vendorAccount: null,
+      input: null,
+      notes: null,
+      skillRevision: "purchase-import@test",
+      runtimeRevision: "pi-durable@test",
+      targets: [],
+    },
+  };
+  const { rerender } = render(
+    <Unfolded>
+      <RunImportControls record={record} />
+      <AgentTokenAccounting
+        piUsage={[
+          {
+            model: "openai/gpt-5",
+            inputTokens: 1200,
+            outputTokens: 300,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+        ]}
+        recorded={[
+          {
+            feature: agentUsageEvent.shape.feature.value,
+            provider: "openai",
+            model: "gpt-5",
+            inputTokens: 1200,
+            outputTokens: 300,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+        ]}
+        settled
+      />
+    </Unfolded>,
+    { wrapper: harness.wrapper },
+  );
+
+  const restartTrigger = await screen.findByRole("button", {
+    name: "Restart inputs",
+  });
+  expect(restartTrigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText(/fields · JSON/u)).toBeInTheDocument();
+  expect(
+    screen.queryByLabelText("Restart inputs JSON"),
+  ).not.toBeInTheDocument();
+
+  const tokenTrigger = screen.getByRole("button", { name: "Token accounting" });
+  expect(tokenTrigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText(/matches/u)).toBeInTheDocument();
+  expect(
+    screen.queryByRole("table", { name: "Token accounting table" }),
+  ).not.toBeInTheDocument();
+
+  fireEvent.click(restartTrigger);
+  expect(screen.getByLabelText("Restart inputs JSON")).toBeInTheDocument();
+
+  // A settled mismatch stays open even with keepFolded.
+  rerender(
+    <Unfolded>
+      <AgentTokenAccounting
+        piUsage={[
+          {
+            model: "openai/gpt-5",
+            inputTokens: 1500,
+            outputTokens: 300,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+        ]}
+        recorded={[
+          {
+            feature: agentUsageEvent.shape.feature.value,
+            provider: "openai",
+            model: "gpt-5",
+            inputTokens: 1200,
+            outputTokens: 300,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+        ]}
+        settled
+      />
+    </Unfolded>,
+  );
+  expect(
+    screen.getByRole("button", { name: "Token accounting" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  expect(
+    screen.getByRole("table", { name: "Token accounting table" }),
   ).toBeInTheDocument();
 });
 
