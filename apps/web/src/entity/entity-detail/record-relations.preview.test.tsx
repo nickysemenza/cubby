@@ -192,6 +192,7 @@ function renderConnectionMap(
 
   render(
     <div className="@container/record p-4" style={{ width }}>
+      {band?.headerAction}
       {band?.content}
     </div>,
     { wrapper: harness.wrapper },
@@ -203,6 +204,11 @@ it("keeps image-backed connection pills on one line without overlapping neighbor
   renderConnectionMap(previewFixture, 920);
   const rows = await screen.findAllByRole("listitem");
   expect(rows).toHaveLength(2);
+  expect(screen.queryByText(/This image/i)).toBeNull();
+  expect(screen.getByLabelText("Open the connections graph")).toHaveAttribute(
+    "href",
+    "/graph?source=image&id=IMG-23456",
+  );
   const [imageJobsRow, gardenLogRow] = rows;
   const notLinked = screen.getByText("Not linked").parentElement!;
 

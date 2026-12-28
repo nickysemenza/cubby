@@ -13,7 +13,7 @@ import { Fragment, lazy, Suspense, useId } from "react";
 
 import type { RelatednessInput } from "~/contracts/relatedness.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { EntityIcon, entityLabel, entityPluralLabel } from "~/entity/entities";
+import { EntityIcon, entityPluralLabel } from "~/entity/entities";
 import { entityMetadata } from "~/entity/metadata";
 import { ambiguousConnectionLabels } from "~/entity/relationships/connection-paths";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
@@ -31,7 +31,6 @@ import { MoveDownIcon } from "~/ui/icons/move-down.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
-import { Panel } from "~/ui/surfaces/panel";
 
 import type { GenericDetailEntity } from "./detail-record";
 
@@ -213,11 +212,10 @@ function mapRows(
 }
 
 /**
- * The record's connection map: a small card for the record beside a tree of
- * the kinds it links to, each one row (its count, first records, how they
- * connect and a jump to the band that lists them), then the kinds it has
- * nothing in as ghost chips. Kinds come from the one connections read, so a
- * kind is drawn once.
+ * The record's connection map: a tree of the kinds it links to, each one row
+ * (its count, first records, how they connect and a jump to the band that
+ * lists them), then the kinds it has nothing in as ghost chips. Kinds come
+ * from the one connections read, so a kind is drawn once.
  */
 function ConnectionMap({
   entity,
@@ -251,16 +249,7 @@ function ConnectionMap({
       hashScrollIntoView: false,
     });
   return (
-    <div className="grid min-w-0 gap-y-1.5 @min-[47.5rem]/record:grid-cols-[8rem_minmax(0,1fr)] @min-[47.5rem]/record:gap-x-3">
-      <Panel
-        tone="muted"
-        className="relative hidden flex-col self-center px-2 py-1 after:absolute after:top-1/2 after:-right-3 after:w-3 after:border-t after:border-hairline-strong after:content-[''] @min-[47.5rem]/record:flex"
-      >
-        <EntityRefLink entity={entity} id={recordId} />
-        <span className="truncate text-xs text-muted-foreground">
-          This {entityLabel(entity).toLocaleLowerCase()}
-        </span>
-      </Panel>
+    <div className="grid min-w-0 gap-y-1.5">
       {linked.length > 0 ? (
         <RecordPillHost host="strip">
           <ul className="relative min-w-0 pl-4 before:absolute before:top-2.75 before:bottom-2.75 before:left-0 before:border-l before:border-hairline-strong before:content-['']">
@@ -277,7 +266,7 @@ function ConnectionMap({
         </RecordPillHost>
       ) : null}
       {unlinked.length > 0 ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-1 @min-[47.5rem]/record:col-start-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           <span className="mr-1 text-xs font-medium text-muted-foreground">
             Not linked
           </span>
