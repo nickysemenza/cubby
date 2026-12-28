@@ -23,7 +23,10 @@ export const PurchaseFinancialSettlement: DetailSlotComponent<"purchase"> = ({
       id={purchase.id}
       record={purchase}
       entity="purchase"
+      raiseWarnings
       recordsList={(block) => {
+        // The accounts it was paid from keep the plain list.
+        if (block.key === "paid-from") return undefined;
         const amounts: LinkedAmounts = new Map(
           block.rows.flatMap((row) =>
             row.key !== undefined && row.trailing

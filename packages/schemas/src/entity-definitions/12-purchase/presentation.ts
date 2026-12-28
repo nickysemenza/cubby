@@ -168,7 +168,6 @@ export const purchasePresentation = defineEntityPresentation({
       figures: [
         { title: "Stated total", show: "field:statedTotal" },
         { title: "Expense lines", show: "field:expenseTotal" },
-        { title: "Settlement", show: "field:financialReconciliationLabel" },
       ],
     },
     {
@@ -226,9 +225,11 @@ export const purchasePresentation = defineEntityPresentation({
     },
   ],
   sameOutput: [
-    // Payment lists every transaction with its account and this purchase's share.
+    // Payment states where settlement stands, then lists every transaction with its account and
+    // this purchase's share, and any other account it was paid from.
     [
       "report:purchase.financial-settlement",
+      "field:financialReconciliationLabel",
       "relation:financial-transactions",
       "relation:paymentAccounts",
     ],
