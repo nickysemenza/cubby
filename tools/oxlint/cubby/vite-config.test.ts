@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { matchesGlob } from "node:path";
 import { test } from "vite-plus/test";
 
-import config from "../../../vite.config.ts";
+import config from "cubby/tooling/vite-config";
 
 type Options = {
   paths?: { name?: string; importNames?: string[] }[];
@@ -19,6 +19,8 @@ const PROPERTIES = "eslint/no-restricted-properties";
 const GLOBALS = "eslint/no-restricted-globals";
 
 const importBans: Record<string, (options: Options) => boolean> = {
+  deepRelative: (o) =>
+    !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){3,}"),
   icon: (o) =>
     !!o.patterns?.some(
       (p) => p.regex === "^@(?:phosphor-icons|iconify(?:-json)?)/",
@@ -59,7 +61,7 @@ function effective(path: string, rule: string) {
 
 const bans = <T>(checks: Record<string, (value: T) => boolean>, value: T) =>
   Object.keys(checks).filter((name) => checks[name]!(value));
-const always = ["icon", "dialog"];
+const always = ["deepRelative", "icon", "dialog"];
 const source = [...always, "testOnly", "pgPool"];
 const web = [...source, "web", "picker"];
 const server = [...web, "listScaffold"];
@@ -77,19 +79,26 @@ const importCases: Record<string, string[]> = {
   ],
   "apps/web/src/ui/primitives/button.tsx": [...source, "web"],
   "apps/web/src/ui/primitives/dialog.tsx": [
+    "deepRelative",
     "icon",
     "testOnly",
     "pgPool",
     "web",
   ],
   "apps/web/src/ui/surfaces/overlay.tsx": [
+    "deepRelative",
     "icon",
     "testOnly",
     "pgPool",
     "web",
     "picker",
   ],
-  "apps/web/generator/icons.ts": ["dialog", "testOnly", "pgPool"],
+  "apps/web/generator/icons.ts": [
+    "deepRelative",
+    "dialog",
+    "testOnly",
+    "pgPool",
+  ],
   "packages/schemas/src/entity-definitions/product.entity.ts": source,
   "apps/web/src/server/db/helpers/query.unit.test.ts": [...always, "seed"],
   "apps/web/tooling/dev/worker.ts": [...always, "pgPool", "seed"],

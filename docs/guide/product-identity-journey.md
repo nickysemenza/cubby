@@ -28,9 +28,8 @@ travel with the Run to both agent paths and web review. The native handoff links
 to that same Run's Photos section. Uploading and grouping do not create stock.
 Missing receive destinations block approval and can be filled once for pending
 receive groups on web, without replacing an item-specific destination or an
-explicit reference, already-counted or historical choice. Additional photos and
-labels never increase quantity. A Product match alone does not prove another
-physical copy.
+explicit evidence-only choice. Additional photos and labels never increase
+quantity. A Product match alone does not prove another physical copy.
 
 Ready item details remain available in the compact review workbench; genuine concerns open for review.
 The web can apply all ready groups directly or a selected subset, with Product

@@ -184,9 +184,6 @@ settings:
 
 catalogs:
   default:
-    '@faker-js/faker':
-      specifier: ^10.6.0
-      version: 10.6.0
     '@playwright/test':
       specifier: 1.66.0
       version: 1.66.0
@@ -202,9 +199,6 @@ catalogs:
     '@vitest/ui':
       specifier: 5.1.2
       version: 5.1.2
-    cf:
-      specifier: 1.1.0
-      version: 1.1.0
     drizzle-orm:
       specifier: 1.0.0-rc.6
       version: 1.0.0-rc.6
@@ -253,9 +247,6 @@ importers:
       '@cubby/schemas':
         specifier: workspace:*
         version: link:packages/schemas
-      '@faker-js/faker':
-        specifier: 'catalog:'
-        version: 10.6.0
       '@iconify-json/logos':
         specifier: ^1.2.21
         version: 1.2.21
@@ -280,9 +271,6 @@ importers:
       agent-device:
         specifier: 0.22.4
         version: 0.22.4(ai@7.1.1(zod@4.6.7))
-      cf:
-        specifier: 'catalog:'
-        version: 1.1.0(@types/node@26.6.5)
       drizzle-orm:
         specifier: 'catalog:'
         version: 1.0.0-rc.6(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(effect@4.2.1)(pg@8.23.1(@types/pg@8.23.1))(zod@4.6.7)
@@ -588,7 +576,7 @@ importers:
         specifier: 1.11.0
         version: 1.11.0
       '@faker-js/faker':
-        specifier: 'catalog:'
+        specifier: ^10.6.0
         version: 10.6.0
       '@hookform/devtools':
         specifier: ^4.4.0
@@ -654,7 +642,7 @@ importers:
         specifier: ^13.0.3
         version: 13.2.0
       cf:
-        specifier: 'catalog:'
+        specifier: 1.1.0
         version: 1.1.0(@types/node@26.6.5)
       csv-parse:
         specifier: ^7.0.3
@@ -722,6 +710,9 @@ importers:
 
   packages/schemas:
     dependencies:
+      '@cubby/design-tokens':
+        specifier: workspace:*
+        version: link:../design-tokens
       '@opencode-ai/models':
         specifier: 0.0.105
         version: 0.0.105(effect@4.2.1)

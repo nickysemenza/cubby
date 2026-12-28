@@ -8,7 +8,7 @@ import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import {
   appleBuildArguments,
   xcodebuildCommand,
-} from "../../../apple/tooling/apple-build-check.ts";
+} from "cubby/tooling/apple-build-check";
 import { withKitPackageResolution } from "./apple-package-resolution";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
 import { writeE2ERunBundle } from "../e2e/e2e-run-bundle";
