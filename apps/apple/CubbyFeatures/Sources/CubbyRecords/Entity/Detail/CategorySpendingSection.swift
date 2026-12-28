@@ -100,8 +100,7 @@ struct CategorySpendingHeaderAction: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(CubbyTokens.interaction)
             .buttonStyle(.plain)
-            .frame(minHeight: CubbyTokens.hitTarget)
-            .contentShape(Rectangle())
+            .compactHitTarget()
             .accessibilityLabel("Change spending")
             .accessibilityIdentifier("detail.productCategory.spending.change")
     }

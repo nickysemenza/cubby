@@ -440,11 +440,9 @@ package struct EntityDetailView: View {
         detailRefreshMutationRevision = mutationRevision
         detailRefreshToken += 1
         await EntityDetailConcurrency.refreshSecondary(
-            relationSections: [],
             connectedRecords: connectedRecords,
             quality: quality,
-            row: row,
-            includeConnectionEvidence: true
+            row: row
         )
         if let row, !Task.isCancelled,
             connectedRecords?.error == nil, quality?.error == nil
@@ -542,12 +540,6 @@ struct FullRecordSidecarState: Equatable {
         return nil
     }
 
-    mutating func markStaleIfLoaded() {
-        if loadedRowID != nil {
-            needsRefresh = true
-        }
-    }
-
     mutating func markLoaded(rowID: String) {
         loadedRowID = rowID
         needsRefresh = false
@@ -581,24 +573,13 @@ enum EntityDetailConcurrency {
         }
     }
 
-    /// Refreshes all declared relation sections and (when Full Record is active) connection
-    /// evidence, connected records, and quality checks concurrently.
+    /// Refreshes connected records and quality checks concurrently.
     static func refreshSecondary(
-        relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
-        row: EntityRow?,
-        includeConnectionEvidence: Bool
+        row: EntityRow?
     ) async {
         await withDiscardingTaskGroup { group in
-            for section in relationSections {
-                group.addTask {
-                    await section.list.refresh()
-                    if includeConnectionEvidence {
-                        await section.loadConnectionEvidence()
-                    }
-                }
-            }
             if let connectedRecords {
                 group.addTask {
                     await connectedRecords.refresh()

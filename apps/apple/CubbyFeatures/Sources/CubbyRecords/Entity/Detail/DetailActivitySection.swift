@@ -72,15 +72,17 @@ struct DetailActivitySection: View {
         if events.isEmpty {
             Text("No activity yet.").foregroundStyle(.secondary)
         } else {
-            ForEach(Self.days(events)) { day in
-                Text(DatePresentation.plainDate(day.id)?.absolute ?? day.id)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(day.entries) { entry in
-                    switch entry {
-                    case .event(let event): activityRow(event)
-                    case .cubby(let run): CubbyChangesRow(events: run) { activityContent($0) }
+            LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                ForEach(Self.days(events)) { day in
+                    Text(DatePresentation.plainDate(day.id)?.absolute ?? day.id)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(day.entries) { entry in
+                        switch entry {
+                        case .event(let event): activityRow(event)
+                        case .cubby(let run): CubbyChangesRow(events: run) { activityContent($0) }
+                        }
                     }
                 }
             }

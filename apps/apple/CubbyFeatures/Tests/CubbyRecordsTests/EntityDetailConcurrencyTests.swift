@@ -125,18 +125,13 @@ struct EntityDetailConcurrencyTests {
 
         state.markLoaded(rowID: row.id)
         #expect(state.action(for: row.id, showsFullRecord: true) == nil)
-
-        state.markStaleIfLoaded()
-        #expect(state.action(for: row.id, showsFullRecord: false) == nil)
-        #expect(state.action(for: row.id, showsFullRecord: true) == .refresh)
     }
 
-    @Test func refreshSecondaryOverlapsAllPageRelationSectionsAndSidecarsConcurrently()
+    @Test func refreshSecondaryOverlapsSidecarsConcurrently()
         async throws
     {
         defer { DetailStub.handler.withLock { $0 = nil } }
 
-        let descriptor = EntityCatalog[.purchase]
         let row = try purchaseRowWithQualityGap()
         let previewData = Self.emptyConnectedPreviewData()
         let qualityData = Self.qualityExplanationData(entity: "purchase", id: row.id)
@@ -144,9 +139,6 @@ struct EntityDetailConcurrencyTests {
         let fullGate = Gate()
         let fullOps = Mutex<[String]>([])
         let fullClient = try makeClient()
-        let fullSections = RelationSectionModel.pageSections(
-            of: descriptor, recordID: row.id, client: fullClient)
-        #expect(!fullSections.isEmpty)
         let fullConnected = ConnectedRecordsPreviewModel(
             source: EntityRef(entity: .purchase, id: row.id), client: fullClient)
         let fullQuality = DetailQualityModel(
@@ -167,19 +159,16 @@ struct EntityDetailConcurrencyTests {
 
         let fullRefresh = Task {
             await EntityDetailConcurrency.refreshSecondary(
-                relationSections: fullSections,
                 connectedRecords: fullConnected,
                 quality: fullQuality,
-                row: row,
-                includeConnectionEvidence: true)
+                row: row)
         }
-        await fullGate.arrivals(fullSections.count + 2)
+        await fullGate.arrivals(2)
         fullGate.open()
         await fullRefresh.value
 
         let recordedOps = fullOps.withLock { $0 }
         #expect(recordedOps.contains("entity.connectedRecordsPreview"))
         #expect(recordedOps.contains("fieldExplanation.explain"))
-        #expect(recordedOps.filter { $0 == "entity.list" }.count == fullSections.count)
     }
 }

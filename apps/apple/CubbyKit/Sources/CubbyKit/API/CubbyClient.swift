@@ -266,29 +266,6 @@ public actor CubbyClient {
         )
     }
 
-    /// Declared relation rows with server-owned provenance and explicit pagination.
-    public func relationRows(
-        source: EntityRef, relation: String, targetIDs: [String]? = nil,
-        offset: Int = 0, limit: Int = 50
-    ) async throws -> JSONValue {
-        guard
-            let entity = EntityRelationInputEntity.allCases.first(where: {
-                $0.rawValue == source.entity.rawValue
-            }),
-            let relationKey = EntityRelationInputRelation.allCases.first(where: { $0.rawValue == relation })
-        else {
-            throw DecodingError.dataCorrupted(
-                .init(
-                    codingPath: [],
-                    debugDescription:
-                        "entity.relation does not support \(source.entity.rawValue).\(relation)"))
-        }
-        return try await native_entity_relation(
-            body: .init(
-                entity: entity, relation: relationKey, id: source.id,
-                offset: offset, limit: limit, targetIds: targetIDs))
-    }
-
     /// Every curated connected view of `source` in manifest order: each view's complete count and
     /// its first `limit` rows. When `allowedDirectRelations` is set, the server filters 1-hop
     /// routes to those direct relations before sampling and counting while retaining indirect

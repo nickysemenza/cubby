@@ -197,27 +197,6 @@ struct ClientQueryTests {
         #expect(sent[3]["survivorValues"] == .object(["model": .string("L-200")]))
     }
 
-    @Test func relationRowsSendsTargetedPagination() async throws {
-        let (request, body) = try await captureBody(
-            returning: Data(
-                #"{"entity":"purchase","relation":"products","id":"PUR-2345","items":[],"totalCount":0}"#.utf8
-            )
-        ) { client in
-            let result = try await client.relationRows(
-                source: EntityRef(entity: .purchase, id: "PUR-2345"), relation: "products",
-                targetIDs: ["PRD-3456"], offset: 3, limit: 7)
-            #expect(result["totalCount"]?.doubleValue == 0)
-        }
-        #expect(request.url?.path == "/api/operations/entity.relation")
-        #expect(request.url?.query == nil)
-        #expect(body["entity"] == "purchase")
-        #expect(body["relation"] == "products")
-        #expect(body["id"] == "PUR-2345")
-        #expect(body["targetIds"] == ["PRD-3456"])
-        #expect(body["offset"] == 3)
-        #expect(body["limit"] == 7)
-    }
-
     @Test func auditHistoryUsesTypedPagedRead() async throws {
         let (request, body) = try await captureBody(
             returning: Data(#"{"entries":[],"nextCursor":"page-3"}"#.utf8)

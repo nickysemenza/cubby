@@ -177,6 +177,12 @@ struct RecordPageFiguresView: View {
         return keys.first == "wallTime"
     }
 
+    /// Human section title for VoiceOver jump hints, never a raw section id.
+    static func jumpTitle(for sectionID: String, in descriptor: EntityDescriptor) -> String {
+        if sectionID == DetailPagePlanner.headerID { return descriptor.singular }
+        return descriptor.presentation.page.sections.first { $0.id == sectionID }?.title ?? sectionID
+    }
+
     var body: some View {
         if !figures.isEmpty {
             SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
@@ -397,7 +403,7 @@ struct RecordPageFiguresView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Jumps to \(jump)")
+            .accessibilityHint("Jumps to \(Self.jumpTitle(for: jump, in: descriptor))")
             .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         } else {
             body
@@ -417,7 +423,7 @@ struct RecordPageFiguresView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Jumps to \(jump)")
+            .accessibilityHint("Jumps to \(Self.jumpTitle(for: jump, in: descriptor))")
             .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         } else {
             content
@@ -854,6 +860,7 @@ struct RecordPageSectionView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .compactHitTarget()
                     .accessibilityAddTraits(model.includesDescendants ? .isSelected : [])
                     .accessibilityIdentifier("recordPage.relation.descendants.\(section.id)")
                 }
@@ -869,6 +876,7 @@ struct RecordPageSectionView: View {
                             .foregroundStyle(CubbyTokens.interaction)
                     }
                     .buttonStyle(.plain)
+                    .compactHitTarget()
                     .accessibilityLabel("Add \(section.title.lowercased())")
                     .accessibilityIdentifier("recordPage.relation.add.\(section.id)")
                 }
@@ -904,7 +912,7 @@ struct RecordPageSectionView: View {
             onLoadedMore: { await model.loadConnectionEvidence() }
         ) { shownRows in
             let contextFields = model.suppliedContextFields
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
                     if index > 0 {
                         SheetCardDivider(inset: 0)
@@ -990,6 +998,7 @@ struct RecordPageSectionView: View {
                                 .foregroundStyle(CubbyTokens.interaction)
                         }
                         .buttonStyle(.plain)
+                        .compactHitTarget()
                         .accessibilityLabel("Add product")
                         .accessibilityIdentifier("recordPage.catalog.add")
                     }
@@ -1563,6 +1572,7 @@ struct RecordPageSectionView: View {
                     .foregroundStyle(CubbyTokens.interaction)
             }
             .buttonStyle(.plain)
+            .compactHitTarget()
             .accessibilityLabel("Add \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.custom.add.\(section.id)")
         }
@@ -1621,10 +1631,9 @@ struct RecordPageSectionView: View {
                         Text("All \(ValueFormat.count(total)) →")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(CubbyTokens.interaction)
-                            .padding(.vertical, CubbyTokens.Space.xs)
-                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .compactHitTarget()
                     .accessibilityIdentifier("recordPage.connected.all")
                 }
             }
@@ -1657,7 +1666,7 @@ struct RecordPageSectionView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTokens.interaction)
                 .buttonStyle(.plain)
-                .padding(.vertical, CubbyTokens.Space.xs)
+                .compactHitTarget()
                 .accessibilityIdentifier("recordPage.photos.showAll")
             }
         } content: {
@@ -1795,7 +1804,7 @@ struct RecordPageSectionView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(CubbyTokens.interaction)
             .buttonStyle(.plain)
-            .padding(.vertical, CubbyTokens.Space.xs)
+            .compactHitTarget()
             .accessibilityLabel("View all \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.viewAll.\(section.id)")
         }
@@ -2057,5 +2066,111 @@ struct RecordPhotosSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(photo.filename), \(version)\(isCover ? ", Cover" : "")")
+    }
+}
+
+// MARK: - Compact 44pt hit target helper
+
+extension View {
+    /// Expands compact header/inline controls to the platform hit target (44pt on iOS, 24pt on
+    /// Mac) without inflating the visible row height, using negative vertical layout margin on iOS.
+    func compactHitTarget() -> some View {
+        self
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+            #if os(iOS)
+                .padding(.vertical, -CubbyTokens.Space.sm)
+            #endif
+    }
+}
+
+// MARK: - Similar Records (last card in facts column / All details)
+
+/// Similar records for entities that declare relatedness signals. Hidden entirely when empty or
+/// unavailable; capped at `previewLimit` rows with a control to show the rest.
+struct SimilarRecordsCard: View {
+    let subject: EntityRef
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.detailRefreshToken) private var detailRefreshToken
+    @State private var group: RecommendationWorkbenchOut?
+    @State private var visibleCount = Self.previewLimit
+
+    static let previewLimit = 3
+
+    var body: some View {
+        let items = group?.items ?? []
+        Group {
+            if !items.isEmpty {
+                SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                    HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                        AttributeLabel("Similar", icon: .overlap)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.foreground)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(ValueFormat.count(items.count))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        let shown = Array(items.prefix(visibleCount))
+                        ForEach(Array(shown.enumerated()), id: \.element.shortcode) { index, proposal in
+                            if index > 0 {
+                                SheetCardDivider(inset: 0)
+                            }
+                            NavigationLink(
+                                value: Route.entityDetail(proposal.entity, id: proposal.shortcode)
+                            ) {
+                                CompactEntityRow(
+                                    title: proposal.title,
+                                    symbol: EntityCatalog[proposal.entity].icon
+                                ) {
+                                    Text(
+                                        proposal.evidence.map { evidence in
+                                            evidence.detail.map { "\(evidence.signal): \($0)" }
+                                                ?? evidence.signal
+                                        }.joined(separator: " · ")
+                                    )
+                                } rail: {
+                                    if proposal.score > 0 {
+                                        Text("\(Int((proposal.score * 100).rounded()))%")
+                                            .font(.cubbyData)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .accessibilityIdentifier("recordPage.similar.\(proposal.shortcode)")
+                        }
+                    }
+                    if items.count > visibleCount {
+                        let remaining = items.count - visibleCount
+                        Button("Show \(ValueFormat.count(remaining)) more") {
+                            visibleCount = items.count
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .buttonStyle(.plain)
+                        .compactHitTarget()
+                        .accessibilityIdentifier("recordPage.similar.showAll")
+                    }
+                }
+                .accessibilityIdentifier("recordPage.similar")
+            }
+        }
+        .task(id: "\(subject.entity.rawValue):\(subject.id):\(detailRefreshToken)") {
+            visibleCount = Self.previewLimit
+            await load()
+        }
+    }
+
+    private func load() async {
+        do {
+            let document = try await appModel.client.relatedness(for: subject)
+            guard !Task.isCancelled else { return }
+            group = document
+        } catch {
+            // Unavailable or failed relatedness stays hidden so no empty chrome appears.
+        }
     }
 }

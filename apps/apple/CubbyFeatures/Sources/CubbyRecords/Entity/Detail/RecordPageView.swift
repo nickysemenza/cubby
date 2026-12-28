@@ -740,6 +740,9 @@ struct RecordPageContent: View {
             }
             gapsCard(plan: plan)
             machineryFold
+            if descriptor.hasRelatedness {
+                SimilarRecordsCard(subject: subject)
+            }
         }
     }
 
@@ -759,6 +762,9 @@ struct RecordPageContent: View {
             }
             gapsCard(plan: plan)
             machineryFold
+            if descriptor.hasRelatedness {
+                SimilarRecordsCard(subject: subject)
+            }
         }
     }
 

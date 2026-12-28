@@ -1464,5 +1464,23 @@ struct RecordPageTests {
         #expect(RunEvidenceView.section(for: "purchase_repair") == "evidence")
         #expect(RunEvidenceView.section(for: "photo_inventory") == "trace")
         #expect(RunEvidenceView.section(for: nil as String?) == "evidence")
+
+        // Finding #18: VoiceOver figure jump hints resolve human section titles, never raw IDs.
+        let product = EntityCatalog[.product]
+        if let firstJump = product.presentation.page.sections
+            .compactMap({ section -> (String, String)? in
+                guard case .figures(let items) = section.body,
+                    let jump = items.compactMap(\.jump).first,
+                    let target = product.presentation.page.sections.first(where: { $0.id == jump })
+                else { return nil }
+                return (jump, target.title)
+            })
+            .first
+        {
+            #expect(RecordPageFiguresView.jumpTitle(for: firstJump.0, in: product) == firstJump.1)
+        }
+        #expect(
+            RecordPageFiguresView.jumpTitle(for: DetailPagePlanner.headerID, in: product)
+                == product.singular)
     }
 }

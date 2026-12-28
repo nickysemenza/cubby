@@ -203,6 +203,7 @@ struct TaskDependencyCardContent: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(CubbyTokens.interaction)
                         .buttonStyle(.plain)
+                        .compactHitTarget()
                         .accessibilityLabel("Edit \(title)")
                         .accessibilityIdentifier("detail.task.checklist.blockedBy.edit")
                 }
