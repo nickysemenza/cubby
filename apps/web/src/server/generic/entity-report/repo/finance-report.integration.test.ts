@@ -27,6 +27,7 @@ import {
   transactionImport,
   transactionImportRecord,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -418,7 +419,7 @@ describe("finance entity reports", () => {
     expect(
       verdict(await report("purchase.reconciliation", purchase.shortcode)),
     ).toBe(
-      "The vendor expenses come to $20 less than the stated total. Posted refunds explain the difference. With reimbursements, the expense lines come to −$20.",
+      "The vendor expenses come to $20 less than the stated total. Refunds explain the difference. With reimbursements, the expense lines come to −$20.",
     );
     expect(
       stats(await report("purchase.project-allocation", purchase.shortcode))
@@ -507,6 +508,26 @@ describe("finance entity reports", () => {
     await expect(
       read(["purchase.project-allocation"], "PUR-0000"),
     ).rejects.toThrow(/not found/i);
+  });
+
+  it("fails the whole batch when the caller is refused, whatever else happened", async () => {
+    const purchase = await makePurchase("refused caller", 10);
+    const read = (id: string) =>
+      buildEntityReports(
+        ctx.db,
+        { id, slots: ["purchase.project-allocation", "purchase.runs"] },
+        () =>
+          Promise.reject(
+            createAppError(
+              "HOUSEHOLD_MEMBER_REQUIRED",
+              "Synthetic membership refusal",
+            ),
+          ),
+        ctx.actor,
+      );
+    // Beside a report that was built, and behind an earlier ordinary failure.
+    for (const id of [purchase.shortcode, "PUR-0000"])
+      await expect(read(id)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("shows each purchase only its slice of a charge that settled two orders", async () => {
@@ -613,6 +634,42 @@ describe("finance entity reports", () => {
         await report("purchase.financial-settlement", purchase.shortcode),
       ),
     ).toContain("$10 more than the expenses");
+
+    const lookedUpBy = (viewer: Parameters<typeof buildEntityReports>[2]) =>
+      buildEntityReports(
+        ctx.db,
+        {
+          id: purchase.shortcode,
+          slots: ["purchase.financial-settlement", "purchase.reconciliation"],
+        },
+        viewer,
+        ctx.actor,
+      );
+    // The held-page lookup fails after the comparison: the gap is still said, once.
+    const unchecked = await lookedUpBy(() =>
+      Promise.reject(new Error("Synthetic member read failure")),
+    );
+    expect(unchecked.failures).toBeUndefined();
+    const notes = unchecked.reports.flatMap(({ report: { blocks } }) =>
+      blocks.flatMap((block) => (block.kind === "note" ? [block] : [])),
+    );
+    expect(notes.filter(({ tone }) => tone === "warning")).toMatchObject([
+      { text: expect.stringContaining("$10 less than the stated total") },
+    ]);
+    expect(notes).toContainEqual({
+      kind: "note",
+      text: "Couldn't check whether a page of this order is waiting for you.",
+    });
+    await expect(
+      lookedUpBy(() =>
+        Promise.reject(
+          createAppError(
+            "HOUSEHOLD_MEMBER_REQUIRED",
+            "Synthetic membership refusal",
+          ),
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   const reimburse = (purchaseId: PurchaseId, cost: bigint) =>

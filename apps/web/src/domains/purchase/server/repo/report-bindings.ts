@@ -9,9 +9,12 @@ import {
 } from "~/domains/purchase/server/repo/report-purchase-reconciliation";
 import { heldPageNote } from "~/domains/retailer-capture/server/repo/held-page-note";
 import { listRuns } from "~/domains/run/server/repo/run-target";
+import { isAuthorizationError } from "~/server/errors/app-error";
+import { reportServerError } from "~/server/errors/report-error";
 import {
   reportBuilder,
   reportDependency,
+  type ReportExecution,
 } from "~/server/generic/entity-report/repo/dependency";
 import {
   purchaseId,
@@ -19,6 +22,58 @@ import {
   RUNS_NEED_A_PERSON,
 } from "~/server/generic/entity-report/repo/record-dependencies";
 import { recordRunsReport } from "~/server/generic/entity-report/repo/records";
+
+/** This member's held page of the order. It only adds to the comparison, so its failure is a note. */
+const heldPageText = async (
+  execution: ReportExecution,
+  isPaid: boolean,
+): Promise<string | null> => {
+  const { db, viewer } = execution.request;
+  try {
+    return await heldPageNote(
+      db,
+      (await viewer())?.id,
+      await execution.read(purchaseId),
+      isPaid,
+    );
+  } catch (error) {
+    if (isAuthorizationError(error)) throw error;
+    reportServerError(error, {
+      operation: "purchase.reconciliation held page",
+    });
+    return "Couldn't check whether a page of this order is waiting for you.";
+  }
+};
+
+const reconciliationReport = reportDependency(async (execution) => {
+  const { reconciliation, settlement } = await execution.read(purchaseFinance);
+  const { expectedRemainder, delta } = settlement!.financialReconciliation;
+  const text = await heldPageText(execution, expectedRemainder === 0);
+  const blocks = purchaseReconciliationReport(reconciliation!, delta);
+  if (text) blocks.unshift({ kind: "note", text });
+  return { blocks };
+});
+
+/** Whether this request's own reconciliation drew the notice that gives the bank's gap. */
+const gapSaidByReconciliation = reportDependency(async (execution) => {
+  const { reconciliation, settlement } = await execution.read(purchaseFinance);
+  if (
+    reconciliation === undefined ||
+    !bankAgreesWithPaperwork(
+      reconciliation,
+      settlement!.financialReconciliation.delta,
+    )
+  )
+    return false;
+  try {
+    await execution.read(reconciliationReport);
+    return true;
+  } catch (error) {
+    if (isAuthorizationError(error)) throw error;
+    // SILENT: the reconciliation slot reports its own failure; here the gap is still unsaid.
+    return false;
+  }
+});
 
 export const reportBindings = {
   "purchase.operator": reportBuilder(async (db, code) =>
@@ -41,20 +96,7 @@ export const reportBindings = {
       ),
     };
   }),
-  "purchase.reconciliation": reportDependency(async (execution) => {
-    const { db, viewer } = execution.request;
-    const id = await execution.read(purchaseId);
-    const { reconciliation, settlement } =
-      await execution.read(purchaseFinance);
-    const isPaid = settlement!.financialReconciliation.expectedRemainder === 0;
-    const text = await heldPageNote(db, (await viewer())?.id, id, isPaid);
-    const blocks = purchaseReconciliationReport(
-      reconciliation!,
-      settlement!.financialReconciliation.delta,
-    );
-    if (text) blocks.unshift({ kind: "note", text });
-    return { blocks };
-  }),
+  "purchase.reconciliation": reconciliationReport,
   "purchase.project-allocation": reportDependency(async (execution) => ({
     blocks: await purchaseProjectAllocationReport(
       execution.request.db,
@@ -62,19 +104,13 @@ export const reportBindings = {
     ),
   })),
   "purchase.financial-settlement": reportDependency(async (execution) => {
-    const { reconciliation, settlement } =
-      await execution.read(purchaseFinance);
+    const { settlement } = await execution.read(purchaseFinance);
     return {
       blocks: await purchaseFinancialSettlementReport(
         execution.request.db,
         await execution.read(purchaseId),
         settlement!,
-        // Only a reconciliation in this same request can have said the gap already.
-        reconciliation !== undefined &&
-          bankAgreesWithPaperwork(
-            reconciliation,
-            settlement!.financialReconciliation.delta,
-          ),
+        await execution.read(gapSaidByReconciliation),
       ),
     };
   }),
