@@ -311,9 +311,20 @@ function ColumnNumber({ item }: { item: KeyNumber }) {
         <Value item={item} labelId={labelId} />
       </dd>
       {item.spark != null || item.context != null ? (
-        <dd className="col-span-2 mt-1 flex min-w-0 items-end justify-between gap-3 text-xs/4.5 text-muted-foreground">
-          <span className="min-w-0">{item.spark}</span>
-          <span className="shrink-0 text-end">{item.context}</span>
+        <dd
+          className={cn(
+            "col-span-2 mt-1 flex min-w-0 items-end gap-3 text-xs/4.5 text-muted-foreground",
+            item.spark != null ? "justify-between" : "justify-end",
+          )}
+        >
+          {item.spark != null ? (
+            <span className="min-w-0 shrink-0">{item.spark}</span>
+          ) : null}
+          {item.context != null ? (
+            <span className="max-w-full min-w-0 text-end wrap-anywhere">
+              {item.context}
+            </span>
+          ) : null}
         </dd>
       ) : null}
     </div>

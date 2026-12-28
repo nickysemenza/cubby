@@ -167,12 +167,17 @@ const inlineSpec = (props: InlineRefLinkProps): InlineSpec =>
     }))
     .with({ entity: "location" }, ({ data }) => {
       const type = fieldEnvelopeFor(data, "type");
+      const rawType = type
+        ? (z.string().nullable().parse(fieldValueOf(type)) ?? undefined)
+        : (data.type ?? undefined);
       return {
         id: data.id,
         name: data.name,
-        metadata: type
-          ? (z.string().nullable().parse(fieldValueOf(type)) ?? undefined)
-          : (data.type ?? undefined),
+        metadata: rawType
+          ? (selectControlOptions.locationType.find(
+              ({ value }) => value === rawType,
+            )?.label ?? rawType)
+          : undefined,
       };
     })
     .with({ entity: "product" }, ({ data }) => {
