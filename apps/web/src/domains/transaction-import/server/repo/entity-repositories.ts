@@ -27,6 +27,7 @@ import {
   transactionImportSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.transactionImport.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { externalSourceLabelSql } from "~/server/db/computed/external-source-label";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { outer } from "~/server/db/helpers/related";
@@ -255,6 +256,7 @@ export const sourceTransactionRecordScaffold = listScaffold<
     columns: {
       ...reconciliationShortcodes(sourceObservationField),
       displayName: sourceTransactionRecordTitleSql,
+      sourceLabel: externalSourceLabelSql(sourceTransactionRecord.source),
     },
     // Bind facts to one selected record; flattening can scan the whole population.
     // Raw timestamps and minor-unit money keep the plain reader's decoders.
@@ -263,6 +265,7 @@ export const sourceTransactionRecordScaffold = listScaffold<
         .select({
           ...getTableColumns(sourceTransactionRecord),
           displayName: sourceTransactionRecordTitleSql,
+          sourceLabel: externalSourceLabelSql(sourceTransactionRecord.source),
           amount: sql<string>`${sourceTransactionRecord.amount}::text`.mapWith(
             (value) => minorToMoney(BigInt(value)),
           ),
@@ -380,7 +383,13 @@ export const transactionImportRepository = defineRepository(
     schemas: transactionImportSchemaBindings,
     scaffold: listScaffold("transactionImport", transactionImport, {
       readSchema: transactionImportRepositoryReadSchema,
-      read: { media: true, search: transactionImportSearch },
+      read: {
+        media: true,
+        search: transactionImportSearch,
+        columns: {
+          sourceLabel: externalSourceLabelSql(transactionImport.source),
+        },
+      },
     }),
   },
 );

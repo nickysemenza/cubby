@@ -6,6 +6,7 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 import { formatCurrency } from "~/lib/number-format";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 
 /** Remainders are disjoint allocation buckets, never synthetic category nodes. */
@@ -36,7 +37,7 @@ export function CategorySpendingRemainders({
       headingAs="h3"
       caption="All history, including planned. This household-wide coverage is unchanged by the category display filters."
     >
-      {query.isPending && <Description>Loading spending coverage…</Description>}
+      {query.isPending && <LoadingLine label="Loading spending coverage…" />}
       {query.error && <QueryError query={query} />}
       {query.data?.status === "too_large" && (
         <Description>

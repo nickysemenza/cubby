@@ -490,6 +490,11 @@ function PageSheet<E extends GenericDetailEntity>({
         registeredActions,
         sectionActions,
       }),
+    applies: (sectionId) =>
+      detailSlotsFor(entity)?.[sectionId]?.applies?.(
+        record as never,
+        opening,
+      ) !== false,
     opening,
     reveal: "id" in visit ? visit.id : (adding?.id ?? undefined),
   });

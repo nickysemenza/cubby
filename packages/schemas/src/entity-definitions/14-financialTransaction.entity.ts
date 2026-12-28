@@ -501,6 +501,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "proofTier",
+          label: "Proof",
           column: {
             specialized: "enum:proofTier",
             defaultValue: "proven",
@@ -644,6 +645,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "sourceRefs",
+          label: "Source references",
           semanticRole: "externalIdentifier",
           kind: "json",
           // Explicit occurrence handles plus retained evidence aliases; aliases do not resolve acceptance.

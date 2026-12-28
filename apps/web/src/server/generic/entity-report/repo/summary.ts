@@ -1,7 +1,5 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
-import { emailOut } from "@cubby/schemas/entities/email";
 import { entityRefKey } from "@cubby/schemas/entity";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductId } from "@cubby/schemas/identifiers";
@@ -14,9 +12,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.email.gen";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
-import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -369,110 +365,6 @@ export async function productContextSummary(
       text: "Related evidence does not verify every field.",
     });
   return blocks;
-}
-
-/**
- * Derived relations use their canonical scoped list readers, without inventing graph paths.
- * The owning domain names the Email list filter key and the Mail coverage query key that
- * scope to its record.
- */
-export async function emailSummary(
-  db: Database,
-  code: string,
-  scope: { entity: ShortcodeEntity; filter: string; coverageParam: string },
-): Promise<ReportBlock[]> {
-  const [, emailScaffold] = await Promise.all([
-    resolveOrThrow(db, scope.entity, code),
-    loadEntityScaffold("email"),
-  ]);
-  const result = await emailScaffold.read(db, {
-    filters: { [scope.filter]: [parseShortcodeFor(scope.entity, code)] },
-    sorts: [{ orderBy: "receivedAt", direction: "desc" }],
-    pagination: { pageIndex: 0, pageSize: 3 },
-    projection: selectedListProjection(emailRepositoryReadSchema, [
-      "id",
-      "subject",
-      "receivedAt",
-    ]),
-  });
-  const rows = z
-    .array(emailOut.pick({ id: true, subject: true, receivedAt: true }))
-    .parse(result.data);
-  return [
-    {
-      kind: "records",
-      rows: rows.map((row) => ({
-        entity: "email",
-        id: row.id,
-        title: row.subject ?? "Email without a subject",
-        trailing: null,
-        at: row.receivedAt?.toISOString(),
-      })),
-      totalCount: result.count,
-      listLink: {
-        entity: "email",
-        filters: { [scope.filter]: code },
-      },
-      footer: `${result.count} total`,
-      links: [
-        {
-          label: "Mail coverage",
-          href: `/system/sources?${scope.coverageParam}=${encodeURIComponent(code)}`,
-        },
-      ],
-      empty: "No related Emails.",
-    },
-  ];
-}
-
-export async function transactionSourcesSummary(
-  db: Database,
-  code: string,
-): Promise<ReportBlock[]> {
-  const [, sourceTransactionRecordScaffold] = await Promise.all([
-    resolveOrThrow(db, "financialTransaction", code),
-    loadEntityScaffold("sourceTransactionRecord"),
-  ]);
-  const result = await sourceTransactionRecordScaffold.read(db, {
-    filters: {
-      transactionId: [parseShortcodeFor("financialTransaction", code)],
-    },
-    sorts: [],
-    pagination: { pageIndex: 0, pageSize: 3 },
-    projection: selectedListProjection(
-      sourceTransactionRecordRepositoryReadSchema,
-      ["id", "displayName", "source", "statementDate"],
-    ),
-  });
-  const rows = z
-    .array(
-      z.object({
-        id: z.string(),
-        displayName: z.string(),
-        source: z.string(),
-        statementDate: z.string().nullable(),
-      }),
-    )
-    .parse(result.data);
-  return [
-    {
-      kind: "records",
-      rows: rows.map((row) => ({
-        entity: "sourceTransactionRecord",
-        id: row.id,
-        title: row.displayName,
-        trailing: row.statementDate,
-        lines: [{ text: row.source }],
-      })),
-      totalCount: result.count,
-      listLink: {
-        entity: "sourceTransactionRecord",
-        filters: { transactionId: code },
-      },
-      footer: `${result.count} total`,
-      empty: "No source observations.",
-    },
-  ];
 }
 
 export async function productPricingSummary(

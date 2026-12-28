@@ -22,10 +22,11 @@ import {
 } from "~/lib/number-format";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
+import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
 import { ExternalLinkText } from "~/ui/primitives/external-link";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
-import { StatusText } from "~/ui/primitives/status-text";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -166,7 +167,7 @@ export function ShopOrderPayload({
   const now = useDisplayNow();
   const query = useQuery(shop.orderPayload.queryOptions({ id: record.id }));
 
-  if (query.isPending) return <StatusText>Loading Shop snapshot…</StatusText>;
+  if (query.isPending) return <LoadingLine label="Loading Shop order…" />;
   if (query.isError)
     return <QueryError query={query} title="the order payload" />;
 
@@ -203,6 +204,9 @@ export function ShopOrderPayload({
     shopFulfillmentLinks(lineItems, shipments, events);
   return (
     <Stack gap="md">
+      {lineItems.length + events.length + expectations.length === 0 && (
+        <Description>Shop sent no items or delivery updates.</Description>
+      )}
       {lineItems.length > 0 && (
         <Stack gap="xs">
           <Eyebrow as="h3">

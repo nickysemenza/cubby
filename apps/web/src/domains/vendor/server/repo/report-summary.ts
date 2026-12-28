@@ -39,7 +39,6 @@ export async function vendorFrequentProductsSummary(
   return [
     {
       kind: "records",
-      title: "Frequently bought Products",
       rows: rows.map((row) => ({
         entity: "product",
         id: row.id,

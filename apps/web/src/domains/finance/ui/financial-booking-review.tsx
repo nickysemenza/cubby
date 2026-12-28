@@ -33,27 +33,17 @@ import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { expectsBookingReview } from "./booking-review-state";
 
 const CREDIT_PURPOSE_LABELS = [
   { value: "vendor", label: "Vendor refund or proceeds" },
   { value: "reimbursement", label: "Friend reimbursement" },
 ] as const;
 
-function expectsBookingReview(transaction: FinancialTransactionOut) {
-  const effectiveTransactionCoverage = fieldValueOf(
-    transaction.fields.coverage,
-  );
-
-  return (
-    (effectiveTransactionCoverage !== null &&
-      ["missing", "partial"].includes(effectiveTransactionCoverage.booking)) ||
-    (transaction.kind === "income" &&
-      transaction.amount < 0 &&
-      transaction.allocations.length === 0)
-  );
-}
 function BookingCategoryValue({
   value,
 }: {
@@ -65,7 +55,7 @@ function BookingCategoryValue({
   return parsed.success ? (
     <EntityRefLink entity="spendingCategory" id={parsed.data} />
   ) : (
-    <>None</>
+    <NoneValue />
   );
 }
 

@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
+import { createSchemaPrimitives } from "./primitives";
 import { buildSectionSchemas } from "./sections-schema";
 
-const schemas = buildSectionSchemas({
-  nonEmptyString: (message?: string) => z.string().min(1, message),
-  list: <T extends z.ZodType>(item: T) => z.array(item).default([]),
-});
+const schemas = buildSectionSchemas(createSchemaPrimitives());
 
 describe("sections schema figure restrictions", () => {
   it("accepts figures with renderable outputs in the side column within budget", () => {

@@ -17,8 +17,37 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { transactionImportRecord } from "~/server/db/retained-tables";
+import { controlOptionLabel } from "~/server/generic/entity-report/repo/finance-section";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const BOOKING_LABELS = {
+  missing: "Unbooked",
+  partial: "Partly booked",
+  recorded: "Booked",
+  not_applicable: "No expense needed",
+  unclassified: "Not sorted yet",
+} satisfies Record<
+  z.infer<typeof financialTransactionCoverage.shape.booking>,
+  string
+>;
+
+/** The counts worth reading: a zero says nothing happened, so it is left out. */
+const counted = (
+  title: string,
+  figures: readonly { label: string; icon: string; value: number }[],
+): ReportBlock[] => {
+  const some = figures.filter(({ value }) => value > 0);
+  return some.length === 0
+    ? []
+    : [
+        {
+          kind: "stats",
+          title,
+          figures: some.map((figure) => ({ ...figure, format: "count" })),
+        },
+      ];
+};
 
 export async function importReconciliationSummary(
   db: Database,
@@ -81,61 +110,75 @@ export async function importReconciliationSummary(
     WHERE member."importId"=${storedImportId}::uuid AND ${notDeleted("r")} AND r."matchState"=${sourceTransactionRecordMatchState.enum.held}`,
     "objects",
   );
-  const bookingLabels = {
-    missing: "Unbooked",
-    partial: "Partly booked",
-    recorded: "Booked",
-    not_applicable: "Not required",
-    unclassified: "Unclassified",
-  } satisfies Record<
-    z.infer<typeof financialTransactionCoverage.shape.booking>,
-    string
-  >;
+  const figures = [
+    ...counts.map(({ state, count }) => ({
+      label: controlOptionLabel("sourceTransactionRecord", "matchState", state),
+      icon: "financialTransaction",
+      value: count,
+    })),
+    {
+      label: "Held, matched before",
+      icon: "history",
+      value: heldHistory[0]?.historical ?? 0,
+    },
+    {
+      label: "Held, never matched",
+      icon: "waiting",
+      value: heldHistory[0]?.neverMatched ?? 0,
+    },
+  ];
+  const booking = financialTransactionCoverage.shape.booking.options.map(
+    (state) => ({
+      label: BOOKING_LABELS[state],
+      icon: "account",
+      value: bookingCounts.find((row) => row.booking === state)?.count ?? 0,
+    }),
+  );
+  const [rows, booked] = [
+    counted("Rows", figures),
+    counted("Matched transactions", booking),
+  ];
+  if (rows.length === 0 && booked.length === 0)
+    return [{ kind: "note", text: "No rows to reconcile." }];
   return [
+    ...rows,
+    ...booked,
     {
-      kind: "stats",
-      title: "Retained observations",
-      figures: [
-        ...counts.map(({ state, count }) => ({
-          label: state.charAt(0).toUpperCase() + state.slice(1),
-          icon: "financialTransaction",
-          value: count,
-          format: "count" as const,
-        })),
+      kind: "records",
+      disclosureLabel: "How these are counted",
+      empty: "",
+      rows: [
         {
-          label: "Held with historical links",
-          icon: "history",
-          value: heldHistory[0]?.historical ?? 0,
-          format: "count",
+          entity: null,
+          id: null,
+          key: "rows",
+          title: "Rows",
+          lines: [
+            {
+              text: "Each row is one line of the provider's file, so a charge the provider sent twice counts twice. Rows are not spending.",
+              tone: "muted",
+            },
+          ],
+          trailing: null,
         },
-        {
-          label: "Held without historical links",
-          icon: "waiting",
-          value: heldHistory[0]?.neverMatched ?? 0,
-          format: "count",
-        },
+        ...(booked.length === 0
+          ? []
+          : [
+              {
+                entity: null,
+                id: null,
+                key: "booked",
+                title: "Matched transactions",
+                lines: [
+                  {
+                    text: "Each transaction counts once here, but two imports can share one, so don't add imports together. Booked means its purchases have priced expenses. It doesn't mean the amounts agree.",
+                    tone: "muted" as const,
+                  },
+                ],
+                trailing: null,
+              },
+            ]),
       ],
-    },
-    {
-      kind: "note",
-      text: "Counts describe retained provider observations, not unique charges or spending. Intake completion and reconciliation are separate.",
-    },
-    {
-      kind: "stats",
-      title: "Accepted-owner transaction booking",
-      figures: financialTransactionCoverage.shape.booking.options.map(
-        (booking) => ({
-          label: bookingLabels[booking],
-          icon: "account",
-          value:
-            bookingCounts.find((row) => row.booking === booking)?.count ?? 0,
-          format: "count",
-        }),
-      ),
-    },
-    {
-      kind: "note",
-      text: "Each matched Financial Transaction counts once here. Collections can overlap, so do not add their counts. Booked means the linked Purchases have priced Expense rows; it does not prove balanced settlement, complete sources or itemization. Unmatched observations are excluded.",
     },
   ];
 }

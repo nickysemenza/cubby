@@ -32,6 +32,7 @@ import {
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { EnumPill } from "~/ui/primitives/enum-pill";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
 
 type EntityRecord = z.infer<typeof entityRecordSchema>;
@@ -184,11 +185,7 @@ const columns = createCubbyColumnCollection<GapRow>((add) => {
         numeric: true,
       }),
       cell: ({ row: { original } }) =>
-        original.amount === undefined ? (
-          <span className="text-muted-foreground">—</span>
-        ) : (
-          money(original.amount)
-        ),
+        original.amount === undefined ? <NoneValue /> : money(original.amount),
     }),
   );
 });

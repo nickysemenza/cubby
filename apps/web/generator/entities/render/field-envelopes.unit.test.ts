@@ -3,7 +3,7 @@ import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { compileEntity } from "../compile.ts";
+import { compileEntity, compileEntityDeclarations } from "../compile.ts";
 import { renderKernelBindingsArtifacts } from "./kernel-bindings.ts";
 import {
   loadEntityDeclarations,
@@ -26,18 +26,28 @@ describe("recursive field projections", () => {
       .parse(
         declarations.find((declaration) => declaration.key === "ledgerParty"),
       );
-    const compiled = compileEntity(
-      {
-        ...source,
-        extensions: {
-          ...source.extensions,
-          ports: { ...source.extensions.ports, repository: undefined },
-        },
-        capabilities: { ...source.capabilities, merge: false },
-        model: { ...source.model, intents: undefined },
-      },
-      0,
-    );
+    // Its page draws relations other entities own, so it compiles beside them.
+    const partyWith = (changes: object) => {
+      const party = compileEntityDeclarations(
+        declarations.map((declaration) =>
+          declaration.key === "ledgerParty"
+            ? {
+                ...source,
+                extensions: {
+                  ...source.extensions,
+                  ports: { ...source.extensions.ports, repository: undefined },
+                },
+                capabilities: { ...source.capabilities, merge: false },
+                model: { ...source.model, intents: undefined },
+                ...changes,
+              }
+            : declaration,
+        ),
+      ).find(({ key }) => key === "ledgerParty");
+      if (!party) throw new Error("ledgerParty did not compile");
+      return party;
+    };
+    const compiled = partyWith({});
     expect(compiled.fieldModel.intents).toMatchObject({
       fields: {
         create: compiled.fieldModel.create,
@@ -82,19 +92,7 @@ describe("recursive field projections", () => {
       stored: { columns: ["locationId"] },
       deriveSchema: true,
     });
-    const createOnly = compileEntity(
-      {
-        ...source,
-        extensions: {
-          ...source.extensions,
-          ports: { ...source.extensions.ports, repository: undefined },
-        },
-        capabilities: { ...source.capabilities, merge: false },
-        fields: { update: null },
-        model: { ...source.model, intents: undefined },
-      },
-      0,
-    );
+    const createOnly = partyWith({ fields: { update: null } });
     expect(createOnly.fieldModel.intents).toMatchObject({
       fields: { create: createOnly.fieldModel.create },
       create: ["create"],

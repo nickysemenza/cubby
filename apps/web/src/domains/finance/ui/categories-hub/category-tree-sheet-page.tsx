@@ -26,6 +26,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -597,7 +598,7 @@ function UnifiedCategoryTreeSheet() {
       )}
 
       {workspace.isLoading && workspace.productRows.length === 0 ? (
-        <Description>Loading category hierarchies and spend…</Description>
+        <LoadingLine label="Loading category hierarchies and spend…" />
       ) : (
         <HierarchicalSheet
           ariaLabel="Unified categories tree sheet"

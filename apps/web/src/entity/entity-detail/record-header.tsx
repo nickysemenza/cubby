@@ -281,17 +281,6 @@ export function RecordContextLines<E extends GenericDetailEntity>({
       </>
     );
   }
-  if (
-    entity === "purchase" &&
-    "statedTotal" in record &&
-    typeof record.statedTotal === "number"
-  ) {
-    return (
-      <span className="font-mono text-foreground">
-        {formatCurrency(record.statedTotal)}
-      </span>
-    );
-  }
   return headerLinesOf(queryClient, entity, record).map((line) => (
     <span key={line.label} className="min-w-0">
       {line.label}{" "}

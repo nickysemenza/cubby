@@ -11,6 +11,8 @@ import { fkEdge } from "./edges";
 import {
   SHOP_DELIVERY_STATUS_OPTIONS,
   SHOP_ORDER_SOURCE_OPTIONS,
+  SHOP_ORDER_STATUS_OPTIONS,
+  SHOP_PAYMENT_STATUS_OPTIONS,
   shopOrderSource as sources,
 } from "../shop-fields";
 const byPurchase = {
@@ -26,19 +28,23 @@ const byProduct = {
 const nullableText = <const K extends string>(
   key: K,
   display?: Record<string, unknown>,
+  label?: string,
 ) =>
   readField(key, "text", z.string().nullable(), {
     column: true,
     nullable: true,
+    ...(label ? { label } : {}),
     ...(display ? { display } : {}),
   });
 const amount = <const K extends string>(
   key: K,
   display?: Record<string, unknown>,
+  label?: string,
 ) =>
   readField(key, "number", z.number().nullable(), {
     column: { specialized: "minor-unit-money" },
     nullable: true,
+    ...(label ? { label } : {}),
     ...(display ? { display } : {}),
   });
 
@@ -163,71 +169,69 @@ const { definition, readSchemas } = defineEntityModel({
       rail: [{ field: "placedAt" }],
       primarySearch: { key: "q", placeholder: "Search orders or sellers..." },
     },
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "total",
-          title: "Total",
-          fields: ["total"],
-        },
-        {
-          kind: "fields",
-          id: "placed",
-          title: "Placed",
-          fields: ["placedAt"],
-        },
-      ],
-      sections: [
-        { kind: "slot", id: "payload", title: "Shop snapshot" },
-        {
-          kind: "fields",
-          id: "order",
-          title: "Order",
-          fields: [
-            "effectiveDeliveryStatus",
-            "placedAt",
-            "total",
-            "paymentStatus",
-            "linkedPurchaseId",
-            "vendorId",
-            "sellerName",
-            "ledgerPartyId",
-          ],
-        },
-        {
-          kind: "fields",
-          id: "reconciliation",
-          title: "Reconciliation",
-          fields: ["lineSum", "unitemizedDelta", "currency"],
-        },
-        {
-          kind: "fields",
-          id: "source-sync",
-          title: "Source & sync",
-          fields: ["source", "emails", "firstSeenAt", "lastSyncedAt"],
-        },
-        {
-          kind: "fields",
-          id: "technical",
-          title: "Technical",
-          fields: [
-            "deliveryStatus",
-            "status",
-            "displayName",
-            "shopOrderId",
-            "sellerDomain",
-            "myshopifyDomain",
-            "shopifyShopId",
-            "shopifyOrderId",
-            "orderStatusToken",
-            "financialChecksum",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-      ],
-    },
+    sections: [
+      {
+        kind: "custom",
+        id: "payload",
+        title: "Items and delivery",
+        weight: "answer",
+        draws: ["view:payload"],
+      },
+      {
+        kind: "figures",
+        id: "total",
+        title: "Total",
+        figures: [{ title: "Total", show: "field:total" }],
+      },
+      {
+        kind: "facts",
+        id: "order",
+        title: "Order",
+        fields: [
+          "effectiveDeliveryStatus",
+          "paymentStatus",
+          "linkedPurchaseId",
+          "vendorId",
+          "sellerName",
+          "ledgerPartyId",
+          "emails",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "reconciliation",
+        title: "Line totals",
+        fields: ["lineSum", "unitemizedDelta", "currency"],
+      },
+      {
+        kind: "facts",
+        id: "source-sync",
+        title: "Source and sync",
+        weight: "evidence",
+        fields: [
+          "source",
+          "firstSeenAt",
+          "lastSyncedAt",
+          "deliveryStatus",
+          "status",
+          "shopOrderId",
+          "sellerDomain",
+          "myshopifyDomain",
+          "shopifyShopId",
+          "shopifyOrderId",
+          "orderStatusToken",
+          "financialChecksum",
+        ],
+      },
+    ],
+    leftOut: [
+      {
+        output: "timeline",
+        surfaces: ["page", "inspector", "native"],
+        reason: "One event on the order date, which the header already states.",
+      },
+    ],
+    detail: { hero: { when: { field: "placedAt", label: "Placed" } } },
   },
   model: {
     fields: [
@@ -325,21 +329,29 @@ const { definition, readSchemas } = defineEntityModel({
       nullableText("myshopifyDomain", { listHidden: true }),
       nullableText("shopifyShopId", { listHidden: true }),
       nullableText("shopifyOrderId", { listHidden: true }),
-      nullableText("orderStatusToken", { listHidden: true }),
+      nullableText(
+        "orderStatusToken",
+        { listHidden: true },
+        "Order page token",
+      ),
       readField("placedAt", "timestamp", dateTime.nullable(), {
         column: true,
         nullable: true,
         display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
       }),
       // Shop's order status mostly repeats Delivery; the Display menu keeps it.
-      nullableText("status", {
-        listOrder: 10,
-        columnLabel: "Status",
-        listHidden: true,
-        optionRole: "status",
-        optionColor: "neutral-status",
-        valueOptions: deliveryStatusOptions,
-      }),
+      nullableText(
+        "status",
+        {
+          listOrder: 10,
+          columnLabel: "Status",
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [...SHOP_ORDER_STATUS_OPTIONS],
+        },
+        "Order status",
+      ),
       readField("deliveryStatus", "text", z.string().nullable(), {
         column: true,
         nullable: true,
@@ -369,7 +381,16 @@ const { definition, readSchemas } = defineEntityModel({
           valueOptions: deliveryStatusOptions,
         },
       }),
-      nullableText("paymentStatus", { listHidden: true }),
+      nullableText(
+        "paymentStatus",
+        {
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [...SHOP_PAYMENT_STATUS_OPTIONS],
+        },
+        "Payment",
+      ),
       nullableText("currency", { listHidden: true }),
       amount("total", {
         listOrder: 4,
@@ -377,9 +398,21 @@ const { definition, readSchemas } = defineEntityModel({
         format: "currency",
         width: "sm",
       }),
-      amount("lineSum", { listHidden: true, format: "currency" }),
-      amount("unitemizedDelta", { listHidden: true, format: "currency" }),
-      nullableText("financialChecksum", { listHidden: true }),
+      amount(
+        "lineSum",
+        { listHidden: true, format: "currency" },
+        "Items total",
+      ),
+      amount(
+        "unitemizedDelta",
+        { listHidden: true, format: "currency" },
+        "Not in the items",
+      ),
+      nullableText(
+        "financialChecksum",
+        { listHidden: true },
+        "Totals fingerprint",
+      ),
       readField("rawPayload", "json", z.json(), {
         column: true,
         output: false,

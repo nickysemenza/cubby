@@ -29,6 +29,7 @@ import { ShipmentIcon } from "~/ui/icons/shipment.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { SortableHead } from "~/ui/primitives/sortable-head";
 import {
@@ -434,7 +435,7 @@ export function CarrierBreakdownTable({
                       ) : null}
                     </span>
                   ) : (
-                    <span className="text-muted-foreground">—</span>
+                    <NoneValue />
                   )}
                 </TableCell>
                 <TableCell className="text-right">
@@ -664,7 +665,7 @@ function ShipmentContributingRow({
             />
           </span>
         ) : (
-          <span className="text-muted-foreground">—</span>
+          <NoneValue />
         )}
       </TableCell>
       <TableCell className="whitespace-nowrap">
@@ -711,7 +712,7 @@ function ShipmentContributingRow({
             {formatPlotValue(row.elapsed, timingSpec.unit)}
           </span>
         ) : (
-          <span className="text-muted-foreground">—</span>
+          <NoneValue />
         )}
       </TableCell>
       <TableCell className="whitespace-nowrap">
@@ -724,7 +725,7 @@ function ShipmentContributingRow({
             Legacy date basis
           </Badge>
         ) : (
-          <span className="text-muted-foreground">—</span>
+          <NoneValue />
         )}
       </TableCell>
     </TableRow>

@@ -2,12 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { MergeVendorsInput } from "@cubby/schemas/vendor";
 import { lazy, Suspense, useState } from "react";
 
-import {
-  detailSlot,
-  headerAction,
-  named,
-  reportDetailSlot,
-} from "~/domains/plugin-helpers";
+import { detailSlot, headerAction, named } from "~/domains/plugin-helpers";
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import type { EntityActionHandles } from "~/entity/actions/entity-actions";
@@ -15,6 +10,8 @@ import { useStagedMerge } from "~/entity/actions/merge-entity-actions";
 import { vendorLogoEntityActionDefinitions } from "~/entity/actions/vendor-logo-entity-action";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { Overlay } from "~/ui/surfaces/overlay";
+
+const spending = () => import("./vendor-spending");
 
 const VendorMergeReview = lazy(() =>
   named(import("./vendor-problem-actions"), "VendorMergeReview"),
@@ -60,13 +57,12 @@ function useMergeVendorsEntityAction(): EntityActionHandles {
 export const plugin = defineEntityWebPlugin("vendor")({
   purchasedRelationCell: ProductPurchasedCell,
   detailSlots: {
-    "spending-classification": detailSlot<"vendor">(() =>
-      named(
-        import("~/domains/finance/ui/spending-classification-review"),
-        "VendorClassification",
-      ),
+    "spending-classification": detailSlot<"vendor">(
+      () => named(spending(), "VendorSpending"),
+      undefined,
+      undefined,
+      () => named(spending(), "ChangeVendorSpending"),
     ),
-    "mail-search": reportDetailSlot<"vendor">("vendor.mail-search"),
   },
   headerAction: headerAction<"vendor">(() =>
     named(

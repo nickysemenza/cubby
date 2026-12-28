@@ -23,6 +23,7 @@ import { formatCurrency } from "~/lib/number-format";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -199,7 +200,7 @@ function MatchStatementReview({
         </Description>
       ) : null}
       {candidatesQuery.isError ? (
-        <Description>{String(candidatesQuery.error)}</Description>
+        <QueryError query={candidatesQuery} title="statement activity" />
       ) : null}
       {review?.message ? <Description>{review.message}</Description> : null}
       <div className="@container">

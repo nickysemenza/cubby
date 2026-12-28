@@ -8,10 +8,12 @@ import { purchaseId } from "~/server/generic/entity-report/repo/record-dependenc
 export const purchaseFinance = reportDependency(async (execution) => {
   const { slots, db } = execution.request;
   const id = await execution.read(purchaseId);
-  const reconciliation = slots.includes("purchase.reconciliation");
   const allocation = slots.includes("purchase.project-allocation");
+  // The two comparisons share a gap when the bank agrees with the paperwork, so each reads both.
   const settlement =
-    reconciliation || slots.includes("purchase.financial-settlement");
+    slots.includes("purchase.reconciliation") ||
+    slots.includes("purchase.financial-settlement");
+  const reconciliation = settlement;
   const projection = [
     ...(reconciliation
       ? [

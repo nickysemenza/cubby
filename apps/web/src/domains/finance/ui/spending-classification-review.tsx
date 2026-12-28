@@ -40,6 +40,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -662,10 +663,10 @@ export function PurchaseDefaultReview({
   if (query.isError) return <ErrorDisplay error={query.error} />;
   const record = query.data;
   if (!record)
-    return (
-      <Description>
-        {query.isPending ? "Loading purchase…" : "Purchase unavailable"}
-      </Description>
+    return query.isPending ? (
+      <LoadingLine label="Loading purchase…" />
+    ) : (
+      <Description>Purchase unavailable</Description>
     );
   const field = record.fields.spendingCategoryId;
   const controls = field.current.controls;

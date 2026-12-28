@@ -1,5 +1,5 @@
 import declaredPurchase from "@cubby/schemas/compiler/entity-definitions/12-purchase.entity";
-import vendorAccountDeclaration from "@cubby/schemas/compiler/entity-definitions/21-vendorAccount.entity";
+import declaredVendorAccount from "@cubby/schemas/compiler/entity-definitions/21-vendorAccount.entity";
 import { parseEntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -10,6 +10,27 @@ import {
 import { loadEntityDeclarationBundle } from "../../generator/entities/declarations";
 import { deriveInverseRelations } from "../../generator/entities/derive";
 import { renderEntitySchemaArtifacts } from "../../generator/entities/render/schema-contracts";
+
+// Other entities declare the relations these sections list; compiled alone, a
+// page drops them.
+const purchaseDeclaration = {
+  ...declaredPurchase,
+  presentation: {
+    ...declaredPurchase.presentation,
+    sections: declaredPurchase.presentation.sections.filter(
+      ({ id }) => !["shipments", "inventory", "shop-orders"].includes(id),
+    ),
+  },
+};
+const vendorAccountDeclaration = {
+  ...declaredVendorAccount,
+  presentation: {
+    ...declaredVendorAccount.presentation,
+    sections: declaredVendorAccount.presentation.sections.filter(
+      ({ id }) => id !== "runs",
+    ),
+  },
+};
 
 describe("stored repository generation", () => {
   it("requires an explicit opt-in and preserves domain report ownership", () => {
@@ -33,21 +54,6 @@ describe("stored repository generation", () => {
     expect(source).toContain("crud.updateWriter(writers.update");
   });
 });
-
-// Shipment declares the relation Purchase's Shipments section lists; compiled
-// alone, Purchase drops that section.
-const purchaseDeclaration = {
-  ...declaredPurchase,
-  presentation: {
-    ...declaredPurchase.presentation,
-    detail: {
-      ...declaredPurchase.presentation.detail,
-      sections: declaredPurchase.presentation.detail.sections.filter(
-        (section) => section.id !== "shipments",
-      ),
-    },
-  },
-};
 
 describe("entity field provenance", () => {
   it("publishes a reference field's related entity", () => {

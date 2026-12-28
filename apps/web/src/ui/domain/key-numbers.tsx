@@ -90,10 +90,12 @@ export function KeyNumbers({
     return (
       <section
         aria-label={label}
-        className={cn("min-w-0", className)}
+        className={cn("min-w-0 overflow-x-clip", className)}
         data-testid={testId}
       >
-        <ul className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-sm/4.5 text-muted-foreground">
+        {/* Each dot sits in its figure's start margin; the negative margin
+            clips the one that would open a wrapped line. */}
+        <ul className="-ms-3 flex min-w-0 flex-wrap items-baseline text-sm/4.5 text-muted-foreground">
           {items.map((item, index) => (
             <InlineNumber
               key={item.id ?? item.label}
@@ -379,11 +381,15 @@ function InlineNumber({
   return (
     <li
       className={cn(
-        "inline-flex items-baseline gap-1",
-        item.onSelect && "relative hover:text-foreground",
+        "relative inline-flex items-baseline gap-1 ps-3",
+        item.onSelect && "hover:text-foreground",
       )}
     >
-      {separated ? <span aria-hidden>·</span> : null}
+      {separated ? (
+        <span aria-hidden className="absolute start-1">
+          ·
+        </span>
+      ) : null}
       {item.icon ? (
         // Value-first figures lead with the icon, centred on the line while
         // the value and label keep sharing a baseline.
