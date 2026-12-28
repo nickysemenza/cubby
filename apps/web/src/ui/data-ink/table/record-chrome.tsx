@@ -125,8 +125,10 @@ export function useRecordKeys(
         return true;
       }
       if (key === "Enter" && row.current) {
+        // The row's own link, not a button in a cell before it.
         const target =
-          row.current.querySelector<HTMLElement>("a[href], button") ??
+          row.current.querySelector<HTMLElement>("a[href]") ??
+          row.current.querySelector<HTMLElement>("button") ??
           row.current;
         target.click();
         return true;
