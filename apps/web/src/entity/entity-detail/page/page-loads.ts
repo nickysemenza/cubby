@@ -42,10 +42,7 @@ import { fieldRecorded } from "../entity-record-fields";
 import { detailFiles } from "../generic-entity-summary";
 import type { ReadLoad } from "../plan/plan-detail-page";
 import { recordPhotos } from "../record-photos";
-import {
-  connectionsPreviewOptions,
-  filterConnectedPreviewViews,
-} from "../record-relations";
+import { connectionsPreviewOptions } from "../record-relations";
 import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
 import type {
   PageLoadsContextValue,
@@ -236,7 +233,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
     enabled: hydrated && counted.length > 0 && supportsEntityGraph(entity),
   });
   const preview = useQuery({
-    ...connectionsPreviewOptions(entity, id),
+    ...connectionsPreviewOptions(entity, id, page.remainder[surface].relations),
     enabled:
       hydrated &&
       connected !== undefined &&
@@ -376,16 +373,12 @@ export function usePageLoads<E extends GenericDetailEntity>({
 
   const read = (output: OutputKey): ReadLoad | undefined => {
     if (viaPreview.has(output))
-      return resolveQueryLoad(preview, ({ views }) => {
-        const filtered = filterConnectedPreviewViews(
-          views,
-          page.remainder[surface].relations,
-        );
-        return {
-          state: "ready",
-          count: filtered.reduce((sum, view) => sum + view.totalCount, 0),
-        };
-      });
+      return resolveQueryLoad(preview, ({ views }) => ({
+        state: "ready",
+        count: views
+          .filter((view) => view.totalCount > 0)
+          .reduce((sum, view) => sum + view.totalCount, 0),
+      }));
     const at = output.indexOf(":");
     const key = output.slice(at + 1);
     switch (at === -1 ? output : output.slice(0, at)) {

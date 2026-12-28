@@ -56,6 +56,11 @@ export const connectedRecordsPreviewInputSchema = z.object({
   scope: z.enum(["connections", "context"]).default("connections"),
   /** Rows per view; each view also reports its complete count. */
   limit: z.number().int().min(1).max(10).default(3),
+  /**
+   * When provided, restrict 1-hop direct routes to these relationship keys on
+   * the server before sampling and counting; multi-hop indirect routes stay.
+   */
+  allowedDirectRelations: z.array(z.string().min(1)).optional(),
 });
 export type ConnectedRecordsPreviewInput = z.input<
   typeof connectedRecordsPreviewInputSchema
