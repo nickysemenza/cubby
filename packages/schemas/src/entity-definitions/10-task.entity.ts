@@ -151,11 +151,6 @@ const { definition, readSchemas } = defineEntityModel({
     sameOutput: [["field:blockedByIds", "relation:blocked-by"]],
     leftOut: [
       {
-        output: "report:task.briefing",
-        surfaces: ["page", "inspector", "native"],
-        reason: "Collection report for Home; not scoped to a single task.",
-      },
-      {
         output: "timeline",
         surfaces: ["page", "inspector", "native"],
         reason:

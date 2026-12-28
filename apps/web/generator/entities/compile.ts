@@ -67,7 +67,11 @@ import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
 import { isCountedRelation } from "@cubby/schemas/record-page";
 import { resolveRecordPage } from "./record-page.ts";
 import { inEntityGraph } from "./declaration-types.ts";
-import { isOperatorSlot, reportSlot } from "@cubby/schemas/entity-report-slots";
+import {
+  isCollectionReport,
+  isOperatorSlot,
+  reportSlot,
+} from "@cubby/schemas/entity-report-slots";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -3696,7 +3700,10 @@ const resolveRecordPages = (
       }),
       indirectViews: indirectConnectionViews(entity.key),
       reports: reportSlot.options.filter(
-        (slot) => slot.startsWith(`${entity.key}.`) && !isOperatorSlot(slot),
+        (slot) =>
+          slot.startsWith(`${entity.key}.`) &&
+          !isOperatorSlot(slot) &&
+          !isCollectionReport(slot),
       ),
       photos:
         storage === "gallery"

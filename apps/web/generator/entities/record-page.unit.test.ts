@@ -57,6 +57,20 @@ describe("resolveRecordPage refuses", () => {
       /productCategory\.presentation\.sections: section "about" and section "extra" both draw field:notes on the record page/u,
     ],
     [
+      "another entity's report",
+      () => syntheticPage([mail()], { reports: ["product.labels"] }),
+      /section "mail" names report vendor\.mail-search, which does not answer for one productCategory\. .*own record reports: product\.labels/u,
+    ],
+    [
+      "a read of another entity's report",
+      () =>
+        syntheticPage(
+          [closed({ selfReporting: false, reads: ["report:product.sellers"] })],
+          { reports: [] },
+        ),
+      /section "log" names report product\.sellers, .*it has none/u,
+    ],
+    [
       "a fact the header already shows",
       () => syntheticPage([facts("about", ["name"])]),
       /the page header and section "about" both draw field:name/u,
