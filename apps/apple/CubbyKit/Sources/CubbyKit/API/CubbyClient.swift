@@ -549,25 +549,29 @@ public actor CubbyClient {
     }
 
     /// The server-composed blocks (stats, chart, table, schedule, note) behind a detail slot.
-    public func entityReport(slot: ReportSlot, id: String, cursor: String? = nil) async throws
-        -> EntityReportOut
-    {
-        try await entityReport(slot: slot, scope: .record(.init(id: id)), cursor: cursor)
+    public func entityReport(
+        slot: ReportSlot, id: String, cursor: String? = nil, setting: ReportSetting? = nil
+    ) async throws -> EntityReportOut {
+        try await entityReport(
+            slot: slot, scope: .record(.init(id: id)), cursor: cursor, setting: setting)
     }
 
     /// The scope is validated by the chosen report, including its accepted filters.
-    public func entityReport(slot: ReportSlot, scope: EntityReportInputScope, cursor: String? = nil)
-        async throws -> EntityReportOut
-    {
-        try await native_entityReport_get(body: .init(slot: slot, scope: scope, cursor: cursor))
+    public func entityReport(
+        slot: ReportSlot, scope: EntityReportInputScope, cursor: String? = nil,
+        setting: ReportSetting? = nil
+    ) async throws -> EntityReportOut {
+        try await native_entityReport_get(
+            body: .init(slot: slot, scope: scope, cursor: cursor, setting: setting))
     }
 
     /// Several slots of one record in one read; the server loads the record once for all of them.
-    public func entityReports(slots: [ReportSlot], id: String) async throws
-        -> [(ReportSlot, EntityReportOut)]
+    public func entityReports(slots: [ReportSlot], id: String, setting: ReportSetting? = nil)
+        async throws -> [(ReportSlot, EntityReportOut)]
     {
         let wanted = slots
-        let out = try await native_entityReport_getMany(body: .init(slots: wanted, id: id))
+        let out = try await native_entityReport_getMany(
+            body: .init(slots: wanted, id: id, setting: setting))
         return out.reports.map { ($0.slot, $0.report) }
     }
 

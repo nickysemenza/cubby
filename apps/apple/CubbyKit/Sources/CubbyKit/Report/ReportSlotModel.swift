@@ -6,8 +6,14 @@ import Observation
 /// the one implementation; tests supply a fake.
 public protocol ReportServing: Sendable {
     func report(slot: ReportSlot, id: String, cursor: String?) async throws -> EntityReportOut
+    func report(
+        slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+    ) async throws -> EntityReportOut
     /// Several slots of one record in one read (`entityReport.getMany`).
     func reports(slots: [ReportSlot], id: String) async throws -> [(ReportSlot, EntityReportOut)]
+    func reports(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> [(ReportSlot, EntityReportOut)]
     func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue
     /// The cookbook commands, run to their end; each answers with the sentence to show.
     func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws -> CookbookChunkResult
@@ -19,6 +25,16 @@ public protocol ReportServing: Sendable {
 
 /// Commands a read-only fake need not implement; `CubbyClient` always does.
 extension ReportServing {
+    public func report(
+        slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+    ) async throws -> EntityReportOut {
+        try await report(slot: slot, id: id, cursor: cursor)
+    }
+    public func reports(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> [(ReportSlot, EntityReportOut)] {
+        try await reports(slots: slots, id: id)
+    }
     public func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue {
         throw ReportActionError.unavailable("Not supported by this service.")
     }
@@ -36,11 +52,23 @@ extension ReportServing {
 
 extension CubbyClient: ReportServing {
     public func report(slot: ReportSlot, id: String, cursor: String?) async throws -> EntityReportOut {
-        try await entityReport(slot: slot, id: id, cursor: cursor)
+        try await entityReport(slot: slot, id: id, cursor: cursor, setting: nil)
+    }
+
+    public func report(
+        slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+    ) async throws -> EntityReportOut {
+        try await entityReport(slot: slot, id: id, cursor: cursor, setting: setting)
     }
 
     public func reports(slots: [ReportSlot], id: String) async throws -> [(ReportSlot, EntityReportOut)] {
-        try await entityReports(slots: slots, id: id)
+        try await entityReports(slots: slots, id: id, setting: nil)
+    }
+
+    public func reports(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> [(ReportSlot, EntityReportOut)] {
+        try await entityReports(slots: slots, id: id, setting: setting)
     }
 
     public func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws
@@ -118,6 +146,8 @@ public final class ReportSlotModel: PolledReadOwner {
 
     public let slot: ReportSlot
     public let id: String
+    /// Optional member setting (e.g. recipe scale and line choices) forwarded to the server.
+    public var setting: ReportSetting?
     /// The status the detail screen currently shows; a different one from the server asks the
     /// screen to reload its record.
     public var shownStatus: String?
@@ -138,6 +168,7 @@ public final class ReportSlotModel: PolledReadOwner {
     /// the screen's slots); without, it reads its own report and pages with the cursor.
     public init(
         slot: ReportSlot, id: String, shownStatus: String? = nil, batch: ReportBatchModel? = nil,
+        setting: ReportSetting? = nil,
         service: any ReportServing,
         waitForNextPoll: (@Sendable () async throws -> Void)? = nil
     ) {
@@ -145,6 +176,7 @@ public final class ReportSlotModel: PolledReadOwner {
         self.id = id
         self.shownStatus = shownStatus
         self.batch = batch
+        self.setting = setting
         self.service = service
         poll = PolledRead(waitForNextPoll: waitForNextPoll ?? PolledRead.defaultPause)
         poll.owner = self
@@ -166,7 +198,8 @@ public final class ReportSlotModel: PolledReadOwner {
         if let batch { return await batch.refresh() }
         await poll.read {
             do {
-                let first = ReportPresentation(try await service.report(slot: slot, id: id, cursor: nil))
+                let first = ReportPresentation(
+                    try await service.report(slot: slot, id: id, cursor: nil, setting: setting))
                 try Task.checkCancellation()
                 ownPresentation = laterPages.reduce(first) { $0.appending($1) }
                 noteStatus(first.status)
@@ -183,7 +216,8 @@ public final class ReportSlotModel: PolledReadOwner {
         await poll.read {
             guard let current = ownPresentation, let cursor = current.nextCursor else { return }
             do {
-                let page = ReportPresentation(try await service.report(slot: slot, id: id, cursor: cursor))
+                let page = ReportPresentation(
+                    try await service.report(slot: slot, id: id, cursor: cursor, setting: setting))
                 try Task.checkCancellation()
                 laterPages.append(page)
                 ownPresentation = current.appending(page)

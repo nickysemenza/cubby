@@ -62,10 +62,20 @@ final class RecordPageLoadStore {
 
     private static let bookkeepingFields: Set<String> = ["createdAt", "updatedAt"]
     /// Custom sections that read their first output themselves and report it back.
-    private static let selfReporting: Set<String> = ["productCategory.catalog"]
+    private static let selfReporting: Set<String> = [
+        "productCategory.catalog",
+        "product.product-group",
+    ]
     private static let runRelationTargets: [String: (entity: EntityKey, filter: String)] = [
         "children": (.run, "parentRunId"), "image-jobs": (.imageJob, "runId"),
     ]
+
+    /// Updates the member's report setting (such as a recipe's scale or line decisions) and
+    /// rereads the page's shared report batch so figures and report sections follow it.
+    func setReportSetting(_ setting: ReportSetting?) async {
+        guard let reportBatch else { return }
+        await reportBatch.setSetting(setting)
+    }
 
     init(descriptor: EntityDescriptor, recordID: String) {
         self.descriptor = descriptor
@@ -480,8 +490,28 @@ final class RecordPageLoadStore {
         if output == "view:run-detail" || output == "view:agent-stream" {
             return .ready()
         }
-        // Other `view:` outputs load inside their own custom component.
+        if descriptor.key == .product {
+            if output == "view:nutrition" {
+                return Self.hasProductFoodDetails(row) ? .ready() : .empty
+            }
+            if output == "view:unit-mappings" {
+                let hasMappings = !(row.raw.recordValue("unitMappings")?.arrayValue ?? []).isEmpty
+                return (Self.hasProductFoodDetails(row) || hasMappings) ? .ready() : .empty
+            }
+        }
+        // Any other declared `view:` output belongs to its custom section or web handoff; treat it
+        // as ready so the section mounts (or draws its handoff) instead of staying pending forever.
+        if output.hasPrefix("view:") {
+            return .ready()
+        }
         return nil
+    }
+
+    private static func hasProductFoodDetails(_ row: EntityRow) -> Bool {
+        row.raw.recordValue("categoryFeature")?.stringValue == "food"
+            || ["ingredient", "food", "labelNutrition"].contains {
+                row.raw.recordValue($0)?.objectValue != nil
+            }
     }
 
     private func fieldRecorded(key: String, row: EntityRow) -> Bool {

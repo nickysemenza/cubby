@@ -258,12 +258,83 @@ struct RecordPageFiguresView: View {
             return reading(figure) { $0.count.map { ValueFormat.count($0) } }
 
         case .report(let rawSlot):
-            let glance = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))?.glance
-            return reading(figure, context: glance?.context) { _ in glance?.figure }
+            let slot = ReportSlot(rawValue: rawSlot)
+            let presentation = reportBatch?.presentation(for: slot)
+            if slot == .productStockSummary, let presentation {
+                let stock = Self.readProductStockSummary(presentation)
+                return reading(figure, context: stock.context) { _ in stock.value }
+            }
+            if slot == .productSellers, let presentation {
+                let context = presentation.glance?.context ?? Self.readProductSellerContext(presentation)
+                let fallback = presentation.isEmpty ? "None" : "View"
+                return reading(figure, context: context) { _ in
+                    presentation.glance?.figure ?? fallback
+                }
+            }
+            let fallback: String? = presentation.map { $0.isEmpty ? "None" : "View" }
+            return reading(figure, context: presentation?.glance?.context) { _ in
+                presentation?.glance?.figure ?? fallback
+            }
 
         case .chart:
             return reading(figure) { _ in nil }
         }
+    }
+
+    private static func readProductStockSummary(
+        _ presentation: ReportPresentation
+    ) -> (value: String, context: String?) {
+        var units: Double?
+        var isService = true
+        var places: [ReportPresentation.RecordRow] = []
+        var placeCount = 0
+        for block in presentation.blocks {
+            switch block {
+            case .stats(_, let figures):
+                isService = false
+                units = figures.first?.value
+            case .records(let records):
+                places = records.rows
+                placeCount = records.totalCount ?? records.rows.count
+            default:
+                break
+            }
+        }
+        let value: String =
+            if isService {
+                "Service"
+            } else if let units {
+                ValueFormat.count(units, maxFractionDigits: 3)
+            } else if placeCount > 0 {
+                "\(ValueFormat.count(placeCount)) \(placeCount == 1 ? "place" : "places")"
+            } else {
+                "0"
+            }
+        let context: String? = {
+            guard let place = places.first else { return nil }
+            var parts = [place.title]
+            if let line = place.lines.first?.text, !line.isEmpty {
+                parts.append("in \(line)")
+            }
+            if placeCount > 1 {
+                parts.append("+\(ValueFormat.count(placeCount - 1)) more")
+            }
+            return parts.joined(separator: " ")
+        }()
+        return (value, context)
+    }
+
+    private static func readProductSellerContext(_ presentation: ReportPresentation) -> String? {
+        let rows = presentation.blocks.flatMap { block -> [ReportPresentation.RecordRow] in
+            if case .records(let records) = block { return records.rows }
+            return []
+        }
+        guard let seller = rows.first else { return nil }
+        var parts = [seller.title]
+        if let order = rows.first(where: { $0.entity == .purchase }), !order.title.isEmpty {
+            parts.append(order.title)
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// A value the page has read, or why there is none: still loading, failed, or read and unknown,
@@ -932,26 +1003,31 @@ struct RecordPageSectionView: View {
             runTelemetrySection
 
         default:
-            // Any manifest section drawing a report renders through `ReportDetailSlot` without
-            // hardcoding Run section IDs; other custom sections fall back to `DetailSlotRegistry`
-            // or a labelled web handoff to the section's typed `RecordSectionKey`.
-            if let slot = firstReportSlot(in: section) {
+            // Respect `native-coverage.ts` handoffs first (even when the section's `draws`
+            // includes reports used for figures/summaries), then mount any native slot from
+            // `DetailSlotRegistry`, then a generic report slot, then a typed web handoff.
+            if let handoff = DetailSlotRegistry.handoff(slot: customID, row: row) {
                 RecordPageSectionFrame(
                     section: section,
                     place: place,
-                    countText: countText,
+                    countText: nil,
                     summaryLine: summaryLine,
                     isExpanded: isExpanded,
-                    failureMessage: failureMessage,
-                    onRetry: retryAction,
                     loadsItself: true
                 ) {
-                    headerExplain(explains)
-                    viewAllButton
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                    }
                 } content: {
-                    reportSlot(slot)
+                    handoffRow(
+                        label: handoff.label,
+                        target: handoff.target(key: descriptor.key, id: row.id)
+                    )
                 }
-            } else if let slotView = DetailSlotRegistry.view(slot: customID, row: row) {
+            } else if let slotView = DetailSlotRegistry.view(
+                slot: customID, row: row, onChanged: onChanged)
+            {
                 RecordPageSectionFrame(
                     section: section,
                     place: place,
@@ -962,10 +1038,32 @@ struct RecordPageSectionView: View {
                     onRetry: retryAction,
                     loadsItself: true
                 ) {
-                    headerExplain(explains)
-                    viewAllButton
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                        viewAllButton
+                    }
                 } content: {
                     slotView
+                }
+            } else if let slot = firstReportSlot(in: section) {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: countText,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                        viewAllButton
+                    }
+                } content: {
+                    reportSlot(slot)
                 }
             } else if let key = RecordSectionKey(entity: descriptor.key, rawValue: section.id) {
                 RecordPageSectionFrame(
@@ -973,9 +1071,13 @@ struct RecordPageSectionView: View {
                     place: place,
                     countText: nil,
                     summaryLine: summaryLine,
-                    isExpanded: isExpanded
+                    isExpanded: isExpanded,
+                    loadsItself: true
                 ) {
-                    EmptyView()
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                    }
                 } content: {
                     handoffRow(
                         label: "Open \(section.title.lowercased()) on web",
@@ -1233,7 +1335,11 @@ struct RecordPageSectionView: View {
     }
 
     private func handoffRow(label: String, sectionKey: RecordSectionKey) -> some View {
-        OpenOnWebButton(target: .record(id: row.id, section: sectionKey)) {
+        handoffRow(label: label, target: .record(id: row.id, section: sectionKey))
+    }
+
+    private func handoffRow(label: String, target: WebHandoff.Target) -> some View {
+        OpenOnWebButton(target: target) {
             HStack {
                 Label(label, icon: .openInBrowser)
                     .font(.subheadline)
@@ -1248,6 +1354,22 @@ struct RecordPageSectionView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("detail.handoff.\(descriptor.key.rawValue).\(section.id)")
+    }
+
+    @ViewBuilder
+    private var customAddButton: some View {
+        if let createAction = section.emptyActions.first(where: { $0.hasPrefix("create:") }) {
+            Button {
+                onAdd([createAction])
+            } label: {
+                Label("Add", icon: .add)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CubbyTokens.interaction)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add \(section.title.lowercased())")
+            .accessibilityIdentifier("recordPage.custom.add.\(section.id)")
+        }
     }
 
     // MARK: Connected

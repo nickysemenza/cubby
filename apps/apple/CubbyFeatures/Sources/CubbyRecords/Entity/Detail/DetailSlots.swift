@@ -20,7 +20,9 @@ enum DetailSlotRegistry {
     /// every other one is the server-composed report of the same id, drawn by `reportSlot`. A slot
     /// may still return nil for a row it does not apply to (the section is then skipped).
     @MainActor
-    private static func build(_ slot: ImplementedDetailSlotID, _ row: EntityRow) -> AnyView? {
+    private static func build(
+        _ slot: ImplementedDetailSlotID, _ row: EntityRow, onChanged: @escaping () -> Void
+    ) -> AnyView? {
         switch slot {
         case .deviceInstalls:
             return AnyView(DeviceInstallsDetailSlot(row: row))
@@ -80,7 +82,7 @@ enum DetailSlotRegistry {
         case .productCategorySpendingClassification, .runWork, .runTrace, .runChanges, .runTelemetry:
             return nil
         default:
-            return reportSlot(ReportSlot(rawValue: slot.rawValue), row)
+            return reportSlot(ReportSlot(rawValue: slot.rawValue), row, onChanged: onChanged)
         }
     }
 
@@ -99,7 +101,9 @@ enum DetailSlotRegistry {
     /// record's code. A Run's slot is nil (the section is skipped) when the run does not take it;
     /// the server enforces the same rules.
     @MainActor
-    private static func reportSlot(_ slot: ReportSlot, _ row: EntityRow) -> AnyView? {
+    private static func reportSlot(
+        _ slot: ReportSlot, _ row: EntityRow, onChanged: @escaping () -> Void = {}
+    ) -> AnyView? {
         // The slot id's first segment is the record's entity (`product.labels`).
         guard ReportSlot.allCases.contains(slot),
             let entity = slot.rawValue.split(separator: ".").first.flatMap({
@@ -111,7 +115,9 @@ enum DetailSlotRegistry {
         }
         guard entity == .run else {
             return AnyView(
-                ReportDetailSlot(slot: slot, id: row.id, host: ReportHost(entity: entity, row: row)))
+                ReportDetailSlot(
+                    slot: slot, id: row.id,
+                    host: ReportHost(entity: entity, row: row, onChanged: onChanged)))
         }
         let status = row.raw["status"]?.stringValue
         if !everyRunReports.contains(slot),
@@ -129,14 +135,18 @@ enum DetailSlotRegistry {
 
     /// Section content for `slot` on a detail screen; nil renders nothing (the section is skipped).
     @MainActor
-    static func view(slot: String, row: EntityRow) -> AnyView? {
+    static func view(
+        slot: String, row: EntityRow, onChanged: @escaping () -> Void = {}
+    ) -> AnyView? {
         if slot == "product.labels", row.raw.recordValue("labelImages")?.arrayValue?.isEmpty == true {
             return nil
         }
         if slot == "product.cookbooks", row.raw.recordValue("cookbooks")?.arrayValue?.isEmpty == true {
             return nil
         }
-        if let implemented = ImplementedDetailSlotID(rawValue: slot) { return build(implemented, row) }
+        if let implemented = ImplementedDetailSlotID(rawValue: slot) {
+            return build(implemented, row, onChanged: onChanged)
+        }
         guard let handoff = handoff(slot: slot, row: row),
             let key = slot.split(separator: ".").first.flatMap({ EntityKey(rawValue: String($0)) })
         else { return nil }
@@ -275,10 +285,17 @@ extension NativePresentationCoverage {
     /// slots that apply to this row, then hero actions. The More menu lists each once.
     package static func recordHandoffs(_ descriptor: EntityDescriptor, row: EntityRow) -> [NativeWebHandoff] {
         let fields = descriptor.fields.filter(\.showInDetail).compactMap(detailHandoff)
-        let slots = descriptor.presentation.detailSections.compactMap { section -> NativeWebHandoff? in
+        let legacySlots = descriptor.presentation.detailSections.compactMap {
+            section -> NativeWebHandoff? in
             guard case .slot = section.kind else { return nil }
             return DetailSlotRegistry.handoff(slot: section.id, row: row)
         }
+        let pageSlots = descriptor.presentation.page.sections.compactMap {
+            section -> NativeWebHandoff? in
+            guard case .custom(let id, _, _) = section.body else { return nil }
+            return DetailSlotRegistry.handoff(slot: id, row: row)
+        }
+        let slots = legacySlots.isEmpty ? pageSlots : legacySlots
         let controls = descriptor.fields.compactMap { controlHandoff($0, entity: descriptor.key) }
         let actions = descriptor.presentation.heroActions.compactMap(heroActionHandoff)
         var seen = Set<String>()

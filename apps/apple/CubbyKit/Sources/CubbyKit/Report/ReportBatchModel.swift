@@ -1,3 +1,4 @@
+import CubbyAPI
 import Foundation
 import Observation
 
@@ -79,6 +80,8 @@ public final class ReportBatchModel: PolledReadOwner {
     public private(set) var readAt: ContinuousClock.Instant?
 
     public let id: String
+    /// Optional member setting (e.g. recipe scale and line choices) forwarded to `entityReport.getMany`.
+    public var setting: ReportSetting?
     /// The status the detail screen currently shows; set again after the record reloads.
     public var shownStatus: String?
     @ObservationIgnored public var onRecordStale: (@MainActor () -> Void)?
@@ -90,12 +93,14 @@ public final class ReportBatchModel: PolledReadOwner {
 
     public init(
         id: String, slots: [ReportSlot] = RunReportBatch.slots, shownStatus: String? = nil,
+        setting: ReportSetting? = nil,
         service: any ReportServing,
         waitForNextPoll: (@Sendable () async throws -> Void)? = nil
     ) {
         self.id = id
         self.slots = slots
         self.shownStatus = shownStatus
+        self.setting = setting
         self.service = service
         poll = PolledRead(waitForNextPoll: waitForNextPoll ?? PolledRead.defaultPause)
         poll.owner = self
@@ -106,13 +111,21 @@ public final class ReportBatchModel: PolledReadOwner {
     /// Reads the batch, splitting requests into chunks of at most `RunReportBatch.maxBatchSize`
     /// (`REPORT_BATCH_LIMIT`). A refresh asked for while one is in flight waits for it and then
     /// reads again, so a change made just before (an action) is never hidden behind a stale poll.
+    /// Updates `setting` (such as a recipe's scale or line decisions) and rereads every slot in the
+    /// batch when it changed.
+    public func setSetting(_ next: ReportSetting?) async {
+        guard setting != next else { return }
+        setting = next
+        await refresh()
+    }
+
     public func refresh() async {
         await poll.read {
             let sentAt = ContinuousClock.now
             do {
                 var next: [ReportSlot: ReportPresentation] = [:]
                 for chunk in RunReportBatch.chunked(slots) {
-                    let reports = try await service.reports(slots: chunk, id: id)
+                    let reports = try await service.reports(slots: chunk, id: id, setting: setting)
                     try Task.checkCancellation()
                     for (slot, report) in reports { next[slot] = ReportPresentation(report) }
                 }

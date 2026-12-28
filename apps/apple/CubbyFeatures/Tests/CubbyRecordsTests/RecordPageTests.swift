@@ -9,13 +9,26 @@ import Testing
 @Suite("Record page renderer and load states")
 @MainActor
 struct RecordPageTests {
-    @Test("Category and Run use the shared record page while other entities keep the legacy screen")
+    @Test("Migrated entities use the shared record page while money entities keep the legacy screen")
     func migratedEntitiesUseRecordPage() {
-        #expect(EntityDetailView.usesRecordPage(.productCategory))
-        #expect(EntityDetailView.usesRecordPage(.run))
-        #expect(!EntityDetailView.usesRecordPage(.product))
-        #expect(!EntityDetailView.usesRecordPage(.purchase))
-        #expect(!EntityDetailView.usesRecordPage(.location))
+        let migrated: [EntityKey] = [
+            .productCategory, .run,
+            .project, .task, .image, .email, .device, .deviceInstall, .imageJob,
+            .wishlistItem, .artist, .place, .outing,
+            .location, .inventory, .plant, .planting, .gardenEntry,
+            .product, .recipe, .ingredient, .cookbook, .meal, .usdaFood,
+        ]
+        for key in migrated {
+            #expect(EntityDetailView.usesRecordPage(key), "Expected \(key.rawValue) to use RecordPage")
+        }
+        let legacyMoney: [EntityKey] = [
+            .vendor, .vendorAccount, .purchase, .financialAccount, .financialTransaction,
+            .expense, .spendingCategory, .ledgerParty, .ledgerTransfer,
+            .sourceTransactionRecord, .transactionImport, .shipment, .shopOrder,
+        ]
+        for key in legacyMoney {
+            #expect(!EntityDetailView.usesRecordPage(key), "Expected \(key.rawValue) to keep legacy screen")
+        }
     }
 
     @Test("Load store gates Run evidence to purchase repair and hides folded Agent trace while live")
@@ -830,5 +843,157 @@ struct RecordPageTests {
                 quality: nil,
                 reportBatch: nil,
                 opening: .finished) == .empty)
+    }
+
+    @Test("Product food custom views hide for non-food products while generic custom views mount ready")
+    func customViewOutputsResolveWithoutPendingForever() throws {
+        let productDescriptor = EntityCatalog[.product]
+        let hardwareRow = try #require(
+            productDescriptor.row(from: [
+                "id": "PRD-HW01",
+                "name": "Synthetic Wrench",
+                "categoryFeature": "tools",
+            ]))
+        let foodRow = try #require(
+            productDescriptor.row(from: [
+                "id": "PRD-FD01",
+                "name": "Synthetic Flour",
+                "categoryFeature": "food",
+            ]))
+        let hwStore = RecordPageLoadStore(descriptor: productDescriptor, recordID: hardwareRow.id)
+        #expect(
+            hwStore.loadOf(
+                "view:nutrition",
+                row: hardwareRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .empty)
+        #expect(
+            hwStore.loadOf(
+                "view:unit-mappings",
+                row: hardwareRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .empty)
+        #expect(
+            hwStore.loadOf(
+                "view:ownership",
+                row: hardwareRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .ready())
+
+        let foodStore = RecordPageLoadStore(descriptor: productDescriptor, recordID: foodRow.id)
+        #expect(
+            foodStore.loadOf(
+                "view:nutrition",
+                row: foodRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .ready())
+        #expect(
+            foodStore.loadOf(
+                "view:unit-mappings",
+                row: foodRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .ready())
+    }
+
+    @Test("Custom sections with create seeds resolve to prefilled drafts")
+    func customAddSeedsResolveDrafts() throws {
+        let placePage = EntityCatalog[.place].presentation.page
+        let placeOutings = try #require(placePage.sections.first { $0.id == "place-outings" })
+        let placeDraft = RecordPageAdd.resolve(
+            actions: ["create:outing"],
+            section: placeOutings,
+            recordID: "PLC-1001",
+            relationSections: [])
+        #expect(
+            placeDraft
+                == .create(
+                    RecordPageCreate(
+                        sectionID: "place-outings",
+                        target: .outing,
+                        prefill: ["placeId": .string("PLC-1001")],
+                        createFields: nil)))
+
+        let ingredientPage = EntityCatalog[.ingredient].presentation.page
+        let usages = try #require(ingredientPage.sections.first { $0.id == "recipe-usages" })
+        let recipeDraft = RecordPageAdd.resolve(
+            actions: ["create:recipe"],
+            section: usages,
+            recordID: "ING-1001",
+            relationSections: [])
+        #expect(
+            recipeDraft
+                == .create(
+                    RecordPageCreate(
+                        sectionID: "recipe-usages",
+                        target: .recipe,
+                        prefill: [:],
+                        createFields: nil)))
+    }
+
+    @Test("ReportBatchModel forwards ReportSetting scale and decisions on setSetting")
+    func reportBatchForwardsSetting() async throws {
+        actor CaptureService: ReportServing {
+            private(set) var receivedSettings: [ReportSetting?] = []
+
+            private func emptyReport() throws -> EntityReportOut {
+                try JSONDecoder().decode(
+                    EntityReportOut.self, from: Data(#"{"blocks":[],"live":false}"#.utf8))
+            }
+
+            func report(
+                slot: ReportSlot, id: String, cursor: String?
+            ) async throws -> EntityReportOut {
+                try await report(slot: slot, id: id, cursor: cursor, setting: nil)
+            }
+
+            func report(
+                slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+            ) async throws -> EntityReportOut {
+                receivedSettings.append(setting)
+                return try emptyReport()
+            }
+
+            func reports(
+                slots: [ReportSlot], id: String
+            ) async throws -> [(ReportSlot, EntityReportOut)] {
+                try await reports(slots: slots, id: id, setting: nil)
+            }
+
+            func reports(
+                slots: [ReportSlot], id: String, setting: ReportSetting?
+            ) async throws -> [(ReportSlot, EntityReportOut)] {
+                receivedSettings.append(setting)
+                let report = try emptyReport()
+                return slots.map { ($0, report) }
+            }
+
+            func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
+        }
+
+        let service = CaptureService()
+        let batch = ReportBatchModel(
+            id: "RCP-1001",
+            slots: [.recipeAvailability, .recipeCostingCoverage],
+            service: service)
+        await batch.refresh()
+        await batch.setSetting(
+            ReportSetting(
+                scale: 2.0,
+                decisions: ["SUB-1": RecipeDecisionsInputValue(subRecipeMode: .onHand)]))
+        let received = await service.receivedSettings
+        #expect(received.count == 2)
+        #expect(received[0] == nil)
+        #expect(received[1]?.scale == 2.0)
+        #expect(received[1]?.decisions?["SUB-1"]?.subRecipeMode == .onHand)
     }
 }
