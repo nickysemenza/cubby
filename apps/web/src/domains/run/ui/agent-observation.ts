@@ -31,6 +31,8 @@ export interface AgentConversationObservationSnapshot {
   held?: boolean;
   conversation?: AgentConversation;
   error?: Error;
+  /** Monotonic sequence of the latest applied stream/refresh update. */
+  seq?: number;
 }
 
 export interface AgentConversationObservation {
@@ -101,6 +103,10 @@ export function openAgentObservation(
 ): AgentConversationObservation {
   const listeners = new Set<() => void>();
   let snapshot = INITIAL_SNAPSHOT;
+  // Monotonic ordering prevents an older GET refresh from overwriting a newer
+  // SSE snapshot (or a newer refresh) when responses settle out of order.
+  let nextOrder = 0;
+  let appliedOrder = 0;
   // Aborting ends the observation: the reconnect loop, the fetch and its body.
   const lifetime = new AbortController();
   const refused = new Error(
@@ -115,7 +121,11 @@ export function openAgentObservation(
     emit();
   };
   const surface = (error: Error) =>
-    Effect.sync(() => setSnapshot({ ...snapshot, phase: "error", error }));
+    Effect.sync(() => {
+      const order = ++nextOrder;
+      appliedOrder = order;
+      setSnapshot({ ...snapshot, phase: "error", error, seq: order });
+    });
 
   /** Fails if the stream never opens; resolves with the error that broke an open one. */
   const connect = Effect.tryPromise({
@@ -137,12 +147,16 @@ export function openAgentObservation(
         response.headers.get(AGENT_OBSERVATION_HEADER) !== "snapshot";
       return readEvents(response.body, (data) => {
         const conversation = parseSnapshotData(data);
-        if (conversation)
+        if (conversation) {
+          const order = ++nextOrder;
+          appliedOrder = order;
           setSnapshot({
             phase: phaseForStatus(conversation.status),
             held,
             conversation,
+            seq: order,
           });
+        }
       }).then(() => undefined, toError);
     },
     catch: toError,
@@ -176,27 +190,58 @@ export function openAgentObservation(
     },
     getSnapshot: () => snapshot,
     refresh: () => {
+      const order = ++nextOrder;
       void (async () => {
         try {
-          const response = await fetch(url, { credentials: "same-origin" });
-          if (!response.ok) return;
+          const response = await fetch(url, {
+            credentials: "same-origin",
+            signal: lifetime.signal,
+          });
+          if (lifetime.signal.aborted || order < appliedOrder) return;
+          if (!response.ok) {
+            appliedOrder = order;
+            setSnapshot({
+              ...snapshot,
+              phase: "error",
+              error: new Error(`Agent history responded ${response.status}`),
+              seq: order,
+            });
+            return;
+          }
           let body: unknown = null;
           try {
             body = await response.json();
           } catch {
-            // SILENT: a malformed body fails the parse below and keeps the snapshot.
+            // SILENT: invalid JSON leaves body null, which fails schema validation below and surfaces an error.
           }
+          if (lifetime.signal.aborted || order < appliedOrder) return;
           const parsed = agentConversationSchema.safeParse(body);
-          if (parsed.success)
+          if (parsed.success) {
+            appliedOrder = order;
             setSnapshot({
               phase: phaseForStatus(parsed.data.status),
+              held: snapshot.held,
               conversation: parsed.data,
+              seq: order,
             });
-        } catch {
-          // SILENT: `refresh` is a best-effort escape hatch alongside the
-          // live SSE connection, which already owns error/reconnect
-          // handling; a failed one-off refresh leaves the current snapshot
-          // in place.
+          } else {
+            appliedOrder = order;
+            setSnapshot({
+              ...snapshot,
+              phase: "error",
+              error: new Error("Agent conversation snapshot was invalid"),
+              seq: order,
+            });
+          }
+        } catch (error) {
+          if (lifetime.signal.aborted || order < appliedOrder) return;
+          appliedOrder = order;
+          setSnapshot({
+            ...snapshot,
+            phase: "error",
+            error: toError(error),
+            seq: order,
+          });
         }
       })();
     },

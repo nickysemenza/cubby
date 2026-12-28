@@ -1,10 +1,12 @@
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
-import { useQuery } from "@tanstack/react-query";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
 import { useEntityMetadata } from "~/entity/metadata";
+import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
@@ -155,6 +157,14 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
     facets,
   } = useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);
+  const retryStep = useMutation(
+    runOperations.retryStep.mutationOptions({
+      onSuccess: () => void steps.refetch(),
+    }),
+  );
+  const runIsActive = ACTIVE_RUN_STATUSES.some(
+    (status) => status === record.status,
+  );
   useSectionCount(steps.data?.steps.length);
 
   if (steps.isPending)
@@ -282,6 +292,21 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
         steps={overview.steps}
         breakdownOf={breakdownOf}
         linksOf={linksOf}
+        actionsOf={(step) =>
+          !runIsActive && (step.failed > 0 || step.phase === "failed") ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={retryStep.isPending}
+              onClick={() =>
+                retryStep.mutate({ runId: record.id, stepKey: step.key })
+              }
+            >
+              Retry failed
+            </Button>
+          ) : null
+        }
       />
     </div>
   );

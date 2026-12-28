@@ -260,6 +260,7 @@ it("links the full Agent trace and keeps the invocation IDs separate", async () 
         messages={[]}
         live={false}
         settlements={[]}
+        showTracing
         tracing={{
           agents: [
             {
@@ -284,6 +285,37 @@ it("links the full Agent trace and keeps the invocation IDs separate", async () 
   expect(screen.getByText(worker)).toBeTruthy();
   expect(screen.queryByText(/\(sampled\)/)).toBeNull();
   expect(screen.getByText("synthetic-conversation")).toBeTruthy();
+});
+
+it("omits Cloudflare traces from a live member trace unless showTracing is set", () => {
+  render(
+    <AgentTranscript
+      runId="RUN-TEST2"
+      messages={[
+        {
+          id: "m1",
+          role: "assistant",
+          createdAt: "2026-11-01T00:00:00Z",
+          parts: [{ type: "text", text: "Checking order" }],
+        },
+      ]}
+      live
+      settlements={[]}
+      tracing={{
+        agents: [
+          {
+            traceId: "ab".repeat(16),
+            spanId: "ef".repeat(8),
+            piConversationId: "1",
+            conversationId: "synthetic-conversation",
+          },
+        ],
+        workers: [],
+      }}
+    />,
+  );
+  expect(screen.getByText("Checking order")).toBeTruthy();
+  expect(screen.queryByText("Cloudflare traces")).toBeNull();
 });
 
 it.each(["mcp__cubby__purchase_import", "import_extracted_order"])(

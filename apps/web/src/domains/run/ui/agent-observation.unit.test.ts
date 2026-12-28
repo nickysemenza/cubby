@@ -327,4 +327,109 @@ describe("openAgentObservation", () => {
     );
     held.close();
   });
+
+  it("rejects an older GET refresh that resolves after a newer SSE snapshot", async () => {
+    const encoder = new TextEncoder();
+    let pushStream!: (chunk: string) => void;
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        pushStream = (chunk) => controller.enqueue(encoder.encode(chunk));
+      },
+    });
+    let resolveStaleGet!: (res: Response) => void;
+    const fetchMock = vi.fn((input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/stream")) {
+        return Promise.resolve(
+          new Response(streamBody, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        resolveStaleGet = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const observation = openAgentObservation("/api/agent");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // Start a GET refresh before the newer SSE snapshot arrives.
+    observation.refresh();
+    await vi.waitFor(() => expect(resolveStaleGet).toBeTypeOf("function"));
+
+    // Newer SSE snapshot arrives with 1 message.
+    pushStream(
+      `data: ${JSON.stringify({
+        status: "running",
+        messages: [
+          {
+            id: "newer",
+            role: "assistant",
+            purpose: "coordinator",
+            display: "12:00:02",
+            createdAt: "2026-11-01T00:00:02Z",
+            parts: [{ type: "text", text: "Newer stream message" }],
+          },
+        ],
+        settlements: [],
+      })}\n\n`,
+    );
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().conversation?.messages).toHaveLength(1),
+    );
+    const seqAfterStream = observation.getSnapshot().seq;
+
+    // Older GET finally resolves with an outdated empty snapshot: must be ignored.
+    resolveStaleGet(
+      new Response(
+        JSON.stringify({
+          status: "running",
+          messages: [],
+          settlements: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(observation.getSnapshot().phase).toBe("live");
+    expect(observation.getSnapshot().conversation?.messages).toHaveLength(1);
+    expect(observation.getSnapshot().conversation?.messages[0]?.id).toBe(
+      "newer",
+    );
+    expect(observation.getSnapshot().seq).toBe(seqAfterStream);
+    observation.close();
+  });
+
+  it("marks observation as error on refresh failure while preserving the last good conversation", async () => {
+    const fetchMock = vi.fn((input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/stream")) {
+        return Promise.resolve(
+          streamResponse([snapshotLine("running")], {
+            [AGENT_OBSERVATION_HEADER]: "snapshot",
+          }),
+        );
+      }
+      return Promise.resolve(new Response("boom", { status: 500 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const observation = openAgentObservation("/api/agent");
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().phase).toBe("live"),
+    );
+
+    observation.refresh();
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().phase).toBe("error"),
+    );
+    expect(observation.getSnapshot().error?.message).toContain("500");
+    expect(observation.getSnapshot().conversation?.status).toBe("running");
+    observation.close();
+  });
 });
