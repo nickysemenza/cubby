@@ -35,8 +35,8 @@ grouping, ownership, and location rules.
    and later order convergence can prove exact variants deterministically.
    Select an existing Product when the exact variant is proved; record
    competing variants in evidence. Use the Run's receive intent and location
-   for owned items while keeping explicit reference, historical, and counted
-   exceptions. Without a destination, propose receive without inventory so the
+   for owned items while keeping explicit `evidence` (reference, historical, or
+   already counted) exceptions. Without a destination, propose receive without inventory so the
    member picks once on web instead of downgrading to reference.
    Hold label-only or ambiguous photos in their own unresolved groups.
    Classify every attached photo's `purpose`: use `"packaging"` for protective or

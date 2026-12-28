@@ -5,7 +5,7 @@
    acquisition and sale Expenses in `entity_read.list` (`filters.productId`).
    For marketplace sales, check the Purchase by vendor and order ID too.
    Reuse matching records, including on retry after an uncertain reply.
-2. Use `historical` for the photo group to retain evidence without receiving
+2. Use `evidence` for the photo group to retain photos without receiving
    stock. Resolve or create the Product before writing its Expenses. When a
    confirmed acquisition is missing and its price is unknown, call `entity.create`
    with `entity: "expense"` and `data` containing `name`, the applicable `costType` and `trade` (for example,

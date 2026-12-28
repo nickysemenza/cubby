@@ -329,44 +329,40 @@ describe("photo review edits", () => {
       review: { observedName: "Shirt", unresolvedReason: null, stockIntent },
     });
 
-    it.each([
-      ["counted", "Already counted (no stock change)"],
-      ["historical", "Historical (no stock change)"],
-      ["evidence", "No stock change"],
-    ] as const)(
-      "adds nothing for a group explicitly marked %s",
-      (intent, unchanged) => {
-        const [into, from] = pair(null, stock());
-        const target = [intending(into!, intent), intending(from!, "receive")];
-        const kept = merge(target, "extra_views").groups[0];
-        expect(kept?.inventory).toBeUndefined();
-        expect(kept?.review?.stockIntent).toBe(intent);
-        const views = preview(target, "extra_views").sides;
-        expect(views[0]?.stockAfter).toContain("count not added");
-        expect(views[1]?.stockAfter).toBe(unchanged);
+    it("adds nothing for a group explicitly marked evidence", () => {
+      const [into, from] = pair(null, stock());
+      const target = [
+        intending(into!, "evidence"),
+        intending(from!, "receive"),
+      ];
+      const kept = merge(target, "extra_views").groups[0];
+      expect(kept?.inventory).toBeUndefined();
+      expect(kept?.review?.stockIntent).toBe("evidence");
+      const views = preview(target, "extra_views").sides;
+      expect(views[0]?.stockAfter).toContain("count not added");
+      expect(views[1]?.stockAfter).toBe("No stock change");
 
-        const added = merge(target, "additional_copies").groups[0];
-        expect(added).toMatchObject({
-          inventory: { quantity: 1 },
-          review: { stockIntent: "receive" },
-        });
-        expect(preview(target, "additional_copies").sides[1]?.stockAfter).toBe(
-          "Add 1 at Closet (kept from the merged group)",
+      const added = merge(target, "additional_copies").groups[0];
+      expect(added).toMatchObject({
+        inventory: { quantity: 1 },
+        review: { stockIntent: "receive" },
+      });
+      expect(preview(target, "additional_copies").sides[1]?.stockAfter).toBe(
+        "Add 1 at Closet (kept from the merged group)",
+      );
+
+      const [counting, zero] = pair(stock(), null);
+      const source = [
+        intending(counting!, "receive"),
+        intending(zero!, "evidence"),
+      ];
+      for (const mode of ["extra_views", "additional_copies"] as const) {
+        expect(merge(source, mode).groups[0]?.inventory?.quantity).toBe(1);
+        expect(preview(source, mode).sides[1]?.stockAfter).toBe(
+          "Add 1 at Closet",
         );
-
-        const [counting, zero] = pair(stock(), null);
-        const source = [
-          intending(counting!, "receive"),
-          intending(zero!, intent),
-        ];
-        for (const mode of ["extra_views", "additional_copies"] as const) {
-          expect(merge(source, mode).groups[0]?.inventory?.quantity).toBe(1);
-          expect(preview(source, mode).sides[1]?.stockAfter).toBe(
-            "Add 1 at Closet",
-          );
-        }
-      },
-    );
+      }
+    });
 
     it("counts a receive still waiting for its location as one copy", () => {
       const [into, from] = pair(null, stock());
@@ -381,8 +377,8 @@ describe("photo review edits", () => {
       const [into, from] = pair(null, null);
       for (const rows of [
         [intending(into!, "receive"), intending(from!, "receive")],
-        [intending(into!, "receive"), intending(from!, "counted")],
-        [intending(into!, "counted"), intending(from!, "receive")],
+        [intending(into!, "receive"), intending(from!, "evidence")],
+        [intending(into!, "evidence"), intending(from!, "receive")],
       ]) {
         const { mergeBlocks, needsMergeStockChoice } = preview(
           rows,

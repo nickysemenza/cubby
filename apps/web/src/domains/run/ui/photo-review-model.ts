@@ -712,9 +712,6 @@ const AWAITS_LOCATION = "Add to inventory once you choose a location";
 function stockSummary(proposal: PhotoGroupProposal): string {
   const inv = proposal.inventory;
   if (!inv?.locationId) {
-    const intent = proposal.review?.stockIntent ?? "evidence";
-    if (intent === "counted") return "Already counted (no stock change)";
-    if (intent === "historical") return "Historical (no stock change)";
     if (awaitsLocation(proposal)) return AWAITS_LOCATION;
     return "No stock change";
   }

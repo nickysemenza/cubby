@@ -1,17 +1,12 @@
 import { z } from "zod";
 import { locationShortcode } from "./identifier-fields";
 
-/** How a photo import group treats Inventory (`counted` only applies during per-group review). */
-export const photoStockIntent = z.enum([
-  "evidence",
-  "counted",
-  "historical",
-  "receive",
-]);
+/** How a photo import group treats Inventory: receive stock or attach photos only. */
+export const photoStockIntent = z.enum(["evidence", "receive"]);
 
 /** Shared capture intent; stock is written only after member approval. */
 export const photoRunDefaults = z.object({
-  stockIntent: photoStockIntent.exclude(["counted"]),
+  stockIntent: photoStockIntent,
   locationId: locationShortcode.nullable(),
 });
 export type PhotoRunDefaults = z.infer<typeof photoRunDefaults>;
