@@ -287,11 +287,12 @@ mails takes on the household's own data.
 ### Browser repairs without a cap · G2, G8
 
 28 December 2026 · Baseline `99dfddef32`. Cubby started at most three browser repairs a day and
-forty in total for the household. It now starts them one after another, one per member at a time.
-Two in a row that stop before they finish start no next one until the day after, or until one of
-them finishes. That covers a failed model and a spent allowance, which pauses a Run.
+forty in total for the household. It now starts them one after another, and none for a member while another of theirs is running.
+Two in a row that stop before they finish, or get only wrong or slow pages, start no next one until
+the day after, or until one of them finishes. That covers a failed model, a spent allowance, which
+pauses a Run, and a store that sends every order to one page.
 [Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/admit-purchase-gap.integration.test.ts)
-cover both, a Run left for review, and another member who carries on.
+cover these, a Run left for review, and another member who carries on.
 
 **Proof gap.** No model ran. Live Runs must show how many end with correct items once a day can
 hold more than three, and whether any store asks for a sign-in or a check more often.

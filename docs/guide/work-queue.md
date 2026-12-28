@@ -815,10 +815,11 @@ no other Purchase, and one final charge must have paid the whole order and
 nothing else, with a card that no other member alone uses. The Run saves items only. Their
 Products stay open.
 
-Cubby starts Runs that open a page one after another, and a member has one at a time. When two in a
-row stop before they finish, Cubby starts the next one the day after, or once one of them finishes.
-No Run starts close to or in quiet hours, and Cubby tries a Purchase again only when its evidence
-changes or no browser took its page. A Purchase whose items a member took back is never tried again.
+Cubby starts Runs that open a page one after another, and none for a member while another of theirs
+is running. When two in a row stop before they finish, or get only wrong or slow pages, Cubby starts
+the next one the day after, or once one of them finishes. No Run starts close to or in quiet hours,
+and the same browser tries a Purchase again only when its evidence changes or no browser took its
+page. A Purchase whose items a member took back is never tried again.
 
 A repair whose page no browser took ends with "Chrome was away" as its reason,
 in the popup, on its Run page and in Work. If it read no page, saved nothing and

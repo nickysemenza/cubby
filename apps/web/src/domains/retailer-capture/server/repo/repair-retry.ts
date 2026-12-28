@@ -53,19 +53,22 @@ const lost = sql`coalesce(r."endedAt" IS NOT NULL AND r.status <> ${runStatus.en
     WHERE o."runId" = r.id AND o.kind = ${ASKED}), false)`;
 
 const today = householdDaySql(sql`(now() AT TIME ZONE 'UTC')`);
-/** Whether the last two of `startedRepairs` both began today and stopped before
- * they finished. No next one starts then, because evidence is tried only once: a
- * broken model or a spent allowance would use up every purchase. */
+/** A repair that got only wrong or slow pages. It still ends `completed`, with
+ * Pi's report of that. A sign-in stops its store instead, see `store-stops`. */
+const readNothing = sql`(EXISTS (SELECT 1 FROM ${browserAgentCommand} c
+    WHERE c."runId" = ${outer(run.id)} AND c."errorCode" IN (${"other_page"}, ${"timeout"}))
+  AND NOT EXISTS (SELECT 1 FROM ${browserAgentCommand} c
+    WHERE c."runId" = ${outer(run.id)} AND c.status = ${browserCommandStatus.enum.completed}))`;
+const { running, completed, cancelled } = runStatus.enum;
+/** Whether the last two of `startedRepairs` both began today and got nowhere:
+ * they stopped before they finished, or read nothing. No next one starts then,
+ * because evidence is tried only once: a broken model, a spent allowance or a
+ * store's new address would use up every purchase. */
 export const repairsKeepStopping = (member: SQL | LedgerPartyId) =>
   sql<boolean>`(SELECT count(*) FILTER (WHERE recent.stopped) = 2 FROM (
-    SELECT ${householdDaySql(run.createdAt)} = ${today} AND ${notInArray(
-      run.status,
-      [
-        runStatus.enum.running,
-        runStatus.enum.completed,
-        runStatus.enum.cancelled,
-      ],
-    )} AS stopped
+    SELECT ${householdDaySql(run.createdAt)} = ${today}
+      AND (${notInArray(run.status, [running, completed, cancelled])}
+        OR (${eq(run.status, completed)} AND ${readNothing})) AS stopped
     FROM ${run} WHERE ${startedRepairs(member)}
     ORDER BY ${run.createdAt} DESC, ${run.id} DESC LIMIT 2) recent)`;
 /** Each purchase with a lost Run. Cubby tries it again twice, `due` at the next

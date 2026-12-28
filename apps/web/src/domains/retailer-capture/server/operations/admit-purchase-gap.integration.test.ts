@@ -1737,6 +1737,31 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await home.admit()).toBeNull();
     });
 
+    it("waits a day once a store sent two orders to another page", async () => {
+      const home = await household();
+      for (const n of [1, 2, 3, 4])
+        await home.order(`SYN-100${n}`, { daysAgo: 5 - n });
+      await home.payAll();
+      for (const [orderId, text] of [
+        ["SYN-1004", "Welcome back"],
+        ["SYN-1003", "Order SYN-1003"],
+        ["SYN-1002", "Welcome back"],
+        ["SYN-1001", "Welcome back"],
+      ] as const) {
+        const code = await home.admit();
+        await visit(code, pageOf(orderId));
+        await report(home.primary, await claimed(home.primary), { text });
+        await finish(code);
+      }
+      await home.order("SYN-1005");
+      await home.payAll();
+      expect(await home.admit()).toBeNull();
+      await q()
+        .update(run)
+        .set({ createdAt: sql`${run.createdAt} - interval '1 day'` });
+      expect(await home.admit()).not.toBeNull();
+    });
+
     it("starts another member's while this member's kept stopping", async () => {
       const home = await household();
       for (const n of [1, 2, 3]) await home.order(`SYN-100${n}`);
