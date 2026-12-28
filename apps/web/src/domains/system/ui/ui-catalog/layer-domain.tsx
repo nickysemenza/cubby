@@ -1,5 +1,5 @@
 import type { DecisionStep } from "@cubby/schemas/decision-step";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
@@ -37,17 +37,6 @@ import {
 } from "~/ui/domain/record-list";
 import { RecordPill, RecordPillHost } from "~/ui/domain/record-pill";
 import { StageGlyph, StateBadge, StateMark } from "~/ui/domain/state-badge";
-import {
-  CompactPhotoGrid,
-  FullRecordBridgeFooter,
-  HeroFigureStrip,
-  MilestoneArc,
-  NarrativeBlock,
-  ReceiptLedger,
-  StackedBreakdown,
-  SummaryMasthead,
-  SummarySection,
-} from "~/ui/domain/summary-blocks";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { TrackTimeline } from "~/ui/domain/track-timeline";
 import { HandledIcon } from "~/ui/icons/handled.gen";
@@ -665,123 +654,6 @@ function DocumentViewerListSpecimen() {
   );
 }
 
-function SummaryBlocksSpecimen() {
-  const f = useFixture();
-  const receiptId = useId();
-
-  return (
-    <div className="grid max-w-3xl min-w-0 gap-5">
-      <SummaryMasthead
-        eyebrow="Pantry purchase"
-        title={f.productName}
-        dek={f.sentence}
-        meta={[
-          {
-            id: "vendor",
-            label: "Vendor",
-            icon: "vendor",
-            value: f.vendorName,
-          },
-        ]}
-      />
-      <HeroFigureStrip
-        hero={{
-          id: "total",
-          label: "Total paid",
-          icon: "money",
-          value: <CurrencyValue value={13} />,
-        }}
-        secondary={[
-          { id: "items", label: "Items", icon: "number", value: f.count },
-        ]}
-      />
-      <SummarySection title="Progress">
-        <MilestoneArc
-          label="Purchase progress"
-          nodes={[
-            {
-              id: "order",
-              label: "Ordered",
-              icon: "purchase",
-              state: "completed",
-            },
-            {
-              id: "receive",
-              label: "Received",
-              icon: "shipment",
-              state: "active",
-            },
-            { id: "file", label: "Filed", icon: "handled", state: "upcoming" },
-          ]}
-        />
-      </SummarySection>
-      <SummarySection title="Purchase photo">
-        <CompactPhotoGrid
-          layout="cover"
-          images={[
-            {
-              id: "cover",
-              url: SAMPLE_IMAGE_URL,
-              alt: "Sample inventory photograph",
-            },
-          ]}
-          className="max-w-40"
-        />
-      </SummarySection>
-      <NarrativeBlock
-        title="Storage"
-        decisions={[{ id: "shelf", label: "Location", detail: f.locationPath }]}
-      >
-        <p>{f.sentence}</p>
-      </NarrativeBlock>
-      <SummarySection title="Cost breakdown">
-        <StackedBreakdown
-          label="Cost breakdown"
-          items={[
-            {
-              id: "products",
-              label: "Products",
-              value: 12,
-              display: <CurrencyValue value={12} />,
-            },
-            {
-              id: "tax",
-              label: "Tax",
-              value: 1,
-              display: <CurrencyValue value={1} />,
-            },
-          ]}
-        />
-      </SummarySection>
-      <SummarySection id={receiptId} title="Receipt">
-        <ReceiptLedger
-          lines={[
-            {
-              id: "product",
-              label: f.productName,
-              icon: "product",
-              value: <CurrencyValue value={12} />,
-            },
-            {
-              id: "tax",
-              label: "Tax",
-              icon: "money",
-              value: <CurrencyValue value={1} />,
-            },
-          ]}
-        />
-      </SummarySection>
-      <FullRecordBridgeFooter
-        items={[{ id: receiptId, label: "Receipt", count: 1 }]}
-        onOpenFullRecord={(id) => {
-          if (id)
-            document.getElementById(id)?.scrollIntoView({ block: "nearest" });
-        }}
-      />
-    </div>
-  );
-}
-
 function TrackTimelineSpecimen() {
   return (
     <TrackTimeline
@@ -835,7 +707,6 @@ function TrackTimelineSpecimen() {
 }
 
 export const domainSpecimens: SpecimenRenderers<"domain"> = {
-  "summary-blocks": SummaryBlocksSpecimen,
   "record-pill": RecordPillSpecimen,
   "state-badge": StateBadgeSpecimen,
   "phone-rows": PhoneRowsSpecimen,

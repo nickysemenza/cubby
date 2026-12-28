@@ -457,7 +457,6 @@ const SPECIMEN_SPECS = {
     "ledger",
     "facts",
     "key-numbers",
-    "summary-blocks",
     ["chip-cluster", "ChipCluster and FilterChipGroup", { compact: true }],
     ["option-glyph", "OptionGlyph and KindTag", { compact: true }],
     ["attribute-icon", undefined, { compact: true }],

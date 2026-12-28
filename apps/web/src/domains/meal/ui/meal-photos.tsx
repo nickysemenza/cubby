@@ -1,10 +1,12 @@
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import type { MealShortcode } from "@cubby/schemas/identifiers";
 import { selectImageRepresentationUrl } from "@cubby/schemas/image-summary";
+import { cn } from "cn";
 import { useState } from "react";
 
 import { PhotoViewer } from "~/entity/entity-media/photo-viewer";
-import { CompactPhotoGrid } from "~/ui/domain/summary-blocks";
+import { formatCount } from "~/lib/number-format";
+import { Image } from "~/ui/domain/image";
 
 const isMealPhoto = (image: DisplayImageSummary) =>
   image.sourceClass == null ||
@@ -20,6 +22,83 @@ export const picturesOf = (
   images: readonly DisplayImageSummary[] | null | undefined,
 ): DisplayImageSummary[] =>
   (images ?? []).filter((image) => image.sourceClass !== "brand-mark");
+
+interface MealPhotoTile {
+  id: string;
+  url: string;
+  alt: string;
+  caption?: string;
+  onClick: () => void;
+}
+
+const GRID_COLUMNS = ["grid-cols-1", "grid-cols-2", "grid-cols-3"] as const;
+
+/** One photo as a stage, two or three as a row, four or more as a 2×2 with the remainder counted. */
+function MealPhotoGrid({
+  images,
+  label,
+  className,
+}: {
+  images: readonly MealPhotoTile[];
+  label: string;
+  className?: string;
+}) {
+  const shown = images.slice(0, 4);
+  const hidden = images.length - shown.length;
+  const alone = shown.length === 1;
+  return (
+    <section
+      aria-label={label}
+      className={cn(
+        "grid min-w-0 gap-1.5",
+        GRID_COLUMNS[shown.length - 1] ?? "grid-cols-2",
+        alone && "max-w-md",
+        className,
+      )}
+    >
+      {shown.map((image, index) => {
+        const remainder = index === shown.length - 1 && hidden > 0;
+        return (
+          <button
+            key={image.id}
+            type="button"
+            onClick={image.onClick}
+            aria-label={
+              remainder ? `${image.alt}, and ${hidden} more` : image.alt
+            }
+            className="min-w-0 rounded-well text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span
+              className={cn(
+                "relative block w-full overflow-hidden rounded-well bg-well",
+                alone ? "aspect-[4/3]" : "aspect-square",
+              )}
+            >
+              <Image
+                src={image.url}
+                alt={image.alt}
+                displayWidth={alone ? 480 : 240}
+                fit="cover"
+                preview={false}
+                className="h-full w-full"
+              />
+              {remainder ? (
+                <span className="absolute inset-0 flex items-center justify-center bg-foreground/45 font-mono text-sm text-background tabular-nums">
+                  +{formatCount(hidden)}
+                </span>
+              ) : null}
+            </span>
+            {image.caption ? (
+              <span className="mt-1 block truncate text-2xs text-muted-foreground">
+                {image.caption}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+    </section>
+  );
+}
 
 /** A meal's photos as inline tiles that open the shared photo viewer. */
 export function MealPhotos({
@@ -41,7 +120,7 @@ export function MealPhotos({
   if (photos.length === 0) return null;
   return (
     <>
-      <CompactPhotoGrid
+      <MealPhotoGrid
         label={`${mealName} photos`}
         className={className}
         images={photos.map((image, position) => ({
