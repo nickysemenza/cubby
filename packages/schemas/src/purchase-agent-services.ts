@@ -326,6 +326,8 @@ export const enqueueBrowserCommandInput = z.object({
   piTaskId: z.string().min(1).max(256),
   kind: browserCommandKind,
   preferStart: z.literal(true).optional(),
+  /** The page of the same group before this one. It must be read first. */
+  after: z.uuid().optional(),
   url: z.string().url().max(2_048),
 });
 

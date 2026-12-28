@@ -286,6 +286,59 @@ test("a Run rereads the loaded document and opens its next pages in the same tab
   }
 });
 
+test("a next page that never shows is not answered with the open one", async () => {
+  test.setTimeout(90_000);
+  const harness = await launch("consented");
+  const { mock, context } = harness;
+  const list = "https://shop.example.com/orders";
+  const empty = "https://shop.example.com/orders/1";
+  const asked = Promise.withResolvers<void>();
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await context.route("https://shop.example.com/**", async (route) => {
+      const url = route.request().url();
+      // The open page finishes loading only after the next one was asked for.
+      if (url.endsWith("/slow.png")) {
+        await asked.promise;
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        return route.abort();
+      }
+      if (url === empty) asked.resolve();
+      return url === empty
+        ? route.fulfill({ status: 204 })
+        : route.fulfill({
+            contentType: "text/html",
+            body: `<title>List</title><main><h1>Orders</h1><p>${"Order line ".repeat(40)}</p><a href="/orders/1">View order</a><img src="/slow.png" alt=""></main>`,
+          });
+    });
+    for (const [kind, url] of [
+      ["read", list],
+      ["follow", empty],
+    ] as const)
+      mock.commands.push({
+        id: crypto.randomUUID(),
+        claimToken: crypto.randomUUID(),
+        runShortcode:
+          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+        kind,
+        url,
+        expectedHost: "shop.example.com",
+        sectionHint: null,
+        claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+      });
+    await connect(harness);
+    await expect.poll(() => mock.results.length, { timeout: 60000 }).toBe(2);
+    expect(mock.results).toMatchObject([
+      { outcome: "completed" },
+      { outcome: "failed", errorCode: "timeout" },
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 async function stopWorker(harness: Harness, page: Page) {
   const cdp = await harness.context.newCDPSession(page);
   let versionId: string | undefined;

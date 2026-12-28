@@ -307,6 +307,8 @@ export const browserAgentCommand = pgTable(
     piTaskId: text("piTaskId").notNull(),
     kind: text("kind").notNull().$type<BrowserCommandKind>(),
     url: text("url").notNull(),
+    /** The command this one waits for. It opens only once that page was read. */
+    afterCommandId: uuid("afterCommandId"),
     expectedHost: text("expectedHost").notNull(),
     /** Unused. Drop it once no older Worker can write it. */
     sectionHint: text("sectionHint"),

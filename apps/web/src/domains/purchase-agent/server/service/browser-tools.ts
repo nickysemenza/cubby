@@ -26,6 +26,7 @@ import {
   repairContextSelection,
   REPAIR_CONTEXT_MAX_BYTES,
 } from "@cubby/schemas/purchase-agent-services";
+import { sha256Uuid } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
@@ -607,9 +608,16 @@ async function executeParkedBrowserCommand(args: {
     );
     if (observed) kind = "follow";
   }
+  // Pages of a group derive their ids, so each can name the one before it.
+  const [, group, place] = GROUPED_CALL.exec(api.callId) ?? [];
+  const groupId = (index: number) =>
+    sha256Uuid([generation, group, index].join(":"));
   const memo = await api.memo<{ commandId: string; kind?: typeof args.kind }>(
     "browser-command-id",
-    { commandId: crypto.randomUUID(), kind },
+    {
+      commandId: place ? await groupId(Number(place)) : crypto.randomUUID(),
+      kind,
+    },
     context,
   );
   const commandId = memo.commandId;
@@ -641,6 +649,7 @@ async function executeParkedBrowserCommand(args: {
     ...(memo.kind === "follow" && args.kind === "read"
       ? { preferStart: true as const }
       : {}),
+    ...(Number(place) && { after: await groupId(Number(place) - 1) }),
     url: args.url,
   });
 
@@ -731,7 +740,9 @@ const readSchema = z.toJSONSchema(readInput);
 
 // One Chrome tab per investigation. Each child retains the single-page command,
 // grant checks and timeout. Rejoining by key after each wake needs no second
-// copy of the evidence and cannot issue an extra visit.
+// copy of the evidence and cannot issue an extra visit. One page is queued ahead,
+// so Chrome goes on while Pi saves the last. Cubby holds it until that was read.
+const GROUPED_CALL = /^(.+)\/listing-(\d+)$/u;
 async function readApprovedPages(
   targets: string[],
   reason: string,
@@ -741,34 +752,24 @@ async function readApprovedPages(
 ): Promise<ToolExecutionResult | ToolPark> {
   const pages: JsonValue[] = [];
   const unique = [...new Set(targets)];
-  const open = (index: number) =>
+  const open = (target: string, index: number) =>
     api.executeTool(
       pageRef ? "browser_follow" : "browser_read",
       {
-        ...(pageRef
-          ? { pageRef, linkRef: unique[index]! }
-          : { url: unique[index]! }),
+        ...(pageRef ? { pageRef, linkRef: target } : { url: target }),
         reason,
         compact: true,
       },
       context,
       { key: "listing-" + index, wait: false },
     );
-  const queued =
-    z.object({ queued: z.number() }).safeParse(api.checkpoint).data?.queued ??
-    0;
-  let stoppedAt: number | undefined;
-  for (const index of unique.keys()) {
-    // A page already queued when the group stopped still counts.
-    if (stoppedAt && index > queued) break;
-    const child = await open(index);
+  for (const [index, target] of unique.entries()) {
+    const child = await open(target, index);
     if (
       (await api.getTask(child.taskId, context))?.state.status !== "terminal"
     ) {
-      // Keep one page queued, so Capture goes on while Pi saves this one.
-      const next = index + 1;
-      const ahead = !stoppedAt && next < unique.length;
-      if (ahead) await open(next);
+      const next = unique[index + 1];
+      if (next) await open(next, index + 1);
       await api.details(
         {
           stage: "waiting_for_chrome",
@@ -778,12 +779,7 @@ async function readApprovedPages(
         },
         context,
       );
-      return {
-        kind: "wait",
-        on: [child.taskId],
-        policy: "allSettled",
-        checkpoint: { queued: ahead ? next : index },
-      };
+      return { kind: "wait", on: [child.taskId], policy: "allSettled" };
     }
     const result = await child.result(context);
     const output = result.structuredOutput;
@@ -801,14 +797,19 @@ async function readApprovedPages(
       })
       .safeParse(page);
     pages.push(page ?? { ok: false, errorCode: "no_page_result" });
-    if (result.isError || !observed.success || observed.data.challenge.detected)
-      stoppedAt ??= index + 1;
+    if (
+      result.isError ||
+      !observed.success ||
+      observed.data.challenge.detected
+    ) {
+      return jsonResult({
+        pages,
+        stoppedAt: index + 1,
+        remaining: unique.length - index - 1,
+      });
+    }
   }
-  return jsonResult({
-    pages,
-    ...(stoppedAt && { stoppedAt }),
-    remaining: unique.length - pages.length,
-  });
+  return jsonResult({ pages, remaining: 0 });
 }
 
 const linkRef = z.string().trim().min(1).max(32);

@@ -69,13 +69,19 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         url: string;
         commandId: string;
         piTaskId: string;
+        after?: string;
       }) => {
         visited.push(url);
         if (mode === "refusal" && url === third)
           return { status: "refused", reason: "Grant ended" };
-        // Queued while the second was open, and cancelled by its check.
+        // Cubby holds it back until the second page was read, which it is not.
         if (mode === "challenge" && url === third)
-          return { status: "already_failed", url, errorCode: "cancelled" };
+          return {
+            status: "queued",
+            url,
+            commandId,
+            expiresAt: new Date(Date.now() + 30000).toISOString(),
+          };
         const cached = {
           status: "already_completed",
           commandId,
@@ -182,10 +188,10 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       for (const [index, url] of parked.entries()) {
         const { commandId, piTaskId } = await firstVisit.promise;
         firstVisit = nextVisit();
-        // The page behind the open one is queued before it is read.
-        const ahead = mode === "full" ? approved.slice(0, index + 2) : [url];
+        // Exactly one page is queued behind the open one.
+        const ahead = Math.min(index + 2, mode === "full" ? 8 : 3);
         await vi.waitFor(() =>
-          expect(visited).toEqual(expect.arrayContaining(ahead)),
+          expect(visited).toEqual(approved.slice(0, ahead)),
         );
         await pi.commit(
           (tx) =>
@@ -199,9 +205,20 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         );
       }
       expect((await submission.wait(context)).status).toBe("done");
-      const expected = mode === "full" ? approved : approved.slice(0, 3);
+      const expected =
+        mode === "full"
+          ? approved
+          : approved.slice(0, mode === "challenge" ? 2 : 3);
       const stopped = !complete && mode !== "full";
-      expect(visited).toEqual(expected);
+      const asked = enqueueBrowserCommand.mock.calls.map(([c]) => c);
+      expect(asked.map((c) => c.url)).toEqual(
+        mode === "full" ? approved : approved.slice(0, 3),
+      );
+      // Each names the one before it, which is what holds it back.
+      expect(asked.map((c) => c.after)).toEqual([
+        undefined,
+        ...asked.slice(0, -1).map((c) => c.commandId),
+      ]);
       expect(readBrowserCommand.mock.calls.map(([c]) => c.commandId)).toEqual(
         enqueueBrowserCommand.mock.calls
           .slice(0, parked.length)
@@ -214,22 +231,16 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         pages: expected.map((url, i) =>
           mode === "refusal" && url === third
             ? { ok: false, refused: "Grant ended" }
-            : mode === "challenge" && url === third
-              ? { ok: false, errorCode: "cancelled" }
-              : {
-                  pageRef: anyRef,
-                  url,
-                  title: "Listing " + (i + 1),
-                  challenge: {
-                    detected: mode === "challenge" && url === second,
-                  },
-                },
+            : {
+                pageRef: anyRef,
+                url,
+                title: "Listing " + (i + 1),
+                challenge: { detected: mode === "challenge" && url === second },
+              },
         ),
-        remaining: mode === "refusal" ? 1 : 0,
+        remaining: stopped ? 1 : 0,
       });
-      expect(output.stoppedAt).toBe(
-        stopped ? (mode === "refusal" ? 3 : 2) : undefined,
-      );
+      expect(output.stoppedAt).toBe(stopped ? expected.length : undefined);
       const snapshot = await pi.snapshot(
         BrowserInvestigationDoc,
         root.id,

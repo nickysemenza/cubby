@@ -16,7 +16,7 @@ because the model sees the page and can open what is folded.
    call. It holds no store rules.
 2. **Pi may click in any repair Run**, including those Cubby starts. It stays at
    the purchase's store and in one tab, also when it opens several orders from
-   one list. A sign-in or check cancels the pages still queued there.
+   one list. A queued page opens only once the one before it was read.
 3. **Cubby decides what may be pressed.** Buying, cancelling, returning, paying,
    checkout, account changes and form submission are refused in the extension and
    on the server, whatever Pi asks. Pi never runs its own script on a page.

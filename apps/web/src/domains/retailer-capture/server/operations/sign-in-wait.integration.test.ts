@@ -17,7 +17,10 @@ import {
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
-import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
 import { deviceAlertDelivery, run, user } from "~/server/db/schema";
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import {
@@ -28,7 +31,11 @@ import * as quiet from "~/server/machinery/cron-gate/policy";
 
 import { pageOf, purchaseGapFixture } from "./admit-purchase-gap.fixtures";
 import {
-  listSettledPurchaseRepairSignals,
+  claimNextBrowserCommand,
+  enqueueBrowserCommand,
+  readBrowserCommand,
+} from "./browser-command-lifecycle";
+import {
   readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
   respondBrowserInterventionForGrant,
@@ -147,45 +154,96 @@ describe("a member's Run that ends at a sign-in", () => {
     expect((await status(again))?.pendingIntervention).toBeNull();
   });
 
-  it("opens none of the pages queued behind the one that asks", async () => {
-    const { code, status, start, grant, runs } = await stopped();
-    await finish(code);
-    await start();
-    const next = (await runs())[0]!.shortcode as RunShortcode;
-    const [first, second] = [page + "/items", page + "/shipping"];
-    await visit(next, page);
-    const opened = await claimed(grant);
-    await report(grant, opened, {
-      links: [first, second].map((href, i) => ({
-        ref: "l" + i,
-        label: "View " + i,
-        href,
-        kind: "other" as const,
-      })),
+  describe("a group of pages", () => {
+    /** A Run that read a page with three links, and may queue them. */
+    async function group() {
+      const { code, start, grant, runs } = await stopped();
+      await finish(code);
+      await start();
+      const own = await load((await runs())[0]!.shortcode as RunShortcode);
+      const urls = ["items", "shipping", "invoice"].map(
+        (path) => page + "/" + path,
+      );
+      const ids: string[] = urls.map(() => crypto.randomUUID());
+      const queue = (index: number) =>
+        enqueueBrowserCommand(ctx.db, own.id, {
+          commandId: ids[index]!,
+          generation: own.dispatchEventId!,
+          piTaskId: String(index),
+          kind: "follow",
+          url: urls[index]!,
+          ...(index && { after: ids[index - 1]! }),
+        });
+      const next = () => claimNextBrowserCommand(ctx.db, grant, new Date());
+      const fail = (
+        command: { id: string; claimToken: string },
+        errorCode: "login_required" | "tab_closed" = "login_required",
+      ) =>
+        reportBrowserCommandResult(ctx.db, grant, command.id, {
+          outcome: "failed",
+          claimToken: command.claimToken,
+          errorCode,
+          errorMessage: "Synthetic stop",
+        });
+      const left = async () =>
+        (
+          await q()
+            .select({ id: browserAgentCommand.id })
+            .from(browserAgentCommand)
+            .where(eq(browserAgentCommand.runId, own.id))
+        ).filter(({ id }) => ids.includes(id)).length;
+      await visit(own.shortcode as RunShortcode, page);
+      await report(grant, await claimed(grant), {
+        links: urls.map((href, index) => ({
+          ref: "l" + index,
+          label: "Part " + index,
+          href,
+          kind: "other",
+        })),
+      });
+      return { own, urls, ids, queue, next, fail, left, grant };
+    }
+
+    it("hands out each page once the one before it was read", async () => {
+      const { queue, next, urls, grant } = await group();
+      expect(await queue(0)).toMatchObject({ status: "queued" });
+      expect(await queue(1)).toMatchObject({ status: "queued" });
+      const first = await next();
+      expect(first).toMatchObject({
+        command: { url: urls[0] },
+        pendingCount: 1,
+      });
+      // A report that got lost leaves the first page open.
+      expect((await next()).command).toBeNull();
+      await report(grant, first.command!, {});
+      expect((await next()).command).toMatchObject({ url: urls[1] });
     });
-    const queued = [];
-    for (const url of [first, second])
-      queued.push(await visit(next, url, "follow"));
-    expect(queued).toMatchObject([{ status: "queued" }, { status: "queued" }]);
-    const { id, claimToken, url } = await claimed(grant);
-    expect(url).toBe(first);
-    await reportBrowserCommandResult(ctx.db, grant, id, {
-      outcome: "failed",
-      claimToken,
-      errorCode: "login_required",
-      errorMessage: "Synthetic stop",
-    });
-    await expect(claimed(grant)).rejects.toThrow("No command");
-    const told = await listSettledPurchaseRepairSignals(
-      ctx.db,
-      (await load(next)).id,
+
+    it.each(["login_required", "tab_closed"] as const)(
+      "opens no more once one ended with %s, also when queued later",
+      async (reason) => {
+        const { queue, next, fail, left } = await group();
+        await queue(0);
+        await queue(1);
+        await fail((await next()).command!, reason);
+        expect(await queue(2)).toMatchObject({ status: "queued" });
+        expect((await next()).command).toBeNull();
+        expect(await left()).toBe(1);
+        expect(await queue(1)).toMatchObject({ status: "refused" });
+      },
     );
-    expect(told.map(({ value }) => value.status)).toEqual([
-      "completed",
-      "failed",
-      "cancelled",
-    ]);
-    expect((await status(next))?.status).toBe("running");
+
+    it("leaves only the page no browser took", async () => {
+      const { own, ids, queue, left } = await group();
+      await queue(0);
+      await queue(1);
+      const ended = await readBrowserCommand(ctx.db, own.id, {
+        commandId: ids[0]!,
+        expireIfPending: true,
+      });
+      expect(ended.errorCode).toBe("browser_away");
+      expect(await left()).toBe(1);
+    });
   });
 
   it.each<

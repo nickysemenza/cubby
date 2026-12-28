@@ -188,7 +188,11 @@ export function waitForLoad(
         change.status === "complete" &&
         tab.url !== "about:blank"
       )
-        finish(tab);
+        void currentDocument(tabId).then((current) => {
+          // The page that was open may finish loading as well.
+          if (!sourceDocument || current?.documentId !== sourceDocument)
+            finish(tab);
+        });
     };
     const onRemoved = (id: number) => {
       if (id === tabId) finish(null);

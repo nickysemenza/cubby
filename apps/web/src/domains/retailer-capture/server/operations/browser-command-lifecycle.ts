@@ -44,7 +44,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  like,
   lt,
   ne,
   not,
@@ -93,7 +92,6 @@ import { createLogger } from "~/server/observability/log";
 import {
   isForbiddenBrowserHost,
   isMemberCommand,
-  MEMBER_COMMAND,
   SEED_COMMAND,
   vendorDomainsOf,
 } from "../policy/browser-policy";
@@ -938,6 +936,7 @@ async function browserStillAway(tx: Database, runId: RunId, dispatch: string) {
 // A member polls the returned page reference. Pi also needs a durable wake
 // address when it joins a visit initiated by another task or by a member.
 const visitJoin = "browser.join";
+const visitJoinId = (commandId: string) => "browser-join:" + commandId;
 const joinResult = z.object({ commandId: z.uuid(), taskId: z.string() });
 export async function browserWaiters(db: Database, runId: RunId) {
   const rows = await repositoryQueries(db)
@@ -1037,6 +1036,46 @@ function repeatedCommand(
   };
 }
 
+/**
+ * Whether the page a queued one follows was read. Pi asked for the queued one
+ * before it knew, so anything else than a page of the store ends it there.
+ */
+async function pageBefore(
+  tx: Database,
+  runId: RunId,
+  after: string,
+): Promise<"open" | "read" | "unread"> {
+  const [join] = await repositoryQueries(tx)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.operationId, visitJoinId(after)),
+        eq(runOperation.kind, visitJoin),
+      ),
+    );
+  const [page] = await repositoryQueries(tx)
+    .select({
+      status: browserAgentCommand.status,
+      stopped: sql<boolean>`coalesce(${browserAgentCommand.observation}->'challenge'->>'detected' = 'true', false)`,
+    })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(
+          browserAgentCommand.id,
+          join ? joinResult.parse(join.result).commandId : after,
+        ),
+      ),
+    );
+  // A page read shortly before has no command of its own.
+  if (!page) return "read";
+  if (page.status === "pending" || page.status === "claimed") return "open";
+  return page.status === "completed" && !page.stopped ? "read" : "unread";
+}
+
 export async function enqueueBrowserCommand(
   db: Database,
   runId: RunId,
@@ -1100,7 +1139,7 @@ export async function enqueueBrowserCommand(
 
   input.kind = kind;
   const memberRequest = isMemberCommand(input.piTaskId);
-  const operationId = "browser-join:" + input.commandId;
+  const operationId = visitJoinId(input.commandId);
   return withTransaction(db, async (tx) => {
     // Match the member path's lock order before a possible ledger insert.
     const [active] = await tx
@@ -1185,6 +1224,16 @@ export async function enqueueBrowserCommand(
         loaded.input.allowedOrigins,
       );
 
+    if (
+      input.after &&
+      (await pageBefore(databaseForTransaction(tx), runId, input.after)) ===
+        "unread"
+    )
+      return {
+        status: "refused" as const,
+        reason: "Not opened: the page before it in this group was not read.",
+      };
+
     const targetGrantId =
       loaded.input.targetGrantId ??
       (await boundBrowserGrant(
@@ -1218,6 +1267,8 @@ export async function enqueueBrowserCommand(
         (latest.status === "pending" || latest.status === "claimed") &&
         latest.expiresAt.getTime() > Date.now() &&
         latest.url === parsedUrl.href &&
+        // One that waits for another page may never open.
+        !latest.afterCommandId &&
         latest.kind === input.kind &&
         latest.targetGrantId === targetGrantId &&
         latest.userId === loaded.member.userId &&
@@ -1324,6 +1375,7 @@ export async function enqueueBrowserCommand(
       piTaskId: input.piTaskId,
       kind: input.kind,
       url: parsedUrl.toString(),
+      afterCommandId: input.after,
       expectedHost: parsedUrl.hostname.toLowerCase(),
       status: "pending",
       targetGrantId,
@@ -1524,6 +1576,14 @@ export async function readBrowserCommand(
       .returning();
     const [settled] = updated;
     if (settled) {
+      await repositoryQueries(db)
+        .delete(browserAgentCommand)
+        .where(
+          and(
+            eq(browserAgentCommand.afterCommandId, row.id),
+            eq(browserAgentCommand.status, "pending"),
+          ),
+        );
       return {
         commandId: row.id,
         status: "expired" as const,
@@ -1690,7 +1750,19 @@ export async function claimNextBrowserCommand(
 
     const valid: typeof candidates = [];
     const staleIds: string[] = [];
+    const unread: string[] = [];
+    let waiting = 0;
     for (const item of candidates) {
+      const { afterCommandId, runId } = item.command;
+      const before = !afterCommandId
+        ? "read"
+        : unread.includes(afterCommandId)
+          ? "unread"
+          : await pageBefore(tx, runId, afterCommandId);
+      if (before === "open") waiting += 1;
+      // It never opened, so it counts for nothing.
+      if (before === "unread") unread.push(item.command.id);
+      if (before !== "read") continue;
       const run = { id: item.command.runId, trigger: item.runTrigger };
       if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
         continue;
@@ -1717,6 +1789,10 @@ export async function claimNextBrowserCommand(
         valid.push(item);
       else staleIds.push(item.command.id);
     }
+    if (unread.length > 0)
+      await q
+        .delete(browserAgentCommand)
+        .where(inArray(browserAgentCommand.id, unread));
     if (staleIds.length > 0) {
       await q
         .update(browserAgentCommand)
@@ -1805,7 +1881,7 @@ export async function claimNextBrowserCommand(
           }),
         target: await claimTarget(tx, runInput),
       },
-      pendingCount: Math.max(0, valid.length - 1),
+      pendingCount: Math.max(0, valid.length - 1 + waiting),
     };
   });
   if (result.command) {
@@ -1826,11 +1902,6 @@ export async function reportBrowserCommandResult(
   now = new Date(),
 ): Promise<BrowserAgentCommandResultOut> {
   const input = browserAgentCommandResultInput.parse(rawInput);
-  const stopped =
-    input.outcome === "completed"
-      ? input.observation.challenge.detected
-      : input.errorCode === "captcha" || input.errorCode === "login_required";
-  let skipped: { id: string; piTaskId: string }[] = [];
 
   const settled = await withGrantFence(db, grant, async (tx) => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);
@@ -1902,32 +1973,6 @@ export async function reportBrowserCommandResult(
         .where(claimFence);
       return { accepted: false, status: "cancelled" as const, signal: null };
     }
-
-    // The store asked for the member. Open none of the pages Pi queued behind.
-    skipped = stopped
-      ? await q
-          .update(browserAgentCommand)
-          .set({
-            status: "cancelled",
-            errorMessage:
-              "Not opened: the store asked for a sign-in or a check first.",
-            updatedAt: now,
-            completedAt: now,
-          })
-          .where(
-            and(
-              eq(browserAgentCommand.runId, row.runId),
-              eq(browserAgentCommand.generation, row.generation),
-              eq(browserAgentCommand.expectedHost, row.expectedHost),
-              eq(browserAgentCommand.status, "pending"),
-              not(like(browserAgentCommand.piTaskId, MEMBER_COMMAND + "%")),
-            ),
-          )
-          .returning({
-            id: browserAgentCommand.id,
-            piTaskId: browserAgentCommand.piTaskId,
-          })
-      : [];
 
     if (input.outcome === "completed") {
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
@@ -2106,23 +2151,14 @@ export async function reportBrowserCommandResult(
   if (signal) {
     const recipients = await browserWaiters(db, signal.runId);
     const deliveries = await Promise.all(
-      [
-        signal,
-        ...skipped.map(({ id, piTaskId }) => ({
-          key: id,
-          taskId: piTaskId,
-          value: { commandId: id, status: "cancelled" },
-        })),
-      ].flatMap(({ key, taskId: owner, value }) =>
-        recipients(key, owner).map((taskId) =>
-          deliverPurchaseRepairSignal({
-            runId: signal.runId,
-            signalKind: "browser_command",
-            taskId,
-            key,
-            value,
-          }),
-        ),
+      recipients(signal.key, signal.taskId).map((taskId) =>
+        deliverPurchaseRepairSignal({
+          runId: signal.runId,
+          signalKind: "browser_command",
+          taskId,
+          key: signal.key,
+          value: signal.value,
+        }),
       ),
     );
     if (
