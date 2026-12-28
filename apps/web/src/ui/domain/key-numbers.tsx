@@ -313,7 +313,7 @@ function ColumnNumber({ item }: { item: KeyNumber }) {
       {item.spark != null || item.context != null ? (
         <dd className="col-span-2 mt-1 flex min-w-0 items-end justify-between gap-3 text-xs/4.5 text-muted-foreground">
           <span className="min-w-0">{item.spark}</span>
-          <span className="shrink-0 text-end">{item.context}</span>
+          <span className="min-w-0 text-end wrap-anywhere">{item.context}</span>
         </dd>
       ) : null}
     </div>
