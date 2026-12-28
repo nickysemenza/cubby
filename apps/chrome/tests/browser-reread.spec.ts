@@ -4477,7 +4477,8 @@ test("one order still refuses links that are not the store's listings", async ({
       <ul><li><a href="https://www.shop.example/view/100000201">Sample Kettle</a><p>Order 100000201</p></li>
       <li><a href="https://www.shop.example/view/100000202">Sample Kettle</a><p>Item number: 1000002021</p></li>
       <li>1 item <a href="https://www.shop.example/view/100000203">Order #100000203</a></li>
-      <li><p>Sample Kettle</p><p>SKU 100000204</p><a href="https://www.shop.example/archive/100000204">Archive item</a></li></ul>
+      <li><p>Sample Kettle</p><p>SKU 100000204</p><a href="https://www.shop.example/archive/100000204">Archive item</a></li>
+      <li><a href="https://www.shop.example/archive/100000205">Archive item #100000205</a></li></ul>
       <div><a href="/products/sample-kettle" onclick="buy()">Sample Kettle</a><p>$10.00</p></div></main>`,
     }),
   );

@@ -43,7 +43,7 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "region_country",
 ]);
 const ORDER_LIST_PATH =
-  /^(?!.*(?:order|purchase|histor|transaction|receipt|invoice)[^/]*\/.*\d).*(?:orders|purchases|history|transactions|receipts|invoices)\/*$/iu;
+  /^(?!.*(?:order|purchase|histor|transaction|receipt|invoice).*\d).*(?:orders|purchases|history|transactions|receipts|invoices)\/*$/iu;
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
 // Share forbidden operations between decoded path segments and query values.
 // Match route boundaries so that e.g. payment history remains readable.

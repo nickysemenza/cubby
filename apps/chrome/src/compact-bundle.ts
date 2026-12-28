@@ -1410,20 +1410,20 @@ export function compactPageBundle(
   const readLinks = (): BundleLink[] => {
     const ACCOUNT = /(account|(order|purchase)(s|-?history))\/?$/iu;
     const here = safeUrl(location.href);
-    /** A line that opens with this link's name prints the address's own number
-     * as its item number. */
+    /** A line that opens with this link's name goes on to print the address's
+     * own number as its item number. */
     const printsItem = (anchor: HTMLAnchorElement, url: URL) => {
       const id = /\/(\d{6,14})\/?$/u.exec(url.pathname)?.[1];
       const line = id && anchor.closest("li,article,tr,[role=row]");
       const name = visibleRowText(anchor);
+      const text = line ? visibleRowText(line) : "";
       return (
-        !!line &&
         !!name &&
-        visibleRowText(line).startsWith(name) &&
+        text.startsWith(name) &&
         new RegExp(
           `\\b(?:item|sku|product)(?:\\s*(?:number|no\\.?|id|code))?\\s*[:#]*\\s*${id}\\b`,
           "iu",
-        ).test(visibleRowText(line))
+        ).test(text.slice(name.length))
       );
     };
     // Any other link that leaves the page's host must be in `pairedDetails`.
