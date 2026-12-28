@@ -724,10 +724,7 @@ export async function openLine(
     );
   const doubt = row.takenBack
     ? "A link for this item was undone or declined before."
-    : others.some(
-          (other) =>
-            !other.productId && foldTitle(other.name) === foldTitle(row.name),
-        )
+    : others.some((other) => foldTitle(other.name) === foldTitle(row.name))
       ? "Another item on this purchase has the same title."
       : null;
   return { ...row, others, doubt };

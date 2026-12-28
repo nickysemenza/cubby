@@ -213,7 +213,7 @@ describe("Needs you scope", () => {
       ...row,
       ...PANTRY,
       actions: [],
-      metadata: { repairAsks: [] },
+      metadata: { repairAsk: { slot: "order" } },
     };
     const [shared, own, hidden, myRepair, ownerless] = await seed([
       row,

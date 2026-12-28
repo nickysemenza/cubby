@@ -26,7 +26,6 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
-import { NeedsYouAnswers } from "~/entity/machinery/needs-you-answers";
 import {
   AiSuggestionNote,
   bandUrgency,
@@ -34,7 +33,6 @@ import {
   isNeedsYouAlert,
   NeedsYouBandFilter,
   NeedsYouDetail,
-  questionParts,
   UrgencyBadge,
   type NeedsYouBand,
 } from "~/entity/machinery/needs-you-parts";
@@ -791,7 +789,6 @@ function DecisionSheet({
   const repair = item.clusterKey.startsWith("nutrition-repair:");
   const comparisons = comparedRefs(item);
   const actions = inlineActions(item);
-  const parts = questionParts(item);
   const answered = decision.answered.has(item.id);
   const pending = decision.pendingKey === item.id;
   const others = item.clusterCount - 1;
@@ -810,27 +807,38 @@ function DecisionSheet({
       {actions.map((action, index) => {
         const isPrimary = primaryActionId === action.id;
         return (
-          <Button
+          <span
             key={action.id}
-            size="sm"
-            variant={isPrimary ? "default" : "outline"}
-            disabled={pending || repairSaving}
-            aria-keyshortcuts={onSkip && isPrimary ? "A" : undefined}
-            data-suggested={
-              action.id === item.aiSuggestion?.actionId ? "true" : undefined
-            }
-            onClick={() => decision.apply(item, action)}
+            className="inline-flex max-w-full min-w-0 items-center gap-1.5"
           >
-            {onSkip && isPrimary ? (
-              <Kbd className="bg-primary-foreground/20 text-primary-foreground">
-                A
-              </Kbd>
+            <Button
+              size="sm"
+              variant={isPrimary ? "default" : "outline"}
+              disabled={pending || repairSaving}
+              aria-keyshortcuts={onSkip && isPrimary ? "A" : undefined}
+              data-suggested={
+                action.id === item.aiSuggestion?.actionId ? "true" : undefined
+              }
+              onClick={() => decision.apply(item, action)}
+            >
+              {onSkip && isPrimary ? (
+                <Kbd className="bg-primary-foreground/20 text-primary-foreground">
+                  A
+                </Kbd>
+              ) : null}
+              {pending && index === 0 ? "Applying…" : action.label}
+            </Button>
+            {action.ref ? (
+              <EntityRefLink
+                entity={action.ref.entity}
+                id={action.ref.id}
+                name={action.ref.label ?? undefined}
+              />
             ) : null}
-            {pending && index === 0 ? "Applying…" : action.label}
-          </Button>
+          </span>
         );
       })}
-      {(actions.length === 0 && !parts.length) || many ? (
+      {actions.length === 0 || many ? (
         <Link
           to="/work"
           search={{
@@ -989,19 +997,9 @@ Recheck the question before reporting. Return a supported answer or the remainin
       ) : answered ? (
         <output className="text-sm text-positive">Answered.</output>
       ) : (
-        <>
-          {parts.length ? (
-            <NeedsYouAnswers
-              key={item.id}
-              item={item}
-              pending={pending}
-              onAnswer={(...answer) => decision.apply(item, ...answer)}
-            />
-          ) : null}
-          <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
-            {renderFooterButtons()}
-          </div>
-        </>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
+          {renderFooterButtons()}
+        </div>
       )}
     </Panel>
   );

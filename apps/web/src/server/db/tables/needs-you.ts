@@ -36,7 +36,7 @@ export type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
 const needsYouQuestionActionSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
-  kind: needsYouActionKindSchema.exclude(["repair_choice"]),
+  kind: needsYouActionKindSchema,
   payload: z.record(z.string(), z.unknown()).default({}),
 });
 export type NeedsYouQuestionAction = z.infer<
@@ -173,7 +173,7 @@ export const needsYouQuestion = pgTable(
  * What a repair Run asks a purchase's member. It is that member's alone and
  * closes by itself, so only the Needs you reads, which check both, show it.
  */
-export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsks', false)`;
+export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsk', false)`;
 
 /** Repair asks stay private to their member and require a live resolution check. */
 export const openQuestionForMember = (

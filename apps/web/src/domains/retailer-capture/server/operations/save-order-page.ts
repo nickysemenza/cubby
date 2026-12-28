@@ -191,7 +191,7 @@ export async function writeOrderPage(
   ]
     .filter(Boolean)
     .join(" ");
-  // Its question would be closed from the start: see `openRepairAsks`.
+  // Its question would be closed from the start: see `openRepairAsk`.
   if (reason && !fill && saved === orderUrl && row?.verifiedAt)
     refuse("already_saved", "This page is already saved for this order.");
   if (mustAsk(scope, reason))

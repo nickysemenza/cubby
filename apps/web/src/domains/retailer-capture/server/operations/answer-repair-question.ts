@@ -4,7 +4,10 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";
-import { markNeedsYouAnswered } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  dismissNeedsYouByDedupeKey,
+  markNeedsYouAnswered,
+} from "~/domains/needs-you/server/repo/needs-you";
 import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { lockManualStarts } from "~/domains/run/server/repo/active-manual-run";
 import type { Database } from "~/server/db";
@@ -19,8 +22,9 @@ import { AppError, createAppError } from "~/server/errors/app-error";
 
 import {
   answerId,
-  markShared,
-  readRepairAsks,
+  readRepairAsk,
+  repairAskActions,
+  repairAskPrompt,
   type RepairAsk,
   type RepairChoice,
 } from "../repo/repair-ask";
@@ -35,87 +39,87 @@ import {
 import { writeOrderPage } from "./save-order-page";
 
 /**
- * Apply a member's answers to a purchase's question, all or none. Each is the
- * write its Run could not make, on the page it read, with a receipt of its
- * own. What was not answered stays open. Every part is looked at again before
- * anything is written. If one is not what the member saw, nothing is, and the
- * question is brought up to date. A saved order without its items starts one Run
- * with the answer. An item's answer leaves nothing open.
+ * Apply a member's answer to one repair question. It re-verifies the ask
+ * against the page the Run read before writing. If the page changed or can no
+ * longer be applied, nothing is written and the question is refreshed or
+ * dismissed. A saved order without its items starts one Run with the answer.
  */
 export async function answerRepairQuestion(
   tx: Database,
   actor: ActorContext,
   party: CurrentParty,
-  row: Pick<NeedsYouQuestionRow, "id" | "metadata" | "primaryEntityId">,
-  answers: readonly string[],
+  row: Pick<
+    NeedsYouQuestionRow,
+    "id" | "dedupeKey" | "metadata" | "primaryEntityId"
+  >,
+  actionId: string,
 ): Promise<{ notice: string } | { error: Error }> {
-  const { open, repairAsks } = readRepairAsks(row.metadata)!;
-  const asks = new Map(repairAsks.map((ask) => [ask.slot, ask]));
-  const file = () =>
-    repositoryQueries(tx)
-      .update(needsYouQuestion)
-      .set({
-        metadata: { repairAsks: markShared([...asks.values()]) },
-        updatedAt: new Date(),
-      })
-      .where(eq(needsYouQuestion.id, row.id));
+  const ask = readRepairAsk(row.metadata);
+  if (!ask) {
+    return {
+      error: nothingSaved(["This question changed since you opened it."]),
+    };
+  }
+  const title = `\u201C${ask.title}\u201D`;
 
-  // Each part locks the Run that asked, and saving an order starts another.
+  // Answering locks the Run that asked, and saving an order starts another.
   await lockManualStarts(
     repositoryQueries(tx),
     { userId: actor.userId, ledgerPartyId: party.id },
     "purchase_repair",
   );
-  const refused: string[] = [];
-  const picks = new Map<RepairAsk, RepairChoice>();
-  const slots = new Set<string>();
-  for (const answer of new Set(answers)) {
-    const [slot = ""] = answer.split(".");
-    const title = `\u201C${asks.get(slot)?.title ?? slot}\u201D`;
-    const asked = open.find((one) => one.slot === slot);
-    const now =
-      asked && !slots.has(slot) ? await askAgain(tx, actor, asked) : null;
-    slots.add(slot);
-    if (now instanceof Error) {
-      asks.delete(slot);
-      refused.push(`${title}: ${now.message}`);
-      continue;
-    }
-    if (now) asks.set(slot, now);
-    const pick = now?.choices.find(
-      ({ choice }) => answerId(now, choice) === answer,
-    );
-    if (now && pick) picks.set(now, pick.choice);
-    else refused.push(`${title} changed since you opened this.`);
+
+  const now = await askAgain(tx, actor, ask);
+  if (now instanceof Error) {
+    await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+    return { error: nothingSaved([`${title}: ${now.message}`]) };
   }
-  if (refused.length) {
-    await file();
-    return { error: nothingSaved(refused) };
+  if (!now) {
+    await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+    return {
+      error: nothingSaved([`${title} changed since you opened this.`]),
+    };
+  }
+  const pick = now.choices.find(
+    ({ choice }) => answerId(now, choice) === actionId,
+  );
+  if (!pick) {
+    await repositoryQueries(tx)
+      .update(needsYouQuestion)
+      .set({
+        prompt: repairAskPrompt(now),
+        actions: repairAskActions(now),
+        metadata: {
+          ...row.metadata,
+          repairAsk: now,
+          reason: now.reason,
+          unrankedActions: true,
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(needsYouQuestion.id, row.id));
+    return {
+      error: nothingSaved([`${title} changed since you opened this.`]),
+    };
   }
 
-  for (const [ask, choice] of picks) {
-    try {
-      if (choice === "leave")
-        await leaveAsIs(tx, actor, row.primaryEntityId, ask);
-      else await write(tx, actor, ask, "save", choice);
-    } catch (error) {
-      if (!isRefusal(error)) throw error;
-      throw nothingSaved([`\u201C${ask.title}\u201D: ${error.message}`]);
-    }
-    asks.delete(ask.slot);
+  try {
+    if (pick.choice === "leave")
+      await leaveAsIs(tx, actor, row.primaryEntityId, now);
+    else await write(tx, actor, now, "save", pick.choice);
+  } catch (error) {
+    if (!isRefusal(error)) throw error;
+    throw nothingSaved([`${title}: ${error.message}`]);
   }
-  if (open.every(({ slot }) => slots.has(slot)))
-    await markNeedsYouAnswered(tx, {
-      id: row.id,
-      actionId: answers.join(" "),
-      userId: actor.userId,
-    });
-  else await file();
-  const saved = `Saved ${countLabel(picks.size, "answer")}.`;
-  const order = [...picks].find(([, choice]) => choice === "save")?.[0];
+  await markNeedsYouAnswered(tx, {
+    id: row.id,
+    actionId,
+    userId: actor.userId,
+  });
+  const saved = `Saved ${countLabel(1, "answer")}.`;
   return {
     notice:
-      order && (await readOrder(tx, actor, party, order))
+      pick.choice === "save" && (await readOrder(tx, actor, party, now))
         ? `${saved} Cubby is reading the order for its items.`
         : saved,
   };

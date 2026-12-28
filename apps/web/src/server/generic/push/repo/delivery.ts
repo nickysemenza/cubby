@@ -502,7 +502,7 @@ async function questionContent(
       )
     : null;
   const open = await getDb(db)
-    .select(questions.needsYouQuestionNow())
+    .select()
     .from(needsYouQuestion)
     .where(
       and(
@@ -517,11 +517,13 @@ async function questionContent(
       ),
     )
     .orderBy(desc(needsYouQuestion.updatedAt));
-  const [first, ...rest] = open;
+  const [first] = open;
   if (!first) return null;
+  const purchaseIds = [...new Set(open.map((q) => q.primaryEntityId))];
+  const multiplePurchases = purchaseIds.length > 1;
   const { data } = (await kernelScaffold("purchase")?.getByIds(
     db,
-    open.slice(0, 3).map((question) => question.primaryEntityId),
+    purchaseIds.slice(0, 3),
   )) ?? { data: [] };
   const titles = z
     .array(resultRecord)
@@ -532,19 +534,24 @@ async function questionContent(
     content: {
       aps: {
         alert: {
-          title: rest.length
-            ? `Cubby has questions about ${open.length} purchases`
+          title: multiplePurchases
+            ? `Cubby has questions about ${purchaseIds.length} purchases`
             : "Cubby has a question",
-          body: (rest.length
+          body: (multiplePurchases
             ? titles.join("; ")
-            : [titles[0], questions.repairQuestionView(first.metadata)?.prompt]
+            : [
+                titles[0],
+                open.length > 1
+                  ? `Cubby could not decide ${open.length} things about this purchase`
+                  : first.prompt,
+              ]
                 .filter(Boolean)
                 .join(" \u2014 ")
           ).slice(0, 600),
         },
         sound: "default",
       },
-      ...(rest.length
+      ...(multiplePurchases
         ? {}
         : {
             entity: "purchase",

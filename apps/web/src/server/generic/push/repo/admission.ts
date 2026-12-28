@@ -180,14 +180,14 @@ export async function admitDailyQuestions(
   db: RepositoryQueryInput,
 ): Promise<boolean> {
   if (quietHoursEndAt(Date.now())) return false;
-  const { openRepairAsks } = await loadQuestionHooks();
+  const { openRepairAsk } = await loadQuestionHooks();
   const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
     SELECT DISTINCT ON (install.id) install.id, ${needsYouQuestion.id}, ${DAILY_QUESTIONS_KEY_PREFIX + householdLocalDate()}, install.registration, gen_random_uuid(), now()
     FROM ${alertInstalls} install
     JOIN ${needsYouQuestion} ON ${needsYouQuestion.memberPartyId} = install."ledgerPartyId"
       AND ${eq(needsYouQuestion.status, "open")} AND ${isRepairQuestion}
-      AND ${openRepairAsks()} IS NOT NULL
+      AND ${openRepairAsk()}
       AND ${needsYouQuestion.updatedAt} > coalesce((SELECT max(told."createdAt") FROM "DeviceAlertDelivery" told
         WHERE told."deviceId" = install.id AND starts_with(told."creationKey", ${DAILY_QUESTIONS_KEY_PREFIX})), '-infinity')
     ORDER BY install.id, ${needsYouQuestion.updatedAt} DESC

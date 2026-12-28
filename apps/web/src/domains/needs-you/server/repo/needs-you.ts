@@ -3,7 +3,6 @@ import type { NeedsYouDomain } from "@cubby/schemas/needs-you";
 import {
   and,
   eq,
-  getTableColumns,
   gte,
   inArray,
   like,
@@ -13,13 +12,12 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { openRepairAsks } from "~/domains/retailer-capture/server/repo/repair-ask";
+import { openRepairAsk } from "~/domains/retailer-capture/server/repo/repair-ask";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
-  isRepairQuestion,
   openQuestionForMember,
   needsYouQuestion,
   needsYouQuestionStatus,
@@ -272,15 +270,6 @@ export async function dismissNeedsYouForRecord(
   return rows.length;
 }
 
-/** A question as it reads now, with what a repair question still asks. */
-export const needsYouQuestionNow = () => ({
-  ...getTableColumns(needsYouQuestion),
-  metadata: sql<
-    NeedsYouQuestionRow["metadata"]
-  >`CASE WHEN ${isRepairQuestion} THEN ${needsYouQuestion.metadata}
-    || jsonb_build_object('open', ${openRepairAsks()}) ELSE ${needsYouQuestion.metadata} END`,
-});
-
 /** Which open questions a member's read or answer covers. */
 export type NeedsYouScope = {
   /** The household member; without one, only shared questions are covered. */
@@ -292,13 +281,13 @@ export type NeedsYouScope = {
 /**
  * Open questions inside a scope: shared ones and the member's own, narrowed
  * to one domain. A repair question is always its member's, and only while
- * something it asks is unsettled. Lists, counts and answers all share this,
+ * what it asks is unsettled. Lists, counts and answers all share this,
  * so none covers a question another hides. Reconcilers close questions by
  * record or `dedupeKey` instead, whoever they belong to.
  */
 export const openNeedsYouInScope = ({ memberPartyId, domain }: NeedsYouScope) =>
   and(
-    openQuestionForMember(memberPartyId, sql`${openRepairAsks()} IS NOT NULL`),
+    openQuestionForMember(memberPartyId, openRepairAsk()),
     domain
       ? inArray(
           needsYouQuestion.primaryEntity,

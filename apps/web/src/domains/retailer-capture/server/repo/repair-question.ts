@@ -1,12 +1,11 @@
 import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 
 import { repairLineSubject } from "~/domains/expense/server/repo/product-link-hold";
 import {
   dismissNeedsYouByDedupeKey,
-  needsYouQuestionNow,
   upsertNeedsYouQuestion,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -24,8 +23,11 @@ import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { currentRepairTarget, targetPurchase } from "./purchase-scope";
 import {
   markShared,
-  readRepairAsks,
+  openRepairAsk,
+  readRepairAsk,
   recordRepairAsk,
+  repairAskActions,
+  repairAskPrompt,
   type RepairAsk,
 } from "./repair-ask";
 
@@ -106,8 +108,11 @@ export async function askMember(
     ),
   );
   const clusterKey = `repair:${purchase.id}`;
-  const [open] = await q
-    .select(needsYouQuestionNow())
+  const openRows = await q
+    .select({
+      ...getTableColumns(needsYouQuestion),
+      stillOpen: openRepairAsk(),
+    })
     .from(needsYouQuestion)
     .where(
       and(
@@ -115,34 +120,72 @@ export async function askMember(
         eq(needsYouQuestion.status, "open"),
       ),
     );
-  // What another owner was asked cannot be answered by this one. Neither that
-  // nor a settled question is reopened: a new one is news to who is told.
-  const stands =
-    open?.memberPartyId === memberPartyId && open.metadata?.open ? open : null;
-  const older = readRepairAsks(stands?.metadata ?? null)?.repairAsks ?? [];
-  const before = older.find(({ slot }) => slot === ask.slot);
-  if (held && !before) return false;
+  // What another owner was asked cannot be answered by this one, and settled
+  // questions stay closed rather than being reopened.
+  const standsRows: {
+    row: (typeof openRows)[number];
+    ask: RepairAsk;
+  }[] = [];
+  for (const row of openRows) {
+    if (row.memberPartyId !== memberPartyId || !row.stillOpen) {
+      if (row.memberPartyId !== memberPartyId)
+        await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+      continue;
+    }
+    const existingAsk = readRepairAsk(row.metadata);
+    if (existingAsk) standsRows.push({ row, ask: existingAsk });
+  }
+  const existing = standsRows.find(({ ask: one }) => one.slot === ask.slot);
+  if (held && !existing) return false;
+  if (held && existing) {
+    await dismissNeedsYouByDedupeKey(tx, existing.row.dedupeKey);
+    return false;
+  }
   // This Run did ask, also when the question already says so.
-  if (!held) await recordRepairAsk(tx, ask);
+  await recordRepairAsk(tx, ask);
   // Only the Run and its page differ, and an answer works from either.
-  if (!held && before?.shown === ask.shown && (await isAnswerable(tx, before)))
+  if (
+    existing &&
+    existing.ask.shown === ask.shown &&
+    (await isAnswerable(tx, existing.ask))
+  )
     return true;
-  const all = markShared([...older, ask]);
+  const siblings = standsRows.filter(({ ask: one }) => one.slot !== ask.slot);
+  const incoming: RepairAsk = existing?.ask.shared
+    ? { ...ask, shared: true }
+    : ask;
+  const all = markShared([...siblings.map(({ ask: one }) => one), incoming]);
   const bySlot = new Map(all.map((one) => [one.slot, one]));
-  if (held) bySlot.delete(ask.slot);
-  if (open && !stands) await dismissNeedsYouByDedupeKey(tx, open.dedupeKey);
+  for (const { row, ask: prev } of siblings) {
+    const updated = bySlot.get(prev.slot);
+    if (updated && updated.shared !== prev.shared) {
+      await q
+        .update(needsYouQuestion)
+        .set({
+          metadata: { ...row.metadata, repairAsk: updated },
+          updatedAt: new Date(),
+        })
+        .where(eq(needsYouQuestion.id, row.id));
+    }
+  }
+  const nextAsk = bySlot.get(ask.slot)!;
   await upsertNeedsYouQuestion(tx, {
-    dedupeKey: stands?.dedupeKey ?? `${clusterKey}:${crypto.randomUUID()}`,
+    dedupeKey:
+      existing?.row.dedupeKey ??
+      `${clusterKey}:${ask.slot}:${crypto.randomUUID()}`,
     clusterKey,
     kind: "triage_decision",
     primaryEntity: "purchase",
     primaryEntityId: purchase.id,
     primaryShortcode: purchase.shortcode,
     memberPartyId,
-    // Read from the entries still open, by `repairQuestionView`.
-    prompt: ask.title,
-    actions: [],
-    metadata: { repairAsks: [...bySlot.values()] },
+    prompt: repairAskPrompt(nextAsk),
+    actions: repairAskActions(nextAsk),
+    metadata: {
+      repairAsk: nextAsk,
+      reason: nextAsk.reason,
+      unrankedActions: true,
+    },
   });
-  return !held;
+  return true;
 }

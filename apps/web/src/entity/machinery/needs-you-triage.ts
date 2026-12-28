@@ -10,10 +10,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
-import {
-  orderedActions,
-  questionParts,
-} from "~/entity/machinery/needs-you-parts";
+import { orderedActions } from "~/entity/machinery/needs-you-parts";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -28,14 +25,14 @@ export const needsYouSummaryQueryOptions = (domain?: NeedsYouDomain) =>
   });
 
 /**
- * Whether `item` can take `action` as part of a group answer. The server
- * refuses a question with parts in a group, whatever the answer.
+ * Whether `item` can take `action` as part of a group answer. Repair questions
+ * stay per card, whatever the answer.
  */
 export const clusterBulkable = (
   item: NeedsYouQuestionWire,
   action: NeedsYouActionWire,
 ) =>
-  questionParts(item).length === 0 &&
+  !item.actions.some((candidate) => candidate.kind === "repair_choice") &&
   isNeedsYouBulkAnswer(item.kind, action.kind);
 
 /**
@@ -64,19 +61,16 @@ export function useNeedsYouDecision() {
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const markAnswered = (id: string) =>
     setAnswered((previous) => new Set(previous).add(id));
-  /** One answer, or one for each part it covers of a question with parts. */
   const apply = (
     item: NeedsYouQuestionWire,
     action: Pick<NeedsYouActionWire, "id">,
-    actionIds?: string[],
   ) => {
     setPendingKey(item.id);
     decide.mutate(
-      { questionId: item.id, actionId: action.id, actionIds },
+      { questionId: item.id, actionId: action.id },
       {
         onSuccess: (result) => {
-          // A question with parts closes once the next read drops it.
-          if (!questionParts(item).length) markAnswered(item.id);
+          markAnswered(item.id);
           if (result.notice) toast.success(result.notice);
         },
         onError: (error) => {
