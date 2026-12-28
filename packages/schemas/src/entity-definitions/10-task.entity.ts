@@ -148,98 +148,78 @@ const { definition, readSchemas } = defineEntityModel({
         "Break a project down into steps, or jot down a one-off to get to later.",
       actionLabel: "New Task",
     },
+    sameOutput: [["field:blockedByIds", "relation:blocked-by"]],
+    leftOut: [
+      {
+        output: "report:task.briefing",
+        surfaces: ["page", "inspector", "native"],
+        reason: "Collection report for Home; not scoped to a single task.",
+      },
+      {
+        output: "timeline",
+        surfaces: ["page", "inspector", "native"],
+        reason:
+          "Task detail uses Schedule dates and the Activity tab; timeline backs the Tasks list view.",
+      },
+    ],
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          { title: "Due", show: "field:due" },
+          { title: "Subtasks", show: "relation:subtasks", jump: "subtasks" },
+        ],
+      },
+      {
+        kind: "relation",
+        id: "subtasks",
+        title: "Subtasks",
+        relation: "subtasks",
+        weight: "answer",
+        filter: { descriptor: "parentTaskId" },
+      },
+      {
+        kind: "relation",
+        id: "plantings",
+        title: "Plantings",
+        relation: "plantings",
+        filter: { descriptor: "taskId" },
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: [
+          "assigneeId",
+          "projectId",
+          "subjectProductId",
+          "parentTaskId",
+          "trade",
+          "completedOn",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "dependencies",
+        title: "Dependencies",
+        fields: ["blockedByIds", "blockingIds"],
+      },
+    ],
     detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "due",
-          title: "Due",
-          fields: ["due"],
-        },
-        {
-          kind: "records",
-          // Web already links these four references in Key facts. Keep the native glance.
-          id: "project",
-          title: "Project",
-          viewKey: "relation:project",
-          surfaces: ["native"],
-        },
-        {
-          kind: "records",
-          id: "assignee",
-          title: "Assignee",
-          viewKey: "relation:assignee",
-          surfaces: ["native"],
-        },
-        {
-          kind: "records",
-          id: "blocked-by",
-          title: "Blocked by",
-          viewKey: "relation:blocked-by",
-          surfaces: ["native"],
-        },
-        {
-          kind: "records",
-          id: "subject-product",
-          title: "Subject Product",
-          viewKey: "relation:subject",
-          surfaces: ["native"],
-        },
-        {
-          kind: "records",
-          id: "subtasks",
-          title: "Subtasks",
-          viewKey: "relation:subtasks",
-        },
-      ],
-
       activityRelations: [
         { relation: "subtasks", dateField: "dueDate" },
         { relation: "blocked-by", dateField: "dueDate" },
         { relation: "images", dateField: "capturedAt" },
         { relation: "plantings", dateField: "sowedOn" },
       ],
-      relationFilterOverrides: {
-        subtasks: { descriptor: "parentTaskId" },
-      },
-      omitRelations: {
-        "blocked-by":
-          "The Dependencies section edits Blocked by and Blocking in place.",
-      },
       hero: {
         chip: "status",
         extraActions: ["complete", "bulkEdit", "delete"],
       },
       quickActions: ["complete"],
       quickFields: ["status", "assigneeId"],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "name",
-            "status",
-            "assigneeId",
-            "projectId",
-            "subjectProductId",
-            "parentTaskId",
-            "trade",
-          ],
-        },
-        {
-          kind: "fields",
-          id: "schedule",
-          title: "Schedule",
-          fields: ["due", "completedOn"],
-        },
-        {
-          kind: "fields",
-          id: "dependencies",
-          title: "Dependencies",
-          fields: ["blockedByIds", "blockingIds"],
-        },
-      ],
     },
     list: {
       // A project page's embedded task list: tasks whose effective project
