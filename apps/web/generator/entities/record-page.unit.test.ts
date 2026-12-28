@@ -641,18 +641,17 @@ describe("resolveRecordPage", () => {
 /** One real declaration, rewritten, through the whole compiler. */
 describe("a migrated declaration", () => {
   const migrated = async (sections: readonly object[]) => {
-    const {
-      sections: _sections,
-      summary: _summary,
-      ...detail
-    } = vendorAccount.presentation.detail;
     const { declarations } = await loadEntityDeclarationBundle();
     return compileEntityDeclarations(
       declarations.map((declaration) =>
         declaration.key === "vendorAccount"
           ? {
               ...vendorAccount,
-              presentation: { ...vendorAccount.presentation, detail, sections },
+              presentation: {
+                ...vendorAccount.presentation,
+                sections,
+                sameOutput: [],
+              },
             }
           : declaration,
       ),
