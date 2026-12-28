@@ -6,12 +6,11 @@ import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { Button } from "~/ui/primitives/button";
 
+import { RunCommands } from "./run-commands";
+
 export function MemberSessionPanel({ code }: { code: string }) {
   const runId = runShortcode.parse(code);
   const read = useQuery(run.memberSessionRead.queryOptions({ run: runId }));
-  const stop = useMutation(
-    run.command.mutationOptions({ onSettled: () => void read.refetch() }),
-  );
   const finish = useMutation(
     run.memberSessionComplete.mutationOptions({
       onSuccess: () => void read.refetch(),
@@ -36,20 +35,11 @@ export function MemberSessionPanel({ code }: { code: string }) {
         Copy session prompt
       </Button>
       {cancel && records.length ? (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={stop.isPending}
-          onClick={() =>
-            stop.mutate({
-              runId,
-              command: cancel.id,
-              revision: cancel.revision,
-            })
-          }
-        >
-          End session
-        </Button>
+        <RunCommands
+          runId={code}
+          commands={[{ ...cancel, label: "End session" }]}
+          onExecuted={() => void read.refetch()}
+        />
       ) : null}
       {read.data ? (
         <ul className="basis-full text-xs text-muted-foreground">
@@ -82,11 +72,6 @@ export function MemberSessionPanel({ code }: { code: string }) {
           Reading assignments…
         </span>
       )}
-      {stop.error ? (
-        <span role="alert" className="text-xs text-destructive">
-          {stop.error.message}
-        </span>
-      ) : null}
       {finish.error ? (
         <span role="alert" className="text-xs text-destructive">
           {finish.error.message}

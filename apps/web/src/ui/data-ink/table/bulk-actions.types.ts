@@ -5,6 +5,11 @@ import type { CubbyRow as Row } from "./table-features";
 
 export interface BulkActionResult {
   success: boolean;
+  /**
+   * When present (for example on partial failure), only these acted row IDs
+   * are cleared from selection; unsuccessful rows remain selected.
+   */
+  succeededIds?: readonly string[];
 }
 
 /** Whether an action can run against the complete current selection. */
