@@ -23,11 +23,19 @@ struct SubjectMatteTests {
         vision: (CGPoint) -> Float, item: (CGPoint) -> Float, surroundings: (CGPoint) -> Float,
         green: (CGPoint) -> UInt8 = { Self.item.contains($0) ? 0 : 200 }
     ) -> SubjectMatte.Result {
+        refine(vision: vision, item: item, surroundings: surroundings) { point -> [UInt8] in
+            [200 - green(point), green(point), 0]
+        }
+    }
+
+    private static func refine(
+        vision: (CGPoint) -> Float, item: (CGPoint) -> Float, surroundings: (CGPoint) -> Float,
+        color: (CGPoint) -> [UInt8]
+    ) -> SubjectMatte.Result {
         var pixels: [UInt8] = []
         for y in 0..<side {
             for x in 0..<side {
-                let value = green(CGPoint(x: x, y: y))
-                pixels += [200 - value, value, 0, 255]
+                pixels += color(CGPoint(x: x, y: y)) + [255]
             }
         }
         return SubjectMatte.refine(
@@ -56,10 +64,24 @@ struct SubjectMatteTests {
         let result = Self.refine(
             vision: { Self.item.contains($0) ? 1 : 0 },
             item: { Self.item.contains($0) && !hole.contains($0) ? 1 : 0 },
-            surroundings: { !Self.item.contains($0) || hole.contains($0) ? 1 : 0 })
+            surroundings: { !Self.item.contains($0) || hole.contains($0) ? 1 : 0 },
+            green: { Self.item.contains($0) && !hole.contains($0) ? 0 : 200 })
         #expect(result.refined)
         #expect(Self.alpha(result, 200, 200) == 0)
         #expect(Self.alpha(result, 130, 200) == 255)
+    }
+
+    /// Vision leaves a hole over the middle of a shoe that the item's segmentation claims. The
+    /// same claim on something lying apart from the shoe does not bring it in.
+    @Test func fillsAPanelVisionMissedOnlyInsideTheItem() {
+        let panel = CGRect(x: 150, y: 150, width: 100, height: 100)
+        let neighbor = CGRect(x: 20, y: 150, width: 40, height: 100)
+        let result = Self.refine(
+            vision: { Self.item.contains($0) && !panel.contains($0) ? 1 : 0 },
+            item: { Self.item.contains($0) || neighbor.contains($0) ? 1 : 0 },
+            surroundings: { Self.item.contains($0) || neighbor.contains($0) ? 0 : 1 })
+        #expect(Self.alpha(result, 200, 200) == 255)
+        #expect(Self.alpha(result, 40, 200) == 0)
     }
 
     /// A pale garment on a pale table: neither segmentation is sure of part of it.
@@ -77,7 +99,8 @@ struct SubjectMatteTests {
 
     @Test func keepsVisionsMaskWhenTheSurfaceClaimsNearlyEverything() {
         let result = Self.refine(
-            vision: { Self.item.contains($0) ? 1 : 0 }, item: { _ in 0 }, surroundings: { _ in 1 })
+            vision: { Self.item.contains($0) ? 1 : 0 }, item: { _ in 0 }, surroundings: { _ in 1 },
+            green: { _ in 100 })
         #expect(!result.refined)
         #expect(result.removedShare > SubjectMatte.maximumRemovedShare)
         #expect(Self.alpha(result, 200, 200) == 255)
@@ -104,14 +127,67 @@ struct SubjectMatteTests {
         #expect(result.pixels[edge + 1] < 10)
     }
 
-    /// Something small that the surface claims without conviction is a cord, not table.
-    @Test(arguments: [(claim: Float(0.6), kept: true), (1, false)])
-    func keepsASmallPatchTheSurfaceDoubts(claim: Float, kept: Bool) {
-        let loop = CGRect(x: 300, y: 200, width: 12, height: 12)
+    private static let table: [UInt8] = [150, 130, 100]
+    private static let shadedTable: [UInt8] = [75, 65, 50]
+    private static let fabric: [UInt8] = [140, 20, 20]
+
+    /// Only Vision vouches for the patch, and the surface half claims it. Beside the item that is
+    /// what is left of a shadow. Inside the item it is a label or a sheer panel.
+    @Test(arguments: [(x: 300, kept: false), (180, true)])
+    func dropsAFaintPatchOnlyBesideTheItem(x: Int, kept: Bool) {
+        let patch = CGRect(x: x, y: 150, width: 40, height: 100)
         let result = Self.refine(
-            vision: { Self.item.contains($0) || loop.contains($0) ? 1 : 0 },
+            vision: { Self.item.contains($0) || patch.contains($0) ? 1 : 0 },
+            item: { patch.contains($0) ? 0.1 : Self.item.contains($0) ? 1 : 0 },
+            surroundings: { patch.contains($0) ? 0.3 : Self.item.contains($0) ? 0 : 1 },
+            color: {
+                patch.contains($0)
+                    ? Self.shadedTable : Self.item.contains($0) ? Self.fabric : Self.table
+            })
+        #expect(kept ? Self.alpha(result, x + 20, 200) > 180 : Self.alpha(result, x + 20, 200) == 0)
+        #expect(Self.alpha(result, 120, 120) == 255)
+    }
+
+    enum Patch: CaseIterable {
+        case shadow, brim, hangerLoop
+    }
+
+    /// The segmentations mistake the patch for table. Its color tells whether it can be.
+    @Test(arguments: Patch.allCases)
+    func givesBackAPatchThatCannotBeShadow(patch: Patch) {
+        let area = CGRect(x: 300, y: 150, width: 50, height: 100)
+        let loop = CGRect(x: 320, y: 150, width: 5, height: 100)
+        let result = Self.refine(
+            vision: { Self.item.contains($0) || area.contains($0) ? 1 : 0 },
             item: { Self.item.contains($0) ? 1 : 0 },
-            surroundings: { loop.contains($0) ? claim : Self.item.contains($0) ? 0 : 1 })
-        #expect(Self.alpha(result, 306, 206) == (kept ? 255 : 0))
+            surroundings: { area.contains($0) ? 0.5 : Self.item.contains($0) ? 0 : 1 },
+            color: {
+                if Self.item.contains($0) { return Self.fabric }
+                guard area.contains($0) else { return Self.table }
+                return switch patch {
+                case .shadow: Self.shadedTable
+                case .brim: [20, 30, 90]
+                case .hangerLoop: loop.contains($0) ? [240, 240, 240] : Self.shadedTable
+                }
+            })
+        #expect(Self.alpha(result, 322, 200) == (patch == .shadow ? 0 : 255))
+    }
+
+    /// Threads and table grain can draw the same undecided claims. Only threads show in the photo.
+    @Test(arguments: [true, false])
+    func keepsUndecidedThreadsButNotGrain(visible: Bool) {
+        let fringe = CGRect(x: 300, y: 100, width: 40, height: 200)
+        let isThread: (CGPoint) -> Bool = { fringe.contains($0) && Int($0.y) % 8 < 2 }
+        let result = Self.refine(
+            vision: { Self.item.contains($0) || fringe.contains($0) ? 1 : 0 },
+            item: { Self.item.contains($0) ? 1 : isThread($0) ? 0.35 : 0 },
+            surroundings: { fringe.contains($0) ? 0.5 : Self.item.contains($0) ? 0 : 1 },
+            color: {
+                Self.item.contains($0)
+                    ? Self.fabric : visible && isThread($0) ? [30, 26, 20] : Self.table
+            })
+        #expect(
+            visible ? Self.alpha(result, 320, 200) > 180 : Self.alpha(result, 320, 200) < 40)
+        #expect(Self.alpha(result, 320, 204) < 40)
     }
 }

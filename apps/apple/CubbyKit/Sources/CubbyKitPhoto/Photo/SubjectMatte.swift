@@ -177,6 +177,9 @@ struct MattePlane: Sendable {
 /// through openings, which is what Vision's mask gets wrong, and leaves out everything lying on
 /// it, including things that are not the item. So a pixel is removed only when the surface
 /// claims it more strongly than the item does, and Vision's mask settles whatever neither claims.
+///
+/// Three passes then settle what the claims leave open: scraps of shadow that only Vision vouches
+/// for go, removed patches that cannot be shadow come back, and undecided edges follow the photo.
 enum SubjectMatte {
     struct Result: Sendable {
         /// Straight-alpha RGBA, with background color removed from the edge.
@@ -207,16 +210,27 @@ enum SubjectMatte {
         maskCell: Double
     ) -> Result {
         let reach = max(2, Int((maskCell * 2.5).rounded(.up)))
-        let nearSubject = vision.boxMaximum(radius: reach)
-        var alpha = MattePlane(width: vision.width, height: vision.height)
-        for i in alpha.values.indices {
+        var nearSubject = vision.boxMaximum(radius: reach)
+        fillHoles(&nearSubject, item: item)
+        // The item's share of each pixel, 0...1.
+        var share = MattePlane(width: vision.width, height: vision.height)
+        for i in share.values.indices {
             let prior = visionWeight * vision.values[i]
             let claimed = max(0, item.values[i]) + prior
-            let share = claimed / (claimed + max(0, surroundings.values[i]) + visionWeight - prior)
-            let value = min(smoothstep(0.3, 0.5, share), min(1, nearSubject.values[i] * 2))
-            alpha.values[i] = value
+            share.values[i] =
+                claimed / (claimed + max(0, surroundings.values[i]) + visionWeight - prior)
+                * min(1, nearSubject.values[i] * 4)
         }
-        keepDoubtfulPatches(&alpha, vision: vision, surroundings: surroundings)
+        dropUnvouchedShadow(
+            &share, pixels: pixels, vision: vision, item: item, surroundings: surroundings)
+        restoreOtherMaterial(
+            &share, pixels: pixels, vision: vision, item: item, surroundings: surroundings)
+        settleUndecided(&share, pixels: pixels)
+        var alpha = share
+        for i in alpha.values.indices {
+            alpha.values[i] = min(
+                smoothstep(0.3, 0.5, share.values[i]), min(1, nearSubject.values[i] * 2))
+        }
 
         var remaining = 0.0
         var total = 0.0
@@ -232,29 +246,217 @@ enum SubjectMatte {
             removedShare: removedShare, refined: refined, bounds: matte.bounds(above: 0.02))
     }
 
-    /// A hanger loop or cord too fine for the segmentations leaves a small removed patch that
-    /// the surface claims without conviction. Vision saw something there, so its mask stands.
-    private static func keepDoubtfulPatches(
-        _ alpha: inout MattePlane, vision: MattePlane, surroundings: MattePlane
+    /// Vision sometimes leaves out a panel in the middle of the item, such as the footbed of a
+    /// shoe. One that the item's segmentation claims right up to the subject on every side counts
+    /// as subject. Things lying apart from the subject still do not.
+    private static func fillHoles(_ nearSubject: inout MattePlane, item: MattePlane) {
+        let width = item.width
+        var claimed = item
+        for i in item.values.indices where nearSubject.values[i] >= 0.5 { claimed.values[i] = 0 }
+        let outside = nearSubject
+        forEachRegion(in: claimed, above: 0.5) { region in
+            var open = 0
+            for pixel in region {
+                let i = Int(pixel)
+                let (y, x) = i.quotientAndRemainder(dividingBy: width)
+                guard x > 0, x + 1 < width, y > 0, y + 1 < item.height else { return }
+                let reachesPast = [i - 1, i + 1, i - width, i + width].contains {
+                    claimed.values[$0] <= 0.5 && outside.values[$0] < 0.5
+                }
+                if reachesPast { open += 1 }
+            }
+            // Specks the segmentation misses inside the panel are not a way out.
+            guard open * 20 < region.count else { return }
+            for i in region { nearSubject.values[Int(i)] = 1 }
+        }
+    }
+
+    /// Removes patches that only Vision vouches for, where the surface makes some claim and lies
+    /// right alongside: what is left of a shadow whose clearer part is already gone. A label or a
+    /// sheer panel that the segmentations miss is enclosed by the item instead, and stays.
+    private static func dropUnvouchedShadow(
+        _ share: inout MattePlane, pixels: [UInt8], vision: MattePlane, item: MattePlane,
+        surroundings: MattePlane
     ) {
-        var removed = vision
-        for i in removed.values.indices {
-            removed.values[i] = vision.values[i] > 0.5 && alpha.values[i] < 0.5 ? 1 : 0
+        let width = share.width
+        var unvouched = share
+        var surface = share
+        for i in share.values.indices {
+            unvouched.values[i] = share.values[i] > 0.3 && item.values[i] < 0.25 ? 1 : 0
+            surface.values[i] = share.values[i] < 0.3 ? 1 : 0
         }
-        // Opening drops the rim where Vision's outline is merely looser.
-        let limit = alpha.values.count / 3500
-        var doubtful = MattePlane(width: alpha.width, height: alpha.height)
-        forEachRegion(in: removed.boxMinimum(radius: 3), above: 0.5) { region in
-            guard region.count < limit else { return }
+        // Opening drops the thin transition along every edge.
+        let patches = unvouched.boxMinimum(radius: 2).boxMaximum(radius: 2)
+        let nearSurface = surface.boxMaximum(radius: 3)
+        let nearItem = item.boxMaximum(radius: 3)
+        var dropped = MattePlane(width: width, height: share.height)
+        forEachRegion(in: patches, above: 0.5) { region in
             var claim: Float = 0
-            for i in region { claim += surroundings.values[Int(i)] }
-            guard claim < Float(region.count) * 0.75 else { return }
-            for i in region { doubtful.values[Int(i)] = 1 }
+            var outline = 0
+            var exposed = 0
+            for pixel in region {
+                let i = Int(pixel)
+                claim += surroundings.values[i]
+                let x = i % width
+                let inside =
+                    x > 0 && x + 1 < width && i >= width && i + width < patches.values.count
+                    && patches.values[i - 1] > 0.5 && patches.values[i + 1] > 0.5
+                    && patches.values[i - width] > 0.5 && patches.values[i + width] > 0.5
+                if !inside {
+                    outline += 1
+                    if nearSurface.values[i] > 0.5 { exposed += 1 }
+                }
+            }
+            guard claim > Float(region.count) * 0.22, exposed * 5 > outline * 2 else { return }
+            if let lit = surfaceColor(
+                around: region, pixels: pixels, vision: vision, surroundings: surroundings),
+                outshines(
+                    region, lit.brightest, pixels: pixels, nearItem: nearItem,
+                    surroundings: surroundings)
+            {
+                return
+            }
+            for i in region { dropped.values[Int(i)] = 1 }
         }
-        let restored = doubtful.boxMaximum(radius: 5)
-        for i in alpha.values.indices where restored.values[i] > 0 {
-            alpha.values[i] = max(alpha.values[i], vision.values[i])
+        let reach = dropped.boxMaximum(radius: 3)
+        for i in share.values.indices where reach.values[i] > 0 && item.values[i] < 0.3 {
+            share.values[i] = 0
         }
+    }
+
+    /// Gives back removed patches that cannot be the surface in shadow. A shadow darkens the
+    /// surface but keeps its hue, so a patch that is clearly of another hue is another material,
+    /// such as the shaded underside of a brim, and one that holds something brighter than the
+    /// surface holds part of the item, such as a hanger loop.
+    private static func restoreOtherMaterial(
+        _ share: inout MattePlane, pixels: [UInt8], vision: MattePlane, item: MattePlane,
+        surroundings: MattePlane
+    ) {
+        var removed = share
+        for i in share.values.indices {
+            removed.values[i] = share.values[i] < 0.42 && vision.values[i] > 0.8 ? 1 : 0
+        }
+        let patches = removed.boxMinimum(radius: 2).boxMaximum(radius: 2)
+        let nearItem = item.boxMaximum(radius: 3)
+        var restored = MattePlane(width: share.width, height: share.height)
+        forEachRegion(in: patches, above: 0.5) { region in
+            guard region.count > share.values.count / 8000,
+                let surface = surfaceColor(
+                    around: region, pixels: pixels, vision: vision, surroundings: surroundings)
+            else { return }
+            let patch =
+                region.reduce(into: SIMD3<Float>.zero) { $0 += linearColor(pixels, Int($1)) }
+                / Float(region.count)
+            let tint = (patch / patch.sum()) / (surface.mean / surface.mean.sum())
+            // Hue means nothing in near-black.
+            let otherHue =
+                patch.sum() > surface.mean.sum() * 0.1 && (tint.max() > 2.5 || tint.min() < 0.4)
+            guard
+                otherHue
+                    || outshines(
+                        region, surface.brightest, pixels: pixels, nearItem: nearItem,
+                        surroundings: surroundings)
+            else { return }
+            for i in region { restored.values[Int(i)] = 1 }
+        }
+        let reach = restored.boxMaximum(radius: 6)
+        for i in share.values.indices where reach.values[i] > 0 {
+            share.values[i] = max(share.values[i], vision.values[i])
+        }
+    }
+
+    /// The mean color of the bare surface near a region, and the most light it returns there.
+    private static func surfaceColor(
+        around region: [Int32], pixels: [UInt8], vision: MattePlane, surroundings: MattePlane
+    ) -> (mean: SIMD3<Float>, brightest: Float)? {
+        let width = vision.width
+        let height = vision.height
+        var (minX, maxX, minY, maxY) = (width, 0, height, 0)
+        for pixel in region {
+            let (y, x) = Int(pixel).quotientAndRemainder(dividingBy: width)
+            (minX, maxX) = (min(minX, x), max(maxX, x))
+            (minY, maxY) = (min(minY, y), max(maxY, y))
+        }
+        // Wide enough to see past the shadow to the lit surface.
+        let margin = 160
+        var total = SIMD3<Float>.zero
+        var squares: Float = 0
+        var count: Float = 0
+        for y in max(0, minY - margin)...min(height - 1, maxY + margin) {
+            for x in max(0, minX - margin)...min(width - 1, maxX + margin) {
+                let i = y * width + x
+                guard surroundings.values[i] > 0.8, vision.values[i] < 0.05 else { continue }
+                let color = linearColor(pixels, i)
+                total += color
+                squares += color.sum() * color.sum()
+                count += 1
+            }
+        }
+        guard count > 200 else { return nil }
+        let mean = total / count
+        let deviation = max(0, squares / count - mean.sum() * mean.sum()).squareRoot()
+        return (mean, mean.sum() + max(mean.sum() * 0.1, deviation * 2))
+    }
+
+    /// Whether a region holds something brighter than the surface ever is, which no shadow can.
+    /// The glow of the item's own edge and bare surface showing through do not count.
+    private static func outshines(
+        _ region: [Int32], _ brightest: Float, pixels: [UInt8], nearItem: MattePlane,
+        surroundings: MattePlane
+    ) -> Bool {
+        let brighter = region.count { pixel in
+            let i = Int(pixel)
+            return nearItem.values[i] < 0.5 && surroundings.values[i] < 0.7
+                && linearColor(pixels, i).sum() > brightest
+        }
+        return brighter * 28 > region.count
+    }
+
+    /// Where the item and the surface claim a pixel about equally, the claims flicker with the
+    /// grain of the table and leave hairs along the edge. There the decision follows the photo's
+    /// own edges instead (a guided filter), which averages grain away but keeps a thread that
+    /// stands out from the table. Pixels either side is sure of keep their value.
+    private static func settleUndecided(_ share: inout MattePlane, pixels: [UInt8]) {
+        let radius = 4
+        let noise: Float = 0.003
+        var guide = share
+        for i in guide.values.indices {
+            guide.values[i] =
+                (Float(pixels[i * 4]) * 0.3 + Float(pixels[i * 4 + 1]) * 0.59
+                    + Float(pixels[i * 4 + 2]) * 0.11) / 255
+        }
+        var products = guide
+        var squares = guide
+        for i in guide.values.indices {
+            products.values[i] = guide.values[i] * share.values[i]
+            squares.values[i] = guide.values[i] * guide.values[i]
+        }
+        let guideMean = guide.boxMean(radius: radius)
+        let shareMean = share.boxMean(radius: radius)
+        products = products.boxMean(radius: radius)
+        squares = squares.boxMean(radius: radius)
+        var slope = guide
+        var offset = guide
+        for i in guide.values.indices {
+            let variance = squares.values[i] - guideMean.values[i] * guideMean.values[i]
+            let covariance = products.values[i] - guideMean.values[i] * shareMean.values[i]
+            slope.values[i] = covariance / (max(0, variance) + noise)
+            offset.values[i] = shareMean.values[i] - slope.values[i] * guideMean.values[i]
+        }
+        slope = slope.boxMean(radius: radius)
+        offset = offset.boxMean(radius: radius)
+        for i in share.values.indices {
+            let own = share.values[i]
+            let settled = max(0, min(1, slope.values[i] * guide.values[i] + offset.values[i]))
+            let certainty = max(smoothstep(0.5, 0.65, own), 1 - smoothstep(0.1, 0.25, own))
+            share.values[i] = own * certainty + settled * (1 - certainty)
+        }
+    }
+
+    private static func linearColor(_ pixels: [UInt8], _ i: Int) -> SIMD3<Float> {
+        let color =
+            SIMD3(Float(pixels[i * 4]), Float(pixels[i * 4 + 1]), Float(pixels[i * 4 + 2])) / 255
+        return color * color
     }
 
     /// Visits each 4-connected region of values above the threshold, as pixel indices.
