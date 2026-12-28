@@ -1,12 +1,11 @@
 import CubbyDesignSystem
 import CubbyKit
 
-/// One check as `fieldExplanation.explain` sends it. The generated name is a structural hash, so
-/// it is spelled only in this file.
-package typealias ExplainedQualityCheck = Schemae537eed3Item
+/// One check as `fieldExplanation.explain` sends it.
+package typealias ExplainedQualityCheck = FieldExplanationQualityCheck
 
 package extension ExplainedQualityCheck {
-    typealias Receipt = Schemae537eed3ItemException
+    typealias Receipt = FieldExplanationQualityException
 
     /// A defect gate or diagnostic never enters the weighted score denominator.
     var counts: Bool { weight > 0 }
