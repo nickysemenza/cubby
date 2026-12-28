@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+
 import type {
   OutputKey,
   PageSurface,
@@ -180,6 +181,7 @@ describe("planDetailPage", () => {
           target: "vendor",
           cardinality: "one" as const,
           connectable: true,
+          counted: true,
           field: null,
         })),
         {
@@ -188,6 +190,7 @@ describe("planDetailPage", () => {
           target: "product",
           cardinality: "many",
           connectable: true,
+          counted: true,
           field: null,
         },
       ],
@@ -234,6 +237,7 @@ describe("planDetailPage", () => {
         id: "trace",
         title: "Trace",
         weight: "evidence",
+        selfReporting: false,
         draws: ["view:trace"],
       },
       productTable,
@@ -357,8 +361,9 @@ describe("planDetailPage golden vectors (shared with Swift)", () => {
         opening: vector.opening ?? undefined,
         reveal: vector.reveal ?? undefined,
       });
-      expect(
-        {
+      expect({
+        name: vector.name,
+        plan: {
           header: actual.header,
           main: actual.main.map(serialize),
           side: actual.side.map(serialize),
@@ -367,8 +372,7 @@ describe("planDetailPage golden vectors (shared with Swift)", () => {
           more: actual.more,
           linkTargets: actual.linkTargets,
         },
-        vector.name,
-      ).toEqual(vector.expected);
+      }).toEqual({ name: vector.name, plan: vector.expected });
     }
   });
 });

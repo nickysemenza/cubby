@@ -64,8 +64,10 @@ import { compileEntityTable } from "./table-storage.ts";
 import { compileListFields } from "./list-fields.ts";
 import { validateClassificationPolicies } from "./classification-policies.ts";
 import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
+import { isCountedRelation } from "@cubby/schemas/record-page";
 import { resolveRecordPage } from "./record-page.ts";
 import { linkOldFigures, oldDetailSections } from "./sections-shim.ts";
+import { inEntityGraph } from "./declaration-types.ts";
 import { isOperatorSlot, reportSlot } from "@cubby/schemas/entity-report-slots";
 import {
   type CompiledEntity,
@@ -3673,17 +3675,27 @@ const resolveRecordPages = (
       // SECTIONS-SHIM: pass `pageSections`.
       sections: pageFacts.strict ? pageSections : linkOldFigures(pageSections),
       actions: detail.hero.actions,
-      relations: entity.relations.map((relation) => ({
-        key: relation.key,
-        label: relation.label,
-        target: relation.target,
-        cardinality: relation.cardinality,
-        connectable: [
+      relations: entity.relations.map((relation) => {
+        const provenance = [
           relation.provenance,
           ...(relation.sources ?? []).map((source) => source.provenance),
-        ].some(({ kind }) => kind === "local-path" || kind === "query"),
-        field: referenceField(relation),
-      })),
+        ].map(({ kind }) => kind);
+        return {
+          key: relation.key,
+          label: relation.label,
+          target: relation.target,
+          cardinality: relation.cardinality,
+          connectable: provenance.some(
+            (kind) => kind === "local-path" || kind === "query",
+          ),
+          counted: isCountedRelation({
+            graph: inEntityGraph(entity),
+            filtered: relation.key in detail.relationFilterOverrides,
+            provenance,
+          }),
+          field: referenceField(relation),
+        };
+      }),
       indirectViews: indirectConnectionViews(entity.key),
       reports: reportSlot.options.filter(
         (slot) => slot.startsWith(`${entity.key}.`) && !isOperatorSlot(slot),
@@ -3694,6 +3706,7 @@ const resolveRecordPages = (
           : displaySources.length > 0
             ? "strip"
             : null,
+      timeline: entity.timeline !== null,
       checks: entity.dataQuality?.checks ?? [],
     });
     const resolved = {

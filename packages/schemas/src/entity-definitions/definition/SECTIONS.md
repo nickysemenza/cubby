@@ -10,9 +10,20 @@
 ## The rules
 
 1. **One owner.** On each surface, one section draws an output. The header is an owner too: title, emoji, chip, breadcrumb, date, state, kind, progress, `lines` and `aiSummary` are taken before any section.
-2. **Sharing a read is fine.** A custom section lists what it draws in `draws` and anything else it needs in `reads`.
-3. **A figure can be a digest.** It may repeat an output only if `jump` names the section that draws it.
+2. **Sharing a read is fine.** A custom section lists what it draws in `draws` and anything else it needs in `reads`. The page loads both.
+3. **A figure can be a digest.** It may repeat an output only if `jump` names the section that draws it, on every surface the figure is on.
 4. **You don't declare the rest.** Relations with no owner get a table where one can be derived. Details, Connected, Photos, Documents and Activity then show whatever is left. Declare a section only to name it, move it or give it a different body.
+5. **Nothing goes missing quietly.** Every report, relation and timeline needs an owner on page, inspector and native. A relation drawn as a link by its own field counts as owned. If a surface should do without one, say so in `leftOut`:
+
+   ```ts
+   leftOut: [
+     {
+       output: "report:launch.trace",
+       surfaces: ["inspector"],
+       reason: "Too long for a side panel",
+     },
+   ],
+   ```
 
 ## Section kinds
 
@@ -39,7 +50,24 @@ Output keys are `field:`, `relation:`, `records:`, `chart:`, `report:` and `view
 | `rows`      | 6 rows, or 10 lines for a custom section          | An `answer` section's own limit. Other weights cannot set it. A custom `answer` or workflow has no limit by default |
 | `whenEmpty` | none                                              | The action that keeps the section in place at zero: a section action id or `create:<entity>`                        |
 
+`whenEmpty: "create:<entity>"` works on a table that can add that entity and on a custom section. A custom section's slot supplies the form request as `create(record)`, and the page draws Add. Never draw your own: the page offers it in the heading, at zero and in More, and only to a member who may create one.
+
 Relation tables that can create a record or include descendants offer that from More when empty, so most need no `whenEmpty`. Fact groups with an editable field do the same with `edit`.
+
+### Closed sections and `selfReporting`
+
+A closed section stays unmounted and reads nothing until it is opened. The page still knows whether it is empty when it can read one of its outputs itself: a field, a report, a chart, `records:`, or a relation the record graph counts.
+
+When a closed `relation`, `report` or `custom` section draws only what its own component can read (a `view:`, a report that loads a page at a time, an uncounted relation), the generator asks you to choose:
+
+- `selfReporting: true`: the component calls `useReportSectionLoad`. It mounts and reads while closed, so the page can hide it when empty.
+- `selfReporting: false`: the section always shows, and reads nothing until it is opened.
+
+Open sections, tabs and workflows never need it.
+
+### Counts
+
+A figure needs an exact count. `relation:<key>` has one only when the record graph reaches that relation and its list has no filter of its own; the generator rejects the rest, and reports that load a page at a time. Show a count field instead. A count that has not loaded or cannot be known reads "—", never 0.
 
 `presentation.sameOutput` groups outputs that state one thing under two names. Drawing one owns them all.
 
@@ -122,7 +150,7 @@ sections: [
 ],
 ```
 
-`workflow: true` places the section in every state and keeps it mounted, so drafts and selection survive the record finishing. The planner passes it `opening: "live"` or `"finished"`, which decides what its component puts first. Fix that value when the page opens. Questions, review stage and other facts stay separate inputs to the component, read from the record.
+`workflow: true` places the section in every state and keeps it mounted, so drafts and selection survive the record finishing, folding and a change of tab. It needs the main column or `tab: "always"`: a side section's full view is a second place, so the generator rejects that. Its slot cannot have `applies` or `useVisible`. The planner passes it `opening: "live"` or `"finished"`, which decides what its component puts first. Fix that value when the page opens. Questions, review stage and other facts stay separate inputs to the component, read from the record.
 
 ## Drawing the plan
 
@@ -131,7 +159,7 @@ const plan = planDetailPage({ page, surface, loadOf, can, opening, reveal });
 ```
 
 - `loadOf(output)` says how far each read has got. `undefined` is pending. Map every `field:` key to the record read, or it stays pending.
-- Only `empty`, or `ready` with a count of 0, can hide a section. An error keeps its place and lists the reads to retry.
+- Only `empty`, or `ready` with a count of 0, can hide a section. An error keeps its place, its overflow and its full view, and lists the reads to retry.
 - `can(action)` answers for this member and this record.
 - `linkTargets` says where each section went. For `hidden`, plan again with `reveal` set to its id.
 
@@ -150,18 +178,23 @@ A migrated entity has an empty `detail.sections`, so switch its page to the plan
 
 Each starts with `<entity>.presentation.sections:`.
 
-| Error                                             | What to do                                                                                               |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `section "a" and section "b" both draw …`         | Delete one, move it to `reads`, or make the figure a digest with `jump`                                  |
-| `the page header and section "a" both draw …`     | Drop the field from the section                                                                          |
-| `… (same output as …)`                            | A `sameOutput` group already has an owner                                                                |
-| `no section draws report:…`                       | Give it an owner, group it with its twin in `sameOutput`, or delete the report                           |
-| `quality rule … has no placement`                 | Set the rule's `placement` to the field or section showing its evidence                                  |
-| `quality rule … points at …`                      | The field or section is gone. Point at its new owner; `images` and `documents` follow whoever draws them |
-| `figure "…" jumps to "…", which is not a section` | Use an existing id. A derived table's id is in the generated page                                        |
-| `… uses a generic section's id`                   | Rename it. `details`, `connected`, `photos`, `documents` and `activity` are taken                        |
-| `… has no field left`                             | Other sections own every stored editable field. Delete the section                                       |
-| `… names field …, which is not a readable field`  | Check the key against the model                                                                          |
+| Error                                                   | What to do                                                                                               |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `section "a" and section "b" both draw …`               | Delete one, move it to `reads`, or make the figure a digest with `jump`                                  |
+| `the page header and section "a" both draw …`           | Drop the field from the section                                                                          |
+| `… (same output as …)`                                  | A `sameOutput` group already has an owner                                                                |
+| `no section draws …` (or `… on the inspector`)          | Give it an owner, group it with its twin in `sameOutput`, list it in `leftOut`, or delete it             |
+| `leftOut names …`                                       | A section draws it there, or it never needed an owner. Delete the entry                                  |
+| `quality rule … has no placement`                       | Set the rule's `placement` to the field or section showing its evidence                                  |
+| `quality rule … points at …`                            | The field or section is gone. Point at its new owner; `images` and `documents` follow whoever draws them |
+| `figure "…" jumps to "…", which is not …`               | Use an id that exists on each of the figure's surfaces. A derived table's id is in the generated page    |
+| `figure "…" counts …, which has no exact count`         | See Counts                                                                                               |
+| `… starts folded and only its own component …`          | Set `selfReporting`                                                                                      |
+| `… keeps create:…`                                      | The table adds something else or nothing. Fix or drop `whenEmpty`                                        |
+| `… reads …, which only the section drawing it can load` | Read a `view:` of the component's own                                                                    |
+| `… uses a reserved section id`                          | Rename it. The generic sections' ids, `tabpanel`, `side-details` and anything starting `tab-` are taken  |
+| `… has no field left`                                   | Other sections own every stored editable field. Delete the section                                       |
+| `… names field …, which is not a readable field`        | Check the key against the model                                                                          |
 
 The resolver checks declared outputs only. If a custom component quietly repeats a number, review has to catch it.
 

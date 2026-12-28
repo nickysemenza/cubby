@@ -13,7 +13,7 @@ import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import {
   PAGE_LIMITS,
   PAGE_SURFACES,
-  RESERVED_SECTION_IDS,
+  isReservedSectionId,
   type FigureOutputKey,
   type OutputKey,
   type PageSurface,
@@ -85,9 +85,8 @@ export const sectionsFromOldDetail = (
     surfaces: surfacesOf(item),
   });
 
-  const reservedIds = new Set<string>(RESERVED_SECTION_IDS);
   const safeId = (id: string, fallback = `record-${id}`) =>
-    reservedIds.has(id) ? fallback : id;
+    isReservedSectionId(id) ? fallback : id;
 
   const figures: Extract<DeclaredSection, { kind: "figures" }>["figures"] = [];
   const rest: DeclaredSection[] = [];

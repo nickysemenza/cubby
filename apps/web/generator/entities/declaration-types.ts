@@ -388,6 +388,7 @@ export type CompiledPresentation = Omit<CompiledEntityPresentation, "page"> & {
   pageFacts: Pick<
     RecordPageFacts,
     | "sameOutput"
+    | "leftOut"
     | "headerDraws"
     | "detailFields"
     | "readableFields"
@@ -402,6 +403,11 @@ export const recordPageOf = (entity: CompiledEntity): ResolvedRecordPage => {
     throw new EntityDeclarationError(`${entity.key} has no resolved page.`);
   return page;
 };
+/** The record graph holds an entity with a table and shortcodes. */
+export const inEntityGraph = ({
+  descriptor,
+}: Pick<CompiledEntity, "descriptor">): boolean =>
+  descriptor.dbTable !== null && "shortcodePrefix" in descriptor;
 export type CompiledEntity = Readonly<{
   key: string;
   overrides: readonly Readonly<{ path: string; value: string }>[];

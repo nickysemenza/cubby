@@ -131,3 +131,46 @@ describe("sections schema figure restrictions", () => {
     expect(perSurface.success).toBe(true);
   });
 });
+
+describe("sections schema workflow and exclusions", () => {
+  const workflow = {
+    kind: "custom",
+    id: "work",
+    title: "Work",
+    workflow: true,
+    draws: ["view:work"],
+  };
+
+  it("rejects a workflow in the side column, where its full view is a second place", () => {
+    const parsed = schemas.sections.safeParse([
+      { ...workflow, weight: "reference" },
+    ]);
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.message).toMatch(/side column/u);
+  });
+
+  it.each([
+    { weight: "answer" },
+    { weight: "evidence" },
+    { weight: "reference", tab: "always" },
+  ])("accepts a workflow with one place: %o", (place) => {
+    expect(
+      schemas.sections.safeParse([{ ...workflow, ...place }]).success,
+    ).toBe(true);
+  });
+
+  it("wants a surface and a reason for every output left out", () => {
+    const entry = {
+      output: "report:run.changes",
+      surfaces: ["native"],
+      reason: "Read on the web",
+    };
+    expect(schemas.leftOut.safeParse([entry]).success).toBe(true);
+    expect(
+      schemas.leftOut.safeParse([{ ...entry, surfaces: [] }]).success,
+    ).toBe(false);
+    expect(schemas.leftOut.safeParse([{ ...entry, reason: "" }]).success).toBe(
+      false,
+    );
+  });
+});

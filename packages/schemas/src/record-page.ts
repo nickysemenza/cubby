@@ -1,4 +1,5 @@
 import type { CompiledRelationSectionPlan } from "./entity-definitions/relation-plan";
+import type { reportSlot } from "./entity-report-slots";
 
 /**
  * The resolved record page: what the generator emits for every entity after
@@ -81,18 +82,75 @@ export const RETAINED_SECTION_ALIASES = {
 /** The page header's id in `quality` and in ownership errors. */
 export const PAGE_HEADER = "header";
 
-/** Section ids reserved by page navigation, generic remainders, machinery or retained aliases. */
-export const RESERVED_SECTION_IDS = [
+/** DOM ids the page draws for itself, beside one `tab-<view>` per tab. */
+export const PAGE_DOM_IDS = {
+  tabPanel: "tabpanel",
+  sideDetails: "side-details",
+} as const;
+export const TAB_DOM_ID_PREFIX = "tab-";
+
+/** Section ids taken by page navigation, generic remainders, machinery, retained aliases or DOM ids. */
+const RESERVED_SECTION_IDS: ReadonlySet<string> = new Set([
   PAGE_HEADER,
   "overview",
   "all",
   "similar",
   ...GENERIC_SECTION_IDS,
   ...PAGE_MACHINERY_IDS,
-  ...(Object.keys(
-    RETAINED_SECTION_ALIASES,
-  ) as (keyof typeof RETAINED_SECTION_ALIASES)[]),
-] as const;
+  ...Object.keys(RETAINED_SECTION_ALIASES),
+  ...Object.values(PAGE_DOM_IDS),
+]);
+
+/** A section's id is also its DOM id, so it may not be one the page uses itself. */
+export const isReservedSectionId = (id: string): boolean =>
+  RESERVED_SECTION_IDS.has(id) || id.startsWith(TAB_DOM_ID_PREFIX);
+
+/**
+ * Reports that load a page at a time through their own section. The page never
+ * reads them itself, so it cannot put one in a figure or another section's
+ * `reads`.
+ */
+const PAGED_REPORTS: ReadonlySet<string> = new Set([
+  "run.changes",
+  "run.ai-usage",
+] satisfies (typeof reportSlot.options)[number][]);
+export const isPagedReport = (slot: string): boolean => PAGED_REPORTS.has(slot);
+
+/**
+ * Whether the record graph counts a relation exactly. The generator refuses a
+ * figure over any other relation, and the page reads the same set in one batch.
+ */
+export const isCountedRelation = ({
+  graph,
+  filtered,
+  provenance,
+}: {
+  /** The entity is in the record graph. */
+  graph: boolean;
+  /** Its list uses another filter, so the graph would count other records. */
+  filtered: boolean;
+  /** How each of the relation's sources is found. */
+  provenance: readonly string[];
+}): boolean =>
+  graph &&
+  !filtered &&
+  provenance.every((kind) => kind === "local-path" || kind === "query");
+
+/**
+ * Whether the page itself can load an output. Only the component that draws
+ * them knows the rest: its own `view:`, a paged report, an uncounted relation.
+ */
+export const isPageRead = (
+  output: OutputKey,
+  counted: (relation: string) => boolean,
+): boolean => {
+  if (output.startsWith("view:")) return false;
+  if (output.startsWith("report:"))
+    return !isPagedReport(output.slice("report:".length));
+  if (output.startsWith("relation:"))
+    return counted(output.slice("relation:".length));
+  return true;
+};
 
 /** Overview limits, baked into each resolved section so no client restates them. */
 export const PAGE_LIMITS = {
@@ -139,7 +197,10 @@ export type SectionBody =
   | { kind: "timeline"; mode: "events" | "lifecycles" }
   | {
       kind: "custom";
-      /** One long-lived owner of a workflow: always placed, never unmounted. */
+      /**
+       * One long-lived owner of a workflow: always placed, never unmounted.
+       * Never in the side column, whose full view is drawn elsewhere.
+       */
       workflow: boolean;
       explains: string | null;
     }
@@ -162,6 +223,11 @@ export interface ResolvedSection {
   surfaces: readonly PageSurface[];
   weight: SectionWeight;
   folded: boolean;
+  /**
+   * Its body says how far its read has got, so it stays mounted while folded
+   * or hidden. Any other closed section mounts, and reads, when opened.
+   */
+  selfReporting: boolean;
   /** Always its own tab, never on the overview. */
   tab: boolean;
   /** Rows, tiles or lines on the overview; null is unlimited. */

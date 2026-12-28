@@ -18,6 +18,7 @@ const relation = (
   target,
   cardinality: "many",
   connectable: true,
+  counted: true,
   field: null,
   ...over,
 });
@@ -58,6 +59,7 @@ const FIELDS = [
 const FACTS: Omit<RecordPageFacts, "sections"> = {
   entity: "productCategory",
   sameOutput: [],
+  leftOut: [],
   headerDraws: ["field:name"],
   actions: ["edit", "delete"],
   detailFields: FIELDS,
@@ -75,6 +77,7 @@ const FACTS: Omit<RecordPageFacts, "sections"> = {
   reports: [],
   storedUpdates: FIELDS.filter((key) => key !== "computedTotal"),
   photos: null,
+  timeline: false,
   checks: [],
   strict: true,
 };

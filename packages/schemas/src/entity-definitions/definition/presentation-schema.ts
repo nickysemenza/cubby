@@ -295,6 +295,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
      */
     sections: sectionSchemas.sections.optional(),
     sameOutput: sectionSchemas.sameOutput,
+    leftOut: sectionSchemas.leftOut,
     detail: z
       .strictObject({
         // SECTIONS-SHIM: `summary`, `variantOverride`, `defaultLens`,
@@ -903,7 +904,13 @@ type EntityTimelineLifecycle = NonNullable<EntityListTimeline["lifecycle"]>;
 
 export type CompiledEntityPresentation = Omit<
   EntityPresentation,
-  "detail" | "list" | "edit" | "recordGlyph" | "sections" | "sameOutput"
+  | "detail"
+  | "list"
+  | "edit"
+  | "recordGlyph"
+  | "sections"
+  | "sameOutput"
+  | "leftOut"
 > & {
   /** The resolved record page every client and server read consumes. */
   page: ResolvedRecordPage;
