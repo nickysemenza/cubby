@@ -290,7 +290,7 @@ mails takes on the household's own data.
 links no listing. In the household's own answers that was the most common reason to ask, and each
 answer was the choice Pi had sent. Cubby now links the one Product whose name agrees, or makes one
 from a full name the page prints by itself. A cut or general name is held and nobody is asked. A
-saved receipt's refusals no longer say that a member was asked when nobody was.
+saved receipt's refusals say that nobody was asked.
 [Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase-links.integration.test.ts)
 cover both, the names that are held, a link to another store and the same item weighed twice.
 
