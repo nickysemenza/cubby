@@ -2025,7 +2025,7 @@ describe("photo group proposals", () => {
           review: {
             observedName: "Synthetic observed shirt",
             unresolvedReason: "Choose the exact size",
-            stockIntent: "counted",
+            stockIntent: "evidence",
           },
           skip: [
             {
@@ -2055,7 +2055,7 @@ describe("photo group proposals", () => {
     expect(group?.review).toMatchObject({
       observedName: "Synthetic observed shirt",
       unresolvedReason: "Choose the exact size",
-      stockIntent: "counted",
+      stockIntent: "evidence",
     });
 
     await resolvePhotoGroupConcern(

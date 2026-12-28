@@ -11,7 +11,7 @@ For initial grouping, load
 review stop, and run identity used by the import-run agent, Codex, and Claude.
 
 Upload through the app or [from local files](references/local-files.md). Use the
-requested apply mode. `defaults` carries the capture intent (`receive`, `evidence`, or `historical`) and
+requested apply mode. `defaults` carries the capture intent (`receive` or `evidence`) and
 optional storage `locationId` for the run. A new belongings import defaults
 to `receive`; uploading never receives stock. Read these shared defaults before
 proposing groups, and preserve explicit per-item exceptions.
@@ -121,7 +121,7 @@ the server pre-binds it to `existing`, saves the draft in
 `review.productChanges` (refreshing or reverting to `create` as catalog
 Products change while the Run stays open); omit `provenMatch` and
 `observedIdentity` (server-owned). `review.stockIntent` is
-`evidence | counted | historical | receive`.
+`evidence | receive`.
 Choosing a catalog Product preserves the observed identity; unknown brand/model
 alone does not block a new item. Resolve concerns with `run.resolve_concern`
 `{ runId, groupKey, expectedRevision, reply? }`. Reject candidates with `run.reject_candidate`
@@ -138,10 +138,10 @@ Ownership has no `person` value. Start from the default location, then apply per
 do not ask per item or invent a holding location. Notes that say where items are stored
 ("stored in bedroom closet") mean the pictured items are owned and kept there:
 propose `receive` into that Location for each item, not `evidence`, unless the
-photos or member say it is counted, historical, or only a reference. Historical or [sold items](references/historical-sale.md) and stock
-already counted attach evidence without receiving anything; historical intent
+photos or member say it is already counted, historical, or only a reference. Historical or [sold items](references/historical-sale.md) and stock
+already counted use `evidence` to attach photos without receiving anything; `evidence`
 does not record a sale. If ownership is genuinely ambiguous, retain an explicit `unresolvedReason`.
-Use `counted` if these photos show the already-recorded item. Stock is added
+Use `evidence` if these photos show an already-recorded item. Stock is added
 only for a proposed new physical item. When the Product is already stocked, the member says whether this item is
 already counted, moved, or another copy. Add stock only when the member chooses “Another copy.” A move is staged for the whole existing entry and takes effect on
 approval. Never split it or receive the same copy again. Flag uncertain counts for review.

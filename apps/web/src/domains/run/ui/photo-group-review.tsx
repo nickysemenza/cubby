@@ -2624,9 +2624,9 @@ function ExistingStockBanner({
       <Row gap="xs" wrap>
         <Button
           size="sm"
-          variant={pickerValue === "counted" ? "default" : "outline"}
+          variant={pickerValue === "evidence" ? "default" : "outline"}
           disabled={busy}
-          onClick={() => onChoose("counted")}
+          onClick={() => onChoose("evidence")}
         >
           Already counted · attach photos
         </Button>
@@ -3176,11 +3176,7 @@ function InventoryFields({
     }
     moveDraft.close();
     setCopyChosen(false);
-    if (
-      choice === "evidence" ||
-      choice === "counted" ||
-      choice === "historical"
-    ) {
+    if (choice === "evidence") {
       void saveStock(() =>
         withReview(proposal, { stockIntent: choice }, { inventory: undefined }),
       );
@@ -3301,7 +3297,7 @@ function InventoryFields({
 
   const pickerOptions = hasExistingStock
     ? [
-        { value: "counted", label: "Already counted · no stock change" },
+        { value: "evidence", label: "Already counted · no stock change" },
         {
           value: "move",
           label: "Move whole stock to another location",
@@ -3312,18 +3308,11 @@ function InventoryFields({
           label: "Yes, add to inventory (another copy)",
           disabledReason: receiveBlockedReason,
         },
-        { value: "evidence", label: "Just a reference photo" },
-        {
-          value: "historical",
-          label: "Historical or sold · no stock change",
-        },
       ]
     : [
-        { value: "evidence", label: "Just a reference photo" },
-        { value: "counted", label: "Already counted · no stock change" },
         {
-          value: "historical",
-          label: "Historical or sold · no stock change",
+          value: "evidence",
+          label: "Just a reference photo · no stock change",
         },
         {
           value: "receive",
@@ -3356,8 +3345,6 @@ function InventoryFields({
           onValueChange={(intent) => {
             if (
               intent === "evidence" ||
-              intent === "counted" ||
-              intent === "historical" ||
               intent === "receive" ||
               intent === "move" ||
               intent === "another_copy"
@@ -3387,7 +3374,7 @@ function InventoryFields({
             }
           }}
           onStageMove={(locationId) => stageMoveToLocation(locationId)}
-          onCancel={() => chooseStockDecision("counted")}
+          onCancel={() => chooseStockDecision("evidence")}
         />
       ) : review.stockIntent === "receive" &&
         !receiveBlockedReason &&
@@ -3761,8 +3748,6 @@ function ProposalCard({
 
 const STOCK_OUTCOME = {
   evidence: "Reference photo only · no stock change",
-  counted: "Already counted · no stock change",
-  historical: "Historical or sold · no stock change",
   receive: "No stock received",
 } satisfies Record<PhotoGroupDecision["stockIntent"], string>;
 
@@ -3933,9 +3918,7 @@ function PhotoRunDestination({
               ? compact
                 ? "Receive into"
                 : "Owned items"
-              : defaults.stockIntent === "historical"
-                ? "Historical photos"
-                : "Reference photos"}
+              : "Reference photos"}
           </p>
           {ownerName ? (
             <Badge variant="secondary" size="sm">

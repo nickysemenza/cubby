@@ -1125,7 +1125,7 @@ export async function setPhotoRunDefaults(
     if (locationId) {
       const rows = await loadProposalRows(txDb, run.id);
       for (const row of rows) {
-        // An explicit reference/count/historical choice or destination is never overwritten.
+        // An explicit evidence-only choice or destination is never overwritten.
         if (
           row.state !== "proposed" ||
           row.images.length === 0 ||

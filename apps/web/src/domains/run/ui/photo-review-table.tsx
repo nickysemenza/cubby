@@ -238,13 +238,7 @@ function StockDestination({
   }
   if (stock) return "Location removed";
   const intent = proposal.review?.stockIntent;
-  return intent === "receive"
-    ? "Choose location"
-    : intent === "counted"
-      ? "Already counted"
-      : intent === "historical"
-        ? "Historical photos"
-        : "—";
+  return intent === "receive" ? "Choose location" : "—";
 }
 
 export function PhotoReviewTable({

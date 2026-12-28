@@ -876,8 +876,5 @@ function stockSummary(
     return destination
       ? `${destination.mode === "move" ? "Move" : "Add"} ${destination.quantity} to ${destination.locationName}`
       : "Add to inventory · choose a location";
-  if (stockIntent === "counted") return "Already counted · no stock change";
-  if (stockIntent === "historical")
-    return "Historical or sold · no stock change";
   return "Reference photo only · no stock change";
 }
