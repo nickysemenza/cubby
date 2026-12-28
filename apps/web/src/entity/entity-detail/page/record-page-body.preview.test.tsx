@@ -741,13 +741,10 @@ it("gives an uncounted relation a View all tab from its list count and switches 
     testShortcode("productCategory", `many-child-${index}`),
   );
   // Simulate an overridden relation that countedDetailRelations skips.
-  const metaKey = entityMetadataQueryOptions("productCategory").queryKey;
-  const originalMeta =
-    harness.queryClient.getQueryData<
-      import("~/entity/metadata").EntityMetadataBundle
-    >(metaKey);
+  const metaOptions = entityMetadataQueryOptions("productCategory");
+  const originalMeta = harness.queryClient.getQueryData(metaOptions.queryKey);
   if (originalMeta) {
-    harness.queryClient.setQueryData(metaKey, {
+    harness.queryClient.setQueryData(metaOptions.queryKey, {
       ...originalMeta,
       primary: {
         ...originalMeta.primary,
@@ -1055,13 +1052,10 @@ it("keeps fallback-only images visible and supports viewer order, keyboard and t
 
 it("keeps a tab-only workflow section mounted when leaving its tab so edits survive", async () => {
   // Mark Category's `spending-classification` section as tab-only + workflow: true for this test.
-  const metaKey = entityMetadataQueryOptions("productCategory").queryKey;
-  const originalMeta =
-    harness.queryClient.getQueryData<
-      import("~/entity/metadata").EntityMetadataBundle
-    >(metaKey);
+  const metaOptions = entityMetadataQueryOptions("productCategory");
+  const originalMeta = harness.queryClient.getQueryData(metaOptions.queryKey);
   if (originalMeta) {
-    harness.queryClient.setQueryData(metaKey, {
+    harness.queryClient.setQueryData(metaOptions.queryKey, {
       ...originalMeta,
       primary: {
         ...originalMeta.primary,

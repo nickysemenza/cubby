@@ -166,7 +166,11 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
       }),
     ])
     .superRefine((section, context) => {
-      if (section.rows !== undefined && section.weight !== "answer")
+      if (
+        "rows" in section &&
+        section.rows !== undefined &&
+        section.weight !== "answer"
+      )
         context.addIssue({
           code: "custom",
           path: ["rows"],
@@ -177,13 +181,14 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
   return {
     sections: z.array(sectionSchema).superRefine((sections, context) => {
       for (const surface of PAGE_SURFACES) {
-        const count = sections
-          .filter(
-            (section) =>
-              section.kind === "figures" &&
-              (section.surfaces ?? PAGE_SURFACES).includes(surface),
-          )
-          .reduce((sum, section) => sum + section.figures.length, 0);
+        const count = sections.reduce(
+          (sum, section) =>
+            "figures" in section &&
+            (section.surfaces ?? PAGE_SURFACES).includes(surface)
+              ? sum + section.figures.length
+              : sum,
+          0,
+        );
         if (count > PAGE_LIMITS.figures) {
           context.addIssue({
             code: "custom",

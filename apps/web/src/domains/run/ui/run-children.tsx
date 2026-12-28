@@ -140,7 +140,9 @@ export const RunChildrenSection: DetailSlotComponent<"run"> = ({
   );
 
   const pages = query.data?.pages ?? [];
-  const rawItems = pages.flatMap((page) => page.items);
+  const rawItems: unknown[] = pages.flatMap(
+    (page) => page.items as readonly unknown[],
+  );
   const items = rawItems
     .map((item) => childRunRow.safeParse(item))
     .flatMap((parsed) => (parsed.success ? [parsed.data] : []));

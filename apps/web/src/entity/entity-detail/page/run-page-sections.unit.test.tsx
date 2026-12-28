@@ -28,10 +28,9 @@ const makeChildRow = (index: number) => ({
       id: testShortcode("run", `child-${index}`),
       displayName: `Child run ${index + 1}`,
       status: "completed",
-      displayStatus: "completed",
-      outcomeLine: `Processed ${index + 1}`,
     },
   }),
+  outcomeLine: `Processed ${index + 1}`,
   actions: [],
 });
 

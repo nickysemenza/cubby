@@ -196,7 +196,7 @@ describe("resolveRecordPage refuses", () => {
             kind: "figures",
             id: "totals",
             title: "Totals",
-            weight: "content",
+            weight: "content" as never,
             figures: [{ title: "Total", show: "field:computedTotal" }],
           },
         ]),
