@@ -203,9 +203,12 @@ const productionOperations: EntityRelationTableOperations = {
 export function useRelationCreateDialog(
   plan: RelationSectionPlan,
   recordId: string,
-  startOpen = false,
+  startOpen: boolean | number = false,
 ) {
-  const [creating, setCreating] = useState(startOpen);
+  const [creating, setCreating] = useState(Boolean(startOpen));
+  useEffect(() => {
+    if (startOpen) setCreating(true);
+  }, [startOpen]);
   const dialog =
     plan.seed !== null ? (
       <EntityEditDialog

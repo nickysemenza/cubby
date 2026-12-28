@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/record-page";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, Suspense, useMemo, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 
 import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
@@ -78,8 +78,10 @@ export interface PageSectionProps<E extends GenericDetailEntity> {
   failure: { error: unknown; onRetry: () => void } | null;
   /** Reports self-loaded section state (custom sections, uncounted relations, paged reports). */
   reportLoad?: (load: SectionLoadReport) => void;
-  /** More's Add revealed this section: its create dialog opens with it. */
-  adding: boolean;
+  /** More's Add revealed this section: a monotonic trigger to open its create dialog. */
+  adding: number;
+  /** Monotonic trigger from More's Add to enable Include descendants on a relation section. */
+  descendantsTrigger?: number;
   onOpenAll: () => void;
 }
 
@@ -151,9 +153,21 @@ type RelationSectionBody = Extract<
 function RelationPageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E> & { body: RelationSectionBody },
 ) {
-  const { entity, record, section, body, operations, solo, adding } = props;
+  const {
+    entity,
+    record,
+    section,
+    body,
+    operations,
+    solo,
+    adding,
+    descendantsTrigger = 0,
+  } = props;
   const queryClient = useQueryClient();
   const [descendants, setDescendants] = useState(false);
+  useEffect(() => {
+    if (descendantsTrigger > 0) setDescendants(true);
+  }, [descendantsTrigger]);
   const { id, rows, count } = section;
   const plan = useMemo(() => {
     const declared = planRelationSection(queryClient, entity, {

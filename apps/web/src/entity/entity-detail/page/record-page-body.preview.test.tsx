@@ -806,6 +806,98 @@ it("gives an uncounted relation a View all tab from its list count and switches 
   });
 });
 
+it("links Category's missing spending category gap to its Spending section, not to itself in Gaps", async () => {
+  const sparse = sparseCategory();
+  open({
+    ...sparse,
+    fields: {
+      ...sparse.fields,
+      dataQuality: computed({
+        status: "needs_data",
+        score: 0,
+        passed: 0,
+        missing: 1,
+        exempt: 0,
+        facets: [],
+        gaps: [
+          {
+            check: "category_spending_category",
+            facet: "linkage",
+            kind: "missing",
+            targetType: "productCategory",
+            targetId: SPARSE,
+            message: "No spending category is mapped.",
+          },
+        ],
+        exceptions: [],
+        relatedGaps: [],
+        relatedExceptions: [],
+      }),
+    },
+  });
+
+  const spending = section("spending-classification");
+  const gapsBlock = document.querySelector("[data-side-gaps]");
+  expect(gapsBlock).not.toBeNull();
+
+  // The gap evidence row lives inside Spending, not on the Gaps list item.
+  const gapLink = within(gapsBlock as HTMLElement).getByRole("link", {
+    name: "Spending category",
+  });
+  const targetId = gapLink.getAttribute("href")?.replace(/^#/u, "");
+  expect(targetId).toBeTruthy();
+  const targetEl = targetId ? document.getElementById(targetId) : null;
+  expect(targetEl).not.toBeNull();
+  expect(spending.contains(targetEl)).toBe(true);
+  expect(gapsBlock!.contains(targetEl)).toBe(false);
+
+  await userEvent.click(gapLink);
+  await waitFor(() =>
+    expect(spending.contains(document.activeElement)).toBe(true),
+  );
+});
+
+it("gates More Add actions on member permission and executes edit/create actions", async () => {
+  const onEdit = vi.fn();
+  const sparse = sparseCategory();
+  // Read-only member (onEdit = null): no Add actions offered in More.
+  const first = render(
+    <div className="min-h-screen bg-canvas text-foreground">
+      <RecordPageBody
+        entity="productCategory"
+        record={sparse}
+        onEdit={null}
+        surface="page"
+      />
+    </div>,
+    { wrapper: harness.wrapper },
+  );
+  await waitFor(() => expect(visible("subcategories")).toBe(false));
+  await userEvent.click(screen.getByRole("button", { name: "More" }));
+  expect(screen.queryByRole("menuitem", { name: /^Add /iu })).toBeNull();
+  first.unmount();
+
+  // Editable member: choosing Add stock runs onEdit rather than only opening an empty section.
+  render(
+    <div className="min-h-screen bg-canvas text-foreground">
+      <RecordPageBody
+        entity="productCategory"
+        record={sparse}
+        onEdit={onEdit}
+        surface="page"
+      />
+    </div>,
+    { wrapper: harness.wrapper },
+  );
+  await waitFor(() => expect(visible("subcategories")).toBe(false));
+  await userEvent.click(screen.getByRole("button", { name: "More" }));
+  const addStock = await screen.findByRole("menuitem", {
+    name: /Add stock/iu,
+  });
+  await userEvent.click(addStock);
+  expect(onEdit).toHaveBeenCalledTimes(1);
+});
+
 /** Commands answer once the page is hydrated. */
 async function waitForReady(element: HTMLElement) {
   await waitFor(() => expect(element).toBeEnabled());
