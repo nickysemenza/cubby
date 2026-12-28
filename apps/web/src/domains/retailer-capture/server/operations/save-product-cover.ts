@@ -88,7 +88,10 @@ export async function saveProductCover(
         const now = await checkCover(tx, actor, dispatch, request);
         if (now.replay) return now.replay;
         if (now.item.name !== item.name)
-          refuse("failed", "The Product was renamed meanwhile. Try again.");
+          refuse(
+            "unavailable",
+            "The Product was renamed meanwhile. Try again.",
+          );
         const receipt = await attach(now.target, {
           runId: dispatch.runId,
           requestKey: request.requestKey,
@@ -105,6 +108,13 @@ export async function saveProductCover(
   } catch (error) {
     if (!(error instanceof RepairRefused)) throw error;
     return { status: "refused", reason: error.reason, detail: error.detail };
+  }
+}
+
+/** A staged photo that failed to bind or attach can be tried again. */
+export class UnusableCoverPhoto extends RepairRefused {
+  constructor(detail: string) {
+    super("source_unusable", detail);
   }
 }
 
@@ -147,7 +157,7 @@ export async function writeCover<T>(
     await browserEvidenceRef(commandId),
     sha256,
   );
-  if (!cover) return refuse("photo_unusable", "The photo is gone.");
+  if (!cover) throw new UnusableCoverPhoto("The photo is gone.");
   let committed = false;
   try {
     return await enterToWrite(db, enter, async (tx, dispatch) => {
@@ -162,7 +172,7 @@ export async function writeCover<T>(
           actor,
           productShortcode,
         );
-        if (!image) return refuse("photo_unusable", "The photo is gone.");
+        if (!image) throw new UnusableCoverPhoto("The photo is gone.");
         return recordRepairWrite(tx, actor, {
           ...identity,
           kind: "save_product_cover",
@@ -214,7 +224,7 @@ export async function refuseSecondCover(
     .select({ has: productHasDisplayableImageSql(sql.raw('"Product"."id"')) })
     .from(product)
     .where(eq(product.id, id));
-  if (cover?.has) refuse("has_cover", "This Product already has a cover.");
+  if (cover?.has) refuse("already_done", "This Product already has a cover.");
 }
 
 /** A photo that is not the Product's is a refusal. A lost browser or a stale
@@ -225,7 +235,7 @@ function unusable(error: unknown): never {
     (error.reason === "OPERATION_KIND_UNSUPPORTED" ||
       error.reason === "IMAGE_ATTACH_FAILED")
   )
-    refuse("photo_unusable", error.message);
+    refuse("source_unusable", error.message);
   throw error;
 }
 
@@ -286,14 +296,14 @@ async function checkCover(
   const its = lines.filter(({ productId }) => productId === item?.id);
   if (!item || !its.length)
     return refuse(
-      "not_on_purchase",
+      "wrong_target",
       "No item on this purchase is linked to this Product.",
     );
   await refuseSecondCover(tx, item, productShortcode);
 
   const { page, commandId } = await readRunPage(tx, scope, request.pageRef);
   if (!page.images.some((image) => image.stagedMediaKey === request.coverKey))
-    refuse("photo_unusable", "That page did not show this photo.");
+    refuse("source_unusable", "That page did not show this photo.");
   await proveListing(tx, scope, request, page.finalUrl, item.id, {
     its: its.map(({ name }) => name),
     others: lines
@@ -309,7 +319,7 @@ async function checkCover(
   ]);
   if (other)
     refuse(
-      "wrong_listing",
+      "wrong_store",
       `The listing, the item and ${item.name} do not all name the same ${other}.`,
     );
   return { ...scope, item, commandId, requestDigest };
@@ -332,7 +342,7 @@ async function proveListing(
   const url = verifiedPageUrl(pageUrl);
   if (!url)
     return refuse(
-      "wrong_listing",
+      "wrong_store",
       "This page's address cannot be saved as a listing.",
     );
   const held = await listingHeldBy(
@@ -344,14 +354,14 @@ async function proveListing(
   );
   if (held === "own") return;
   if (held === "other_product")
-    refuse("wrong_listing", "Another Product has this page as its listing.");
+    refuse("wrong_store", "Another Product has this page as its listing.");
   if (held === "other_listing")
-    refuse("wrong_listing", "This Product has another listing at this store.");
+    refuse("wrong_store", "This Product has another listing at this store.");
 
   const { orderId } = scope.target;
   if (!orderPageRef || !orderId)
     return refuse(
-      "wrong_listing",
+      "wrong_store",
       "No listing is saved for this Product. Give the order page that links it.",
     );
   const order = await readOrderPage(tx, scope, orderPageRef, orderId);
@@ -362,7 +372,7 @@ async function proveListing(
   );
   if (!links)
     refuse(
-      "wrong_listing",
+      "wrong_store",
       "The order page does not link this item to this listing alone.",
     );
 }

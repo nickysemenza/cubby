@@ -245,8 +245,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { expenseShortcode: tray!, choices: [newMug] },
         ];
         expect(reasons(await item.link(asked))).toEqual([
-          "needs_choice",
-          "needs_choice",
+          "needs_member",
+          "needs_member",
         ]);
         return { ...item, asked, listedMug, namesake, mug: mug!, tray: tray! };
       }
@@ -272,7 +272,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ).toMatchObject({
             lines: [
               {
-                reason: "needs_choice",
+                reason: "needs_member",
                 detail: expect.stringContaining(
                   "does not settle that it is Pine mug tall blue",
                 ),
@@ -305,7 +305,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           });
           await stocked(item.home, "Pine mug");
           const asked = [{ expenseShortcode: item.code, choices: [newMug] }];
-          expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+          expect(reasons(await item.link(asked))).toEqual(["needs_member"]);
           await over(item);
           const [question] = await questions(item.home);
           await answer(
@@ -325,7 +325,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const asked = [
           { expenseShortcode: item.code, choices: [{ existing }] },
         ];
-        expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+        expect(reasons(await item.link(asked))).toEqual(["needs_member"]);
         await over(item);
         const [question] = await questions(item.home);
         await answer(
@@ -687,8 +687,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
         const same = await repairRun(home, target, { page });
         expect(reasons(await same.link(asked))).toEqual([
-          "needs_choice",
-          "needs_choice",
+          "needs_member",
+          "needs_member",
         ]);
         expect(await stored()).toEqual(before);
         // The later Run still counts as one that asked.
@@ -747,7 +747,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ) => link([{ expenseShortcode: code, choices: [choice] }]);
           const stored = () => q().select().from(needsYouQuestion);
           expect(reasons(await ask(item, { create: { brand } }))).toEqual([
-            "needs_choice",
+            "needs_member",
           ]);
           const before = await stored();
           expect(before).toMatchObject([
@@ -756,7 +756,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           await over(item);
 
           const later = await repairRun(home, target, { page });
-          expect(reasons(await ask(later, kept))).toEqual(["needs_choice"]);
+          expect(reasons(await ask(later, kept))).toEqual(["needs_member"]);
           expect(await stored()).toEqual(before);
 
           const [question] = await questions(home);
@@ -934,7 +934,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
         expect(reasons(await again.link(asked.asked))).toEqual([
           "held",
-          "needs_choice",
+          "needs_member",
         ]);
         const titles = async ({ id }: { id: RunId }) =>
           (await readRunAsks(ctx.db, id)).map(({ title }) => title).sort();
@@ -953,7 +953,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               { expenseShortcode: linked.code, choices: [newMug] },
             ]),
           ),
-        ).toEqual(["needs_choice"]);
+        ).toEqual(["needs_member"]);
         // Nothing here ended by itself.
         expect(await settle(linked.run, "Page allowance used")).toMatchObject({
           status: "failed",
@@ -994,7 +994,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const existing = await stocked(home, name, { seen: LISTING });
         const asked = [{ expenseShortcode: code, choices: [{ existing }] }];
         expect(reasons(await link(asked))).toEqual([
-          links ? "applied" : "needs_choice",
+          links ? "applied" : "needs_member",
         ]);
         const [question] = await questions(home);
         expect(question?.reason).toBe(
@@ -1064,7 +1064,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ]);
         expect(reasons(await link(asked, "again"))).toEqual([
           "held",
-          "needs_choice",
+          "needs_member",
         ]);
         expect(await prompts()).toEqual([
           [trayQ!.id, "Which Product is \u201COak tray\u201D?"],
@@ -1817,7 +1817,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const [write] = await readRunRepairWrites(ctx.db, other.run.id);
         await undoWrite(home, target.id, write!.receiptRef);
         expect(await savePage({ requestKey: "again" })).toMatchObject({
-          reason: "already_saved",
+          reason: "already_done",
         });
         expect(await questions(home)).toEqual([]);
         expect(await readRunAsks(ctx.db, first.id)).toEqual([]);
@@ -1841,7 +1841,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           await untilBlocked(tx);
           return { result };
         });
-        expect(await saving.result).toMatchObject({ reason: "conflict" });
+        expect(await saving.result).toMatchObject({ reason: "wrong_target" });
         expect(await questions(home)).toEqual([]);
       });
 
@@ -1867,7 +1867,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const asked = [
           { expenseShortcode: first.code, choices: [{ existing: named }] },
         ];
-        expect(reasons(await first.link(asked))).toEqual(["needs_choice"]);
+        expect(reasons(await first.link(asked))).toEqual(["needs_member"]);
         const [question] = await questions(home);
         expect(question!.reason).toBe(
           "Pine mug, boxed looks like the same item, but its store page isn't saved yet.",
@@ -1936,7 +1936,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           const { home, known, buy } = await bought();
           const first = await buy("TEST-1002");
           expect(await link(first, { existing: known })).toMatchObject({
-            reason: "needs_choice",
+            reason: "needs_member",
           });
           const [question] = await questions(home);
           await over(first);
@@ -1958,7 +1958,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           );
           const third = await buy("TEST-1004");
           expect(await link(third, { existing: known })).toMatchObject({
-            reason: "needs_choice",
+            reason: "needs_member",
           });
         });
 
@@ -2109,7 +2109,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               .where(eq(expense.shortcode, other));
           const item = { ...next, code: code! };
           expect(await link(item, { existing: before.known })).toMatchObject({
-            reason: "needs_choice",
+            reason: "needs_member",
           });
         });
       });
@@ -2118,7 +2118,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { home, target, code, link, ...first } = await itemized();
         const existing = await stocked(home, "Pine mug");
         const asked = [{ expenseShortcode: code, choices: [{ existing }] }];
-        expect(reasons(await link(asked))).toEqual(["needs_choice"]);
+        expect(reasons(await link(asked))).toEqual(["needs_member"]);
         const shown = async () => [
           (await questions(home)).length,
           (await countOpenNeedsYouQuestions(ctx.db, home.party.id)).totalCount,
@@ -2157,7 +2157,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
         const save = (requestKey: string) => active.savePage({ requestKey });
         expect(await save("page")).toMatchObject({
-          reason: "needs_choice",
+          reason: "needs_member",
           detail: expect.stringContaining("Cubby has asked the member."),
         });
         const [question] = await questions(home);

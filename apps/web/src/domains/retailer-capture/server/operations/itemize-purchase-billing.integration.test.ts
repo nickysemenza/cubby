@@ -336,7 +336,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         productId: plan.id,
       });
       expect(await fill()).toEqual({ ...receipt, replayed: true });
-      expect(await fill("again")).toMatchObject({ reason: "not_one_charge" });
+      expect(await fill("again")).toMatchObject({ reason: "unclear_evidence" });
       expect(await readRunRepairWrites(ctx.db, active.id)).toMatchObject([
         { kind: "fill_from_billing", itemCount: 1, undone: false },
       ]);
@@ -430,18 +430,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const before = await stateOf();
       // A row that prints none of the charge asks nobody and can be corrected.
       expect(await fill("wrong", { row: 0 })).toMatchObject({
-        reason: "row_unclear",
+        reason: "unclear_evidence",
         detail: expect.stringContaining("Table 0, row 1 does."),
       });
       expect(reader).not.toHaveBeenCalled();
       expect(await fill("first")).toMatchObject({
-        reason: "row_unclear",
+        reason: "unclear_evidence",
         detail: expect.stringContaining("second reader"),
       });
       // The same request repeats its answer. Another row gets none.
-      expect(await fill("first")).toMatchObject({ reason: "row_unclear" });
+      expect(await fill("first")).toMatchObject({ reason: "unclear_evidence" });
       expect(await fill("second", { row: 2 })).toMatchObject({
-        reason: "row_unclear",
+        reason: "unclear_evidence",
         detail: expect.stringContaining("no other row"),
       });
       expect(reader).toHaveBeenCalledTimes(1);
@@ -456,7 +456,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       const before = await stateOf();
       reader.mockRejectedValueOnce(new Error("No budget"));
-      expect(await fill()).toMatchObject({ reason: "failed" });
+      expect(await fill()).toMatchObject({ reason: "unavailable" });
       expect(await stateOf()).toEqual(before);
       expect(await fill()).toMatchObject({ status: "applied" });
     });
@@ -472,7 +472,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         return rows.map(() => CELLS);
       });
       expect(await fill()).toMatchObject({
-        reason: "row_unclear",
+        reason: "unclear_evidence",
         detail: expect.stringContaining("Several purchases"),
       });
       expect((await lineOf(target.id)).lineBasis).toBe("allocation");
@@ -553,7 +553,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     >([
       [
         "another day",
-        "row_unclear",
+        "unclear_evidence",
         { page: history(billed({ 0: "May 1, 2026" })) },
       ],
       [
@@ -566,16 +566,16 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "wrong_store",
         { page: history(billed()), host: "other.example" },
       ],
-      ["an order page", "page_unusable", {}],
+      ["an order page", "source_unusable", {}],
       [
         "a second purchase of that day and amount",
-        "row_unclear",
+        "unclear_evidence",
         { page: history(billed()) },
         ({ home }) => bankPurchase(home),
       ],
       [
         "an order number",
-        "not_one_charge",
+        "unclear_evidence",
         { page: history(billed()) },
         ({ target }) =>
           q()
@@ -585,7 +585,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a second line",
-        "not_one_charge",
+        "unclear_evidence",
         { page: history(billed()) },
         ({ target }) =>
           createPurchaseEventRecords(
@@ -608,7 +608,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a foreign currency",
-        "not_one_charge",
+        "unclear_evidence",
         { page: history(billed()) },
         ({ target }) =>
           q()
@@ -618,7 +618,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a payment of only a part",
-        "not_one_charge",
+        "unclear_evidence",
         { page: history(billed()) },
         ({ target }) =>
           q()
@@ -829,7 +829,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [february.shortcode]: expect.objectContaining({ status: "applied" }),
           [april.shortcode]: expect.objectContaining({
             status: "refused",
-            reason: "row_unclear",
+            reason: "unclear_evidence",
           }),
         });
         for (const { id } of [february, march])
@@ -949,7 +949,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             { hasNext: true, after: first.body.next },
           );
           expect(await work(second.body.runShortcode)).toMatchObject({
-            [target.shortcode]: { status: "refused", reason: "row_unclear" },
+            [target.shortcode]: {
+              status: "refused",
+              reason: "unclear_evidence",
+            },
           });
           expect(await stateOf(target.id)).toEqual(before);
         });

@@ -3,6 +3,7 @@ import {
   type BrowserEnrichmentOutcome,
 } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import type { CaptureRefusal } from "@cubby/schemas/capture-refusal";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
@@ -15,7 +16,6 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { browserHoldDetail } from "@cubby/schemas/purchase-import";
-import type { ItemizationRefusal } from "@cubby/schemas/purchase-itemization";
 import { readOrderMarkup } from "@cubby/schemas/values/browser-order";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
@@ -127,6 +127,7 @@ import {
 import {
   lockProduct,
   refuseSecondCover,
+  UnusableCoverPhoto,
   writeCover,
 } from "./save-product-cover";
 import { savedOrderEvidence } from "./saved-order-page";
@@ -149,7 +150,7 @@ export type SavedOrder = {
   printedCards: string[];
   /** Why verification refused the order. It is then held without its amounts,
    * and never matched. */
-  dispute?: ItemizationRefusal;
+  dispute?: CaptureRefusal;
   /** The member asked for links and photos alone. */
   enrichOnly?: boolean;
   /** Whose write an empty Purchase is, where the order has none yet. */
@@ -1068,7 +1069,7 @@ async function enrichLines(
  * the page is to be tried again. */
 const unlessRefused = <T>(otherwise: T, write: Promise<T>): Promise<T> =>
   write.catch((error: unknown) => {
-    if (error instanceof RepairRefused && error.reason === "photo_unusable")
+    if (error instanceof UnusableCoverPhoto)
       throw new ClipRefusal("not_found", error.detail);
     if (
       error instanceof RepairRefused ||

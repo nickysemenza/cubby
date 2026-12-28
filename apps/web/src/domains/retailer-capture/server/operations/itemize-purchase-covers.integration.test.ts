@@ -289,7 +289,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it("needs the order page for a Product without a listing", async () => {
         const item = await photographed({ seen: null });
         const { save, orderPageRef, productShortcode } = item;
-        await refusedAs(item, save, "wrong_listing");
+        await refusedAs(item, save, "wrong_store");
         saved(await save({ orderPageRef }));
         expect(await covers(productShortcode)).toHaveLength(1);
       });
@@ -344,7 +344,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await refusedAs(
           item,
           () => item.save({ orderPageRef: item.orderPageRef }),
-          "wrong_listing",
+          "wrong_store",
         );
         expect(verifier).not.toHaveBeenCalled();
       });
@@ -352,7 +352,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it("refuses a listing two Products have", async () => {
         const item = await photographed();
         await stocked(item.home, "Red cup", { seen: LISTING });
-        await refusedAs(item, item.save, "wrong_listing");
+        await refusedAs(item, item.save, "wrong_store");
         expect(verifier).not.toHaveBeenCalled();
       });
 
@@ -403,7 +403,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await change(item);
         expect(await item.save({ orderPageRef })).toMatchObject({
           status: "refused",
-          reason: "wrong_listing",
+          reason: "wrong_store",
           detail: expect.stringContaining(detail),
         });
         expect(await covers(productShortcode)).toEqual([]);
@@ -426,7 +426,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await refusedAs(
           item,
           () => item.save({ productShortcode: other }),
-          "not_on_purchase",
+          "wrong_target",
         );
         saved(await item.save());
         const next = await item.stage(1);
@@ -438,7 +438,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await refusedAs(
           { ...item, photo: next },
           () => item.save(again),
-          "has_cover",
+          "already_done",
           1,
         );
         expect(verifier).toHaveBeenCalledOnce();
@@ -482,7 +482,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const files = [...stored.keys()];
         await expect(item.save()).resolves.toMatchObject({
           status: "refused",
-          reason: "photo_unusable",
+          reason: "source_unusable",
           detail: expect.stringContaining(detail),
         });
         expect(await covers(item.productShortcode)).toEqual([]);
@@ -516,7 +516,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               { entity: "product", id: row!.id },
             );
           },
-          "has_cover",
+          "already_done",
         ],
         [
           "the Product is renamed",
@@ -525,12 +525,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               .update(product)
               .set({ name: "Pine mug, blue glaze" })
               .where(eq(product.shortcode, productShortcode)),
-          "failed",
+          "unavailable",
         ],
         [
           "another Product claims the listing",
           ({ home }) => stocked(home, "Red cup", { seen: LISTING }),
-          "wrong_listing",
+          "wrong_store",
         ],
         [
           "the household stops changes",

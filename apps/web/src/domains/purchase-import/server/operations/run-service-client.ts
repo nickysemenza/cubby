@@ -75,7 +75,7 @@ export function runServiceStub(ctx: {
 /** `local`, with its executor calls sent to the stateless entrypoint. */
 export function withRemoteRunServices(
   local: RunServices,
-  stub: RunServiceRpc,
+  stub: Pick<RunServiceRpc, "call">,
   runId: string,
   /** The claim held right now, if any. */
   claim: () => { token: string; generation: string } | undefined,

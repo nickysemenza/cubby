@@ -20,6 +20,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { findPgError } from "~/server/errors/db-errors";
+import { forgetDirtyRows } from "~/server/generic/derived/repo/write-receipts";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -244,11 +245,14 @@ export async function settleSweepMarkers(
   if (upTo <= 0) return;
   await repositoryTransactionDatabase(db, async (tx) => {
     await lockSweepRequests(tx, target);
-    await getDb(tx).execute(sql`
-      DELETE FROM "DerivedDirtyTarget"
+    await forgetDirtyRows(
+      tx,
+      [sweepMarker(target)],
+      sql`DELETE FROM "DerivedDirtyTarget" d
       WHERE compute = ${sweepMarker(target)}
         AND version <= ${upTo}
-        ${idsOnly ? sql`AND "entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid` : sql``}`);
+        ${idsOnly ? sql`AND "entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid` : sql``}`,
+    );
   });
 }
 
@@ -769,7 +773,8 @@ export async function renewDrainLease(
  */
 export async function deleteCapturedWrites(
   db: Database,
-  rows: readonly Pick<CapturedWrite, "compute" | "entityId" | "version">[],
+  rows: readonly (Pick<CapturedWrite, "compute" | "entityId" | "version"> &
+    Partial<Pick<CapturedWrite, "op" | "columns">>)[],
   fence: (tx: Database) => Promise<void>,
 ): Promise<void> {
   if (!rows.length) return;
@@ -780,8 +785,10 @@ export async function deleteCapturedWrites(
   }));
   await repositoryTransactionDatabase(db, async (tx) => {
     await fence(tx);
-    await getDb(tx).execute(sql`
-      DELETE FROM "DerivedDirtyTarget" d
+    await forgetDirtyRows(
+      tx,
+      seen.map((row) => row.compute),
+      sql`DELETE FROM "DerivedDirtyTarget" d
       USING jsonb_to_recordset(${JSON.stringify(seen)}::jsonb) AS seen(
         compute text,
         "entityId" uuid,
@@ -789,7 +796,13 @@ export async function deleteCapturedWrites(
       )
       WHERE d.compute = seen.compute
         AND d."entityId" = seen."entityId"
-        AND d.version = seen.version`);
+        AND d.version = seen.version`,
+      rows.flatMap(({ compute, op, columns }) =>
+        op === "delete" || columns === null || columns?.includes("deletedAt")
+          ? [compute]
+          : [],
+      ),
+    );
   });
 }
 

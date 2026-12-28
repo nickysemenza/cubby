@@ -857,7 +857,7 @@ describe("Sibling retailer captures and observed Products", () => {
       stage: "needs_review",
       entity: null,
       reviewReasons: expect.arrayContaining([
-        "not_printed",
+        "claim_mismatch",
         "missing_order_number",
       ]),
     });
@@ -892,7 +892,7 @@ describe("Sibling retailer captures and observed Products", () => {
     );
     expect(body).toMatchObject({
       stage: "needs_review",
-      reviewReasons: ["not_printed"],
+      reviewReasons: ["claim_mismatch"],
     });
     expect(await repositoryQueries(s.db).$count(sourceOrderObservation)).toBe(
       0,

@@ -50,6 +50,7 @@ import { createLogger } from "~/server/observability/log";
 import { activeWorkerTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
+import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 
 import {
   CoordinatorTurnBoundary,
@@ -1229,6 +1230,16 @@ class PurchaseImportRunAgentHost
     this.claimGeneration = undefined;
   }
 
+  async startNow(): Promise<void> {
+    const name = this.ctx.id.name;
+    if (!name?.startsWith("purchase-repair:") || isMaintenanceMode(this.env))
+      return;
+    const runId = parseImportRunAgentIdentity(name);
+    // The placed step calls back into this object, so leave it outside the RPC.
+    if (runId)
+      forwardMemberRunStep(this.env, this.ctx, runId, "purchase_repair");
+  }
+
   async dispatch(
     input: DispatchInput,
     claim: PurchaseCoordinatorClaim,
@@ -1237,8 +1248,21 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     return withWorkerInvocation(
       "purchase-agent.dispatch",
-      () =>
-        this.runUnderClaim(
+      () => {
+        if (!this.agent && this.ctx.id.name?.startsWith("purchase-repair:")) {
+          // Only module loading overlaps admission. The real calls still
+          // acquire their own database scopes and check the active claim.
+          this.ctx.waitUntil(
+            Promise.resolve()
+              .then(() => runServiceStub(this.ctx).prepareRepair())
+              .catch((error: unknown) => {
+                serviceLog.debug("repair service preparation failed", {
+                  error,
+                });
+              }),
+          );
+        }
+        return this.runUnderClaim(
           claim,
           async () => {
             memoryCheckpoint("agent.dispatch.start");
@@ -1267,7 +1291,8 @@ class PurchaseImportRunAgentHost
             }
           },
           { accepted: false },
-        ),
+        );
+      },
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
     );
   }

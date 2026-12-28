@@ -1,4 +1,5 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
+import type { CaptureRefusal } from "@cubby/schemas/capture-refusal";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EvidenceRoute } from "@cubby/schemas/data-sources";
 import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
@@ -13,7 +14,6 @@ import {
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import type {
   ItemizationField,
-  ItemizationRefusal,
   ItemizePurchaseRequest,
   ItemizePurchaseResult,
 } from "@cubby/schemas/purchase-itemization";
@@ -222,7 +222,7 @@ function checkRecordedMoney(graph: ItemizationGraph, totalMinor: bigint) {
   ].filter((value) => value !== null);
   if (recorded.some((value) => value !== totalMinor))
     refuse(
-      "total_differs",
+      "unclear_evidence",
       "The printed total is not what Cubby recorded for this purchase.",
     );
   return recorded.length > 0;
@@ -433,7 +433,7 @@ function settledLines(
     result.purchaseId !== target
   )
     return refuse(
-      "different_purchase",
+      "wrong_target",
       "Cubby matches this order to another purchase.",
     );
   switch (result.kind) {
@@ -453,12 +453,12 @@ function settledLines(
           );
     case "ambiguous":
       return refuse(
-        "several_matches",
+        "unclear_evidence",
         "Several purchases match this order, so a member must choose.",
       );
     case "conservation_mismatch":
       return refuse(
-        "total_differs",
+        "unclear_evidence",
         "The order does not add up to what this purchase paid.",
       );
     default:
@@ -560,7 +560,7 @@ const unreadable = (
 ) => {
   log.warn("second reading unavailable", { runId, commandId, error });
   return refuse(
-    "reader_unavailable",
+    "unavailable",
     "The page could not be read a second time, so nothing was booked. Try the same request again later.",
   );
 };
@@ -606,7 +606,7 @@ async function readPageOnce(
       error.reason === "RUN_OPERATION_REPLAY_CONFLICT"
     )
       return refuse(
-        "already_answered",
+        "already_done",
         "This Run read more of this order after Cubby's second reader answered about it, and that reader is asked once. Report that answer.",
       );
     return unreadable(error, { runId, commandId });
@@ -809,7 +809,7 @@ async function checkClaim<T extends { replay?: unknown }>(
   const { reason, field }: Partial<ItemizationRefused> =
     checked instanceof ItemizationRefused ? checked : {};
   // Neither looks at the claim.
-  if (reason === "stopped" || reason === "page_unusable") return checked;
+  if (reason === "stopped" || reason === "source_unusable") return checked;
   const source =
     pageRef ??
     (emailShortcodes
@@ -837,7 +837,7 @@ async function checkClaim<T extends { replay?: unknown }>(
   );
   if (!isFirst && !mayFollow)
     return new ItemizationRefused(
-      "already_answered",
+      "already_done",
       "Cubby already answered this Run about this purchase and takes no other claim. Report that answer.",
     );
   await insertOperation(
@@ -851,9 +851,7 @@ async function checkClaim<T extends { replay?: unknown }>(
       result: {
         source,
         correctable:
-          isFirst &&
-          (reason === "does_not_add_up" || reason === "not_printed") &&
-          CORRECTABLE.has(field),
+          isFirst && reason === "claim_mismatch" && CORRECTABLE.has(field),
         numberless: claims + digestValue({ ...order, orderId: null }),
       },
     },
@@ -1166,14 +1164,14 @@ async function checkRequest(
     normalizeOrderKey(target.orderId) !==
       normalizeOrderKey(request.order.orderId ?? "")
   )
-    refuse("different_purchase", "This purchase has another order number.");
+    refuse("wrong_target", "This purchase has another order number.");
   if (
     !target.orderId &&
     (await isOrderTakenBack(tx, target, request.order.orderId))
   )
     refuse("needs_member", TAKEN_BACK);
   if (target.sourceCurrency)
-    refuse("order_unclear", "This purchase was paid in a foreign currency.");
+    refuse("unclear_evidence", "This purchase was paid in a foreign currency.");
 
   const { account, vendor } = cited
     ? { account: null, vendor: cited.vendor }
@@ -1232,14 +1230,11 @@ async function refuseIfStopped(tx: Database) {
 const KEPT = "Cubby kept the order for its member to review.";
 /** Refusals that leave an order a member can settle. The others say nothing
  * about it, or can be answered by asking again. */
-const LEFT_OPEN = new Set<ItemizationRefusal>([
-  "page_unusable",
-  "readings_disagree",
-  "order_unclear",
+const LEFT_OPEN = new Set<CaptureRefusal>([
+  "source_unusable",
+  "unclear_evidence",
   "account_conflict",
-  "total_differs",
-  "several_matches",
-  "different_purchase",
+  "wrong_target",
   "needs_member",
 ]);
 /** An order without a number is never booked from a page. It is left open only
@@ -1249,7 +1244,7 @@ const isLeftOpen = (
   { orderId }: ItemizePurchaseRequest["order"],
 ) =>
   orderId === null
-    ? reason === "not_printed" && field === "orderId"
+    ? reason === "claim_mismatch" && field === "orderId"
     : LEFT_OPEN.has(reason);
 
 /** The Run of a saved order page that names no Purchase, and that page. */
@@ -1340,7 +1335,7 @@ async function writeSavedOrder(
   const { page, facts, saved, browser } = checked;
   const { reading } = evidence;
   if (digestValue(checked.bundle) !== reading.pageDigest)
-    refuse("page_unusable", "The stored page changed while it was read.");
+    refuse("source_unusable", "The stored page changed while it was read.");
   // The second reader alone cites which link and photo belong to a line.
   const { read } = asPrinted(request.order, reading.order, facts, false);
   const booked = await matchSavedOrder(tx, actor, browser, {
@@ -1354,7 +1349,7 @@ async function writeSavedOrder(
   const isAsked = saved.enrichOnly && saved.authority === "member";
   const links = { booked, browser, pageUrl: page.finalUrl, isAsked };
   const refused = (
-    reason: ItemizationRefusal,
+    reason: CaptureRefusal,
     detail: string,
   ): ItemizePurchaseResult => ({ status: "refused", reason, detail });
   if (kind === "unrecorded") {
@@ -1362,7 +1357,7 @@ async function writeSavedOrder(
     return why.startsWith("vendor_")
       ? refuse("wrong_store", "The page is not on one store Cubby knows.")
       : refuse(
-          why === "not_itemized" ? "needs_member" : "order_unclear",
+          why === "not_itemized" ? "needs_member" : "unclear_evidence",
           `The order cannot be booked from this page: ${reviewReasons.join(", ")}.`,
         );
   }
@@ -1373,7 +1368,7 @@ async function writeSavedOrder(
   if (kind !== "matched")
     return {
       result: refused(
-        "already_itemized",
+        "already_done",
         `${purchaseShortcode} already has this order's items.`,
       ),
       links,
@@ -1411,7 +1406,7 @@ async function holdSavedOrder(
   actor: ActorContext,
   dispatch: RepairDispatch,
   request: ItemizePurchaseRequest,
-  reason: ItemizationRefusal,
+  reason: CaptureRefusal,
 ): Promise<boolean> {
   const { saved, browser, read } = await readSavedOrder(
     tx,
@@ -1539,7 +1534,7 @@ function asCharged(
       given
         ? (normalizeExtractedDate(given)?.slice(0, 10) ??
           refuse(
-            "readings_disagree",
+            "unclear_evidence",
             "A reading's day is no date.",
             "orderedAt",
           ))
@@ -1656,7 +1651,7 @@ async function checkOtherNumber(
   );
   if (others)
     refuse(
-      "readings_disagree",
+      "unclear_evidence",
       "A second reading gives the order number of another purchase.",
       "orderId",
     );
@@ -1733,7 +1728,7 @@ async function prepareItemizationCaptureOrder(
     input.before.purchase.vendorId === input.vendorId &&
     resolved.promotedSiblingDomain !== null;
   if (hasItemLines && !promotesItemizedSibling)
-    refuse("already_itemized", "This purchase already has its items.");
+    refuse("already_done", "This purchase already has its items.");
   return { orderForCapture: resolved.order, promotesItemizedSibling };
 }
 
@@ -1791,7 +1786,7 @@ async function writeItemization(
   } = checked;
   const { member } = loaded;
   if (digestValue(checked.bundle) !== reading.pageDigest)
-    refuse("page_unusable", "The stored page changed while it was read.");
+    refuse("source_unusable", "The stored page changed while it was read.");
   const priorNumber = priorOrderNumber(target.orderId, matched);
   const isNumberKnown = priorNumber !== null;
   const { order, read, ...left } = chargedOn
@@ -1898,7 +1893,7 @@ async function writeItemization(
   ]);
   if (gates.length)
     refuse(
-      "order_unclear",
+      "unclear_evidence",
       `The order cannot be booked from this page: ${[...new Set(gates)].join(", ")}.`,
     );
 
@@ -2053,7 +2048,7 @@ async function writeItemization(
   );
   checkRecordedMoney(after, totalMinor);
   if (others !== (await digestOtherPurchases(tx, target.id, ...partIds)))
-    refuse("different_purchase", "Booking this would change another purchase.");
+    refuse("wrong_target", "Booking this would change another purchase.");
   if (before.expenses.length && parties !== (await sharing(tx, after)))
     refuse(
       "needs_member",

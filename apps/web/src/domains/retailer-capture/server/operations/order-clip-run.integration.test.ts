@@ -410,7 +410,7 @@ describe("an order page Capture sends", () => {
       const before = await written();
       const { dispute, ...saved } = await savedOf(
         home,
-        { dispute: "readings_disagree" },
+        { dispute: "unclear_evidence" },
         { canonicalUrl: `https://${HOST}/orders/canonical` },
       );
       const held = await matchSavedOrder(ctx.db, ctx.actor, grant, {
@@ -420,7 +420,7 @@ describe("an order page Capture sends", () => {
       expect(held).toMatchObject({
         kind: "held",
         purchaseId: null,
-        reviewReasons: ["readings_disagree"],
+        reviewReasons: ["unclear_evidence"],
       });
       const [copy] = await q().select().from(sourceOrderObservation);
       expect(copy).toMatchObject({

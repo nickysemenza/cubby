@@ -23,6 +23,8 @@ export type DerivedCaptureTable = {
    * moved or deleted row's old target.
    */
   readonly previous: readonly string[];
+  /** Set when a bulk update can name its rows; see {@link stableOwnerKinds}. */
+  readonly ownerKinds?: readonly string[];
 };
 
 /**
@@ -65,6 +67,37 @@ export const readColumns = (input: StoredInput): readonly string[] | null =>
       ].filter((column) => column !== "id")
     : null;
 
+/**
+ * The owner kinds of a table whose every reader matches only its `entityId` to
+ * a record of one declared `entityKind`. An update that keeps both then
+ * reaches exactly the owners its rows name now, so the trigger may record a
+ * bulk update by row. Only `DataException` opts in: a bulk edit of its reasons
+ * used to recheck every record of every kind.
+ */
+const stableOwnerKinds = (
+  table: string,
+  inputs: readonly StoredInput[],
+): readonly string[] | undefined => {
+  if (table !== "DataException") return undefined;
+  const kinds = new Set<string>();
+  for (const {
+    match,
+    where,
+    json,
+    path,
+    paths,
+    peers,
+    targetWhere,
+  } of inputs) {
+    if (json || path || paths || peers || targetWhere) return undefined;
+    if (Object.keys(match).length !== 1 || match.entityId !== "id")
+      return undefined;
+    if (!where?.entityKind || Object.keys(where).length !== 1) return undefined;
+    kinds.add(where.entityKind);
+  }
+  return [...kinds].sort();
+};
+
 let cached: ReadonlyMap<string, DerivedCaptureTable> | undefined;
 
 /** Every captured input table, sorted by name. */
@@ -103,10 +136,17 @@ export function derivedCaptureTables(): ReadonlyMap<
       if (match && (match[0] !== "id" || input.json) && !input.targetWhere)
         previous.add(previousKey(input, match[0]));
     }
+    // An unwatched column never reaches the trigger's changed list, so it
+    // could move an owner unseen.
+    const ownerKinds =
+      open.length && !ignored.length
+        ? stableOwnerKinds(table, inputs)
+        : undefined;
     tables.set(table, {
       watched: open.length ? null : [...named].sort(),
       ignored,
       previous: [...previous].sort(),
+      ...(ownerKinds ? { ownerKinds } : {}),
     });
   }
   cached = tables;

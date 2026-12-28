@@ -1,9 +1,9 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import type { CaptureRefusal } from "@cubby/schemas/capture-refusal";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import {
   receiptAnswers,
   type ItemizationField,
-  type ItemizationRefusal,
   type ItemizedOrderClaim,
   type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
@@ -41,7 +41,7 @@ import { documentOrder } from "./order-finding";
 /** A refusal the agent can explain. Throwing it rolls the whole write back. */
 export class ItemizationRefused extends Error {
   constructor(
-    readonly reason: ItemizationRefusal,
+    readonly reason: CaptureRefusal,
     readonly detail: string,
     readonly field?: ItemizationField,
   ) {
@@ -49,14 +49,14 @@ export class ItemizationRefused extends Error {
   }
 }
 export function refuse(
-  reason: ItemizationRefusal,
+  reason: CaptureRefusal,
   detail: string,
   field?: ItemizationField,
 ): never {
   throw new ItemizationRefused(reason, detail, field);
 }
 const missing = (field: ItemizationField, what: string) =>
-  refuse("not_printed", `The stored page does not print ${what}.`, field);
+  refuse("claim_mismatch", `The stored page does not print ${what}.`, field);
 
 const toCents = (value: number) => Math.round(value * 100);
 const plain = (value: string) =>
@@ -628,10 +628,10 @@ const UNDONE_TITLE =
 function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
   const jsonLd = readOrderMarkup(jsonLdSummary);
   if (!jsonLd)
-    refuse("page_unusable", "The page's order markup was cut short.");
+    refuse("source_unusable", "The page's order markup was cut short.");
   if (pageConflictCues({ jsonLd }).length)
     refuse(
-      "order_unclear",
+      "unclear_evidence",
       "The markup of a page of this order says that it does not stand as one paid order.",
     );
   return jsonLd;
@@ -849,7 +849,7 @@ function checkOwnSums(
   const money = (value: number) => formatDecimal(value / 100, 2);
   const wrong = (field: ItemizationField, what: string) =>
     refuse(
-      "does_not_add_up",
+      "claim_mismatch",
       `The claim's own amounts disagree: ${what} Check them against the page and change only what you misread.`,
       field,
     );
@@ -859,7 +859,7 @@ function checkOwnSums(
   const early = discountBeforeSubtotal(order, lines);
   if (early)
     refuse(
-      "does_not_add_up",
+      "claim_mismatch",
       `The item prices already include ${early.label ? `"${early.label}"` : "a discount"} (${money(-early.amount)}), and the subtotal of ${money(cents(order.subtotal))} is from before it. The items and the ${early.label ? "other " : ""}charges make the total of ${money(cents(order.total))}. Send this claim again without ${early.label ? "that discount and without " : ""}the subtotal, and change nothing else.`,
       "subtotal",
     );
@@ -916,7 +916,7 @@ export function checkStoredPage(
     page.kind === "order_list"
   )
     refuse(
-      "page_unusable",
+      "source_unusable",
       "The stored page is a list, a sign-in challenge or incomplete. Read the order's own page.",
     );
   checkAnswers(order.answers, "The claim");
@@ -963,16 +963,20 @@ export function checkPrintedOrder(
   const lines = printedLines(page);
   const text = lines.join(" ");
   if (FOREIGN_CURRENCY.test(text) || !/\$|\busd\b/u.test(text))
-    refuse("order_unclear", "The page is not in US dollars.", "currency");
+    refuse("unclear_evidence", "The page is not in US dollars.", "currency");
   const named = [
     ...jsonLdOrderIds(jsonLd),
     ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
     ...printedOrderIds(text),
   ];
   if (named.some((id) => normalizeOrderKey(id) !== key))
-    refuse("order_unclear", "The page names more than one order.", "orderId");
+    refuse(
+      "unclear_evidence",
+      "The page names more than one order.",
+      "orderId",
+    );
   if (contradictsMarkup(orderFromJsonLd(jsonLd), claimAsExtraction(order)))
-    refuse("order_unclear", "The page's own order markup says otherwise.");
+    refuse("unclear_evidence", "The page's own order markup says otherwise.");
 
   if (orderId !== null && !printsNumber(text, orderId))
     missing("orderId", "this order number");
@@ -990,7 +994,7 @@ export function checkPrintedOrder(
   );
   if (cardRows.size > Math.max(1, order.payments.length))
     refuse(
-      "order_unclear",
+      "unclear_evidence",
       "The page shows additional card amounts.",
       "payments",
     );
@@ -1041,7 +1045,7 @@ export function checkPrintedOrder(
   }
   // Cash paid at a store never reached the bank, whatever the claim calls it.
   if (order.payments.some(({ label }) => /\bcash\b(?! ?back)/iu.test(label)))
-    refuse("order_unclear", "The order was paid in cash.", "payments");
+    refuse("unclear_evidence", "The order was paid in cash.", "payments");
   const unnamed = [...lines.join("\n").matchAll(UNNAMED_CARD)];
   return {
     lines,
@@ -1067,11 +1071,15 @@ export function checkAnswers(
   reader: string,
 ) {
   if (!answers)
-    return refuse("not_printed", `${reader} gives no \`answers\`.`, "answers");
+    return refuse(
+      "claim_mismatch",
+      `${reader} gives no \`answers\`.`,
+      "answers",
+    );
   for (const key of receiptAnswers.keyof().options)
     if (answers[key] !== "yes")
       refuse(
-        "order_unclear",
+        "unclear_evidence",
         `${reader} says "${answers[key]}" on ${QUESTIONS[key]}.`,
         "answers",
       );
@@ -1092,7 +1100,7 @@ export function checkReceiptMail(
   order: ItemizedOrderClaim,
 ): PageFacts {
   if (page.truncated)
-    refuse("page_unusable", "The stored mail is empty or cut short.");
+    refuse("source_unusable", "The stored mail is empty or cut short.");
   checkAnswers(order.answers, "The claim");
   const lines = printedLines(page);
   const text = lines.join(" ");
@@ -1111,7 +1119,11 @@ export function checkReceiptMail(
     missing(field, "every word of one of the stated names");
   for (const { title, amount, unitPrice } of order.lines) {
     if (TEMPLATE_CODE.test(title))
-      refuse("order_unclear", "An item's name has a template code.", "lines");
+      refuse(
+        "unclear_evidence",
+        "An item's name has a template code.",
+        "lines",
+      );
     needsAmounts(amounts, "lines", amount, unitPrice);
     needsWords("lines", title);
   }
@@ -1275,7 +1287,7 @@ const agree = (
 ) =>
   same ||
   refuse(
-    "readings_disagree",
+    "unclear_evidence",
     `A second reading of the stored page does not agree on ${where()}. Check it against the page.`,
     field,
   );

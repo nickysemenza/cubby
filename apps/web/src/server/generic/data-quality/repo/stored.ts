@@ -27,10 +27,17 @@ import {
 } from "~/server/db/derived-write-schema";
 import { invalidateQualityOverview } from "~/server/db/freshness/client";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { unwrapDb } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  isTransaction,
+  unwrapDb,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAfterCommit,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -41,6 +48,10 @@ import {
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
+import {
+  receiptOutcomeSql,
+  settleWriteReceipts,
+} from "~/server/generic/derived/repo/write-receipts";
 
 import { storedEntryFor } from "./entry";
 import { currentQualityException } from "./sql";
@@ -58,7 +69,15 @@ const publishedQualityRows = z.array(
     checks: z.record(z.string(), entityQualityCheckState),
   }),
 );
-const writtenEntityRows = z.array(z.object({ entityId: z.string() }));
+const publicationRows = z.array(
+  z.object({
+    entityId: z.string(),
+    /** `owed` marks that a write receipt waits on a record of the page. */
+    outcome: z.enum(["changed", "removed", "owed"]),
+    /** What the publishing statement saw (`pg_snapshot`), on the `owed` row. */
+    snapshot: z.string().nullable(),
+  }),
+);
 
 type ReaderDb = Database | DrizzleTransaction;
 export type StoredEvaluation = QualityEvaluation & {
@@ -352,21 +371,23 @@ export async function loadExceptionsBatch(
   return groupExceptionsByKey(z.array(rawQualityExceptionSchema).parse(rows));
 }
 
-async function loadExceptions(
+function selectExceptions(
   db: ReaderDb,
   kind: ScoredEntity,
   ids: readonly string[],
   researchOnly = false,
 ) {
-  if (!ids.length) return [];
   return unwrapDb(db)
     .select({
       entityId: dataExceptionRecord.entityId,
       check: dataExceptionRecord.check,
       reason: dataExceptionRecord.reason,
       note: dataExceptionRecord.note,
-      recordedAt: sql<string>`to_char(${dataExceptionRecord.updatedAt},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-      waitCurrent: currentQualityException(),
+      recordedAt:
+        sql<string>`to_char(${dataExceptionRecord.updatedAt},'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`.as(
+          "recordedAt",
+        ),
+      waitCurrent: currentQualityException().as("waitCurrent"),
     })
     .from(dataExceptionRecord)
     .where(
@@ -383,6 +404,15 @@ async function loadExceptions(
           : undefined,
       ),
     );
+}
+
+async function loadExceptions(
+  db: ReaderDb,
+  kind: ScoredEntity,
+  ids: readonly string[],
+  researchOnly = false,
+) {
+  return ids.length ? selectExceptions(db, kind, ids, researchOnly) : [];
 }
 
 /** Overlay live `DataException` waiver states onto raw or clean-snapshot checks. */
@@ -565,6 +595,8 @@ export type QualityPublication = {
   checks: QualityEvaluation["checks"];
   researchWaits?: ResearchWait[];
   observedAt?: string;
+  /** The transactions visible when exceptions were read (`pg_snapshot`). */
+  observedSnapshot?: string;
 };
 
 export async function prepareQualityPublications(
@@ -572,6 +604,7 @@ export async function prepareQualityPublications(
   kind: ScoredEntity,
   ids: readonly string[],
 ): Promise<QualityPublication[]> {
+  if (!ids.length) return [];
   const entry = storedEntryFor(kind);
   const [clock] = await unwrapDb(db).execute<{ at: string }>(
     sql`SELECT (clock_timestamp() AT TIME ZONE 'UTC')::text AS at`,
@@ -579,19 +612,68 @@ export async function prepareQualityPublications(
   );
   if (!clock)
     throw new Error("Quality publication could not read the database clock.");
-  const observedAt = clock.at;
+  type Exceptions = Awaited<ReturnType<typeof loadExceptions>>;
+  const [rows, [source]] = await Promise.all([
+    entry.evaluate(db, ids),
+    unwrapDb(db).execute<{
+      snapshot: string;
+      exceptions: Exceptions;
+    }>(
+      sql`SELECT pg_current_snapshot()::text AS snapshot,
+      coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) AS exceptions
+    FROM (${selectExceptions(db, kind, ids)}) e`,
+      "objects",
+    ),
+  ]);
+  if (!source)
+    throw new Error(
+      "Quality publication could not read its exception snapshot.",
+    );
   // Loaders need not promise source-row order; publication comparisons do.
-  return (await evaluateLiveQuality(db, entry, ids))
-    .map((row) => ({
-      entityId: row.id,
-      kind,
-      rulesVersion: entry.rulesVersion,
-      checks: row.checks,
-      researchWaits: row.researchWaits,
-      observedAt,
-    }))
+  return rows
+    .map((row) => {
+      const { checks, researchWaits } = applyLiveExceptions(
+        kind,
+        row,
+        source.exceptions.filter((exception) => exception.entityId === row.id),
+      );
+      return {
+        entityId: row.id,
+        kind,
+        rulesVersion: entry.rulesVersion,
+        checks,
+        researchWaits,
+        observedAt: clock.at,
+        observedSnapshot: source.snapshot,
+      };
+    })
     .sort((a, b) => a.entityId.localeCompare(b.entityId));
 }
+
+/**
+ * What a publication did to each record of its page, for the write receipts
+ * waiting on them. Read after it in its transaction, which holds every
+ * snapshot row it tried to write, so the outcomes are final and a refused
+ * publication takes them back.
+ */
+const publishedPage = (
+  rows: readonly QualityPublication[],
+  changed: readonly string[],
+  removed: { ids: readonly string[]; snapshot: string | null },
+) => sql`
+  SELECT p."entityId", p."observedSnapshot", CASE
+    WHEN p."entityId" = ANY(${uuidArrayParam(changed)}) THEN ${receiptOutcomeSql("changed")}
+    WHEN q."computedAt" > p."observedAt" OR q."rulesVersion" > p."rulesVersion" THEN ${receiptOutcomeSql("superseded")}
+    WHEN (q.kind, q."rulesVersion", q.checks) = (p.kind, p."rulesVersion", p.checks)
+      AND EXISTS (SELECT FROM "Entity" live WHERE live.id = p."entityId"
+        AND ${notDeleted("live")} AND live."mergedIntoId" IS NULL)
+      THEN ${receiptOutcomeSql("unchanged")}
+  END AS outcome
+  FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
+    AS p("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp, "observedSnapshot" pg_snapshot)
+  JOIN "QualitySnapshot" q ON q."entityId" = p."entityId"
+  UNION ALL
+  SELECT id, ${removed.snapshot}::pg_snapshot, ${receiptOutcomeSql("removed")} FROM unnest(${uuidArrayParam(removed.ids)}) AS gone(id)`;
 
 /** Publish changed check states, and remove absent/tombstoned outputs from the same page. */
 export async function publishQualitySnapshots(
@@ -609,23 +691,35 @@ export async function publishQualitySnapshots(
   },
 ): Promise<readonly string[]> {
   if (!ids.length) return [];
+  if (!isTransaction(db) && !boundTransaction(db))
+    return repositoryTransactionDatabase(db, (tx) =>
+      publishQualitySnapshots(tx, { kind, ids, rows, outdatedOnly }),
+    );
   const observed = rows.flatMap((row) =>
     row.observedAt ? [{ id: row.entityId, at: row.observedAt }] : [],
   );
-  const superseded = new Set(
-    observed.length
-      ? (
-          await unwrapDb(db).execute<{ id: string }>(sql`
-    SELECT q."entityId" AS id FROM "QualitySnapshot" q
+  const newer = observed.length
+    ? (
+        await unwrapDb(db).execute<{ id: string; owed: boolean }>(sql`
+    SELECT q."entityId" AS id, EXISTS (
+      SELECT FROM "DerivedWriteReceiptTarget" t WHERE t."entityId" = q."entityId"
+    ) AS owed FROM "QualitySnapshot" q
     JOIN jsonb_to_recordset(${JSON.stringify(observed)}::jsonb) AS read(id uuid, at timestamp)
       ON q."entityId" = read.id
     WHERE q.kind = ${kind} AND q."computedAt" > read.at`)
-        ).rows.map(({ id }) => id)
-      : [],
-  );
+      ).rows
+    : [];
+  const superseded = new Set(newer.map(({ id }) => id));
   const { table } = storedEntryFor(kind);
   const covered = ids.filter((id) => !superseded.has(id));
-  if (!covered.length) return [];
+  if (!covered.length) {
+    if (newer.some(({ owed }) => owed))
+      await settleWriteReceipts(
+        db,
+        publishedPage(rows, [], { ids: [], snapshot: null }),
+      );
+    return [];
+  }
   // A batch can prepare before a session writes its research outcome.
   // Use the current receipt when publishing the prepared check states.
   const researches = workQueueGapViews.some(
@@ -652,37 +746,45 @@ export async function publishQualitySnapshots(
       for (const wait of row.researchWaits ?? []) checks[wait.check] = "gap";
       if (held?.has(row.entityId))
         for (const check of heldHistoryChecks) checks[check] = "not_applicable";
-      const researchWaits = current.flatMap((exception) => {
+      for (const exception of current) {
         if (
           exception.entityId !== row.entityId ||
           !exception.waitCurrent ||
           !isResearchOutcome(exception.reason)
         )
-          return [];
+          continue;
         const wait = dataException.parse(exception);
-        if (checks[wait.check] !== "gap") return [];
-        checks[wait.check] = "waived";
-        return [wait];
-      });
-      return { ...row, checks, researchWaits };
+        if (checks[wait.check] === "gap") checks[wait.check] = "waived";
+      }
+      return { ...row, checks };
     });
+  const publicationInput = settled.map(
+    ({ entityId, kind, rulesVersion, checks, observedAt }) => ({
+      entityId,
+      kind,
+      rulesVersion,
+      checks,
+      observedAt,
+    }),
+  );
   const result = await unwrapDb(db).execute(
     sql`
     WITH input AS MATERIALIZED (
-      SELECT * FROM jsonb_to_recordset(${JSON.stringify(settled)}::jsonb)
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(publicationInput)}::jsonb)
         AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
       DELETE FROM "QualitySnapshot" q WHERE ${!outdatedOnly} AND q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
         -- A missing preparation row may predate a restore and a newer
           -- publication. Only remove a snapshot if the record is still gone.
         AND (NOT EXISTS (SELECT 1 FROM ${table} WHERE ${table.id}=q."entityId" AND ${liveQualityRow(table)})
-          OR NOT EXISTS (SELECT 1 FROM "Entity" live WHERE live.id = q."entityId" AND ${notDeleted("live")}))
+          OR NOT EXISTS (SELECT 1 FROM "Entity" live WHERE live.id = q."entityId"
+            AND ${notDeleted("live")} AND live."mergedIntoId" IS NULL))
       RETURNING q."entityId"
     ), written AS (
       INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
       SELECT r."entityId", r.kind, r."rulesVersion", r.checks, coalesce(r."observedAt", clock_timestamp() AT TIME ZONE 'UTC')
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
-        AND ${notDeleted("live")} AND (NOT ${outdatedOnly} OR live."mergedIntoId" IS NULL)
+        AND ${notDeleted("live")} AND live."mergedIntoId" IS NULL
       ON CONFLICT ("entityId") DO UPDATE SET
         kind = EXCLUDED.kind, "rulesVersion" = EXCLUDED."rulesVersion",
         checks = EXCLUDED.checks, "computedAt" = EXCLUDED."computedAt"
@@ -692,10 +794,28 @@ export async function publishQualitySnapshots(
         AND ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
         IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED."rulesVersion", EXCLUDED.checks)
       RETURNING "entityId"
-    ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,
+    ) SELECT "entityId", ${receiptOutcomeSql("changed")} AS outcome, NULL AS snapshot FROM written
+      UNION ALL SELECT "entityId", ${receiptOutcomeSql("removed")}, NULL FROM removed
+      UNION ALL (SELECT t."entityId", 'owed', pg_current_snapshot()::text FROM "DerivedWriteReceiptTarget" t
+        WHERE t."entityId" = ANY(${uuidArrayParam(ids)}) LIMIT 1)`,
     "objects",
   );
-  const changed = writtenEntityRows.parse(result).map((row) => row.entityId);
+  const outcomes = publicationRows.parse(result);
+  const idsOf = (outcome: (typeof outcomes)[number]["outcome"]) =>
+    outcomes.flatMap((row) => (row.outcome === outcome ? [row.entityId] : []));
+  const written = idsOf("changed");
+  const removed = idsOf("removed");
+  const owed = outcomes.find((row) => row.outcome === "owed");
+  if (owed)
+    await settleWriteReceipts(
+      db,
+      publishedPage(
+        [...settled, ...rows.filter((row) => superseded.has(row.entityId))],
+        written,
+        { ids: removed, snapshot: owed.snapshot },
+      ),
+    );
+  const changed = [...written, ...removed];
   if (changed.length)
     await repositoryAfterCommit(
       db,
