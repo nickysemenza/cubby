@@ -94,8 +94,8 @@ export interface PageSectionProps<E extends GenericDetailEntity> {
   adding: number;
   /** The dialog opened, so mounting this section again must not reopen it. */
   onAdding: () => void;
-  /** Monotonic trigger from More's Add to enable Include descendants on a relation section. */
-  descendantsTrigger?: number;
+  /** Whether a relation section also lists deeper levels; its overview and its tab share it. */
+  descendants: { included: boolean; setIncluded: (include: boolean) => void };
   onOpenAll: () => void;
 }
 
@@ -222,13 +222,9 @@ function RelationPageSection<E extends GenericDetailEntity>(
     solo,
     adding,
     onAdding,
-    descendantsTrigger = 0,
+    descendants,
   } = props;
   const queryClient = useQueryClient();
-  const [descendants, setDescendants] = useState(false);
-  useEffect(() => {
-    if (descendantsTrigger > 0) setDescendants(true);
-  }, [descendantsTrigger]);
   const { id, rows, count } = section;
   const plan = useMemo(() => {
     const declared = planRelationSection(queryClient, entity, {
@@ -245,8 +241,8 @@ function RelationPageSection<E extends GenericDetailEntity>(
         <>
           {plan.subtree !== null && !solo ? (
             <Command
-              pressed={descendants}
-              onClick={() => setDescendants((value) => !value)}
+              pressed={descendants.included}
+              onClick={() => descendants.setIncluded(!descendants.included)}
             >
               Include descendants
             </Command>

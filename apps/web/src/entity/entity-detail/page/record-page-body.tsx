@@ -464,10 +464,10 @@ function PageSheet<E extends GenericDetailEntity>({
   const [adding, setAdding] = useState<{ id: string; seq: number } | null>(
     null,
   );
-  const [descendantsTrigger, setDescendantsTrigger] = useState<{
-    id: string;
-    seq: number;
-  } | null>(null);
+  /** Relation sections that also list deeper levels, on the overview and in their tab. */
+  const [widened, setWidened] = useState<Readonly<Record<string, boolean>>>({});
+  const widen = (sectionId: string, include: boolean) =>
+    setWidened((previous) => ({ ...previous, [sectionId]: include }));
   const onAdding = useCallback(
     () => setAdding((previous) => previous && { ...previous, seq: 0 }),
     [],
@@ -564,11 +564,7 @@ function PageSheet<E extends GenericDetailEntity>({
           id: sectionId,
           seq: (previous?.seq ?? 0) + 1,
         })),
-      onTriggerDescendants: (sectionId) =>
-        setDescendantsTrigger((previous) => ({
-          id: sectionId,
-          seq: (previous?.seq ?? 0) + 1,
-        })),
+      onIncludeDescendants: (sectionId) => widen(sectionId, true),
     });
   const reportLoaders = useMemo(
     () =>
@@ -628,9 +624,10 @@ function PageSheet<E extends GenericDetailEntity>({
       reportLoad={reportLoaders[section.id]?.[full ? "full" : "overview"]}
       adding={adding?.id === section.id ? adding.seq : 0}
       onAdding={onAdding}
-      descendantsTrigger={
-        descendantsTrigger?.id === section.id ? descendantsTrigger.seq : 0
-      }
+      descendants={{
+        included: widened[section.id] ?? false,
+        setIncluded: (include) => widen(section.id, include),
+      }}
       onOpenAll={() => open(`${TAB_PREFIX}${section.id}`)}
     />
   );

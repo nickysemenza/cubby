@@ -11,6 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -386,10 +387,10 @@ describe("EntityRelationTable", () => {
     harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
     const plan = planFor("location", "inventory");
     const inputs: EntityListInputByEntity["inventory"][] = [];
-    const counts: (number | undefined)[] = [];
+    const loads: SectionLoadReport[] = [];
     const reporter = {
       sectionId: "inventory",
-      reportLoad: ({ count }: SectionLoadReport) => void counts.push(count),
+      reportLoad: (load: SectionLoadReport) => void loads.push(load),
       handledFailure: false,
     };
     const list = entityList.list.withTransport(async ({ input }) => {
@@ -407,16 +408,25 @@ describe("EntityRelationTable", () => {
         },
       };
     });
-    const relation = (id: string) => (
-      <PageSectionReporterProvider value={reporter}>
-        <EntityRelationTable
-          plan={plan}
-          recordId={id}
-          title="Inventory"
-          fillViewport
-          operations={{ list }}
-        />
-      </PageSectionReporterProvider>
+    // The page owns the switch, once per record.
+    function Section({ id, limit }: { id: string; limit: number | null }) {
+      const [included, setIncluded] = useState(false);
+      return (
+        <PageSectionReporterProvider value={reporter}>
+          <EntityRelationTable
+            plan={plan}
+            recordId={id}
+            title="Inventory"
+            fillViewport={limit === null}
+            overviewLimit={limit}
+            descendants={{ included, setIncluded }}
+            operations={{ list }}
+          />
+        </PageSectionReporterProvider>
+      );
+    }
+    const relation = (id: string, limit: number | null = null) => (
+      <Section key={id} id={id} limit={limit} />
     );
     const root = testShortcode("location", "LOC-ROOT");
     const child = testShortcode("location", "LOC-CHLD");
@@ -439,7 +449,6 @@ describe("EntityRelationTable", () => {
     ).toBeVisible();
     expect(screen.getByRole("button", { name: /^Columns/ })).toBeVisible();
     fireEvent.click(tools.getByRole("button", { name: "Display" }));
-    const breakdown = tools.getByRole("button", { name: "Breakdown: None" });
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(inputs.at(-1)?.filters).toMatchObject({
@@ -448,9 +457,17 @@ describe("EntityRelationTable", () => {
       }),
     );
     await waitFor(() => expect(toggle).toBeEnabled());
-    expect(counts.at(-1)).toBe(0);
+    expect(loads.at(-1)).toMatchObject({ count: 0, hasMore: false });
+    // On the overview the same rows no longer fit, so the page can offer the rest.
+    rerender(relation(root, 2));
+    await waitFor(() =>
+      expect(loads.at(-1)).toMatchObject({ count: 0, hasMore: true }),
+    );
+    rerender(relation(root));
 
-    fireEvent.click(breakdown);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Breakdown: None" }),
+    );
     const groupMenu = within(await screen.findByRole("menu"));
     fireEvent.click(groupMenu.getByRole("menuitem", { name: /category/i }));
     await waitFor(() =>
