@@ -318,6 +318,8 @@ class PurchaseImportRunAgentHost
 {
   private agent: Promise<RunAgent> | undefined;
   private agentServices: Promise<AgentServicesModule> | undefined;
+  private agentModules: ReturnType<typeof this.importAgentModules> | undefined;
+  private repairWarmup: Promise<void> | undefined;
   private disposalAttempted = false;
   private retiring = false;
   /** Until when the last database fence read said this Run is live. */
@@ -479,8 +481,8 @@ class PurchaseImportRunAgentHost
     return runServicesFor(this.env, this.ctx, this.runId());
   }
 
-  private loaded(): Promise<RunAgent> {
-    this.agent ??= Promise.all([
+  private importAgentModules() {
+    return Promise.all([
       import("~/domains/purchase-agent/server/service/run-agent"),
       this.loadAgentServices(),
       import("@cubby/schemas/import-run-agent"),
@@ -492,7 +494,40 @@ class PurchaseImportRunAgentHost
       import("~/server/ai/produce-ledger"),
       import("~/server/errors/work-errors"),
       import("~/server/errors/unreported-error"),
-    ])
+    ]);
+  }
+
+  private loadAgentModules() {
+    this.agentModules ??= this.importAgentModules().catch((error) => {
+      this.agentModules = undefined;
+      throw error;
+    });
+    return this.agentModules;
+  }
+
+  private warmRepair() {
+    if (
+      this.repairWarmup ||
+      this.agent ||
+      !this.ctx.id.name?.startsWith("purchase-repair:")
+    )
+      return;
+    // Only import modules before admission. Real calls open their own
+    // database scopes and check the active claim.
+    this.repairWarmup = Promise.allSettled([
+      this.loadAgentModules(),
+      Promise.resolve().then(() => runServiceStub(this.ctx).prepareRepair()),
+    ]).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected")
+          serviceLog.debug("repair warm-up failed", { error: result.reason });
+      }
+    });
+    this.ctx.waitUntil(this.repairWarmup);
+  }
+
+  private loaded(): Promise<RunAgent> {
+    this.agent ??= this.loadAgentModules()
       .then(
         ([
           { PurchaseImportRunAgent },
@@ -1236,8 +1271,9 @@ class PurchaseImportRunAgentHost
       return;
     const runId = parseImportRunAgentIdentity(name);
     // The placed step calls back into this object, so leave it outside the RPC.
-    if (runId)
-      forwardMemberRunStep(this.env, this.ctx, runId, "purchase_repair");
+    if (!runId) return;
+    forwardMemberRunStep(this.env, this.ctx, runId, "purchase_repair");
+    this.warmRepair();
   }
 
   async dispatch(
@@ -1249,19 +1285,7 @@ class PurchaseImportRunAgentHost
     return withWorkerInvocation(
       "purchase-agent.dispatch",
       () => {
-        if (!this.agent && this.ctx.id.name?.startsWith("purchase-repair:")) {
-          // Only module loading overlaps admission. The real calls still
-          // acquire their own database scopes and check the active claim.
-          this.ctx.waitUntil(
-            Promise.resolve()
-              .then(() => runServiceStub(this.ctx).prepareRepair())
-              .catch((error: unknown) => {
-                serviceLog.debug("repair service preparation failed", {
-                  error,
-                });
-              }),
-          );
-        }
+        this.warmRepair();
         return this.runUnderClaim(
           claim,
           async () => {
