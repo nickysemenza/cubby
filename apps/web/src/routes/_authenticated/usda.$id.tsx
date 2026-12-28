@@ -5,14 +5,18 @@ import {
   USDAFoodDetailPage,
   USDAFoodNotFoundPage,
 } from "#web/route-page/usda-food/ui/pages/usda-food-detail-page";
+import { ensureEntityMetadata } from "~/entity/metadata";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/usda/$id")({
   loader: async ({ params, context }) => {
-    const data = await context.queryClient.ensureQueryData(
-      usdaFood.detail.queryOptions({ id: parseInt(params.id, 10) }),
-    );
+    const [data] = await Promise.all([
+      context.queryClient.ensureQueryData(
+        usdaFood.detail.queryOptions({ id: parseInt(params.id, 10) }),
+      ),
+      ensureEntityMetadata(context.queryClient, "usda-food"),
+    ]);
     // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();
     return { description: data.foodInfo.description };

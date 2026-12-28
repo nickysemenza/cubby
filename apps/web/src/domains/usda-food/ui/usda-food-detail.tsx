@@ -1,7 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 import { dataTypeLabel } from "@cubby/schemas/usda-food";
-import { useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useMemo, useState } from "react";
 
 import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-breakdown";
 import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-stats";
@@ -9,8 +10,9 @@ import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityActionButtons } from "~/entity/actions/entity-actions";
 import { ListRefLink } from "~/entity/components/ref-link/list";
-import { Page } from "~/entity/page/page";
-import { DetailSections } from "~/entity/table/detail-page";
+import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import { entityMetadata } from "~/entity/metadata";
+import { Page, usePageDetailContext } from "~/entity/page/page";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
 import { sourceNutritionEstimate } from "~/lib/nutrition-format";
 import {
@@ -19,22 +21,25 @@ import {
   unitMappingsFromFood,
   usdaServing,
 } from "~/lib/unit-mapping-utils";
-import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   AttributeIcon,
   registerAttributeIcons,
 } from "~/ui/domain/attribute-icon";
-import { type Fact, Facts } from "~/ui/domain/facts";
+import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { BrandIcon } from "~/ui/icons/brand.gen";
 import { BuildingIcon } from "~/ui/icons/building.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { FoodIcon } from "~/ui/icons/food.gen";
 import { ScanBarcodeIcon } from "~/ui/icons/scan-barcode.gen";
 import { SourcesIcon } from "~/ui/icons/sources.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
+import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import { UsdaFoodActions } from "./usda-food-actions";
+
+import "~/entity/entity-detail/page/record-page.css";
 
 // USDA fact glyphs outside the eager core and entity sets.
 registerAttributeIcons({
@@ -79,6 +84,80 @@ function FoodNutrientDensity({
         brandName: fieldValueOf(mappingProduct.fields.brandName),
       }}
     />
+  );
+}
+
+/**
+ * The food's resolved page. USDA foods are outside the record kernel (no edit,
+ * graph, activity or data quality), so this draws the plan's sections itself:
+ * nutrition in the main column, facts and links beside it.
+ */
+function FoodSheet({
+  bodies,
+}: {
+  /** What each declared section draws; null when the food has none of it. */
+  bodies: Readonly<Record<string, ReactNode>>;
+}) {
+  const queryClient = useQueryClient();
+  const identity = usePageDetailContext()?.identity;
+  const { page } = entityMetadata(queryClient, "usda-food").summary;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const filled = new Set(
+    page.sections.flatMap(({ id, draws }) => (bodies[id] ? draws : [])),
+  );
+  const plan = planDetailPage({
+    page,
+    surface: "page",
+    loadOf: (output) => ({ state: filled.has(output) ? "ready" : "empty" }),
+    can: () => false,
+  });
+  return (
+    <div
+      data-record-workspace
+      className="record-workspace record-page @container/record"
+    >
+      <div className="record-title">{identity}</div>
+      <div className="record-page-columns">
+        <aside
+          aria-label="Record details"
+          className="record-page-side"
+          data-collapsed={detailsOpen ? undefined : ""}
+        >
+          <div id="side-details" className="contents">
+            <FactsDensityProvider density="compact">
+              {plan.side.map(({ id, title }, index) => (
+                <div
+                  key={id}
+                  className="record-page-side-item"
+                  data-phone-facts={index === plan.side.length - 1 ? 0 : 4}
+                >
+                  <SectionFrame id={id} title={title} place="side">
+                    {bodies[id]}
+                  </SectionFrame>
+                </div>
+              ))}
+            </FactsDensityProvider>
+          </div>
+          <button
+            type="button"
+            className="record-page-details-toggle"
+            aria-expanded={detailsOpen}
+            aria-controls="side-details"
+            onClick={() => setDetailsOpen((value) => !value)}
+          >
+            <ChevronRightIcon aria-hidden className="size-3" />
+            {detailsOpen ? "Fewer details" : "All details"}
+          </button>
+        </aside>
+        <div className="record-page-main">
+          {plan.main.map(({ id, title }) => (
+            <SectionFrame key={id} id={id} title={title}>
+              {bodies[id]}
+            </SectionFrame>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -161,7 +240,8 @@ export const USDAFoodDetail: React.FC<{
 
   const serving = brandedFoodInfo?.serving;
   const resolved = usdaServing(mappings);
-  const servingFacts: Fact[] = [
+  const foodFacts: Fact[] = [
+    ...identityFacts,
     {
       id: "serving-size",
       icon: <AttributeIcon name="weight" />,
@@ -199,80 +279,7 @@ export const USDAFoodDetail: React.FC<{
 
   const nutrientBasis = servingBasisUnit(food);
 
-  const sections: IndexedSection[] = [
-    {
-      id: "associated-products",
-      title: "Associated products",
-      pairs: "one-row",
-      count: linkedProducts.length,
-      content: <ListRefLink entity="product" items={linkedProducts} />,
-    },
-    {
-      id: "nutrition-information",
-      title: "Nutrition",
-      content: (
-        <div className="grid min-w-0 gap-3">
-          <NutritionLabel
-            estimates={sourceNutritionEstimate(nutritionInfo.nutrientsPer100)}
-            servingLabel={`per 100 ${nutrientBasis === "ml" ? "mL" : "g"}`}
-          />
-          {/* An unlinked food has no price; a linked product gates it. */}
-          <FoodNutrientDensity
-            food={food}
-            linkedProducts={linkedProducts}
-            pricedProduct={pricedProduct}
-            mappings={nutrientDensityMappings}
-          />
-          <FullNutrientBreakdown nutritionInfo={nutritionInfo} />
-        </div>
-      ),
-    },
-    {
-      id: "serving-information",
-      title: "Portions",
-      empty: portions === null,
-      content: portions,
-    },
-    {
-      id: "branded-ingredients",
-      title: "Ingredients",
-      empty: !brandedFoodInfo?.ingredients,
-      content: (
-        <p className="record-prose text-sm whitespace-pre-wrap">
-          {brandedFoodInfo?.ingredients}
-        </p>
-      ),
-    },
-    {
-      id: "unit-conversions",
-      title: "Unit conversions",
-      empty: mappings.length === 0,
-      content: (
-        <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
-      ),
-    },
-  ];
-
-  const facts: IndexedSection[] = [
-    {
-      id: "food-information",
-      title: "Food",
-      pairs: "always",
-      empty: identityFacts.length === 0,
-      content: <Facts layout="list" facts={identityFacts} />,
-    },
-    {
-      id: "serving",
-      title: "Serving",
-      pairs: "always",
-      empty: servingFacts.length === 0,
-      content: <Facts layout="list" facts={servingFacts} />,
-    },
-  ];
-
-  // A USDA food is reference data: its machinery is where the record came
-  // from, never a Cubby workflow.
-  const provenance: Fact[] = [
+  const source: Fact[] = [
     {
       id: "source",
       label: "Source",
@@ -303,14 +310,47 @@ export const USDAFoodDetail: React.FC<{
           },
         ]
       : []),
-    {
-      id: "linked",
-      label: "Linked products",
-      icon: <AttributeIcon name="product" />,
-      value: String(linkedProducts.length),
-      className: "font-mono tabular-nums",
-    },
   ];
+
+  const bodies: Record<string, ReactNode> = {
+    nutrition: (
+      <div className="grid min-w-0 gap-3">
+        <NutritionLabel
+          estimates={sourceNutritionEstimate(nutritionInfo.nutrientsPer100)}
+          servingLabel={`per 100 ${nutrientBasis === "ml" ? "mL" : "g"}`}
+        />
+        {/* Printed under the nutrients, as on a package. */}
+        {brandedFoodInfo?.ingredients ? (
+          <p className="record-prose text-sm whitespace-pre-wrap">
+            <span className="font-medium text-foreground-strong">
+              Ingredients:
+            </span>{" "}
+            {brandedFoodInfo.ingredients}
+          </p>
+        ) : null}
+        {/* An unlinked food has no price; a linked product gates it. */}
+        <FoodNutrientDensity
+          food={food}
+          linkedProducts={linkedProducts}
+          pricedProduct={pricedProduct}
+          mappings={nutrientDensityMappings}
+        />
+        <FullNutrientBreakdown nutritionInfo={nutritionInfo} />
+      </div>
+    ),
+    portions,
+    "unit-conversions":
+      mappings.length > 0 ? (
+        <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
+      ) : null,
+    products:
+      linkedProducts.length > 0 ? (
+        <ListRefLink entity="product" items={linkedProducts} />
+      ) : null,
+    food:
+      foodFacts.length > 0 ? <Facts layout="list" facts={foodFacts} /> : null,
+    source: <Facts layout="list" facts={source} />,
+  };
 
   return (
     <Page
@@ -325,8 +365,7 @@ export const USDAFoodDetail: React.FC<{
       heroActions={{
         // `UsdaFoodActions` is this page's own custom action set; the
         // registry contributes `copyIdentifiers` (the one verb declared for
-        // `usda-food`) — `DetailSections` no longer surfaces registry verbs
-        // in the strip, so this is now the only place either renders.
+        // `usda-food`).
         secondary: (
           <EntityActionButtons
             entity="usda-food"
@@ -337,29 +376,7 @@ export const USDAFoodDetail: React.FC<{
         ),
       }}
     >
-      <DetailSections
-        facts={facts}
-        sections={sections}
-        rawData={food}
-        machinery={
-          <section aria-labelledby="usda-provenance" className="grid gap-1">
-            <h2
-              id="usda-provenance"
-              className="text-xs font-semibold text-foreground-strong"
-            >
-              Provenance
-            </h2>
-            <Facts layout="list" facts={provenance} />
-          </section>
-        }
-        strip={
-          <span className="text-muted-foreground">
-            USDA FoodData Central ·{" "}
-            <span className="font-mono tabular-nums">FDC {fdc_id}</span> ·{" "}
-            {dataTypeLabel(foodInfo.data_type)}
-          </span>
-        }
-      />
+      <FoodSheet bodies={bodies} />
     </Page>
   );
 };
