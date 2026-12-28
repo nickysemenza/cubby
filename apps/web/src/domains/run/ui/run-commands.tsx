@@ -107,54 +107,79 @@ function rowIdOf(row: unknown): string | null {
   return null;
 }
 
+/** One cached Run row and the read that holds it. */
+interface CachedRunRow {
+  query: string;
+  row: object;
+  /** Answers this read has received; null where paging adds one without re-reading. */
+  answers: number | null;
+}
+
 /**
- * Indexes the freshest cached Run snapshots for `wantedIds` across known Run
- * list (paged and infinite `pages[].items`), detail, and `run.work` queries in
- * one single pass over matching cache entries.
+ * Every cached snapshot of the wanted Runs across known Run list (paged and
+ * infinite `pages[].items`), detail and `run.work` reads, in one pass.
  */
-function indexLiveRunsInCache(
+function cachedRunRows(
   queryClient: QueryClient,
   wantedIds: ReadonlySet<string>,
-): Map<string, unknown> {
-  const freshest = new Map<string, { updatedAt: number; row: unknown }>();
-  if (wantedIds.size === 0) return new Map();
-  const consider = (row: unknown, updatedAt: number) => {
-    const id = rowIdOf(row);
-    if (id === null || !wantedIds.has(id)) return;
-    const prev = freshest.get(id);
-    if (!prev || updatedAt >= prev.updatedAt) {
-      freshest.set(id, { updatedAt, row });
-    }
-  };
-  const considerContainer = (container: unknown, updatedAt: number) => {
-    if (!container || typeof container !== "object") return;
-    consider(container, updatedAt);
-    if ("item" in container) {
-      consider((container as { item?: unknown }).item, updatedAt);
-    }
-    if (
-      "items" in container &&
-      Array.isArray((container as { items?: unknown }).items)
-    ) {
-      for (const item of (container as { items: unknown[] }).items) {
-        consider(item, updatedAt);
-      }
-    }
-  };
+): Map<string, CachedRunRow[]> {
+  const found = new Map<string, CachedRunRow[]>();
   for (const query of queryClient.getQueryCache().getAll()) {
     if (!isRunCacheQueryKey(query.queryKey)) continue;
-    const data = query.state.data;
+    const data: unknown = query.state.data;
     if (!data || typeof data !== "object") continue;
-    const updatedAt = query.state.dataUpdatedAt;
-    if ("pages" in data && Array.isArray((data as { pages?: unknown }).pages)) {
-      for (const page of (data as { pages: unknown[] }).pages) {
-        considerContainer(page, updatedAt);
+    const paged = "pages" in data && Array.isArray(data.pages);
+    const containers: unknown[] = paged ? (data.pages as unknown[]) : [data];
+    for (const container of containers) {
+      if (!container || typeof container !== "object") continue;
+      const rows: unknown[] = [container];
+      if ("item" in container) rows.push(container.item);
+      if ("items" in container && Array.isArray(container.items))
+        rows.push(...(container.items as unknown[]));
+      for (const row of rows) {
+        const id = rowIdOf(row);
+        if (id === null || !wantedIds.has(id)) continue;
+        const snapshot = {
+          query: query.queryHash,
+          row: row as object,
+          answers: paged ? null : query.state.dataUpdateCount,
+        };
+        const held = found.get(id);
+        if (held) held.push(snapshot);
+        else found.set(id, [snapshot]);
       }
-    } else {
-      considerContainer(data, updatedAt);
     }
   }
-  return new Map([...freshest].map(([id, entry]) => [id, entry.row]));
+  return found;
+}
+
+/**
+ * Whether a read has answered since the confirmation was armed with a Run
+ * that no longer offers the armed command. Snapshots already cached when it
+ * was armed say nothing: they may be older than the selection.
+ */
+function armedRunsChanged(
+  queryClient: QueryClient,
+  pending: PendingRunConfirmation,
+  verb: RunRowCommand,
+): boolean {
+  const live = cachedRunRows(queryClient, armedIds(pending.items));
+  return pending.items.some(({ row: { id }, command }) =>
+    (live.get(id) ?? []).some((snapshot) => {
+      const known = pending.baseline
+        .get(id)
+        ?.some(
+          (before) =>
+            before.query === snapshot.query &&
+            before.row === snapshot.row &&
+            before.answers === snapshot.answers,
+        );
+      return (
+        !known &&
+        findAvailableCommand(snapshot.row, verb)?.revision !== command.revision
+      );
+    }),
+  );
 }
 
 /**
@@ -418,8 +443,13 @@ interface ArmedRunCommand {
   command: RunCommand;
 }
 
+const armedIds = (items: readonly ArmedRunCommand[]): ReadonlySet<string> =>
+  new Set(items.map((item) => item.row.id));
+
 interface PendingRunConfirmation {
   items: readonly ArmedRunCommand[];
+  /** What the cache held for these Runs when the confirmation was armed. */
+  baseline: ReadonlyMap<string, readonly CachedRunRow[]>;
   navigateSingle: boolean;
   resolve?: (result: BulkActionResult) => void;
 }
@@ -448,8 +478,8 @@ function BulkSuccessorLinks({
  * Entity action handles for Run row, bulk, inspector and header quick verbs.
  * Reads `availableCommands` exclusively and sends `run.command` with each
  * command's revision. Confirmable commands (single and bulk) open one
- * confirmation overlay that closes with an explanation if any armed run's
- * revision shifts in cached data, and resolves only when the member confirms
+ * confirmation overlay that closes with an explanation if a later read shows
+ * any armed run's revision changed, and resolves only when the member confirms
  * or cancels so bulk selection never clears early.
  */
 export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
@@ -457,20 +487,44 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   const mutation = useMutation(runOperations.command.mutationOptions());
   const [pendingConfirm, setPendingConfirm] =
     useState<PendingRunConfirmation | null>(null);
+  // The confirmation awaiting an answer. Installed and taken synchronously, so
+  // a promise settles once even when its dialog never renders.
   const pendingRef = useRef<PendingRunConfirmation | null>(null);
-  pendingRef.current = pendingConfirm;
+  const mountedRef = useRef(false);
+
+  /** Takes the open confirmation, so only one caller can answer it. */
+  const takePending = useCallback(() => {
+    const current = pendingRef.current;
+    pendingRef.current = null;
+    setPendingConfirm(null);
+    return current;
+  }, []);
 
   const dismissPending = useCallback(() => {
-    const current = pendingRef.current;
-    setPendingConfirm(null);
-    current?.resolve?.({ success: false });
-  }, []);
+    takePending()?.resolve?.({ success: false });
+  }, [takePending]);
+
+  const armPending = (next: Omit<PendingRunConfirmation, "baseline">) => {
+    dismissPending();
+    if (!mountedRef.current) {
+      next.resolve?.({ success: false });
+      return;
+    }
+    const pending = {
+      ...next,
+      baseline: cachedRunRows(queryClient, armedIds(next.items)),
+    };
+    pendingRef.current = pending;
+    setPendingConfirm(pending);
+  };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      pendingRef.current?.resolve?.({ success: false });
+      mountedRef.current = false;
+      dismissPending();
     };
-  }, []);
+  }, [dismissPending]);
 
   const subscribeCache = useCallback(
     (onStoreChange: () => void) => {
@@ -482,32 +536,18 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
     [pendingConfirm, queryClient],
   );
 
-  // Derive whether any armed run shifted in the query cache in a single
-  // indexed pass across known Run list (including infinite pages[].items) and
-  // detail queries.
   const cacheStale = useSyncExternalStore(
     subscribeCache,
-    () => {
-      if (pendingConfirm === null) return false;
-      const wantedIds = new Set(
-        pendingConfirm.items.map((item) => item.row.id),
-      );
-      const liveById = indexLiveRunsInCache(queryClient, wantedIds);
-      for (const item of pendingConfirm.items) {
-        const liveRow = liveById.get(item.row.id);
-        if (liveRow === undefined) continue;
-        const current = findAvailableCommand(liveRow, verb);
-        if (!current || current.revision !== item.command.revision) {
-          return true;
-        }
-      }
-      return false;
-    },
+    () =>
+      pendingConfirm !== null &&
+      armedRunsChanged(queryClient, pendingConfirm, verb),
     () => false,
   );
 
   useEffect(() => {
     if (!cacheStale || pendingConfirm === null) return;
+    // A replaced confirmation was already settled by the one that replaced it.
+    if (pendingRef.current !== pendingConfirm) return;
     const bulk = pendingConfirm.items.length > 1;
     dismissPending();
     toast.info(bulk ? BULK_REVISION_CHANGED_MESSAGE : REVISION_CHANGED_MESSAGE);
@@ -645,8 +685,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
       }
       if (armed.some((item) => item.command.confirm)) {
         return new Promise<BulkActionResult>((resolve) => {
-          pendingRef.current?.resolve?.({ success: false });
-          setPendingConfirm({
+          armPending({
             items: armed,
             navigateSingle: rows.length === 1,
             resolve,
@@ -675,8 +714,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
           onClick={(event) => {
             event.stopPropagation();
             if (command.confirm) {
-              pendingRef.current?.resolve?.({ success: false });
-              setPendingConfirm({
+              armPending({
                 items: [{ row, command }],
                 navigateSingle: true,
               });
@@ -722,8 +760,8 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
                 }
                 disabled={mutation.isPending}
                 onClick={() => {
-                  const target = pendingConfirm;
-                  setPendingConfirm(null);
+                  const target = takePending();
+                  if (!target) return;
                   void executeItems(target.items, target.navigateSingle).then(
                     (result) => target.resolve?.(result),
                   );

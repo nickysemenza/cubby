@@ -4,6 +4,7 @@ import type { RunCommand } from "@cubby/schemas/run-commands";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -1565,5 +1566,155 @@ describe("useRunVerbAction", () => {
     expect(infoSpy).toHaveBeenCalledWith(
       expect.stringContaining("This run changed while you were confirming"),
     );
+  });
+
+  /** One restartable run, as a list row carries it. */
+  const restartable = (seed: string, revision: string) => ({
+    id: runShortcode.parse(testShortcode("run", seed)),
+    displayName: "Synthetic Run",
+    availableCommands: [
+      {
+        id: "restart",
+        label: "Start new run",
+        description: "Starts a fresh run from the saved inputs.",
+        confirm: true,
+        tone: "outline",
+        revision,
+      } satisfies RunCommand,
+    ],
+  });
+  const detailKey = (id: string) => [
+    "operation",
+    "entity.detail",
+    { entity: "run", id },
+  ];
+  const listKey = [
+    "operation",
+    "entity.list",
+    "infinite",
+    { entity: "run", input: { entity: "run" } },
+  ];
+
+  function renderVerb() {
+    const latest: { handles: ReturnType<typeof useRunVerbAction> | null } = {
+      handles: null,
+    };
+    function VerbHarness() {
+      const handles = useRunVerbAction("restart");
+      latest.handles = handles;
+      return <div>{handles.dialog}</div>;
+    }
+    const view = render(<VerbHarness />, { wrapper: harness.wrapper });
+    return { ...view, handles: () => latest.handles! };
+  }
+
+  /** The promise's result, or "unsettled" once every queued task has run. */
+  const settled = async (promise: Promise<unknown>) =>
+    Promise.race([
+      promise,
+      new Promise((resolve) => setTimeout(() => resolve("unsettled"), 20)),
+    ]);
+
+  it("settles a confirmation whose page unmounts in the same render batch", async () => {
+    const { handles, unmount } = renderVerb();
+    let batched!: Promise<unknown>;
+    act(() => {
+      batched = Promise.resolve(
+        handles().run!([restartable("batch-a", "rev-1")]),
+      );
+      unmount();
+    });
+    expect(await settled(batched)).toEqual({ success: false });
+
+    // A handle kept past the unmount has no dialog left to open.
+    const late = Promise.resolve(
+      handles().run!([restartable("batch-a", "rev-1")]),
+    );
+    expect(await settled(late)).toEqual({ success: false });
+  });
+
+  it("settles the first confirmation when a second replaces it in the same batch", async () => {
+    const { handles } = renderVerb();
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(
+        handles().run!([restartable("replace-a", "rev-1")]),
+      );
+      second = Promise.resolve(
+        handles().run!([restartable("replace-b", "rev-1")]),
+      );
+    });
+    expect(await settled(first)).toEqual({ success: false });
+    expect(await settled(second)).toBe("unsettled");
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await settled(second)).toEqual({ success: false });
+  });
+
+  it("keeps a fresher selection's confirmation open over an old cached detail row until that row really changes", async () => {
+    const infoSpy = vi.spyOn(toast, "info");
+    infoSpy.mockClear();
+    const selected = restartable("baseline", "rev-2");
+    const old = restartable("baseline", "rev-1");
+    harness.queryClient.setQueryData(detailKey(selected.id), old, {
+      updatedAt: 1,
+    });
+    harness.queryClient.setQueryData(listKey, {
+      pages: [{ items: [old] }],
+      pageParams: [0],
+    });
+    const { handles } = renderVerb();
+    let confirmation!: Promise<unknown>;
+    act(() => {
+      confirmation = Promise.resolve(handles().run!([selected]));
+    });
+    await screen.findByRole("dialog");
+    expect(await settled(confirmation)).toBe("unsettled");
+
+    // Another page of the same list leaves the old row as it was.
+    act(() => {
+      harness.queryClient.setQueryData(
+        listKey,
+        (list: { pages: unknown[]; pageParams: number[] } | undefined) => ({
+          pages: [...list!.pages, { items: [restartable("other", "rev-9")] }],
+          pageParams: [0, 1],
+        }),
+      );
+    });
+    // The detail catching up to the selection confirms it.
+    act(() => {
+      harness.queryClient.setQueryData(detailKey(selected.id), selected);
+    });
+    expect(await settled(confirmation)).toBe("unsettled");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      harness.queryClient.setQueryData(
+        detailKey(selected.id),
+        restartable("baseline", "rev-3"),
+      );
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await settled(confirmation)).toEqual({ success: false });
+    expect(infoSpy).toHaveBeenCalledWith(
+      expect.stringContaining("This run changed while you were confirming"),
+    );
+  });
+
+  it("dismisses when the run changes between arming and the dialog's first render", async () => {
+    const selected = restartable("race", "rev-1");
+    harness.queryClient.setQueryData(detailKey(selected.id), selected);
+    const { handles } = renderVerb();
+    let confirmation!: Promise<unknown>;
+    act(() => {
+      confirmation = Promise.resolve(handles().run!([selected]));
+      harness.queryClient.setQueryData(
+        detailKey(selected.id),
+        restartable("race", "rev-2"),
+      );
+    });
+    expect(await settled(confirmation)).toEqual({ success: false });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
