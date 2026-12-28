@@ -14,10 +14,8 @@ import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 
 import {
   countOpenNeedsYouQuestions,
-  needsYouQuestionNow,
   openNeedsYouInScope,
 } from "~/domains/needs-you/server/repo/needs-you";
-import { repairQuestionView } from "~/domains/retailer-capture/server/repo/repair-ask";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -41,6 +39,21 @@ function parseEntityRef(entity: string, shortcode: string) {
   };
 }
 
+function parseActionRef(payload: Record<string, unknown>) {
+  const raw = payload.product;
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "entity" in raw &&
+    "id" in raw &&
+    typeof raw.entity === "string" &&
+    typeof raw.id === "string"
+  ) {
+    return parseEntityRef(raw.entity, raw.id);
+  }
+  return null;
+}
+
 function toWireQuestion(
   row: NeedsYouQuestionRow,
   clusterCount: number,
@@ -48,14 +61,16 @@ function toWireQuestion(
   const primaryRef = parseEntityRef(row.primaryEntity, row.primaryShortcode);
   if (!primaryRef) return null;
 
-  const repair = repairQuestionView(row.metadata);
-  const stored = row.actions.map((action) => ({
-    id: action.id,
-    kind: action.kind,
-    label: action.label,
-    standing: Boolean(action.payload.standing),
-  }));
-  const actions = repair?.actions ?? stored;
+  const actions = row.actions.map((action) => {
+    const ref = parseActionRef(action.payload);
+    return {
+      id: action.id,
+      kind: action.kind,
+      label: action.label,
+      standing: Boolean(action.payload.standing),
+      ...(ref ? { ref } : {}),
+    };
+  });
 
   const suggestion = needsYouAiSuggestionSchema.safeParse(
     row.metadata?.aiSuggestion,
@@ -64,11 +79,16 @@ function toWireQuestion(
     row.metadata?.missingFact,
   );
   const anomaly = needsYouAnomalySchema.safeParse(row.metadata?.anomaly);
+  const reason =
+    typeof row.metadata?.reason === "string" && row.metadata.reason.length > 0
+      ? row.metadata.reason
+      : undefined;
   const base = {
     id: row.id,
     clusterKey: row.clusterKey,
     clusterCount,
-    prompt: repair?.prompt ?? row.prompt,
+    prompt: row.prompt,
+    ...(reason ? { reason } : {}),
     createdAt: row.createdAt.toISOString(),
     primaryRef,
     actions,
@@ -120,7 +140,6 @@ function toWireQuestion(
     ...base,
     kind: row.kind,
     secondaryRef: null,
-    ...(repair && { parts: repair.parts }),
   });
   return parsed.success ? parsed.data : null;
 }
@@ -203,7 +222,7 @@ export async function readNeedsYouQuestions(
 
   if (options?.clusterKey || options?.questionId) {
     const rows = await q
-      .select(needsYouQuestionNow())
+      .select()
       .from(needsYouQuestion)
       .where(
         and(
@@ -247,7 +266,7 @@ export async function readNeedsYouQuestions(
   // One representative per cluster: its oldest row in the cluster's band.
   const page = clusterRows.slice(offset, offset + limit);
   const pageRows = await q
-    .select(needsYouQuestionNow())
+    .select()
     .from(needsYouQuestion)
     .where(
       and(
@@ -317,7 +336,7 @@ export async function readNeedsYouForRecord(
   );
 
   const rows = await repositoryQueries(db)
-    .select(needsYouQuestionNow())
+    .select()
     .from(needsYouQuestion)
     .where(where)
     .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id))

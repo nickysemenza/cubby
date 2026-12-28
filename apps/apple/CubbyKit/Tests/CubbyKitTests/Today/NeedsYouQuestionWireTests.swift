@@ -73,23 +73,25 @@ struct NeedsYouQuestionWireTests {
     }
 
     @Test func repairQuestionTakesNoGroupAnswer() throws {
-        func question(parts: String) throws -> NeedsYouQuestionWire {
-            try Self.decode(
-                """
-                {"kind":"triage_decision","id":"NYQ-0011","prompt":"Which order?",\(Self.common(urgency: "missing_fact")),
-                 "secondaryRef":null,\(parts)
-                 "actions":[
-                   {"id":"one","kind":"repair_choice","label":"This one","standing":false},
-                   {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
-                """)
-        }
-        let repair = try question(
-            parts:
-                #""parts":[{"title":"Order","reason":"Two match","choices":[{"id":"one","label":"This one"}]}],"#
-        )
+        let repair = try Self.decode(
+            """
+            {"kind":"triage_decision","id":"NYQ-0011","prompt":"Which order?",\(Self.common(urgency: "missing_fact")),
+             "reason":"Two match","secondaryRef":null,
+             "actions":[
+               {"id":"one","kind":"repair_choice","label":"This one","standing":false},
+               {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
+            """)
         #expect(repair.actions.map(\.kind) == [.repairChoice, .dismiss])
         #expect(repair.clusterActions.isEmpty)
-        #expect(try question(parts: "").clusterActions.map(\.id) == ["dismiss"])
+
+        let ordinary = try Self.decode(
+            """
+            {"kind":"triage_decision","id":"NYQ-0012","prompt":"Classify?",\(Self.common(urgency: "missing_fact")),
+             "secondaryRef":null,
+             "actions":[
+               {"id":"dismiss","kind":"dismiss","label":"Dismiss","standing":false}]}
+            """)
+        #expect(ordinary.clusterActions.map(\.id) == ["dismiss"])
     }
 
     @Test func duplicateWithoutCandidateListFallsBackToSecondary() throws {

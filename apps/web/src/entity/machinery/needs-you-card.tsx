@@ -15,7 +15,6 @@ import {
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
-import { NeedsYouAnswers } from "~/entity/machinery/needs-you-answers";
 import {
   AiSuggestionNote,
   ComparedRefs,
@@ -23,7 +22,6 @@ import {
   isNeedsYouAlert,
   NeedsYouDetail,
   orderedActions,
-  questionParts,
   UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
 import { inlineActions } from "~/entity/machinery/needs-you-triage";
@@ -58,7 +56,7 @@ export function NeedsYouCard({
   primary?: boolean;
   pending?: boolean;
   showClusterReview?: boolean;
-  onAnswer: (action: { id: string }, actionIds?: string[]) => void;
+  onAnswer: (action: { id: string }) => void;
 }) {
   const labelFor = useActionLabels(item);
   const suggestedId = item.aiSuggestion?.actionId;
@@ -66,7 +64,9 @@ export function NeedsYouCard({
   const shown =
     item.clusterCount > 1 && showClusterReview
       ? inlineActions(item).slice(0, 2)
-      : item.kind === "duplicate_or_conflict" || !showClusterReview
+      : item.kind === "duplicate_or_conflict" ||
+          item.actions.some((action) => action.kind === "repair_choice") ||
+          !showClusterReview
         ? orderedActions(item)
         : orderedActions(item).slice(0, 3);
   const emphasized = (action: NeedsYouActionWire, index: number) =>
@@ -141,17 +141,28 @@ export function NeedsYouCard({
 
         <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
           {shown.map((action, index) => (
-            <Button
+            <span
               key={action.id}
-              size="sm"
-              variant={emphasized(action, index) ? "default" : "outline"}
-              disabled={pending}
-              data-suggested={action.id === suggestedId ? "true" : undefined}
-              className="rounded-full px-3"
-              onClick={() => onAnswer(action)}
+              className="inline-flex max-w-full min-w-0 items-center gap-1.5"
             >
-              {labelFor(action)}
-            </Button>
+              <Button
+                size="sm"
+                variant={emphasized(action, index) ? "default" : "outline"}
+                disabled={pending}
+                data-suggested={action.id === suggestedId ? "true" : undefined}
+                className="rounded-full px-3"
+                onClick={() => onAnswer(action)}
+              >
+                {labelFor(action)}
+              </Button>
+              {action.ref ? (
+                <EntityRefLink
+                  entity={action.ref.entity}
+                  id={action.ref.id}
+                  name={action.ref.label ?? undefined}
+                />
+              ) : null}
+            </span>
           ))}
           {showClusterReview ? (
             <Button
@@ -176,9 +187,6 @@ export function NeedsYouCard({
           ) : null}
         </div>
       </div>
-      {questionParts(item).length ? (
-        <NeedsYouAnswers item={item} pending={pending} onAnswer={onAnswer} />
-      ) : null}
       {showInlineCompare ? (
         <DuplicateCompareTable
           item={item}

@@ -1009,8 +1009,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await admitDailyQuestions(ctx.db)).toBe(false);
       expect(await told()).toHaveLength(1);
       const [asked] = await questions();
-      const [part] = (asked && "parts" in asked && asked.parts) || [];
-      expect(part).toMatchObject({ title: "Order SYN-1001" });
+      expect(asked?.prompt).toBe("Is this the order for this purchase?");
       expect(await q().select().from(browserOrderLocator)).toMatchObject([
         saved,
       ]);
@@ -1018,7 +1017,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       // A stop also keeps it from asking, but not its member from answering.
       await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
       await expect(save()).rejects.toThrow(/no longer active/);
-      const yes = part!.choices[0]!.id;
+      const yes = asked!.actions[0]!.id;
       const answered = await answerNeedsYouQuestion(
         ctx.db,
         ctx.actor,
@@ -1026,7 +1025,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         {
           memberPartyId: home.party.id,
           answer: (tx, row) =>
-            answerRepairQuestion(tx, ctx.actor, partyOf(home), row, [yes]),
+            answerRepairQuestion(tx, ctx.actor, partyOf(home), row, yes),
         },
       );
       // It has its items, so nothing is left to read.

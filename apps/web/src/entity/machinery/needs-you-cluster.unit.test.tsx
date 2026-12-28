@@ -587,7 +587,7 @@ describe("ClusterRecords", () => {
       kind: "triage_decision",
       aiSuggestion: undefined,
       secondaryRef: null,
-      parts: [{ title: "Order", reason: "Two match", choices: [choice] }],
+      reason: "Two match",
       actions: [
         { ...choice, kind: "repair_choice", standing: false },
         { id: "dismiss", kind: "dismiss", label: "Dismiss", standing: false },

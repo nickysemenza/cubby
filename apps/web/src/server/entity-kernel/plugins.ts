@@ -109,8 +109,8 @@ export async function loadRecordPartyHooks() {
 /** Lazy loader for what Needs you asks a member, repair questions included. */
 export async function loadQuestionHooks() {
   const [
-    { needsYouQuestionNow, openNeedsYouInScope },
-    { openRepairAsks, readRunAsks, repairQuestionView },
+    { openNeedsYouInScope },
+    { openRepairAsk, readRunAsks },
     { readSignInWait },
   ] = await Promise.all([
     import("~/domains/needs-you/server/repo/needs-you"),
@@ -118,12 +118,10 @@ export async function loadQuestionHooks() {
     import("~/domains/retailer-capture/server/repo/sign-in-wait"),
   ]);
   return {
-    needsYouQuestionNow,
     openNeedsYouInScope,
-    openRepairAsks,
+    openRepairAsk,
     readRunAsks,
     readSignInWait,
-    repairQuestionView,
   };
 }
 
