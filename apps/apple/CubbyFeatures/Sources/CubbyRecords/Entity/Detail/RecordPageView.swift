@@ -44,6 +44,7 @@ struct RecordPageContent: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @Environment(\.detailRefreshToken) private var detailRefreshToken
+    @Environment(\.detailRefreshMutationRevision) private var detailRefreshMutationRevision
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("detail.showsPropertiesInspector") private var showsInspector = true
     @SceneStorage("detail.inspector.field") private var pinnedField = ""
@@ -64,6 +65,9 @@ struct RecordPageContent: View {
     @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
     @State private var pageNotices: [RecordPageNoticeItem] = []
+    /// Per-target entity mutation revisions last seen by this page, so returning from editing a
+    /// related record (e.g. a Planting's garden entry) refreshes only matching relation sections.
+    @State private var seenRelationTargetRevisions: [EntityKey: Int] = [:]
 
     init(
         descriptor: EntityDescriptor,
@@ -319,12 +323,42 @@ struct RecordPageContent: View {
                     async let secondary: Void = loads.loadSecondary(
                         client: appModel.client,
                         relationSections: relationSections,
-                        replacing: false)
+                        replacing: false,
+                        reportMutationRevision: detailRefreshMutationRevision)
                     async let traceLoad: Void = loadTrace(replacing: false)
                     _ = await (secondary, traceLoad)
                 }
             }
+            .onChange(of: relationTargetKeys, initial: true) { _, keys in
+                syncSeenRelationTargetRevisions(for: keys)
+            }
+            .reloadsForEntityChanges(of: relationTargetKeys) {
+                let changed = consumeChangedRelationTargets(for: relationTargetKeys)
+                await loads.refreshRelations(for: changed, in: relationSections)
+            }
             .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+    }
+
+    private var relationTargetKeys: Set<EntityKey> {
+        loads.relationTargetKeys(in: relationSections)
+    }
+
+    private func syncSeenRelationTargetRevisions(for keys: Set<EntityKey>) {
+        for key in keys where seenRelationTargetRevisions[key] == nil {
+            seenRelationTargetRevisions[key] = appModel.entityRevision(of: [key])
+        }
+    }
+
+    private func consumeChangedRelationTargets(for keys: Set<EntityKey>) -> Set<EntityKey> {
+        var changed: Set<EntityKey> = []
+        for key in keys {
+            let current = appModel.entityRevision(of: [key])
+            if let seen = seenRelationTargetRevisions[key], current != seen {
+                changed.insert(key)
+            }
+            seenRelationTargetRevisions[key] = current
+        }
+        return changed
     }
 
     /// Identifies one page load. The row can arrive before its relation sections, so a section that

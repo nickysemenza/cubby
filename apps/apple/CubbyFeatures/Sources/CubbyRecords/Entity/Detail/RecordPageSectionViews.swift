@@ -910,30 +910,50 @@ struct RecordPageSectionView: View {
                         SheetCardDivider(inset: 0)
                     }
                     if descriptor.key == .planting && model.target.key == .gardenEntry {
-                        EntityJournalEntryRow(
-                            descriptor: model.target,
-                            row: item,
-                            columns: model.spec.columns,
-                            contextFields: contextFields
-                        )
-                        .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            EntityJournalEntryRow(
+                                descriptor: model.target,
+                                row: item,
+                                columns: model.spec.columns,
+                                contextFields: contextFields
+                            )
+                            .accessibilityIdentifier(
+                                "relation.row.\(model.target.key.rawValue).\(item.id)")
+                            if model.hasIndirectConnections,
+                                let paths = model.connectionEvidence[item.id]?.paths,
+                                !paths.isEmpty
+                            {
+                                RecordPathView(paths: paths)
+                            }
+                        }
                     } else {
                         let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
-                        HStack(spacing: 0) {
-                            RelationRowCommand(entity: model.target.key, row: item) {
-                                Task { await list.refresh() }
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            HStack(spacing: 0) {
+                                RelationRowCommand(entity: model.target.key, row: item) {
+                                    Task { await list.refresh() }
+                                }
+                                NavigationLink(
+                                    value: Route.entityDetail(model.target.key, id: item.id)
+                                ) {
+                                    EntityRowView(
+                                        key: model.target.key,
+                                        row: item,
+                                        columns: model.spec.columns,
+                                        contextFields: contextFields,
+                                        showsFallbackImage: !hasCommand
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier(
+                                    "relation.row.\(model.target.key.rawValue).\(item.id)")
                             }
-                            NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
-                                EntityRowView(
-                                    key: model.target.key,
-                                    row: item,
-                                    columns: model.spec.columns,
-                                    contextFields: contextFields,
-                                    showsFallbackImage: !hasCommand
-                                )
+                            if model.hasIndirectConnections,
+                                let paths = model.connectionEvidence[item.id]?.paths,
+                                !paths.isEmpty
+                            {
+                                RecordPathView(paths: paths)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
                         }
                         .padding(.vertical, CubbyTokens.Space.xs)
                     }

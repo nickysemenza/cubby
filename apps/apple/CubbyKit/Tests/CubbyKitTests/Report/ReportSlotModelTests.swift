@@ -940,4 +940,111 @@ struct ReportSlotModelTests {
         #expect(batch.revision >= 2)
         #expect(rowIDs(batch.presentation(for: .runLiveProgress)) == ["step-2"])
     }
+
+    @Test("Presentation setting stays on the scale it was read with until the reread lands")
+    func presentationSettingMatchesLoadedPresentationNotPendingSetting() async throws {
+        let reads = Gate()
+        let weightAt1x: EntityReportOut = try decode(
+            #"""
+            {
+              "blocks": [{
+                "kind": "stats",
+                "title": "Totals",
+                "figures": [{ "id": "weightGrams", "label": "Weight", "value": 500, "format": "text", "text": "500 g" }]
+              }],
+              "live": false
+            }
+            """#)
+        let weightAt2x: EntityReportOut = try decode(
+            #"""
+            {
+              "blocks": [{
+                "kind": "stats",
+                "title": "Totals",
+                "figures": [{ "id": "weightGrams", "label": "Weight", "value": 1000, "format": "text", "text": "1,000 g" }]
+              }],
+              "live": false
+            }
+            """#)
+        let service = FakeReports(
+            [weightAt1x, weightAt2x, weightAt2x],
+            reads: reads,
+            readErrors: [nil, URLError(.badServerResponse), nil])
+        let batch = ReportBatchModel(
+            id: "RCP-4K7M", slots: [.recipeCostingCoverage], service: service)
+
+        // Initial 1× read lands.
+        reads.release()
+        await batch.refresh()
+        #expect(batch.presentation(for: .recipeCostingCoverage)?.figureValue("weightGrams") == 500)
+        #expect(batch.presentationSetting(for: .recipeCostingCoverage) == nil)
+
+        // Member switches to 2× while the 2× read is still in flight (and then fails):
+        // the loaded presentation is still 1×, so presentationSetting must remain nil (1×).
+        let failedSwitch = Task { await batch.setSetting(ReportSetting(scale: 2.0)) }
+        await reads.arrivals(2)
+        #expect(batch.setting?.scale == 2.0)
+        #expect(batch.presentationSetting(for: .recipeCostingCoverage) == nil)
+        reads.release()
+        await failedSwitch.value
+        #expect(batch.loadFailure != nil)
+        #expect(batch.presentation(for: .recipeCostingCoverage)?.figureValue("weightGrams") == 500)
+        #expect(batch.presentationSetting(for: .recipeCostingCoverage) == nil)
+
+        // Once the 2× read actually succeeds, presentation and presentationSetting commit together.
+        reads.release()
+        await batch.refresh()
+        #expect(batch.presentation(for: .recipeCostingCoverage)?.figureValue("weightGrams") == 1000)
+        #expect(batch.presentationSetting(for: .recipeCostingCoverage)?.scale == 2.0)
+    }
+
+    @Test("Concurrent and per-slot batch refreshes coalesce to one read per change")
+    func batchRefreshesCoalescePerChange() async throws {
+        // Part 1: 6 mounted slots + enclosing page all seeing the same entityMutationRevision
+        // produce exactly ONE batch read.
+        let idleService = FakeReports([try report(live: false, status: "completed", rows: [row("v1")])])
+        let idleBatch = ReportBatchModel(
+            id: "RUN-4K7M", slots: [.runSteps, .runResults],
+            service: idleService)
+        let slots = (0..<6).map { _ in
+            ReportSlotModel(
+                slot: .runSteps, id: "RUN-4K7M", batch: idleBatch, service: idleService)
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for slot in slots {
+                group.addTask { await slot.refresh(forMutationRevision: 7) }
+            }
+            group.addTask { await idleBatch.refresh(forMutationRevision: 7) }
+        }
+        #expect(idleService.calls.withLock { $0.reads.count } == 1)
+
+        // A newer mutation revision triggers exactly ONE more read.
+        await withTaskGroup(of: Void.self) { group in
+            for slot in slots {
+                group.addTask { await slot.refresh(forMutationRevision: 8) }
+            }
+        }
+        #expect(idleService.calls.withLock { $0.reads.count } == 2)
+
+        // Part 2: 6 unconditional refreshes arriving while read #1 is in flight coalesce into
+        // ONE single follow-up read (2 total, not 7).
+        let reads = Gate()
+        let busyService = FakeReports(
+            [
+                try report(live: false, status: "completed", rows: [row("stale")]),
+                try report(live: false, status: "completed", rows: [row("fresh")]),
+            ],
+            reads: reads)
+        let busyBatch = ReportBatchModel(
+            id: "RUN-4K7M", slots: [.runSteps], service: busyService)
+        let first = Task.immediate { await busyBatch.refresh() }
+        #expect(busyBatch.isLoading)
+        let followers = (0..<6).map { _ in Task.immediate { await busyBatch.refresh() } }
+        await observe { busyBatch.queuedLoads == 1 }
+        reads.open()
+        await first.waitUnlessCancelled()
+        for follower in followers { await follower.waitUnlessCancelled() }
+        #expect(busyService.calls.withLock { $0.reads.count } == 2)
+        #expect(rowIDs(busyBatch.presentation(for: .runSteps)) == ["fresh"])
+    }
 }

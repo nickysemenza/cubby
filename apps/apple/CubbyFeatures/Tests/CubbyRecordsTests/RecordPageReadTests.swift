@@ -562,6 +562,199 @@ struct RecordPageReadTests {
         let about = try section(.run, "about")
         #expect(RecordPageTabs.tab(showing: about, from: "changes") == "changes")
     }
+
+    // MARK: Relation target changes, indirect paths, and activity retention
+
+    @Test("Mutating a relation target entity refreshes only matching relation sections")
+    func relationTargetMutationRefreshesMatchingSections() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let listedEntities = SentInputs()
+        answer { request in
+            let op = Self.operation(request)
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            if op == "entity.list" {
+                listedEntities.append(input["entity"] ?? .null)
+                return (
+                    200,
+                    Self.data([
+                        "items": [],
+                        "meta": [
+                            "pageIndex": 0, "pageSize": 25, "totalCount": 0, "hasNextPage": false,
+                        ],
+                    ])
+                )
+            }
+            return (200, Self.data(["targetEntity": "gardenEntry", "totalCount": 0, "items": []]))
+        }
+        let client = try makeClient()
+        let planting = EntityCatalog[.planting]
+        let sections = RelationSectionModel.pageSections(
+            of: planting, recordID: "PLT-2222", client: client)
+        let store = RecordPageLoadStore(descriptor: planting, recordID: "PLT-2222")
+        #expect(store.relationTargetKeys(in: sections).contains(.gardenEntry))
+        #expect(!store.relationTargetKeys(in: sections).contains(.planting))
+
+        let gardenCountBefore = sections.filter { $0.target.key == .gardenEntry }.count
+        #expect(gardenCountBefore >= 1)
+
+        await store.refreshRelations(for: [.gardenEntry], in: sections)
+        let fetched = listedEntities.all.compactMap(\.stringValue)
+        #expect(fetched.count == gardenCountBefore)
+        #expect(fetched.allSatisfy { $0 == EntityKey.gardenEntry.rawValue })
+    }
+
+    @Test("Connection evidence only fetches for derived relation plans, never direct ones")
+    func connectionEvidenceGatesOnDerivedPlan() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let evidenceCalls = SentInputs()
+        answer { request in
+            let op = Self.operation(request)
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            if op == "entity.list" {
+                return (
+                    200,
+                    Self.data([
+                        "items": [["id": "ROW-1", "name": "Synthetic row"]],
+                        "meta": [
+                            "pageIndex": 0, "pageSize": 25, "totalCount": 1, "hasNextPage": false,
+                        ],
+                    ])
+                )
+            }
+            if op == "entity.connectedRecords" {
+                evidenceCalls.append(input)
+                return (
+                    200,
+                    Self.data([
+                        "targetEntity": "product",
+                        "totalCount": 1,
+                        "items": [
+                            [
+                                "target": [
+                                    "entityKind": "product",
+                                    "entityId": "ROW-1",
+                                    "label": "Synthetic row",
+                                ],
+                                "paths": [
+                                    [
+                                        [
+                                            "entityKind": "purchase",
+                                            "entityId": "PUR-1",
+                                            "label": "Purchase",
+                                        ],
+                                        [
+                                            "entityKind": "expense",
+                                            "entityId": "EXP-1",
+                                            "label": "Expense",
+                                        ],
+                                        [
+                                            "entityKind": "product",
+                                            "entityId": "ROW-1",
+                                            "label": "Synthetic row",
+                                        ],
+                                    ]
+                                ],
+                                "shortestHops": 2,
+                            ]
+                        ],
+                    ])
+                )
+            }
+            return (400, Data())
+        }
+        let client = try makeClient()
+        let purchase = EntityCatalog[.purchase]
+        let sections = RelationSectionModel.pageSections(
+            of: purchase, recordID: "PUR-2222", client: client)
+        let directSection = try #require(sections.first { !$0.hasIndirectConnections })
+        let derivedSection = try #require(sections.first { $0.hasIndirectConnections })
+
+        await directSection.list.loadInitial()
+        await directSection.loadConnectionEvidence()
+        #expect(evidenceCalls.all.isEmpty)
+        #expect(directSection.connectionEvidence.isEmpty)
+
+        await derivedSection.list.loadInitial()
+        await derivedSection.loadConnectionEvidence()
+        #expect(evidenceCalls.all.count == 1)
+        #expect(derivedSection.connectionEvidence["ROW-1"] != nil)
+    }
+
+    @Test("Returning to a record keeps loaded older activity pages while refresh resets from page 1")
+    func returningPreservesOlderActivity() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let activityCalls = SentInputs()
+        answer { request in
+            let op = Self.operation(request)
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            if op == "entity.detailActivity" {
+                activityCalls.append(input)
+                let cursor = input["cursor"]?.stringValue
+                if cursor == "page-2" {
+                    return (
+                        200,
+                        Self.data([
+                            "items": [
+                                [
+                                    "id": "ACT-2",
+                                    "kind": "record",
+                                    "entity": "expense",
+                                    "shortcode": "EXP-2",
+                                    "title": "Older event",
+                                    "date": "2026-01-01T12:00:00Z",
+                                    "allDay": false,
+                                ]
+                            ],
+                            "nextCursor": .null,
+                        ])
+                    )
+                }
+                return (
+                    200,
+                    Self.data([
+                        "items": [
+                            [
+                                "id": "ACT-1",
+                                "kind": "record",
+                                "entity": "expense",
+                                "shortcode": "EXP-1",
+                                "title": "Recent event",
+                                "date": "2026-01-02T12:00:00Z",
+                                "allDay": false,
+                            ]
+                        ],
+                        "nextCursor": "page-2",
+                    ])
+                )
+            }
+            return (200, Self.data(["targetEntity": "expense", "totalCount": 0, "items": []]))
+        }
+        let client = try makeClient()
+        let product = EntityCatalog[.product]
+        let store = RecordPageLoadStore(descriptor: product, recordID: "PRD-2222")
+
+        // Initial load fetches page 1.
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        #expect(store.activity.value?.map(\.id) == ["ACT-1"])
+        #expect(store.activityCursor == "page-2")
+
+        // Member loads older page 2.
+        await store.loadOlderActivity(client: client)
+        #expect(store.activity.value?.map(\.id) == ["ACT-1", "ACT-2"])
+        #expect(store.activityCursor == nil)
+        let callsAfterOlder = activityCalls.all.count
+
+        // Returning to the screen (`replacing: true`) must NOT drop older loaded pages.
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        #expect(activityCalls.all.count == callsAfterOlder)
+        #expect(store.activity.value?.map(\.id) == ["ACT-1", "ACT-2"])
+
+        // Explicit refresh (`replacing: false`) rereads from page 1.
+        await store.loadSecondary(client: client, relationSections: [], replacing: false)
+        #expect(activityCalls.all.count == callsAfterOlder + 1)
+        #expect(store.activity.value?.map(\.id) == ["ACT-1"])
+        #expect(store.activityCursor == "page-2")
+    }
 }
 
 private nonisolated final class Switch: Sendable {

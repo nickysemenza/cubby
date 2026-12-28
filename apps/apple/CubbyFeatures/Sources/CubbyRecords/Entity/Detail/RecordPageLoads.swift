@@ -156,12 +156,14 @@ final class RecordPageLoadStore {
         }
     }
 
-    /// Loads everything the page declares. `replacing` is the first load, when the page's report
-    /// read is started by whoever holds `reportBatch`; a refresh reads that again too.
+    /// Loads everything the page declares. `replacing` is the first load (or returning to the
+    /// screen), when the page's report read is started by whoever holds `reportBatch` and already
+    /// loaded activity pages are preserved; a refresh reads everything again.
     func loadSecondary(
         client: CubbyClient,
         relationSections: [RelationSectionModel],
-        replacing: Bool
+        replacing: Bool,
+        reportMutationRevision: Int? = nil
     ) async {
         attach(client: client)
         if !replacing {
@@ -190,11 +192,55 @@ final class RecordPageLoadStore {
             if declaresBody({ if case .timeline = $0 { true } else { false } }) {
                 group.addTask { await self.loadTimeline(client: client) }
             }
-            if declaresBody({ if case .activity = $0 { true } else { false } }) {
+            if declaresBody({ if case .activity = $0 { true } else { false } }),
+                !replacing || activity.value == nil
+            {
                 group.addTask { await self.loadActivity(client: client) }
             }
             if !replacing, let reportBatch {
-                group.addTask { await reportBatch.refresh() }
+                group.addTask {
+                    if let reportMutationRevision {
+                        await reportBatch.refresh(forMutationRevision: reportMutationRevision)
+                    } else {
+                        await reportBatch.refresh()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Distinct target entity keys of this page's relation sections and Run relations, excluding
+    /// the host record's own key (which reloads the entire screen via `EntityDetailView`).
+    func relationTargetKeys(in relationSections: [RelationSectionModel]) -> Set<EntityKey> {
+        var keys = Set(relationSections.map(\.target.key))
+        for relation in runRelations.keys {
+            if let target = Self.runRelationTargets[relation]?.entity {
+                keys.insert(target)
+            }
+        }
+        keys.remove(descriptor.key)
+        return keys
+    }
+
+    /// Refreshes only the relation sections (and Run relations) whose target entity type changed,
+    /// keeping unrelated sections untouched when returning from editing a child record.
+    func refreshRelations(
+        for changedKeys: Set<EntityKey>,
+        in relationSections: [RelationSectionModel]
+    ) async {
+        guard !changedKeys.isEmpty else { return }
+        await withDiscardingTaskGroup { group in
+            for section in relationSections where changedKeys.contains(section.target.key) {
+                group.addTask {
+                    await section.list.refresh()
+                    await section.loadConnectionEvidence()
+                }
+            }
+            for (relation, list) in runRelations {
+                guard let target = Self.runRelationTargets[relation]?.entity,
+                    changedKeys.contains(target)
+                else { continue }
+                group.addTask { await list.refresh() }
             }
         }
     }

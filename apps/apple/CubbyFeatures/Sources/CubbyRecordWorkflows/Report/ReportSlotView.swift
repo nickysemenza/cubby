@@ -119,7 +119,7 @@ package struct ReportDetailSlot: View {
             let revision = appModel.entityMutationRevision
             defer { seenRevision = revision }
             guard let seen = seenRevision, revision > seen else { return }
-            await model?.refresh()
+            await model?.refresh(forMutationRevision: revision)
         }
     }
 }
