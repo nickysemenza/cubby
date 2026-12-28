@@ -26,6 +26,9 @@ export const runPresentation = defineEntityPresentation({
   // so ledgerPartyId and the ledger-party relation are owned by About too.
   sameOutput: [
     ["field:actorName", "field:ledgerPartyId", "relation:ledger-party"],
+    // Web reads the audit log itself, for full differences and its filters;
+    // the report states the same entries for clients without that list.
+    ["view:run-audit-log", "report:run.changes"],
   ],
   sections: [
     {
@@ -89,8 +92,17 @@ export const runPresentation = defineEntityPresentation({
       id: "trace",
       title: "Agent trace",
       weight: "evidence",
-      draws: ["report:run.import-timeline", "view:agent-transcript"],
+      draws: ["view:agent-transcript"],
       reads: ["view:run-detail", "view:agent-stream"],
+    },
+    {
+      // Every kind of run records durable operations, with or without an
+      // agent, so they have their own place however the page opened.
+      kind: "report",
+      id: "operations",
+      title: "Durable operations history",
+      weight: "evidence",
+      report: "run.import-timeline",
     },
     {
       kind: "facts",
@@ -126,7 +138,7 @@ export const runPresentation = defineEntityPresentation({
       title: "Changes",
       weight: "evidence",
       tab: "always",
-      draws: ["report:run.changes"],
+      draws: ["view:run-audit-log"],
     },
     {
       // Machinery: how the run executed, what it spent and its raw log.

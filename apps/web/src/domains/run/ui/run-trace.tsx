@@ -3,11 +3,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { Picker } from "~/ui/forms/picker";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AgentTranscript, type TraceFilter } from "./agent-transcript";
@@ -114,24 +112,11 @@ export const RunTraceSection: DetailSlotComponent<"run"> = ({
               hideHeader
               filter={filter}
             />
-            <Disclosure trace summary="Durable operations history">
-              <div className="pt-2">
-                <EntityReportSlot
-                  slot="run.import-timeline"
-                  id={record.id}
-                  status={record.status}
-                  nested
-                />
-              </div>
-            </Disclosure>
           </>
-        ) : (
-          <EntityReportSlot
-            slot="run.import-timeline"
-            id={record.id}
-            status={record.status}
-            nested
-          />
+        ) : data.agentSnapshot.error || data.history.error ? null : (
+          <p className="text-sm text-muted-foreground">
+            No agent activity was recorded for this run.
+          </p>
         )}
       </Stack>
     </RunAnchorPrefix>

@@ -8,7 +8,11 @@ import { z } from "zod";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import {
+  type CustomSectionPlace,
+  type DetailSlotComponent,
+  useReportSectionLoad,
+} from "~/entity/entity-detail/detail-slots";
 import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { MarkdownText } from "~/entity/prose/markdown";
@@ -54,7 +58,7 @@ import {
 } from "./agent-transcript";
 import { RepairBrowserCommands } from "./browser-repair-run-detail";
 import { ResearchPickupControls } from "./research-pickup-controls";
-import { RunSystemLog } from "./run-activity";
+import { RunSystemLog, RunWorkStates } from "./run-activity";
 import { RunAnchorPrefix } from "./run-anchor";
 import type { AnnunciatorTileId } from "./run-annunciator";
 import { useRunConsoleData, type RunOut } from "./run-console-shared";
@@ -595,7 +599,12 @@ export const RunTelemetryDeck: DetailSlotComponent<"run"> = ({
   const prefix = place ? place.anchor("telemetry-") : "telemetry-";
   return (
     <RunAnchorPrefix value={prefix}>
-      <TelemetryContent key={record.id} record={record} prefix={prefix} />
+      <TelemetryContent
+        key={record.id}
+        record={record}
+        prefix={prefix}
+        place={place}
+      />
     </RunAnchorPrefix>
   );
 };
@@ -603,9 +612,11 @@ export const RunTelemetryDeck: DetailSlotComponent<"run"> = ({
 function TelemetryContent({
   record,
   prefix,
+  place,
 }: {
   record: RunOut;
   prefix: string;
+  place?: CustomSectionPlace;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [streamPaused, setStreamPaused] = useState(false);
@@ -613,6 +624,23 @@ function TelemetryContent({
     includeTimeline: true,
     paused: streamPaused,
   });
+
+  const retryRun = () => void data.runQuery.refetch();
+  const loadError = data.runQuery.isError ? data.runQuery.error : undefined;
+  useReportSectionLoad(
+    place,
+    data.run
+      ? {
+          state: "ready",
+          error: loadError,
+          retry: loadError ? retryRun : undefined,
+        }
+      : loadError
+        ? { state: "error", error: loadError, retry: retryRun }
+        : { state: "pending" },
+  );
+  // On a page the section's frame shows a failed read and its Retry.
+  const framed = place?.reportLoad !== undefined;
 
   const runStartMs = data.run ? Date.parse(data.run.startedAt) : data.now;
   const telemetry = useDeckTelemetry(data, runStartMs);
@@ -679,12 +707,13 @@ function TelemetryContent({
   }
 
   if (!data.run || !data.annunciator) {
+    if (framed && loadError) return null;
     return (
       <div className="grid w-full min-w-0 gap-3">
         <ErrorDisplay
           error={data.runQuery.error ?? new Error("Run telemetry unavailable")}
           title="run telemetry"
-          onRetry={() => void data.runQuery.refetch()}
+          onRetry={retryRun}
         />
       </div>
     );
@@ -702,11 +731,11 @@ function TelemetryContent({
       data-testid="run-telemetry-deck"
       className="@container/telemetry flex w-full min-w-0 flex-col gap-4 text-foreground"
     >
-      {data.runQuery.isError ? (
+      {loadError && !framed ? (
         <ActionFailureNotice
           title="Couldn't refresh run telemetry"
-          error={data.runQuery.error}
-          onRetry={() => void data.runQuery.refetch()}
+          error={loadError}
+          onRetry={retryRun}
         />
       ) : null}
       {/* Health & live/history clock */}
@@ -996,6 +1025,8 @@ function TelemetryContent({
             />
           </div>
         </Disclosure>
+
+        <RunWorkStates runId={record.id} />
 
         <RunSystemLog runId={record.id} />
 

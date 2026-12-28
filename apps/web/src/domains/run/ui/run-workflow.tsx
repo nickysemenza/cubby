@@ -405,19 +405,6 @@ function LiveAgentWork({
           error={data.promptMutation.error}
         />
       ) : null}
-
-      {run.operations.length > 0 ? (
-        <Disclosure trace summary="Durable operations history">
-          <div className="pt-2">
-            <EntityReportSlot
-              slot="run.import-timeline"
-              id={run.publicId}
-              status={run.status}
-              nested
-            />
-          </div>
-        </Disclosure>
-      ) : null}
     </section>
   );
 }
