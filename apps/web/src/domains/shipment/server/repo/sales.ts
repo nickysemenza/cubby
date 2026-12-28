@@ -16,6 +16,7 @@ import {
   classifyProductMovement,
   effectiveProductMovementDate,
 } from "~/domains/product/server/repo/product-movement";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -124,11 +125,11 @@ export async function readShipmentSales(
         'purchaseId', movement."purchaseId",
         'expenseDate', movement.date,
         'purchaseDate', order_record.date,
-        'quantity', movement."productQuantity",
+        'quantity', ${expensePackCount("movement")},
         'costMinor', movement."costMinor",
         'sale', sold_line.id IS NOT NULL,
         'acquisitionMinor', CASE
-          WHEN movement."productQuantity" > 0 AND movement."costMinor" > 0
+          WHEN ${expensePackCount("movement")} > 0 AND movement."costMinor" > 0
             AND order_record."lifecycleDisposition" = ${disposition.active}
             AND movement."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
             AND movement."offsetsExpenseId" IS NULL

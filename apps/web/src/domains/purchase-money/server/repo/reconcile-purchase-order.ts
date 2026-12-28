@@ -74,6 +74,7 @@ import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/e
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-link-hold";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
@@ -5564,8 +5565,8 @@ async function computeGroupedReconcileUndoDigest(
   return sha256CanonicalJson(
     jsonSnapshot.parse({
       purchaseRows: purchaseRows.map(purchaseDigestRow),
-      orderExpenses,
-      donorExpenses,
+      orderExpenses: orderExpenses.map(expenseReceiptRow),
+      donorExpenses: donorExpenses.map(expenseReceiptRow),
       donorExpenseAttributions,
       orderAllocs,
       movedTransactions,

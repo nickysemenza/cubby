@@ -1,3 +1,4 @@
+import { productQuantityUnitSchema } from "@cubby/schemas/expense-fields";
 import type {
   ExpenseId,
   LedgerPartyId,
@@ -8,6 +9,7 @@ import {
   shipmentSalesOutput,
   type ShipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
+import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
@@ -320,6 +322,18 @@ it("counts booked sales once and uses the same member for shipment rows and filt
     count: 1,
     knownCount: 0,
     netMinor: 5200,
+    gainMinor: null,
+  });
+
+  await db.execute(sql`
+    UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.pound}
+    WHERE id = ${lensesCost.id}
+  `);
+  const measured = await readShipmentSales(ctx.db, {
+    seller: seller.shortcode,
+  });
+  expect(measured.sales[0]).toMatchObject({
+    paidMinor: null,
     gainMinor: null,
   });
 

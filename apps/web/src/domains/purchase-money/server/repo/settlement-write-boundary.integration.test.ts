@@ -56,6 +56,7 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 
 import {
   commitFinancialBooking,
+  loadFinancialBookingLineage,
   previewFinancialBooking,
 } from "./financial-booking";
 import {
@@ -1175,8 +1176,25 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
       }),
       ctx.actor,
     );
+    const transactionId = parseShortcodeFor(
+      "financialTransaction",
+      tx1.shortcode,
+    );
+    const lineage = await loadFinancialBookingLineage(ctx.db, transactionId);
+    const [transaction] = await db
+      .select({ fingerprint: financialTransaction.bookingExpenseFingerprint })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, tx1.id));
+    // A pre-unit booking hashed this same lineage without the new nullable key.
+    const predecessorFingerprint = sha256(
+      JSON.stringify(lineage, (key, value: unknown) =>
+        key === "productQuantityUnit" && value === null ? undefined : value,
+      ),
+    );
+    expect(transaction?.fingerprint).toBe(predecessorFingerprint);
+
     const correctionPreview = await previewFinancialBookingCorrection(ctx.db, {
-      transactionId: parseShortcodeFor("financialTransaction", tx1.shortcode),
+      transactionId,
       action: { kind: "convert_to_transfer", transferId: transfer.output.id },
     });
     const reversed = await commitFinancialBookingCorrection(

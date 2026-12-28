@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { productQuantityUnitSchema } from "@cubby/schemas/expense-fields";
+import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,6 +13,7 @@ import {
 } from "~/domains/ledger-party/server/repo/ledger-party";
 import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { expense, financialAccount } from "~/server/db/schema";
 
@@ -565,6 +567,20 @@ describe("household contribution reports", () => {
       ctx.actor,
     );
 
+    const { id: cancelledProductId } = await insertFieldsFixture(
+      ctx.db,
+      "product",
+      {
+        name: "Synthetic measured cancellation item",
+      },
+    );
+    await unwrapDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productId" = ${cancelledProductId},
+        "productQuantity" = CASE WHEN id = ${expCancelOrigId} THEN 1 ELSE -1 END,
+        "productQuantityUnit" = ${productQuantityUnitSchema.enum.pound}
+      WHERE id IN (${expCancelOrigId}, ${expCancelRevId})
+    `);
+
     // 2. Verified $0-billed active discount Purchase (fee forgiveness).
     const { output: purDiscount } = await createRepoEntity(ctx, "purchase", {
       vendorId: vendor.id,
@@ -807,6 +823,18 @@ describe("household contribution reports", () => {
         (g) => g.code === "missing_funders" && g.targetIds.includes(expFee.id),
       ),
     ).toBe(true);
+
+    await unwrapDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.kilogram}
+      WHERE id = ${expCancelRevId}
+    `);
+    const mismatchedUnits = await loadExpenseAllocations(ctx.db, {
+      expenseIds: [expCancelOrigId, expCancelRevId],
+      includeFuture: true,
+    });
+    expect(
+      mismatchedUnits.filter((r) => r.role === "funder").map((r) => r.basis),
+    ).toEqual(["unknown", "unknown"]);
   });
 
   it("splits one-sided transfers into actionable linkable pairs and aggregated single-account status", async () => {

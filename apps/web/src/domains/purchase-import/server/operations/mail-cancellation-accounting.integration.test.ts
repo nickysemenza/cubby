@@ -1,9 +1,13 @@
+import {
+  productQuantityUnitSchema,
+  type ProductQuantityUnit,
+} from "@cubby/schemas/expense-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mailResolveInput } from "@cubby/schemas/mailbox-research";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -36,6 +40,57 @@ import { memberImport, retainedMailFixture } from "./order-import.fixtures";
 describe("cancellation mail accounting, evidence waits, and unapplied detector", () => {
   const ctx = withTestDb();
   const mailboxId = "synthetic-cancel-mailbox";
+
+  it("compares cancelled mass in grams separately from package counts", async () => {
+    const { vendor, product } = await seedWorld();
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-10-05",
+      lifecycleDisposition: "cancelled",
+    });
+    const addLine = async (
+      quantity: number,
+      cost: bigint,
+      unit: ProductQuantityUnit | null,
+    ) => {
+      const row = await insertWithShortcode(ctx.db, "expense", {
+        name: "Synthetic cancellation line",
+        purchaseId: order.id,
+        productId: product.id,
+        productQuantity: quantity,
+        cost,
+        date: "2026-10-05",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      if (unit) {
+        await getDb(ctx.db).execute(sql`
+          UPDATE "Expense" SET "productQuantityUnit" = ${unit} WHERE id = ${row.id}
+        `);
+      }
+      return row;
+    };
+    const unit = productQuantityUnitSchema.enum;
+    const positive = await addLine(500, 1000n, unit.gram);
+    const negative = await addLine(-0.5, -1000n, unit.kilogram);
+    const read = () => findCancellationConservationViolations(ctx.db);
+    expect(await read()).toEqual([]);
+
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantity" = 1, "productQuantityUnit" = ${unit.pound}
+      WHERE id = ${positive.id}
+    `);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantity" = -1 WHERE id = ${negative.id}
+    `);
+    await addLine(1, 0n, null);
+    const violations = await read();
+    expect(violations).toHaveLength(2);
+    expect(violations[0]?.netQuantity).toBeCloseTo(-546.40763);
+    expect(violations[0]?.description).toContain(" g)");
+    expect(violations[1]?.netQuantity).toBe(1);
+  });
 
   async function seedWorld() {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {

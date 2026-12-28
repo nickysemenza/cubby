@@ -5,6 +5,7 @@ import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { type SQL, sql } from "drizzle-orm";
 
 import { settlementTransactionSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
 const vendor = expenseEconomicRoleSchema.enum.vendor;
@@ -48,7 +49,7 @@ const confirmsSale = (field: SQL) =>
  */
 export const salePrincipalLinesSql = (purchaseId?: SQL) => sql`
   SELECT sale_line.id, sale_line."purchaseId", sale_line."productId",
-    sale_line."productQuantity" AS quantity
+    ${expensePackCount("sale_line")} AS quantity
   FROM "Expense" sale_line
   JOIN "Purchase" sale_order ON sale_order.id = sale_line."purchaseId"
   JOIN "Vendor" sale_vendor ON sale_vendor.id = sale_order."vendorId"
@@ -81,13 +82,13 @@ export const salePrincipalLinesSql = (purchaseId?: SQL) => sql`
     AND (settlement.refund IS NOT TRUE OR settlement.income IS TRUE)
     AND (
       (sale_line."lineKind" = ${lineKind.principal}
-        AND sale_line."productId" IS NOT NULL AND sale_line."productQuantity" < 0
+        AND sale_line."productId" IS NOT NULL AND ${expensePackCount("sale_line")} < 0
         AND (evidence.line_claim OR evidence.order_claim
           OR (settlement.income AND NOT ${matches(sql`evidence.description`, listing)})))
       OR (
         -- Without a known exit, corroborate the sale wording with a linked payout.
         -- Legacy unclassified lines need their own wording to establish their role.
-        sale_line."productQuantity" IS NULL AND settlement.income
+        ${expensePackCount("sale_line")} IS NULL AND settlement.income
         AND ((sale_line."lineKind" = ${lineKind.principal}
             AND (evidence.line_claim OR evidence.order_claim))
           OR (sale_line."lineKind" = ${lineKind.unclassified}

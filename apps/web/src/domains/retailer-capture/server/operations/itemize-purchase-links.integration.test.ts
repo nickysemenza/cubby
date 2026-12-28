@@ -1558,10 +1558,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await q().update(decisionCurrentState).set({ at: later }).where(ofLine);
       await undoWrite(home, target.id, receiptRef);
       const kinds = await q()
-        .select({ kind: decisionCurrentState.kind })
+        .select({
+          slot: decisionCurrentState.slot,
+          kind: decisionCurrentState.kind,
+        })
         .from(decisionCurrentState)
-        .where(ofLine);
-      expect(kinds).toEqual([{ kind: "release" }, { kind: "release" }]);
+        .where(ofLine)
+        .orderBy(decisionCurrentState.slot);
+      expect(kinds).toEqual([
+        { slot: "productId", kind: "release" },
+        { slot: "productQuantity", kind: "release" },
+        { slot: "productQuantityUnit", kind: "release" },
+      ]);
     });
 
     it("keeps an undone link from a replay of the order", async () => {
