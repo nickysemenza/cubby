@@ -268,9 +268,14 @@ async function prepareConnectedPage(
   }
   const targetTable = entityManifest[view.target].dbTable;
   if (!targetTable) throw new Error(`No local table for ${view.target}`);
+  // A route can lead back to where it started; a record is not connected to itself.
+  const elsewhere =
+    view.target === source.entityKind
+      ? sql`WHERE id NOT IN (SELECT id FROM connected_source)`
+      : sql``;
   const query = sql`
     WITH ${sql.join(witnessedRoutes, sql` `)}
-      target_ids AS MATERIALIZED (SELECT DISTINCT id FROM (${sql.join(targetIds, sql` UNION ALL `)}) reached),
+      target_ids AS MATERIALIZED (SELECT DISTINCT id FROM (${sql.join(targetIds, sql` UNION ALL `)}) reached ${elsewhere}),
       page AS MATERIALIZED (
         SELECT t.id, t.shortcode AS "targetId", ${await labelSql(view.target, "t")} AS "targetLabel"
         FROM target_ids JOIN ${sql.identifier(targetTable)} t USING (id)
