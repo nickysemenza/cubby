@@ -175,7 +175,7 @@ struct DetailQualityFoot: View {
             if let passed = value["passed"]?.doubleValue, let missing = value["missing"]?.doubleValue {
                 words.append("\(ValueFormat.count(passed)) of \(ValueFormat.count(passed + missing))")
             }
-            if value["status"]?.stringValue == "defect" { words.append("Defect") }
+            if value["status"]?.stringValue == "defect" { words.append("Problem") }
         } else if let exempt = value["exempt"]?.doubleValue, exempt > 0 {
             words = ["All exempt"]
         } else if let status = value["status"]?.stringValue {

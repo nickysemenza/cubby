@@ -12,7 +12,7 @@ package struct ScoreSegment: Identifiable, Hashable, Sendable {
             case .pass: "Passed"
             case .gap: "Missing"
             case .essentialGap: "Missing (essential)"
-            case .defect: "Defect"
+            case .defect: "Problem"
             case .exempt: "Exempt"
             }
         }
@@ -86,7 +86,7 @@ package enum ScorePoints {
         switch state {
         case .pass: return "+\(points)"
         case .gap, .essentialGap: return "0/\(points)"
-        case .defect: return weight > 0 ? "0/\(points)" : "Defect"
+        case .defect: return weight > 0 ? "0/\(points)" : "Problem"
         case .exempt: return "Exempt"
         case nil: return weight == 0 ? "Clean" : "—"
         }
@@ -103,7 +103,7 @@ package enum ScorePoints {
         switch state {
         case .pass: return "earns \(points) points"
         case .gap, .essentialGap: return "holds back \(points) points"
-        case .defect: return "forces defect band"
+        case .defect: return "forces Problem band"
         case .exempt: return "exempt from the score"
         case nil: return "outside the score"
         }

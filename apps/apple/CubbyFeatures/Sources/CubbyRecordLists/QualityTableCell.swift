@@ -37,7 +37,7 @@ struct QualityTableCell: View {
                     .frame(minWidth: 0, maxWidth: 48)
             }
             if isDefect {
-                gateTag("Defect", ink: CubbyTokens.destructive, surface: CubbyTokens.destructiveSurface)
+                gateTag("Problem", ink: CubbyTokens.destructive, surface: CubbyTokens.destructiveSurface)
             } else if quality.halved {
                 gateTag("×½", ink: CubbyTokens.urgency, surface: CubbyTokens.urgencySurface)
             } else if isExemptCapped {

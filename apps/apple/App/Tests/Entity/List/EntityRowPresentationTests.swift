@@ -249,7 +249,7 @@ struct EntityRowPresentationTests {
         #expect(quality(["score": 100, "status": "complete"]) == "Done")
         #expect(quality(["score": .null, "status": "not_assessed"]) == "Waiting")
         #expect(quality(["score": 100, "status": "complete_with_exceptions"]) == "Done with exceptions")
-        #expect(quality(["score": 99, "status": "defect"]) == "Stuck")
+        #expect(quality(["score": 99, "status": "defect"]) == "Problem")
     }
 
     @Test func resolvesOnlyDeclaredFactsInMetadataOrder() throws {

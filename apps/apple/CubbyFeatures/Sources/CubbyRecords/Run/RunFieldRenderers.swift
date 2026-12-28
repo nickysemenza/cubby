@@ -11,6 +11,7 @@ enum RunFieldPresentation {
     struct StallNotice: Equatable {
         let title: String
         let reason: String
+        let commands: [RunCommand]
         let nextStep: String?
     }
 
@@ -135,31 +136,19 @@ enum RunFieldPresentation {
             reason = "This run has not reported progress for more than 15 minutes."
         }
 
-        let nextStep: String?
-        if stalled {
-            let partition = RunCommandPlacement.partition(RunCommand.decodeList(from: raw))
-            let barCommands = partition.bar
-                .filter { stallHeaderCommandIDs.contains($0.id) }
-                .map(\.label)
-            let menuCommands = partition.menu
-                .filter { stallHeaderCommandIDs.contains($0.id) }
-                .map(\.label)
-            if !barCommands.isEmpty {
-                nextStep =
-                    "Use \(barCommands.joined(separator: " or ")) above, or open Telemetry to inspect the last recorded step."
-            } else if !menuCommands.isEmpty {
-                nextStep =
-                    "Use \(menuCommands.joined(separator: " or ")) in the More menu, or open Telemetry to inspect the last recorded step."
+        let commands: [RunCommand] =
+            if stalled {
+                RunCommand.decodeList(from: raw).filter { stallHeaderCommandIDs.contains($0.id) }
             } else {
-                nextStep = "Open Telemetry to inspect the last recorded step."
+                []
             }
-        } else {
-            nextStep = nil
-        }
+        let nextStep: String? =
+            stalled ? "Open Telemetry to inspect the last recorded step." : nil
 
         return StallNotice(
             title: stalled ? "Run is stuck" : "Waiting",
             reason: reason,
+            commands: commands,
             nextStep: nextStep
         )
     }
@@ -191,37 +180,6 @@ struct RunLiveWallTimeText: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
-    }
-}
-
-/// Warning callout explaining why a live run is stuck or waiting at the top of Work.
-struct RunStallBannerView: View {
-    let notice: RunFieldPresentation.StallNotice
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Label(notice.title, icon: .warning)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(CubbyTokens.warningInk)
-            Text(notice.reason)
-                .font(.subheadline)
-                .foregroundStyle(CubbyTokens.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-            if let nextStep = notice.nextStep {
-                Text(nextStep)
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(CubbyTokens.Space.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                .fill(CubbyTokens.warningSurface)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("run.work.stallNotice")
     }
 }
 

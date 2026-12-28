@@ -26,18 +26,22 @@ struct EntityHeroView<Actions: View>: View {
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     let showsTitle: Bool
     let showsNeeds: Bool
+    /// True when a notice directly under the hero already gives the header's state reason in full.
+    let hidesStateReason: Bool
     /// When set, a record with no image shows an add-photo tile where its photo would be.
     let onAddPhoto: (() -> Void)?
 
     init(
         descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
-        requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions
+        hidesStateReason: Bool = false, requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil,
+        @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
         self.showsTitle = showsTitle ?? true
         self.showsNeeds = showsNeeds
+        self.hidesStateReason = hidesStateReason
         self.onAddPhoto = onAddPhoto
         self.actions = actions()
     }
@@ -191,7 +195,11 @@ struct EntityHeroView<Actions: View>: View {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let currentMarker { CurrentDeviceBadge(label: currentMarker) }
                     if let kind { StatusPill(kind: kind) }
-                    if let state { StatusPill(state: state, size: .header) }
+                    if let state {
+                        StatusPill(
+                            state: state, size: .header,
+                            trailing: hidesStateReason ? .some(nil) : nil)
+                    }
                 }
                 .padding(.vertical, CubbyTokens.Space.xs)
             }

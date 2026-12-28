@@ -116,8 +116,8 @@ struct QualityExplanationView: View {
     @ViewBuilder private var gateBanner: some View {
         if !openDefects.isEmpty {
             banner(
-                leading: "Defect gate: \(openDefects.map(\.label).joined(separator: ", "))",
-                trailing: "Band → Defect",
+                leading: "Problem: \(openDefects.map(\.label).joined(separator: ", "))",
+                trailing: "Band → Problem",
                 ink: CubbyTokens.destructive,
                 fill: CubbyTokens.destructiveSurface)
         } else if isHalved, quality.counted > 0 {
@@ -212,7 +212,7 @@ struct QualityExplanationView: View {
     @ViewBuilder private var defectGates: some View {
         if openDefects.isEmpty {
             DisclosureGroup(
-                "Defect gates · 0 pts · All clean (\(ValueFormat.count(defects.count)))"
+                "Problem checks · 0 pts · All clean (\(ValueFormat.count(defects.count)))"
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(defects, id: \.check) { row($0) }
@@ -222,7 +222,7 @@ struct QualityExplanationView: View {
             .foregroundStyle(CubbyTokens.graphiteSecondary)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                CubbySectionHeader("Defect gates · 0 pts", style: .inspector)
+                CubbySectionHeader("Problem checks · 0 pts", style: .inspector)
                 ForEach(defects, id: \.check) { row($0) }
             }
         }
