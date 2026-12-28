@@ -89,6 +89,16 @@ function makeBrowserState(interventionId: string): BrowserLiveState {
     vendorAccountShortcode: VACCT_ID,
     observationsUsed: 1,
     maxObservations: 10,
+    inspectedOrders: [
+      {
+        shortcode: PUR_ID,
+        orderId: "SYN-4200",
+        locatorDetailUrl: null,
+        orderUrl: "https://shop.example.test/orders/SYN-4200",
+        statedTotal: 42,
+        settlementStatus: "mismatch",
+      },
+    ],
     visitedPages: [
       {
         pageRef: "p1",
@@ -346,6 +356,28 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
   expect(within(pagePane).queryByText("gap")).toBeNull();
   expect(pagePane.textContent).not.toContain("**");
   assertNoDuplicateDomIds();
+
+  // "View finding" on the page focuses the page's finding row; inspector focuses its own.
+  await userEvent.click(
+    within(pagePane).getByRole("button", { name: "View finding" }),
+  );
+  await waitFor(() => {
+    const pageFinding = pagePane.querySelector(
+      '[id$="repair-finding-finding-seal"]',
+    );
+    expect(pageFinding).not.toBeNull();
+    expect(document.activeElement).toBe(pageFinding);
+  });
+  await userEvent.click(
+    within(inspectorPane).getByRole("button", { name: "View finding" }),
+  );
+  await waitFor(() => {
+    const inspectorFinding = inspectorPane.querySelector(
+      '[id$="repair-finding-finding-seal"]',
+    );
+    expect(inspectorFinding).not.toBeNull();
+    expect(document.activeElement).toBe(inspectorFinding);
+  });
 
   // Type an unsent reply in the page's workflow section.
   const pageNoteInput = within(pagePane).getByPlaceholderText("Optional note…");

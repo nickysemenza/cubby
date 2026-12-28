@@ -1,5 +1,6 @@
 import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation";
 import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   hasImportRunReports,
   isStepRunPurpose,
@@ -35,7 +36,6 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { EmptyState } from "~/ui/primitives/empty-state";
 import {
   ActionFailureNotice,
   ErrorDisplay,
@@ -117,27 +117,16 @@ function LiveStatusStrip({
           formatInstant(workPhase.sampledAt, "dateShortTime"),
         )
       : null;
-  const elapsed = !run.endedAt
-    ? formatDuration(Math.max(0, now - Date.parse(run.startedAt)))
-    : null;
   const nextWake =
     !ended && health.nextWakeAt
       ? formatCountdown(Date.parse(health.nextWakeAt), now)
       : null;
 
-  if (!elapsed && !activeWork && !nextWake && !canToggleTimeline) return null;
+  if (!activeWork && !nextWake && !canToggleTimeline) return null;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 text-xs text-muted-foreground tabular-nums">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        {elapsed ? (
-          <span>
-            Elapsed{" "}
-            <strong className="font-mono font-medium text-foreground">
-              {elapsed}
-            </strong>
-          </span>
-        ) : null}
         {activeWork ? (
           <span>
             Remaining{" "}
@@ -450,16 +439,41 @@ function RunNeedsYou({
 }) {
   const { health } = run;
   const reason = verdictReason(health, data.now);
+  const recordStalled = Boolean(fieldValueOf(record.fields.stalled));
+  const recordStateReason = fieldValueOf(record.fields.stateReason) ?? null;
+  const recordWaitingOn = fieldValueOf(record.fields.waitingOn) ?? null;
   const hasFailure = Boolean(run.failureCode || run.dispatch.error);
+  const isStalled =
+    health.verdict === "stalled" ||
+    (health.verdict !== "ended" && recordStalled);
   const hasHoldOrStall =
-    health.verdict !== "ended" &&
-    (health.verdict === "stalled" ||
-      health.verdict === "held" ||
-      Boolean(health.waitingOn));
+    isStalled ||
+    (health.verdict !== "ended" &&
+      (health.verdict === "held" || Boolean(health.waitingOn)));
   const closedGate =
     health.externalGate && health.externalGate.status !== "open"
       ? health.externalGate
       : null;
+  const stallWaitReason =
+    reason ??
+    health.stallReason ??
+    recordStateReason ??
+    recordWaitingOn?.label ??
+    (isPhotoRun
+      ? "No photo processing progress has been recorded for more than 15 minutes."
+      : run.dispatch.eventId
+        ? "No progress has been recorded from the agent for more than 15 minutes."
+        : "This run has not reported progress for more than 15 minutes.");
+  const commandLabels = record.availableCommands
+    .filter((command) =>
+      ["restart", "retry", "resume", "pause", "wake_now"].includes(command.id),
+    )
+    .map((command) => command.label);
+  const stallNextStep = isStalled
+    ? commandLabels.length > 0
+      ? `Use ${commandLabels.join(" or ")} in the header, or open Telemetry to inspect the last recorded step.`
+      : "Open Telemetry to inspect the last recorded step."
+    : null;
 
   return (
     <Stack gap="sm" className="empty:hidden">
@@ -478,11 +492,14 @@ function RunNeedsYou({
       {hasHoldOrStall ? (
         <Alert variant="warning" data-testid="run-wait-alert">
           <WarningIcon aria-hidden="true" />
-          <AlertTitle>
-            {health.verdict === "stalled" ? "Run stalled" : "Waiting"}
-          </AlertTitle>
+          <AlertTitle>{isStalled ? "Run is stuck" : "Waiting"}</AlertTitle>
           <AlertDescription className="space-y-1.5">
-            {reason ? <p className="text-foreground">{reason}</p> : null}
+            {stallWaitReason ? (
+              <p className="text-foreground">{stallWaitReason}</p>
+            ) : null}
+            {stallNextStep ? (
+              <p className="text-xs text-muted-foreground">{stallNextStep}</p>
+            ) : null}
             {closedGate ? (
               <p className="text-xs text-muted-foreground">
                 External gate: {closedGate.label} ·{" "}
@@ -628,17 +645,25 @@ function RunOutcomeAndChanges({
         ) : data.history.isLoading && data.hasAgent ? (
           <Skeleton className="h-24 w-full" />
         ) : (
-          <EmptyState
-            size="inline"
-            description={
-              run.notes ??
-              "No retained browser repair findings are stored for this run."
-            }
-          >
-            {run.ordersSeen > 0 || run.updated > 0
-              ? `${countLabel(run.ordersSeen, "order")} checked · ${countLabel(run.updated, "update")}`
-              : "No repair findings recorded"}
-          </EmptyState>
+          <section aria-label="Outcome" className="grid min-w-0 gap-1">
+            <h3 className="text-sm font-semibold text-foreground-strong">
+              Outcome
+            </h3>
+            <p className="text-sm text-foreground">
+              {run.notes ??
+                (run.ordersSeen > 0 || run.updated > 0
+                  ? `${countLabel(run.ordersSeen, "order")} checked${run.updated > 0 ? ` · ${countLabel(run.updated, "repair write")}` : ""}`
+                  : "No repair findings were recorded for this run.")}
+            </p>
+            {run.notes && (run.ordersSeen > 0 || run.updated > 0) ? (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {countLabel(run.ordersSeen, "order")} checked
+                {run.updated > 0
+                  ? ` · ${countLabel(run.updated, "repair write")}`
+                  : ""}
+              </p>
+            ) : null}
+          </section>
         )
       ) : null}
 
@@ -908,9 +933,9 @@ function PlainRunResults({
         nested
       />
       {!counts && !hasFailure && run.status === "completed" ? (
-        <EmptyState size="inline">
+        <p className="text-sm text-muted-foreground">
           Completed with no recorded changes.
-        </EmptyState>
+        </p>
       ) : null}
     </Stack>
   );

@@ -38,6 +38,7 @@ function source(action: BrowserRepairAction) {
 // attaches a proposal to an order, even when a printed number matches.
 function comparison(state: BrowserLiveState) {
   const actions = state.latestProposal?.proposal.actions ?? [];
+  const findings = state.latestProposal?.proposal.findings ?? [];
   const saved = new Map<string, Order>();
   for (const order of state.inspectedOrders ?? [])
     saved.set(order.shortcode, order);
@@ -50,25 +51,29 @@ function comparison(state: BrowserLiveState) {
     groups.set(code, group);
   }
   const owners = new Map<string, Set<string>>();
-  const rows = Array.from(
-    new Set([...saved.keys(), ...groups.keys()]),
-    (code) => {
-      const order = saved.get(code);
-      const changes = groups.get(code) ?? [];
-      const urls = new Set([
-        order?.orderUrl,
-        order?.locatorDetailUrl,
-        ...changes.map(source),
-      ]);
-      for (const url of urls) {
-        if (!url) continue;
-        const codes = owners.get(url) ?? new Set<string>();
-        codes.add(code);
-        owners.set(url, codes);
-      }
-      return { code, order, changes, pages: [] as Page[] };
-    },
-  );
+  const codes = [...new Set([...saved.keys(), ...groups.keys()])];
+  const rows = codes.map((code) => {
+    const order = saved.get(code);
+    const changes = groups.get(code) ?? [];
+    const urls = new Set([
+      order?.orderUrl,
+      order?.locatorDetailUrl,
+      ...changes.map(source),
+    ]);
+    for (const url of urls) {
+      if (!url) continue;
+      const set = owners.get(url) ?? new Set<string>();
+      set.add(code);
+      owners.set(url, set);
+    }
+    const rowFindings = findings.filter(
+      (finding) =>
+        (finding.sourceUrl && urls.has(finding.sourceUrl)) ||
+        (order?.orderId && finding.missingOrder?.orderId === order.orderId) ||
+        (codes.length === 1 && state.purchaseShortcode === code),
+    );
+    return { code, order, changes, findings: rowFindings, pages: [] as Page[] };
+  });
   const referenced = new Set<Page>();
   for (const page of state.visitedPages) {
     const codes = owners.get(page.url);
@@ -176,9 +181,10 @@ export function RepairOrderReview({
               id: "repair",
               header: "Repair",
               cellClassName: "whitespace-normal",
-              cell: ({ changes }) =>
-                changes.length
-                  ? changes.map((action) => (
+              cell: ({ changes, findings: rowFindings }) =>
+                changes.length || rowFindings.length ? (
+                  <div className="space-y-1">
+                    {changes.map((action) => (
                       <button
                         type="button"
                         key={action.id}
@@ -198,8 +204,33 @@ export function RepairOrderReview({
                       >
                         {actionStatus(action)}
                       </button>
-                    ))
-                  : "—",
+                    ))}
+                    {rowFindings.length > 0 ? (
+                      <button
+                        type="button"
+                        className="block text-left text-link hover:underline"
+                        onClick={(event) => {
+                          const id = `${prefix}repair-finding-${rowFindings[0]!.id}`;
+                          const scope = event.currentTarget.closest(
+                            "[data-repair-run-view]",
+                          );
+                          const row =
+                            scope?.querySelector<HTMLElement>(
+                              `[id="${CSS.escape(id)}"]`,
+                            ) ?? document.getElementById(id);
+                          row?.focus({ preventScroll: true });
+                          row?.scrollIntoView({ block: "center" });
+                        }}
+                      >
+                        {rowFindings.length === 1
+                          ? "View finding"
+                          : `View ${rowFindings.length} findings`}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  "—"
+                ),
             },
             {
               id: "source",

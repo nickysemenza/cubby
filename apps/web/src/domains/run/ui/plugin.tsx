@@ -9,6 +9,7 @@ import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 
 import { type RunRowCommand, useRunVerbAction } from "./run-commands";
+import { useRunEvidenceVisible } from "./run-evidence";
 
 const runCommandAction = (verb: RunRowCommand, priority: number) =>
   defineEntityAction({
@@ -28,11 +29,17 @@ export const plugin = defineEntityWebPlugin("run")({
       component: lazy(() => named(import("./run-workflow"), "RunWorkflow")),
       untitled: true,
     }),
+    children: implemented({
+      component: lazy(() =>
+        named(import("./run-children"), "RunChildrenSection"),
+      ),
+    }),
     evidence: implemented({
       component: lazy(() =>
         named(import("./run-evidence"), "RunEvidenceSection"),
       ),
       applies: (run) => run.purpose === "purchase_repair",
+      useVisible: useRunEvidenceVisible,
       headerAction: lazy(() =>
         named(import("./run-evidence"), "RunEvidenceSummary"),
       ),
@@ -41,7 +48,9 @@ export const plugin = defineEntityWebPlugin("run")({
       component: lazy(() => named(import("./run-trace"), "RunTraceSection")),
       applies: (run, opening) =>
         opening !== "live" &&
-        (hasImportRunReports(run.purpose) || run.purpose === "agent_work"),
+        (hasImportRunReports(run.purpose) ||
+          run.purpose === "purchase_repair" ||
+          run.purpose === "agent_work"),
       headerAction: lazy(() => named(import("./run-trace"), "RunTraceSummary")),
     }),
     changes: implemented({
@@ -59,6 +68,9 @@ export const plugin = defineEntityWebPlugin("run")({
   ),
   detailFieldRenderers: {
     "run-ai-cost": implemented(runDetailFields["run-ai-cost"]),
+    "run-purchase": implemented(runDetailFields["run-purchase"]),
+    "run-started-by": implemented(runDetailFields["run-started-by"]),
+    "run-wall-time": implemented(runDetailFields["run-wall-time"]),
     "run-failure-details": implemented(runDetailFields["run-failure-details"]),
     "run-failure-code": implemented(runDetailFields["run-failure-code"]),
   },

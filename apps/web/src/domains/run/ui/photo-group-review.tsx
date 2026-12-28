@@ -499,17 +499,66 @@ function PhotoCategoryPicker({
   );
 }
 
-const emptyReviewCopy = (runStatus: string, hasAgent: boolean) => {
+const hasPendingDescriptions = (images: readonly PhotoRunImage[]) =>
+  images.some(
+    (image) =>
+      image.targetState === "pending" &&
+      (image.describe === "pending" ||
+        image.describe === "leased" ||
+        image.describe === "waiting_for_device"),
+  );
+
+const shouldShowPhotoTable = (
+  images: readonly PhotoRunImage[],
+  review: PhotoRunReview["review"],
+) =>
+  images.length > 0 &&
+  !(
+    review.proposals.length === 0 &&
+    review.unassignedImageIds.length === images.length
+  );
+
+function PhotoInventoryFooter({
+  images,
+  review,
+  groupByImage,
+}: {
+  images: readonly PhotoRunImage[];
+  review: PhotoRunReview["review"];
+  groupByImage: ReadonlyMap<string, string>;
+}) {
+  if (images.length === 0) {
+    return (
+      <StatusText tone="muted">
+        No photos have been uploaded for this batch.
+      </StatusText>
+    );
+  }
+  if (!shouldShowPhotoTable(images, review)) return null;
+  return <PhotoTable images={images} groupByImage={groupByImage} />;
+}
+
+const emptyReviewCopy = (
+  runStatus: string,
+  hasAgent: boolean,
+  analyzing: boolean,
+) => {
   if (runStatus === "needs_review")
     return {
       title: "The agent stopped before proposing groups.",
       detail: "Use a photo’s menu below to start a group for review.",
     };
   if (!hasAgent)
-    return {
-      title: "Grouping has not started.",
-      detail: "Select Start grouping once photo descriptions are ready.",
-    };
+    return analyzing
+      ? {
+          title: "Waiting for photo descriptions.",
+          detail:
+            "Photos are still being described. You can also use a photo’s menu below to start a group yourself.",
+        }
+      : {
+          title: "Grouping has not started.",
+          detail: "Select Start grouping below to propose item groups.",
+        };
   return {
     title: "Waiting for an agent to propose groups.",
     detail:
@@ -4747,7 +4796,11 @@ export function PhotoGroupReview({
               detail:
                 "Grouping waits for uploads and required descriptions. Proposed items will appear here for your approval.",
             }
-          : emptyReviewCopy(review.runStatus, hasAgent);
+          : emptyReviewCopy(
+              review.runStatus,
+              hasAgent,
+              hasPendingDescriptions(images),
+            );
 
   const proposed = review.proposals.filter(
     (proposal) => proposal.state === "proposed",
@@ -5119,13 +5172,11 @@ export function PhotoGroupReview({
               </Section>
             ) : null}
 
-            {images.length ? (
-              <PhotoTable images={images} groupByImage={groupByImage} />
-            ) : (
-              <StatusText tone="muted">
-                No photos have been uploaded for this batch.
-              </StatusText>
-            )}
+            <PhotoInventoryFooter
+              images={images}
+              review={review}
+              groupByImage={groupByImage}
+            />
           </Stack>
           <PhotoRegroupDialog
             action={regroup.action}

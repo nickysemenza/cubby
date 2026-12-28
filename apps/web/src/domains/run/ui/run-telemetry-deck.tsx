@@ -2,19 +2,25 @@ import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { z } from "zod";
 
 import type { RunDetail } from "~/domains/run/run.contract";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import { FactsDensityProvider } from "~/ui/domain/facts";
+import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import {
@@ -497,10 +503,86 @@ function useDeckTelemetry(
   };
 }
 
+const imageJobRow = z.object({
+  id: z.string(),
+  kind: z.string().nullish(),
+  state: z.string().nullish(),
+  lane: z.string().nullish(),
+  errorMessage: z.string().nullish(),
+});
+
+function RunImageJobsFold({ runId }: { runId: RunOut["id"] }) {
+  const query = useQuery(
+    entityList.list.queryOptions({
+      entity: "imageJob",
+      filters: { runId: [runId] },
+      pagination: { pageIndex: 0, pageSize: 25 },
+    }),
+  );
+  const total = query.data?.meta.totalCount ?? 0;
+  if (!query.data || total === 0) return null;
+  const items = query.data.items
+    .map((item) => imageJobRow.safeParse(item))
+    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
+  return (
+    <Disclosure trace summary="Image jobs" meta={countLabel(total, "job")}>
+      <div className="pt-2">
+        <RecordList aria-label="Image jobs">
+          {items.map((job) => (
+            <RecordRow
+              key={job.id}
+              leading={
+                <RecordDot
+                  state={
+                    job.state === "ready"
+                      ? "done"
+                      : job.state === "failed"
+                        ? "failed"
+                        : "running"
+                  }
+                  label={job.state ?? "Job"}
+                />
+              }
+              primary={
+                <RecordPillHost host="mixed">
+                  <EntityRefLink
+                    entity="imageJob"
+                    id={job.id}
+                    name={job.kind ? job.kind.replaceAll("_", " ") : undefined}
+                  />
+                </RecordPillHost>
+              }
+              secondary={
+                job.errorMessage ?? (job.lane ? `${job.lane} lane` : undefined)
+              }
+              trailing={
+                job.state ? (
+                  <Badge
+                    variant={
+                      job.state === "ready"
+                        ? "positive"
+                        : job.state === "failed"
+                          ? "destructive"
+                          : "secondary"
+                    }
+                    size="xs"
+                  >
+                    {job.state}
+                  </Badge>
+                ) : null
+              }
+            />
+          ))}
+        </RecordList>
+      </div>
+    </Disclosure>
+  );
+}
+
 /**
  * Telemetry tab for Run: health annunciator, phase waterfall, telemetry charts,
  * dense agent transcript with inspector, step timings, and folded machinery
- * (Run setup, AI usage, browser commands, system log, debug & passes).
+ * (Run setup, AI usage, browser commands, image jobs, system log, debug & passes).
  */
 export const RunTelemetryDeck: DetailSlotComponent<"run"> = ({
   record,
@@ -880,6 +962,8 @@ function TelemetryContent({
         </Disclosure>
 
         <RunSystemLog runId={record.id} />
+
+        <RunImageJobsFold runId={record.id} />
 
         <RunDebugDrawer health={health} id={`${prefix}debug`} />
 
