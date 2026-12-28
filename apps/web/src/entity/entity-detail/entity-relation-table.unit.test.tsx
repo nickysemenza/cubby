@@ -42,6 +42,16 @@ await ensureAllEntityWebPlugins();
 const queryClient = createEditorTestQueryClient();
 
 const relationSection = (entity: keyof typeof entitySummary, id: string) => {
+  const pageSection = entitySummary[entity].page?.sections.find(
+    (candidate) => candidate.id === id,
+  );
+  if (pageSection !== undefined && pageSection.body.kind === "relation") {
+    return {
+      id: pageSection.id,
+      relation: pageSection.body.relation,
+      plan: pageSection.body.plan,
+    };
+  }
   const section = entitySummary[entity].detail.sections.find(
     (candidate) => candidate.id === id,
   );
