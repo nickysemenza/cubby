@@ -22,7 +22,11 @@ import { SectionFrame } from "~/ui/surfaces/section-frame";
 import { EntityTimeline } from "../../timeline/entity-timeline";
 import { DetailActivity } from "../detail-activity";
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
-import { type DetailSlotComponent, detailSlotsFor } from "../detail-slots";
+import {
+  type CustomSectionPlace,
+  type DetailSlotComponent,
+  detailSlotsFor,
+} from "../detail-slots";
 import { EntityRecordFields } from "../entity-record-fields";
 import {
   EntityRelationTable,
@@ -56,6 +60,10 @@ export interface PageSectionProps<E extends GenericDetailEntity> {
   place: "main" | "side";
   operations: PageOperations;
   domId: string;
+  /** Whether the work was under way when the page opened. */
+  opening: CustomSectionPlace["opening"];
+  /** DOM ids for parts inside a custom section. */
+  anchor: CustomSectionPlace["anchor"];
   /** Alone in its own tab, so a table may fill the page. */
   solo?: boolean;
   hidden?: boolean;
@@ -216,9 +224,14 @@ function Frame<E extends GenericDetailEntity>({
   fold,
   failure,
   solo = false,
+  untitled = false,
   actions,
   children,
-}: PageSectionProps<E> & { actions?: ReactNode; children: ReactNode }) {
+}: PageSectionProps<E> & {
+  untitled?: boolean;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   const { id, state, body, count } = section;
   const band = useMemo(
     () => ({ empty: false, count: count ?? undefined, solo }),
@@ -245,7 +258,7 @@ function Frame<E extends GenericDetailEntity>({
       fold={fold}
       hidden={hidden}
       // The connected pills name and count themselves.
-      untitled={body.kind === "connected" && state === "ready"}
+      untitled={untitled || (body.kind === "connected" && state === "ready")}
     >
       <BandContext.Provider value={band}>
         {rows ? null : <QualityOwnedChecks checks={checks} />}
@@ -264,14 +277,18 @@ function CustomPageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E> & { explains: string | null },
 ) {
   const { entity, record, section, explains, onOpenAll } = props;
+  const { surface, opening, anchor } = props;
   // SAFETY: `detailSlotsFor` hands back this entity's own slots, each typed
   // against the record this page received.
   const slot = detailSlotsFor(entity)?.[section.id];
   if (slot === undefined)
     throw new Error(`${entity}.${section.id} has no web component`);
   const { rows } = section;
-  const place = useMemo(() => ({ rows, onOpenAll }), [rows, onOpenAll]);
-  if (slot.applies?.(record as never) === false) return null;
+  const place = useMemo(
+    () => ({ surface, rows, opening, anchor, onOpenAll }),
+    [surface, rows, opening, anchor, onOpenAll],
+  );
+  if (slot.applies?.(record as never, opening) === false) return null;
   const Body = slot.component as unknown as DetailSlotComponent<E>;
   const HeaderAction = slot.headerAction as unknown as
     | DetailSlotComponent<E>
@@ -279,6 +296,7 @@ function CustomPageSection<E extends GenericDetailEntity>(
   return (
     <Frame
       {...props}
+      untitled={slot.untitled}
       actions={
         <>
           {explains ? (

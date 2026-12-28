@@ -110,6 +110,29 @@ export function recordStateOf<E extends GenericDetailEntity>(
   };
 }
 
+/**
+ * Whether the record's work is still under way: the order its workflow
+ * section opens in. `presentation.state.recentBy` is the date the work ended;
+ * without one, the phase says.
+ */
+export function recordOpeningOf<E extends GenericDetailEntity>(
+  queryClient: QueryClient,
+  entity: E,
+  record: DetailRecordOf<E>,
+): "live" | "finished" {
+  const { state }: CompiledEntityPresentation = entityMetadata(
+    queryClient,
+    entity,
+  ).summary;
+  const ended =
+    state?.recentBy === undefined
+      ? undefined
+      : fieldOf(queryClient, entity, state.recentBy);
+  if (ended) return readField(record, ended) == null ? "live" : "finished";
+  const phase = recordStateOf(queryClient, entity, record)?.phase;
+  return phase === "active" || phase === "needs" ? "live" : "finished";
+}
+
 /** The record's kind from `presentation.kind`: its option. */
 export interface RecordKind {
   label: string;
