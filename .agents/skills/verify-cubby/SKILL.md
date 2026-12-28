@@ -64,6 +64,9 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 - Against a running local web instance: run `CUBBY_DEV_INSTANCE=verify pnpm dev sim` (or `pnpm apple sim --server <local-origin>`).
 - Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/web/tooling/native/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
 - Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or `simslim on <udid>` to persist), and check daemons with `simslim doctor <udid>`.
+- `pnpm apple sim` accepts only iPhone 17 models. For iPad, build with it once, open the iPad with `device_open`, then `xcrun simctl install <udid> apps/apple/DerivedData/Build/Products/Debug-iphonesimulator/Cubby.app`. An app that already used the dev server keeps it.
+- Open a record with `agent-device open com.nickysemenza.cubby "cubby://entity/<shortcode>"`, and turn an iPad with `agent-device orientation landscape-left`. Capture after loading lines clear: one that never clears is a bug, so search the `snapshot` output for `Loading`.
+- To compile the Mac app without signing, pass `CODE_SIGNING_ALLOWED=NO` and a separate derived data path. Capturing Mac windows needs Screen Recording permission for the host app.
 - Release your session with T3 `device_close` before CI or deploy waits.
 
 ### Isolation rules
