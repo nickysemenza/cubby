@@ -1,0 +1,179 @@
+import { z } from "zod";
+import { reportSlot } from "../../entity-report-slots";
+import { SECTION_ACTION_IDS } from "../../entity-section-actions";
+import { sortDirection } from "../../pagination";
+import {
+  PAGE_LIMITS,
+  PAGE_SURFACES,
+  SECTION_WEIGHTS,
+  type OutputKey,
+} from "../../record-page";
+import { flag, orNull, type SchemaPrimitives } from "./primitives";
+
+/** The record page's `presentation.sections`. Guide: `SECTIONS.md` beside this file. */
+export const buildSectionSchemas = (p: SchemaPrimitives) => {
+  const { nonEmptyString, list } = p;
+  const name = z.string().min(1);
+
+  const fieldOutput = z.templateLiteral(["field:", name]);
+  const relationOutput = z.templateLiteral(["relation:", name]);
+  const reportOutput = z.templateLiteral(["report:", reportSlot]);
+  const outputKey: z.ZodType<OutputKey, OutputKey> = z.union(
+    [
+      fieldOutput,
+      relationOutput,
+      reportOutput,
+      z.templateLiteral(["records:", name]),
+      z.templateLiteral(["chart:", name]),
+      z.templateLiteral(["view:", name]),
+      z.enum(["timeline", "photos", "documents"]),
+    ],
+    {
+      error:
+        "must be field:, relation:, records:, chart:, report: or view: plus a key, or timeline, photos or documents",
+    },
+  );
+
+  const base = {
+    /** Kebab-case. The link target, the web anchor and a custom section's component key. */
+    id: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" }),
+    title: nonEmptyString(),
+    /** Omitted: every surface. */
+    surfaces: z.array(z.enum(PAGE_SURFACES)).min(1).optional(),
+    /** Omitted: `reference` for figures and facts, `content` for the rest. */
+    weight: z.enum(SECTION_WEIGHTS).optional(),
+    /** Omitted: evidence starts folded, everything else open. */
+    fold: z.enum(["open", "folded"]).optional(),
+    /** `always`: its own tab from the start, never on the overview. */
+    tab: z.literal("always").optional(),
+    /** An `answer` section's own overview limit. */
+    rows: z.number().int().positive().optional(),
+    /** The action that keeps this section on the page with nothing recorded. */
+    whenEmpty: z
+      .union([z.enum(SECTION_ACTION_IDS), z.templateLiteral(["create:", name])])
+      .optional(),
+  };
+
+  const relationSpec = {
+    relation: nonEmptyString("must name a declared relation"),
+    /** Facts drawn above this table. */
+    contextFields: list(nonEmptyString()),
+    /** Web label for the scoped create action. */
+    createLabel: nonEmptyString().optional(),
+    /** The target's id filter that scopes its list to this record. */
+    filter: z.strictObject({ descriptor: nonEmptyString() }),
+    columns: orNull(z.array(nonEmptyString()).min(1)),
+    /** The create field to prefill, when the filter does not name it. */
+    prefill: orNull(
+      z.strictObject({
+        field: nonEmptyString(),
+        intent: nonEmptyString().optional(),
+      }),
+    ),
+    sort: orNull(
+      z.strictObject({ field: nonEmptyString(), direction: sortDirection }),
+    ),
+    limit: orNull(z.number().int().positive()),
+    /** The target's `model.grouping` field the table opens grouped by. */
+    groupBy: orNull(nonEmptyString()),
+    /** Replaces "No <plural> yet." */
+    empty: orNull(nonEmptyString()),
+    /** Set by the generator, never by hand. */
+    derived: flag(false),
+  };
+
+  const sectionSchema = z
+    .discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("figures"),
+        ...base,
+        figures: z
+          .array(
+            z.strictObject({
+              title: nonEmptyString(),
+              show: outputKey,
+              /**
+               * The self-relation this count also covers (a category's
+               * `children`): the label says so, and the table of direct
+               * records stays a separate fact.
+               */
+              including: nonEmptyString().optional(),
+              /**
+               * The section with the detail. Required when that section
+               * draws the same output: the figure is then its digest.
+               */
+              jump: nonEmptyString().optional(),
+            }),
+          )
+          .min(1)
+          .max(PAGE_LIMITS.figures),
+      }),
+      z.strictObject({
+        kind: z.literal("facts"),
+        ...base,
+        /** `stored-updates`: every stored editable field no other section owns. */
+        fields: z.union([
+          z.literal("stored-updates"),
+          z.array(nonEmptyString()).min(1),
+        ]),
+      }),
+      z.strictObject({ kind: z.literal("relation"), ...base, ...relationSpec }),
+      z.strictObject({
+        kind: z.literal("report"),
+        ...base,
+        report: reportSlot,
+        /** The computed field whose Why applies to this report. */
+        explains: orNull(nonEmptyString()),
+      }),
+      z.strictObject({
+        kind: z.literal("chart"),
+        ...base,
+        /** `relation:<key>` or a curated connection view leading to Expense. */
+        view: nonEmptyString(),
+      }),
+      z.strictObject({
+        kind: z.literal("timeline"),
+        ...base,
+        mode: z.enum(["events", "lifecycles"]).optional().default("events"),
+      }),
+      z.strictObject({
+        kind: z.literal("custom"),
+        ...base,
+        /** Every output the component shows. */
+        draws: z.array(outputKey).min(1),
+        /** Outputs it needs but another section shows. */
+        reads: list(outputKey),
+        /** One owner that stays mounted while the record changes state. */
+        workflow: flag(false),
+        explains: orNull(nonEmptyString()),
+      }),
+    ])
+    .superRefine((section, context) => {
+      if (section.rows !== undefined && section.weight !== "answer")
+        context.addIssue({
+          code: "custom",
+          path: ["rows"],
+          message: 'needs weight "answer"; other sections share one limit',
+        });
+    });
+
+  return {
+    sections: z.array(sectionSchema),
+    /**
+     * Groups of outputs that state the same thing under different names (a
+     * report and the block another report repeats). A section drawing one
+     * owns the group.
+     */
+    sameOutput: list(z.array(outputKey).min(2)),
+  };
+};
+
+type SectionSchemas = ReturnType<typeof buildSectionSchemas>;
+/** One declared section, defaults applied. */
+export type DeclaredSection = z.output<SectionSchemas["sections"]>[number];
+export type DeclaredRelationSection = Extract<
+  DeclaredSection,
+  { kind: "relation" }
+>;

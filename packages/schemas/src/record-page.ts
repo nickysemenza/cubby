@@ -1,0 +1,205 @@
+import type { CompiledRelationSectionPlan } from "./entity-definitions/relation-plan";
+
+/**
+ * The resolved record page: what the generator emits for every entity after
+ * giving each output one owner. Web, the Swift manifest, data-quality
+ * placement, link targets and the server's reads all use this shape; none of
+ * them works out ownership again. Authoring guide:
+ * `entity-definitions/definition/SECTIONS.md`.
+ */
+
+/** Where a section can be drawn: the full record page, the side pane, the native apps. */
+export const PAGE_SURFACES = ["page", "inspector", "native"] as const;
+export type PageSurface = (typeof PAGE_SURFACES)[number];
+
+/**
+ * How much a section matters, which decides its column and fold.
+ * `answer` leads the main column, `content` follows, `evidence` comes last and
+ * starts folded, `reference` is the side column.
+ */
+export const SECTION_WEIGHTS = [
+  "answer",
+  "content",
+  "evidence",
+  "reference",
+] as const;
+export type SectionWeight = (typeof SECTION_WEIGHTS)[number];
+
+/**
+ * One thing a page can draw or read.
+ *
+ * - `field:<key>`: a field of the record.
+ * - `relation:<key>`: a direct relation, as a table or as its count.
+ * - `records:<view>`: the count of a curated indirect connection view.
+ * - `chart:<view>`: monthly spend over a connection view.
+ * - `report:<entity>.<slot>`: a server report.
+ * - `view:<id>`: data only one custom section reads.
+ */
+export type OutputKey =
+  | `field:${string}`
+  | `relation:${string}`
+  | `records:${string}`
+  | `chart:${string}`
+  | `report:${string}`
+  | `view:${string}`
+  | "timeline"
+  | "photos"
+  | "documents"
+  | "activity";
+
+/** The generic sections: each draws what no declared section owns. */
+export const GENERIC_SECTION_IDS = [
+  "details",
+  "connected",
+  "photos",
+  "documents",
+  "activity",
+] as const;
+export type GenericSectionId = (typeof GENERIC_SECTION_IDS)[number];
+
+/** Overview limits, baked into each resolved section so no client restates them. */
+export const PAGE_LIMITS = {
+  figures: 3,
+  rows: 6,
+  photos: 12,
+  photoStrip: 4,
+  lines: 10,
+  /** Overview included; later tabs go in More. */
+  tabs: 5,
+} as const;
+
+export interface ResolvedFigure {
+  title: string;
+  output: OutputKey;
+  /** Says what the number counts when that is wider than the page's own table. */
+  qualifier: string | null;
+  /** The section holding the detail behind this figure. */
+  jump: string | null;
+}
+
+export interface ResolvedRelation {
+  relation: string;
+  contextFields: readonly string[];
+  createLabel?: string;
+  filter: { descriptor: string };
+  columns: readonly string[] | null;
+  prefill: { field: string; intent?: string } | null;
+  sort: { field: string; direction: "asc" | "desc" } | null;
+  limit: number | null;
+  groupBy: string | null;
+  empty: string | null;
+  /** The generator added this table because nobody declared the relation. */
+  derived: boolean;
+  plan: CompiledRelationSectionPlan;
+}
+
+export type SectionBody =
+  | { kind: "figures"; figures: readonly ResolvedFigure[] }
+  | { kind: "facts"; fields: readonly string[] }
+  | ({ kind: "relation" } & ResolvedRelation)
+  | { kind: "report"; report: string; explains: string | null }
+  | { kind: "chart"; view: string }
+  | { kind: "timeline"; mode: "events" | "lifecycles" }
+  | {
+      kind: "custom";
+      /** One long-lived owner of a workflow: always placed, never unmounted. */
+      workflow: boolean;
+      explains: string | null;
+    }
+  /** The remainder. Its fields and relations are in `remainder[surface]`. */
+  | { kind: "details" }
+  | { kind: "connected" }
+  | { kind: "photos" }
+  | { kind: "documents" }
+  | { kind: "activity" };
+
+export interface ResolvedSection {
+  /** The link target, the web DOM id and the custom component's key. */
+  id: string;
+  title: string;
+  body: SectionBody;
+  /** Outputs this section owns. */
+  draws: readonly OutputKey[];
+  /** Other outputs its body needs. Sharing a read is always allowed. */
+  reads: readonly OutputKey[];
+  surfaces: readonly PageSurface[];
+  weight: SectionWeight;
+  folded: boolean;
+  /** Always its own tab, never on the overview. */
+  tab: boolean;
+  /** Rows, tiles or lines on the overview; null is unlimited. */
+  limit: number | null;
+  empty: {
+    /** Actions that still apply with nothing recorded, if the member may take them. */
+    actions: readonly string[];
+    /** Declared `whenEmpty`: keep the section in place rather than in More. */
+    keepsPlace: boolean;
+  };
+}
+
+export interface PageRemainder {
+  /** Detail fields without an owner, in model order. */
+  fields: readonly string[];
+  /** Direct relations without an owner. Sibling relations to one record type stay separate. */
+  relations: readonly string[];
+}
+
+/** The page header's id in `quality` and in ownership errors. */
+export const PAGE_HEADER = "header";
+
+export interface ResolvedRecordPage {
+  /** Title, state, breadcrumb and lines: an owner like any section. */
+  header: { draws: readonly OutputKey[] };
+  /** Record verbs, in order. */
+  actions: readonly string[];
+  /** Declared sections, derived relation tables, then the generic remainder. */
+  sections: readonly ResolvedSection[];
+  remainder: Readonly<Record<PageSurface, PageRemainder>>;
+  /** Data-quality check to the section (or header) that shows its evidence. */
+  quality: Readonly<
+    Record<string, Readonly<Record<PageSurface, string | null>>>
+  >;
+}
+
+export const sectionsOn = (
+  page: Pick<ResolvedRecordPage, "sections">,
+  surface: PageSurface,
+): readonly ResolvedSection[] =>
+  page.sections.filter((section) => section.surfaces.includes(surface));
+
+/** Every output a section shows on `surface`: what decides whether it is empty. */
+export const sectionShows = (
+  page: Pick<ResolvedRecordPage, "remainder">,
+  section: ResolvedSection,
+  surface: PageSurface,
+): readonly OutputKey[] => {
+  switch (section.body.kind) {
+    case "figures":
+      return section.body.figures.map((figure) => figure.output);
+    case "details":
+      return page.remainder[surface].fields.map(
+        (key) => `field:${key}` as const,
+      );
+    case "connected":
+      return page.remainder[surface].relations.map(
+        (key) => `relation:${key}` as const,
+      );
+    default:
+      return section.draws;
+  }
+};
+
+/** The connection views whose monthly spend a page charts, in page order. */
+export const pageChartViews = (
+  page: Pick<ResolvedRecordPage, "sections">,
+): readonly string[] => [
+  ...new Set(
+    page.sections.flatMap((section) => {
+      if (section.body.kind === "chart") return [section.body.view];
+      if (section.body.kind !== "figures") return [];
+      return section.body.figures.flatMap(({ output }) =>
+        output.startsWith("chart:") ? [output.slice("chart:".length)] : [],
+      );
+    }),
+  ),
+];
