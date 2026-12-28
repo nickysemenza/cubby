@@ -362,6 +362,30 @@ export const resolveRecordPage = (
         };
     }
   };
+  // Filling in a blank fact and adding the first photo are edits of the record.
+  const editable = (fields: readonly string[]) =>
+    facts.actions.includes("edit") &&
+    fields.some((key) => facts.storedUpdates.includes(key))
+      ? ["edit"]
+      : [];
+  const offers = (body: SectionBody): readonly string[] => {
+    switch (body.kind) {
+      case "relation":
+        return tableActions(body.plan);
+      case "facts":
+        return editable(body.fields);
+      case "details":
+        return editable(
+          PAGE_SURFACES.flatMap((surface) => remainder[surface].fields),
+        );
+      case "photos":
+        return facts.photos === "gallery" && facts.actions.includes("edit")
+          ? ["edit"]
+          : [];
+      default:
+        return [];
+    }
+  };
   const declared = facts.sections.map((section): ResolvedSection => {
     const weight =
       section.weight ??
@@ -385,13 +409,8 @@ export const resolveRecordPage = (
       tab: section.tab === "always",
       limit: defaultLimit(section, weight),
       empty: {
-        actions: [
-          ...new Set([
-            ...(section.whenEmpty === undefined ? [] : [section.whenEmpty]),
-            ...(body.kind === "relation" ? tableActions(body.plan) : []),
-          ]),
-        ],
-        keepsPlace: section.whenEmpty !== undefined,
+        keep: section.whenEmpty ?? null,
+        offer: offers(body),
       },
     };
   });
@@ -439,7 +458,7 @@ export const resolveRecordPage = (
             : entry.id === "documents"
               ? PAGE_LIMITS.rows
               : null,
-        empty: { actions: [], keepsPlace: false },
+        empty: { keep: null, offer: offers({ kind: entry.id }) },
       },
     ];
   });

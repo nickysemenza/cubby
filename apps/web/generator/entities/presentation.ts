@@ -1201,6 +1201,7 @@ function compileRecordGlyph(
   return { field: declared.field, glyphs };
 }
 
+/** SECTIONS-SHIM: `primarySection` becomes `weight: "answer"`. */
 function checkPrimarySection(
   detail: EntityPresentation["detail"],
   context: string,
@@ -1460,6 +1461,8 @@ export const compilePresentation = (
     recordGlyph: compileRecordGlyph(presentation, lookup, context),
     edit,
     detail: {
+      // SECTIONS-SHIM: `summary`, `variant`, `primarySection`, `defaultLens`,
+      // `summaryLayout`, `sections` and `side` serve the old renderers only.
       summary: detail.summary,
       variant: detail.variant,
       primarySection: detail.primarySection,

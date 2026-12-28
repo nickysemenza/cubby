@@ -656,8 +656,8 @@ const recordPageJSON = (
       limit: section.limit,
       draws: [...section.draws],
       reads: [...section.reads],
-      emptyActions: [...section.empty.actions],
-      keepsPlaceWhenEmpty: section.empty.keepsPlace,
+      emptyKeep: section.empty.keep,
+      emptyOffer: [...section.empty.offer],
       body: bodyJSON(section),
     })),
     quality: Object.fromEntries(
@@ -802,6 +802,8 @@ const presentationJSON = (
   if (page === null) throw new Error(`${entity} has no resolved page.`);
   const entityConnectedViews = connections.views(entity);
   return {
+    // SECTIONS-SHIM: `detailVariant`, `detailDefaultLens`, `detailSummaryLayout`,
+    // `summarySlots`, `detailNeeds` and `detailSections` serve the old native page.
     detailVariant: detail.variant,
     detailDefaultLens: detail.defaultLens,
     detailSummaryLayout: detail.summaryLayout,

@@ -130,10 +130,10 @@ export interface ResolvedSection {
   /** Rows, tiles or lines on the overview; null is unlimited. */
   limit: number | null;
   empty: {
-    /** Actions that still apply with nothing recorded, if the member may take them. */
-    actions: readonly string[];
-    /** Declared `whenEmpty`: keep the section in place rather than in More. */
-    keepsPlace: boolean;
+    /** Declared `whenEmpty`: the section stays in place while this action is allowed. */
+    keep: string | null;
+    /** Other actions that still apply with nothing recorded; they put the section in More. */
+    offer: readonly string[];
   };
 }
 

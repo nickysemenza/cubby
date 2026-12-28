@@ -58,7 +58,11 @@ export type {
   ListRendererId,
   ControlRendererId,
 } from "./generated/entity-field-model.gen";
-export type { DetailSlotId, ListSlotId } from "./generated/entity-summary.gen";
+export type {
+  DetailSlotId,
+  ListSlotId,
+  RecordSectionId,
+} from "./generated/entity-summary.gen";
 import {
   type EntityRelationship,
   entityLifecycleSchema,
