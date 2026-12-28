@@ -185,8 +185,14 @@ const { definition, readSchemas } = defineEntityModel({
           "dispatchedAt",
           "completedAt",
           "standardCost",
-          "processorRevision",
         ],
+      },
+      {
+        kind: "facts",
+        id: "technical",
+        title: "Technical details",
+        weight: "evidence",
+        fields: ["processorRevision"],
       },
     ],
     detail: {
@@ -410,7 +416,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       readField("processorRevision", "number", z.int(), {
         column: true,
-        display: { list: false },
+        display: { list: false, format: "identifier" },
       }),
       readField("dispatchedAt", "timestamp", dateTime.nullable(), {
         column: true,

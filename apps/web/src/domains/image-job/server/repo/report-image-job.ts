@@ -8,7 +8,10 @@ import { asc, count, desc, eq } from "drizzle-orm";
 import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { imageProcessingEvent } from "~/server/db/image-processing-schema";
+import {
+  imageProcessingEvent,
+  imageProcessingJob,
+} from "~/server/db/image-processing-schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Events beyond this stay in storage; the report says how many it left out. */
@@ -63,7 +66,12 @@ export async function imageJobAttemptsReport(
 ): Promise<ReportBlock[]> {
   const jobId = await resolveOrThrow(db, "imageJob", code);
   const receipts = imageExecutionReceiptsForJobs([jobId]);
-  const [attempts, events, [total]] = await Promise.all([
+  const [jobRow, attempts, events, [total]] = await Promise.all([
+    getDb(db)
+      .select({ attempts: imageProcessingJob.attempts })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, jobId))
+      .limit(1),
     getDb(db).select().from(receipts).orderBy(desc(receipts.number)),
     getDb(db)
       .select()
@@ -79,12 +87,27 @@ export async function imageJobAttemptsReport(
       .from(imageProcessingEvent)
       .where(eq(imageProcessingEvent.jobId, jobId)),
   ]);
+  const attemptCount = jobRow[0]?.attempts ?? 0;
   const remaining = (total?.value ?? 0) - events.length;
+  const emptyAttempts =
+    attemptCount > 0
+      ? "No attempt details were recorded for this job."
+      : "No attempt has claimed this job yet.";
+  if (attempts.length === 0 && events.length === 0) {
+    return [
+      {
+        kind: "records",
+        title: "Attempts",
+        empty: emptyAttempts,
+        rows: [],
+      },
+    ];
+  }
   return [
     {
       kind: "records",
       title: "Attempts",
-      empty: "No attempt has claimed this job yet.",
+      empty: emptyAttempts,
       rows: attempts.map((attempt) => {
         const executor = executorName(attempt.executor);
         const evidence = [
