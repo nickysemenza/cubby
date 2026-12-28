@@ -911,9 +911,18 @@ function renderEditableField<TRecord extends object>(
       );
     }
     case "date": {
+      // Timestamp tooltips render their own button trigger.
+      const separateTrigger = format === "timestamp";
       return (
         <EditableCell
           value={asText(editValue)}
+          trigger={
+            separateTrigger
+              ? surface === "detail"
+                ? "pencil-wrap"
+                : "pencil"
+              : "wrap"
+          }
           config={{
             type: "date",
             ...recordFieldClearing(entity, key, field.nullable, record),
