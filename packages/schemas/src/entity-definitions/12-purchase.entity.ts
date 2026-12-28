@@ -2380,6 +2380,20 @@ export default defineEntity(
         inverseOmit:
           "LedgerParty.purchases lists the effective purchaser, which every override already decides.",
       }),
+    // The copies whose effective acquisition is this Purchase, linked or inferred.
+    r
+      .derived("inventory", "many", "sourcePurchaseId", [
+        "InventoryEntry",
+        "Expense",
+        "EntityLink",
+      ])
+      .named("inventory", "Inventory", {
+        sources: [
+          r
+            .query("acquiredInventory", "many")
+            .source("effective-acquisition", "Effective acquisition"),
+        ],
+      }),
     // Accepted import sources, reviewed links and live suggestions (ADR 0011).
     r
       .derived("email", "many", "purchaseId", [
