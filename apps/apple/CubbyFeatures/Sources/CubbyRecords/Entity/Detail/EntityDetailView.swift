@@ -270,12 +270,7 @@ package struct EntityDetailView: View {
                 }
                 if group.contains(where: { $0.kind == .openOnWeb }) {
                     ForEach(
-                        NativePresentationCoverage.recordHandoffs(descriptor, row: row)
-                            .filter { handoff in
-                                !(key == .productCategory
-                                    && handoff.section
-                                        == RecordSectionKey.ProductCategory.spendingClassification.rawValue)
-                            },
+                        NativePresentationCoverage.recordHandoffs(descriptor, row: row),
                         id: \.label
                     ) { handoff in
                         OpenOnWebButton(target: handoff.target(key: key, id: row.id), label: handoff.label)

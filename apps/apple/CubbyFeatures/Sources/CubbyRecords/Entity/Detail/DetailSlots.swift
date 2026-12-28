@@ -74,9 +74,10 @@ enum DetailSlotRegistry {
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
         case .productCategoryCatalog:
             return AnyView(ProductCategoryCatalogDetailSlot(row: row))
-        // Run custom sections (`work`, `trace`, `changes`, `telemetry`) render directly inside
-        // `RecordPageSectionViews` through the shared planner-driven page shell.
-        case .runWork, .runTrace, .runChanges, .runTelemetry:
+        // Category Spending (`productCategory.spending-classification`) and Run custom sections
+        // (`work`, `trace`, `changes`, `telemetry`) render directly inside `RecordPageSectionViews`
+        // through the shared planner-driven page shell.
+        case .productCategorySpendingClassification, .runWork, .runTrace, .runChanges, .runTelemetry:
             return nil
         default:
             return reportSlot(ReportSlot(rawValue: slot.rawValue), row)
