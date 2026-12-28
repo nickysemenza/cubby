@@ -3,6 +3,7 @@ import {
   imageProcessingAttemptState,
   type ImageProcessingAttemptState,
 } from "@cubby/schemas/image-processing";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { asc, count, desc, eq } from "drizzle-orm";
 
 import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
@@ -151,7 +152,7 @@ export async function imageJobAttemptsReport(
       empty: "No events have been recorded.",
       rows: events.map((event) =>
         row({
-          title: event.event,
+          title: sentenceCase(event.event.replaceAll(".", " ")),
           at: event.occurredAt.toISOString(),
           state: {
             kind:
@@ -160,14 +161,14 @@ export async function imageJobAttemptsReport(
                 : event.level === "debug"
                   ? "skipped"
                   : "done",
-            label: event.level,
+            label: sentenceCase(event.level),
           },
           lines: [
             {
               text:
                 event.attempt === null
-                  ? event.source
-                  : `${event.source} · attempt #${event.attempt}`,
+                  ? sentenceCase(event.source)
+                  : `${sentenceCase(event.source)} · attempt #${event.attempt}`,
               tone: "muted",
             },
           ],

@@ -128,7 +128,11 @@ export function UnitCoveragePanel({
         />
       )}
 
-      <UnitMappingsTable mappings={mappings} kinds={kinds} />
+      <UnitMappingsTable
+        mappings={mappings}
+        kinds={kinds}
+        recordId={servingAlias?.productId}
+      />
     </Stack>
   );
 }

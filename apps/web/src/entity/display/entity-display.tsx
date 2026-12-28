@@ -977,7 +977,7 @@ function renderEditableField<TRecord extends object>(
       const checked = asBoolean(resolution ? fieldValueOf(resolution) : value);
       const own = asBoolean(editValue);
       return (
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-x-2">
           {surface === "detail" ? (
             // A fact reads as a word; choosing the other one is a decision,
             // so it opens an editor instead of flipping on a stray click.
