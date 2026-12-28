@@ -1,3 +1,4 @@
+import { useIsMutating } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 
 import {
@@ -5,6 +6,7 @@ import {
   useInspectorDraft,
   useInspectorDrafts,
 } from "~/entity/fields/explanation/inspector-draft";
+import { spendingClassification } from "~/integrations/tanstack-query/generated/domains/spendingClassification.gen";
 import { Button } from "~/ui/primitives/button";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -12,7 +14,8 @@ import { Overlay } from "~/ui/surfaces/overlay";
 /**
  * Opens a reviewed spending change: preview, then apply. Closing with an
  * unapplied draft asks first; the last applied change can still be undone on
- * reopening.
+ * reopening. While a change or its undo is being saved the dialog stays open,
+ * so a failed save is always seen.
  */
 export function ChangeSpending({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -21,6 +24,12 @@ export function ChangeSpending({ children }: { children: ReactNode }) {
   const drafts = useInspectorDrafts();
   // An inspector behind the dialog stays on this record too.
   useInspectorDraft(drafts.open);
+  // Undo saves through the same operation, so this covers both.
+  const saving =
+    useIsMutating({
+      mutationKey: spendingClassification.apply.mutationOptions().mutationKey,
+      exact: true,
+    }) > 0;
   return (
     <>
       <Button
@@ -40,6 +49,7 @@ export function ChangeSpending({ children }: { children: ReactNode }) {
         title="Change spending"
         finalFocus={trigger}
         open={open}
+        pending={saving}
         onOpenChange={(next) => {
           if (!next && drafts.open) setLeaving(true);
           else setOpen(next);
