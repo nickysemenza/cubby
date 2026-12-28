@@ -554,19 +554,19 @@ export const nativeCoverage = {
       "Source evidence and reconciliation are reviewed on web.",
     ),
     "financialAccount.cardNumbers": handoff(
-      { section: "overview", label: "Edit card numbers on web" },
+      { section: "cards", label: "Edit card numbers on web" },
       "Card history affects transaction matching and is edited on web.",
     ),
     "financialAccount.authorizedUsers": handoff(
-      { section: "overview", label: "Edit authorized users on web" },
+      { section: "cards", label: "Edit authorized users on web" },
       "Account authorization periods are edited on web.",
     ),
     "financialAccount.fundingPeriods": handoff(
-      { section: "overview", label: "Edit funding periods on web" },
+      { section: "setup", label: "Edit funding periods on web" },
       "Account funding periods are edited on web.",
     ),
     "financialAccount.identity": handoff(
-      { section: "overview", label: "Edit account identity on web" },
+      { section: "account", label: "Edit account identity on web" },
       "Account identity is chosen and reviewed on web.",
     ),
     "financialTransaction.allocations": handoff(
