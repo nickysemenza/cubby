@@ -43,7 +43,11 @@ import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import { fieldRecorded } from "../entity-record-fields";
 import { OperatorSection } from "../operator-section";
 import { planDetailPage, type PlannedSection } from "../plan/plan-detail-page";
-import { aiSummaryOf, RecordAiSummary } from "../record-header";
+import {
+  aiSummaryOf,
+  RecordAiSummary,
+  recordOpeningOf,
+} from "../record-header";
 import {
   RailNeeds,
   RecordGapsSection,
@@ -224,6 +228,10 @@ function PageSheet<E extends GenericDetailEntity>({
   page,
 }: RecordPageBodyProps<E> & { page: ResolvedRecordPage }) {
   const queryClient = useQueryClient();
+  // Work that finishes while the page is open does not move the page.
+  const [opening] = useState(() =>
+    recordOpeningOf(queryClient, entity, record),
+  );
   const { isDebugEnabled } = useDebug();
   const identity = usePageDetailContext()?.identity;
   const owner = surface === "page";
@@ -278,6 +286,7 @@ function PageSheet<E extends GenericDetailEntity>({
       const target = entitySchema.safeParse(action.slice("create:".length));
       return target.success && isGeneratedBrowserCrudEntity(target.data);
     },
+    opening,
     reveal: "id" in visit ? visit.id : (adding ?? undefined),
   });
 
@@ -354,6 +363,8 @@ function PageSheet<E extends GenericDetailEntity>({
       place={place}
       operations={operations}
       domId={domId(section.id)}
+      opening={opening}
+      anchor={domId}
       solo={solo}
       hidden={hidden}
       fold={
