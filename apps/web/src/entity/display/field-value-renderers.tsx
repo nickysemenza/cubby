@@ -578,22 +578,22 @@ export const renderDateRangeValue = <TRecord extends object>(
   const value = readDateRange(record, field);
   if (value === null) return <NoneValue />;
   const period = field.dateRange?.semantics === "period";
-  // The prefix and the date never split; DateDisplay breaks only between the
-  // date and its distance, so a narrow card wraps instead of clipping.
+  const prefix =
+    period && value.start && !value.end
+      ? "From "
+      : !value.start
+        ? "Through "
+        : null;
+  // The prefix stays attached to the date itself; DateDisplay breaks only
+  // between the date and its distance, so narrow cells never split "From".
   return (
-    <span className="inline-flex flex-wrap items-baseline gap-x-1">
-      {period && value.start && !value.end
-        ? "From "
-        : !value.start
-          ? "Through "
-          : null}
-      <DateDisplay
-        start={value.start}
-        end={value.end}
-        due={!period && isUnsettledRecord(record)}
-        className="tabular-nums"
-      />
-    </span>
+    <DateDisplay
+      start={value.start}
+      end={value.end}
+      prefix={prefix}
+      due={!period && isUnsettledRecord(record)}
+      className="tabular-nums"
+    />
   );
 };
 

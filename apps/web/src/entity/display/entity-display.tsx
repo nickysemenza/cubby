@@ -1254,7 +1254,9 @@ export function createEntityDisplayColumns<TRecord extends object>(
           ? "money"
           : field.reference?.entity === "ledgerParty"
             ? "person"
-            : field.kind === "date" || field.display.format === "plainDate"
+            : field.kind === "date" ||
+                field.kind === "dateRange" ||
+                field.display.format === "plainDate"
               ? "date"
               : field.kind === "boolean"
                 ? "boolean"
