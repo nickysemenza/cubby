@@ -119,6 +119,15 @@ struct ErrorDiagnosticTests {
         #expect(result.cloudflareURL == CubbyObservability.cloudflareObservabilityURL)
     }
 
+    @Test func reportSlotFailureForwardsServerSentryEventId() {
+        let failure = ReportSlotFailure(
+            slot: .runResults, message: "Results timed out", sentryEventId: serverID)
+        let diagnostic = ErrorDiagnostic(error: failure, context: "detail.report")
+        #expect(diagnostic.summary == "Results timed out")
+        #expect(diagnostic.serverSentryEventId == serverID)
+        #expect(diagnostic.serverSentryURL == CubbyObservability.sentryEventURL(for: serverID))
+    }
+
     @Test func networkErrorKeepsItsCauseAndURL() throws {
         let url = try #require(URL(string: "https://example.invalid/file?view=summary"))
         let error = URLError(

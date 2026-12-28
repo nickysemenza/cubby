@@ -119,6 +119,7 @@ struct RecordPageContent: View {
     }
 
     private var reportBatch: ReportBatchModel? { runReportBatch ?? loads.reportBatch }
+    private var effectiveReportBatches: ReportBatchStore? { runReportBatches ?? loads.reportBatches }
 
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
@@ -183,6 +184,7 @@ struct RecordPageContent: View {
             connectedRecords: connectedRecords,
             quality: quality,
             reportBatch: reportBatch,
+            reportBatches: effectiveReportBatches,
             opening: runOpening)
     }
 
@@ -268,7 +270,7 @@ struct RecordPageContent: View {
             .onChange(of: seatsColumn, initial: true) { _, _ in seatInspector() }
             .environment(dock)
             .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
-            .modifier(OptionalReportBatchStoreModifier(store: runReportBatches ?? loads.reportBatches))
+            .modifier(OptionalReportBatchStoreModifier(store: effectiveReportBatches))
             .onChange(of: menu.choice) { _, choice in
                 guard let choice else { return }
                 menu.choice = nil
@@ -293,10 +295,7 @@ struct RecordPageContent: View {
                     createFields: draft.createFields
                 ) { _ in
                     if let relation = relationSections.first(where: { $0.id == draft.sectionID }) {
-                        Task {
-                            await relation.list.refresh()
-                            await relation.loadConnectionEvidence()
-                        }
+                        Task { await relation.refresh() }
                     } else {
                         onChanged()
                     }
@@ -311,11 +310,26 @@ struct RecordPageContent: View {
                 async let traceLoad: Void = loadTrace(replacing: true)
                 _ = await (secondary, traceLoad)
             }
-            // The page's reports load once and poll while any is live, whether or not a section that
-            // draws one is on screen: figures and folded summaries read them too.
+            // The page's eager reports load once and poll while any is live, whether or not a
+            // section that draws one is on screen: figures and open sections read them too.
             .task(id: row.id) {
-                loads.attach(client: appModel.client)
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
                 await loads.reportBatch?.hold()
+            }
+            // Closed evidence reports load once in their own batch beside the page: never blocking
+            // figures or main content, never polling while closed, hidden when empty, catching up
+            // on return if another record mutated while away.
+            .task(id: "\(row.id):closedEvidence") {
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+                await loads.closedEvidenceBatch?.loadOnce()
+            }
+            // Closed evidence spans other record types (e.g. a Product's Runs fold); refresh loaded
+            // closed evidence on each new mutation revision and catch up on return.
+            .task(id: appModel.entityMutationRevision) {
+                let revision = appModel.entityMutationRevision
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+                guard let aside = loads.closedEvidenceBatch, aside.isLoaded else { return }
+                await aside.refresh(forMutationRevision: revision)
             }
             .onChange(of: detailRefreshToken) { _, token in
                 guard token > 0 else { return }
@@ -558,7 +572,8 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private func tabBar(plan: DetailPagePlanner.Plan) -> some View {
-        let current = RecordPageTabs.current(activeTab, in: plan)
+        let page = descriptor.presentation.page
+        let current = RecordPageTabs.current(activeTab, in: plan, page: page)
         if !plan.tabs.isEmpty || current != RecordPageTabs.overview {
             ScrollView(.horizontal) {
                 HStack(spacing: CubbyTokens.Space.sm) {
@@ -566,7 +581,7 @@ struct RecordPageContent: View {
                     ForEach(plan.tabs) { tab in
                         tabChip(id: tab.id, label: tab.title, count: tab.count, current: current)
                     }
-                    if let extra = plan.moreTabs.first(where: { $0.id == current }) {
+                    if let extra = RecordPageTabs.extraTabChip(for: current, in: plan, page: page) {
                         tabChip(id: extra.id, label: extra.title, count: extra.count, current: current)
                     } else if current == RecordPageTabs.all {
                         tabChip(id: current, label: "All sections", count: nil, current: current)
@@ -650,6 +665,7 @@ struct RecordPageContent: View {
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     reportBatch: reportBatch,
+                    reportBatches: effectiveReportBatches,
                     onJump: { jump(to: $0, in: plan) }
                 )
                 .id(figSection.id)
@@ -813,6 +829,7 @@ struct RecordPageContent: View {
             connectedRecords: connectedRecords,
             quality: quality,
             reportBatch: reportBatch,
+            reportBatches: effectiveReportBatches,
             runSession: runSession,
             runCommands: runCommands,
             busyRunCommandID: busyRunCommandID,
@@ -949,7 +966,8 @@ struct RecordPageContent: View {
         else { return }
         if target.place == .hidden { revealedSectionID = sectionID }
         activeTab = RecordPageTabs.tab(
-            showing: section, from: RecordPageTabs.current(activeTab, in: plan))
+            showing: section,
+            from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page))
         if section.weight == .reference && !section.tab {
             detailsExpanded = true
             showsInspector = true

@@ -237,6 +237,8 @@ public struct ReportPresentation: Hashable, Sendable {
         public var filmstrip = false
         /// Ordered stages drawn on a rail with a state dot per row, nearest source first.
         public var timeline = false
+        /// True when the wire block declared any unrecognized `presentation` variant.
+        public var hasOtherPresentation = false
         public var disclosureLabel: String? = nil
         public let title: String?
         public var totalCount: Int? = nil
@@ -274,7 +276,8 @@ public struct ReportPresentation: Hashable, Sendable {
         /// These rows with `more` stacked after them (a later page).
         public func adding(_ more: [RecordRow]) -> Records {
             Records(
-                filmstrip: filmstrip, timeline: timeline, disclosureLabel: disclosureLabel,
+                filmstrip: filmstrip, timeline: timeline,
+                hasOtherPresentation: hasOtherPresentation, disclosureLabel: disclosureLabel,
                 title: title, totalCount: totalCount,
                 listLink: listLink, connectionSource: connectionSource, connectionViewKey: connectionViewKey,
                 rows: rows
@@ -315,6 +318,20 @@ public struct ReportPresentation: Hashable, Sendable {
         case table(Table)
         case note(String, tone: Tone?, strong: Bool)
         case unsupported(JSONValue)
+
+        /// Whether an overview limit holds back rows of this block, matching web's `isCutTo` in
+        /// `report-limit.ts`. Both `RecordPageLoadStore` (for View all) and `RecordsBlockView`
+        /// (for row slicing) call this so they never disagree.
+        public func isCutTo(_ limit: Int?) -> Bool {
+            guard let limit, case .records(let records) = self else { return false }
+            return records.rows.count > limit
+                && !records.filmstrip
+                && !records.timeline
+                && !records.hasOtherPresentation
+                && records.disclosureLabel == nil
+                && records.form == nil
+                && !records.rows.contains(where: { $0.choice != nil })
+        }
     }
 
     public private(set) var blocks: [Block]
@@ -354,6 +371,8 @@ public struct ReportPresentation: Hashable, Sendable {
     public let status: String?
     /// More of the same report; pass it back as the next request's cursor.
     public let nextCursor: String?
+    /// The server's one-line summary of the report, shown on a closed fold.
+    public let digest: String?
     /// The server's one-figure reading of the report for a glance cell, with its context line.
     public let glance: Glance?
     /// An `<entity>.operator` report's health line: whether the record's pipeline is ok, warning,
@@ -372,6 +391,7 @@ public struct ReportPresentation: Hashable, Sendable {
         live = report.live ?? false
         status = report.status
         nextCursor = report.nextCursor
+        digest = report.digest
         // A report without a figure reads as its whole digest line.
         if let figure = report.figure ?? report.digest {
             glance = Glance(
@@ -396,13 +416,14 @@ public struct ReportPresentation: Hashable, Sendable {
     }
 
     private init(
-        blocks: [Block], live: Bool, status: String?, nextCursor: String?, glance: Glance?,
-        operatorSummary: OperatorSummary?
+        blocks: [Block], live: Bool, status: String?, nextCursor: String?, digest: String?,
+        glance: Glance?, operatorSummary: OperatorSummary?
     ) {
         self.blocks = blocks
         self.live = live
         self.status = status
         self.nextCursor = nextCursor
+        self.digest = digest
         self.glance = glance
         self.operatorSummary = operatorSummary
     }
@@ -422,7 +443,7 @@ public struct ReportPresentation: Hashable, Sendable {
         }
         return ReportPresentation(
             blocks: merged, live: page.live, status: page.status, nextCursor: page.nextCursor,
-            glance: glance, operatorSummary: operatorSummary)
+            digest: digest, glance: glance, operatorSummary: operatorSummary)
     }
 
     private static func block(_ block: ReportBlock) -> Block {
@@ -487,9 +508,12 @@ public struct ReportPresentation: Hashable, Sendable {
 
     /// A records block as native draws it; a field explanation's resolution chain uses it too.
     public static func records(_ records: ReportRecordsBlock) -> Records {
+        let isOtherPresentation: Bool =
+            if case .unrecognized = records.presentation { true } else { false }
         return Records(
             filmstrip: records.presentation == .filmstrip,
             timeline: records.presentation == .timeline,
+            hasOtherPresentation: isOtherPresentation,
             disclosureLabel: records.disclosureLabel,
             title: records.title, totalCount: records.totalCount,
             listLink: records.listLink.flatMap { link in

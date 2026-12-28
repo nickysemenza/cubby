@@ -160,7 +160,7 @@ struct DetailPagePlannerTests {
                         id: section.id, title: section.title, weight: section.weight,
                         folded: section.folded, tab: section.tab, limit: section.limit,
                         draws: section.draws, reads: section.reads, emptyKeep: section.empty.keep,
-                        emptyOffer: section.empty.offer, body: body)
+                        emptyOffer: section.empty.offer, loadOnOpen: nil, body: body)
                 }
             let nativeQuality = Dictionary(
                 uniqueKeysWithValues: quality.compactMap { check, surfaces -> (String, RecordPageQuality)? in

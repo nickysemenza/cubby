@@ -14,7 +14,10 @@ import {
   type ManifestWireName,
   wireDefault,
 } from "@cubby/schemas/compiler/manifest-wire";
-import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
+import {
+  isAdditiveForRecord,
+  type RecordStage as KernelStage,
+} from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import {
   excludedFilterValue,
@@ -503,6 +506,7 @@ const fieldJSON = (
       !field.validation.create.safeParse(undefined).success,
     inUpdate: fieldModel.update.includes(field.key),
     ...fieldDisplayJSON(field.display),
+    additiveForRecord: isAdditiveForRecord(field.provenance),
   };
 };
 
@@ -622,6 +626,9 @@ const recordPageJSON = (
       reads: [...section.reads],
       emptyKeep: section.empty.keep,
       emptyOffer: [...section.empty.offer],
+      loadOnOpen: section.loadOnOpen
+        ? { summary: [...section.loadOnOpen.summary] }
+        : null,
       body: bodyJSON(section),
     })),
     quality: Object.fromEntries(
@@ -1150,6 +1157,7 @@ const manifestDescriptors = (
  */
 const ABSENT_MEANS: Readonly<Record<string, unknown>> = {
   "FieldDescriptor.applicability": [],
+  "FieldDescriptor.additiveForRecord": true,
   "FilterDescriptor.singleValue": false,
 };
 

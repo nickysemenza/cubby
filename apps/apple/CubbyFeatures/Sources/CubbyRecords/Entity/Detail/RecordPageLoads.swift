@@ -55,10 +55,14 @@ final class RecordPageLoadStore {
     private(set) var activityCursor: String?
     private(set) var olderActivityError: String?
     private(set) var loadingOlderActivity = false
-    /// The page's one report read. Nil on a Run, whose screen polls its own.
+    /// The page's eager report batch (`first`). Nil on a Run, whose screen polls its own.
     private(set) var reportBatch: ReportBatchModel?
+    /// The page's closed-evidence report batch (`aside`), loaded once beside the rest without
+    /// polling while closed and without blocking figures or content. Nil on a Run.
+    private(set) var closedEvidenceBatch: ReportBatchModel?
     /// The store the page's report slots share with its figures. Nil on a Run.
     let reportBatches: ReportBatchStore?
+    private let slotPlan: ReportSlotPlan
 
     private static let bookkeepingFields: Set<String> = ["createdAt", "updatedAt"]
     /// Custom sections that read their first output themselves and report it back.
@@ -80,8 +84,9 @@ final class RecordPageLoadStore {
     init(descriptor: EntityDescriptor, recordID: String) {
         self.descriptor = descriptor
         self.recordID = recordID
-        let slots = RunReportBatch.batchableSlots(for: descriptor)
-        reportBatches = descriptor.key == .run || slots.isEmpty ? nil : ReportBatchStore(slots: slots)
+        let plan = RunReportBatch.slotPlan(for: descriptor)
+        self.slotPlan = plan
+        reportBatches = descriptor.key == .run || plan.isEmpty ? nil : ReportBatchStore(plan: plan)
     }
 
     static func reportsItself(_ section: RecordPageSection) -> Bool {
@@ -137,10 +142,41 @@ final class RecordPageLoadStore {
 
     // MARK: Reading
 
+    /// Run relations owned exclusively by a `loadOnOpen` section (e.g. `image-jobs` in Telemetry),
+    /// which stay unloaded until that section opens.
+    private var deferredRunRelations: Set<String> {
+        var eager = Set<String>()
+        var deferred = Set<String>()
+        for section in sections {
+            let outputs = DetailPagePlanner.sectionShows(section) + section.draws + section.reads
+            for output in outputs where output.hasPrefix("relation:") {
+                let relation = String(output.dropFirst("relation:".count))
+                guard Self.runRelationTargets[relation] != nil else { continue }
+                if section.loadOnOpen != nil {
+                    deferred.insert(relation)
+                } else {
+                    eager.insert(relation)
+                }
+            }
+        }
+        return deferred.subtracting(eager)
+    }
+
     /// Creates the models that need a client. Safe to call again.
-    func attach(client: CubbyClient) {
-        if let reportBatches, reportBatch == nil {
-            reportBatch = reportBatches.batch(service: client, id: recordID, shownStatus: nil)
+    func attach(
+        client: CubbyClient,
+        currentMutationRevision: (@MainActor () -> Int)? = nil
+    ) {
+        if let reportBatches {
+            if let currentMutationRevision {
+                reportBatches.currentMutationRevision = currentMutationRevision
+            }
+            if !slotPlan.eager.isEmpty, reportBatch == nil {
+                reportBatch = reportBatches.batch(service: client, id: recordID, shownStatus: nil)
+            }
+            if !slotPlan.closedEvidence.isEmpty, closedEvidenceBatch == nil {
+                closedEvidenceBatch = reportBatches.closedEvidenceBatch(service: client, id: recordID)
+            }
         }
         guard descriptor.key == .run, runRelations.isEmpty else { return }
         for relation in keys("relation:") {
@@ -154,6 +190,14 @@ final class RecordPageLoadStore {
                         list, page: page, pageSize: 25, filters: filters, includeTotals: page == 1)
                 })
         }
+    }
+
+    /// Loads a deferred Run relation (such as Telemetry's `image-jobs`) when its `loadOnOpen`
+    /// section opens.
+    func loadRunRelationIfNeeded(_ relation: String, client: CubbyClient) async {
+        attach(client: client)
+        guard let list = runRelations[relation], list.phase == .idle else { return }
+        await list.loadInitial()
     }
 
     /// Loads everything the page declares. `replacing` is the first load (or returning to the
@@ -173,11 +217,18 @@ final class RecordPageLoadStore {
         await withDiscardingTaskGroup { group in
             for section in relationSections {
                 group.addTask {
-                    await Self.read(section.list, again: !replacing)
-                    await section.loadConnectionEvidence()
+                    if replacing {
+                        await section.loadInitial()
+                    } else {
+                        await section.refresh()
+                    }
                 }
             }
-            for list in runRelations.values {
+            let deferred = deferredRunRelations
+            for (relation, list) in runRelations {
+                // Deferred Run relations (`loadOnOpen`) only load once opened; on explicit refresh
+                // we refresh them only if they were already opened.
+                if deferred.contains(relation), replacing || list.phase == .idle { continue }
                 group.addTask { await Self.read(list, again: !replacing) }
             }
             for relation in countedRelations {
@@ -206,6 +257,12 @@ final class RecordPageLoadStore {
                     }
                 }
             }
+            if !replacing, let reportBatches {
+                group.addTask {
+                    await reportBatches.refreshLoadedSecondary(
+                        id: self.recordID, mutationRevision: reportMutationRevision)
+                }
+            }
         }
     }
 
@@ -232,8 +289,7 @@ final class RecordPageLoadStore {
         await withDiscardingTaskGroup { group in
             for section in relationSections where changedKeys.contains(section.target.key) {
                 group.addTask {
-                    await section.list.refresh()
-                    await section.loadConnectionEvidence()
+                    await section.refresh()
                 }
             }
             for (relation, list) in runRelations {
@@ -332,6 +388,27 @@ final class RecordPageLoadStore {
         }
     }
 
+    /// Resolves the `ReportBatchModel` that owns `slot` across eager (`first`), closed-evidence
+    /// (`aside`), and already-opened `loadOnOpen` batches without instantiating unopened ones.
+    func resolveReportBatch(
+        for slot: ReportSlot,
+        reportBatch: ReportBatchModel?,
+        reportBatches: ReportBatchStore? = nil
+    ) -> ReportBatchModel? {
+        if let store = reportBatches ?? self.reportBatches {
+            if let existing = store.existingBatch(for: slot, id: recordID) { return existing }
+            if store.plan.isOnOpening(slot) { return nil }
+            if store.plan.closedEvidence.contains(slot) { return closedEvidenceBatch }
+        }
+        if slotPlan.isOnOpening(slot) {
+            return reportBatch?.contains(slot) == true ? reportBatch : nil
+        }
+        if let reportBatch, reportBatch.contains(slot) { return reportBatch }
+        if let own = self.reportBatch, own.contains(slot) { return own }
+        if let aside = closedEvidenceBatch, aside.contains(slot) { return aside }
+        return reportBatch
+    }
+
     // MARK: What the planner hears
 
     /// Resolves `output` to a `DetailPagePlanner.ReadLoad` matching web's `usePageLoads`.
@@ -342,6 +419,7 @@ final class RecordPageLoadStore {
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
         reportBatch: ReportBatchModel?,
+        reportBatches: ReportBatchStore? = nil,
         opening: DetailPagePlanner.Opening? = nil
     ) -> ReadLoad? {
         let base = rawLoad(
@@ -350,6 +428,7 @@ final class RecordPageLoadStore {
             relationSections: relationSections,
             connectedRecords: connectedRecords,
             reportBatch: reportBatch,
+            reportBatches: reportBatches,
             opening: opening)
         guard let base, hasOpenQualityGap(for: output, quality: quality) else { return base }
         switch base {
@@ -375,17 +454,40 @@ final class RecordPageLoadStore {
         client: CubbyClient,
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
-        reportBatch: ReportBatchModel?
+        reportBatch: ReportBatchModel?,
+        reportBatches: ReportBatchStore? = nil
     ) async {
         let viaPreview = viaPreview
         if outputs.contains(where: viaPreview.contains) { await connectedRecords?.refresh() }
-        if outputs.contains(where: { $0.hasPrefix("report:") }) { await reportBatch?.refresh() }
+        let reportSlots = outputs.compactMap { output -> ReportSlot? in
+            guard output.hasPrefix("report:") else { return nil }
+            let raw = String(output.dropFirst("report:".count))
+            return raw.isEmpty ? nil : ReportSlot(rawValue: raw)
+        }
+        if !reportSlots.isEmpty {
+            var byBatch: [(batch: ReportBatchModel, slots: [ReportSlot])] = []
+            for slot in reportSlots {
+                guard
+                    let owning = resolveReportBatch(
+                        for: slot, reportBatch: reportBatch, reportBatches: reportBatches)
+                else { continue }
+                if let index = byBatch.firstIndex(where: { $0.batch === owning }) {
+                    byBatch[index].slots.append(slot)
+                } else {
+                    byBatch.append((owning, [slot]))
+                }
+            }
+            for group in byBatch {
+                await group.batch.refresh(slots: group.slots)
+            }
+        }
         for output in outputs where !viaPreview.contains(output) {
             let key = output.firstIndex(of: ":").map { String(output[output.index(after: $0)...]) } ?? ""
             if output.hasPrefix("relation:") {
-                if let list = list(for: key, in: relationSections) {
+                if let section = relationSections.first(where: { $0.spec.relation == key }) {
+                    await section.refresh()
+                } else if let list = runRelations[key] {
                     await list.refresh()
-                    await relationSections.first { $0.spec.relation == key }?.loadConnectionEvidence()
                 } else if relationCounts[key] != nil {
                     await loadRelationCount(key, client: client)
                 }
@@ -407,7 +509,8 @@ final class RecordPageLoadStore {
         for outputs: [String],
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
-        reportBatch: ReportBatchModel?
+        reportBatch: ReportBatchModel?,
+        reportBatches: ReportBatchStore? = nil
     ) -> String? {
         let viaPreview = viaPreview
         for output in outputs {
@@ -422,7 +525,12 @@ final class RecordPageLoadStore {
                 } else if output.hasPrefix("records:") {
                     recordViews[key]?.error
                 } else if output.hasPrefix("report:") {
-                    reportBatch?.loadError
+                    key.isEmpty
+                        ? nil
+                        : resolveReportBatch(
+                            for: ReportSlot(rawValue: key), reportBatch: reportBatch,
+                            reportBatches: reportBatches
+                        )?.failureMessage(for: ReportSlot(rawValue: key))
                 } else if output == "timeline" {
                     timeline.error
                 } else if output == "activity" {
@@ -442,12 +550,28 @@ final class RecordPageLoadStore {
         }
     }
 
+    /// Overview row limit declared on a `.report` section owning `output`.
+    private func reportLimit(for output: String) -> Int? {
+        sections.first {
+            if case .report = $0.body { return $0.draws.contains(output) }
+            return false
+        }?.limit
+    }
+
+    private func relationLimit(for relation: String) -> Int? {
+        sections.first {
+            if case .relation(let spec) = $0.body { return spec.relation == relation }
+            return false
+        }?.limit
+    }
+
     private func rawLoad(
         _ output: String,
         row: EntityRow,
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         reportBatch: ReportBatchModel?,
+        reportBatches: ReportBatchStore?,
         opening: DetailPagePlanner.Opening?
     ) -> ReadLoad? {
         if let custom = customLoads[output] { return custom }
@@ -469,7 +593,10 @@ final class RecordPageLoadStore {
         }
         if output.hasPrefix("relation:") {
             let relation = String(output.dropFirst("relation:".count))
-            if let list = list(for: relation, in: relationSections) { return .of(list) }
+            if let section = relationSections.first(where: { $0.spec.relation == relation }) {
+                return .of(section, overviewLimit: relationLimit(for: relation))
+            }
+            if let list = runRelations[relation] { return .of(list) }
             // A table whose model has not arrived, or a section that has not reported yet, waits.
             return relationCounts[relation]?.load { .ready(count: $0) } ?? .pending
         }
@@ -487,15 +614,33 @@ final class RecordPageLoadStore {
             let slot = ReportSlot(rawValue: rawSlot)
             // A cursor-paged report reads and pages on its own `ReportSlotModel`; keep it mounted.
             if RunReportBatch.pagedSlots.contains(slot) { return .ready() }
-            guard let reportBatch else { return .pending }
+            let isOnOpening = slotPlan.isOnOpening(slot)
+            guard
+                let owning = resolveReportBatch(
+                    for: slot, reportBatch: reportBatch, reportBatches: reportBatches)
+            else {
+                return .pending
+            }
+            let slotFailed = owning.failure(for: slot) != nil
+            let limit = reportLimit(for: output)
             let answer: ReadLoad? =
-                if let presentation = reportBatch.presentation(for: slot) {
-                    !presentation.isEmpty
-                        ? .ready() : presentation.glance?.figure == nil ? .empty : .emptyWithFigure
+                if let presentation = owning.presentation(for: slot) {
+                    if !presentation.isEmpty {
+                        .ready(hasMore: presentation.blocks.contains { $0.isCutTo(limit) })
+                    } else if isOnOpening {
+                        // Opened on demand: keep the section open so it says it is empty.
+                        .ready()
+                    } else if presentation.digest != nil || presentation.glance?.figure != nil {
+                        .emptyWithFigure
+                    } else {
+                        .empty
+                    }
+                } else if owning.isLoaded && !slotFailed {
+                    isOnOpening ? .ready() : .empty
                 } else {
-                    reportBatch.isLoaded ? .empty : nil
+                    nil
                 }
-            return .resolved(answer, failed: reportBatch.loadFailure != nil)
+            return .resolved(answer, failed: slotFailed)
         }
         if output == "photos" {
             return .ready(count: DetailHeroMedia.gallery(descriptor: descriptor, row: row).count)

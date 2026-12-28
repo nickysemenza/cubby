@@ -312,6 +312,10 @@ struct RecordPageReadTests {
         await batch.refresh()
         #expect(batch.loadError == nil)
         #expect(load(store, "report:vendor.frequent-products", vendor) == .ready())
+        // `vendor.mail-search` is closed evidence and loads in its own separate batch.
+        #expect(load(store, "report:vendor.mail-search", vendor) == .pending)
+        let aside = try #require(store.closedEvidenceBatch)
+        await aside.loadOnce()
         #expect(load(store, "report:vendor.mail-search", vendor) == .ready())
 
         down.isOn = true
@@ -754,6 +758,550 @@ struct RecordPageReadTests {
         #expect(activityCalls.all.count == callsAfterOlder + 1)
         #expect(store.activity.value?.map(\.id) == ["ACT-1"])
         #expect(store.activityCursor == "page-2")
+    }
+
+    @Test("Relation heading shows money total beside count for 2+ additive rows, omitted for 1 or widened")
+    func relationHeadingMoneyTotal() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let singleRow = Switch()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let entity = input["entity"]?.stringValue ?? ""
+            if entity == "expense" {
+                let count = singleRow.isOn ? 1 : 2
+                let items: [JSONValue] =
+                    singleRow.isOn
+                    ? [["id": "EXP-1", "name": "Line 1", "cost": 51]]
+                    : [
+                        ["id": "EXP-1", "name": "Line 1", "cost": 21],
+                        ["id": "EXP-2", "name": "Line 2", "cost": 30],
+                    ]
+                return (
+                    200,
+                    Self.data([
+                        "items": .array(items),
+                        "meta": [
+                            "pageIndex": 0, "pageSize": 25, "totalCount": .number(Double(count)),
+                            "hasNextPage": false, "sums": ["cost": 51],
+                        ],
+                    ])
+                )
+            }
+            return (
+                200,
+                Self.data([
+                    "items": [
+                        ["id": "PRD-1", "name": "Alpha", "expenseTotal": 40],
+                        ["id": "PRD-2", "name": "Beta", "expenseTotal": 60],
+                    ],
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25, "totalCount": 2,
+                        "hasNextPage": false, "sums": ["expenseTotal": 100],
+                    ],
+                ])
+            )
+        }
+        let client = try makeClient()
+
+        // Purchase expenses: 2 rows with additive cost -> "2 · $51".
+        let purchaseSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.purchase], recordID: "PUR-1", client: client)
+        let expenses = try #require(purchaseSections.first { $0.spec.relation == "expenses" })
+        await expenses.list.loadInitial()
+        #expect(expenses.moneyTotal == 51)
+        #expect(expenses.headingCountText == "2 · $51")
+
+        // Single row omits total -> "1".
+        singleRow.isOn = true
+        await expenses.list.refresh()
+        #expect(expenses.moneyTotal == nil)
+        #expect(expenses.headingCountText == "1")
+
+        // Project expenses with descendants toggled on omits total (widened table no longer matches host count).
+        singleRow.isOn = false
+        let projectSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.project], recordID: "PRJ-1", client: client)
+        let projectExpenses = try #require(
+            projectSections.first { $0.spec.relation == "expenses" && $0.spec.plan.subtree != nil })
+        await projectExpenses.list.loadInitial()
+        #expect(projectExpenses.headingCountText == "2 · $51")
+        await projectExpenses.setIncludesDescendants(true)
+        #expect(projectExpenses.moneyTotal == nil)
+        #expect(projectExpenses.headingCountText == "2")
+
+        // Non-additive relation-derived currency column (`product.expenseTotal`) never shows a total.
+        let locationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: "LOC-1", client: client)
+        if let products = locationSections.first(where: { $0.target.key == .product }) {
+            await products.list.loadInitial()
+            #expect(products.moneyTotal == nil)
+            #expect(products.headingCountText == "2")
+        }
+    }
+
+    @Test("Per-slot entityReport.getMany failure shows error and Retry only on the failing section")
+    func perSlotReportFailureIsolatesSectionAndRetry() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let calls = SentInputs()
+        let failSettlement = Switch()
+        failSettlement.isOn = true
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            calls.append(input)
+            let requested = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            var reports: [JSONValue] = []
+            var failures: [JSONValue] = []
+            for slot in requested {
+                if slot == "purchase.financial-settlement" && failSettlement.isOn {
+                    failures.append([
+                        "slot": .string(slot),
+                        "message": "Settlement unavailable",
+                        "sentryEventId": "evt-99",
+                    ])
+                } else {
+                    reports.append([
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [
+                                ["kind": "note", "text": .string("Loaded \(slot)")]
+                            ]
+                        ],
+                    ])
+                }
+            }
+            var payload: [String: JSONValue] = ["reports": .array(reports)]
+            if !failures.isEmpty { payload["failures"] = .array(failures) }
+            return (200, Self.data(.object(payload)))
+        }
+
+        let client = try makeClient()
+        let purchase = try row(.purchase, ["id": "PUR-1", "name": "Synthetic Order"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.purchase], recordID: purchase.id)
+        store.attach(client: client)
+        await store.reportBatch?.refresh()
+
+        // Healthy sibling slot renders ready with no error; failing slot shows error + Retry.
+        #expect(load(store, "report:purchase.reconciliation", purchase) == .ready())
+        #expect(
+            store.failureMessage(
+                for: ["report:purchase.reconciliation"], relationSections: [],
+                connectedRecords: nil, reportBatch: store.reportBatch) == nil)
+        #expect(load(store, "report:purchase.financial-settlement", purchase) == .error)
+        #expect(
+            store.failureMessage(
+                for: ["report:purchase.financial-settlement"], relationSections: [],
+                connectedRecords: nil, reportBatch: store.reportBatch) == "Settlement unavailable")
+
+        // Retrying the failed section requests only its slot and clears its error.
+        failSettlement.isOn = false
+        await store.retry(
+            outputs: ["report:purchase.financial-settlement"], client: client,
+            relationSections: [], connectedRecords: nil, reportBatch: store.reportBatch)
+        let retrySlots = calls.all.last?["slots"]?.arrayValue?.compactMap(\.stringValue)
+        #expect(retrySlots == ["purchase.financial-settlement"])
+        #expect(load(store, "report:purchase.financial-settlement", purchase) == .ready())
+        #expect(
+            store.failureMessage(
+                for: ["report:purchase.financial-settlement"], relationSections: [],
+                connectedRecords: nil, reportBatch: store.reportBatch) == nil)
+    }
+
+    @Test("loadOnOpen sections make zero reads while closed, load on open, and stay open when empty")
+    func loadOnOpenDefersUntilOpenedAndStaysVisibleWhenEmpty() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let requestedSlots = SentInputs()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            requestedSlots.append(input)
+            let slots = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let reports: [JSONValue] = slots.map { slot in
+                [
+                    "slot": .string(slot),
+                    "report": [
+                        "blocks": slot == "run.import-timeline"
+                            ? [] : [["kind": "note", "text": "Work"]],
+                        "status": "completed",
+                    ],
+                ]
+            }
+            return (200, Self.data(["reports": .array(reports)]))
+        }
+
+        let client = try makeClient()
+        let runRow = try row(
+            .run,
+            ["id": "RUN-LO1", "purpose": "mail_import", "status": "completed", "wallTime": "12s"])
+        let batches = ReportBatchStore(descriptor: EntityCatalog[.run])
+        let loadStore = RecordPageLoadStore(descriptor: EntityCatalog[.run], recordID: runRow.id)
+        let eager = batches.batch(service: client, id: runRow.id, shownStatus: "completed")
+        await eager.refresh()
+
+        // Eager batch never asked for loadOnOpen slots.
+        let eagerSent = requestedSlots.all.first?["slots"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(!eagerSent.contains("run.import-timeline"))
+        #expect(!eagerSent.contains("run.diagnostics"))
+        #expect(!eagerSent.contains("run.import-debug-log"))
+
+        // While closed, operations is pending (stays visible and folded in the plan) with no batch.
+        #expect(batches.existingBatch(for: .runImportTimeline, id: runRow.id) == nil)
+        let closedLoad = loadStore.loadOf(
+            "report:run.import-timeline", row: runRow, relationSections: [],
+            connectedRecords: nil, quality: nil, reportBatch: eager, reportBatches: batches)
+        #expect(closedLoad == .pending)
+        let closedPlan = DetailPagePlanner.plan(
+            page: EntityCatalog[.run].presentation.page,
+            actions: [],
+            loadOf: { output in
+                loadStore.loadOf(
+                    output, row: runRow, relationSections: [], connectedRecords: nil, quality: nil,
+                    reportBatch: eager, reportBatches: batches)
+            },
+            can: { _ in false })
+        #expect(closedPlan.main.first { $0.id == "operations" }?.folded == true)
+
+        // Opening operations creates its own batch and reads only its slot.
+        let opBatch = try #require(
+            batches.batch(
+                for: .runImportTimeline, service: client, id: runRow.id, shownStatus: "completed"))
+        await opBatch.refresh()
+        let opSent = requestedSlots.all.last?["slots"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(opSent == ["run.import-timeline"])
+
+        // Even when the server returns empty blocks, an opened loadOnOpen section stays `.ready()`
+        // so it remains visible and says it is empty instead of collapsing away.
+        let openedEmptyLoad = loadStore.loadOf(
+            "report:run.import-timeline", row: runRow, relationSections: [],
+            connectedRecords: nil, quality: nil, reportBatch: eager, reportBatches: batches)
+        #expect(openedEmptyLoad == .ready())
+    }
+
+    @Test("Closed evidence loads separately without blocking figures, hides empty, shows digest")
+    func closedEvidenceLoadsSeparatelyHidesEmptyAndShowsDigest() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let asideGate = Gate()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let slots = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            if slots.contains("product.runs") {
+                asideGate.holdBlocking()
+            }
+            let reports: [JSONValue] = slots.map { slot in
+                if slot == "product.labels" {
+                    return ["slot": .string(slot), "report": ["blocks": []]]
+                }
+                if slot == "product.runs" {
+                    return [
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [["kind": "note", "text": "Recent run"]],
+                            "digest": "3 runs · last today",
+                        ],
+                    ]
+                }
+                return [
+                    "slot": .string(slot),
+                    "report": [
+                        "blocks": [["kind": "note", "text": "In stock"]],
+                        "figure": "2",
+                    ],
+                ]
+            }
+            return (200, Self.data(["reports": .array(reports)]))
+        }
+
+        let client = try makeClient()
+        let productRow = try row(.product, ["id": "PRD-EV1", "name": "Synthetic Item"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.product], recordID: productRow.id)
+        store.attach(client: client)
+
+        // Start closed evidence behind a gate; eager figures still finish without waiting.
+        let asideTask = Task { await store.closedEvidenceBatch?.loadOnce() }
+        await asideGate.arrivals()
+        await store.reportBatch?.refresh()
+        #expect(load(store, "report:product.stock-summary", productRow) == .ready())
+        #expect(load(store, "report:product.runs", productRow) == .pending)
+
+        // Once closed evidence lands: empty labels hide, populated runs expose its digest.
+        asideGate.open()
+        await asideTask.value
+        #expect(load(store, "report:product.labels", productRow) == .empty)
+        #expect(load(store, "report:product.runs", productRow) == .ready())
+        #expect(
+            store.closedEvidenceBatch?.presentation(for: .productRuns)?.digest
+                == "3 runs · last today")
+    }
+
+    @Test("Report sections made of records cap at section limit with View all while timelines stay whole")
+    func reportSectionRecordLimitAndViewAll() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let eightRows: [JSONValue] = (1...8).map { i in
+            [
+                "entity": "product", "id": .string("PRD-\(i)"),
+                "title": .string("Item \(i)"), "trailing": .null,
+            ]
+        }
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let slots = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let reports: [JSONValue] = slots.map { slot in
+                if slot == "vendor.frequent-products" {
+                    return [
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [
+                                [
+                                    "kind": "records",
+                                    "rows": .array(eightRows),
+                                    "empty": "None",
+                                ]
+                            ]
+                        ],
+                    ]
+                }
+                if slot == "run.import-timeline" {
+                    return [
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [
+                                [
+                                    "kind": "records",
+                                    "presentation": "timeline",
+                                    "rows": .array(eightRows),
+                                    "empty": "None",
+                                ]
+                            ]
+                        ],
+                    ]
+                }
+                return ["slot": .string(slot), "report": ["blocks": []]]
+            }
+            return (200, Self.data(["reports": .array(reports)]))
+        }
+
+        let client = try makeClient()
+        let vendor = try row(.vendor, ["id": "VEN-LIM1", "name": "Synthetic Vendor"])
+        let vendorStore = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
+        vendorStore.attach(client: client)
+        await vendorStore.reportBatch?.refresh()
+
+        #expect(load(vendorStore, "report:vendor.frequent-products", vendor) == .ready(hasMore: true))
+        let vendorPlan = DetailPagePlanner.plan(
+            page: EntityCatalog[.vendor].presentation.page,
+            actions: [],
+            loadOf: { load(vendorStore, $0, vendor) },
+            can: { _ in false })
+        let frequent = try #require(vendorPlan.main.first { $0.id == "frequent-products" })
+        #expect(frequent.rows == 6)
+        #expect(frequent.viewAll == .tab)
+        #expect(vendorPlan.tabs.contains { $0.id == "frequent-products" && $0.rows == nil })
+
+        // Timeline report keeps all rows whole and does not offer View all.
+        let run = try row(.run, ["id": "RUN-LIM1", "purpose": "mail_import", "status": "completed"])
+        let runBatches = ReportBatchStore(descriptor: EntityCatalog[.run])
+        let runStore = RecordPageLoadStore(descriptor: EntityCatalog[.run], recordID: run.id)
+        let opBatch = try #require(
+            runBatches.batch(
+                for: .runImportTimeline, service: client, id: run.id, shownStatus: "completed"))
+        await opBatch.refresh()
+        #expect(
+            runStore.loadOf(
+                "report:run.import-timeline", row: run, relationSections: [],
+                connectedRecords: nil, quality: nil, reportBatch: nil, reportBatches: runBatches)
+                == .ready(hasMore: false))
+    }
+
+    @Test("View all stays visible when own count is 0 with descendant rows and shares one descendants toggle")
+    func zeroOwnCountWithDescendantsKeepsViewAllAndSharesToggle() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let filters = input["filters"]?.objectValue ?? [:]
+            let includeDescendants = filters["includeSubLocations"]?.boolValue == true
+            let rows: [JSONValue] =
+                includeDescendants
+                ? (1...10).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
+                : []
+            return (
+                200,
+                Self.data([
+                    "items": .array(rows),
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25,
+                        "totalCount": .number(Double(rows.count)),
+                        "hasNextPage": false,
+                    ],
+                ])
+            )
+        }
+
+        let client = try makeClient()
+        let locationRow = try row(.location, ["id": "LOC-ROOT", "name": "Synthetic House"])
+        let relationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: locationRow.id, client: client)
+        let inventory = try #require(
+            relationSections.first { $0.spec.plan.subtree != nil })
+        let store = RecordPageLoadStore(
+            descriptor: EntityCatalog[.location], recordID: locationRow.id)
+
+        // Direct load: 0 own rows.
+        await inventory.list.loadInitial()
+        #expect(inventory.effectiveDirectCount == 0)
+        #expect(
+            load(store, "relation:\(inventory.spec.relation)", locationRow, relations: relationSections)
+                == .empty)
+
+        // Toggle Include descendants ON: 0 own rows, 10 descendant rows (> 6 overview limit).
+        await inventory.setIncludesDescendants(true)
+        #expect(inventory.includesDescendants)
+        #expect(inventory.effectiveDirectCount == 0)
+        let widenedLoad = load(
+            store, "relation:\(inventory.spec.relation)", locationRow, relations: relationSections)
+        #expect(widenedLoad == .ready(count: 0, kept: true, hasMore: true))
+
+        let plan = DetailPagePlanner.plan(
+            page: EntityCatalog[.location].presentation.page,
+            actions: [],
+            loadOf: { load(store, $0, locationRow, relations: relationSections) },
+            can: { _ in false })
+        let overviewSection = try #require(plan.main.first { $0.id == inventory.id })
+        #expect(overviewSection.viewAll == .tab)
+        #expect(plan.tabs.contains { $0.id == inventory.id })
+
+        // Overview and full tab reference the exact same RelationSectionModel (one shared toggle).
+        let drawnTab = RecordPageTabs.drawn(
+            plan, page: EntityCatalog[.location].presentation.page, tab: inventory.id)
+        let fullTab = try #require(drawnTab.first { $0.id == inventory.id && $0.full })
+        let fullTabModel = relationSections.first { $0.id == fullTab.id }
+        #expect(fullTabModel === inventory)
+        #expect(fullTabModel?.includesDescendants == true)
+
+        // Toggling off from the full tab updates the shared model back to false.
+        await fullTabModel?.setIncludesDescendants(false)
+        #expect(!inventory.includesDescendants)
+    }
+
+    @Test("Toggling Include descendants in the full tab keeps the tab active mid-reload and when empty")
+    func togglingDescendantsInFullTabKeepsActiveTabThroughReloadAndEmptyResult() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let holdReload = Switch()
+        let reloadGate = Gate()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let filters = input["filters"]?.objectValue ?? [:]
+            let includeDescendants = filters["includeSubLocations"]?.boolValue == true
+            if holdReload.isOn && !includeDescendants {
+                reloadGate.holdBlocking()
+            }
+            let rows: [JSONValue] =
+                includeDescendants
+                ? (1...10).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
+                : []
+            return (
+                200,
+                Self.data([
+                    "items": .array(rows),
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25,
+                        "totalCount": .number(Double(rows.count)),
+                        "hasNextPage": false,
+                    ],
+                ])
+            )
+        }
+
+        let client = try makeClient()
+        let page = EntityCatalog[.location].presentation.page
+        let locationRow = try row(.location, ["id": "LOC-ROOT", "name": "Synthetic House"])
+        let relationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: locationRow.id, client: client)
+        let inventory = try #require(relationSections.first { $0.spec.plan.subtree != nil })
+        let store = RecordPageLoadStore(
+            descriptor: EntityCatalog[.location], recordID: locationRow.id)
+
+        await inventory.list.loadInitial()
+        await inventory.setIncludesDescendants(true)
+
+        // Hold the direct reload so `list.meta` is nil while in flight.
+        holdReload.isOn = true
+        let togglingOff = Task { await inventory.setIncludesDescendants(false) }
+        await reloadGate.arrivals()
+        #expect(inventory.list.meta == nil)
+
+        // While meta is nil, ReadLoad retains the last known hasMore so the tab does not disappear.
+        let midReloadPlan = DetailPagePlanner.plan(
+            page: page, actions: [],
+            loadOf: { load(store, $0, locationRow, relations: relationSections) },
+            can: { _ in false })
+        #expect(midReloadPlan.tabs.contains { $0.id == inventory.id })
+        #expect(
+            RecordPageTabs.drawn(midReloadPlan, page: page, tab: inventory.id)
+                .contains { $0.id == inventory.id && $0.full && !$0.hidden })
+
+        // Finish reload with 0 direct rows: the active tab stays mounted and visible instead of
+        // kicking the member back to Overview.
+        reloadGate.open()
+        await togglingOff.value
+        let emptyPlan = DetailPagePlanner.plan(
+            page: page, actions: [],
+            loadOf: { load(store, $0, locationRow, relations: relationSections) },
+            can: { _ in false })
+        let drawnEmpty = RecordPageTabs.drawn(emptyPlan, page: page, tab: inventory.id)
+        #expect(drawnEmpty.contains { $0.id == inventory.id && $0.full && !$0.hidden })
+    }
+
+    @Test("Refreshing a widened relation re-reads its direct count and clears it to unknown on failure")
+    func widenedRefreshRereadsDirectCountAndClearsToUnknownOnFailure() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let directCountOnServer = Mutex(0)
+        let failDirectCount = Switch()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let filters = input["filters"]?.objectValue ?? [:]
+            let includeDescendants = filters["includeSubLocations"]?.boolValue == true
+            if !includeDescendants && failDirectCount.isOn {
+                return (500, Data())
+            }
+            let count = includeDescendants ? 10 : directCountOnServer.withLock { $0 }
+            let rows: [JSONValue] = (0..<min(count, 10)).map { i in
+                ["id": .string("INV-\(i + 1)"), "name": .string("Item \(i + 1)")]
+            }
+            return (
+                200,
+                Self.data([
+                    "items": .array(rows),
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25,
+                        "totalCount": .number(Double(count)),
+                        "hasNextPage": false,
+                    ],
+                ])
+            )
+        }
+
+        let client = try makeClient()
+        let locationRow = try row(.location, ["id": "LOC-ROOT", "name": "Synthetic House"])
+        let relationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: locationRow.id, client: client)
+        let inventory = try #require(relationSections.first { $0.spec.plan.subtree != nil })
+        let store = RecordPageLoadStore(
+            descriptor: EntityCatalog[.location], recordID: locationRow.id)
+
+        await inventory.list.loadInitial()
+        #expect(inventory.effectiveDirectCount == 0)
+        await inventory.setIncludesDescendants(true)
+        #expect(inventory.effectiveDirectCount == 0)
+
+        // Two direct items are added while widened; refreshing updates the direct count.
+        directCountOnServer.withLock { $0 = 2 }
+        await store.refreshRelations(for: [inventory.target.key], in: relationSections)
+        #expect(inventory.effectiveDirectCount == 2)
+        #expect(inventory.headingCountText == "2")
+
+        // If re-reading the direct count fails, report unknown (nil) rather than a stale count.
+        failDirectCount.isOn = true
+        await store.refreshRelations(for: [inventory.target.key], in: relationSections)
+        #expect(inventory.effectiveDirectCount == nil)
+        #expect(inventory.headingCountText == nil)
     }
 }
 

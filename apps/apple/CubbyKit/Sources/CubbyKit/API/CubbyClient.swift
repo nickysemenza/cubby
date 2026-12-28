@@ -546,10 +546,24 @@ public actor CubbyClient {
     public func entityReports(slots: [ReportSlot], id: String, setting: ReportSetting? = nil)
         async throws -> [(ReportSlot, EntityReportOut)]
     {
-        let wanted = slots
+        try await entityReportsWithFailures(slots: slots, id: id, setting: setting).reports
+    }
+
+    /// Several slots of one record in one read, preserving optional per-slot failures returned
+    /// alongside succeeded reports (`entityReport.getMany`). Servers that omit `failures` decode
+    /// cleanly with an empty failure list.
+    public func entityReportsWithFailures(
+        slots: [ReportSlot], id: String, setting: ReportSetting? = nil
+    ) async throws -> ReportBatchOutput {
         let out = try await native_entityReport_getMany(
-            body: .init(slots: wanted, id: id, setting: setting))
-        return out.reports.map { ($0.slot, $0.report) }
+            body: .init(slots: slots, id: id, setting: setting))
+        return ReportBatchOutput(
+            reports: out.reports.map { ($0.slot, $0.report) },
+            failures: (out.failures ?? []).map {
+                ReportSlotFailure(
+                    slot: $0.slot, message: $0.message, sentryEventId: $0.sentryEventId)
+            }
+        )
     }
 
     public func lookupUPC(_ upc: String) async throws -> UpcLookupOutputValue? {

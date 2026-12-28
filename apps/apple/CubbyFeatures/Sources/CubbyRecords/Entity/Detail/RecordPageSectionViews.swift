@@ -157,6 +157,7 @@ struct RecordPageFiguresView: View {
     let relationSections: [RelationSectionModel]
     let connectedRecords: ConnectedRecordsPreviewModel?
     var reportBatch: ReportBatchModel? = nil
+    var reportBatches: ReportBatchStore? = nil
     let onJump: (String) -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -212,13 +213,15 @@ struct RecordPageFiguresView: View {
                 }
                 if let message = loads.failureMessage(
                     for: retry, relationSections: relationSections,
-                    connectedRecords: connectedRecords, reportBatch: reportBatch)
+                    connectedRecords: connectedRecords, reportBatch: reportBatch,
+                    reportBatches: reportBatches)
                 {
                     InlineLoadFailure(message: message) {
                         await loads.retry(
                             outputs: retry, client: appModel.client,
                             relationSections: relationSections,
-                            connectedRecords: connectedRecords, reportBatch: reportBatch)
+                            connectedRecords: connectedRecords, reportBatch: reportBatch,
+                            reportBatches: reportBatches)
                     }
                     .padding(.top, CubbyTokens.Space.sm)
                 }
@@ -266,7 +269,9 @@ struct RecordPageFiguresView: View {
 
         case .report(let rawSlot):
             let slot = ReportSlot(rawValue: rawSlot)
-            let presentation = reportBatch?.presentation(for: slot)
+            let presentation = loads.resolveReportBatch(
+                for: slot, reportBatch: reportBatch, reportBatches: reportBatches
+            )?.presentation(for: slot)
             if slot == .productStockSummary, let presentation {
                 let stock = Self.readProductStockSummary(presentation)
                 return reading(figure, context: stock.context) { _ in stock.value }
@@ -543,6 +548,7 @@ struct RecordPageSectionView: View {
     let connectedRecords: ConnectedRecordsPreviewModel?
     let quality: DetailQualityModel?
     let reportBatch: ReportBatchModel?
+    var reportBatches: ReportBatchStore? = nil
     let runSession: RunConsoleSession?
     var runCommands: [RunCommand] = []
     var busyRunCommandID: String? = nil
@@ -591,28 +597,45 @@ struct RecordPageSectionView: View {
         return ValueFormat.count(count)
     }
 
+    private var declaredSection: RecordPageSection? {
+        descriptor.presentation.page.sections.first { $0.id == section.id }
+    }
+
+    private func reportBatch(for slot: ReportSlot) -> ReportBatchModel? {
+        loads.resolveReportBatch(for: slot, reportBatch: reportBatch, reportBatches: reportBatches)
+    }
+
     private var summaryLine: String? {
         switch section.body {
         case .facts(let fields), .details(let fields):
             return RecordPageFoldedSummary.factsSummary(
                 descriptor: descriptor, row: row, fields: fields)
         case .report(let rawSlot, _):
-            if !rawSlot.isEmpty,
-                let presentation = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))
-            {
-                if let figure = presentation.glance?.figure { return figure }
-                if !presentation.isEmpty {
-                    return "\(ValueFormat.count(presentation.blocks.count)) items"
+            if !rawSlot.isEmpty {
+                let slot = ReportSlot(rawValue: rawSlot)
+                if let presentation = reportBatch(for: slot)?.presentation(for: slot) {
+                    if let digest = presentation.digest, !digest.isEmpty { return digest }
+                    if let figure = presentation.glance?.figure, !figure.isEmpty { return figure }
+                    if !presentation.isEmpty {
+                        return "\(ValueFormat.count(presentation.blocks.count)) items"
+                    }
                 }
+            }
+            if let summary = declaredSection?.loadOnOpen?.summary, !summary.isEmpty {
+                return RecordPageFoldedSummary.factsSummaryIfRecorded(
+                    descriptor: descriptor, row: row, fields: summary)
             }
             return countText.map { "\($0) items" }
         case .custom(_, _, _):
-            if let slot = firstReportSlot(in: section) {
-                if let presentation = reportBatch?.presentation(for: slot),
-                    let figure = presentation.glance?.figure
-                {
-                    return figure
-                }
+            if let slot = firstReportSlot(in: section),
+                let presentation = reportBatch(for: slot)?.presentation(for: slot)
+            {
+                if let digest = presentation.digest, !digest.isEmpty { return digest }
+                if let figure = presentation.glance?.figure, !figure.isEmpty { return figure }
+            }
+            if let summary = declaredSection?.loadOnOpen?.summary, !summary.isEmpty {
+                return RecordPageFoldedSummary.factsSummaryIfRecorded(
+                    descriptor: descriptor, row: row, fields: summary)
             }
             return countText.map { "\($0) items" }
         case .relation:
@@ -633,7 +656,8 @@ struct RecordPageSectionView: View {
             for: section.retry,
             relationSections: relationSections,
             connectedRecords: connectedRecords,
-            reportBatch: reportBatch)
+            reportBatch: reportBatch,
+            reportBatches: reportBatches)
     }
 
     private var retryAction: (@MainActor @Sendable () async -> Void)? {
@@ -645,7 +669,8 @@ struct RecordPageSectionView: View {
                 client: appModel.client,
                 relationSections: relationSections,
                 connectedRecords: connectedRecords,
-                reportBatch: reportBatch)
+                reportBatch: reportBatch,
+                reportBatches: reportBatches)
         }
     }
 
@@ -737,7 +762,7 @@ struct RecordPageSectionView: View {
                 viewAllButton
             } content: {
                 if !rawSlot.isEmpty {
-                    reportSlot(ReportSlot(rawValue: rawSlot))
+                    reportSlot(ReportSlot(rawValue: rawSlot), rowLimit: section.rows)
                 } else {
                     emptyLine("Unsupported report: \(rawSlot)")
                 }
@@ -809,6 +834,7 @@ struct RecordPageSectionView: View {
     /// report reads on its own and draws its own.
     private func reportSlot(
         _ slot: ReportSlot, hidesWhenEmpty: Bool = false,
+        rowLimit: Int? = nil,
         transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) -> ReportDetailSlot {
         ReportDetailSlot(
@@ -818,6 +844,7 @@ struct RecordPageSectionView: View {
             shownStatus: row.raw["status"]?.stringValue,
             hidesWhenEmpty: hidesWhenEmpty,
             showsFailure: RunReportBatch.pagedSlots.contains(slot),
+            rowLimit: rowLimit,
             transform: transform
         )
     }
@@ -830,8 +857,7 @@ struct RecordPageSectionView: View {
         RecordPageSectionFrame(
             section: section,
             place: place,
-            countText: model?.list.meta?.totalCount.flatMap { $0 > 0 ? ValueFormat.count($0) : nil }
-                ?? countText,
+            countText: model?.headingCountText ?? countText,
             summaryLine: summaryLine,
             isExpanded: isExpanded,
             failureMessage: failureMessage,
@@ -939,7 +965,7 @@ struct RecordPageSectionView: View {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             HStack(spacing: 0) {
                                 RelationRowCommand(entity: model.target.key, row: item) {
-                                    Task { await list.refresh() }
+                                    Task { await model.refresh() }
                                 }
                                 NavigationLink(
                                     value: Route.entityDetail(model.target.key, id: item.id)
@@ -1478,16 +1504,16 @@ struct RecordPageSectionView: View {
 
     @ViewBuilder
     private var runTelemetrySection: some View {
-        let declaredDraws =
-            descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
+        let declaredDraws = declaredSection?.draws ?? []
         let fieldKeys = declaredDraws.compactMap { output -> String? in
             guard output.hasPrefix("field:") else { return nil }
             return String(output.dropFirst("field:".count))
         }
+        let telemetryBatch = reportBatch(for: .runDiagnostics)
         let hasDiagnostics =
-            reportBatch?.presentation(for: .runDiagnostics)?.blocks.isEmpty == false
+            telemetryBatch?.presentation(for: .runDiagnostics)?.blocks.isEmpty == false
         let hasDebugLog =
-            reportBatch?.presentation(for: .runImportDebugLog)?.blocks.isEmpty == false
+            telemetryBatch?.presentation(for: .runImportDebugLog)?.blocks.isEmpty == false
 
         RecordPageSectionFrame(
             section: section,
@@ -1502,12 +1528,16 @@ struct RecordPageSectionView: View {
             EmptyView()
         } content: {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                if hasDiagnostics || reportBatch?.isLoaded == false {
-                    reportSlot(.runDiagnostics, transform: RunTelemetryPresentation.formatDiagnostics)
+                if hasDiagnostics || telemetryBatch?.isLoaded != true {
+                    reportSlot(
+                        .runDiagnostics, hidesWhenEmpty: true,
+                        transform: RunTelemetryPresentation.formatDiagnostics)
                 }
                 reportSlot(.runAiUsage)
                 if hasDebugLog {
-                    reportSlot(.runImportDebugLog, transform: RunTelemetryPresentation.formatDiagnostics)
+                    reportSlot(
+                        .runImportDebugLog, hidesWhenEmpty: true,
+                        transform: RunTelemetryPresentation.formatDiagnostics)
                 }
                 if let imageJobs = loads.runRelations["image-jobs"] {
                     RunImageJobsFoldView(list: imageJobs)
@@ -1522,6 +1552,9 @@ struct RecordPageSectionView: View {
                         showsFieldIcons: false
                     )
                 }
+            }
+            .task {
+                await loads.loadRunRelationIfNeeded("image-jobs", client: appModel.client)
             }
         }
     }

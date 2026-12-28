@@ -77,15 +77,34 @@ struct RecordPageTests {
                 opening: .finished) == .ready())
     }
 
-    @Test("Durable operations have their own section, separate from the web-only trace and changes")
+    @Test("Durable operations are loadOnOpen, separate from RunReportBatch and with summary fields")
     func runOperationsOwnTheTimelineReport() throws {
-        let page = EntityCatalog[.run].presentation.page
+        let descriptor = EntityCatalog[.run]
+        let page = descriptor.presentation.page
         let owners = page.sections.filter { $0.draws.contains("report:run.import-timeline") }
         #expect(owners.map(\.id) == ["operations"])
+        #expect(owners.first?.loadOnOpen?.summary == ["wallTime"])
         let trace = try #require(page.sections.first { $0.id == "trace" })
         #expect(trace.draws == ["view:agent-transcript"])
-        #expect(RunReportBatch.contains(.runImportTimeline))
+        #expect(!RunReportBatch.contains(.runImportTimeline))
         #expect(!RunReportBatch.contains(.runChanges))
+
+        // Closed loadOnOpen fold formats its declared summary fields when recorded, nil otherwise.
+        let withWall = try #require(
+            descriptor.row(from: [
+                "id": "RUN-TEST1", "purpose": "mail_import", "status": "completed",
+                "wallTime": "14s",
+            ]))
+        let withoutWall = try #require(
+            descriptor.row(from: [
+                "id": "RUN-TEST2", "purpose": "mail_import", "status": "completed",
+            ]))
+        let summary = RecordPageFoldedSummary.factsSummaryIfRecorded(
+            descriptor: descriptor, row: withWall, fields: ["wallTime"])
+        #expect(summary?.contains("14s") == true)
+        #expect(
+            RecordPageFoldedSummary.factsSummaryIfRecorded(
+                descriptor: descriptor, row: withoutWall, fields: ["wallTime"]) == nil)
     }
 
     @Test("Sparse and full synthetic categories plan expected visible sections, previews, and More actions")

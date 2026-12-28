@@ -2,6 +2,35 @@ import CubbyAPI
 import Foundation
 import Observation
 
+/// One slot's failure inside an `entityReport.getMany` response while sibling slots succeeded.
+public struct ReportSlotFailure: Error, LocalizedError, Hashable, Sendable {
+    public let slot: ReportSlot
+    public let message: String
+    public let sentryEventId: String?
+
+    public init(slot: ReportSlot, message: String, sentryEventId: String? = nil) {
+        self.slot = slot
+        self.message = message
+        self.sentryEventId = sentryEventId
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// One `entityReport.getMany` response: succeeded reports alongside optional per-slot failures.
+public struct ReportBatchOutput: Sendable {
+    public let reports: [(ReportSlot, EntityReportOut)]
+    public let failures: [ReportSlotFailure]
+
+    public init(
+        reports: [(ReportSlot, EntityReportOut)],
+        failures: [ReportSlotFailure] = []
+    ) {
+        self.reports = reports
+        self.failures = failures
+    }
+}
+
 /// The reads and writes a report slot needs, narrowed to what the model uses. `CubbyClient` is
 /// the one implementation; tests supply a fake.
 public protocol ReportServing: Sendable {
@@ -14,6 +43,9 @@ public protocol ReportServing: Sendable {
     func reports(
         slots: [ReportSlot], id: String, setting: ReportSetting?
     ) async throws -> [(ReportSlot, EntityReportOut)]
+    func reportsWithFailures(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> ReportBatchOutput
     func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue
     /// The cookbook commands, run to their end; each answers with the sentence to show.
     func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws -> CookbookChunkResult
@@ -34,6 +66,11 @@ extension ReportServing {
         slots: [ReportSlot], id: String, setting: ReportSetting?
     ) async throws -> [(ReportSlot, EntityReportOut)] {
         try await reports(slots: slots, id: id)
+    }
+    public func reportsWithFailures(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> ReportBatchOutput {
+        ReportBatchOutput(reports: try await reports(slots: slots, id: id, setting: setting))
     }
     public func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue {
         throw ReportActionError.unavailable("Not supported by this service.")
@@ -69,6 +106,12 @@ extension CubbyClient: ReportServing {
         slots: [ReportSlot], id: String, setting: ReportSetting?
     ) async throws -> [(ReportSlot, EntityReportOut)] {
         try await entityReports(slots: slots, id: id, setting: setting)
+    }
+
+    public func reportsWithFailures(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> ReportBatchOutput {
+        try await entityReportsWithFailures(slots: slots, id: id, setting: setting)
     }
 
     public func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws
@@ -187,9 +230,9 @@ public final class ReportSlotModel: PolledReadOwner {
     }
     public var live: Bool { presentation?.live ?? false }
     public var canLoadMore: Bool { batch == nil && presentation?.nextCursor != nil }
-    public var failure: String? { batch.map(\.loadError) ?? loadError }
+    public var failure: String? { batch.map { $0.failureMessage(for: slot) } ?? loadError }
     /// The error behind `failure`, for diagnostics.
-    public var failureError: (any Error)? { batch.map(\.loadFailure) ?? loadFailure }
+    public var failureError: (any Error)? { batch.map { $0.failure(for: slot) } ?? loadFailure }
 
     /// Reads the report. Concurrent refreshes requested while a read is in flight coalesce into
     /// one follow-up read, so a change made just before (an action) is never hidden behind a stale
@@ -205,6 +248,9 @@ public final class ReportSlotModel: PolledReadOwner {
                 ownPresentation = laterPages.reduce(first) { $0.appending($1) }
                 noteStatus(first.status)
                 loadFailure = nil
+                if live {
+                    poll.startPolling(skipInitialRefresh: true)
+                }
             } catch {
                 guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error

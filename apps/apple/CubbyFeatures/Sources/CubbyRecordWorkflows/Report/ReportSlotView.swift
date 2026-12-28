@@ -35,6 +35,8 @@ package struct ReportDetailSlot: View {
     package var hidesWhenEmpty: Bool
     /// False where the page around the slot draws the shared batch's failure once, with its Retry.
     package var showsFailure: Bool
+    /// Overview row cap for plain `records` blocks (`nil` draws every row).
+    package var rowLimit: Int?
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.reportBatchStore) private var batchStore
@@ -48,6 +50,7 @@ package struct ReportDetailSlot: View {
         shownStatus: String? = nil,
         hidesWhenEmpty: Bool = false,
         showsFailure: Bool = true,
+        rowLimit: Int? = nil,
         transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) {
         self.slot = slot
@@ -56,6 +59,7 @@ package struct ReportDetailSlot: View {
         self.shownStatus = shownStatus
         self.hidesWhenEmpty = hidesWhenEmpty
         self.showsFailure = showsFailure
+        self.rowLimit = rowLimit
         self.transform = transform
     }
 
@@ -64,7 +68,8 @@ package struct ReportDetailSlot: View {
             if let model {
                 ReportSlotContent(
                     model: model, host: host,
-                    hidesWhenEmpty: hidesWhenEmpty, showsFailure: showsFailure, transform: transform
+                    hidesWhenEmpty: hidesWhenEmpty, showsFailure: showsFailure,
+                    rowLimit: rowLimit, transform: transform
                 )
                 .id("\(slot.rawValue)|\(id)")
             } else {
@@ -76,12 +81,10 @@ package struct ReportDetailSlot: View {
             // model then would orphan it: `ReportSlotContent` keeps its identity, never fires
             // `onAppear` for the new model, and the slot stays on "Loading" forever.
             if let model, model.slot == slot, model.id == id { return }
-            // The slots a page declares share one read through its store.
-            let batch =
-                batchStore.flatMap { store in
-                    store.contains(slot)
-                        ? store.batch(service: appModel.client, id: id, shownStatus: shownStatus) : nil
-                }
+            // Each report tier (`eager`, `closedEvidence`, or `loadOnOpen`) shares its own batch
+            // through the page's store.
+            let batch = batchStore?.batch(
+                for: slot, service: appModel.client, id: id, shownStatus: shownStatus)
             let next = ReportSlotModel(
                 slot: slot, id: id, shownStatus: shownStatus, batch: batch, service: appModel.client)
             next.onRecordStale = { [appModel] in appModel.recordEntityMutation(keys: [.run]) }
@@ -111,6 +114,7 @@ private struct ReportSlotContent: View {
     let host: ReportHost?
     var hidesWhenEmpty = false
     var showsFailure = true
+    var rowLimit: Int? = nil
     var transform: ((ReportPresentation) -> ReportPresentation)?
     @Environment(AppModel.self) private var appModel
 
@@ -119,7 +123,8 @@ private struct ReportSlotContent: View {
             if let presentation = model.presentation {
                 let displayReport = transform?(presentation) ?? presentation
                 if !hidesWhenEmpty || !displayReport.blocks.isEmpty {
-                    ReportBlocksView(report: displayReport, host: host, model: model)
+                    ReportBlocksView(
+                        report: displayReport, host: host, model: model, rowLimit: rowLimit)
                 }
                 if showsFailure, let failure = model.failure {
                     InlineLoadFailure(message: failure) { await model.refresh() }
@@ -193,11 +198,17 @@ package struct ReportBlocksView: View {
     package var host: ReportHost?
     /// Runs the commands of a records block; nil where the slot has none.
     package var model: ReportSlotModel?
+    /// Overview row cap for plain `records` blocks (`nil` draws every row).
+    package var rowLimit: Int?
 
-    package init(report: ReportPresentation, host: ReportHost? = nil, model: ReportSlotModel? = nil) {
+    package init(
+        report: ReportPresentation, host: ReportHost? = nil, model: ReportSlotModel? = nil,
+        rowLimit: Int? = nil
+    ) {
         self.report = report
         self.host = host
         self.model = model
+        self.rowLimit = rowLimit
     }
 
     package var body: some View {
@@ -226,7 +237,9 @@ package struct ReportBlocksView: View {
                 case .stats(let title, let figures): ReportStatsView(title: title, figures: figures)
                 case .chart(let chart): ReportChartView(chart: chart)
                 case .table(let table): ReportTableView(table: table)
-                case .records(let records): RecordsBlockView(records: records, host: host, model: model)
+                case .records(let records):
+                    RecordsBlockView(
+                        records: records, host: host, model: model, rowLimit: rowLimit)
                 case .unsupported(let raw):
                     Text(UnsupportedNativeResponse(context: "report block", raw: raw).localizedDescription)
                         .font(.footnote).textSelection(.enabled)
