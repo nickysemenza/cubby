@@ -21,7 +21,6 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { formatPlainDate } from "~/lib/date-format";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsDensityProvider } from "~/ui/domain/facts";
@@ -502,7 +501,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
   id: string;
   operations?: PageOperations["timeline"];
 }) {
-  const hydrated = useHydrated();
+  // A closed fold reads nothing: it sums up what the page has already loaded.
   const query = useQuery({
     ...entityTimelineFor(
       // SAFETY: the compiler only admits a timeline section on an
@@ -517,7 +516,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
         pageSize: ENTITY_TIMELINE_DEFAULT_PAGE_SIZE,
       },
     }),
-    enabled: hydrated,
+    enabled: false,
   });
   const data = query.data;
   if (!data) return null;

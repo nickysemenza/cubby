@@ -187,7 +187,7 @@ You get these without declaring anything. Don't rebuild them in a component.
 - **Checks.** Gaps lists a check only while the section that owns it is folded, in another tab or drawing nothing.
 - **Facts.** A fact's filter link shows on hover. On touch, tapping the label names it and tapping anywhere else on the row edits the value.
 - **Zero figures.** A context line of nothing but zeros is dropped under a 0.
-- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest; one with `loadOnOpen` shows its `summary` fields until it has been opened. A custom section passes `summary` to `useReportSectionLoad`.
+- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest; one with `loadOnOpen` shows its `summary` fields until it has been opened. A folded timeline sums up only what the page has already loaded; a closed one reads nothing. A custom section passes `summary` to `useReportSectionLoad`.
 - **An empty overview.** When nothing fills the main column, the page says so in one line.
 
 ## Errors you will meet
