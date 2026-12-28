@@ -134,6 +134,7 @@ function RowEditor<E extends GenericDetailEntity>({
         ref={triggerRef}
         variant="ghost"
         size="icon-xs"
+        data-row-edit=""
         aria-label={`Edit ${field.label}`}
         aria-haspopup="dialog"
         aria-expanded={open}

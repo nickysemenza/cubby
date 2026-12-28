@@ -40,7 +40,7 @@ const SEGMENT_STATE_LABEL: Record<ScoreSegment["state"], string> = {
   pass: "Passed",
   gap: "Missing",
   essential_gap: "Missing (essential)",
-  defect: "Defect",
+  defect: "Problem",
   exempt: "Exempt",
   unassessed: "Unassessed",
 };

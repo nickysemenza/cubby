@@ -411,12 +411,19 @@ export function RailNeeds<E extends GenericDetailEntity>({
  * fragment that names one unfolds the list. Accepted exceptions and the
  * checks' explanation live under Record machinery. Null with nothing open.
  */
-export function RecordGapsSection() {
+export function RecordGapsSection({
+  shownElsewhere,
+}: {
+  /** Checks the page already draws beside their evidence. */
+  shownElsewhere?: (check: string) => boolean;
+}) {
   const headingId = useId();
   const assessment = useQualityAssessment();
   const hash = useLocation({ select: (location) => location.hash });
   const [expanded, setExpanded] = useState(false);
-  const gaps = (assessment?.all ?? []).filter((check) => check.state === "gap");
+  const gaps = (assessment?.all ?? []).filter(
+    ({ check, state }) => state === "gap" && shownElsewhere?.(check) !== true,
+  );
   const placed = new Set(assessment?.checks ?? []);
   const anchorOf = (check: (typeof gaps)[number]) =>
     assessment && !placed.has(check) ? assessment.anchor(check) : undefined;

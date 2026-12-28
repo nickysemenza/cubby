@@ -550,7 +550,7 @@ function CheckOutcomeSpecimen() {
     <Demo label="Data-quality check outcomes">
       <CheckOutcome state="pass" />
       <CheckOutcome state="gap" />
-      <CheckOutcome state="gap" defect label="Defect" />
+      <CheckOutcome state="gap" defect label="Problem" />
       <CheckOutcome state="excepted" />
       <CheckOutcome state="not_applicable" />
       <CheckOutcome state="pass" iconOnly label="Passed (icon only)" />

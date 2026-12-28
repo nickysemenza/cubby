@@ -161,7 +161,7 @@ export function DataQualityValue({
               aria-hidden
               className="rounded-chip bg-destructive-surface px-1 py-0.5 text-2xs leading-none font-medium text-destructive"
             >
-              Defect
+              Problem
             </span>
           ) : halved ? (
             <span

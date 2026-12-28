@@ -51,12 +51,14 @@ export function RecordStatus<E extends GenericDetailEntity>({
 }) {
   const state = recordStateOf(useQueryClient(), entity, record);
   return state ? (
-    <StateBadge
-      option={state.option}
-      phase={state.phase}
-      reason={state.reason}
-      wait={state.wait}
-      stalled={state.stalled}
-    />
+    <span data-record-status className="contents">
+      <StateBadge
+        option={state.option}
+        phase={state.phase}
+        reason={state.reason}
+        wait={state.wait}
+        stalled={state.stalled}
+      />
+    </span>
   ) : null;
 }
