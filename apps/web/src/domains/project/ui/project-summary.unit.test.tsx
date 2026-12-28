@@ -81,7 +81,7 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
       return fail("Unexpected operation");
     });
 
-    render(<ProjectAnalyticsSlot record={record} place="main" />, {
+    render(<ProjectAnalyticsSlot record={record} />, {
       wrapper: harness.wrapper,
     });
 
@@ -137,7 +137,7 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
       return fail("Unexpected operation");
     });
 
-    render(<ProjectReportSlot record={record} place="main" />, {
+    render(<ProjectReportSlot record={record} />, {
       wrapper: harness.wrapper,
     });
 

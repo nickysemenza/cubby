@@ -1254,7 +1254,7 @@ export async function emailReviewReport(
       kind: "table",
       title: "Classification history",
       disclosureLabel: predictions.length
-        ? `Classification history · ${countLabel(predictions.length, "entry", "entries")} (latest: ${mailboxClassificationLabel(predictions[0]?.classification)})`
+        ? `Classification history · ${countLabel(predictions.length, "entry")} (latest: ${mailboxClassificationLabel(predictions[0]?.classification)})`
         : "Classification history · None",
       columns: ["Relevance", "Stage", "Model", "Reason", "Conflict"],
       rows: predictions.map((item) => ({
