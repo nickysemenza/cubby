@@ -509,7 +509,8 @@ class PurchaseImportRunAgentHost
     if (
       this.repairWarmup ||
       this.agent ||
-      !this.ctx.id.name?.startsWith("purchase-repair:")
+      !this.ctx.id.name?.startsWith("purchase-repair:") ||
+      this.retirementStarted()
     )
       return;
     // Only import modules before admission. Real calls open their own
