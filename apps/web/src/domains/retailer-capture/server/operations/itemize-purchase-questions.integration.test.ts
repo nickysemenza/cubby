@@ -238,7 +238,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               {
                 reason: "needs_choice",
                 detail: expect.stringContaining(
-                  "links no listing for this item, and its name differs",
+                  "does not settle that it is Pine mug tall blue",
                 ),
               },
             ],
@@ -257,6 +257,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               .toSorted(),
           ).toEqual(names);
           expect(await q().$count(browserProductEvidence)).toBe(0);
+        },
+      );
+
+      it.each([
+        ["Pine mug", "Use Pine mug", 1],
+        ["a new Product", "Add it as a new Product", 2],
+      ])(
+        "takes %s for one of two items with one title, at the first answer",
+        async (_, label, count) => {
+          const item = await itemized(["Pine mug", "Pine, Mug"], {
+            page: transactionPage(),
+          });
+          await stocked(item.home, "Pine mug");
+          const asked = [{ expenseShortcode: item.code, choices: [newMug] }];
+          expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+          await over(item);
+          const [question] = await questions(item.home);
+          await answer(item.home, question!.id, [
+            question!.parts![0]!.choices.find((one) =>
+              one.label.startsWith(label),
+            )!.id,
+          ]);
+          expect(await linkOf(item.code)).not.toBeNull();
+          expect(await q().$count(product)).toBe(count);
         },
       );
 

@@ -5,6 +5,7 @@ import { lineProductName } from "~/domains/purchase-import/server/policy/receipt
 
 import {
   extractTitleEvidenceTokens,
+  isCut,
   titleEvidenceTokenSet,
   tokenSetCorroboratesTitle,
 } from "./repair-title-proof";
@@ -93,7 +94,7 @@ function rowTexts(rows: readonly (readonly string[])[]) {
 
 /** Whether a mail cut this name short of the title, as in "Pine mug r...". */
 const isCutOf = (name: string, title: string) =>
-  /(?:\.{2}|\u2026)\s*$/u.test(name) &&
+  isCut(name) &&
   tokenSetCorroboratesTitle(titleEvidenceTokenSet(name), name) &&
   foldTitle(title).startsWith(foldTitle(name));
 
@@ -217,7 +218,9 @@ export function orderItemEvidence(
       ...page.links.map(({ label }) => label),
       ...page.text.split("\n"),
       ...page.tables.flatMap(({ rows }) => rows.flat()),
-    ].some((text) => [title, product].includes(foldTitle(text))),
+    ].some(
+      (text) => !isCut(text) && [title, product].includes(foldTitle(text)),
+    ),
     /** The pages link the same address from another item too. */
     alsoLinks,
     /** The listing when it is the item's one link and no other item's. */

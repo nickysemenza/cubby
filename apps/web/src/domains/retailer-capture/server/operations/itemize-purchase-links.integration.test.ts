@@ -1004,6 +1004,49 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         fresh,
         [["Pine mug", "Pine, Mug"]],
       ],
+      ...[
+        ["Pine mug silicone lid", "Pine mug"],
+        ["Pine mug pro", "Pine mug"],
+        ["Pine mug", "Pine mug tall blue"],
+      ].map(
+        ([title, known]): [
+          string,
+          string,
+          string,
+          (item: Item) => Promise<Choices>,
+          [string[], object],
+        ] => [
+          `"${title}" where only "${known}" is known`,
+          "needs_choice",
+          "does not settle",
+          existing(known!),
+          [[title!], { page: orderPage(title!) }],
+        ],
+      ),
+      [
+        "a cut name with the words of a Product",
+        "held",
+        "links no listing",
+        async ({ home, code }) => {
+          await stocked(home, "Pine m");
+          await cutName(code);
+          return [newMug];
+        },
+        [undefined, { page: orderPage("Pine m...") }],
+      ],
+      [
+        "a free item",
+        "held",
+        "links no listing",
+        async ({ code }) => {
+          await q()
+            .update(expense)
+            .set({ cost: 0n })
+            .where(eq(expense.shortcode, code));
+          return [newMug];
+        },
+        [undefined, { page: orderPage("Pine mug") }],
+      ],
       ...["Mug", "Pine mug gift card", "Pine mug membership"].map(
         (name): [string, string, string, typeof fresh, [string[], object]] => [
           `a new Product from only the name "${name}"`,

@@ -57,7 +57,7 @@ const SERVICE_TITLE =
  * on the Expense but stripped from the Product name. Whole-integer package
  * sizes like `(5 lb)` are preserved.
  */
-const WEIGHED_SUFFIX = /\s*\(\d+\.\d+\s*lb\)$/iu;
+const WEIGHED_SUFFIX = /\s*\(\d+\.\d+\s*lbs?\)$/iu;
 
 /** The Product name a line proposes: its title without a weight. */
 export const lineProductName = (title: string) =>

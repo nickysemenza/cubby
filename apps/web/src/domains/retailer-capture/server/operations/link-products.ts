@@ -72,7 +72,9 @@ import {
 import {
   amountsDiffer,
   hasFirstWord,
+  isCut,
   isFullName,
+  namesAgree,
   sharesTitleWord,
   titleHasProduct,
 } from "../policy/repair-title-proof";
@@ -392,7 +394,7 @@ async function linkLine(
   if (!first) return constraintViolation("Name a Product for this item.");
   // A member who asks for a new one gets it.
   const choice =
-    "create" in first && found.namesake && !scope.confirmed
+    "create" in first && found.namesake && scope.confirmed !== "save"
       ? { existing: parseShortcodeFor("product", found.namesake) }
       : first;
   // A member could not tell either, so this waits for a page that says more.
@@ -401,7 +403,12 @@ async function linkLine(
     !more.length &&
     !scope.confirmed &&
     found.unlisted &&
-    !(evidence.standsAlone && isFullName(item.name) && namesStock(item.name))
+    !(
+      evidence.standsAlone &&
+      isFullName(item.name) &&
+      namesStock(item.name) &&
+      Number(item.cost) > 0
+    )
   )
     refuse(
       "held",
@@ -967,13 +974,14 @@ async function weighListing(
     !contradicts(existing);
   const unlisted = destinations < 2 && !listing;
   const namesakes = productsOf(rows.filter((row) => row.named));
-  /** Whether the item's title names this Product, and no other by its whole
-   * name. */
+  /** Whether the title the page prints names this Product, and no other by its
+   * whole name. */
   const isNamed = (existing: string) =>
+    evidence.standsAlone &&
+    !isCut(item.name) &&
     namesakes.every(([code]) => code === existing) &&
     rows.some(
-      (row) =>
-        row.shortcode === existing && titleHasProduct(item.name, row.name),
+      (row) => row.shortcode === existing && namesAgree(item.name, row.name),
     ) &&
     !contradicts(existing);
   /** What speaks against one choice. A Product the member is offered needs no
@@ -994,7 +1002,7 @@ async function weighListing(
       ask("The page links this item to more than one listing.");
     else if (unlisted && existing && !isOffer && !isNamed(existing))
       ask(
-        `The page links no listing for this item, and its name differs from ${chosen}.`,
+        `The page links no listing for this item, and its name does not settle that it is ${chosen}.`,
       );
     else if (evidence.alsoLinks)
       ask("The page links another item of this purchase to the same listing.");

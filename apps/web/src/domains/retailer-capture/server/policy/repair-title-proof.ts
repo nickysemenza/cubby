@@ -122,10 +122,13 @@ const titleWords = (title: string) =>
         !PACKAGING_OR_UNIT.test(word),
     );
 
-/** Whether a name is whole and says what the thing is: not cut short, and more
- * than one such word, unlike "Shirt" or "Online order". */
+/** Whether a name ends in dots, as one that was cut short does. */
+export const isCut = (name: string) => /(?:\.{2}|\u2026)\s*$/u.test(name);
+
+/** Whether a name is whole and says what the thing is, in more than one such
+ * word, unlike "Shirt" or "Online order". */
 export const isFullName = (name: string) =>
-  !/(?:\.{2}|\u2026)\s*$/u.test(name) && new Set(titleWords(name)).size > 1;
+  !isCut(name) && new Set(titleWords(name)).size > 1;
 
 /** Whether two names have at least one such word in common. */
 export function sharesTitleWord(title: string, name: string): boolean {
@@ -201,6 +204,16 @@ export function titleHasProduct(title: string, name: string): boolean {
     amounts(name).every((amount) => printed.includes(amount))
   );
 }
+
+/** Whether a title is of the Product with this name when nothing else says so.
+ * It also has no word the name lacks: "Oat Rings Honey" is no "Oat Rings". */
+export const namesAgree = (title: string, name: string) => {
+  const words = new Set(titleWords(name));
+  return (
+    titleHasProduct(title, name) &&
+    titleWords(title).every((word) => words.has(word))
+  );
+};
 
 // A base name can occur verbatim inside an accessory or bundle name.
 // Extra descriptive terms on either side require review.
