@@ -34,10 +34,9 @@ import {
 import { soleCharge } from "../repo/recorded-payments";
 import { receiptsToRead, repairableOrders } from "../repo/repair-admission";
 import {
-  DAILY_LIMIT,
   KEY_PREFIX,
-  sampleRuns,
-  TOTAL_LIMIT,
+  repairsKeepStopping,
+  startedRepairs,
 } from "../repo/repair-retry";
 import { resolveGrantParty, startPurchaseRepairRun } from "./browser-repair";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -76,7 +75,7 @@ export async function admitPurchaseGap(
   grant: ActiveGrant,
   now = new Date(),
 ): Promise<RunShortcode | null> {
-  if (nearQuietHours(now) || (await closed(db, grant, now))) return null;
+  if (nearQuietHours(now) || (await closed(db, grant))) return null;
   // Its stored original is read here, outside the transaction.
   const sent = new Set<string>();
   const candidate = await nextCandidate(db, grant, now, async (mail) => {
@@ -85,7 +84,7 @@ export async function admitPurchaseGap(
   });
   if (!candidate) return null;
   return start(db, grant, candidate, async (tx) =>
-    (await closed(tx, grant, now))
+    (await closed(tx, grant))
       ? null
       : nextCandidate(tx, grant, now, ({ digest }) => sent.has(digest)),
   );
@@ -94,10 +93,10 @@ export async function admitPurchaseGap(
 /**
  * Start a private repair Run for each member's newest purchase that a receipt in
  * their own mailbox may itemize, linked or not. It opens no page, so it needs no
- * browser and no order number and counts toward no sample limit. A member has
- * one at a time. The same linked mails and payment are tried once, and so is a
- * payment without any. `afterFailure`, two failed Runs in a row start no next
- * one, so a spent allowance does not use up every purchase.
+ * browser and no order number. A member has one at a time. The same linked mails
+ * and payment are tried once, and so is a payment without any. `afterFailure`,
+ * two failed Runs in a row start no next one, so a spent allowance does not use
+ * up every purchase.
  */
 export const admitReceipts = (db: Database, afterFailure = false) =>
   startReceipts(db, afterFailure).catch((error: unknown) =>
@@ -286,25 +285,23 @@ async function nextReceipt(
   return next;
 }
 
-/** The switch and the sample limits. */
-async function closed(db: Database, { member }: ActiveGrant, now: Date) {
-  if (!(await unattendedEnabled(db, member.ledgerPartyId))) return true;
-  const today = householdDateTime(householdLocalDate(now)).toISOString();
-  const [used] = await repositoryQueries(db)
-    .select({
-      total: sql<number>`count(*)::int`,
-      today: sql<number>`count(*) FILTER (WHERE ${run.createdAt} >= ${today}::timestamp)::int`,
-      active: sql<number>`count(*) FILTER (WHERE ${run.ledgerPartyId} = ${member.ledgerPartyId}
-        AND ${run.status} = ${runStatus.enum.running} AND ${notDeleted(run)} AND ${isNull(run.retiredAt)})::int`,
-    })
-    .from(run)
-    .where(sampleRuns);
-  return (
-    !used ||
-    used.active > 0 ||
-    used.today >= DAILY_LIMIT ||
-    used.total >= TOTAL_LIMIT
+/** The switch is off, one is under way, or the last ones kept stopping. */
+async function closed(db: Database, { member }: ActiveGrant) {
+  const { ledgerPartyId } = member;
+  if (!(await unattendedEnabled(db, ledgerPartyId))) return true;
+  const active = await repositoryQueries(db).$count(
+    run,
+    and(
+      startedRepairs(ledgerPartyId),
+      eq(run.status, runStatus.enum.running),
+      isNull(run.retiredAt),
+    ),
   );
+  if (active) return true;
+  const { rows } = await repositoryQueries(db).execute<{ stopping: boolean }>(
+    sql`SELECT ${repairsKeepStopping(ledgerPartyId)} AS stopping`,
+  );
+  return rows[0]?.stopping !== false;
 }
 
 /** The newest purchase this browser may repair now and has not yet tried on the
