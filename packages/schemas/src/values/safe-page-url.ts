@@ -42,6 +42,8 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "purchaseorderid",
   "region_country",
 ]);
+const ORDER_LIST_PATH =
+  /^(?!.*(?:order|purchase)[^/]*\/.*\d).*(?:orders|purchases|history|transactions|receipts|invoices)\/*$/iu;
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
 // Share forbidden operations between decoded path segments and query values.
 // Match route boundaries so that e.g. payment history remains readable.
@@ -153,10 +155,10 @@ export function verifiedPageUrl(value: string): string | null {
       if (
         seen.has(key) ||
         (key === "page" && !/^[1-9][0-9]{0,5}$/u.test(rawParam)) ||
-        // An address that names an ID is one order's, not a list.
+        // An address that names an ID is one order's, not the list.
         (LIST_PARAMS.some((name) => name === key) &&
           (!/^[\w-]{1,24}$/u.test(rawParam) ||
-            paths.some((path) => /\d[^/]*\/*$/u.test(path)) ||
+            !paths.every((path) => ORDER_LIST_PATH.test(path)) ||
             /(?:^|&)(?:order_?)?(?:id|number)=/iu.test(rawQuery)))
       )
         return null;

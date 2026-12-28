@@ -81,7 +81,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       ${button("View all orders")}
       ${button("Sort", 'aria-expanded="false"')}
       <div><div>${button("Order", 'aria-expanded="false"')}</div><p>$7.00</p></div>
-      <div><div>${button("Upgrade to express shipping", 'aria-expanded="false"')}</div><p>$7.00</p></div>
+      <div><div>${button("Paper Lantern", "disabled")} ${button("Upgrade to express shipping", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       <div><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}
       ${button("Show details", 'aria-expanded="false" disabled')}
@@ -134,6 +134,7 @@ test("a page inside one form keeps its submit buttons unpressed", async ({
       <main><h1>Order SYN-1</h1>
       <button aria-expanded="false">Show details</button>
       <button>Show 3 more</button>
+      <input type="submit" role="button" aria-expanded="false" aria-label="Show details" value="Show details">
       ${button("Show items", 'aria-expanded="false"')}</main></form>`,
   );
   expect(await open(page)).toMatchObject({
@@ -219,7 +220,7 @@ test("a same-site frame keeps its links, from its own address", async ({
   await page.route(PAGE, (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe><div aria-hidden="true"><iframe src="/frames/hidden" width="600" height="300"></iframe></div></main>',
+      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe><div inert><h1>Statement</h1><iframe src="/frames/hidden" width="600" height="300"></iframe></div></main>',
     }),
   );
   await page.goto(PAGE);

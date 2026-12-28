@@ -44,10 +44,14 @@ export function openPanels(expectedUrl: string, limit: number) {
     for (let up = 0; around && up < 3; up++, around = around.parentElement) {
       if (around.matches("main,body,article,h1")) return false;
       const text = around.innerText;
+      // The name comes first in its line. An offer below it does not.
       if (/[$€£¥]\s?\d|\d[.,]\d{2}\b/u.test(text))
         return (
           text.length <= 600 &&
-          /\b(?:qty|quantity)\b|[×x]\s?\d|\d\s?×/iu.test(text)
+          words(text).startsWith(label) &&
+          /\b(?:qty|quantity)\b|(?:^|\s)[×x]\s?\d+(?:\s|$)|(?:^|\s)\d+\s?[×x](?:\s|$)/iu.test(
+            text,
+          )
         );
     }
     return false;
@@ -114,7 +118,7 @@ export function openPanels(expectedUrl: string, limit: number) {
         button.form &&
         button.type !== "button") ||
       button.matches(
-        "a[href],:disabled,[aria-disabled=true],[role=combobox],[role=tab],[role=switch],[role=checkbox]",
+        "a[href],input,:disabled,[aria-disabled=true],[role=combobox],[role=tab],[role=switch],[role=checkbox]",
       ) ||
       !seen(button) ||
       !inside(button)

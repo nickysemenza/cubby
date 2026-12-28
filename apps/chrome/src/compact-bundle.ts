@@ -755,7 +755,7 @@ export function compactPageBundle(
       if (
         element.matches("[hidden],[aria-hidden=true],[inert]") ||
         !rendered(element) ||
-        (holder && unread(holder))
+        near(holder, UNREAD_VISIBLE)
       )
         return [];
       const { body, location: at } = element.contentDocument ?? {};
