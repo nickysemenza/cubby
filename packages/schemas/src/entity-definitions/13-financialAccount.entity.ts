@@ -131,6 +131,7 @@ const { definition, readSchemas } = defineEntityModel({
         weight: "answer",
         filter: { descriptor: "accountId" },
         columns: ["amount", "transactionDate", "kind", "status", "purchaseId"],
+        whenEmpty: "create:financialTransaction",
       },
       {
         kind: "relation",

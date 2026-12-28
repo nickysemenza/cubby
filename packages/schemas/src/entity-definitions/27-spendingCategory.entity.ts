@@ -214,6 +214,7 @@ const { definition, readSchemas } = defineEntityModel({
         weight: "answer",
         filter: { descriptor: "parentId" },
         columns: ["name", "itemizationExpectation", "productExpectation"],
+        whenEmpty: "create:spendingCategory",
       },
       {
         kind: "relation",
