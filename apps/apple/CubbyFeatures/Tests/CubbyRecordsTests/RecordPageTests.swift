@@ -996,4 +996,60 @@ struct RecordPageTests {
         #expect(received[1]?.scale == 2.0)
         #expect(received[1]?.decisions?["SUB-1"]?.subRecipeMode == .onHand)
     }
+
+    @Test("Group 1 entities plan declared native slots, web handoffs, and gated Add actions")
+    func groupOnePlanningAndHandoffs() throws {
+        // Project schedule and analytics classify as web handoffs even though they draw reports.
+        #expect(NativePresentationCoverage.detailSlot("project.schedule").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("project.analytics").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("device.installs").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("device.notifications").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("deviceInstall.notifications").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("email.diagnostics").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("artist.artist-activity").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("place.place-outings").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("outing.outing-sets-attendance").handoff != nil)
+
+        // Task with blockers plans the dependencies section; Task without blockers hides it.
+        let taskDescriptor = EntityCatalog[.task]
+        let blockedTask = try #require(
+            taskDescriptor.row(from: [
+                "id": "TSK-1001",
+                "name": "Synthetic blocked task",
+                "status": "not_started",
+                "blockedByIds": ["TSK-1002"],
+            ]))
+        let blockedStore = RecordPageLoadStore(descriptor: taskDescriptor, recordID: blockedTask.id)
+        let blockedPlan = DetailPagePlanner.plan(
+            page: taskDescriptor.presentation.page,
+            actions: taskDescriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: {
+                blockedStore.loadOf(
+                    $0, row: blockedTask, relationSections: [], connectedRecords: nil,
+                    quality: nil, reportBatch: nil)
+            },
+            can: { RecordPageAdd.allows($0, row: blockedTask, canEdit: true) })
+        #expect(blockedPlan.side.contains { $0.id == "dependencies" })
+
+        // Place keeps place-outings with create:outing ONLY when server grants the verdict.
+        let placeDescriptor = EntityCatalog[.place]
+        let placeWithAdd = try #require(
+            placeDescriptor.row(from: [
+                "id": "PLC-1001",
+                "name": "Synthetic Venue",
+                "actions": [["id": "create:outing", "enabled": true]],
+            ]))
+        let placeStore = RecordPageLoadStore(descriptor: placeDescriptor, recordID: placeWithAdd.id)
+        let placePlan = DetailPagePlanner.plan(
+            page: placeDescriptor.presentation.page,
+            actions: placeDescriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: {
+                placeStore.loadOf(
+                    $0, row: placeWithAdd, relationSections: [], connectedRecords: nil,
+                    quality: nil, reportBatch: nil)
+            },
+            can: { RecordPageAdd.allows($0, row: placeWithAdd, canEdit: true) })
+        let placeOutings = try #require(placePlan.main.first { $0.id == "place-outings" })
+        #expect(placeOutings.emptyActions.contains("create:outing"))
+    }
 }

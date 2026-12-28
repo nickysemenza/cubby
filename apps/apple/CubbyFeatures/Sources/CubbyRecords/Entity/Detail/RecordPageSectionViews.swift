@@ -542,9 +542,12 @@ struct RecordPageSectionView: View {
     var onRunCommand: ((RunCommand) -> Void)? = nil
     /// Optional slice of fact rows when splitting facts across iPhone's "All details" fold.
     var factSlice: Range<Int>? = nil
+    /// Fact keys owned elsewhere on compact phone (such as Task's quick-tap Due/Assignee card).
+    var excludedFactKeys: Set<String> = []
     var showsUnrecordedSummary = true
     var isExpanded: Binding<Bool>? = nil
     let onChanged: () -> Void
+    var onAction: ((PlacedAction) -> Void)? = nil
     /// Runs the page's one Add dispatcher with actions this section was permitted.
     let onAdd: ([String]) -> Void
     let onOpenFullSection: (String) -> Void
@@ -641,32 +644,52 @@ struct RecordPageSectionView: View {
             EmptyView()
 
         case .facts(let fields), .details(let fields):
-            let fieldsView = FieldsSectionView(
-                descriptor: descriptor,
-                row: row,
-                keys: fields,
-                exactKeys: true,
-                rowSlice: factSlice,
-                showsUnrecordedSummary: showsUnrecordedSummary,
-                showsFieldIcons: false,
-                missingFieldChecks: missingFieldChecks
-            )
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: nil,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction
-            ) {
-                EmptyView()
-            } content: {
-                if section.state == .empty && missingFieldChecks.isEmpty {
-                    emptyLine("Nothing recorded yet.")
-                } else {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        fieldsView
+            if descriptor.key == .task && section.id == "dependencies" {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    EmptyView()
+                } content: {
+                    TaskDependencyCardContent(
+                        descriptor: descriptor, row: row, onAction: onAction)
+                }
+            } else {
+                let shownKeys =
+                    excludedFactKeys.isEmpty ? fields : fields.filter { !excludedFactKeys.contains($0) }
+                let fieldsView = FieldsSectionView(
+                    descriptor: descriptor,
+                    row: row,
+                    keys: shownKeys,
+                    exactKeys: true,
+                    rowSlice: factSlice,
+                    showsUnrecordedSummary: showsUnrecordedSummary,
+                    showsFieldIcons: false,
+                    missingFieldChecks: missingFieldChecks
+                )
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction
+                ) {
+                    EmptyView()
+                } content: {
+                    if section.state == .empty && missingFieldChecks.isEmpty {
+                        emptyLine("Nothing recorded yet.")
+                    } else {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            fieldsView
+                        }
                     }
                 }
             }
