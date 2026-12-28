@@ -735,6 +735,77 @@ it("offers retry on a failed figure and keeps stale data visible on refetch erro
   expect(section("totals")).toHaveTextContent("$36");
 });
 
+it("gives an uncounted relation a View all tab from its list count and switches to full page size", async () => {
+  const manyChildren = Array.from({ length: 10 }, (_, index) =>
+    testShortcode("productCategory", `many-child-${index}`),
+  );
+  // Simulate an overridden relation that countedDetailRelations skips.
+  const metaKey = ["entity-metadata", "productCategory"] as const;
+  const originalMeta =
+    harness.queryClient.getQueryData<Record<string, unknown>>(metaKey);
+  if (
+    originalMeta &&
+    typeof originalMeta.summary === "object" &&
+    originalMeta.summary
+  ) {
+    const summary = originalMeta.summary as { detail: Record<string, unknown> };
+    harness.queryClient.setQueryData(metaKey, {
+      ...originalMeta,
+      summary: {
+        ...summary,
+        detail: {
+          ...summary.detail,
+          relationFilterOverrides: { children: { descriptor: "parentId" } },
+        },
+      },
+    });
+  }
+  const listPageSizes: number[] = [];
+  answers["entity.list"] = (input) => {
+    const { entity, fields, pagination } = input as {
+      entity: string;
+      fields?: string[];
+      pagination: { pageIndex: number; pageSize: number };
+    };
+    if (entity !== "productCategory") return never();
+    listPageSizes.push(pagination.pageSize);
+    const start = pagination.pageIndex * pagination.pageSize;
+    const slice = manyChildren.slice(start, start + pagination.pageSize);
+    return {
+      selectedFields: fields,
+      items: slice.map((id, index) => ({
+        ...mock(categoryItem, {
+          seed: start + index + 1,
+          overrides: { id, name: `Synthetic branch ${start + index + 1}` },
+        }),
+        actions: [],
+      })),
+      meta: {
+        hasNextPage: start + slice.length < manyChildren.length,
+        pageIndex: pagination.pageIndex,
+        pageSize: pagination.pageSize,
+        totalCount: manyChildren.length,
+        sums: {},
+      },
+    };
+  };
+
+  open(fullCategory());
+  const viewAll = await within(section("subcategories")).findByRole("button", {
+    name: /view all subcategories/iu,
+  });
+  expect(listPageSizes[0]).toBe(6);
+
+  await userEvent.click(viewAll);
+  await waitFor(() => expect(selected()).toMatch(/^Subcategories/u));
+  await waitFor(() =>
+    expect(listPageSizes.some((size) => size > 6)).toBe(true),
+  );
+  await within(section("subcategories")).findByRole("link", {
+    name: "Synthetic branch 10",
+  });
+});
+
 /** Commands answer once the page is hydrated. */
 async function waitForReady(element: HTMLElement) {
   await waitFor(() => expect(element).toBeEnabled());

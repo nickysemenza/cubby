@@ -80,6 +80,8 @@ import { useEntityFieldSave } from "../hooks/use-update-mutation";
 import { ListQueryProvider } from "../table/list-query-context";
 import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
+import { useReportSectionLoad } from "./detail-slots";
+import { usePageSectionReporter } from "./page/page-loads-context";
 import { RelationScopeContext } from "./relation-scope";
 import {
   relationshipMovementSource,
@@ -456,6 +458,8 @@ type EntityRelationTableProps = {
   emptyLabel?: string;
   /** Injectable transport seam for tests; production keeps the real one. */
   operations?: EntityRelationTableOperations;
+  /** Rows to show on the overview; null uses the full page size and full paging. */
+  overviewLimit?: number | null;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
   /** Rows from deeper levels too, for a caller with its own switch. */
@@ -545,7 +549,13 @@ export function EntityRelationTable(props: EntityRelationTableProps) {
 }
 
 function StreamedEntityRelationTable(props: EntityRelationTableProps) {
-  const { plan, recordId, operations = productionOperations } = props;
+  const {
+    plan,
+    recordId,
+    overviewLimit = null,
+    operations = productionOperations,
+  } = props;
+  const effectivePageSize = overviewLimit ?? plan.pageSize;
   const queryClient = useQueryClient();
   useEntityMetadata(plan.target);
   const projection = useMemo(() => relationReadProjection(plan), [plan]);
@@ -570,7 +580,7 @@ function StreamedEntityRelationTable(props: EntityRelationTableProps) {
           },
           pagination: {
             pageIndex: 0,
-            pageSize: plan.pageSize,
+            pageSize: effectivePageSize,
           },
           sort: [{ orderBy: plan.sort.field, direction: plan.sort.direction }],
           ...(plan.groupBy ? { groupBy: [{ key: plan.groupBy }] } : {}),
@@ -581,16 +591,62 @@ function StreamedEntityRelationTable(props: EntityRelationTableProps) {
   return <LiveEntityRelationTable {...props} />;
 }
 
+function useRelationSectionReport({
+  list,
+  directCount,
+  overviewLimit,
+  active,
+}: {
+  list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
+  directCount: number | undefined;
+  overviewLimit: number | null;
+  active: boolean;
+}) {
+  const sectionReporter = usePageSectionReporter();
+  const hasNextPage = list.workbench.infiniteScroll.hasNextPage;
+  const listOverflow =
+    hasNextPage ||
+    (overviewLimit !== null &&
+      directCount !== undefined &&
+      directCount > overviewLimit);
+  const { isLoading, error, refreshControls } = list.workbench;
+  const retry = () => void refreshControls.onRefresh();
+  const load =
+    !sectionReporter || !active
+      ? null
+      : isLoading && list.data.length === 0
+        ? ({ state: "pending" } as const)
+        : error && list.data.length === 0
+          ? ({ state: "error", error, retry } as const)
+          : directCount === 0 && !error
+            ? ({ state: "empty", count: 0 } as const)
+            : ({
+                state: "ready",
+                count: directCount,
+                hasMore: listOverflow,
+                error: error ?? undefined,
+                retry: error ? retry : undefined,
+              } as const);
+  useReportSectionLoad(
+    sectionReporter && active
+      ? { reportLoad: sectionReporter.reportLoad }
+      : undefined,
+    load,
+  );
+}
+
 function LiveEntityRelationTable({
   plan,
   recordId,
   title,
   emptyLabel,
+  overviewLimit = null,
   expectedRows,
   descendants = false,
   declaredOnly = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
+  const effectivePageSize = overviewLimit ?? plan.pageSize;
   const { target } = plan;
   const purchasedRelation =
     plan.source === "vendor" && plan.relation === "products";
@@ -746,10 +802,10 @@ function LiveEntityRelationTable({
       initialSortDesc: plan.sort.direction === "desc",
       initialPagination: {
         pageIndex: 0,
-        pageSize: plan.pageSize,
+        pageSize: effectivePageSize,
       },
     }),
-    [plan.pageSize, plan.sort.direction, plan.sort.field],
+    [effectivePageSize, plan.sort.direction, plan.sort.field],
   );
   // Header menus regroup an embedded table for the visit; the declared
   // section grouping is the default on every mount.
@@ -774,6 +830,14 @@ function LiveEntityRelationTable({
       ? { responsiveInspector: true, mobileBehavior: "sheet" }
       : undefined,
   });
+  // Keep the overview limit separate from the full tab's page size when switching views.
+  const currentPageSize = list.workbench.table.state.pagination.pageSize;
+  const setPageSize = list.workbench.table.setPageSize;
+  useEffect(() => {
+    if (currentPageSize !== effectivePageSize) {
+      setPageSize(effectivePageSize);
+    }
+  }, [currentPageSize, effectivePageSize, setPageSize]);
   const renderedRows = list.workbench.table.getRowModel().rows;
   const targetBatches = useMemo(() => {
     if (PurchasedCell)
@@ -837,6 +901,14 @@ function LiveEntityRelationTable({
   )
     setDirectCount(list.totalCount);
   useSectionCount(directCount);
+  // Report the list's own total and hasNextPage to the page planner so overridden
+  // and non-local relations (without graph counts) still get a full View all tab.
+  useRelationSectionReport({
+    list,
+    directCount,
+    overviewLimit,
+    active: !filtered && !subtree,
+  });
   // A solo tab keeps its tools when the direct relation is empty, so users
   // can still include descendants. Stacked empty bands become ghost cells.
   const resolvedEmpty =
@@ -912,6 +984,7 @@ function LiveEntityRelationTable({
                 title={title}
                 inspectRows={inspectRows}
                 fillViewport={fillViewport}
+                overviewLimit={overviewLimit}
                 emptyLabel={emptyLabel}
                 descendants={
                   canIncludeDescendants
@@ -952,6 +1025,7 @@ function RelationWorkbench({
   title,
   inspectRows,
   fillViewport,
+  overviewLimit,
   emptyLabel,
   descendants,
 }: {
@@ -959,6 +1033,7 @@ function RelationWorkbench({
   title: string;
   inspectRows: boolean;
   fillViewport: boolean;
+  overviewLimit: number | null;
   emptyLabel?: string;
   descendants?: { included: boolean; setIncluded: (include: boolean) => void };
 }) {
@@ -972,9 +1047,20 @@ function RelationWorkbench({
   } = list.inspection;
   const actions = useBand()?.toolbarActions;
   const filtered = list.workbench.table.state.columnFilters.length > 0;
+  // On Overview, keep the slice capped at overviewLimit; full views page through everything.
+  const model =
+    overviewLimit !== null
+      ? {
+          ...list.workbench,
+          infiniteScroll: {
+            ...list.workbench.infiniteScroll,
+            hasNextPage: false,
+          },
+        }
+      : list.workbench;
   return (
     <ListWorkbench<RelationRow>
-      model={list.workbench}
+      model={model}
       mode="embedded"
       toolbarMode={fillViewport ? "internal" : "none"}
       showColumnMenu={fillViewport}

@@ -161,8 +161,8 @@ function RelationPageSection<E extends GenericDetailEntity>(
       relation: body.relation,
       plan: body.plan,
     });
-    return { ...declared, limit: null, pageSize: rows ?? declared.pageSize };
-  }, [body.plan, body.relation, entity, id, queryClient, rows]);
+    return { ...declared, limit: null };
+  }, [body.plan, body.relation, entity, id, queryClient]);
   const { setCreating, dialog } = useRelationCreateDialog(
     plan,
     record.id,
@@ -210,6 +210,7 @@ function RelationPageSection<E extends GenericDetailEntity>(
         plan={plan}
         recordId={record.id}
         title={section.title}
+        overviewLimit={rows}
         expectedRows={
           count === null || rows === null ? undefined : Math.min(count, rows)
         }
