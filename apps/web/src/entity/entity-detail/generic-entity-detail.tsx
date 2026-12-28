@@ -988,20 +988,12 @@ function DomainSummary<E extends GenericDetailEntity>({
     onOpenFullRecord,
     fullRecordLinks,
   };
-  const content = Specialized ? (
+  return Specialized ? (
     <Suspense fallback={<BandPending />}>
       {/* oxlint-disable-next-line react/static-components -- stable component from the registry */}
       <Specialized {...props} />
     </Suspense>
   ) : null;
-  // The standard workflow already presents the ingredients and method.
-  return entity === "recipe" ? (
-    <Disclosure keepFolded summary="Cooking, prep and formula views">
-      {content}
-    </Disclosure>
-  ) : (
-    content
-  );
 }
 
 /**
