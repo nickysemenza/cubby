@@ -848,7 +848,7 @@ function RunWorkflowBody({
     browserState: lastGoodBrowserState,
     authoritativeIntervention,
     observationFresh: data.observationFresh,
-    observationSeq: data.observationSeq,
+    observedAsOf: data.observedAsOf,
     onRefresh: data.refreshConversation,
   });
 

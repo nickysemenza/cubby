@@ -21,6 +21,7 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 
 import {
   agentUrl,
+  nextObservationRequest,
   runHasAgent,
   useAgentObservation,
   type AgentConversationObservationSnapshot,
@@ -64,13 +65,22 @@ export function formatRunErrorReport(run: RunDetail): string | null {
   return lines.length ? `${run.publicId}\n${lines.join("\n")}` : null;
 }
 
-async function fetchAgentHistory(publicId: string): Promise<AgentConversation> {
+type AgentHistory = AgentConversation & {
+  /** When this was requested; see `nextObservationRequest`. */
+  asOf?: number;
+};
+
+async function fetchAgentHistory(publicId: string): Promise<AgentHistory> {
+  const asOf = nextObservationRequest();
   const response = await fetch(agentUrl(publicId), {
     credentials: "same-origin",
   });
   if (!response.ok)
     throw new Error(`Agent history responded ${response.status}`);
-  return agentConversationSchema.parse(await response.json());
+  return {
+    ...agentConversationSchema.parse(await response.json()),
+    asOf,
+  };
 }
 
 function deriveWaterfallMarkers(
@@ -104,6 +114,13 @@ function deriveWaterfallMarkers(
   return markers;
 }
 
+interface LastLive {
+  id: string;
+  trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
+  /** When the live conversation was requested. History must be newer. */
+  asOf: number;
+}
+
 function useLastLiveTrace(
   id: string,
   observing: boolean,
@@ -112,30 +129,42 @@ function useLastLiveTrace(
   // Keep the mounted transcript through the gap between the last live
   // event and the history response. Only the trace may use this fallback:
   // stale approval controls must never outlive their live snapshot.
-  const [lastLive, setLastLive] = useState<{
-    id: string;
-    trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
-  }>();
+  const [lastLive, setLastLive] = useState<LastLive>();
   if (
     observing &&
     observed.conversation &&
     (lastLive?.id !== id ||
       observed.conversation.messages !== lastLive.trace.messages ||
       observed.conversation.settlements !== lastLive.trace.settlements ||
-      observed.conversation.tracing !== lastLive.trace.tracing)
+      observed.conversation.tracing !== lastLive.trace.tracing ||
+      (observed.asOf ?? 0) !== lastLive.asOf)
   ) {
     const { messages, settlements, tracing } = observed.conversation;
-    setLastLive({ id, trace: { messages, settlements, tracing } });
+    setLastLive({
+      id,
+      trace: { messages, settlements, tracing },
+      asOf: observed.asOf ?? 0,
+    });
   }
 
   return lastLive;
 }
+
+/** History cached before the stream it would replace says nothing new. */
+const historyIsPassed = (
+  history: AgentHistory | undefined,
+  live: LastLive | undefined,
+) =>
+  history !== undefined &&
+  live !== undefined &&
+  (history.asOf ?? 0) < live.asOf;
 
 function resolveAgentSnapshot({
   observing,
   observed,
   historyData,
   historyError,
+  historyPassed,
   hasAgent,
   run,
 }: {
@@ -143,6 +172,7 @@ function resolveAgentSnapshot({
   observed: AgentConversationObservationSnapshot;
   historyData: AgentConversation | undefined;
   historyError: Error | null;
+  historyPassed: boolean;
   hasAgent: boolean;
   run: RunDetail | undefined;
 }): AgentConversationObservationSnapshot {
@@ -156,7 +186,7 @@ function resolveAgentSnapshot({
       conversation: historyData,
     };
   }
-  if (historyData) {
+  if (historyData && !historyPassed) {
     return {
       phase: historyData.status === "absent" ? "absent" : "live",
       conversation: historyData,
@@ -181,26 +211,23 @@ function resolveAgentTraceState({
   observing: boolean;
   observed: AgentConversationObservationSnapshot;
   history: {
-    data: AgentConversation | undefined;
+    data: AgentHistory | undefined;
     error: Error | null;
     isError: boolean;
     isLoading: boolean;
-    dataUpdatedAt: number;
   };
   hasAgent: boolean;
   run: RunDetail | undefined;
-  lastLive:
-    | {
-        id: string;
-        trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
-      }
-    | undefined;
+  lastLive: LastLive | undefined;
 }) {
+  const live = lastLive?.id === recordId ? lastLive : undefined;
+  const historyPassed = historyIsPassed(history.data, live);
   const agentSnapshot = resolveAgentSnapshot({
     observing,
     observed,
     historyData: history.data,
     historyError: history.error,
+    historyPassed,
     hasAgent,
     run,
   });
@@ -211,15 +238,14 @@ function resolveAgentTraceState({
   const authoritativeConversation = observationFresh
     ? agentSnapshot.conversation
     : undefined;
-  const observationSeq = observing
-    ? (observed.seq ?? 0)
-    : history.dataUpdatedAt;
+  const observedAsOf = observing
+    ? (observed.asOf ?? 0)
+    : (history.data?.asOf ?? 0);
   const retained =
     !observing &&
-    history.isLoading &&
-    !runInputsErased(run?.retirementReason ?? null) &&
-    lastLive?.id === recordId
-      ? lastLive.trace
+    (history.isLoading || historyPassed) &&
+    !runInputsErased(run?.retirementReason ?? null)
+      ? live?.trace
       : undefined;
   const traceConversation = agentSnapshot.conversation;
   const trace = traceConversation ?? retained;
@@ -227,7 +253,8 @@ function resolveAgentTraceState({
     agentSnapshot,
     observationFresh,
     authoritativeConversation,
-    observationSeq,
+    observedAsOf,
+    historyPassed,
     traceConversation,
     trace,
   };
@@ -292,19 +319,15 @@ export function useRunConsoleData(
 
   const lastLive = useLastLiveTrace(record.id, observing, observed);
 
+  const historyEnabled = Boolean(
+    !paused && loadHistory && run && hasAgent && !observing && runHasAgent(run),
+  );
   const history = useQuery({
     queryKey: ["agent-history", record.id],
     queryFn: () => fetchAgentHistory(record.id),
     // Failures render inline with Retry inside the trace section, not as a toast.
     meta: { silentErrors: true },
-    enabled: Boolean(
-      !paused &&
-      loadHistory &&
-      run &&
-      hasAgent &&
-      !observing &&
-      runHasAgent(run),
-    ),
+    enabled: historyEnabled,
     refetchInterval: (query) =>
       paused
         ? false
@@ -320,7 +343,8 @@ export function useRunConsoleData(
     agentSnapshot,
     observationFresh,
     authoritativeConversation,
-    observationSeq,
+    observedAsOf,
+    historyPassed,
     traceConversation,
     trace,
   } = resolveAgentTraceState({
@@ -332,6 +356,12 @@ export function useRunConsoleData(
     run,
     lastLive,
   });
+  const refetchHistory = history.refetch;
+  const historyStuck =
+    historyPassed && historyEnabled && !history.isFetching && !history.isError;
+  useEffect(() => {
+    if (historyStuck) void refetchHistory();
+  }, [historyStuck, refetchHistory]);
   const conversation = authoritativeConversation;
   const messages = useMemo(() => trace?.messages ?? [], [trace?.messages]);
   const settlements = useMemo(
@@ -428,7 +458,7 @@ export function useRunConsoleData(
     observing,
     agentSnapshot,
     observationFresh,
-    observationSeq,
+    observedAsOf,
     authoritativeConversation,
     conversation,
     traceConversation,

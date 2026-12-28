@@ -31,8 +31,10 @@ export interface AgentConversationObservationSnapshot {
   held?: boolean;
   conversation?: AgentConversation;
   error?: Error;
-  /** Monotonic sequence of the latest applied stream/refresh update. */
+  /** Changes with every applied update. */
   seq?: number;
+  /** When the response behind `conversation` was requested. */
+  asOf?: number;
 }
 
 export interface AgentConversationObservation {
@@ -64,19 +66,27 @@ function parseSnapshotData(data: string): AgentConversation | undefined {
  */
 async function readEvents(
   body: ReadableStream<BufferSource>,
-  onData: (data: string) => void,
+  /** Returns false to stop reading and close the stream. */
+  onData: (data: string) => boolean,
+  signal: AbortSignal,
 ) {
   const reader = body
     .pipeThrough(new TextDecoderStream())
     .pipeThrough(new EventSourceParserStream())
     .getReader();
+  const stop = () => {
+    // SILENT: the read loop below ends either way.
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", stop, { once: true });
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      onData(value.data);
+      if (!onData(value.data)) break;
     }
   } finally {
+    signal.removeEventListener("abort", stop);
     // SILENT: canceling an already-closed or already-errored reader just
     // rejects; the stream is ending either way, so there is nothing left to
     // surface it to.
@@ -92,23 +102,46 @@ const phaseForStatus = (
 const toError = (error: UnparsedError) =>
   error instanceof Error ? error : new Error(String(error));
 
+/** What the page would let a member answer. */
+const questionOf = (conversation: AgentConversation | undefined) => {
+  const question = conversation?.browserState?.pendingIntervention;
+  return question ? `${question.taskId}|${question.interventionId}` : null;
+};
+
+let requests = 0;
+/** Numbers one agent read when it is requested, across streams and GETs. */
+export const nextObservationRequest = () => ++requests;
+/**
+ * The newest agent read requested so far. An answer sent now is settled only
+ * by a response whose `asOf` is greater.
+ */
+export const latestObservationRequest = () => requests;
+
 /**
  * Opens the run's agent conversation: an SSE connection to `${url}/stream`
  * (reconnected with backoff while open) plus a `refresh` escape hatch for a
  * plain `GET ${url}` snapshot. Every reader of a run shares one of these
  * through the registry below.
+ *
+ * Responses arrive in any order and carry no version, so each is dated by
+ * when it was requested, and one requested before `floor` is never applied.
+ * An applied refresh raises the floor to itself, and a held stream that ends
+ * raises it past everything requested so far. A stream the floor has passed
+ * reconnects: its events may predate what the page already knows.
  */
 export function openAgentObservation(
   url: string,
 ): AgentConversationObservation {
   const listeners = new Set<() => void>();
   let snapshot = INITIAL_SNAPSHOT;
-  // Monotonic ordering prevents an older GET refresh from overwriting a newer
-  // SSE snapshot (or a newer refresh) when responses settle out of order.
-  let nextOrder = 0;
-  let appliedOrder = 0;
+  let floor = 0;
+  let version = 0;
+  /** Stream events applied, so a refresh can tell one arrived meanwhile. */
+  let pushes = 0;
   // Aborting ends the observation: the reconnect loop, the fetch and its body.
   const lifetime = new AbortController();
+  /** Aborts only the open connection, so a new one is requested. */
+  let connection: AbortController | undefined;
   const refused = new Error(
     "Only the member who started this Run can follow its agent.",
   );
@@ -116,48 +149,84 @@ export function openAgentObservation(
   const emit = () => {
     for (const listener of listeners) listener();
   };
-  const setSnapshot = (next: AgentConversationObservationSnapshot) => {
-    snapshot = next;
+  const setSnapshot = (
+    next: Omit<AgentConversationObservationSnapshot, "seq">,
+  ) => {
+    snapshot = { ...next, seq: ++version };
     emit();
   };
+  /**
+   * Keeps the last conversation as a trace and stops vouching for its
+   * question until something requested from now on answers.
+   */
+  const withdraw = (
+    next: Pick<AgentConversationObservationSnapshot, "phase" | "error">,
+  ) => {
+    floor = latestObservationRequest() + 1;
+    setSnapshot({ ...snapshot, ...next, held: false });
+  };
   const surface = (error: Error) =>
-    Effect.sync(() => {
-      const order = ++nextOrder;
-      appliedOrder = order;
-      setSnapshot({ ...snapshot, phase: "error", error, seq: order });
-    });
+    Effect.sync(() => withdraw({ phase: "error", error }));
 
-  /** Fails if the stream never opens; resolves with the error that broke an open one. */
+  /**
+   * Fails if the stream never opens; otherwise resolves with how it stopped:
+   * the error that broke it, a clean end, or a newer read passing it.
+   */
   const connect = Effect.tryPromise({
-    try: async () => {
+    try: async (): Promise<Error | "ended" | "passed"> => {
       // Keep the last-good conversation visible across a reconnect; only the
       // very first connect (no conversation yet) shows the connecting state.
       if (!snapshot.conversation)
         setSnapshot({ ...snapshot, phase: "connecting" });
+      const requestedAt = nextObservationRequest();
+      const current = new AbortController();
+      connection = current;
       const response = await fetch(`${url}/stream`, {
         credentials: "same-origin",
         headers: { accept: "text/event-stream" },
-        signal: lifetime.signal,
+        signal: AbortSignal.any([lifetime.signal, current.signal]),
+      }).catch((error: UnparsedError) => {
+        if (current.signal.aborted) return null;
+        throw error;
       });
+      if (current.signal.aborted || !response) return "passed";
       if (response.status === 403) throw refused;
       if (!response.ok || !response.body) {
         throw new Error(`Agent stream responded ${response.status}`);
       }
       const held =
         response.headers.get(AGENT_OBSERVATION_HEADER) !== "snapshot";
-      return readEvents(response.body, (data) => {
-        const conversation = parseSnapshotData(data);
-        if (conversation) {
-          const order = ++nextOrder;
-          appliedOrder = order;
+      let passed = false;
+      const broken = await readEvents(
+        response.body,
+        (data) => {
+          const conversation = parseSnapshotData(data);
+          if (!conversation) return true;
+          if (requestedAt < floor) {
+            passed = true;
+            return false;
+          }
+          pushes += 1;
           setSnapshot({
             phase: phaseForStatus(conversation.status),
             held,
             conversation,
-            seq: order,
+            asOf: requestedAt,
           });
-        }
-      }).then(() => undefined, toError);
+          return true;
+        },
+        current.signal,
+      ).then(() => undefined, toError);
+      if (current.signal.aborted) return "passed";
+      if (passed) {
+        withdraw({ phase: "connecting", error: undefined });
+        return "passed";
+      }
+      if (broken) return broken;
+      // Nobody reports the agent until the next connection. A retained
+      // snapshot always ends at once and stands until the next one.
+      if (held) withdraw({ phase: "connecting", error: undefined });
+      return "ended";
     },
     catch: toError,
   });
@@ -176,12 +245,36 @@ export function openAgentObservation(
         ),
         while: (error) => error !== refused,
       }),
-      Effect.flatMap((broken) => (broken ? surface(broken) : Effect.void)),
-      Effect.andThen(Effect.sleep(reconnectDelay(0))),
-      Effect.andThen(() => observe(1)),
+      Effect.flatMap((stopped) =>
+        stopped === "passed"
+          ? observe(0)
+          : (stopped === "ended" ? Effect.void : surface(stopped)).pipe(
+              Effect.andThen(Effect.sleep(reconnectDelay(0))),
+              Effect.andThen(() => observe(1)),
+            ),
+      ),
     );
 
   Effect.runFork(observe(0), { signal: lifetime.signal });
+
+  const read = async (): Promise<AgentConversation> => {
+    const response = await fetch(url, {
+      credentials: "same-origin",
+      signal: lifetime.signal,
+    });
+    if (!response.ok)
+      throw new Error(`Agent history responded ${response.status}`);
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      // SILENT: invalid JSON leaves body null, which fails schema validation below and surfaces an error.
+    }
+    const parsed = agentConversationSchema.safeParse(body);
+    if (!parsed.success)
+      throw new Error("Agent conversation snapshot was invalid");
+    return parsed.data;
+  };
 
   return {
     subscribe: (listener) => {
@@ -190,60 +283,39 @@ export function openAgentObservation(
     },
     getSnapshot: () => snapshot,
     refresh: () => {
-      const order = ++nextOrder;
-      void (async () => {
-        try {
-          const response = await fetch(url, {
-            credentials: "same-origin",
-            signal: lifetime.signal,
-          });
-          if (lifetime.signal.aborted || order < appliedOrder) return;
-          if (!response.ok) {
-            appliedOrder = order;
+      const requestedAt = nextObservationRequest();
+      const pushesSeen = pushes;
+      const passed = () => lifetime.signal.aborted || requestedAt < floor;
+      const overtaken = () => pushes !== pushesSeen;
+      void read().then(
+        (conversation) => {
+          if (passed()) return;
+          if (!overtaken()) {
+            floor = requestedAt;
             setSnapshot({
-              ...snapshot,
-              phase: "error",
-              error: new Error(`Agent history responded ${response.status}`),
-              seq: order,
+              phase: phaseForStatus(conversation.status),
+              held: snapshot.held,
+              conversation,
+              asOf: requestedAt,
             });
             return;
           }
-          let body: unknown = null;
-          try {
-            body = await response.json();
-          } catch {
-            // SILENT: invalid JSON leaves body null, which fails schema validation below and surfaces an error.
+          // The stream reported something while this was on its way, and
+          // which is newer is unknown. Agreeing on the question dates it.
+          if (questionOf(conversation) === questionOf(snapshot.conversation)) {
+            floor = requestedAt;
+            snapshot = { ...snapshot, asOf: requestedAt };
+            emit();
+            return;
           }
-          if (lifetime.signal.aborted || order < appliedOrder) return;
-          const parsed = agentConversationSchema.safeParse(body);
-          if (parsed.success) {
-            appliedOrder = order;
-            setSnapshot({
-              phase: phaseForStatus(parsed.data.status),
-              held: snapshot.held,
-              conversation: parsed.data,
-              seq: order,
-            });
-          } else {
-            appliedOrder = order;
-            setSnapshot({
-              ...snapshot,
-              phase: "error",
-              error: new Error("Agent conversation snapshot was invalid"),
-              seq: order,
-            });
-          }
-        } catch (error) {
-          if (lifetime.signal.aborted || order < appliedOrder) return;
-          appliedOrder = order;
-          setSnapshot({
-            ...snapshot,
-            phase: "error",
-            error: toError(error),
-            seq: order,
-          });
-        }
-      })();
+          withdraw({ phase: "connecting", error: undefined });
+          connection?.abort();
+        },
+        (error) => {
+          if (passed() || overtaken()) return;
+          setSnapshot({ ...snapshot, phase: "error", error: toError(error) });
+        },
+      );
     },
     close: () => {
       lifetime.abort();
