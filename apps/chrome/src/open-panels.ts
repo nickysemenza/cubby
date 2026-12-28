@@ -15,7 +15,7 @@ export function openPanels(expectedUrl: string, limit: number) {
   const OUTSIDE =
     "header:not(:is(main,article) *),nav,footer,aside,form:not(:has(h1,main)),dialog,[role=banner],[role=navigation],[role=contentinfo],[role=search],[role=menu],[role=menubar],[role=listbox],[role=dialog],[role=alertdialog],[role=tooltip],[aria-modal=true],:is([aria-hidden=true],[inert]):not(:has(h1,main)),[contenteditable]";
   const ACTION =
-    /\b(?:sign|log)\s*(?:in|out|off|up)\b|\b(?:cancel\w*|returns?|refunds?|replace|exchange|delete|remove|re-?order|buy|purchase\s+again|cart|basket|bag|add|check\s*out|submit|confirm|approve|subscri\w+|pay|save|send|write|reviews?|rate|reset|chat|contact|edit|change|update|share|tip|archive|hide|problem|issues?|help|feedback|messages?|gift|renew|refill|membership|download|print|accept|agree|enroll|join|redeem|apply|track|pause|skip|start|again|place|actions?|options?)\b/iu;
+    /\b(?:sign|log)\s*(?:in|out|off|up)\b|\b(?:cancel\w*|returns?|refunds?|replace|exchange|delete|remove|re-?order|buy|purchase\s+again|cart|basket|bag|add|check\s*out|submit|confirm|approve|subscri\w+|pay|save|send|write|reviews?|rate|reset|chat|contact|edit|change|update|share|tip|archive|hide|problem|issues?|help|feedback|messages?|gift|renew|refill|membership|download|print|accept|agree|enroll|join|redeem|apply|track|pause|skip|start|again|place|upgrade|actions?|more\s+options)\b/iu;
   // A button says that it shows something, or names a part of the order.
   const SHOWS =
     /^(?:show|view|see|load|display|expand|open|more|details?)\b|^(?:(?:order|item|product|package|parcel|shipment|shipping|delivery|receipt|invoice|payment|price|cost|charge|tax|line)s?\s+)*(?:items|products|package|parcel|shipment|receipt|invoice|charges|tax|details|summary|breakdown)\b[\s\d()#:,of]*$/iu;
@@ -44,11 +44,12 @@ export function openPanels(expectedUrl: string, limit: number) {
     for (let up = 0; around && up < 3; up++, around = around.parentElement) {
       if (around.matches("main,body,article,h1")) return false;
       const text = around.innerText;
-      // The name comes first in its line. An offer below it does not.
+      // A bought line has a photo, and its name comes first. An offer does not.
       if (/[$€£¥]\s?\d|\d[.,]\d{2}\b/u.test(text))
         return (
           text.length <= 600 &&
           words(text).startsWith(label) &&
+          [...around.querySelectorAll("img")].some(seen) &&
           /\b(?:qty|quantity)\b|(?:^|\s)[×x]\s?\d+(?:\s|$)|(?:^|\s)\d+\s?[×x](?:\s|$)/iu.test(
             text,
           )

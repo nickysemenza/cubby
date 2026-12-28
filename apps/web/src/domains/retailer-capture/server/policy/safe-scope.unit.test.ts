@@ -47,6 +47,7 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders?id=5550001&status=archived",
     "https://shop.example.test/orders/5550001/status?status=archived",
     "https://shop.example.test/orders/5550001/history?status=archived",
+    "https://shop.example.test/receipts/5550001/history?status=archived",
     "https://shop.example.test/settings?view=hidden",
     "https://shop.example.test/orders?status=canceled%26id",
     "https://shop.example.test/orders?year=2025&action=hide",

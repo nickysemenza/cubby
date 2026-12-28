@@ -82,7 +82,10 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       ${button("Sort", 'aria-expanded="false"')}
       <div><div>${button("Order", 'aria-expanded="false"')}</div><p>$7.00</p></div>
       <div><div>${button("Paper Lantern", "disabled")} ${button("Upgrade to express shipping", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
-      <div><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
+      <div><img width="80" height="80" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
+      <div><div>${button("Faster shipping for this order", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
+      ${button("Show selected options", 'aria-expanded="false" aria-controls="options"', reveal("options"))}
+      <p id="options" hidden>Blue, 12 cm</p>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}
       ${button("More actions", 'aria-expanded="false"')}
       ${button("Show details", 'aria-expanded="false" disabled')}
@@ -102,6 +105,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       "Tax",
       "Show 2 more",
       "Paper Lantern with Brass Hook",
+      "Show selected options",
     ],
     waiting: true,
   });
@@ -110,6 +114,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
     "Tax",
     "Show 2 more",
     "Paper Lantern with Brass Hook",
+    "Show selected options",
   ]);
   const { compactText } = await read(page, "investigation");
   for (const shown of [
@@ -221,7 +226,7 @@ test("a same-site frame keeps its links, from its own address", async ({
   await page.route(PAGE, (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe><div inert><h1>Statement</h1><iframe src="/frames/hidden" width="600" height="300"></iframe></div></main>',
+      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe><div inert><h1>Statement</h1><iframe src="/frames/hidden" width="600" height="300"></iframe></div><div id="host" inert></div></main><script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML=\'<iframe src="/frames/hidden" width="600" height="300"></iframe>\'</script>',
     }),
   );
   await page.goto(PAGE);

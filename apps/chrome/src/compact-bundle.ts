@@ -751,13 +751,22 @@ export function compactPageBundle(
         return assigned.length ? assigned : element.childNodes;
       }
       if (!(element instanceof HTMLIFrameElement)) return element.childNodes;
-      const holder = element.parentElement;
       if (
         element.matches("[hidden],[aria-hidden=true],[inert]") ||
-        !rendered(element) ||
-        near(holder, UNREAD_VISIBLE)
+        !rendered(element)
       )
         return [];
+      // A frame takes no hidden state from around it, through any slot or root.
+      for (let at: Element = element; ;) {
+        const root = at.getRootNode();
+        const up: Element | null =
+          at.assignedSlot ??
+          at.parentElement ??
+          (root instanceof ShadowRoot ? root.host : null);
+        if (!up) break;
+        if (up.matches(UNREAD_VISIBLE)) return [];
+        at = up;
+      }
       const { body, location: at } = element.contentDocument ?? {};
       return body && at?.origin === location.origin ? [body] : [];
     };
@@ -1401,14 +1410,18 @@ export function compactPageBundle(
   const readLinks = (): BundleLink[] => {
     const ACCOUNT = /(account|(order|purchase)(s|-?history))\/?$/iu;
     const here = safeUrl(location.href);
-    /** The bought line prints this address's own number as its item number. */
+    /** A line that opens with this link's name prints the address's own number
+     * as its item number. */
     const printsItem = (anchor: HTMLAnchorElement, url: URL) => {
       const id = /\/(\d{6,14})\/?$/u.exec(url.pathname)?.[1];
       const line = id && anchor.closest("li,article,tr,[role=row]");
+      const name = visibleRowText(anchor);
       return (
         !!line &&
+        !!name &&
+        visibleRowText(line).startsWith(name) &&
         new RegExp(
-          `\\b(?:item|sku|product)\\b[^\\d\\n]{0,12}${id}\\b`,
+          `\\b(?:item|sku|product)(?:\\s*(?:number|no\\.?|id|code))?\\s*[:#]*\\s*${id}\\b`,
           "iu",
         ).test(visibleRowText(line))
       );
