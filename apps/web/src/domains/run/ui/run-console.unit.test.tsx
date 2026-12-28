@@ -1010,7 +1010,6 @@ describe("Agent trace history loading and durable timeline", () => {
         name: "Alex Morgan",
         ledgerParty: {
           id: "00000000-0000-4000-8000-000000000001",
-          shortcode: "LPY-OWNER",
           name: "Alex Morgan",
         },
       },

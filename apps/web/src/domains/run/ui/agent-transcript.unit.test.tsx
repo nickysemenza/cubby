@@ -295,6 +295,8 @@ it("omits Cloudflare traces from a live member trace unless showTracing is set",
         {
           id: "m1",
           role: "assistant",
+          purpose: "coordinator",
+          display: "12:00",
           createdAt: "2026-11-01T00:00:00Z",
           parts: [{ type: "text", text: "Checking order" }],
         },

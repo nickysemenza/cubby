@@ -486,11 +486,11 @@ function RunNeedsYou({
     "retry",
     "restart",
   ]);
+  const availableCommands = run.availableCommands?.length
+    ? run.availableCommands
+    : record.availableCommands;
   const stallCommands = isStalled
-    ? (run.availableCommands.length > 0
-        ? run.availableCommands
-        : record.availableCommands
-      ).filter((command) => stallCommandIds.has(command.id))
+    ? availableCommands.filter((command) => stallCommandIds.has(command.id))
     : [];
   const stallNextStep = isStalled
     ? "Open Telemetry to inspect the last recorded step."
