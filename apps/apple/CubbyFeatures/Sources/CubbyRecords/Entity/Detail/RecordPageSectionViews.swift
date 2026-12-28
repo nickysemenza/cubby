@@ -177,6 +177,12 @@ struct RecordPageFiguresView: View {
         return keys.first == "wallTime"
     }
 
+    /// Human section title for VoiceOver jump hints, never a raw section id.
+    static func jumpTitle(for sectionID: String, in descriptor: EntityDescriptor) -> String {
+        if sectionID == DetailPagePlanner.headerID { return descriptor.singular }
+        return descriptor.presentation.page.sections.first { $0.id == sectionID }?.title ?? sectionID
+    }
+
     var body: some View {
         if !figures.isEmpty {
             SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
@@ -397,7 +403,7 @@ struct RecordPageFiguresView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Jumps to \(jump)")
+            .accessibilityHint("Jumps to \(Self.jumpTitle(for: jump, in: descriptor))")
             .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         } else {
             body
@@ -417,7 +423,7 @@ struct RecordPageFiguresView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Jumps to \(jump)")
+            .accessibilityHint("Jumps to \(Self.jumpTitle(for: jump, in: descriptor))")
             .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         } else {
             content
@@ -554,6 +560,7 @@ struct RecordPageSectionView: View {
     let onOpenFullSection: (String) -> Void
     let onOpenPhotosSheet: () -> Void
     let onOpenConnections: () -> Void
+    var onOpenCategorySpending: () -> Void = {}
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailRefreshToken) private var detailRefreshToken
@@ -853,6 +860,7 @@ struct RecordPageSectionView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .compactHitTarget()
                     .accessibilityAddTraits(model.includesDescendants ? .isSelected : [])
                     .accessibilityIdentifier("recordPage.relation.descendants.\(section.id)")
                 }
@@ -868,6 +876,7 @@ struct RecordPageSectionView: View {
                             .foregroundStyle(CubbyTokens.interaction)
                     }
                     .buttonStyle(.plain)
+                    .compactHitTarget()
                     .accessibilityLabel("Add \(section.title.lowercased())")
                     .accessibilityIdentifier("recordPage.relation.add.\(section.id)")
                 }
@@ -903,36 +912,56 @@ struct RecordPageSectionView: View {
             onLoadedMore: { await model.loadConnectionEvidence() }
         ) { shownRows in
             let contextFields = model.suppliedContextFields
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
                     if index > 0 {
                         SheetCardDivider(inset: 0)
                     }
                     if descriptor.key == .planting && model.target.key == .gardenEntry {
-                        EntityJournalEntryRow(
-                            descriptor: model.target,
-                            row: item,
-                            columns: model.spec.columns,
-                            contextFields: contextFields
-                        )
-                        .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            EntityJournalEntryRow(
+                                descriptor: model.target,
+                                row: item,
+                                columns: model.spec.columns,
+                                contextFields: contextFields
+                            )
+                            .accessibilityIdentifier(
+                                "relation.row.\(model.target.key.rawValue).\(item.id)")
+                            if model.hasIndirectConnections,
+                                let paths = model.connectionEvidence[item.id]?.paths,
+                                !paths.isEmpty
+                            {
+                                RecordPathView(paths: paths)
+                            }
+                        }
                     } else {
                         let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
-                        HStack(spacing: 0) {
-                            RelationRowCommand(entity: model.target.key, row: item) {
-                                Task { await list.refresh() }
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            HStack(spacing: 0) {
+                                RelationRowCommand(entity: model.target.key, row: item) {
+                                    Task { await list.refresh() }
+                                }
+                                NavigationLink(
+                                    value: Route.entityDetail(model.target.key, id: item.id)
+                                ) {
+                                    EntityRowView(
+                                        key: model.target.key,
+                                        row: item,
+                                        columns: model.spec.columns,
+                                        contextFields: contextFields,
+                                        showsFallbackImage: !hasCommand
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier(
+                                    "relation.row.\(model.target.key.rawValue).\(item.id)")
                             }
-                            NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
-                                EntityRowView(
-                                    key: model.target.key,
-                                    row: item,
-                                    columns: model.spec.columns,
-                                    contextFields: contextFields,
-                                    showsFallbackImage: !hasCommand
-                                )
+                            if model.hasIndirectConnections,
+                                let paths = model.connectionEvidence[item.id]?.paths,
+                                !paths.isEmpty
+                            {
+                                RecordPathView(paths: paths)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
                         }
                         .padding(.vertical, CubbyTokens.Space.xs)
                     }
@@ -969,6 +998,7 @@ struct RecordPageSectionView: View {
                                 .foregroundStyle(CubbyTokens.interaction)
                         }
                         .buttonStyle(.plain)
+                        .compactHitTarget()
                         .accessibilityLabel("Add product")
                         .accessibilityIdentifier("recordPage.catalog.add")
                     }
@@ -1001,10 +1031,10 @@ struct RecordPageSectionView: View {
             ) {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     headerExplain(explains)
-                    CategorySpendingHeaderAction(row: row, onChanged: onChanged)
+                    CategorySpendingHeaderAction(onOpen: onOpenCategorySpending)
                 }
             } content: {
-                CategorySpendingSection(row: row, onChanged: onChanged)
+                CategorySpendingSection(row: row)
             }
 
         case "run.work":
@@ -1128,9 +1158,6 @@ struct RecordPageSectionView: View {
             }
 
         case "purchase.financial-settlement":
-            let raised = reportBatch?.presentation(for: .purchaseFinancialSettlement).map {
-                RecordPageNotice.raisedReportWarnings(slot: .purchaseFinancialSettlement, in: $0)
-            }
             RecordPageSectionFrame(
                 section: section,
                 place: place,
@@ -1152,12 +1179,8 @@ struct RecordPageSectionView: View {
                     ).filtered
                 }
             }
-            .recordPageNotices(raised?.notices ?? [])
 
         case "purchase.reconciliation":
-            let raised = reportBatch?.presentation(for: .purchaseReconciliation).map {
-                RecordPageNotice.raisedReportWarnings(slot: .purchaseReconciliation, in: $0)
-            }
             let handoff = DetailSlotRegistry.handoff(slot: customID, row: row)
             RecordPageSectionFrame(
                 section: section,
@@ -1184,7 +1207,6 @@ struct RecordPageSectionView: View {
                     )
                 }
             }
-            .recordPageNotices(raised?.notices ?? [])
 
         default:
             // Respect `native-coverage.ts` handoffs first (even when the section's `draws`
@@ -1280,12 +1302,7 @@ struct RecordPageSectionView: View {
         let status = row.raw["status"]?.stringValue ?? ""
         let isLive = section.opening == .live
         let isEnded = RunWorkPresentation.isEnded(in: row.raw)
-        let workNotices = RunWorkPresentation.pageNotices(
-            runID: row.id,
-            in: row.raw,
-            commands: runCommands,
-            busyCommandID: busyRunCommandID,
-            onCommand: onRunCommand)
+        let workHandoffs = RunWorkPresentation.workHandoffs(runID: row.id, purpose: purpose)
         let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
             in: row.raw, review: runSession?.review)
         let photos = runSession.map(RunPhotoReview.init(session:)) ?? .pending
@@ -1316,7 +1333,7 @@ struct RecordPageSectionView: View {
             || (awaitsPhotos && photos == .pending)
         let outcome =
             (!showsPhotoProgress && emptyPhotoBatchMessage == nil && !photosFailed
-                && !showsRepairLink && visibleSlots.isEmpty && !isStillLoading)
+                && !showsRepairLink && workHandoffs.isEmpty && visibleSlots.isEmpty && !isStillLoading)
             ? RunWorkPresentation.emptyWorkOutcome(in: row.raw)
             : nil
         let hasBodyContent =
@@ -1324,6 +1341,7 @@ struct RecordPageSectionView: View {
             || emptyPhotoBatchMessage != nil
             || photosFailed
             || showsRepairLink
+            || !workHandoffs.isEmpty
             || !visibleSlots.isEmpty
             || isStillLoading
             || outcome != nil
@@ -1388,6 +1406,10 @@ struct RecordPageSectionView: View {
                             }
                         }
 
+                        ForEach(workHandoffs) { handoff in
+                            handoffRow(label: handoff.label, target: handoff.target)
+                        }
+
                         if isStillLoading {
                             LoadingIndicator(label: "Loading run work")
                         }
@@ -1408,7 +1430,6 @@ struct RecordPageSectionView: View {
                     .accessibilityHidden(true)
             }
         }
-        .recordPageNotices(workNotices)
     }
 
     @ViewBuilder
@@ -1551,6 +1572,7 @@ struct RecordPageSectionView: View {
                     .foregroundStyle(CubbyTokens.interaction)
             }
             .buttonStyle(.plain)
+            .compactHitTarget()
             .accessibilityLabel("Add \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.custom.add.\(section.id)")
         }
@@ -1609,10 +1631,9 @@ struct RecordPageSectionView: View {
                         Text("All \(ValueFormat.count(total)) →")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(CubbyTokens.interaction)
-                            .padding(.vertical, CubbyTokens.Space.xs)
-                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .compactHitTarget()
                     .accessibilityIdentifier("recordPage.connected.all")
                 }
             }
@@ -1645,7 +1666,7 @@ struct RecordPageSectionView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTokens.interaction)
                 .buttonStyle(.plain)
-                .padding(.vertical, CubbyTokens.Space.xs)
+                .compactHitTarget()
                 .accessibilityIdentifier("recordPage.photos.showAll")
             }
         } content: {
@@ -1783,7 +1804,7 @@ struct RecordPageSectionView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(CubbyTokens.interaction)
             .buttonStyle(.plain)
-            .padding(.vertical, CubbyTokens.Space.xs)
+            .compactHitTarget()
             .accessibilityLabel("View all \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.viewAll.\(section.id)")
         }
@@ -2045,5 +2066,111 @@ struct RecordPhotosSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(photo.filename), \(version)\(isCover ? ", Cover" : "")")
+    }
+}
+
+// MARK: - Compact 44pt hit target helper
+
+extension View {
+    /// Expands compact header/inline controls to the platform hit target (44pt on iOS, 24pt on
+    /// Mac) without inflating the visible row height, using negative vertical layout margin on iOS.
+    func compactHitTarget() -> some View {
+        self
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+            #if os(iOS)
+                .padding(.vertical, -CubbyTokens.Space.sm)
+            #endif
+    }
+}
+
+// MARK: - Similar Records (last card in facts column / All details)
+
+/// Similar records for entities that declare relatedness signals. Hidden entirely when empty or
+/// unavailable; capped at `previewLimit` rows with a control to show the rest.
+struct SimilarRecordsCard: View {
+    let subject: EntityRef
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.detailRefreshToken) private var detailRefreshToken
+    @State private var group: RecommendationWorkbenchOut?
+    @State private var visibleCount = Self.previewLimit
+
+    static let previewLimit = 3
+
+    var body: some View {
+        let items = group?.items ?? []
+        Group {
+            if !items.isEmpty {
+                SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                    HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                        AttributeLabel("Similar", icon: .overlap)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.foreground)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(ValueFormat.count(items.count))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        let shown = Array(items.prefix(visibleCount))
+                        ForEach(Array(shown.enumerated()), id: \.element.shortcode) { index, proposal in
+                            if index > 0 {
+                                SheetCardDivider(inset: 0)
+                            }
+                            NavigationLink(
+                                value: Route.entityDetail(proposal.entity, id: proposal.shortcode)
+                            ) {
+                                CompactEntityRow(
+                                    title: proposal.title,
+                                    symbol: EntityCatalog[proposal.entity].icon
+                                ) {
+                                    Text(
+                                        proposal.evidence.map { evidence in
+                                            evidence.detail.map { "\(evidence.signal): \($0)" }
+                                                ?? evidence.signal
+                                        }.joined(separator: " · ")
+                                    )
+                                } rail: {
+                                    if proposal.score > 0 {
+                                        Text("\(Int((proposal.score * 100).rounded()))%")
+                                            .font(.cubbyData)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .accessibilityIdentifier("recordPage.similar.\(proposal.shortcode)")
+                        }
+                    }
+                    if items.count > visibleCount {
+                        let remaining = items.count - visibleCount
+                        Button("Show \(ValueFormat.count(remaining)) more") {
+                            visibleCount = items.count
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .buttonStyle(.plain)
+                        .compactHitTarget()
+                        .accessibilityIdentifier("recordPage.similar.showAll")
+                    }
+                }
+                .accessibilityIdentifier("recordPage.similar")
+            }
+        }
+        .task(id: "\(subject.entity.rawValue):\(subject.id):\(detailRefreshToken)") {
+            visibleCount = Self.previewLimit
+            await load()
+        }
+    }
+
+    private func load() async {
+        do {
+            let document = try await appModel.client.relatedness(for: subject)
+            guard !Task.isCancelled else { return }
+            group = document
+        } catch {
+            // Unavailable or failed relatedness stays hidden so no empty chrome appears.
+        }
     }
 }

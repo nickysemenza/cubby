@@ -83,7 +83,15 @@ final class RunScreenState {
         detail = row
         detailReadAt = sentAt
         detailError = nil
+        recordOpeningIfKnown()
         if isActive { wasActive = true }
+    }
+
+    /// Fixes the opening order once a non-empty run status is known, so an initial load failure
+    /// never locks a live run into `.finished` order before retry succeeds.
+    func recordOpeningIfKnown() {
+        guard opening == nil, let currentStatus = status, !currentStatus.isEmpty else { return }
+        opening = SharedConstants.activeRunStatuses.contains(currentStatus) ? .live : .finished
     }
 
     /// Reads the lightweight Run row. A failed read keeps the old one and says why.
@@ -183,6 +191,7 @@ final class RunScreenState {
             seenCommandState = state
             batch.shownStatus = status
         }
+        recordOpeningIfKnown()
         await finishIfEnded(refreshFinished)
     }
 

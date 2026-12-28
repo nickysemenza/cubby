@@ -102,9 +102,22 @@ public final class RelationSectionModel: Identifiable {
         return keys
     }
 
+    /// Only derived relation plans can link rows through intermediate records; direct plans never
+    /// request or display connection paths.
+    public var hasIndirectConnections: Bool { spec.plan.derived }
+
     public func loadConnectionEvidence() async {
+        guard hasIndirectConnections else {
+            connectionEvidence = [:]
+            connectionError = nil
+            return
+        }
         let ids = list.rows.map(\.id)
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            connectionEvidence = [:]
+            connectionError = nil
+            return
+        }
         do {
             var evidence: [String: ConnectedRecord] = [:]
             for start in stride(from: 0, to: ids.count, by: 50) {

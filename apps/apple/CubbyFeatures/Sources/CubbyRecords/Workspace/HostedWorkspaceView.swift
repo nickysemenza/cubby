@@ -173,7 +173,7 @@ package struct HostedWorkspaceView: View {
     private var resolvedContext: String? {
         if let context { return context }
         switch surface {
-        case .runEvidence(let runID): return runID
+        case .runEvidence(let runID, let section): return "\(runID)#\(section)"
         case .connections(_, let id): return id
         case .work, .explore, .records: return nil
         }

@@ -191,12 +191,13 @@ public final class ReportSlotModel: PolledReadOwner {
     /// The error behind `failure`, for diagnostics.
     public var failureError: (any Error)? { batch.map(\.loadFailure) ?? loadFailure }
 
-    /// Reads the report. A refresh asked for while a read is in flight waits for it and reads
-    /// again, so a change made just before (an action) is never hidden behind a stale poll.
+    /// Reads the report. Concurrent refreshes requested while a read is in flight coalesce into
+    /// one follow-up read, so a change made just before (an action) is never hidden behind a stale
+    /// poll.
     public func refresh() async {
         if let reload { return await reload() }
         if let batch { return await batch.refresh() }
-        await poll.read {
+        await poll.refresh { [self] in
             do {
                 let first = ReportPresentation(
                     try await service.report(slot: slot, id: id, cursor: nil, setting: setting))
@@ -209,6 +210,14 @@ public final class ReportSlotModel: PolledReadOwner {
                 loadFailure = error
             }
         }
+    }
+
+    /// Refreshes for a specific entity mutation revision, deduplicating across slots that share a
+    /// `ReportBatchModel`.
+    public func refresh(forMutationRevision revision: Int) async {
+        if let reload { return await reload() }
+        if let batch { return await batch.refresh(forMutationRevision: revision) }
+        await refresh()
     }
 
     /// Appends the next page under the first page's blocks; a poll in flight finishes first.

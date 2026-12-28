@@ -64,6 +64,10 @@ public enum RunReportBatch {
 @MainActor @Observable
 public final class ReportBatchModel: PolledReadOwner {
     public private(set) var presentations: [ReportSlot: ReportPresentation] = [:]
+    /// The `ReportSetting` each presentation in `presentations` was actually read with, updated
+    /// atomically alongside `presentations` so callers dividing a scaled server value (such as
+    /// `weightGrams`) never divide by a pending `setting` before its reread lands.
+    private var presentationSettings: [ReportSlot: ReportSetting?] = [:]
     public private(set) var isLoaded = false
     public var isLoading: Bool { poll.isLoading }
     /// The last read's failure, kept whole so the app reports the cause, not its text.
@@ -88,8 +92,10 @@ public final class ReportBatchModel: PolledReadOwner {
 
     @ObservationIgnored private let service: any ReportServing
     @ObservationIgnored private let slots: [ReportSlot]
+    @ObservationIgnored private var lastRefreshedMutationRevision: Int?
     private let poll: PolledRead
     var pollTask: Task<Void, Never>? { poll.pollTask }
+    var queuedLoads: Int { poll.queuedLoads }
 
     public init(
         id: String, slots: [ReportSlot] = RunReportBatch.slots, shownStatus: String? = nil,
@@ -108,9 +114,16 @@ public final class ReportBatchModel: PolledReadOwner {
 
     public func presentation(for slot: ReportSlot) -> ReportPresentation? { presentations[slot] }
 
+    /// The setting the server actually used to produce `presentation(for: slot)`, or `nil` if it
+    /// was read with default settings (e.g. 1× scale).
+    public func presentationSetting(for slot: ReportSlot) -> ReportSetting? {
+        presentationSettings[slot] ?? nil
+    }
+
     /// Reads the batch, splitting requests into chunks of at most `RunReportBatch.maxBatchSize`
-    /// (`REPORT_BATCH_LIMIT`). A refresh asked for while one is in flight waits for it and then
-    /// reads again, so a change made just before (an action) is never hidden behind a stale poll.
+    /// (`REPORT_BATCH_LIMIT`). Concurrent refreshes requested while one is in flight coalesce into
+    /// one follow-up read, so a change made just before (an action) is never hidden behind a stale
+    /// poll and multiple callers never trigger duplicate reads.
     /// Updates `setting` (such as a recipe's scale or line decisions) and rereads every slot in the
     /// batch when it changed.
     public func setSetting(_ next: ReportSetting?) async {
@@ -119,17 +132,33 @@ public final class ReportBatchModel: PolledReadOwner {
         await refresh()
     }
 
+    /// Refreshes the batch at most once for a given `entityMutationRevision`. Multiple mounted
+    /// slots and the enclosing record page all react to the same mutation; whoever arrives first
+    /// triggers the one batch read and the rest skip redundant reads.
+    public func refresh(forMutationRevision revision: Int) async {
+        if let last = lastRefreshedMutationRevision, revision <= last { return }
+        lastRefreshedMutationRevision = revision
+        await refresh()
+    }
+
     public func refresh() async {
-        await poll.read {
+        await poll.refresh { [self] in
             let sentAt = ContinuousClock.now
+            let requestSetting = setting
             do {
                 var next: [ReportSlot: ReportPresentation] = [:]
+                var nextSettings: [ReportSlot: ReportSetting?] = [:]
                 for chunk in RunReportBatch.chunked(slots) {
-                    let reports = try await service.reports(slots: chunk, id: id, setting: setting)
+                    let reports = try await service.reports(
+                        slots: chunk, id: id, setting: requestSetting)
                     try Task.checkCancellation()
-                    for (slot, report) in reports { next[slot] = ReportPresentation(report) }
+                    for (slot, report) in reports {
+                        next[slot] = ReportPresentation(report)
+                        nextSettings[slot] = requestSetting
+                    }
                 }
                 presentations = next
+                presentationSettings = nextSettings
                 live = next.values.contains { $0.live }
                 if let status = next.values.compactMap(\.status).first {
                     self.status = status

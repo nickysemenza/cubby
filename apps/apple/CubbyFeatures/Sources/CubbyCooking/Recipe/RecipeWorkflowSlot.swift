@@ -97,16 +97,22 @@ struct RecipeWorkflowView: View {
         RecipeWorkflowSetting.make(factor: factor, alreadyMade: alreadyMade, model: summaryModel)
     }
 
-    /// Unscaled total weight in grams: the server multiplies `weightGrams` by `setting.scale`, so
-    /// dividing by the batch's active scale yields the true 1× weight without compounding.
+    /// Unscaled total weight in grams: the server multiplies `weightGrams` by the scale the
+    /// presentation was actually read with, so dividing by `presentationSetting(for:)` yields the
+    /// true 1× weight even while a newer scale change is still in flight or failed.
     private var baseWeight: Double? {
+        Self.unscaledWeight(from: reportBatch, fallback: fallbackBaseWeight)
+    }
+
+    static func unscaledWeight(from reportBatch: ReportBatchModel?, fallback: Double?) -> Double? {
         if let presentation = reportBatch?.presentation(for: .recipeCostingCoverage),
             let reported = presentation.figureValue("weightGrams")
         {
-            let batchScale = reportBatch?.setting?.scale ?? 1.0
+            let batchScale =
+                reportBatch?.presentationSetting(for: .recipeCostingCoverage)?.scale ?? 1.0
             return batchScale > 0 ? reported / batchScale : reported
         }
-        return fallbackBaseWeight
+        return fallback
     }
 
     private var coverageLoaded: Bool {

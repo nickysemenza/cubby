@@ -26,14 +26,6 @@ struct DetailNeedsRow: View {
         return names.count > 2 ? "\(shown), +\(names.count - 2)" : shown
     }
 
-    /// Whether the row draws anything, so the caller adds no empty section for a clear record.
-    static func waits(
-        descriptor: EntityDescriptor, row: EntityRow, quality: DetailQualityModel?
-    ) -> Bool {
-        let row = DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
-        return row.count > 0 || !row.errors.isEmpty
-    }
-
     var body: some View {
         if count > 0 || !errors.isEmpty {
             DisclosureGroup(isExpanded: $expanded) {

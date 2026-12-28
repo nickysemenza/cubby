@@ -34,6 +34,9 @@ package struct EntityDetailView: View {
     /// Pull-to-refresh. Summary record cells and activity load on their own
     /// tasks, so a pull has to change something they watch.
     @State private var detailRefreshToken = 0
+    /// When `detailRefreshToken` was bumped by an entity mutation, carries its revision so the
+    /// shared report batch refreshes at most once across the page and all mounted report slots.
+    @State private var detailRefreshMutationRevision: Int?
     /// The last mutation revision this screen has seen. A pop back to this screen re-runs every
     /// `.task(id:)`; only a revision newer than this one, naming this entity, refetches.
     /// The record `setup` finished for; a re-appearance skips the side loads.
@@ -92,7 +95,9 @@ package struct EntityDetailView: View {
                 await loadFullRecordSidecarsIfNeeded()
             }
             .reloadsForEntityChanges(of: [key]) {
-                if model?.phase == .loaded { await refresh() }
+                if model?.phase == .loaded {
+                    await refresh(mutationRevision: appModel.entityMutationRevision)
+                }
             }
             .reloadsForImageChanges { change in
                 await model?.settle()
@@ -109,6 +114,7 @@ package struct EntityDetailView: View {
                 await pullToRefresh()
             }
             .environment(\.detailRefreshToken, detailRefreshToken)
+            .environment(\.detailRefreshMutationRevision, detailRefreshMutationRevision)
             .userActivity(NSUserActivityTypeBrowsingWeb, isActive: model?.row != nil) { activity in
                 guard let row = model?.row else { return }
                 activity.webpageURL = appModel.webHandoff.url(.record(key: key, id: row.id))
@@ -143,7 +149,10 @@ package struct EntityDetailView: View {
             )
             .sheet(isPresented: $showingRunEvidence) {
                 NavigationStack {
-                    RunEvidenceView(runID: model?.row?.id ?? id, context: model?.row?.title)
+                    RunEvidenceView(
+                        runID: model?.row?.id ?? id,
+                        context: model?.row?.title,
+                        section: RunEvidenceView.section(for: model?.row))
                 }
             }
             #if os(iOS)
@@ -419,7 +428,7 @@ package struct EntityDetailView: View {
         await refresh()
     }
 
-    private func refresh() async {
+    private func refresh(mutationRevision: Int? = nil) async {
         guard let model else { return }
         let survivorID = model.row?.id ?? id
         await model.refresh(id: survivorID)
@@ -428,13 +437,12 @@ package struct EntityDetailView: View {
             ensureFullRecordSidecars(for: row.id)
         }
         // The record page rereads everything it declares, its tables included.
+        detailRefreshMutationRevision = mutationRevision
         detailRefreshToken += 1
         await EntityDetailConcurrency.refreshSecondary(
-            relationSections: [],
             connectedRecords: connectedRecords,
             quality: quality,
-            row: row,
-            includeConnectionEvidence: true
+            row: row
         )
         if let row, !Task.isCancelled,
             connectedRecords?.error == nil, quality?.error == nil
@@ -532,12 +540,6 @@ struct FullRecordSidecarState: Equatable {
         return nil
     }
 
-    mutating func markStaleIfLoaded() {
-        if loadedRowID != nil {
-            needsRefresh = true
-        }
-    }
-
     mutating func markLoaded(rowID: String) {
         loadedRowID = rowID
         needsRefresh = false
@@ -571,24 +573,13 @@ enum EntityDetailConcurrency {
         }
     }
 
-    /// Refreshes all declared relation sections and (when Full Record is active) connection
-    /// evidence, connected records, and quality checks concurrently.
+    /// Refreshes connected records and quality checks concurrently.
     static func refreshSecondary(
-        relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
-        row: EntityRow?,
-        includeConnectionEvidence: Bool
+        row: EntityRow?
     ) async {
         await withDiscardingTaskGroup { group in
-            for section in relationSections {
-                group.addTask {
-                    await section.list.refresh()
-                    if includeConnectionEvidence {
-                        await section.loadConnectionEvidence()
-                    }
-                }
-            }
             if let connectedRecords {
                 group.addTask {
                     await connectedRecords.refresh()
@@ -628,4 +619,7 @@ extension EnvironmentValues {
     /// Bumped by a record detail's pull-to-refresh. Cells that load on their
     /// own task watch it; a mutation still uses `reloadsForEntityChanges`.
     @Entry var detailRefreshToken = 0
+    /// Optional `entityMutationRevision` associated with the latest `detailRefreshToken` bump,
+    /// nil for explicit pull-to-refresh or manual reload.
+    @Entry var detailRefreshMutationRevision: Int?
 }

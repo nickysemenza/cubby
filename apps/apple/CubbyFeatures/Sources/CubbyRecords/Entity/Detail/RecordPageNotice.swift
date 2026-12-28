@@ -27,8 +27,33 @@ struct RecordPageNoticeItem: Identifiable, Equatable {
         let style: Style
         let isBusy: Bool
         let isDisabled: Bool
+        /// Command revision carried by the action (such as `RunCommand.revision`), included in
+        /// equality so a poll that refreshes only the revision updates the notice's button.
+        let revision: String?
         let accessibilityIdentifier: String?
         let perform: @MainActor () -> Void
+
+        init(
+            id: String,
+            label: String,
+            icon: CubbyIcon?,
+            style: Style,
+            isBusy: Bool,
+            isDisabled: Bool,
+            revision: String? = nil,
+            accessibilityIdentifier: String?,
+            perform: @escaping @MainActor () -> Void
+        ) {
+            self.id = id
+            self.label = label
+            self.icon = icon
+            self.style = style
+            self.isBusy = isBusy
+            self.isDisabled = isDisabled
+            self.revision = revision
+            self.accessibilityIdentifier = accessibilityIdentifier
+            self.perform = perform
+        }
 
         static func == (lhs: Action, rhs: Action) -> Bool {
             lhs.id == rhs.id
@@ -37,6 +62,7 @@ struct RecordPageNoticeItem: Identifiable, Equatable {
                 && lhs.style == rhs.style
                 && lhs.isBusy == rhs.isBusy
                 && lhs.isDisabled == rhs.isDisabled
+                && lhs.revision == rhs.revision
                 && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
         }
     }
@@ -82,16 +108,51 @@ struct RecordPageNoticeItem: Identifiable, Equatable {
 
 /// Pure helpers shared by every planner-driven record page for notices, zero figures, and gaps.
 enum RecordPageNotice {
-    /// Where the page's notice host sits for the current geometry.
-    enum SlotPlacement: Equatable {
-        /// Phone / narrow layout: directly under the title, before figures and facts.
-        case underTitleBeforeFacts
-        /// Wide iPad (trailing facts column) or Mac (`.inspector`): above the main column.
-        case aboveMainColumn
+    /// Builds page-level notices directly from record and report-batch data so warnings and Run
+    /// notices stay visible on every tab and before their owning section mounts.
+    @MainActor
+    static func pageLevelNotices(
+        descriptor: EntityDescriptor,
+        row: EntityRow,
+        reportBatch: ReportBatchModel?,
+        runCommands: [RunCommand] = [],
+        busyRunCommandID: String? = nil,
+        onRunCommand: ((RunCommand) -> Void)? = nil
+    ) -> [RecordPageNoticeItem] {
+        switch descriptor.key {
+        case .purchase:
+            var notices: [RecordPageNoticeItem] = []
+            for slot in [ReportSlot.purchaseReconciliation, .purchaseFinancialSettlement] {
+                if let presentation = reportBatch?.presentation(for: slot) {
+                    notices.append(contentsOf: raisedReportWarnings(slot: slot, in: presentation).notices)
+                }
+            }
+            return notices
+        case .run:
+            return RunWorkPresentation.pageNotices(
+                runID: row.id,
+                in: row.raw,
+                commands: runCommands,
+                busyCommandID: busyRunCommandID,
+                onCommand: onRunCommand)
+        default:
+            return []
+        }
     }
 
-    static func slotPlacement(usesSideColumn: Bool, usesMacInspector: Bool) -> SlotPlacement {
-        (usesSideColumn || usesMacInspector) ? .aboveMainColumn : .underTitleBeforeFacts
+    /// Merges page-level notices with any section-published notices, keeping page-level items first
+    /// and deduplicating by notice `id`.
+    static func merged(
+        pageLevel: [RecordPageNoticeItem],
+        sectionPublished: [RecordPageNoticeItem]
+    ) -> [RecordPageNoticeItem] {
+        guard !sectionPublished.isEmpty else { return pageLevel }
+        var seen = Set(pageLevel.map(\.id))
+        var result = pageLevel
+        for item in sectionPublished where seen.insert(item.id).inserted {
+            result.append(item)
+        }
+        return result
     }
 
     /// True when any published notice already gives the header's state reason in full, so the

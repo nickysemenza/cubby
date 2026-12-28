@@ -90,7 +90,7 @@ package struct RunConsoleView: View {
             .navigationSubtitle(row == nil ? "" : descriptor.singular)
         #endif
         .toolbar {
-            ToolbarItem { RunEvidenceLink(runID: runID) }
+            ToolbarItem { RunEvidenceLink(runID: runID, section: RunEvidenceView.section(for: row)) }
             if let row {
                 ToolbarItem {
                     Menu {
@@ -148,7 +148,8 @@ package struct RunConsoleView: View {
         }
         .sheet(isPresented: $showingRunEvidence) {
             NavigationStack {
-                RunEvidenceView(runID: runID, context: row?.title)
+                RunEvidenceView(
+                    runID: runID, context: row?.title, section: RunEvidenceView.section(for: row))
             }
         }
         #if os(iOS)
@@ -280,14 +281,7 @@ package struct RunConsoleView: View {
         }
         await refreshRunRowAndSnapshot()
         guard !Task.isCancelled else { return }
-        if screen.opening == nil {
-            let status =
-                screen.batch?.status
-                ?? screen.session.snapshot?.status.rawValue
-                ?? screen.detail?.raw["status"]?.stringValue
-                ?? ""
-            screen.opening = SharedConstants.activeRunStatuses.contains(status) ? .live : .finished
-        }
+        screen.recordOpeningIfKnown()
         if screen.connectedRecords?.source.id != runID, !descriptor.presentation.connectedViews.isEmpty {
             let preview = ConnectedRecordsPreviewModel(
                 source: EntityRef(entity: .run, id: runID),
