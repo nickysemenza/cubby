@@ -101,15 +101,20 @@ package struct PhotoAttachment: Identifiable {
     }
 
     package var secondaryMetadataLine: String {
-        let rep =
+        metadataLine(showsCutout: transparentURL != nil && !useOriginal && sourceURL == transparentURL)
+    }
+
+    fileprivate func metadataLine(showsCutout: Bool) -> String {
+        let representation =
             if case .local = source {
                 status ?? "Uploading"
-            } else if transparentURL != nil, !useOriginal, sourceURL == transparentURL {
-                "Cutout"
+            } else if showsCutout {
+                "Cutout · Derived"
             } else {
                 "Original"
             }
-        return [rep, cameraLabel].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+        return [representation, cameraLabel].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(
+            separator: " · ")
     }
 
     private var sourceURL: URL? {
@@ -364,7 +369,7 @@ package struct PhotoPreview: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        Text(photo.secondaryMetadataLine)
+                        Text(photo.metadataLine(showsCutout: showCutout && photo.transparentURL != nil))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                         if let mutationNotice {
