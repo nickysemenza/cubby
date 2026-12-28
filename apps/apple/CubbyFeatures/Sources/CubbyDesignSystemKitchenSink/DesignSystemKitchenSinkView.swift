@@ -15,7 +15,6 @@ package struct DesignSystemKitchenSinkView: View {
     @State private var appearance: KitchenSinkAppearance = .app
     @State private var worstCase = false
     @State private var reduceMotion = false
-    @State private var deckDragging = false
 
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -95,8 +94,6 @@ package struct DesignSystemKitchenSinkView: View {
                 }
                 .environment(\.previewReduceMotion, reduceMotion)
             }
-            .scrollDisabled(deckDragging)
-            .onPreferenceChange(ReviewDeckDraggingKey.self) { deckDragging = $0 }
             .background(style.canvas)
             .cubbyScreen()
         }

@@ -31,7 +31,7 @@ package enum CubbyTokens {
     package static let inputBorderHover = Color("InputBorderHover")
     /// The fill behind the focused or highlighted row of a menu or picker.
     package static let menuFocus = Color("MenuFocus")
-    /// The quiet 1pt edge of an unconfirmed proposal (`.iridescentProposal(_:)`).
+    /// The quiet 1pt edge of an unconfirmed proposal.
     package static let proposalBorder = Color("ProposalBorder")
     /// The subtle tint behind an unconfirmed proposal.
     package static let proposalSurface = Color("ProposalSurface")

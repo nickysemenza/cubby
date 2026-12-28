@@ -41,10 +41,10 @@ enum KitchenSinkSurfacesSection {
         .rendered(
             "screenStyle",
             layer: .surfaces,
-            title: "ScreenStyle: Tiles, Loading & Failure States",
+            title: "ScreenStyle: Loading & Failure States",
             files: ["Surfaces/ScreenStyle.swift"],
             summary:
-                "ActionTile, LoadingIndicator, InlineLoadFailure, ActionFailureNotice, DiagnosticMessage, LoadFailureView, and previewAppearance(_:)."
+                "LoadingIndicator, InlineLoadFailure, ActionFailureNotice, DiagnosticMessage, LoadFailureView, and previewAppearance(_:)."
         ) { ScreenStyleSpecimen(config: $0) },
     ]
 }
@@ -202,20 +202,6 @@ private struct ScreenStyleSpecimen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Text("ActionTile in cubbyTwoColumns").cubbyEyebrow()
-            LazyVGrid(columns: cubbyTwoColumns, spacing: CubbyTokens.Space.md) {
-                ActionTile(
-                    title: config.worstCase ? "Scan shelf barcode or handwritten code" : "Scan code",
-                    symbol: .scanBarcode,
-                    detail: config.worstCase ? "Pantry, garage bins, and freezer shelves" : "Code & count"
-                )
-                ActionTile(
-                    title: "Add photo",
-                    symbol: .camera,
-                    detail: "Receipts & stock"
-                )
-            }
-
             Text("LoadingIndicator").cubbyEyebrow()
             LoadingIndicator(
                 label: config.worstCase ? "Reconciling 142 household records…" : "Loading records")

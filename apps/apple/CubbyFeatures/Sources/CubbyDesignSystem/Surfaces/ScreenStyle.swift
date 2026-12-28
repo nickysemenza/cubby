@@ -339,69 +339,6 @@ package extension Sequence {
     }
 }
 
-/// A shared shortcut: a compact horizontal label on Mac and a touch-sized tile on iOS.
-package struct ActionTile: View {
-    package let title: String
-    package let symbol: CubbyIcon
-    package var detail: String?
-
-    package nonisolated init(title: String, symbol: CubbyIcon, detail: String? = nil) {
-        self.title = title
-        self.symbol = symbol
-        self.detail = detail
-    }
-
-    package var body: some View {
-        #if os(macOS)
-            let layout = AnyLayout(HStackLayout(alignment: .center, spacing: CubbyTokens.Space.sm))
-        #else
-            let layout = AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-        #endif
-        layout {
-            Image(symbol)
-                .font(.body)
-                .foregroundStyle(CubbyTokens.interaction)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(title)
-                    .font(.cubbyTitle)
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .multilineTextAlignment(.leading)
-                if let detail {
-                    Text(detail)
-                        .font(.cubbyLabel)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(CubbyTokens.Space.md)
-        .frame(minHeight: minimumHeight, maxHeight: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous).fill(
-                CubbyTokens.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
-                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
-    }
-
-    private var minimumHeight: CGFloat {
-        #if os(macOS)
-            44
-        #else
-            84
-        #endif
-    }
-}
-
-/// Two equal columns on the 12pt rhythm — the shape every grid on these screens uses.
-package let cubbyTwoColumns = [
-    GridItem(.adaptive(minimum: 160), spacing: CubbyTokens.Space.md)
-]
-
 /// SwiftUI focus state, not a UIKit `resignFirstResponder` hack: the modifier owns a focus flag
 /// for the field it wraps and clears it from the Done key.
 private struct KeyboardDismissBar: ViewModifier {
