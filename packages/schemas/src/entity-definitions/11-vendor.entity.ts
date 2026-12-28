@@ -589,7 +589,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
-          id: "details",
+          id: "ordering",
           title: "Details",
           fields: [
             "kind",

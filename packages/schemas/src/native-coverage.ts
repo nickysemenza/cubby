@@ -634,7 +634,7 @@ export const nativeCoverage = {
       "Recipe yield is edited on web.",
     ),
     "vendor.agentHints": handoff(
-      { section: "details", label: "Edit agent hints on web" },
+      { section: "ordering", label: "Edit agent hints on web" },
       "Import agent instructions are edited on web.",
     ),
   },
