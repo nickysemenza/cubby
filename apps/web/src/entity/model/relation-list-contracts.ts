@@ -36,7 +36,7 @@ type RelationListResultVariant<Spec extends RelationListSpec> = z.ZodObject<{
 type UnionOrSingle<Schemas extends readonly ParseableSchema[]> =
   Schemas extends readonly []
     ? z.ZodNever
-    : Schemas extends readonly [infer Only extends z.ZodType]
+    : Schemas extends readonly [infer Only extends ParseableSchema]
       ? Only
       : z.ZodUnion<Schemas>;
 
@@ -186,7 +186,7 @@ type CompiledRelationListOutput<
         relation: ReturnType<typeof buildEnum<EnumTuple<Meta["relations"]>>>;
         id: z.ZodString;
         items: UnionOrSingle<{
-          [K in keyof RowSchemas]: RowSchemas[K] extends z.ZodType
+          [K in keyof RowSchemas]: RowSchemas[K] extends ParseableSchema
             ? z.ZodArray<RowSchemas[K]>
             : never;
         }>;

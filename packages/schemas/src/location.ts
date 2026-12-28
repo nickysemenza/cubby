@@ -5,6 +5,7 @@ import {
   locationFilterFields as locationBaseFilterFields,
 } from "@cubby/schemas/entities/location";
 import { locationDetailNode } from "./generated/entity-field-envelopes.location.gen";
+import type { ParseableSchema } from "./parseable-schema";
 import { withFieldEnvelopes } from "./field-envelope";
 import {
   locationFieldEnvelopeFields,
@@ -169,8 +170,19 @@ z.globalRegistry.add(locationTreeNodeOut, {
   id: "LocationTreeNodeOut",
 });
 export type LocationTreeNode = z.output<typeof locationTreeNodeOut>;
+type LocationDetailInventoryItem = NonNullable<
+  z.output<typeof infLocation>["inventoryItems"]
+>[number];
+const rawLocationInventoryItems = (infLocation as unknown as z.ZodObject).shape
+  .inventoryItems;
+if (!(rawLocationInventoryItems instanceof z.ZodOptional))
+  throw new Error("Expected optional location.detail.inventoryItems schema");
+const rawLocationInventoryItemsArray = rawLocationInventoryItems.unwrap();
+if (!(rawLocationInventoryItemsArray instanceof z.ZodArray))
+  throw new Error("Expected array location.detail.inventoryItems schema");
+// SAFETY: runtime schema is the enveloped inventory item schema matching LocationDetailInventoryItem.
 export const inventoryItemForTree =
-  infLocation.shape.inventoryItems.unwrap().element;
+  rawLocationInventoryItemsArray.element as unknown as ParseableSchema<LocationDetailInventoryItem>;
 export type InventoryItemForTree = z.output<typeof inventoryItemForTree>;
 
 export const infLocationListOut = z.array(infLocation);

@@ -524,7 +524,7 @@ export async function publicFieldEnvelopeBatch<
   return roots.map(serialize);
 }
 
-export async function publicFieldEnvelopeRows<S extends z.ZodType>({
+export async function publicFieldEnvelopeRows<S extends ParseableSchema>({
   db,
   entity,
   schema,

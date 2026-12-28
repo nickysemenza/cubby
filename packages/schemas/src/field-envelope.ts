@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { entitySchema } from "./entity-core";
 import { fieldEmptyReason } from "./field-outcome";
+import type { ParseableSchema } from "./parseable-schema";
 export { fieldEmptyReason } from "./field-outcome";
 
 /** Private raw-read witnesses; outward field envelopes carry their own publication identity. */
@@ -218,7 +219,7 @@ type FieldControlsValue<T> =
         | { kind: "available"; preview: FieldResetPreviewValue<T> };
     };
 
-type FieldEnvelopeValue<SVal, VVal> = {
+export type FieldEnvelopeValue<SVal, VVal> = {
   current: {
     assignment: FieldAssignmentValue<SVal> | null;
     controls: FieldControlsValue<VVal>;
@@ -226,7 +227,7 @@ type FieldEnvelopeValue<SVal, VVal> = {
   result: FieldResultValue<VVal>;
 };
 
-type ComputedFieldEnvelopeValue<VVal> = {
+export type ComputedFieldEnvelopeValue<VVal> = {
   current: {
     assignment: null;
     controls: {
@@ -236,6 +237,74 @@ type ComputedFieldEnvelopeValue<VVal> = {
   };
   result: FieldResultValue<VVal>;
 };
+
+type ObjectPropSchema<T, K extends keyof T> =
+  Record<never, never> extends Pick<T, K>
+    ? z.ZodOptional<ParseableSchema<Exclude<T[K], undefined>>>
+    : ParseableSchema<T[K]>;
+
+/** Narrow field-map schema interface for public read envelopes. */
+interface EnvelopeFieldsSchema<
+  Fields extends object,
+> extends ParseableSchema<Fields> {
+  readonly shape: {
+    readonly [K in keyof Fields]: ParseableSchema<Fields[K]>;
+  };
+  pick<Mask extends Partial<Record<keyof Fields, true>>>(
+    mask: Mask,
+  ): z.ZodObject<{
+    [K in keyof Mask & keyof Fields]: ObjectPropSchema<Fields, K>;
+  }>;
+  partial(): z.ZodObject<{
+    [K in keyof Fields]: z.ZodOptional<ParseableSchema<Fields[K]>>;
+  }>;
+}
+
+/** Narrow array-field schema interface supporting `.element` access without retaining full ZodObject ASTs. */
+interface EnvelopeArrayFieldSchema<Elem> extends ParseableSchema<Elem[]> {
+  readonly element: ParseableSchema<Elem>;
+}
+
+/**
+ * Narrow public read envelope schema interface.
+ *
+ * Runtime instances remain full `z.ZodObject`s (for JSON Schema, OpenAPI,
+ * Swift codegen, and runtime validation), while TypeScript sees a cached named
+ * output interface and lightweight structural operations instead of chained
+ * `ZodObject<Omit<PublicFieldSchemas<...>>>` ASTs.
+ */
+export interface EnvelopeObjectSchema<
+  Out extends { fields: object },
+> extends ParseableSchema<Out> {
+  readonly shape: {
+    readonly [K in keyof Out]: K extends "fields"
+      ? EnvelopeFieldsSchema<Out["fields"]>
+      : Out[K] extends readonly (infer Elem)[]
+        ? EnvelopeArrayFieldSchema<Elem>
+        : ParseableSchema<Out[K]>;
+  };
+  pick<Mask extends Partial<Record<keyof Out, true>>>(
+    mask: Mask,
+  ): z.ZodObject<{
+    [K in keyof Mask & keyof Out]: ObjectPropSchema<Out, K>;
+  }>;
+  omit<Mask extends Partial<Record<keyof Out, true>>>(
+    mask: Mask,
+  ): z.ZodObject<{
+    [K in Exclude<keyof Out, keyof Mask>]: ObjectPropSchema<Out, K>;
+  }>;
+  extend<Aug extends z.ZodRawShape>(
+    augmentation: Aug,
+  ): z.ZodObject<
+    Omit<{ [K in keyof Out]: ObjectPropSchema<Out, K> }, keyof Aug> & Aug
+  >;
+  partial(): z.ZodObject<{
+    [K in keyof Out]: z.ZodOptional<ParseableSchema<Out[K]>>;
+  }>;
+  nullable(): z.ZodNullable<ParseableSchema<Out>>;
+  optional(): z.ZodOptional<ParseableSchema<Out>>;
+  array(): z.ZodArray<ParseableSchema<Out>>;
+}
 
 /** Current assignment and controls must never be reconstructed from a cache. */
 export const fieldEnvelope = <S extends z.ZodType, V extends z.ZodType>(
@@ -321,24 +390,34 @@ type EnvelopedReadFields<
 > = {
   [K in keyof ReadFields & keyof Stored]: ReadFields[K] extends z.ZodType
     ? Stored[K] extends z.ZodType
-      ? z.ZodType<
+      ? ParseableSchema<
           FieldEnvelopeValue<
             NonNullable<z.output<Stored[K]>>,
             NonNullable<z.output<ReadFields[K]>>
           >
         >
-      : z.ZodType<
+      : ParseableSchema<
           ComputedFieldEnvelopeValue<NonNullable<z.output<ReadFields[K]>>>
         >
     : never;
 };
 
-type PublicFieldSchemas<S extends z.ZodRawShape, P extends z.ZodRawShape> = {
-  [K in keyof S]: K extends keyof P ? P[K] : S[K];
-};
-type PublicReadOutput<S extends z.ZodType, P extends z.ZodRawShape> = {
-  [K in keyof z.output<S>]: K extends keyof P ? z.output<P[K]> : z.output<S>[K];
-};
+type PublicFieldSchemas<
+  S extends z.ZodRawShape,
+  P extends z.ZodRawShape,
+> = keyof P extends never
+  ? S
+  : { [K in keyof S]: K extends keyof P ? P[K] : S[K] };
+type PublicReadOutput<
+  S extends z.ZodType,
+  P extends z.ZodRawShape,
+> = keyof P extends never
+  ? z.output<S>
+  : {
+      [K in keyof z.output<S>]: K extends keyof P
+        ? z.output<P[K]>
+        : z.output<S>[K];
+    };
 
 /**
  * Each projection envelopes only fields it actually reads. The field's stored
@@ -425,6 +504,87 @@ export function withFieldEnvelopes(
       .map(([key, value]) => [key, publicReadFields[key] ?? value]),
   );
   return z.object({ ...ordinaryFields, fields: z.object(fields) });
+}
+
+/**
+ * Runtime-only embedded-entity envelope applicator. Produces the exact same
+ * `z.ZodObject` graph as nested `.extend()` calls without forcing TypeScript
+ * to compute chained `ZodObject<Extend<...>>` ASTs across projections.
+ */
+export function withEmbeddedFieldEnvelopes(
+  schema: z.ZodType,
+  path: readonly string[],
+  targetFields: StoredFieldSchemas,
+  targetPublicReads: z.ZodRawShape = {},
+): z.ZodObject {
+  const visit = (
+    current: z.core.$ZodType,
+    remaining: readonly string[],
+  ): { schema: z.core.$ZodType; matches: number } => {
+    if (current instanceof z.ZodLazy) {
+      return visit(current.unwrap(), remaining);
+    }
+    if (current instanceof z.ZodNullable || current instanceof z.ZodOptional) {
+      const inner = visit(current.unwrap(), remaining);
+      if (inner.matches === 0) return { schema: current, matches: 0 };
+      const innerZod = inner.schema as z.ZodType;
+      return {
+        schema:
+          current instanceof z.ZodNullable
+            ? innerZod.nullable()
+            : innerZod.optional(),
+        matches: inner.matches,
+      };
+    }
+    if (current instanceof z.ZodArray) {
+      const inner = visit(current.element, remaining);
+      return inner.matches > 0
+        ? {
+            schema: z.array(inner.schema as z.ZodType),
+            matches: inner.matches,
+          }
+        : { schema: current, matches: 0 };
+    }
+    if (current instanceof z.ZodDiscriminatedUnion) {
+      const results = current.options.map((option) => visit(option, remaining));
+      const matches = results.reduce((sum, result) => sum + result.matches, 0);
+      if (matches === 0) return { schema: current, matches: 0 };
+      const options = results.map((result) => result.schema as z.ZodObject);
+      return {
+        schema: z.discriminatedUnion(
+          current.def.discriminator,
+          options as [z.ZodObject, ...z.ZodObject[]],
+        ),
+        matches,
+      };
+    }
+    if (!(current instanceof z.ZodObject)) {
+      return { schema: current, matches: 0 };
+    }
+    const [key, ...rest] = remaining;
+    if (key === undefined) {
+      return {
+        schema: withFieldEnvelopes(current, targetFields, targetPublicReads),
+        matches: 1,
+      };
+    }
+    const child = current.shape[key];
+    if (!child) return { schema: current, matches: 0 };
+    const result = visit(child, rest);
+    return result.matches > 0
+      ? {
+          schema: current.extend({ [key]: result.schema as z.ZodType }),
+          matches: result.matches,
+        }
+      : { schema: current, matches: 0 };
+  };
+  const result = visit(schema, path);
+  if (result.matches === 0 || !(result.schema instanceof z.ZodObject)) {
+    throw new Error(
+      `Embedded field path ${path.join(".")} has no object projection.`,
+    );
+  }
+  return result.schema;
 }
 
 export type FieldEnvelope<

@@ -20,27 +20,41 @@ import { compileListReadSchema } from "~/entity/model/list-read-fields";
 type Definition = {
   entity: ShortcodeEntity;
   envelopes: {
-    list: z.ZodObject<{ id: ParseableSchema<string>; fields: z.ZodObject }>;
-    detail: z.ZodObject;
+    list: ParseableSchema<{ id: string; fields: object }>;
+    detail: ParseableSchema;
   };
   filterFields: z.ZodRawShape | null;
   searchable: boolean;
   tree: boolean;
 };
 
+type ListItemOutput<D extends Definition> = D["tree"] extends true
+  ? z.output<D["envelopes"]["list"]> & {
+      childCount: z.output<typeof listChildCountSchema>;
+    }
+  : z.output<D["envelopes"]["list"]>;
+
+type DetailWithActionsOutput<D extends Definition> = z.output<
+  D["envelopes"]["detail"]
+> & {
+  actions: z.output<typeof entityActionStates>;
+};
+
+function requireZodObject(schema: ParseableSchema, label: string): z.ZodObject {
+  if (!(schema instanceof z.ZodObject))
+    throw new Error(`${label} must be a ZodObject`);
+  return schema;
+}
+
 function listItemFor<const D extends Definition>(definition: D) {
+  const listObject = requireZodObject(
+    definition.envelopes.list,
+    `${definition.entity}.list`,
+  );
   const item = definition.tree
-    ? definition.envelopes.list.extend({ childCount: listChildCountSchema })
-    : definition.envelopes.list;
-  // SAFETY: the only extension is childCount on a tree definition. Keep the
-  // concrete envelope's fields correlated with its generated entity key.
-  return item as D["tree"] extends true
-    ? z.ZodObject<
-        D["envelopes"]["list"]["shape"] & {
-          childCount: typeof listChildCountSchema;
-        }
-      >
-    : D["envelopes"]["list"];
+    ? listObject.extend({ childCount: listChildCountSchema })
+    : listObject;
+  return item;
 }
 
 /** One owner for schema composition, shared by eager native naming and lazy reads. */
@@ -57,11 +71,11 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
           ids: z.array(z.string()).max(500).optional(),
         });
   const listItem = listItemFor(definition);
+  const detailObject = requireZodObject(envelopes.detail, `${entity}.detail`);
   // `entity.detail` and `entity.list` rows carry the server's action availability.
-  // SAFETY: `extend` adds exactly `actions` to the definition's detail envelope.
-  const detailOutput = envelopes.detail.extend({
+  const detailOutput = detailObject.extend({
     actions: entityActionStates,
-  }) as WithActions<D["envelopes"]["detail"]>;
+  });
   const listInputBase = z.object({
     entity: z.literal(entity),
     filters,
@@ -80,11 +94,14 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     ),
     meta: paginatedMetaSchema,
   });
+  const listFields = listItem.shape.fields;
+  if (!(listFields instanceof z.ZodObject))
+    throw new Error(`${entity}.list.fields must be a ZodObject`);
   const selectedListOutput: ParseableSchema = z.object({
     items: z.array(
       listItem.partial().extend({
         id: listItem.shape.id,
-        fields: listItem.shape.fields.partial(),
+        fields: listFields.partial(),
         actions: entityActionStates.optional(),
         // The browser parses its rows with this; a folded page needs both.
         groupFold: listGroupFoldSchema,
@@ -99,14 +116,18 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
       entity: z.literal(entity),
       shortcode: shortcodeSchema(entity),
     }),
-    detailOutput: detailOutput,
+    // SAFETY: `extend` adds exactly `actions` to the definition's detail envelope.
+    detailOutput: detailOutput as unknown as ParseableSchema<
+      DetailWithActionsOutput<D>
+    >,
     listInput,
-    listItem,
+    // SAFETY: the only extension is childCount on a tree definition.
+    listItem: listItem as unknown as ParseableSchema<ListItemOutput<D>>,
     // SAFETY: rows also carry `actions` (read through `serverActionState`);
     // the type keeps the entity's own row so the read unions stay comparable.
-    listOutput: listOutput as z.ZodObject<{
-      items: z.ZodArray<typeof listItem>;
-      meta: typeof paginatedMetaSchema;
+    listOutput: listOutput as unknown as ParseableSchema<{
+      items: ListItemOutput<D>[];
+      meta: z.output<typeof paginatedMetaSchema>;
     }>,
     // SAFETY: the schema preserves id and partial envelope fields.
     selectedListOutput: selectedListOutput as ParseableSchema<
@@ -115,10 +136,6 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     listRead: compileListReadSchema(listItem),
   };
 }
-
-type WithActions<S extends z.ZodObject> = z.ZodObject<
-  S["shape"] & { actions: typeof entityActionStates }
->;
 
 type SelectedListOutput<D extends Definition> = {
   // Rows also carry `actions` (read through `serverActionState`); the type

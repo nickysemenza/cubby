@@ -42,9 +42,8 @@ const purchase = mock(purchaseOut, {
   overrides: {
     fields: {
       expenseTotal: fieldValueFixture(
-        entityFieldEnvelopeSchemas.purchase.detail.shape.fields.shape[
-          "expenseTotal"
-        ],
+        entityFieldEnvelopeSchemas.purchase.detail.shape.fields.shape
+          .expenseTotal,
         100,
       ),
     },

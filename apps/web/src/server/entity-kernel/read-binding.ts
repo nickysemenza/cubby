@@ -8,7 +8,6 @@ import * as plugins from "./plugins";
 type EntityReadSchemas = EntityBindingSchemas & {
   id: ParseableSchema<string>;
   filters: z.ZodObject;
-  detail: z.ZodObject;
 };
 /** Load one canonical repository without admitting its write methods to read callers. */
 export async function loadEntityReadBinding(

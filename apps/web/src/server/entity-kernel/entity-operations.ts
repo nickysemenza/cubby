@@ -21,6 +21,7 @@ import {
   type ListResultMembership,
   type PaginationParams,
 } from "@cubby/schemas/pagination";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { uniqBy } from "es-toolkit";
@@ -133,11 +134,11 @@ const entityListSearchSchema = z
   .object({ searchQuery: z.string().trim().min(1).max(100).optional() })
   .passthrough();
 
-const presentSchema = <S extends z.ZodType | null>(
+const presentSchema = <S extends ParseableSchema | null>(
   schema: S,
-): Extract<S, z.ZodType> =>
+): Extract<S, ParseableSchema> =>
   z
-    .custom<Extract<S, z.ZodType>>(
+    .custom<Extract<S, ParseableSchema>>(
       (candidate) => candidate !== null && candidate !== undefined,
       "Expected an entity capability schema",
     )

@@ -308,10 +308,12 @@ export const executeEntityGets: McpEntityGetsExecutor = async (
     : detail === "summary"
       ? summaryReadFields(entity)
       : null;
-  const useNarrow =
-    narrowFields !== null &&
+  const detailObject =
     binding.schemas.detail instanceof z.ZodObject &&
-    binding.schemas.detail.shape.fields instanceof z.ZodObject;
+    binding.schemas.detail.shape.fields instanceof z.ZodObject
+      ? binding.schemas.detail
+      : null;
+  const useNarrow = narrowFields !== null && detailObject !== null;
   const projection = useNarrow
     ? selectedListProjection(
         binding.repository.scaffold.readSchema,
@@ -483,7 +485,7 @@ export const executeEntityGets: McpEntityGetsExecutor = async (
         selectListReadFields(row, required);
       }
       const selectedSchema = selectedFieldEnvelopeSchema(
-        binding.schemas.detail,
+        detailObject,
         narrowFields,
       );
       const enveloped = await publicFieldEnvelopeRows({

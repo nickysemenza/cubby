@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   entityReadFixture,
@@ -143,23 +144,25 @@ it("offers another meal from the same day as a leftovers source", () => {
   const currentMeal = mock(mealOut, {
     overrides: { id: mealId, date: "2026-03-15", recipes: [], totals },
   });
+  if (
+    !(mealRecipeOut instanceof z.ZodObject) ||
+    !(mealRecipeOut.shape.recipe instanceof z.ZodObject) ||
+    !(mealRecipeOut.shape.recipe.shape.fields instanceof z.ZodObject)
+  )
+    throw new Error("Expected mealRecipeOut.shape.recipe ZodObject");
+  const mealRecipeSchema = mealRecipeOut.shape.recipe;
+  const mealRecipeFields = mealRecipeSchema.shape.fields.shape;
   const sourceRecipe = mealRecipeOut.parse({
     id: "00000000-0000-4000-8000-000000000003",
     mealId: otherMealId,
     recipeId: testShortcode("recipe", "RCP-3333"),
-    recipe: entityReadFixture(mealRecipeOut.shape.recipe, {
+    recipe: entityReadFixture(mealRecipeSchema, {
       id: testShortcode("recipe", "RCP-3333"),
       name: "Soup",
       yield: null,
       fields: {
-        servings: fieldValueFixture(
-          mealRecipeOut.shape.recipe.shape.fields.shape.servings,
-          null,
-        ),
-        totals: fieldValueFixture(
-          mealRecipeOut.shape.recipe.shape.fields.shape.totals,
-          null,
-        ),
+        servings: fieldValueFixture(mealRecipeFields.servings, null),
+        totals: fieldValueFixture(mealRecipeFields.totals, null),
       },
     }),
     scale: 1,

@@ -2,6 +2,7 @@ import type { z } from "zod";
 
 import type { Entity } from "./entity-core";
 import { entityFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.gen";
+import type { ParseableSchema } from "./parseable-schema";
 
 export { entityFieldEnvelopeSchemas };
 export { entityFieldEnvelopeFields } from "./generated/entity-field-envelopes.gen";
@@ -29,10 +30,10 @@ export function hasFieldEnvelopeRead(
 export function fieldEnvelopeReadSchema<
   E extends FieldEnvelopeEntity,
   P extends FieldEnvelopeProjection,
->(entity: E, projection: P): z.ZodType<EntityFieldEnvelopeRead<E, P>>;
+>(entity: E, projection: P): ParseableSchema<EntityFieldEnvelopeRead<E, P>>;
 export function fieldEnvelopeReadSchema(
   entity: FieldEnvelopeEntity,
   projection: FieldEnvelopeProjection,
-): z.ZodType {
+): ParseableSchema {
   return entityFieldEnvelopeSchemas[entity][projection];
 }
