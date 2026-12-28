@@ -150,7 +150,7 @@ flowchart TD
 
 See [Investigate a Worker or Durable Object memory reset](../runbooks/worker-memory.md) for checkpoint fields, Cloudflare queries and local heap profiling.
 
-Request-level DB operation telemetry (`db_op`), periodic `pg_stat_statements` expensive-query flags (`expensive_query`, piggybacking on daytime `tracking-link-poll` runs so Neon is never woken extra), and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `env.OTLP`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 5% Workers Traces sampling rate.
+Request-level DB operation telemetry (`db_op`), the same figures per queue job (`db_job`, named by job in `blob1`; a subset of `db_op`, so never add the two), periodic `pg_stat_statements` expensive-query flags (`expensive_query`, piggybacking on daytime `tracking-link-poll` runs so Neon is never woken extra), and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `env.OTLP`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 5% Workers Traces sampling rate.
 
 ```mermaid
 flowchart LR

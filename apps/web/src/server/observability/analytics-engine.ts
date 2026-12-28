@@ -69,10 +69,15 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `blob1`: queryId, `blob2`: role, `blob3`: start of the normalized SQL
  *    - `double1`: calls, `double2`: pagesPerCall, `double3`: totalPages
  *    - `double4`: share (0–1 of all shared pages), `double5`: meanMs
+ *
+ * 5. `index1 = "db_job"` — one queue job's share of its `db_op` point:
+ *    - `blob1`: job (`backgroundJobLabel`, e.g. `"scheduled_job:retention"`)
+ *    - every other field as in `db_op`; sum one index or the other, never both
  */
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
   dbOp: "db_op",
+  dbJob: "db_job",
   passPage: "pass_page",
   askCall: "ask_call",
   wake: "wake",

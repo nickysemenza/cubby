@@ -14,18 +14,22 @@ const log = createLogger("analytics-engine");
 const finiteNonNegative = (value: number | undefined): number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
+/** `db_op` covers a whole invocation; `db_job` covers one queue job inside it. */
+type DbMetricIndex = "db_op" | "db_job";
+
 /**
- * Synchronously write one `db_op` Analytics Engine summary point without
- * pulling the full telemetry schema module into the Worker entry closure.
+ * Synchronously write one Analytics Engine summary point without pulling the
+ * full telemetry schema module into the Worker entry closure.
  */
 export function recordWorkerDbOperationMetric(
   input: DbOpMetricInput,
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+  index: DbMetricIndex = "db_op",
 ): void {
   if (!dataset) return;
   try {
     dataset.writeDataPoint({
-      indexes: ["db_op"],
+      indexes: [index],
       blobs: [
         input.route.slice(0, 256),
         input.workload.slice(0, 64),
@@ -48,7 +52,7 @@ export function recordWorkerDbOperationMetric(
       ],
     });
   } catch (error) {
-    log.error("failed to write db_op data point", {
+    log.error(`failed to write ${index} data point`, {
       route: input.route,
       error,
     });
@@ -56,14 +60,15 @@ export function recordWorkerDbOperationMetric(
 }
 
 /**
- * Run one invocation's database work and write its `db_op` Analytics Engine
- * summary point. Skips the point when the work touched no database and
+ * Run one invocation's or queue job's database work and write its Analytics
+ * Engine summary point. Skips the point when the work touched no database and
  * succeeded, so pre-database rejections stay out of the dataset.
  */
 export async function withInvocationDbOperationMetric<T>(
   env: Env,
   labels: { route: string; workload: string; routine?: boolean },
   work: () => Promise<T>,
+  index: DbMetricIndex = "db_op",
 ): Promise<T> {
   const startedAt = performance.now();
   return withDatabaseOperationMetrics(
@@ -92,6 +97,7 @@ export async function withInvocationDbOperationMetric<T>(
               metrics,
             },
             env.TELEMETRY,
+            index,
           );
         }
       }
