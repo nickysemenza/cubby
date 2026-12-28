@@ -17,13 +17,9 @@ Start with synthetic component tests. Neither needs a server.
 
 Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
 
-## New machine
-
-Run `pnpm install`, `node tools/ensure.ts web`, then `pnpm --filter @cubby/web exec playwright install chromium`. Without that browser, preview, capability and Playwright tests fail with `Executable doesn't exist`. Simulator builds need no certificate; `pnpm apple mac` team-signs, so check `security find-identity -v -p codesigning` first. TestFlight builds run in `apple-testflight.yaml`.
-
 ## Type-check loop
 
-In a fresh checkout, run `node tools/ensure.ts web`. Check web edits with `pnpm --dir apps/web typecheck` (or `tsconfig.{browser,server,tooling}.json`). Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints only files changed from `origin/main` (`node tools/lint.ts web --full` for all). A `[queue]` line means another worktree is busy; wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
+In a fresh checkout, run `pnpm install` and `node tools/ensure.ts web`; new machines also need `pnpm --filter @cubby/web exec playwright install chromium`. Check web edits with `pnpm --dir apps/web typecheck` (or `tsconfig.{browser,server,tooling}.json`). Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints only files changed from `origin/main` (`node tools/lint.ts web --full` for all). A `[queue]` line means another worktree is busy; wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
 
 ## Launch
 
@@ -63,10 +59,9 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 
 - Against a running local web instance: run `CUBBY_DEV_INSTANCE=verify pnpm dev sim` (or `pnpm apple sim --server <local-origin>`).
 - Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/web/tooling/native/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
-- Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or `simslim on <udid>` to persist), and check daemons with `simslim doctor <udid>`.
-- `pnpm apple sim` accepts only iPhone 17 models. For iPad, build with it once, open the iPad with `device_open`, then `xcrun simctl install <udid> apps/apple/DerivedData/Build/Products/Debug-iphonesimulator/Cubby.app`. An app that already used the dev server keeps it.
-- Open a record with `agent-device open com.nickysemenza.cubby "cubby://entity/<shortcode>"`, and turn an iPad with `agent-device orientation landscape-left`. Capture after loading lines clear: one that never clears is a bug, so search the `snapshot` output for `Loading`.
-- To compile the Mac app without signing, pass `CODE_SIGNING_ALLOWED=NO` and a separate derived data path. Capturing Mac windows needs Screen Recording permission for the host app.
+- Keep simulators light: `simslim on <udid> --no-reboot` (omit the flag to persist); check with `simslim doctor <udid>`.
+- `pnpm apple sim` takes iPhone 17 models only. For iPad, `device_open` it and `xcrun simctl install <udid>` the built `Debug-iphonesimulator/Cubby.app`.
+- Open a record with `agent-device open com.nickysemenza.cubby "cubby://entity/<shortcode>"`.
 - Release your session with T3 `device_close` before CI or deploy waits.
 
 ### Isolation rules
@@ -101,8 +96,6 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 
 3. **Neon slow queries.** Quiet hours run from 23:00 to 07:00 Pacific, when Neon sleeps. Outside quiet hours, call `neon_list_slow_queries` and `neon_inspect_database` through `nicky-mcp` on the Cubby project to verify no query regression or bloat.
 
-4. **Simulator doctor.** When driving iOS with `simslim`, run `simslim status <udid>` and `simslim doctor <udid>`.
-
 ## Drive
 
 ### Interactive web via T3 preview browser
@@ -121,7 +114,6 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 
 ### Native iOS and macOS
 
-- Drive interactive iOS flows with the `agent-device` command returned by `device_open` (`open`, `snapshot`, `click`, `fill`, `screenshot`).
 - Run scripted native lanes via `pnpm test:e2e:local [lane ... | --all]` (`headless`, `headless:photo`, `headless:wardrobe`, `sim`, `sim:extended`, `sim:input`, `mac:import`).
 - Inspect macOS views in `mac-import-e2e.ts` through accessibility identifiers such as `detail.product.edit` and `field.explanation.close`. Check the popover role alongside its contents.
 
