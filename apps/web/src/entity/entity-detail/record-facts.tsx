@@ -57,11 +57,6 @@ function factPlan<E extends GenericDetailEntity>(
       .filter((line) => stated.has(line.label))
       .map((line) => line.field),
   );
-  if (entity === "product") {
-    // The glance owns these answers, including the owner picker.
-    for (const key of ["owners", "unitPrice", "primaryPlacement"])
-      drawn.add(key);
-  }
   const keys = railFieldKeys(queryClient, entity, record).filter(
     (key) => !drawn.has(key) && fieldOf(key)?.display.detail,
   );
