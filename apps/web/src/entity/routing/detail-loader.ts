@@ -1,9 +1,9 @@
-import { relationshipSources } from "@cubby/schemas/connected-view-definitions";
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { mealShortcode } from "@cubby/schemas/identifiers";
 import {
+  isCountedRelation,
   type ResolvedRecordPage,
   sectionShows,
   sectionsOn,
@@ -49,15 +49,18 @@ export function countedDetailRelations(
           : [],
       );
   return shown.filter((relation) => {
-    if (detail.relationFilterOverrides?.[relation]) return false;
     const declared = metadata.descriptor.relationships.find(
       (candidate) => candidate.key === relation,
     );
     return (
       declared !== undefined &&
-      relationshipSources(declared).every(
-        (source) => source.provenance.kind === "local-path",
-      )
+      isCountedRelation({
+        graph: true,
+        filtered: detail.relationFilterOverrides?.[relation] !== undefined,
+        provenance: [declared, ...declared.sources].map(
+          ({ provenance }) => provenance.kind,
+        ),
+      })
     );
   });
 }
@@ -71,16 +74,22 @@ export const isMigratedPage = (summary: {
 }) =>
   summary.detail.sections.length === 0 && summary.detail.summary.length === 0;
 
-/** Every relation the record page or its inspector draws or counts. */
+/**
+ * Every relation the record page or its inspector draws, counts or reads.
+ * Connected counts its own through one filtered preview.
+ */
 const pageRelations = (page: ResolvedRecordPage): string[] => [
   ...new Set(
     (["page", "inspector"] as const).flatMap((surface) =>
       sectionsOn(page, surface).flatMap((section) =>
-        sectionShows(page, section, surface).flatMap((output) =>
-          output.startsWith("relation:")
-            ? [output.slice("relation:".length)]
-            : [],
-        ),
+        section.body.kind === "connected"
+          ? []
+          : [...sectionShows(page, section, surface), ...section.reads].flatMap(
+              (output) =>
+                output.startsWith("relation:")
+                  ? [output.slice("relation:".length)]
+                  : [],
+            ),
       ),
     ),
   ),

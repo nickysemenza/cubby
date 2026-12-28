@@ -18,10 +18,23 @@ import {
 
 /** How far one read has got. Only `empty`, or a count of 0 without error, can hide a section. */
 export type ReadLoad =
-  | { state: "pending" | "error" | "empty" }
+  | { state: "pending" }
+  | {
+      state: "error";
+      /** An earlier read found another page, so the full view stays open. */
+      hasMore?: boolean;
+    }
+  | {
+      state: "empty";
+      /** Nothing to list, but the report still states a figure ("0 changed"). */
+      figure?: boolean;
+    }
   | {
       state: "ready";
+      /** Left out when nobody knows it: never a reason to draw 0. */
       count?: number;
+      /** Something is asked about this output, so a count of 0 stays in place. */
+      kept?: boolean;
       /** True when a paged list has another page beyond the overview slice. */
       hasMore?: boolean;
       /** True when a refresh failed while cached content remains visible. */
@@ -95,13 +108,15 @@ export interface DetailPagePlan {
   more: readonly MoreItem[];
   /** Every section on this surface, plus `header`. */
   linkTargets: Readonly<Record<string, LinkTarget>>;
+  /** Empty sections drawn nowhere. The page keeps the ones that watch their own read. */
+  hidden: readonly PlannedSection[];
 }
 
 const MAIN_ORDER = ["answer", "content", "evidence"] as const;
 
 const settle = (load: ReadLoad | undefined): ReadLoad => {
   if (load === undefined) return { state: "pending" };
-  if (load.state === "ready" && load.count === 0)
+  if (load.state === "ready" && load.count === 0 && !load.kept)
     return load.error ? { state: "error" } : { state: "empty" };
   return load;
 };
@@ -120,6 +135,11 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
   const sections = sectionsOn(page, surface);
   const onSurface = new Set(sections.map(({ id }) => id));
   const load = (output: OutputKey) => settle(input.loadOf(output));
+  /** A figure is its report's number, which can outlast the report's rows. */
+  const figureLoad = (output: OutputKey): ReadLoad => {
+    const read = load(output);
+    return read.state === "empty" && read.figure ? { state: "ready" } : read;
+  };
 
   const bodyOf = ({ body }: ResolvedSection): PlannedBody => {
     switch (body.kind) {
@@ -134,9 +154,10 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
         return {
           kind: "figures",
           figures: body.figures
-            .filter(({ output }) => load(output).state !== "empty")
+            .filter(({ output }) => figureLoad(output).state !== "empty")
             .map((figure) => ({
               ...figure,
+              // SECTIONS-SHIM: the generator proves a migrated page's jumps.
               jump:
                 figure.jump !== null && onSurface.has(figure.jump)
                   ? figure.jump
@@ -157,11 +178,14 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     const { keep, offer } = section.empty;
     const overflows =
       (section.limit !== null && count !== null && count > section.limit) ||
-      (rows?.state === "ready" && rows.hasMore === true);
+      ((rows?.state === "ready" || rows?.state === "error") &&
+        rows.hasMore === true);
     return {
       id: section.id,
       title: section.title,
-      state: combine(shows.map(load)),
+      state: combine(
+        shows.map(section.body.kind === "figures" ? figureLoad : load),
+      ),
       body: bodyOf(section),
       retry: [...shows, ...section.reads].filter((output) =>
         hasError(load(output)),
@@ -186,6 +210,7 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
   const side: PlannedSection[] = [];
   const tabs: PlannedSection[] = [];
   const more: MoreItem[] = [];
+  const hidden: PlannedSection[] = [];
   const linkTargets: Record<string, LinkTarget> = {
     [PAGE_HEADER]: { place: "header", folded: false },
   };
@@ -208,6 +233,7 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       (empty.keep !== null && can(empty.keep));
     if (!stays) {
       place("hidden");
+      hidden.push(plan);
       if (plan.emptyActions.length > 0)
         more.push({ kind: "add", id, title, actions: plan.emptyActions });
       continue;
@@ -247,5 +273,6 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       ...(surface === "inspector" ? [] : [{ kind: "all" as const }]),
     ],
     linkTargets,
+    hidden,
   };
 };
