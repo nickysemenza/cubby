@@ -1,7 +1,10 @@
 import { activityIconEntity } from "@cubby/schemas/activity";
 import { browserEvidenceRunInput } from "@cubby/schemas/browser-repair";
 import { runRawOut as rawRunOut } from "@cubby/schemas/entity-contracts/run";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type PurchaseShortcode,
+} from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import {
   mailResearchRunInput,
@@ -52,6 +55,7 @@ import { outer } from "~/server/db/helpers/related";
 import {
   email as emailTable,
   ledgerParty,
+  purchase as purchaseTable,
   run as runTable,
 } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
@@ -129,6 +133,107 @@ const runRead = {
         { includeDeleted: true },
       ),
     );
+    const targetPurchases = bind.batch(async ({ db, rows }) => {
+      const targetUuidByRun = new Map<string, string>();
+      const targetCodeByRun = new Map<string, string>();
+      const fallbackRunIds: string[] = [];
+
+      for (const row of rows) {
+        const input =
+          typeof row.input === "object" && row.input !== null
+            ? (row.input as Record<string, unknown>)
+            : null;
+        const directId =
+          typeof input?.purchaseId === "string" ? input.purchaseId : null;
+        const directCode =
+          typeof input?.purchaseShortcode === "string"
+            ? input.purchaseShortcode
+            : null;
+        const targets = Array.isArray(input?.targets)
+          ? (input.targets as Array<{ purchaseId?: unknown }>)
+          : null;
+        const singleTargetId =
+          targets?.length === 1 && typeof targets[0]?.purchaseId === "string"
+            ? targets[0].purchaseId
+            : null;
+        const focusCodes = Array.isArray(input?.focusPurchaseShortcodes)
+          ? (input.focusPurchaseShortcodes as unknown[])
+          : null;
+        const singleFocusCode =
+          focusCodes?.length === 1 && typeof focusCodes[0] === "string"
+            ? focusCodes[0]
+            : null;
+
+        if (directId) {
+          targetUuidByRun.set(row.id, directId);
+        } else if (singleTargetId) {
+          targetUuidByRun.set(row.id, singleTargetId);
+        } else if (directCode) {
+          targetCodeByRun.set(row.id, directCode);
+        } else if (singleFocusCode) {
+          targetCodeByRun.set(row.id, singleFocusCode);
+        } else {
+          fallbackRunIds.push(row.id);
+        }
+      }
+
+      if (fallbackRunIds.length > 0) {
+        const linked = await unwrapDb(db)
+          .select({ id: purchaseTable.id, runId: purchaseTable.runId })
+          .from(purchaseTable)
+          .where(
+            and(
+              inArray(purchaseTable.runId, fallbackRunIds),
+              notDeleted(purchaseTable),
+            ),
+          );
+        const byRun = new Map<string, string[]>();
+        for (const item of linked) {
+          if (!item.runId) continue;
+          const list = byRun.get(item.runId) ?? [];
+          list.push(item.id);
+          byRun.set(item.runId, list);
+        }
+        for (const [runId, ids] of byRun) {
+          if (ids.length === 1) targetUuidByRun.set(runId, ids[0]!);
+        }
+      }
+
+      if (targetCodeByRun.size > 0) {
+        const byCode = await unwrapDb(db)
+          .select({ id: purchaseTable.id, shortcode: purchaseTable.shortcode })
+          .from(purchaseTable)
+          .where(
+            and(
+              inArray(purchaseTable.shortcode, [...targetCodeByRun.values()]),
+              notDeleted(purchaseTable),
+            ),
+          );
+        const idByCode = new Map(
+          byCode.map((item) => [item.shortcode, item.id]),
+        );
+        for (const [runId, code] of targetCodeByRun) {
+          const uuid = idByCode.get(code);
+          if (uuid) targetUuidByRun.set(runId, uuid);
+        }
+      }
+
+      const refs = await lookupEntityReferences(
+        db,
+        "purchase",
+        [...targetUuidByRun.values()],
+        { includeDeleted: true },
+      );
+      const out = new Map<
+        string,
+        { id: PurchaseShortcode; name: string | null }
+      >();
+      for (const [runId, uuid] of targetUuidByRun) {
+        const ref = refs.get(uuid);
+        if (ref) out.set(runId, { id: ref.id, name: ref.name });
+      }
+      return out;
+    });
     const actors = bind.batch(async (page) => {
       const [vendorRefs, partyRefs] = await Promise.all([
         vendors.load(page),
@@ -515,13 +620,15 @@ const runRead = {
           chargedCostLabel: true,
         }),
         (row, loaded) => {
-          const chargedCost = loaded.get(row.id)?.chargedCost ?? 0;
-          const chargedUnpricedCount =
-            loaded.get(row.id)?.chargedUnpricedCount ?? 0;
+          const summary = loaded.get(row.id);
+          const chargedCost = summary?.chargedCost ?? 0;
+          const chargedUnpricedCount = summary?.chargedUnpricedCount ?? 0;
           return {
             chargedCost,
             chargedUnpricedCount,
-            chargedCostLabel: runCostLabel(chargedCost, chargedUnpricedCount),
+            chargedCostLabel: summary
+              ? runCostLabel(chargedCost, chargedUnpricedCount)
+              : null,
           };
         },
       ),
@@ -578,6 +685,16 @@ const runRead = {
           return {
             ledgerPartyId: party?.id ?? null,
             ledgerPartyName: party?.name ?? null,
+          };
+        },
+      ),
+      targetPurchases.fields(
+        rawRunOut.pick({ purchaseId: true, purchaseName: true }),
+        (row, refs) => {
+          const target = refs.get(row.id);
+          return {
+            purchaseId: target?.id ?? null,
+            purchaseName: target?.name ?? null,
           };
         },
       ),
@@ -746,7 +863,13 @@ export const runScaffold = listScaffold("run", runTable, {
           OR ${runTable.input}->>'kind' = ANY(${textArrayParam(runPhraseInputKinds)})
         THEN ${runTable.input}
         WHEN ${runTable.purpose} = ${runPurpose.enum.purchase_repair}
-        THEN jsonb_build_object('mode', ${runTable.input}->>'mode')
+        THEN jsonb_build_object(
+          'mode', ${runTable.input}->>'mode',
+          'purchaseId', ${runTable.input}->>'purchaseId',
+          'purchaseShortcode', ${runTable.input}->>'purchaseShortcode',
+          'targets', ${runTable.input}->'targets',
+          'focusPurchaseShortcodes', ${runTable.input}->'focusPurchaseShortcodes'
+        )
       END`,
     },
   },

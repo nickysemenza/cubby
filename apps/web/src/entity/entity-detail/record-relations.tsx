@@ -466,23 +466,66 @@ export function connectionMapBand(
 const RAIL_CONNECTED_LIMIT = 4;
 
 /**
- * The rail's Connected section: top 6 linked records as pills from the same
+ * Keep only connections that are not already owned by another section on this
+ * page. A direct 1-hop path through a relationship outside `allowedRelations`
+ * means another section (or a drawn reference fact) already links that record.
+ */
+export function filterConnectedPreviewViews(
+  views: readonly ConnectedView[],
+  allowedRelations?: readonly string[],
+): ConnectedView[] {
+  const nonEmpty = views.filter((view) => view.totalCount > 0);
+  if (allowedRelations === undefined) return nonEmpty;
+  const allowed = new Set(allowedRelations);
+  const keepItem = (item: ConnectedView["items"][number]): boolean => {
+    if (item.paths.length === 0) return true;
+    const directKeys = item.paths.flatMap((path) => {
+      const steps = relationSteps(path);
+      const key = steps.length === 1 ? steps[0]?.via?.relationshipKey : null;
+      return key ? [key] : [];
+    });
+    if (directKeys.length === 0) return true;
+    return directKeys.some((key) => allowed.has(key));
+  };
+  return nonEmpty.flatMap((view) => {
+    if (view.items.length === 0) return [view];
+    const items = view.items.filter(keepItem);
+    if (items.length === 0) return [];
+    const excluded = view.items.length - items.length;
+    return [
+      {
+        ...view,
+        items,
+        totalCount: Math.max(items.length, view.totalCount - excluded),
+      },
+    ];
+  });
+}
+
+/**
+ * The rail's Connected section: top linked records as pills from the same
  * preview the Connections band reads (one request), with a clear count of
  * linked types vs total graph records and an "All N →" link.
  */
 export function RecordConnectedPills({
   entity,
   recordId,
+  allowedRelations,
 }: {
   entity: GenericDetailEntity;
   recordId: string;
+  /** Direct relationship keys left to Connected; other 1-hop links stay out. */
+  allowedRelations?: readonly string[];
 }) {
   const headingId = useId();
   const query = useQuery({
     ...connectionsPreviewOptions(entity, recordId),
     enabled: supportsEntityGraph(entity),
   });
-  const views = (query.data?.views ?? []).filter((view) => view.totalCount > 0);
+  const views = filterConnectedPreviewViews(
+    query.data?.views ?? [],
+    allowedRelations,
+  );
   if (views.length === 0) return null;
   const seen = new Set<string>();
   const targets = views

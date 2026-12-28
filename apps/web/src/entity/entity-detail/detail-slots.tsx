@@ -39,6 +39,15 @@ export interface DetailSlot<E extends GenericDetailEntity> {
     record: DetailRecordOf<E>,
     opening?: CustomSectionPlace["opening"],
   ): boolean;
+  /**
+   * Optional reactive visibility hook when whether the section has anything to
+   * show depends on an async read (e.g. Run evidence). Return false to omit
+   * the section frame cleanly.
+   */
+  useVisible?(
+    record: DetailRecordOf<E>,
+    opening?: CustomSectionPlace["opening"],
+  ): boolean;
   /** The body draws headed parts of its own, so the page only names the region. */
   untitled?: boolean;
   /** Quiet commands in the section's heading: Add, Change…. */

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { dateTime } from "../codec";
 import {
   ledgerPartyShortcode,
+  purchaseShortcode,
   runShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -889,6 +890,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("trigger", "enum", runTrigger, {
+        label: "How it started",
         column: { specialized: "enum:trigger" },
         control: {
           kind: "select",
@@ -987,11 +989,26 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
+      {
+        key: "purchaseId",
+        kind: "identifier",
+        nullable: true,
+        reference: { entity: "purchase" },
+        display: {
+          list: false,
+          labelPath: "purchaseName",
+          renderer: { detail: "run-purchase" },
+        },
+        validation: readOnly(purchaseShortcode.nullable().default(null)),
+      },
+      labelField("purchaseName", "Run target purchase"),
       readField("actorName", "text", z.string(), {
+        label: "Started by",
         column: true,
-        display: { list: false },
+        display: { list: false, renderer: { detail: "run-started-by" } },
       }),
       readField("startedAt", "timestamp", dateTime, {
+        label: "Started",
         column: { defaultOverride: "now" },
         display: {
           columnGroup: "Execution",
@@ -1000,6 +1017,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("endedAt", "timestamp", dateTime.nullable(), {
+        label: "Ended",
         column: true,
         nullable: true,
         display: {
@@ -1042,7 +1060,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "wallTime",
         kind: "text",
-        display: { list: false },
+        display: { list: false, renderer: { detail: "run-wall-time" } },
         provenance: {
           kind: "derived",
           sources: [{ label: "Run start and end times" }],

@@ -10,6 +10,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -25,7 +26,7 @@ import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
-import { RunCommands } from "./run-commands";
+import { RunCommands, useRunVerbAction } from "./run-commands";
 import { RunTelemetryDeck } from "./run-telemetry-deck";
 import { RunWorkflow } from "./run-workflow";
 
@@ -180,6 +181,21 @@ beforeEach(() => {
   harness = createBrowserTestHarness();
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     operationCalls.push({ operation, input });
+    if (operation === "entity.list") {
+      return {
+        ok: true,
+        data: {
+          items: [],
+          meta: {
+            hasNextPage: false,
+            pageIndex: 0,
+            pageSize: 25,
+            totalCount: 0,
+            sums: {},
+          },
+        },
+      };
+    }
     if (operation === "run.work") return { ok: true, data: currentRun };
     if (operation === "entity.detail")
       return { ok: true, data: makeRunRecord({ status: currentRun.status }) };
@@ -430,5 +446,129 @@ describe("RunTelemetryDeck", () => {
     expect(within(deck).getByText("Run setup")).toBeTruthy();
     expect(within(deck).getByText("System log")).toBeTruthy();
     expect(within(deck).getByText("Debug")).toBeTruthy();
+  });
+});
+
+describe("useRunVerbAction", () => {
+  it("confirms bulk actions once, reports partial failures, respects command tone, and closes row confirms on revision shift", async () => {
+    const runA = runShortcode.parse(testShortcode("run", "bulk-a"));
+    const runB = runShortcode.parse(testShortcode("run", "bulk-b"));
+    const restartCmdA: RunCommand = {
+      id: "restart",
+      label: "Restart",
+      description: "Starts a fresh run from the saved inputs.",
+      confirm: true,
+      tone: "outline",
+      revision: "rev-a-1",
+    };
+    const restartCmdB: RunCommand = {
+      id: "restart",
+      label: "Restart",
+      description: "Starts a fresh run from the saved inputs.",
+      confirm: true,
+      tone: "outline",
+      revision: "rev-b-1",
+    };
+    const rowA = {
+      id: runA,
+      displayName: "Synthetic Run A",
+      availableCommands: [restartCmdA],
+    };
+    const rowB = {
+      id: runB,
+      displayName: "Synthetic Run B",
+      availableCommands: [restartCmdB],
+    };
+
+    const warningSpy = vi.spyOn(toast, "warning");
+    const infoSpy = vi.spyOn(toast, "info");
+    const executed: Array<{
+      runId: string;
+      command: string;
+      revision: string;
+    }> = [];
+    restoreDispatch();
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "run.command") {
+        const payload = input as {
+          runId: string;
+          command: string;
+          revision: string;
+        };
+        executed.push(payload);
+        if (payload.runId === runB) {
+          throw new Error("Synthetic refusal on B");
+        }
+        return { ok: true, data: { run: currentRun, successor: null } };
+      }
+      return { ok: true, data: null };
+    });
+
+    let latestHandles: ReturnType<typeof useRunVerbAction> | null = null;
+    function Harness() {
+      const handles = useRunVerbAction("restart");
+      latestHandles = handles;
+      return <div>{handles.dialog}</div>;
+    }
+
+    render(<Harness />, { wrapper: harness.wrapper });
+
+    // Server tone propagates to availability for header buttons.
+    const avail = latestHandles!.availability!({
+      entity: "run",
+      surface: "detail",
+      rows: [rowA],
+    });
+    expect(avail).toEqual({ status: "available", tone: "outline" });
+
+    // Bulk confirm opens once without executing immediately.
+    await latestHandles!.run!([rowA, rowB]);
+    expect(executed).toHaveLength(0);
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Restart 2 runs" }),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText("Starts a fresh run from the saved inputs."),
+    ).toBeTruthy();
+
+    // Confirming attempts EVERY row even when one fails, and reports partial outcome.
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Restart 2 runs" }),
+    );
+    await waitFor(() => expect(executed).toHaveLength(2));
+    expect(executed).toEqual([
+      { runId: runA, command: "restart", revision: "rev-a-1" },
+      { runId: runB, command: "restart", revision: "rev-b-1" },
+    ]);
+    await waitFor(() =>
+      expect(warningSpy).toHaveBeenCalledWith(
+        expect.stringContaining("1 of 2 succeeded, 1 failed"),
+      ),
+    );
+    expect(warningSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Synthetic Run B: Synthetic refusal on B"),
+    );
+
+    // Opening a single-row confirm from the list row menu closes automatically
+    // when the cached query updates with a new revision.
+    harness.queryClient.setQueryData(["test-run-list"], {
+      items: [rowA],
+    });
+    await latestHandles!.run!([rowA]);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    harness.queryClient.setQueryData(["test-run-list"], {
+      items: [
+        {
+          ...rowA,
+          availableCommands: [{ ...restartCmdA, revision: "rev-a-2" }],
+        },
+      ],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(infoSpy).toHaveBeenCalledWith(
+      expect.stringContaining("This run changed while you were confirming"),
+    );
   });
 });

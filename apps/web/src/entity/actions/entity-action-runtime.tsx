@@ -74,7 +74,13 @@ const isEntityActionRow = (row: {
 }): row is EntityActionRow => typeof row.id === "string";
 
 export type EntityActionAvailability =
-  | Exclude<BulkActionAvailability, { status: "disabled" }>
+  | (Extract<BulkActionAvailability, { status: "available" }> & {
+      tone?: "primary" | "outline" | "destructive";
+    })
+  | Exclude<
+      BulkActionAvailability,
+      { status: "available" } | { status: "disabled" }
+    >
   | (Extract<BulkActionAvailability, { status: "disabled" }> & {
       recovery?: ReactNode;
     });

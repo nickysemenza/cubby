@@ -564,6 +564,7 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
   record,
   diagnostics,
   onOpenTrace,
+  showState = true,
   children,
 }: {
   entity: E;
@@ -574,10 +575,12 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
   diagnostics?: ReactNode;
   /** Opens the record's Trace lens. */
   onOpenTrace?: () => void;
+  /** False when the page header already displays the record's state. */
+  showState?: boolean;
 }) {
   return (
     <div className="grid min-w-0 gap-4 pt-2">
-      <RailState entity={entity} record={record} />
+      {showState ? <RailState entity={entity} record={record} /> : null}
       <QualityTally />
       <QualityBreakdown />
       {diagnostics}
@@ -593,15 +596,17 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
   );
 }
 
-/** The machinery needs a look: the record failed, or its questions did not load. */
+/** The machinery needs a look: the record failed (when not shown in the header), or its questions did not load. */
 export function useMachineryAlert<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
+  { includeRecordState = true }: { includeRecordState?: boolean } = {},
 ) {
   const queryClient = useQueryClient();
   const needs = useNeedsYou(entity, record);
   return (
-    recordStateOf(queryClient, entity, record)?.failed === true ||
+    (includeRecordState &&
+      recordStateOf(queryClient, entity, record)?.failed === true) ||
     needs.error != null
   );
 }

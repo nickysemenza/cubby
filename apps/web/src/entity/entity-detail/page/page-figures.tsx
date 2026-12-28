@@ -3,6 +3,7 @@ import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import type { ResolvedFigure } from "@cubby/schemas/record-page";
 import { useQueryClient } from "@tanstack/react-query";
 
+import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
 import { renderDetailFieldValue } from "~/entity/display/field-value-renderers";
 import { entityMetadata } from "~/entity/metadata";
 import { formatCount } from "~/lib/number-format";
@@ -34,6 +35,7 @@ export function PageFigures<E extends GenericDetailEntity>({
   const queryClient = useQueryClient();
   const fields: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
+  const renderers = detailFieldRenderersFor(queryClient, entity) ?? {};
   const { id } = record;
   const reports = figures.flatMap(({ output }) =>
     output.startsWith("report:")
@@ -48,10 +50,14 @@ export function PageFigures<E extends GenericDetailEntity>({
     switch (output.slice(0, output.indexOf(":"))) {
       case "field": {
         const field = fields.find((candidate) => candidate.key === key);
+        const render = field ? renderers[field.key] : undefined;
+        const rendered = render ? render(record as never, queryClient) : null;
         return {
-          value: field
-            ? renderDetailFieldValue(queryClient, entity, record, field)
-            : null,
+          value: rendered
+            ? rendered.value
+            : field
+              ? renderDetailFieldValue(queryClient, entity, record, field)
+              : null,
         };
       }
       case "relation": {

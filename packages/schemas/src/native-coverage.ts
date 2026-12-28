@@ -337,6 +337,9 @@ export const nativeCoverage = {
       "run-failure-details",
       "run-failure-code",
       "run-ai-cost",
+      "run-purchase",
+      "run-started-by",
+      "run-wall-time",
       "email-import-outcome",
       "shipment-order",
       "financial-account-identity",
@@ -453,6 +456,7 @@ export const nativeCoverage = {
       // report view polls them (one batched read) while the run is live and runs the commands the
       // server offers (apply, dismiss, retry) after the confirmation each declares.
       "run.work",
+      "run.children",
       "run.trace",
       "run.changes",
       "run.telemetry",

@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/data-quality";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { reportSlot, type ReportSlot } from "@cubby/schemas/entity-report";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type OutputKey,
   type PageSurface,
@@ -34,7 +35,10 @@ import { fieldRecorded } from "../entity-record-fields";
 import { detailFiles } from "../generic-entity-summary";
 import type { ReadLoad } from "../plan/plan-detail-page";
 import { recordPhotos } from "../record-photos";
-import { connectionsPreviewOptions } from "../record-relations";
+import {
+  connectionsPreviewOptions,
+  filterConnectedPreviewViews,
+} from "../record-relations";
 import type { PageOperations } from "./page-operations";
 
 type Field = EntityFieldModel["fields"][number];
@@ -160,6 +164,29 @@ export function usePageLoads<E extends GenericDetailEntity>({
 
   const fieldLoad = (key: string): ReadLoad => {
     if (BOOKKEEPING.has(key)) return { state: "empty" };
+    if (entity === "run" && key === "chargedCost") {
+      const runRecord = record as unknown as {
+        fields?: {
+          chargedCost?: unknown;
+          chargedUnpricedCount?: unknown;
+          chargedCostLabel?: unknown;
+        };
+      };
+      const label = runRecord.fields?.chargedCostLabel
+        ? fieldValueOf(runRecord.fields.chargedCostLabel as never)
+        : null;
+      const cost = runRecord.fields?.chargedCost
+        ? (fieldValueOf(runRecord.fields.chargedCost as never) as number | null)
+        : 0;
+      const unpriced = runRecord.fields?.chargedUnpricedCount
+        ? (fieldValueOf(runRecord.fields.chargedUnpricedCount as never) as
+            | number
+            | null)
+        : 0;
+      if (!label && (cost ?? 0) === 0 && (unpriced ?? 0) === 0) {
+        return { state: "empty" };
+      }
+    }
     const field = fields.find((candidate) => candidate.key === key);
     return field === undefined || fieldRecorded(entity, record, field)
       ? { state: "ready" }
@@ -177,10 +204,16 @@ export function usePageLoads<E extends GenericDetailEntity>({
 
   const read = (output: OutputKey): ReadLoad | undefined => {
     if (viaPreview.has(output))
-      return loadFrom(preview, ({ views }) => ({
-        state: "ready",
-        count: views.reduce((sum, view) => sum + view.totalCount, 0),
-      }));
+      return loadFrom(preview, ({ views }) => {
+        const filtered = filterConnectedPreviewViews(
+          views,
+          page.remainder[surface].relations,
+        );
+        return {
+          state: "ready",
+          count: filtered.reduce((sum, view) => sum + view.totalCount, 0),
+        };
+      });
     const at = output.indexOf(":");
     const key = output.slice(at + 1);
     switch (at === -1 ? output : output.slice(0, at)) {

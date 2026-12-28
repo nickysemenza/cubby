@@ -6,12 +6,18 @@ import {
   type RunCommand,
   type RunCommandId,
 } from "@cubby/schemas/run-commands";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import {
+  type QueryClient,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
+import { entityActionRowTitle } from "~/entity/actions/entity-action-runtime";
 import type {
   EntityActionHandles,
   EntityActionResolutionContext,
@@ -22,6 +28,7 @@ import { runHref } from "~/entity/routing/purchase-import-links";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { getAppErrorDetails } from "~/lib/error-utils";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -59,6 +66,44 @@ function refusalReasonFor(row: unknown, verb: RunRowCommand): string | null {
 
 const REVISION_CHANGED_MESSAGE =
   "This run changed while you were confirming. Review the current actions before trying again.";
+
+const BULK_REVISION_CHANGED_MESSAGE =
+  "One or more selected runs changed while you were confirming. Review the current actions before trying again.";
+
+/**
+ * Looks up the freshest cached Run snapshot for `runId` across detail and list
+ * queries in TanStack Query so row-menu, bulk, inspector and header confirms
+ * all react when the run's revision shifts.
+ */
+function findLiveRunInCache(queryClient: QueryClient, runId: string): unknown {
+  let freshest: { updatedAt: number; row: unknown } | undefined;
+  const consider = (row: unknown, updatedAt: number) => {
+    if (
+      typeof row !== "object" ||
+      row === null ||
+      (row as { id?: unknown }).id !== runId ||
+      !("availableCommands" in row)
+    ) {
+      return;
+    }
+    if (!freshest || updatedAt >= freshest.updatedAt) {
+      freshest = { updatedAt, row };
+    }
+  };
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const data = query.state.data;
+    if (!data || typeof data !== "object") continue;
+    const updatedAt = query.state.dataUpdatedAt;
+    consider(data, updatedAt);
+    if ("item" in data) consider((data as { item?: unknown }).item, updatedAt);
+    if ("items" in data && Array.isArray((data as { items?: unknown }).items)) {
+      for (const item of (data as { items: unknown[] }).items) {
+        consider(item, updatedAt);
+      }
+    }
+  }
+  return freshest?.row;
+}
 
 /**
  * Shared mutation for `run.command`. Navigates to a returned successor Run
@@ -247,89 +292,193 @@ export function RunCommands({
   );
 }
 
+interface ArmedRunCommand {
+  row: EntityActionRow;
+  command: RunCommand;
+}
+
+interface PendingRunConfirmation {
+  items: readonly ArmedRunCommand[];
+  navigateSingle: boolean;
+}
+
 /**
  * Entity action handles for Run row, bulk, inspector and header quick verbs.
  * Reads `availableCommands` exclusively and sends `run.command` with each
- * command's revision. Single-record confirmable commands open a confirmation
- * overlay that closes with an explanation if the command revision changes.
+ * command's revision. Confirmable commands (single and bulk) open one
+ * confirmation overlay that closes with an explanation if any armed run's
+ * revision shifts in cached data.
  */
 export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   const queryClient = useQueryClient();
-  const mutation = useMutation(
-    runOperations.command.mutationOptions({
-      onSuccess: () => {
-        void invalidateOperationTags(queryClient, ripple.runOnly);
-      },
-    }),
-  );
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    runId: string;
-    command: RunCommand;
-    row: EntityActionRow;
-  } | null>(null);
-  const [liveRows, setLiveRows] = useState<readonly EntityActionRow[]>([]);
+  const mutation = useMutation(runOperations.command.mutationOptions());
+  const [pendingConfirm, setPendingConfirm] =
+    useState<PendingRunConfirmation | null>(null);
 
-  // If the record updates while the confirm overlay is open and the revision
-  // changes or the command disappears, close it with a short explanation.
-  if (pendingConfirm !== null) {
-    const liveRow = liveRows.find((row) => row.id === pendingConfirm.runId);
-    if (liveRow) {
-      const current = findAvailableCommand(liveRow, verb);
-      if (!current || current.revision !== pendingConfirm.command.revision) {
-        setPendingConfirm(null);
-        toast.info(REVISION_CHANGED_MESSAGE);
+  const subscribeCache = useCallback(
+    (onStoreChange: () => void) => {
+      if (pendingConfirm === null) return () => {};
+      return queryClient.getQueryCache().subscribe(onStoreChange);
+    },
+    [pendingConfirm, queryClient],
+  );
+
+  // Derive whether any armed run shifted in the query cache without setting
+  // state during render. Works for header, inspector, bulk bar and row menus.
+  const cacheStale = useSyncExternalStore(
+    subscribeCache,
+    () => {
+      if (pendingConfirm === null) return false;
+      for (const item of pendingConfirm.items) {
+        const liveRow = findLiveRunInCache(queryClient, item.row.id);
+        if (liveRow === undefined) continue;
+        const current = findAvailableCommand(liveRow, verb);
+        if (!current || current.revision !== item.command.revision) {
+          return true;
+        }
+      }
+      return false;
+    },
+    () => false,
+  );
+
+  useEffect(() => {
+    if (!cacheStale || pendingConfirm === null) return;
+    const bulk = pendingConfirm.items.length > 1;
+    setPendingConfirm(null);
+    toast.info(bulk ? BULK_REVISION_CHANGED_MESSAGE : REVISION_CHANGED_MESSAGE);
+  }, [cacheStale, pendingConfirm]);
+
+  const executeItems = async (
+    items: readonly ArmedRunCommand[],
+    navigateSingle: boolean,
+  ): Promise<{ success: boolean }> => {
+    if (items.length === 0) return { success: false };
+
+    if (items.length === 1) {
+      const { row, command } = items[0]!;
+      try {
+        const result = await mutation.mutateAsync({
+          runId: runShortcode.parse(row.id),
+          command: command.id,
+          revision: command.revision,
+        });
+        void invalidateOperationTags(queryClient, ripple.runOnly);
+        if (navigateSingle && result.successor) {
+          window.location.assign(runHref(result.successor.publicId));
+        }
+        return { success: true };
+      } catch (error) {
+        showErrorToast(error);
+        return { success: false };
       }
     }
-  }
 
-  const executeOne = async (row: EntityActionRow, navigate: boolean) => {
-    const command = findAvailableCommand(row, verb);
-    if (!command) return false;
-    const result = await mutation.mutateAsync({
-      runId: runShortcode.parse(row.id),
-      command: command.id,
-      revision: command.revision,
-    });
-    if (navigate && result.successor) {
-      window.location.assign(runHref(result.successor.publicId));
+    let succeeded = 0;
+    const failures: Array<{ label: string; reason: string }> = [];
+    const commandLabel = items[0]!.command.label;
+
+    for (const { row, command } of items) {
+      try {
+        await mutation.mutateAsync({
+          runId: runShortcode.parse(row.id),
+          command: command.id,
+          revision: command.revision,
+        });
+        succeeded += 1;
+      } catch (error) {
+        failures.push({
+          label: entityActionRowTitle(row, "run"),
+          reason: getAppErrorDetails(error).message,
+        });
+      }
     }
-    return true;
+
+    if (succeeded > 0) {
+      void invalidateOperationTags(queryClient, ripple.runOnly);
+    }
+
+    if (failures.length === 0) {
+      toast.success(`${commandLabel} ran on ${countLabel(succeeded, "run")}.`);
+      return { success: true };
+    }
+
+    const detail = failures
+      .slice(0, 3)
+      .map((entry) => `${entry.label}: ${entry.reason}`)
+      .join("; ");
+    const extra = failures.length > 3 ? ` (+${failures.length - 3} more)` : "";
+    if (succeeded > 0) {
+      toast.warning(
+        `${commandLabel}: ${succeeded} of ${items.length} succeeded, ${failures.length} failed — ${detail}${extra}`,
+      );
+    } else {
+      toast.error(
+        `Couldn't ${commandLabel.toLowerCase()} ${countLabel(failures.length, "run")} — ${detail}${extra}`,
+      );
+    }
+    return { success: false };
   };
+
+  const prepareRows = (rows: readonly EntityActionRow[]) => {
+    const armed: ArmedRunCommand[] = [];
+    const unavailable: Array<{ label: string; reason: string }> = [];
+    for (const row of rows) {
+      const command = findAvailableCommand(row, verb);
+      if (command) {
+        armed.push({ row, command });
+      } else {
+        unavailable.push({
+          label: entityActionRowTitle(row, "run"),
+          reason:
+            refusalReasonFor(row, verb) ??
+            "This action is not available for this run.",
+        });
+      }
+    }
+    return { armed, unavailable };
+  };
+
+  const primaryCommand = pendingConfirm?.items[0]?.command;
+  const confirmCount = pendingConfirm?.items.length ?? 0;
+  const isBulkConfirm = confirmCount > 1;
+  const uniqueDescriptions = pendingConfirm
+    ? [...new Set(pendingConfirm.items.map((item) => item.command.description))]
+    : [];
 
   return {
     run: async (rows) => {
       if (rows.length === 0) return { success: false };
-      if (rows.length === 1) {
-        const row = rows[0]!;
-        const command = findAvailableCommand(row, verb);
-        if (!command) return { success: false };
-        if (command.confirm) {
-          setPendingConfirm({ runId: row.id, command, row });
-          return { success: true };
+      const { armed, unavailable } = prepareRows(rows);
+      if (armed.length === 0) {
+        if (unavailable.length > 0) {
+          toast.error(
+            unavailable
+              .slice(0, 3)
+              .map((entry) => `${entry.label}: ${entry.reason}`)
+              .join("; "),
+          );
         }
-        return { success: await executeOne(row, true) };
+        return { success: false };
       }
-      let success = true;
-      for (const row of rows) {
-        success = (await executeOne(row, false)) && success;
+      if (armed.some((item) => item.command.confirm)) {
+        setPendingConfirm({
+          items: armed,
+          navigateSingle: rows.length === 1,
+        });
+        return { success: true };
       }
-      return { success };
+      return executeItems(armed, rows.length === 1);
     },
     availability: ({ rows }: EntityActionResolutionContext) => {
-      // Keep the latest row snapshots visible so revision checks stay current.
-      if (
-        pendingConfirm !== null &&
-        rows.length > 0 &&
-        rows !== liveRows &&
-        rows.some((row) => row.id === pendingConfirm.runId)
-      ) {
-        setLiveRows(rows);
-      }
       if (rows.length === 0) return { status: "available" };
       const refused = rows.find(
         (row) => findAvailableCommand(row, verb) === undefined,
       );
-      if (!refused) return { status: "available" };
+      if (!refused) {
+        const first = findAvailableCommand(rows[0]!, verb);
+        return { status: "available", tone: first?.tone };
+      }
       const reason = refusalReasonFor(refused, verb);
       return reason ? { status: "disabled", reason } : { status: "hidden" };
     },
@@ -341,50 +490,86 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
           onSelect={(event) => {
             event.stopPropagation();
             if (command.confirm) {
-              setPendingConfirm({ runId: row.id, command, row });
+              setPendingConfirm({
+                items: [{ row, command }],
+                navigateSingle: true,
+              });
             } else {
-              void executeOne(row, true).catch(showErrorToast);
+              void executeItems([{ row, command }], true);
             }
           }}
         />
       ) : null;
     },
-    dialog: pendingConfirm ? (
-      <Overlay
-        open
-        onOpenChange={(open) => {
-          if (!open && !mutation.isPending) setPendingConfirm(null);
-        }}
-        title={pendingConfirm.command.label}
-        description={pendingConfirm.command.description}
-        pending={mutation.isPending}
-        error={mutation.error?.message}
-        primary={{
-          label: `Confirm ${pendingConfirm.command.label.toLowerCase()}`,
-          pendingLabel: "Working…",
-          pending: mutation.isPending,
-          variant:
-            pendingConfirm.command.tone === "destructive"
-              ? "destructive"
-              : "default",
-          onClick: async () => {
-            const { runId, command } = pendingConfirm;
-            const result = await mutation.mutateAsync({
-              runId: runShortcode.parse(runId),
-              command: command.id,
-              revision: command.revision,
-            });
-            setPendingConfirm(null);
-            if (result.successor) {
-              window.location.assign(runHref(result.successor.publicId));
-            }
-          },
-        }}
-      >
-        <p className="text-sm text-muted-foreground">
-          {pendingConfirm.command.description}
-        </p>
-      </Overlay>
-    ) : null,
+    dialog:
+      pendingConfirm && primaryCommand ? (
+        <Overlay
+          open
+          onOpenChange={(open) => {
+            if (!open && !mutation.isPending) setPendingConfirm(null);
+          }}
+          title={
+            isBulkConfirm
+              ? `${primaryCommand.label} ${countLabel(confirmCount, "run")}`
+              : `Confirm ${primaryCommand.label}`
+          }
+          size="sm"
+          footer={
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={mutation.isPending}
+                onClick={() => setPendingConfirm(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant={
+                  primaryCommand.tone === "destructive"
+                    ? "destructive"
+                    : "default"
+                }
+                disabled={mutation.isPending}
+                onClick={() => {
+                  const target = pendingConfirm;
+                  setPendingConfirm(null);
+                  void executeItems(target.items, target.navigateSingle);
+                }}
+              >
+                {mutation.isPending
+                  ? "Working…"
+                  : isBulkConfirm
+                    ? `${primaryCommand.label} ${countLabel(confirmCount, "run")}`
+                    : primaryCommand.label}
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-2 text-sm text-foreground">
+            {uniqueDescriptions.map((description) => (
+              <p key={description}>{description}</p>
+            ))}
+            {isBulkConfirm ? (
+              <ul className="space-y-1 border-t border-border pt-2 text-xs text-muted-foreground">
+                {pendingConfirm.items.slice(0, 5).map(({ row, command }) => (
+                  <li key={row.id} className="flex justify-between gap-2">
+                    <span className="truncate font-medium text-foreground">
+                      {entityActionRowTitle(row, "run")}
+                    </span>
+                    {uniqueDescriptions.length > 1 ? (
+                      <span className="shrink-0">{command.description}</span>
+                    ) : null}
+                  </li>
+                ))}
+                {pendingConfirm.items.length > 5 ? (
+                  <li>+{pendingConfirm.items.length - 5} more runs</li>
+                ) : null}
+              </ul>
+            ) : null}
+          </div>
+        </Overlay>
+      ) : null,
   };
 }

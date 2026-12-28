@@ -22,6 +22,11 @@ export const runPresentation = defineEntityPresentation({
     recentDays: 7,
   },
   progress: { field: "progressMeter", note: "outcomeLine" },
+  // "Started by" draws the member pill when present or actorName otherwise,
+  // so ledgerPartyId and the ledger-party relation are owned by About too.
+  sameOutput: [
+    ["field:actorName", "field:ledgerPartyId", "relation:ledger-party"],
+  ],
   sections: [
     {
       kind: "figures",
@@ -53,11 +58,20 @@ export const runPresentation = defineEntityPresentation({
         "report:run.import-prepared-orders",
         "report:run.import-targets",
         "relation:source-images",
+        "relation:purchases",
         "field:openItems",
         "field:failureCode",
         "field:dispatchError",
       ],
       reads: ["view:run-detail", "view:agent-stream"],
+    },
+    {
+      // Compact child runs list (name, state, progress) instead of a wide table.
+      kind: "custom",
+      id: "children",
+      title: "Child runs",
+      weight: "content",
+      draws: ["relation:children"],
     },
     {
       // What a repair read before it changed anything.
@@ -83,11 +97,11 @@ export const runPresentation = defineEntityPresentation({
       title: "About this run",
       fields: [
         "actorName",
-        "ledgerPartyId",
         "startedAt",
         "endedAt",
         "trigger",
         "vendorId",
+        "purchaseId",
         "notes",
       ],
     },
@@ -124,6 +138,7 @@ export const runPresentation = defineEntityPresentation({
         "report:run.diagnostics",
         "report:run.ai-usage",
         "report:run.import-debug-log",
+        "relation:image-jobs",
         "field:activityAt",
         "field:status",
         "field:chargedUnpricedCount",
@@ -150,10 +165,6 @@ export const runPresentation = defineEntityPresentation({
       { relation: "purchases", dateField: "date" },
       { relation: "emails", dateField: "receivedAt" },
     ],
-    omitRelations: {
-      purchases:
-        "The Changes slot's audit log lists every record the run wrote, purchases included; Purchase stores no run reference to filter by.",
-    },
     hero: {
       breadcrumb: "vendorAccountId",
       // Run command verbs; the read's `availableCommands` says which apply.
