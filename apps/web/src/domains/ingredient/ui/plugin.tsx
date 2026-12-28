@@ -35,7 +35,8 @@ export const plugin = defineEntityWebPlugin("ingredient")({
     ),
     "recipe-usages": implemented({
       component: lazy(() => named(slots(), "IngredientRecipeUsages")),
-      // A recipe that makes a stand-in for this ingredient.
+      // A recipe that makes this ingredient, not one that uses it.
+      createLabel: "Add homemade version",
       create: ({ id }) => ({
         entity: "recipe",
         operation: "create",

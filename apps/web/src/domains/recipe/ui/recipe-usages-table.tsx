@@ -1,4 +1,5 @@
 import type { RecipeUsage } from "@cubby/schemas/recipe";
+import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -26,6 +27,9 @@ export type UsageRow = RecipeUsage & {
   // against what's persisted. Non-null fields are stale and would change on re-parse.
   drift: ParseDrift;
 };
+
+const WITH_LINES = "@xl:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)]";
+const WITHOUT_LINES = "@xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]";
 
 /** One entry per source line, including repeated uses in different sections. */
 export function RecipeUsagesTable({
@@ -112,6 +116,8 @@ export function RecipeUsagesTable({
   );
   const displayImages = useEntityDisplayImages(imageRefs);
 
+  const hasLines = rows.some((row) => row.rawLine);
+
   if (rows.length === 0)
     return <EmptyState size="inline">Not used in any recipes yet.</EmptyState>;
 
@@ -131,11 +137,14 @@ export function RecipeUsagesTable({
       )}
       <div
         aria-hidden="true"
-        className="hidden grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)] gap-4 pb-1 text-xs text-muted-foreground @xl:grid"
+        className={cn(
+          "hidden gap-4 pb-1 text-xs text-muted-foreground @xl:grid",
+          hasLines ? WITH_LINES : WITHOUT_LINES,
+        )}
       >
         <span>Recipe</span>
         <span>Saved amount</span>
-        <span>Original line</span>
+        {hasLines ? <span>Original line</span> : null}
       </div>
       <ul className="divide-y divide-border border-t border-border">
         {visible.map((row) => {
@@ -145,7 +154,12 @@ export function RecipeUsagesTable({
               key={row.id}
               className="space-y-2 py-2 [overflow-wrap:anywhere]"
             >
-              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,35%)] items-start gap-x-4 gap-y-1 @xl:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)]">
+              <div
+                className={cn(
+                  "grid grid-cols-[minmax(0,1fr)_minmax(0,35%)] items-start gap-x-4 gap-y-1",
+                  hasLines ? WITH_LINES : WITHOUT_LINES,
+                )}
+              >
                 <div className="min-w-0">
                   <EntityRefLink
                     displayImage={
@@ -181,16 +195,12 @@ export function RecipeUsagesTable({
                     </div>
                   )}
                 </div>
-                <div className="col-span-full text-xs text-muted-foreground @xl:col-auto">
-                  {row.rawLine ? (
-                    <>
-                      <span className="@xl:sr-only">Original line: </span>
-                      {row.rawLine}
-                    </>
-                  ) : (
-                    "No original line"
-                  )}
-                </div>
+                {row.rawLine ? (
+                  <div className="col-span-full text-xs text-muted-foreground @xl:col-auto">
+                    <span className="@xl:sr-only">Original line: </span>
+                    {row.rawLine}
+                  </div>
+                ) : null}
               </div>
               {hasDrift(row.drift) && (
                 <ParseSuggestion
