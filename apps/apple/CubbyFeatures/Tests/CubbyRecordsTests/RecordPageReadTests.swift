@@ -312,6 +312,10 @@ struct RecordPageReadTests {
         await batch.refresh()
         #expect(batch.loadError == nil)
         #expect(load(store, "report:vendor.frequent-products", vendor) == .ready())
+        // `vendor.mail-search` is closed evidence and loads in its own separate batch.
+        #expect(load(store, "report:vendor.mail-search", vendor) == .pending)
+        let aside = try #require(store.closedEvidenceBatch)
+        await aside.loadOnce()
         #expect(load(store, "report:vendor.mail-search", vendor) == .ready())
 
         down.isOn = true
@@ -971,7 +975,7 @@ struct RecordPageReadTests {
         #expect(openedEmptyLoad == .ready())
     }
 
-    @Test("Closed evidence loads in its own batch without blocking figures, hides when empty, and exposes digest")
+    @Test("Closed evidence loads separately without blocking figures, hides empty, shows digest")
     func closedEvidenceLoadsSeparatelyHidesEmptyAndShowsDigest() async throws {
         defer { PageStub.handler.withLock { $0 = nil } }
         let asideGate = Gate()
