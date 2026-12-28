@@ -3486,6 +3486,34 @@ it("keeps the last row of a 232-item virtual table in view after closing detail"
   );
 });
 
+it("shows the same rows after detail opens just after a scroll", async () => {
+  presentReview(
+    Array.from({ length: 232 }, (_, index) =>
+      shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
+    ),
+  );
+  await page.viewport(1440, 900);
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+  await choosePhotoLayout("Cards", "List");
+  const pane = await screen.findByRole("region", {
+    name: "Photo review table",
+  });
+  const top = 100 * 112;
+  pane.scrollTop = top;
+  const name = { name: "Fixture shirt 103" };
+  const row = await within(pane).findByRole("button", name);
+  // The table reads its offset again 150 ms after a scroll, by then hidden.
+  pane.dispatchEvent(new Event("scroll"));
+  row.click();
+  await waitFor(() => expect(pane.clientHeight).toBe(0));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "All items" }),
+  );
+  await waitFor(() => expect(pane.scrollTop).toBe(top));
+  expect(await within(pane).findByRole("button", name)).toBeVisible();
+});
+
 it("keeps 232 proposals in one table and resumes only the interrupted approval slice", async () => {
   let proposals = Array.from({ length: 232 }, (_, index) =>
     shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
