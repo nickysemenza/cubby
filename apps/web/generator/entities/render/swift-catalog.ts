@@ -570,6 +570,14 @@ const detailSectionJSON = (entity: string, section: DetailSection) => {
   };
 };
 
+type EntityChecks = NonNullable<CompiledEntity["dataQuality"]>["checks"];
+
+/** The field a quality check asks about, so its own row can say it is missing. */
+const checkedField = (checks: EntityChecks, id: string) => {
+  const placement = checks.find((check) => check.id === id)?.placement;
+  return placement && "field" in placement ? placement.field : null;
+};
+
 const figureKind = (
   output: OutputKey,
 ): ManifestWire<"DetailSummarySlot.Kind"> => {
@@ -596,6 +604,7 @@ const figureKind = (
 const recordPageJSON = (
   entity: string,
   page: ResolvedRecordPage,
+  checks: EntityChecks,
 ): ManifestWire<"RecordPageSpec"> => {
   const bodyJSON = (
     section: ResolvedSection,
@@ -662,7 +671,9 @@ const recordPageJSON = (
     })),
     quality: Object.fromEntries(
       Object.entries(page.quality).flatMap(([check, place]) =>
-        place.native === null ? [] : [[check, place.native] as const],
+        place.native === null
+          ? []
+          : [[check, { section: place.native, field: checkedField(checks, check) }]],
       ),
     ),
   };
@@ -797,6 +808,7 @@ const presentationJSON = (
   filterDescriptors: CompiledEntity["filterDescriptors"],
   connections: ConnectionCatalog,
   mergeFlow: CompiledEntity["mergeFlow"],
+  checks: EntityChecks,
 ) => {
   const { detail, list, edit, page } = presentation;
   if (page === null) throw new Error(`${entity} has no resolved page.`);
@@ -875,7 +887,7 @@ const presentationJSON = (
       relation: entry.relation,
       dateField: entry.dateField,
     })),
-    page: recordPageJSON(entity, page),
+    page: recordPageJSON(entity, page, checks),
     detailSections: detail.sections
       .filter((section) => onDetailSurface(section, "native"))
       .map((section) => detailSectionJSON(entity, section)),
@@ -1136,6 +1148,7 @@ const entityJSON = (
       entity.filterDescriptors,
       connections,
       entity.mergeFlow,
+      entity.dataQuality?.checks ?? [],
     ),
   };
 };
@@ -1394,6 +1407,60 @@ export const renderEntityManifest = (
       "apps/apple/CubbyKit/Sources/CubbyKit/Generated/entity-manifest.json",
     source: `${JSON.stringify(entries)}\n`,
   };
+};
+
+const renderRecordSectionKeys = (
+  entities: readonly CompiledEntity[],
+  anchors: ReadonlyMap<string, ReadonlySet<string>>,
+): string => {
+  const namespaces = entities.map((entity) => {
+    const entityCase = swiftCaseName(entity.key);
+    const typeName = capitalize(swiftIdentifier(entity.key));
+    const seen = new Set<string>();
+    const ids = sectionsOn(recordPageOf(entity), "page")
+      .map(({ id }) => id)
+      .filter((id) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    const members = ids.map(
+      (id) =>
+        `        public static let ${swiftCaseName(id)} = RecordSectionKey(.${entityCase.replaceAll("`", "")}, ${swiftString(id)})`,
+    );
+    return [`    public enum ${typeName} {`, ...members, "    }"].join("\n");
+  });
+  const validEntries = entities.map((entity) => {
+    const entityCase = swiftCaseName(entity.key).replaceAll("`", "");
+    const allowed = [...(anchors.get(entity.key) ?? [])].sort();
+    return `        .${entityCase}: [${allowed.map(swiftString).join(", ")}],`;
+  });
+  return [
+    "/// A section anchor on an entity's web record page, generated from the resolved pages.",
+    "public struct RecordSectionKey: Hashable, Sendable {",
+    "    public let entity: EntityKey",
+    "    public let rawValue: String",
+    "",
+    "    fileprivate init(_ entity: EntityKey, _ rawValue: String) {",
+    "        self.entity = entity",
+    "        self.rawValue = rawValue",
+    "    }",
+    "",
+    "    /// Validates a section anchor from generated metadata against the entity's web page.",
+    "    public init?(entity: EntityKey, rawValue: String) {",
+    "        guard Self.valid[entity]?.contains(rawValue) == true else { return nil }",
+    "        self.entity = entity",
+    "        self.rawValue = rawValue",
+    "    }",
+    "",
+    "    private static let valid: [EntityKey: Set<String>] = [",
+    ...validEntries,
+    "    ]",
+    "",
+    ...namespaces,
+    "}",
+    "",
+  ].join("\n");
 };
 
 /**
@@ -1722,6 +1789,15 @@ export const renderSwiftEntityCatalog = (
         generatedHeader +
         "// swift-format-ignore-file\n\n" +
         vocabularyEnums.map(renderVocabularyEnum).join("\n"),
+    },
+    {
+      // Apart from the vocabulary, which targets without `EntityKey` compile.
+      relativePath:
+        "apps/apple/CubbyKit/Sources/CubbyKit/Generated/RecordSectionKey.swift",
+      source:
+        generatedHeader +
+        "// swift-format-ignore-file\n\n" +
+        renderRecordSectionKeys(entities, anchors),
     },
     {
       relativePath:
