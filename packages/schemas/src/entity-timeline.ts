@@ -10,11 +10,7 @@ import { sortDirection } from "./pagination";
  * timeline with `ids: [record.id]`), `from`/`to` bound the window, and the
  * input's `pagination` (beside the window) selects one page of records.
  */
-const entityTimelineOrder = sortDirection;
-z.globalRegistry.add(entityTimelineOrder, {
-  ...z.globalRegistry.get(entityTimelineOrder),
-  id: "EntityTimelineOrder",
-});
+const entityTimelineOrder = sortDirection.meta({ id: "EntityTimelineOrder" });
 export type EntityTimelineOrder = z.infer<typeof entityTimelineOrder>;
 
 export const entityTimelineWindowFor = <Id extends z.ZodType<string>>(id: Id) =>
