@@ -89,10 +89,15 @@ export const RecipeNutrition: DetailSlotComponent<"recipe"> = ({
       {/* On a phone this sits above the ingredients, so the label opens on tap. */}
       {isMobile ? (
         <Disclosure
-          summary={[
-            formatEstimate(estimates.kcal, "kcal", "kcal"),
-            `${formatEstimate(estimates.protein, "macro", "g")} protein`,
-          ].join(" · ")}
+          summary={
+            estimates.kcal.status === "unavailable" &&
+            estimates.protein.status === "unavailable"
+              ? "Calories and protein not known"
+              : [
+                  formatEstimate(estimates.kcal, "kcal", "kcal"),
+                  `${formatEstimate(estimates.protein, "macro", "g")} protein`,
+                ].join(" · ")
+          }
           keepFolded
         >
           {label}
