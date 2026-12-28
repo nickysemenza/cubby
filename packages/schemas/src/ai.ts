@@ -617,13 +617,12 @@ export const fieldSuggestionsInput = z.object({
 });
 export type FieldSuggestionsInput = z.infer<typeof fieldSuggestionsInput>;
 
-/** Stored Suggestion statuses (`resolved`: answered automatically without applying). */
+/** Stored Suggestion statuses. */
 export const suggestionStatus = z.enum([
   "pending",
   "applied",
   "rejected",
   "superseded",
-  "resolved",
 ]);
 
 /**

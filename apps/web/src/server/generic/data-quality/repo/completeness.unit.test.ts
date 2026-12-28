@@ -300,7 +300,7 @@ describe("record completeness", () => {
       exceptions: [
         {
           check: "product_brand",
-          reason: "research_no_public_source",
+          reason: "research_unresolvable",
           note: "No catalog match",
         },
         {
@@ -333,11 +333,7 @@ describe("record completeness", () => {
     ).toBe("Confirmed absent");
   });
   it("keeps evidence waits, accepted exemptions and stale absence distinct", () => {
-    const exceptions = [
-      "not_applicable",
-      "not_issued",
-      "history_expired",
-    ] as const;
+    const exceptions = ["not_applicable", "not_issued", "unavailable"] as const;
     const checks = [
       "settlement_reference",
       "order_id",

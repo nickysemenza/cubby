@@ -1023,7 +1023,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       {
         entityId: pur.output.id,
         check: "purchase_itemization",
-        reason: "history_expired",
+        reason: "unavailable",
         note: "Synthetic vendor order history expired.",
       },
       ctx.actor,

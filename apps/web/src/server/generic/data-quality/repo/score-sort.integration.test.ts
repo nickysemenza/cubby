@@ -493,7 +493,7 @@ describe("data quality: numeric score sort and score bands", () => {
       {
         entityId: pur.output.id,
         check: "purchase_itemization",
-        reason: "history_expired",
+        reason: "unavailable",
         note: "Synthetic order history expired.",
       },
       ctx.actor,

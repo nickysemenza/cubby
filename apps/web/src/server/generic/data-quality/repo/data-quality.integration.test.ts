@@ -168,7 +168,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
       {
         entityId: local.output.id,
         check: "vendor_logo",
-        reason: "research_no_public_source",
+        reason: "research_unresolvable",
         checkedAt: new Date(clock!.time).toISOString(),
         note: "No public logo for the synthetic seller.",
       },
@@ -688,7 +688,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
       {
         entityId: row.id,
         check: "product_external_id",
-        reason: "research_no_public_source",
+        reason: "research_unresolvable",
         checkedAt: new Date(clock!.time).toISOString(),
         note: "No identifier on the synthetic item.",
       },

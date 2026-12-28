@@ -321,7 +321,7 @@ describe("household Work discovery", () => {
       {
         entityId: order.shortcode,
         check: "purchase_itemization",
-        reason: "history_expired",
+        reason: "unavailable",
         note: "The synthetic archive expired.",
       },
       ctx.actor,
@@ -358,7 +358,7 @@ describe("household Work discovery", () => {
       {
         entityId: order.shortcode,
         check: "settlement_reference",
-        reason: "insufficient_detail",
+        reason: "unavailable",
         note: "Synthetic pending charge",
       },
       ctx.actor,
@@ -437,7 +437,7 @@ describe("household Work discovery", () => {
       expect.objectContaining({
         check: "purchase_itemization",
         state: "waiting",
-        reason: "history_expired",
+        reason: "unavailable",
         recordedAt: expect.any(String),
       }),
     );

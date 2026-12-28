@@ -1,0 +1,67 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "41ee57f8-8e27-47a5-a956-d47f2503d15b",
+  "prevIds": [
+    "555901fd-76a4-4ab2-b395-9249ad91feeb"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "DataException"
+      ],
+      "writes": [
+        "s|ck|public.DataException.DataException_reason_check",
+        "n|ck|public.DataException.DataException_reason_check",
+        "e|ck|public.DataException.DataException_reason_check",
+        "n|con|public.DataException.DataException_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.DataException",
+        "n|sch|public",
+        "n|col|public.DataException.reason"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Product"
+      ],
+      "writes": [
+        "s|ck|public.Product.Product_packageForm_check"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.Product.packageForm",
+        "e|col|public.Product.packageForm"
+      ],
+      "sqlHash": "2098177fcb5ee132"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DataException",
+        "name": "DataException_reason_check",
+        "value": "\"reason\" IN ('unavailable', 'not_issued', 'not_applicable', 'confirmed', 'research_unresolvable', 'research_duplicate_pending', 'research_duplicate_distinct')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Product\",\"Product_packageForm_check\"]",
+      "set": {
+        "value": "\"packageForm\" IS NULL OR \"packageForm\" IN ('can', 'bottle', 'jar', 'bag', 'box', 'carton', 'pouch', 'tub', 'tube', 'pack', 'roll', 'container')"
+      }
+    }
+  ]
+}

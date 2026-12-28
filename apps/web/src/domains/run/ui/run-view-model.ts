@@ -416,5 +416,4 @@ export const DECISION_STATUS_LABEL = {
   applied: "Done",
   rejected: "Ended",
   superseded: "Ended",
-  resolved: "Done",
 } as const satisfies Record<RunDecisionStatus, string>;

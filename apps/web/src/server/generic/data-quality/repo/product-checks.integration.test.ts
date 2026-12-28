@@ -267,7 +267,7 @@ describe("stored Product quality", () => {
     const outcome = {
       entityId: item.id,
       check: "product_category",
-      reason: "research_not_identifiable",
+      reason: "research_unresolvable",
       note: "The synthetic packaging gives no item identity.",
     } as const;
     await expect(setDataException(ctx.db, outcome, ctx.actor)).rejects.toThrow(
