@@ -20,7 +20,7 @@ const GLOBALS = "eslint/no-restricted-globals";
 
 const importBans: Record<string, (options: Options) => boolean> = {
   deepRelative: (o) =>
-    !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){3,}"),
+    !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){2,}\\.\\.(?:/|$)"),
   icon: (o) =>
     !!o.patterns?.some(
       (p) => p.regex === "^@(?:phosphor-icons|iconify(?:-json)?)/",

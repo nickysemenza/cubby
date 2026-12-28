@@ -27,7 +27,7 @@ type PropertyBan = Extract<
 const DEEP_RELATIVE_IMPORTS: ImportBans = {
   patterns: [
     {
-      regex: "^(?:\\.\\./){3,}",
+      regex: "^(?:\\.\\./){2,}\\.\\.(?:/|$)",
       message:
         "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
     },

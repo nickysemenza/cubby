@@ -175,13 +175,13 @@ that becomes a durable **distinct** Decision on approval (even across regrouping
 or later Product merges), so duplicate convergence keeps them separate. Grouping
 photos and the stock decision still wait for member approval.
 
-Choose a stock decision: **Evidence only** attaches photos without changing
-Inventory (including already-counted or past items). **Receive newly counted
-stock** requires a real location, positive whole-number quantity and owner;
-create a count or explicitly choose a compatible existing entry to add to.
-Applying a group creates no Purchase or Expense. **Create a fresh count here**
-replaces an existing-entry choice, including a rejected selection, while
-keeping the chosen location, quantity and owner.
+Choose a stock decision: attach photos as evidence only (no Inventory change,
+including already-counted or past items) or receive stock into Inventory, which
+requires a real location, positive whole-number quantity and owner; create a
+count or explicitly choose a compatible existing entry to add to. Applying a
+group creates no Purchase or Expense. **Create a fresh count here** replaces an
+existing-entry choice, including a rejected selection, while keeping the chosen
+location, quantity and owner.
 
 Select resolved groups to apply a batch. Applying waits for saved edits and
 checks each saved revision. Failed groups remain selected for retry, and applied

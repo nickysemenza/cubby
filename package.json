@@ -61,6 +61,7 @@
     "@types/node": "catalog:",
     "@types/proper-lockfile": "^4.1.4",
     "agent-device": "0.22.4",
+    "cf": "catalog:",
     "drizzle-orm": "catalog:",
     "knip": "^6.41.0",
     "oxc-parser": "0.162.0",

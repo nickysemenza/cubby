@@ -16,7 +16,8 @@
       ],
       "ignoreDependencies": [
         // Filtered Apple builds run apps/web/generator without apps/web/node_modules;
-        // dynamically loaded apps/web/src/server/db/drizzle-schema.ts resolves drizzle-orm from root.
+        // dynamically loaded cloudflare.config.ts and drizzle-schema.ts resolve these from root.
+        "cf",
         "drizzle-orm",
       ],
     },

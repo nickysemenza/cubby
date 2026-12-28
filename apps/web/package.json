@@ -187,7 +187,7 @@
     "@vitest/ui": "catalog:",
     "ai": "7.1.1",
     "better-sqlite3": "^13.0.3",
-    "cf": "1.1.0",
+    "cf": "catalog:",
     "csv-parse": "^7.0.3",
     "cubby": "workspace:*",
     "drizzle-kit": "1.0.0-rc.6",

@@ -114,6 +114,7 @@ catalog:
   "@playwright/test": 1.66.0
   "@types/node": ^26.6.5
   "@types/pluralize": ^0.0.33
+  cf: 1.1.0
   drizzle-orm: 1.0.0-rc.6
   es-toolkit: ^1.52.0
   esbuild: ^0.28.2
