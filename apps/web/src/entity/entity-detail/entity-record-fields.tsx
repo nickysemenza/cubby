@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
@@ -434,38 +435,38 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   const foldEmpty = empty.length >= EMPTY_FOLD_MIN && recorded.length > 0;
   const shown = foldEmpty ? recorded : [...recorded, ...empty];
 
+  // One tree for every state, so a value that turns inherited or empty as it
+  // saves keeps the editor or review open inside it.
   const marked = { ...overrides };
-  // An absent value stays quiet, whichever renderer spells it.
-  for (const field of model) {
-    if (!shown.includes(field.key) || fieldRecorded(entity, record, field))
-      continue;
-    const drawn = overrides[field.key];
-    marked[field.key] = (row, client) => {
-      const fact = drawn?.(row, client) ?? {
-        value: renderDetailFieldValue(queryClient, entity, record, field),
-      };
-      return {
-        ...fact,
-        value: (
-          <span className="contents text-muted-foreground">{fact.value}</span>
-        ),
-      };
-    };
-  }
-  for (const [key, reason] of unconfirmed) {
+  for (const key of shown) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;
     const drawn = overrides[key];
+    // An absent value stays quiet, whichever renderer spells it.
+    const absent = !fieldRecorded(entity, record, field);
+    const reason = unconfirmed.get(key);
+    if (!drawn && !absent && !reason) continue;
     marked[key] = (row, client) => {
       const fact = drawn?.(row, client) ?? {
         value: renderDetailFieldValue(queryClient, entity, record, field),
       };
+      // Nothing drawn: the row says "Not recorded" itself.
+      if (fact.value == null) return fact;
       return {
         ...fact,
         value: (
-          <span data-unconfirmed-value title={reason}>
+          <span
+            data-unconfirmed-value={reason ? "" : undefined}
+            title={reason}
+            className={cn(
+              !reason && "contents",
+              absent && "text-muted-foreground",
+            )}
+          >
             {fact.value}
-            <span className="sr-only">, unconfirmed: {reason}</span>
+            {reason ? (
+              <span className="sr-only">, unconfirmed: {reason}</span>
+            ) : null}
           </span>
         ),
       };
