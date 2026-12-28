@@ -1,18 +1,9 @@
-import { useRef, useState } from "react";
-
+import { ChangeSpending } from "~/domains/finance/ui/change-spending";
 import { ProductCategoryClassification } from "~/domains/finance/ui/spending-classification-review";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import {
-  InspectorDraftProvider,
-  useInspectorDraft,
-  useInspectorDrafts,
-} from "~/entity/fields/explanation/inspector-draft";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
-import { Button } from "~/ui/primitives/button";
-import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
-import { Overlay } from "~/ui/surfaces/overlay";
 
 type CategorySlot = DetailSlotComponent<"productCategory">;
 
@@ -54,58 +45,8 @@ export const CategorySpending: CategorySlot = ({ record }) => {
   );
 };
 
-/**
- * Opens the reviewed change: preview, then apply. Closing with an unapplied
- * draft asks first; the last applied change can still be undone on reopening.
- */
-export const ChangeCategorySpending: CategorySlot = ({ record }) => {
-  const [open, setOpen] = useState(false);
-  const [leaving, setLeaving] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const drafts = useInspectorDrafts();
-  // An inspector behind the dialog stays on this record too.
-  useInspectorDraft(drafts.open);
-  return (
-    <>
-      <Button
-        ref={trigger}
-        type="button"
-        variant="ghost"
-        size="xs"
-        aria-haspopup="dialog"
-        aria-label="Change spending"
-        className="text-xs text-link"
-        onClick={() => setOpen(true)}
-      >
-        Change…
-      </Button>
-      <Overlay
-        size="lg"
-        title="Change spending"
-        finalFocus={trigger}
-        open={open}
-        onOpenChange={(next) => {
-          if (!next && drafts.open) setLeaving(true);
-          else setOpen(next);
-        }}
-      >
-        <InspectorDraftProvider value={drafts.setDraft}>
-          <ProductCategoryClassification record={record} />
-        </InspectorDraftProvider>
-        <ConfirmDialog
-          open={leaving}
-          onOpenChange={setLeaving}
-          title="Discard unsaved edits?"
-          description="Your changes will be lost."
-          action="Discard edits"
-          cancel="Keep editing"
-          irreversible
-          onConfirm={() => {
-            setLeaving(false);
-            setOpen(false);
-          }}
-        />
-      </Overlay>
-    </>
-  );
-};
+export const ChangeCategorySpending: CategorySlot = ({ record }) => (
+  <ChangeSpending>
+    <ProductCategoryClassification record={record} />
+  </ChangeSpending>
+);
