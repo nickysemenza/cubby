@@ -353,9 +353,10 @@ export function ProjectScheduleDetail({
     setCollapsed((current) => toggleInSet(current, id));
   }, []);
 
-  if (query.error) {
-    return <ScheduleError error={query.error} retry={query.refetch} />;
-  }
+  const failure = query.error ? (
+    <ScheduleError error={query.error} retry={query.refetch} />
+  ) : null;
+  if (failure && !query.loaded) return failure;
   if (query.isPending) {
     return (
       <output className="block p-4 text-sm text-muted-foreground">
@@ -364,13 +365,16 @@ export function ProjectScheduleDetail({
     );
   }
   return (
-    <ProjectScheduleSurface
-      allRows={allRows}
-      rows={rows}
-      onToggle={toggle}
-      ariaLabel={`${name} schedule`}
-      seededImages={NO_SEEDED_IMAGES}
-      emptyMessage={`${name} has no tasks or sub-projects to schedule yet.`}
-    />
+    <>
+      {failure}
+      <ProjectScheduleSurface
+        allRows={allRows}
+        rows={rows}
+        onToggle={toggle}
+        ariaLabel={`${name} schedule`}
+        seededImages={NO_SEEDED_IMAGES}
+        emptyMessage={`${name} has no tasks or sub-projects to schedule yet.`}
+      />
+    </>
   );
 }

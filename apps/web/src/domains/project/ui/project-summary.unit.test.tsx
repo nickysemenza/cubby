@@ -142,9 +142,11 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
       wrapper: harness.wrapper,
     });
 
+    // Two reads failed, so each says what it left out and retries itself.
     expect(
-      await screen.findByText("Couldn't load project budget and schedule."),
+      await screen.findByText("Couldn't load project budget."),
     ).toBeVisible();
+    expect(screen.getByText("Couldn't load project schedule.")).toBeVisible();
     expect(
       await screen.findByText("Couldn't load vendor spend."),
     ).toBeVisible();
@@ -154,5 +156,45 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
     expect(
       screen.getAllByRole("button", { name: "Retry" }).length,
     ).toBeGreaterThanOrEqual(3);
+  });
+
+  it("keeps a loaded budget when only the schedule fails", async () => {
+    const reads: string[] = [];
+    restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation !== "entityReport.get") return fail("Not under test");
+      const { slot } = input as { slot: string };
+      reads.push(slot);
+      if (slot === "project.schedule") return fail("Schedule query failed");
+      return {
+        ok: true,
+        data: { blocks: [{ kind: "note", text: "Synthetic budget note" }] },
+      } as never;
+    });
+    render(
+      <ProjectAnalyticsSlot
+        record={mock(projectDetail, {
+          seed: 1,
+          overrides: { id: PROJECT_ID, name: "Synthetic shed" },
+        })}
+        place={sectionPlace()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const failure = await screen.findByText("Couldn't load project schedule.");
+    expect(screen.getByText("Synthetic budget note")).toBeVisible();
+    expect(screen.queryByText("Couldn't load project budget.")).toBeNull();
+
+    const before = reads.length;
+    const retry = screen
+      .getAllByRole("button", { name: "Retry" })
+      .find(
+        (button) =>
+          failure.compareDocumentPosition(button) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    fireEvent.click(retry!);
+    await waitFor(() =>
+      expect(reads.slice(before)).toEqual(["project.schedule"]),
+    );
   });
 });
