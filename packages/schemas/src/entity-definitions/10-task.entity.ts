@@ -168,7 +168,6 @@ const { definition, readSchemas } = defineEntityModel({
         id: "totals",
         title: "Totals",
         figures: [
-          { title: "Due", show: "field:due" },
           { title: "Subtasks", show: "relation:subtasks", jump: "subtasks" },
         ],
       },
@@ -197,6 +196,7 @@ const { definition, readSchemas } = defineEntityModel({
           "subjectProductId",
           "parentTaskId",
           "trade",
+          "due",
           "completedOn",
         ],
       },

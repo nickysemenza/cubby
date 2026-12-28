@@ -203,7 +203,6 @@ const { definition, readSchemas } = defineEntityModel({
         figures: [
           { title: "Installs", show: "field:installCount", jump: "installs" },
           { title: "Active installs", show: "field:activeInstallCount" },
-          { title: "Last seen", show: "field:lastSeenAt" },
         ],
       },
       {
@@ -229,6 +228,7 @@ const { definition, readSchemas } = defineEntityModel({
           "platform",
           "ledgerPartyId",
           "productId",
+          "lastSeenAt",
           "updateRequired",
           "inactive",
         ],

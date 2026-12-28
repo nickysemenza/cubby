@@ -478,18 +478,37 @@ function StackedBar({
           return parts;
         })}
       </div>
-      {marker != null && marker > 0 && (
-        <span
-          aria-hidden
-          className="absolute top-0 bottom-0 flex flex-col items-center"
-          style={{ left: `${Math.min(100, share(marker))}%` }}
-        >
-          <span className="-translate-x-1/2 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
-            Estimate {money(marker)}
-          </span>
-          <span className="w-px flex-1 bg-foreground" />
-        </span>
-      )}
+      {marker != null &&
+        marker > 0 &&
+        (() => {
+          const pos = Math.min(100, share(marker));
+          return (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-0 bottom-0 w-0"
+              style={{ left: `${pos}%` }}
+            >
+              <span
+                className={cn(
+                  "absolute top-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums",
+                  pos > 85
+                    ? "right-0"
+                    : pos < 15
+                      ? "left-0"
+                      : "left-0 -translate-x-1/2",
+                )}
+              >
+                Estimate {money(marker)}
+              </span>
+              <span
+                className={cn(
+                  "absolute top-4 bottom-0 w-px bg-foreground",
+                  pos >= 100 ? "-translate-x-full" : "-translate-x-1/2",
+                )}
+              />
+            </span>
+          );
+        })()}
     </div>
   );
 }

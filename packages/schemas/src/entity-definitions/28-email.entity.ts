@@ -338,15 +338,18 @@ const { definition, readSchemas } = defineEntityModel({
       title: "No Emails yet",
       description: "Mail discovery records metadata for every scanned message.",
     },
-    sameOutput: [["field:ledgerPartyId", "field:ledgerPartyName"]],
+    sameOutput: [
+      ["field:ledgerPartyId", "field:ledgerPartyName"],
+      ["report:email.review", "field:purchaseLinks"],
+    ],
     sections: [
       {
         kind: "figures",
         id: "summary",
         title: "Summary",
         figures: [
-          { title: "Purchases", show: "field:purchaseLinks", jump: "review" },
           { title: "Status", show: "field:status" },
+          { title: "Linked", show: "field:linked" },
         ],
       },
       {
@@ -396,7 +399,6 @@ const { definition, readSchemas } = defineEntityModel({
           "subject",
           "ledgerPartyId",
           "importOutcome",
-          "linked",
           "runId",
           "classificationStage",
           "classificationReason",

@@ -197,15 +197,6 @@ const { definition, readSchemas } = defineEntityModel({
     sameOutput: [["field:deviceId", "field:deviceName"]],
     sections: [
       {
-        kind: "figures",
-        id: "status",
-        title: "Status",
-        figures: [
-          { title: "App version", show: "field:appVersion" },
-          { title: "Last seen", show: "field:lastSeenAt" },
-        ],
-      },
-      {
         kind: "custom",
         id: "notifications",
         title: "Notifications",
@@ -216,7 +207,14 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "facts",
         id: "software",
         title: "Software",
-        fields: ["deviceId", "bundle", "osVersion", "updateRequired"],
+        fields: [
+          "deviceId",
+          "bundle",
+          "appVersion",
+          "osVersion",
+          "lastSeenAt",
+          "updateRequired",
+        ],
       },
       {
         kind: "facts",
