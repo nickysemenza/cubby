@@ -14,7 +14,8 @@ import { formatPlainDate } from "~/lib/date-format";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { Spinner } from "~/ui/primitives/spinner";
+import { InlineLoadFailure } from "~/ui/primitives/inline-load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -91,10 +92,15 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
         }
       >
         {activityQuery.isPending ? (
-          <Row align="center" gap="xs">
-            <Spinner />
-            <Description size="xs">Loading sets…</Description>
-          </Row>
+          <LoadingLine label="Loading sets…" />
+        ) : activityQuery.isError ? (
+          <InlineLoadFailure
+            what="sets"
+            error={activityQuery.error}
+            onRetry={() => {
+              void activityQuery.refetch();
+            }}
+          />
         ) : !activity || activity.sets.length === 0 ? (
           <EmptyState size="inline">
             No sets credited to this artist yet.
