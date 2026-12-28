@@ -571,7 +571,9 @@ struct FieldsSectionView: View {
                         }
                         fieldRowWithResolutionActions(field)
                             .font(.subheadline)
-                            .padding(.vertical, CubbyTokens.Space.sm)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // A record pill already brings its own touch target.
+                            .padding(.vertical, drawsRecordPill(field) ? 0 : CubbyTokens.Space.sm)
                             .navigationLinkIndicatorVisibility(.hidden)
                     }
                 }
@@ -618,6 +620,17 @@ struct FieldsSectionView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private func drawsRecordPill(_ field: FieldDescriptor) -> Bool {
+        switch field.detailRenderer {
+        case .runStartedBy: RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+        case .runPurchase: RunFieldPresentation.purchaseRef(in: row.raw) != nil
+        default:
+            field.reference?.multiple != true
+                && EntityFieldValue.resolvedItems(in: row.raw, field: field, surface: "detail") == nil
+                && EntityFieldValue.reference(in: row.raw, field: field) != nil
         }
     }
 

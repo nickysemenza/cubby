@@ -19,7 +19,7 @@ enum RunFieldPresentation {
     ]
 
     private static let stallHeaderCommandIDs: Set<String> = [
-        "restart", "retry", "resume", "pause", "wake_now",
+        "restart", "retry", "retry_dispatch", "retry_failed_slice", "resume", "wake_now",
     ]
 
     static func parseISO8601(_ value: String?) -> Date? {

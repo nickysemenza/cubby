@@ -233,7 +233,7 @@ struct RecordPageTests {
         let notice = try #require(RunFieldPresentation.stallNotice(in: zeroRaw))
         #expect(notice.title == "Run is stuck")
         #expect(notice.reason.contains("15 minutes"))
-        #expect(notice.nextStep?.contains("Pause or Wake now above") == true)
+        #expect(notice.nextStep?.hasPrefix("Use Wake now above") == true)
 
         let pricedRaw: JSONValue = [
             "id": "RUN-COST1",
@@ -455,6 +455,20 @@ struct RecordPageTests {
         let waitNotice = try #require(RunFieldPresentation.stallNotice(in: fundingWait))
         #expect(waitNotice.title == "Waiting")
         #expect(waitNotice.reason == "Waiting for AI funding")
+    }
+
+    @Test("Relation sections that arrive after the record restart the page load")
+    func lateRelationSectionsRestartLoad() throws {
+        let client = CubbyClient(
+            baseURL: try #require(URL(string: "https://example.invalid")),
+            credentials: CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore()))
+        let sections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.run], recordID: "RUN-LATE1", client: client)
+        #expect(!sections.isEmpty)
+        let before = RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: [])
+        let after = RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: sections)
+        #expect(before != after)
+        #expect(after == RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: sections))
     }
 
     @Test("Run poll tick does not refetch the whole record when status is unchanged")

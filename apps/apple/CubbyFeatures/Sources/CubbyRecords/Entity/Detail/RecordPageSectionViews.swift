@@ -1180,9 +1180,9 @@ struct RecordPageSectionView: View {
     private var runTraceSection: some View {
         let timelineHasBlocks =
             reportBatch?.presentation(for: .runImportTimeline)?.blocks.isEmpty == false
+        let recorded = reportBatch?.presentation(for: .runImportTimeline)?.glance?.figure
         let traceSummary =
-            reportBatch?.presentation(for: .runImportTimeline)?.glance?.figure
-            ?? "Timeline and agent transcript"
+            recorded.flatMap { $0 == "0" ? nil : $0 } ?? "Timeline and agent transcript"
         RecordPageSectionFrame(
             section: section,
             place: place,

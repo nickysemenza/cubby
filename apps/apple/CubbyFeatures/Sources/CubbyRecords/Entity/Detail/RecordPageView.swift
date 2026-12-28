@@ -285,7 +285,7 @@ struct RecordPageContent: View {
             }
             .environment(appModel)
         }
-        .task(id: row.id) {
+        .task(id: Self.loadKey(rowID: row.id, relationSections: relationSections)) {
             async let secondary: Void = loads.loadSecondary(
                 client: appModel.client,
                 relationSections: relationSections,
@@ -305,6 +305,12 @@ struct RecordPageContent: View {
             }
         }
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+    }
+
+    /// Identifies one page load. The row can arrive before its relation sections, so a section that
+    /// appears later starts the load again instead of staying on its loading line forever.
+    static func loadKey(rowID: String, relationSections: [RelationSectionModel]) -> [String] {
+        [rowID] + relationSections.map { "\($0.recordID):\($0.id)" }
     }
 
     // MARK: Layout (iPhone / Wide iPad / Mac)

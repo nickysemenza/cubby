@@ -419,6 +419,11 @@ package struct RunConsoleView: View {
     }
 
     private func initialLoad() async {
+        // Before the row: the page draws as soon as it has one, and loads the sections it is given.
+        if screen.relationSections.isEmpty || screen.relationSections.first?.recordID != runID {
+            screen.relationSections = RelationSectionModel.pageSections(
+                of: descriptor, recordID: runID, client: appModel.client)
+        }
         await refreshRunRowAndSnapshot()
         guard !Task.isCancelled else { return }
         if screen.opening == nil {
@@ -428,10 +433,6 @@ package struct RunConsoleView: View {
                 ?? screen.detail?.raw["status"]?.stringValue
                 ?? ""
             screen.opening = SharedConstants.activeRunStatuses.contains(status) ? .live : .finished
-        }
-        if screen.relationSections.isEmpty || screen.relationSections.first?.recordID != runID {
-            screen.relationSections = RelationSectionModel.pageSections(
-                of: descriptor, recordID: runID, client: appModel.client)
         }
         if screen.connectedRecords?.source.id != runID, !descriptor.presentation.connectedViews.isEmpty {
             let preview = ConnectedRecordsPreviewModel(
