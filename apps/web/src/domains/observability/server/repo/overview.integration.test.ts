@@ -20,8 +20,8 @@ import {
 } from "~/server/db/retained-tables";
 import { qualitySnapshot } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { loadQualityRubric } from "~/server/generic/data-quality/repo/hydrate";
 import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
-import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredients,
   ingredientRef,
@@ -29,14 +29,13 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import { readQualityOverview } from "./quality";
-import { readQualityComparison } from "./quality-comparison";
 import { readRecipeWaterfall } from "./recipe";
 import { readSourcesOverview } from "./sources";
 
 describe("observability overview", () => {
   const ctx = withTestDb();
 
-  it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
+  it("weights checks equally and excludes old rule versions", async () => {
     const rulesVersion = storedEntryFor("product").rulesVersion;
     const records = [];
     for (const name of ["Single", "Multiple", "Obsolete", "Another single"]) {
@@ -75,30 +74,13 @@ describe("observability overview", () => {
       completenessPct: 60,
       unavailableRecords: 1,
       completeRecords: 0, // Even the two passing records lack other scored checks.
+      checkCounts: {
+        product_price: { open: 0, applicable: 3 },
+        product_brand: { open: 1, applicable: 1 },
+        product_category: { open: 0, applicable: 0 },
+      },
     });
     const obsolete = records[2]!;
-    const page = await readQualityComparison(ctx.db, {
-      entity: "product",
-      openOnly: false,
-      offset: 0,
-    });
-    expect(
-      page.rows.find((row) => row.shortcode === obsolete.shortcode),
-    ).toMatchObject({
-      computedAt: null,
-      score: null,
-      notApplicable: 0,
-      unassessed: dataChecksByEntity.product.options.filter(
-        (key) => dataCheckAssessed[key],
-      ).length,
-    });
-    const productSummary = overview.entityScorecard.find(
-      (row) => row.entityType === "product",
-    )!;
-    for (const key of ["notApplicable", "unassessed"] as const)
-      expect(page.rows.reduce((n, row) => n + row[key], 0)).toBe(
-        productSummary[key],
-      );
     const [stored] = await loadPublishedQuality(ctx.db, "product", [
       obsolete.id,
     ]);
@@ -138,41 +120,34 @@ describe("observability overview", () => {
       completenessPct: null,
       blockers: { diagnosticGaps: 1 },
     });
-    const page = await readQualityComparison(ctx.db, {
-      entity: "product",
-      openOnly: true,
-      offset: 0,
-    });
-    expect(page.rows).toMatchObject([
-      { checks: { product_orphaned: "gap" }, missing: 0 },
-    ]);
   });
 
-  it("compares each scored type and reconciles published counts against the scorecard", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
-    await publishQualityFixtures(ctx.db, "ledgerParty");
-    const overview = await readQualityOverview(ctx.db);
+  it("describes every check of each scored type and explains one record", async () => {
     for (const entity of scoredEntities) {
-      const page = await readQualityComparison(ctx.db, {
-        entity,
-        openOnly: false,
-        offset: 0,
-      });
-      if (entity !== "ledgerParty") continue;
-      expect(page.rows.some((row) => row.shortcode === party.shortcode)).toBe(
-        true,
-      );
-      expect(page.hasMore).toBe(false);
-      const aggregate = overview.entityScorecard.find(
-        (row) => row.entityType === entity,
-      );
-      expect(aggregate?.satisfied).toBe(
-        page.rows.reduce((n, row) => n + row.passed, 0),
-      );
-      expect(aggregate?.open).toBe(
-        page.rows.reduce((n, row) => n + row.missing, 0),
+      const { rules, record } = await loadQualityRubric(ctx.db, { entity });
+      expect(record).toBeNull();
+      expect(new Set(rules.map((rule) => rule.key))).toEqual(
+        new Set(dataChecksByEntity[entity].options),
       );
     }
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic explained",
+    });
+    const { rules, record } = await loadQualityRubric(ctx.db, {
+      entity: "product",
+      record: product.shortcode,
+    });
+    expect(rules.find((rule) => rule.key === "product_image")).toMatchObject({
+      when: expect.arrayContaining([
+        { kind: "fact", text: "has inventory", holds: false },
+      ]),
+      pass: [{ kind: "fact", text: "has photo", holds: false }],
+    });
+    const states = Object.fromEntries(
+      record!.checks.map((check) => [check.check, check.state]),
+    );
+    expect(states).toMatchObject({ product_name: "satisfied" });
+    expect(states).not.toHaveProperty("product_image");
   });
 
   it("shows held history checks as inapplicable until the member enables history", async () => {
@@ -200,26 +175,13 @@ describe("observability overview", () => {
         rulesVersion: storedEntryFor("email").rulesVersion,
         checks: gaps,
       });
-    const comparison = async () =>
-      (
-        await readQualityComparison(ctx.db, {
-          entity: "email",
-          openOnly: false,
-          offset: 0,
-        })
-      ).rows.find((row) => row.shortcode === mail.shortcode);
     const overview = async () =>
       (await readQualityOverview(ctx.db)).entityScorecard.find(
         (row) => row.entityType === "email",
       );
     await setHistoricalMailImport(ctx.db, false);
-    expect((await comparison())?.checks).toMatchObject({
-      email_relevance_undecided: "not_applicable",
-      email_original_missing: "not_applicable",
-    });
     const held = await overview();
     await setHistoricalMailImport(ctx.db, true);
-    expect((await comparison())?.checks).toMatchObject(gaps);
     const enabled = await overview();
     expect(enabled?.unassessed).toBe(held?.unassessed);
     expect(held!.notApplicable - enabled!.notApplicable).toBe(2);

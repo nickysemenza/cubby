@@ -23,6 +23,10 @@ import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { qualityBreakdown } from "@cubby/schemas/field-explanation";
 import { type EntityId } from "@cubby/schemas/identifiers";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
+import type {
+  QualityRubric,
+  qualityRubricInput,
+} from "@cubby/schemas/quality-rubric";
 import { sql, type SQL } from "drizzle-orm";
 import { chunk, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
@@ -184,25 +188,58 @@ export const buildQualityBreakdown = (
   });
 };
 
-/** The lazy explanation uses current inputs, sharing the registered check functions. */
-export const loadQualityBreakdown = async (
+const liveRecordId = async (
   db: Database | DrizzleTransaction,
   entity: ScoredEntity,
-  id: string,
+  shortcode: string,
 ) => {
-  const entry = storedEntryFor(entity);
+  const { table } = storedEntryFor(entity);
   const selected = z
     .array(z.object({ id: z.string() }))
     .parse(
       await unwrapDb(db).execute(
-        sql`SELECT ${entry.table.id} AS "id" FROM ${entry.table} WHERE ${entry.table.shortcode} = ${id} AND ${liveQualityRow(entry.table)}`,
+        sql`SELECT ${table.id} AS "id" FROM ${table} WHERE ${table.shortcode} = ${shortcode} AND ${liveQualityRow(table)}`,
         "objects",
       ),
     );
-  const target = selected[0];
-  if (!target)
+  return selected[0]?.id ?? null;
+};
+
+/** The lazy explanation uses current inputs, sharing the registered rules. */
+export const loadQualityBreakdown = async (
+  db: Database | DrizzleTransaction,
+  entity: ScoredEntity,
+  shortcode: string,
+) => {
+  const id = await liveRecordId(db, entity, shortcode);
+  if (id === null)
     throw new Error(`No live ${entity} record for quality explanation`);
-  const [row] = await loadEvaluations(db, entity, [target.id], "live");
+  return breakdownOf(db, entity, id);
+};
+
+/** The type's rules in words and, for a record, its live result and facts. */
+export const loadQualityRubric = async (
+  db: Database | DrizzleTransaction,
+  { entity, record }: z.infer<typeof qualityRubricInput>,
+): Promise<QualityRubric> => {
+  const entry = storedEntryFor(entity);
+  const id = record ? await liveRecordId(db, entity, record) : null;
+  if (id === null) return { rules: entry.describe(), record: null };
+  const [rules, breakdown] = await Promise.all([
+    entry.explain(db, id),
+    breakdownOf(db, entity, id),
+  ]);
+  return rules
+    ? { rules, record: breakdown }
+    : { rules: entry.describe(), record: null };
+};
+
+const breakdownOf = async (
+  db: Database | DrizzleTransaction,
+  entity: ScoredEntity,
+  id: string,
+) => {
+  const [row] = await loadEvaluations(db, entity, [id], "live");
   if (!row) throw new Error("Quality evaluation was not loaded");
   const evaluation = evaluateRow(entity, row);
   const expected = checksOf(entity).filter((check) => isExpected(row, check));

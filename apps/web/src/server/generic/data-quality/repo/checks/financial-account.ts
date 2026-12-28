@@ -1,8 +1,9 @@
 import { financialAccount } from "~/server/db/retained-tables";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
+import { present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const loadFinancialAccountQualityRecords = qualityCheck.records(
+const loadFinancialAccountQualityRecords = qualityRecords(
   "financialAccount",
   financialAccount,
   {
@@ -14,21 +15,22 @@ const loadFinancialAccountQualityRecords = qualityCheck.records(
 
 /** Bump when the rules or their declared scoring metadata change. */
 const FINANCIAL_ACCOUNT_QUALITY_RULES_VERSION = 4;
-type FinancialAccountQualityRecord = Awaited<
-  ReturnType<typeof loadFinancialAccountQualityRecords>
->[number];
-const observed = qualityCheck.observed<FinancialAccountQualityRecord>;
-
 export const financialAccountChecks = defineStoredEntityChecks({
   entity: "financialAccount",
   table: financialAccount,
   rulesVersion: FINANCIAL_ACCOUNT_QUALITY_RULES_VERSION,
   load: loadFinancialAccountQualityRecords,
+  facts: { ledgerPartyId: "owner" },
   checks: {
-    financial_account_ledger_party: observed((r) => r.ledgerPartyId !== null),
-    financial_account_provider: qualityCheck.when(
-      (r: FinancialAccountQualityRecord) => r.identity.kind !== "cash",
-      observed((r) => r.providerVendorId !== null),
-    ),
+    financial_account_ledger_party: { pass: { ledgerPartyId: present } },
+    financial_account_provider: {
+      when: {
+        custom: {
+          label: "not a cash account",
+          test: (r) => r.identity.kind !== "cash",
+        },
+      },
+      pass: { providerVendorId: present },
+    },
   },
 });

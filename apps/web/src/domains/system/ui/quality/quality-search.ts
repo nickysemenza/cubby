@@ -4,6 +4,7 @@ import { z } from "zod";
 // lives here, free of React, rather than in the page module.
 export const qualityView = z.enum([
   "scorecard",
+  "rubric",
   "external-ids",
   "lineage",
   "integrity",

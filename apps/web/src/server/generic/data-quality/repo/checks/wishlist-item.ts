@@ -2,10 +2,10 @@ import { sql } from "drizzle-orm";
 
 import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, product, wishlistItem } from "~/server/db/schema";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const loadWishlistItemQualityRecords = qualityCheck.records(
+const loadWishlistItemQualityRecords = qualityRecords(
   "wishlistItem",
   wishlistItem,
   {
@@ -23,21 +23,17 @@ const loadWishlistItemQualityRecords = qualityCheck.records(
 /** Bump when the rules or their declared scoring metadata change. */
 const WISHLIST_ITEM_QUALITY_RULES_VERSION = 1;
 
-type WishlistItemQualityRecord = Awaited<
-  ReturnType<typeof loadWishlistItemQualityRecords>
->[number];
-
 export const wishlistItemChecks = defineStoredEntityChecks({
   entity: "wishlistItem",
   table: wishlistItem,
   rulesVersion: WISHLIST_ITEM_QUALITY_RULES_VERSION,
   load: loadWishlistItemQualityRecords,
+  facts: {
+    activeProduct: "has current product",
+    activeParty: "has household member",
+  },
   checks: {
-    wishlist_item_product: qualityCheck.observed<WishlistItemQualityRecord>(
-      (record) => record.activeProduct,
-    ),
-    wishlist_item_party: qualityCheck.observed<WishlistItemQualityRecord>(
-      (record) => record.activeParty,
-    ),
+    wishlist_item_product: { pass: { activeProduct: true } },
+    wishlist_item_party: { pass: { activeParty: true } },
   },
 });

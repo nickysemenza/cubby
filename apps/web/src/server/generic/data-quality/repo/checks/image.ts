@@ -12,7 +12,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { image } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { not, over, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const failedRender = sqlEnumConstant(
@@ -30,11 +30,6 @@ const missingStorage = sqlEnumConstant(
 
 const IMAGE_QUALITY_RULES_VERSION = 3;
 
-type ImageQualityRecord = Awaited<
-  ReturnType<typeof loadImageQualityRecords>
->[number];
-const observed = qualityCheck.observed<ImageQualityRecord>;
-const when = qualityCheck.when<ImageQualityRecord>;
 const imageColumn = (column: string) => sql`"Image".${sql.identifier(column)}`;
 
 export const imageChecks = defineStoredEntityChecks({
@@ -42,42 +37,42 @@ export const imageChecks = defineStoredEntityChecks({
   table: image,
   rulesVersion: IMAGE_QUALITY_RULES_VERSION,
   load: loadImageQualityRecords,
+  facts: {
+    capturedAt: "capture date",
+    assetUnusable: "has unusable file",
+    hasLiveSighting: "has sighting",
+    hasLiveAttachment: "has attachment",
+  },
   checks: {
     // PDF documents are non-raster attachments, never raster display thumbnails.
-    image_display_image: when(
-      (record) => record.contentType !== PDF_CONTENT_TYPE,
-      qualityCheck.hasImage,
-    ),
-    image_provenance_unknown: observed((record) => record.source !== "unknown"),
+    image_display_image: {
+      when: { contentType: not(PDF_CONTENT_TYPE) },
+      pass: { hasDisplayImage: true },
+    },
+    image_provenance_unknown: { pass: { source: not("unknown") } },
     // Only the ambiguous derivation result is a defect; a blank attribution
     // has historically remained outside this check.
-    image_capture_attribution: when(
-      (record) => record.source === "own",
-      observed((record) => record.captureAttribution !== "ambiguous"),
-    ),
-    image_capture_date: when(
-      (record) => record.source === "own" || record.source === "screenshot",
-      observed((record) => record.capturedAt !== null),
-    ),
-    image_dimensions: when(
-      (record) => record.contentType !== PDF_CONTENT_TYPE,
-      observed(
-        (record) =>
-          record.width !== null &&
-          record.height !== null &&
-          record.width > 0 &&
-          record.height > 0,
-      ),
-    ),
-    image_asset_unusable: observed((record) => !record.assetUnusable),
-    image_sighting_missing: when(
-      (record) => record.source === "own",
-      observed((record) => record.hasLiveSighting),
-    ),
-    image_unattached: when(
-      (record) => record.status === "UPLOADED",
-      observed((record) => record.hasLiveAttachment),
-    ),
+    image_capture_attribution: {
+      when: { source: "own" },
+      pass: { captureAttribution: not("ambiguous") },
+    },
+    image_capture_date: {
+      when: { source: ["own", "screenshot"] },
+      pass: { capturedAt: present },
+    },
+    image_dimensions: {
+      when: { contentType: not(PDF_CONTENT_TYPE) },
+      pass: { width: over(0), height: over(0) },
+    },
+    image_asset_unusable: { pass: { assetUnusable: false } },
+    image_sighting_missing: {
+      when: { source: "own" },
+      pass: { hasLiveSighting: true },
+    },
+    image_unattached: {
+      when: { status: "UPLOADED" },
+      pass: { hasLiveAttachment: true },
+    },
   },
 });
 
