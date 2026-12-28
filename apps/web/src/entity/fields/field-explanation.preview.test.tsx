@@ -399,12 +399,12 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
   // The card fades in from zero opacity.
   await waitFor(() =>
     expect(
-      ui.getByText(/Defect gates · 0 pts · 1 gate · all clean/),
+      ui.getByText(/Problem checks · 0 pts · 1 gate · all clean/),
     ).toBeVisible(),
   );
 
   const diagnostic = ui.getByRole("button", {
-    name: /Defect gates · 0 pts · 1 gate · all clean/,
+    name: /Problem checks · 0 pts · 1 gate · all clean/,
   });
   expect(diagnostic).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(diagnostic);

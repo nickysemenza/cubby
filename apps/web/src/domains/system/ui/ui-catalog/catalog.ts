@@ -462,6 +462,7 @@ const SPECIMEN_SPECS = {
   domain: [
     "record-pill",
     ["state-badge", "StateBadge, StageGlyph and StateMark"],
+    "phone-rows",
     "record-list",
     "ledger",
     "facts",
