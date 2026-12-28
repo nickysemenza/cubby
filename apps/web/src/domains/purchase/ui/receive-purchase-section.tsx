@@ -6,12 +6,15 @@ import { ReceiveExpenseDialog } from "~/domains/expense/ui/receive-expense-dialo
 import { VerbButton } from "~/entity/actions/action-verb-ui";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import {
+  type DetailSlotComponent,
+  useReportSectionLoad,
+} from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
-import { StatusText } from "~/ui/primitives/status-text";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -25,6 +28,7 @@ const PAGE_SIZE = 100;
  */
 export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
   record: purchase,
+  place,
 }) => {
   const lines = useQuery(
     entityListFor("expense").queryOptions({
@@ -36,14 +40,28 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
   const receivable = lines.data?.items.filter((line) =>
     fieldValueOf(line.fields.productId),
   );
-  useSectionEmpty(lines.isSuccess && receivable?.length === 0);
-  if (lines.isPending) return <StatusText>Loading lines…</StatusText>;
+  useReportSectionLoad(
+    place,
+    lines.isPending
+      ? { state: "pending" }
+      : lines.isError
+        ? {
+            state: "error",
+            error: lines.error,
+            retry: () => void lines.refetch(),
+          }
+        : {
+            state: receivable?.length ? "ready" : "empty",
+            count: receivable?.length ?? 0,
+          },
+  );
+  if (lines.isPending) return <LoadingLine label="Loading lines…" />;
   if (lines.isError) return <QueryError query={lines} title="purchase lines" />;
   if (!receivable?.length)
     return (
-      <Description size="xs">
-        No line on this purchase names a Product to receive.
-      </Description>
+      <EmptyState size="inline">
+        No line on this purchase names a product to receive.
+      </EmptyState>
     );
   const receivingProductId = receiving
     ? fieldValueOf(receiving.fields.productId)

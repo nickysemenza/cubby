@@ -6,6 +6,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 
 import { ImportUndo } from "./import-undo";
+import { ReportTable } from "./report-phone-rows";
 
 /**
  * The transactions behind a purchase's computed settlement, in the editable ledger table (inline
@@ -31,7 +32,9 @@ export const PurchaseFinancialSettlement: DetailSlotComponent<"purchase"> = ({
           ),
         );
         return (
-          <LinkedTransactions purchaseId={purchase.id} amounts={amounts} />
+          <ReportTable block={block} label="Linked transactions">
+            <LinkedTransactions purchaseId={purchase.id} amounts={amounts} />
+          </ReportTable>
         );
       }}
     />

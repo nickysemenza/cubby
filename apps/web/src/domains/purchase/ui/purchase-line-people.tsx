@@ -20,7 +20,7 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
-import { Spinner } from "~/ui/primitives/spinner";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 type Line = PurchaseLinePeople["lines"][number];
@@ -148,9 +148,7 @@ function PeopleDialog({
       {failed ? (
         <QueryError query={failed} title="these lines" />
       ) : !plan.data || !parties.data ? (
-        <output className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner className="size-3.5" /> Loading lines…
-        </output>
+        <LoadingLine label="Loading lines…" />
       ) : lines.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           This purchase has no lines yet.

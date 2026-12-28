@@ -5,9 +5,11 @@ import {
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
 
 import { financialTransactionScaffold } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import {
+  controlOptionLabel,
   optionColor,
   sectionBlocks,
   sectionOut,
@@ -30,14 +32,19 @@ const linkedItem = (
           (allocation) => allocation.purchaseId === purchaseId,
         )
       : undefined;
+  const day = transaction.postedDate ?? transaction.transactionDate;
   return {
     id: transaction.id,
     title: transaction.displayName,
     lines: [
       [
         transaction.accountName,
-        transaction.status,
-        transaction.postedDate ?? transaction.transactionDate,
+        controlOptionLabel(
+          "financialTransaction",
+          "status",
+          transaction.status,
+        ),
+        day === null ? null : formatCalendarDay(day, "dateShort"),
       ]
         .filter(Boolean)
         .join(" · "),
