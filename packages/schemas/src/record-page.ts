@@ -106,13 +106,15 @@ export const isReservedSectionId = (id: string): boolean =>
   RESERVED_SECTION_IDS.has(id) || id.startsWith(TAB_DOM_ID_PREFIX);
 
 /**
- * Reports that load a page at a time through their own section. The page never
- * reads them itself, so it cannot put one in a figure or another section's
- * `reads`.
+ * Reports only their own section loads: a page at a time, or, for a cookbook's
+ * import progress, once a member asks, because it reads the whole stored book.
+ * The page never reads them itself, so it cannot put one in a figure or
+ * another section's `reads`.
  */
 const PAGED_REPORTS: ReadonlySet<string> = new Set([
   "run.changes",
   "run.ai-usage",
+  "cookbook.import-progress",
 ] satisfies (typeof reportSlot.options)[number][]);
 export const isPagedReport = (slot: string): boolean => PAGED_REPORTS.has(slot);
 
