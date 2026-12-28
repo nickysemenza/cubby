@@ -51,6 +51,7 @@ import { recordPhotos } from "../record-photos";
 import { connectionsPreviewOptions } from "../record-relations";
 import { reportIsEmpty } from "../report-empty";
 import { reportFailureOf } from "../report-failure";
+import { isCutTo } from "../report-limit";
 import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
 import type {
   PageLoadsContextValue,
@@ -410,6 +411,13 @@ export function usePageLoads<E extends GenericDetailEntity>({
     return owner === undefined ? undefined : reported[owner];
   };
 
+  /** Rows a report section lists on the overview. */
+  const reportLimit = (output: OutputKey): number | null => {
+    const owner = ownerSectionByOutput.get(output);
+    const section = sections.find(({ id: key }) => key === owner);
+    return section?.body.kind === "report" ? section.limit : null;
+  };
+
   const relationLoad = (relation: string): ReadLoad | undefined => {
     const output = `relation:${relation}` as const;
     const selfReported = reportedFor(output);
@@ -484,7 +492,12 @@ export function usePageLoads<E extends GenericDetailEntity>({
                 ({ slot }) => slot === key,
               )?.report;
               if (report && !reportIsEmpty(report.blocks))
-                return { state: "ready" };
+                return {
+                  state: "ready",
+                  hasMore: report.blocks.some((block) =>
+                    isCutTo(block, reportLimit(output)),
+                  ),
+                };
               // It was opened to be read, so it stays and says it is empty.
               if (!reportBatches[batchIndex]?.atOnce) return { state: "ready" };
               return {

@@ -1456,6 +1456,50 @@ const changePage = (input: unknown) => {
   };
 };
 
+it("lists a report's first rows and leaves the rest to its full view", async () => {
+  editSection("subcategories", (entry) => ({
+    ...entry,
+    title: "Synthetic stock",
+    limit: 6,
+    draws: ["report:product.labels"],
+    body: { kind: "report", report: "product.labels", explains: null },
+  }));
+  answers["entityReport.getMany"] = () => ({
+    reports: [
+      {
+        slot: "product.labels",
+        report: {
+          blocks: [
+            { kind: "note", text: "Synthetic verdict" },
+            {
+              kind: "records",
+              empty: "",
+              rows: Array.from({ length: 9 }, (_, index) => ({
+                entity: null,
+                id: null,
+                title: `Synthetic item ${index + 1}`,
+                trailing: null,
+              })),
+            },
+          ],
+        },
+      },
+    ],
+  });
+  open(fullCategory());
+  const stock = () => within(section("subcategories"));
+  await stock().findByText("Synthetic item 6");
+  expect(stock().queryByText("Synthetic item 7")).toBeNull();
+  // A search over part of a list would miss the rest.
+  expect(stock().queryByRole("searchbox")).toBeNull();
+  await userEvent.click(
+    stock().getByRole("button", { name: "View all synthetic stock" }),
+  );
+  await stock().findByText("Synthetic item 9");
+  expect(stock().getByText("Synthetic verdict")).toBeVisible();
+  expect(selected()).toMatch(/^Synthetic stock/u);
+});
+
 it("clears a paged report's failed first read once Retry works", async () => {
   pagedReport();
   let failing = true;

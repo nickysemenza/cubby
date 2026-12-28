@@ -600,15 +600,18 @@ export function PageSection<E extends GenericDetailEntity>(
           {...props}
           summary={foldedClosed ? <FoldedReportSummary slot={slot} /> : null}
           actions={
-            body.explains ? (
-              <WhyValue
-                entity={entity}
-                id={id}
-                field={body.explains}
-                resolution={fieldEnvelopeFor(record, body.explains)}
-                label={section.title}
-              />
-            ) : null
+            <>
+              {body.explains ? (
+                <WhyValue
+                  entity={entity}
+                  id={id}
+                  field={body.explains}
+                  resolution={fieldEnvelopeFor(record, body.explains)}
+                  label={section.title}
+                />
+              ) : null}
+              <ViewAll {...props} />
+            </>
           }
         >
           <EntityReportSlot
@@ -616,6 +619,7 @@ export function PageSection<E extends GenericDetailEntity>(
             id={id}
             record={record}
             entity={entity}
+            limit={rows}
           />
         </Frame>
       );
