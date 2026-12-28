@@ -16,6 +16,7 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { CategoryLabel } from "~/entity/presentation/category-label";
+import { NotRecordedValue } from "~/ui/domain/facts";
 import { Row } from "~/ui/surfaces/row";
 
 import type { EntityDetailFieldRenderers } from "./index";
@@ -68,7 +69,9 @@ export const productDetailFields = {
       label: productGtinLabel(effectiveProductPrimaryGtin),
       value: effectiveProductPrimaryGtin ? (
         <ProductGtin gtin={effectiveProductPrimaryGtin} />
-      ) : undefined,
+      ) : (
+        <NotRecordedValue />
+      ),
     };
   },
   "product-fdc-id": (product) => ({

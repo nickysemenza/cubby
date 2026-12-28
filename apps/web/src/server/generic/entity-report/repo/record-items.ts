@@ -113,10 +113,8 @@ export const recipeUsageItems = (
       ]
         .filter(Boolean)
         .join(" · "),
-      usage.rawLine || "(no source line)",
-    ]
-      .filter(Boolean)
-      .map((text) => ({ text, tone: "muted" as const })),
+      usage.rawLine,
+    ].flatMap((text) => (text ? [{ text, tone: "muted" as const }] : [])),
     trailing: null,
     badges: badgesOf(usage),
     commands: commandsOf(usage),

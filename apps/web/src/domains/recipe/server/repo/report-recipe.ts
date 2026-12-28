@@ -6,7 +6,11 @@ import {
 import type { ReportBlock, ReportSetting } from "@cubby/schemas/entity-report";
 import { recipeShortcode, type RecipeId } from "@cubby/schemas/identifiers";
 
-import { formatCurrency, formatCurrencyRange } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatCurrencyRange,
+} from "~/lib/number-format";
 import {
   computeDualCost,
   resolvePackageBuy,
@@ -327,7 +331,7 @@ export async function recipeCostingCoverageReport(
           icon: "weight",
           value: weight > 0 ? weight : null,
           format: "text",
-          text: weight > 0 ? `${Math.round(weight)} g` : "—",
+          text: weight > 0 ? `${formatCount(Math.round(weight))} g` : "—",
         },
         {
           label: "Totals",

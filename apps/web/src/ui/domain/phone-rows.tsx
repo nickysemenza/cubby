@@ -59,18 +59,22 @@ export function PhoneRows({
             clip={false}
             secondary={
               row.detail.length > 0 ? (
-                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-                  {row.detail.map(({ id, node }, index) => (
-                    <span
-                      key={id}
-                      className="inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap"
-                    >
-                      <span className="min-w-0 truncate">{node}</span>
-                      {index < row.detail.length - 1 ? (
-                        <span aria-hidden>·</span>
-                      ) : null}
-                    </span>
-                  ))}
+                // Each separator leads its item, and the clip hides the one at
+                // the start of every line, wrapped lines included.
+                <span className="block min-w-0 overflow-x-clip">
+                  <span className="-ms-4 flex min-w-0 flex-wrap items-center gap-y-1">
+                    {row.detail.map(({ id, node }) => (
+                      <span
+                        key={id}
+                        className="relative inline-flex max-w-full shrink-0 items-center ps-4 whitespace-nowrap"
+                      >
+                        <span aria-hidden className="absolute start-1.5">
+                          ·
+                        </span>
+                        <span className="min-w-0 truncate">{node}</span>
+                      </span>
+                    ))}
+                  </span>
                 </span>
               ) : null
             }
