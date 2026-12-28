@@ -267,6 +267,35 @@ describe("a member's Run that ends at a sign-in", () => {
       });
     });
 
+    it("opens a held page once when another task asks for it alone", async () => {
+      const { ids, queue, share, next, grant, left } = await group();
+      await queue(0);
+      await queue(1);
+      const first = await next();
+      const own = { status: "queued", commandId: ids[1] };
+      expect(await share("9", 1)).toMatchObject(own);
+      await report(grant, first.command!, {});
+      expect((await next()).command).toMatchObject({ id: ids[1] });
+      expect(await left()).toBe(2);
+    });
+
+    it("leaves nothing that never opened after Chrome came back late", async () => {
+      const { own, ids, queue, next, left } = await group();
+      await queue(0);
+      await queue(1);
+      await q()
+        .update(browserAgentCommand)
+        .set({ expiresAt: new Date(0) })
+        .where(eq(browserAgentCommand.runId, own.id));
+      expect((await next()).command).toBeNull();
+      const ended = await readBrowserCommand(ctx.db, own.id, {
+        commandId: ids[0]!,
+        expireIfPending: true,
+      });
+      expect(ended.status).toBe("expired");
+      expect(await left()).toBe(1);
+    });
+
     it.each(["its own", "a shared"])(
       "leaves only %s page no browser took",
       async (whose) => {
