@@ -175,7 +175,7 @@ import { MCP_TOOL_BINDINGS } from "~/server/mcp/tool-bindings";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
-import { forwardMemberRunStep } from "~/server/workflows/runs/run-actor";
+import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";

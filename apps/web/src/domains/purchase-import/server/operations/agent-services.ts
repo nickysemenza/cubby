@@ -77,7 +77,7 @@ import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
-import { forwardMemberRunStep } from "~/server/workflows/runs/run-actor";
+import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { assertMailRunMembership } from "../repo/mail-run-membership";

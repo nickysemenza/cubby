@@ -50,7 +50,7 @@ import { createLogger } from "~/server/observability/log";
 import { activeWorkerTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
-import { forwardMemberRunStep } from "~/server/workflows/runs/run-actor";
+import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 
 import {
   CoordinatorTurnBoundary,
