@@ -122,6 +122,10 @@ function boundPrefixTsQuerySql(terms: readonly string[]) {
  */
 export function lexicalQuerySql(query: string): SQL {
   const terms = searchTerms(query);
+  // Punctuation alone has no terms to build a query from, and matches no text.
+  if (terms.length === 0)
+    return sql`SELECT ''::tsquery AS query, ''::tsquery AS prefix,
+      NULL::tsquery AS phrase, ''::tsquery AS names, ''::tsquery AS english`;
   const prefix = sql`to_tsquery('simple', ${buildPrefixTsQuery(query)})`;
   const { bound, loneWord } = stopwordShape(terms);
   const { phrase, names } = boundPrefixTsQuerySql(terms);

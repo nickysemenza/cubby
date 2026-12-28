@@ -206,6 +206,11 @@ describe("search with stopwords in a name", () => {
     }
   });
 
+  it.each(["-", "&", "!?"])("runs %j, which has no terms", async (query) => {
+    for (const search of [flat, grouped, listed])
+      await expect(search(query)).resolves.toBeInstanceOf(Array);
+  });
+
   it("treats query punctuation as text, not tsquery syntax", async () => {
     for (const query of ["the & | ! :* ( loom", "the' <-> 'loom\\"]) {
       await expect(flat(query)).resolves.toBeInstanceOf(Array);
