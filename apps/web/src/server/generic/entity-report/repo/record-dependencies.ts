@@ -16,12 +16,20 @@ export const runId = reportDependency(async ({ request: { db, id: code } }) => {
   if (!id) throw new Error("Import run was not found");
   return id;
 });
-export const reportMember = reportDependency(async ({ request }) => {
-  const party = await request.viewer();
-  if (!party)
-    throw new Error("This login is not linked to a member ledger party yet.");
-  return party;
-});
+/** The person this login belongs to, or null before anyone links one. */
+export const reportMember = reportDependency(({ request }) => request.viewer());
+/**
+ * Runs belong to a person. A login without one reads this instead of an error,
+ * which would fail every other report the page asked for with it.
+ */
+export const RUNS_NEED_A_PERSON = {
+  blocks: [
+    {
+      kind: "note" as const,
+      text: "Link this login to a person to see its runs.",
+    },
+  ],
+};
 export const projectId = recordIdentity("project");
 export const productId = recordIdentity("product");
 export const purchaseId = recordIdentity("purchase");

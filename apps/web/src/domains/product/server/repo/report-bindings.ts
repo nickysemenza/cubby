@@ -8,6 +8,7 @@ import {
 import {
   productId,
   reportMember,
+  RUNS_NEED_A_PERSON,
 } from "~/server/generic/entity-report/repo/record-dependencies";
 import {
   productCookbooksReport,
@@ -42,6 +43,7 @@ export const reportBindings = {
   ),
   "product.runs": reportDependency(async (execution) => {
     const party = await execution.read(reportMember);
+    if (!party) return RUNS_NEED_A_PERSON;
     const { db } = execution.request;
     const id = await execution.read(productId);
     return {
