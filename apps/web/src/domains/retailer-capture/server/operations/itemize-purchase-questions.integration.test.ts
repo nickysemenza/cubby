@@ -1806,6 +1806,140 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ).toEqual(["applied"]);
       });
 
+      describe("an item whose title was linked before", () => {
+        const TITLE = "Tall pine mug, glazed";
+        /** Its Product, and another order of the same title. The page links a
+         * listing only when it is given one. */
+        const bought = async (title = TITLE) => {
+          const home = await household();
+          const known = await stocked(home, "Pine mug");
+          const buy = (orderId: string, more = "", listing?: string) =>
+            itemized([title], {
+              home,
+              orderId,
+              page: orderPage(
+                `${title}${more}`,
+                listing ? { links: [listed(listing, title)] } : {},
+                orderId,
+              ),
+            });
+          const linked = async (orderId: string, existing = known) => {
+            const { code } = await buy(orderId);
+            const [item] = await q()
+              .select({ id: product.id })
+              .from(product)
+              .where(eq(product.shortcode, existing));
+            await q()
+              .update(expense)
+              .set({ productId: item!.id })
+              .where(eq(expense.shortcode, code));
+          };
+          return { home, known, buy, linked };
+        };
+        const link = async (item: Item, choice: object) => {
+          const [line] = (
+            await item.link([
+              { expenseShortcode: item.code, choices: [choice as never] },
+            ])
+          ).lines;
+          return line!;
+        };
+
+        it("asks once, then links the next one, until that is undone", async () => {
+          const { home, known, buy } = await bought();
+          const first = await buy("TEST-1002");
+          expect(await link(first, { existing: known })).toMatchObject({
+            reason: "needs_choice",
+          });
+          const [question] = await questions(home);
+          const [part] = question!.parts!;
+          await over(first);
+          await answer(home, question!.id, [part!.choices[0]!.id]);
+
+          // Also when the Run would add it as a new Product.
+          const second = await buy("TEST-1003");
+          const saved = await link(second, newMug);
+          expect(saved).toMatchObject({
+            status: "applied",
+            created: false,
+            productShortcode: known,
+          });
+          await over(second);
+          await undoWrite(
+            home,
+            second.target.id,
+            (saved as { receiptRef: string }).receiptRef,
+          );
+          const third = await buy("TEST-1004");
+          expect(await link(third, { existing: known })).toMatchObject({
+            reason: "needs_choice",
+          });
+        });
+
+        it("saves the listing when the Product has none at the store", async () => {
+          const { home, known, buy, linked } = await bought();
+          await linked("TEST-1002");
+          const next = await buy("TEST-1003", "", LISTING);
+          expect(await link(next, { existing: known })).toMatchObject({
+            status: "applied",
+          });
+          expect(
+            await q()
+              .select({ url: browserProductEvidence.url })
+              .from(browserProductEvidence)
+              .where(eq(browserProductEvidence.ledgerPartyId, home.party.id)),
+          ).toEqual([{ url: LISTING }]);
+        });
+
+        it.each<
+          [
+            string,
+            (item: Awaited<ReturnType<typeof bought>>) => Promise<unknown>,
+            {
+              title?: string;
+              more?: string;
+              listing?: string;
+            }?,
+          ]
+        >([
+          [
+            "it also meant another Product",
+            async ({ home, linked }) =>
+              linked("TEST-1005", await stocked(home, "Oak mug")),
+          ],
+          [
+            "another Product has that name",
+            async ({ home }) => stocked(home, TITLE),
+          ],
+          [
+            "the Product has another listing at the store",
+            async ({ home, known }) =>
+              keepAddress(home, known, `${LISTING}-old`, {
+                seen: home.vendor.id,
+              }),
+            { listing: LISTING },
+          ],
+          [
+            "the page shows another size",
+            async ({ known }) =>
+              q()
+                .update(product)
+                .set({ size: "16 oz" })
+                .where(eq(product.shortcode, known)),
+            { more: "\nSize: 8 oz" },
+          ],
+          ["the title is too short", async () => {}, { title: "Mug" }],
+        ])("still asks when %s", async (_, change, given = {}) => {
+          const before = await bought(given.title);
+          await before.linked("TEST-1002");
+          await change(before);
+          const next = await before.buy("TEST-1003", given.more, given.listing);
+          expect(await link(next, { existing: before.known })).toMatchObject({
+            reason: "needs_choice",
+          });
+        });
+      });
+
       it("shows no question about an item that a later Run linked", async () => {
         const { home, target, code, link, ...first } = await itemized();
         const existing = await stocked(home, "Pine mug");

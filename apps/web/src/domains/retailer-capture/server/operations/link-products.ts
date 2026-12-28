@@ -15,6 +15,7 @@ import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 
 import {
   memberClearedProductLink,
+  productLinkHeld,
   repairLineSubject,
   repairLinkTakenBack,
 } from "~/domains/expense/server/repo/product-link-hold";
@@ -375,6 +376,7 @@ async function linkLine(
     tx,
     member,
     cited,
+    target.id,
     item,
     evidence,
     line.choices.flatMap((one) => nameOf(one) ?? []),
@@ -748,6 +750,7 @@ async function weighListing(
   tx: Database,
   member: CaptureMember,
   { vendor: { vendorId } }: Cited,
+  purchaseId: PurchaseId,
   item: Awaited<ReturnType<typeof openLine>>,
   evidence: OrderItemEvidence,
   proposed: readonly string[],
@@ -769,6 +772,8 @@ async function weighListing(
     .join("");
   const folded = (name: SQL) =>
     sql`regexp_replace(lower(${name}), '[^[:alnum:]]+', '', 'g')`;
+  const spaced = (name: SQL) =>
+    sql`regexp_replace(lower(btrim(${name})), '\\s+', ' ', 'g')`;
   const named = sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
   // Every code this store may have issued, and this member's own sightings.
   // A stored address may be spelled otherwise, so each is read as the page's.
@@ -785,6 +790,7 @@ async function weighListing(
     words: string | null;
     digits: string | null;
     named: boolean;
+    remembered: boolean;
     printed: boolean;
     otherBrand: boolean | null;
     standIn: boolean;
@@ -828,10 +834,21 @@ async function weighListing(
       SELECT *, nullif(ltrim(code, '0'), '') AS digits, nullif(btrim(
         regexp_replace(lower(code), '[^[:alnum:]]+', ' ', 'g')), '') AS words
       FROM code
+    -- What this very title meant on the store's other purchases, if it only
+    -- ever meant one Product and nobody took a link for it back.
+    ), title AS (
+      SELECT min(past."productId"::text) AS id
+      FROM "Expense" past JOIN "Purchase" bought ON bought.id = past."purchaseId"
+      WHERE ${notDeleted("past")} AND ${notDeleted("bought")}
+        AND bought."vendorId" = ${vendorId} AND bought.id <> ${purchaseId}
+        AND ${spaced(sql`past.name`)} = ${spaced(sql`${item.name}::text`)}
+      HAVING count(DISTINCT past."productId") = 1 AND NOT bool_or(
+        past."productId" IS NULL AND ${productLinkHeld(sql`past.id`)})
     ), item AS (
       SELECT item.shortcode, item.name, item.size, item."sizeSystem",
         item.color, item.model, held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
+        item.id::text IN (SELECT id FROM title) AS remembered,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
             THEN ${printed.words}::text ELSE ${labelled}::text END,
             ' ' || held.words || ' ') > 0
@@ -847,7 +864,7 @@ async function weighListing(
       FROM "Product" item LEFT JOIN held ON held.id = item.id
       WHERE ${notDeleted("item")}
     )
-    SELECT * FROM item WHERE named OR printed OR url IS NOT NULL
+    SELECT * FROM item WHERE named OR remembered OR printed OR url IS NOT NULL
       OR shortcode = ANY(${textArrayParam(proposed)})`);
 
   const isHere = ({ url }: { url: string | null }) =>
@@ -984,6 +1001,31 @@ async function weighListing(
       (row) => row.shortcode === existing && sameWords(item.name, row.name),
     ) &&
     !contradicts(existing);
+  /** Whether a Product has no page at this store, and this one is its own.
+   * An old link can be wrong, so their names have to share a word. */
+  const lacksPage = (shortcode: string) =>
+    !contradicts(shortcode) &&
+    rows.some(
+      (row) =>
+        row.shortcode === shortcode && sharesTitleWord(item.name, row.name),
+    ) &&
+    !rows.some(
+      (row) =>
+        row.shortcode === shortcode &&
+        row.url &&
+        URL.parse(row.url)?.host === URL.parse(listing ?? "")?.host,
+    );
+  /** Whether the item's whole title always meant this Product at this store,
+   * and neither a listing nor another Product's name says otherwise. */
+  const isRemembered = (existing: string | null) =>
+    existing !== null &&
+    evidence.standsAlone &&
+    isFullName(item.name) &&
+    namesakes.every(([code]) => code === existing) &&
+    rows.some((row) => row.shortcode === existing && row.remembered) &&
+    (unlisted
+      ? !contradicts(existing)
+      : listing !== null && !holder && lacksPage(existing));
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
   const doubtsOf = (existing: string | null, isOffer = false) => {
@@ -1000,7 +1042,13 @@ async function weighListing(
       coded.length === 1 ? coded[0] : below.find(([code]) => code === existing);
     if (destinations > 1)
       ask("The page links this item to more than one listing.");
-    else if (unlisted && existing && !isOffer && !isNamed(existing))
+    else if (
+      unlisted &&
+      existing &&
+      !isOffer &&
+      !isNamed(existing) &&
+      !isRemembered(existing)
+    )
       ask(
         `The page links no listing for this item, and its name does not settle that it is ${chosen}.`,
       );
@@ -1014,7 +1062,7 @@ async function weighListing(
       ask(
         `${holder[1]} has this item's listing, but their names share no word.`,
       );
-    if (listing && !holder && !isRepeat(existing)) {
+    if (listing && !holder && !isRepeat(existing) && !isRemembered(existing)) {
       if (alike && !(isOffer && alike[0] === existing))
         ask(
           `${alike[1]} looks like the same item, but its store page isn't saved yet.`,
@@ -1071,29 +1119,23 @@ async function weighListing(
       ask(`${chosen} has this item's listing, but the page describes another.`);
     return doubts;
   };
+  const remembered = productsOf(
+    rows.filter(({ shortcode }) => isRemembered(shortcode)),
+  );
   return {
     listing: holder || evidence.alsoLinks ? null : listing,
     unlisted,
-    /** The one Product with this item's name, where only names can tell. */
+    /** The one Product that is this item by name, or by what its title meant. */
     namesake:
-      (unlisted && namesakes.map(([code]) => code).find(isNamed)) || null,
-    /** Whether a Product has no page at this store, and this one is its own.
-     * An old link can be wrong, so their names have to share a word. */
-    lacksPage: (shortcode: string) =>
-      !contradicts(shortcode) &&
-      rows.some(
-        (row) =>
-          row.shortcode === shortcode && sharesTitleWord(item.name, row.name),
-      ) &&
-      !rows.some(
-        (row) =>
-          row.shortcode === shortcode &&
-          row.url &&
-          URL.parse(row.url)?.host === URL.parse(listing ?? "")?.host,
-      ),
+      (unlisted && namesakes.map(([code]) => code).find(isNamed)) ||
+      remembered[0]?.[0] ||
+      null,
+    lacksPage,
     /** Whether the listing, or its code, leaves only this Product. */
     isIts: (existing: string | null) =>
-      holder ? !holders[1] && holder[0] === existing : isRepeat(existing),
+      holder
+        ? !holders[1] && holder[0] === existing
+        : isRepeat(existing) || isRemembered(existing),
     /** Whether this only stands for a recipe's ingredient: never bought, with
      * no brand, code or listing. A name with the title's first word, mostly
      * the brand, can still be the item, and so can loose goods. */
@@ -1105,7 +1147,9 @@ async function weighListing(
     doubtsOf,
     deniedBy,
     rows,
-    likely: [...holders, ...coded, ...below].map(([code]) => code),
+    likely: [...holders, ...remembered, ...coded, ...below].map(
+      ([code]) => code,
+    ),
   };
 }
 
