@@ -340,18 +340,9 @@ const { definition, readSchemas } = defineEntityModel({
     },
     sameOutput: [
       ["field:ledgerPartyId", "field:ledgerPartyName"],
-      ["report:email.review", "field:purchaseLinks"],
+      ["report:email.review", "field:purchaseLinks", "field:linked"],
     ],
     sections: [
-      {
-        kind: "figures",
-        id: "summary",
-        title: "Summary",
-        figures: [
-          { title: "Status", show: "field:status" },
-          { title: "Linked", show: "field:linked" },
-        ],
-      },
       {
         kind: "report",
         id: "review",
@@ -398,6 +389,7 @@ const { definition, readSchemas } = defineEntityModel({
           "sender",
           "subject",
           "ledgerPartyId",
+          "status",
           "importOutcome",
           "runId",
           "classificationStage",

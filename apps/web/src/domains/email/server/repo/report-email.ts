@@ -20,11 +20,17 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   MAILBOX_CLASSIFICATION_LABEL,
-  MAILBOX_CLASSIFICATION_STAGE_LABEL,
   mailboxClassification,
+  mailboxClassificationLabel,
+  mailboxClassificationStageLabel,
 } from "@cubby/schemas/mailbox-research";
-import { mailResearchRunInput, runWorkLabel } from "@cubby/schemas/run-fields";
+import {
+  mailResearchRunInput,
+  runStatusLabel,
+  runWorkLabel,
+} from "@cubby/schemas/run-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
@@ -45,6 +51,7 @@ import {
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import { hasRetainedEmailImportContent } from "~/domains/purchase-import/server/repo/email-content";
 import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { formatCalendarDay } from "~/lib/date-format";
 import {
   formatAiCost,
   formatAiCostSubtotal,
@@ -249,6 +256,7 @@ function emailAssociationBlocks(
             : [],
       })),
     ]);
+  if (sets.every(([, , rows]) => rows.length === 0)) return [];
   return [
     {
       kind: "stats",
@@ -302,47 +310,11 @@ const stageStep = {
   model: "Relevance model",
 } as const satisfies Record<(typeof automatedStages)[number], string>;
 
-const classificationLabel = (value: string | null | undefined) => {
-  if (!value) return "Unknown";
-  return (
-    MAILBOX_CLASSIFICATION_LABEL[
-      value as keyof typeof MAILBOX_CLASSIFICATION_LABEL
-    ] ?? sentenceCase(value)
-  );
-};
-
-const stageLabel = (value: string | null | undefined) => {
-  if (!value) return "Unknown";
-  return (
-    MAILBOX_CLASSIFICATION_STAGE_LABEL[
-      value as keyof typeof MAILBOX_CLASSIFICATION_STAGE_LABEL
-    ] ?? sentenceCase(value)
-  );
-};
-
 const EXECUTOR_LABEL: Record<string, string> = {
-  human: "you",
+  human: "a member",
   agent: "an agent",
   system: "Cubby",
 };
-
-const RUN_STATUS_LABEL: Record<string, string> = {
-  queued: "Queued",
-  running: "Running",
-  paused: "Paused",
-  paused_auth: "Paused for sign-in",
-  paused_funding: "Paused for funding",
-  completed: "Completed",
-  completed_with_errors: "Completed with errors",
-  failed: "Failed",
-  dispatch_failed: "Dispatch failed",
-  cancelled: "Cancelled",
-  canceled: "Cancelled",
-  timed_out: "Timed out",
-};
-
-const runStatusLabel = (status: string) =>
-  RUN_STATUS_LABEL[status] ?? sentenceCase(status);
 
 const plainReason = (text: string | null | undefined) =>
   text
@@ -356,7 +328,7 @@ const plainReason = (text: string | null | undefined) =>
 
 const conflictText = (conflict: Observation["conflict"]) =>
   conflict?.kind === "member_review"
-    ? `Disagrees with member: ${classificationLabel(conflict.memberClassification)}`
+    ? `Disagrees with member: ${mailboxClassificationLabel(conflict.memberClassification)}`
     : conflict?.kind === "accepted_unrelated"
       ? "Unrelated despite an accepted Purchase"
       : "";
@@ -996,7 +968,9 @@ async function purchaseLinksBlock(
               : []),
           ],
           lines: [
-            ...(target?.date ? [{ text: target.date }] : []),
+            ...(target?.date
+              ? [{ text: formatCalendarDay(target.date, "dateShort") }]
+              : []),
             ...(link.proposedBy
               ? [
                   {
@@ -1023,7 +997,9 @@ async function purchaseLinksBlock(
           entity: null,
           id: null,
           title: row.orderId ? `Order ${row.orderId}` : row.shortcode,
-          lines: row.date ? [{ text: row.date }] : [],
+          lines: row.date
+            ? [{ text: formatCalendarDay(row.date, "dateShort") }]
+            : [],
           trailing: null,
           state: { kind: "warning", label: "Purchase deleted" },
         })),
@@ -1265,7 +1241,7 @@ export async function emailReviewReport(
           {
             kind: "note" as const,
             tone: "warning" as const,
-            text: `The latest ${stageLabel(latestAutomated.stage).toLowerCase()} result is ${classificationLabel(latestAutomated.classification)}; Relevance stays ${classificationLabel(email.classification)} until you accept it. Resolve the Email unrelated to accept, or correct its relevance.`,
+            text: `The latest ${mailboxClassificationStageLabel(latestAutomated.stage).toLowerCase()} result is ${mailboxClassificationLabel(latestAutomated.classification)}; Relevance stays ${mailboxClassificationLabel(email.classification)} until you accept it. Resolve the Email unrelated to accept, or correct its relevance.`,
           },
         ]
       : []),
@@ -1277,12 +1253,15 @@ export async function emailReviewReport(
     {
       kind: "table",
       title: "Classification history",
+      disclosureLabel: predictions.length
+        ? `Classification history · ${countLabel(predictions.length, "entry", "entries")} (latest: ${mailboxClassificationLabel(predictions[0]?.classification)})`
+        : "Classification history · None",
       columns: ["Relevance", "Stage", "Model", "Reason", "Conflict"],
       rows: predictions.map((item) => ({
         id: item.id,
         cells: [
-          classificationLabel(item.classification),
-          stageLabel(item.stage),
+          mailboxClassificationLabel(item.classification),
+          mailboxClassificationStageLabel(item.stage),
           item.model ?? "Unknown",
           plainReason(item.reason) ?? "Unknown",
           conflictText(item.conflict),
@@ -1293,25 +1272,34 @@ export async function emailReviewReport(
     {
       kind: "table",
       title: "Member reviews",
+      disclosureLabel: reviews.length
+        ? `Member reviews · ${countLabel(reviews.length, "review")}`
+        : "Member reviews · None",
       columns: ["Reviewed", "Predicted", "Evidence", "Reason"],
-      rows: reviews.map(({ label, prediction }) => ({
-        id: label.id,
-        cells: [
-          classificationLabel(
-            label.correction.present
-              ? String(label.correction.value)
-              : prediction.classification,
-          ),
-          classificationLabel(prediction.classification),
-          prediction.checksum === email.checksum ? "Current" : "Stale",
-          plainReason(label.reason) ?? "Unknown",
-        ],
-      })),
+      rows: reviews.map(({ label, prediction }) => {
+        const corrected = label.correction.present
+          ? mailboxClassification.safeParse(label.correction.value)
+          : null;
+        return {
+          id: label.id,
+          cells: [
+            corrected?.success
+              ? mailboxClassificationLabel(corrected.data)
+              : mailboxClassificationLabel(prediction.classification),
+            mailboxClassificationLabel(prediction.classification),
+            prediction.checksum === email.checksum ? "Current" : "Stale",
+            plainReason(label.reason) ?? "Unknown",
+          ],
+        };
+      }),
       empty: "No member review label is recorded for this Email.",
     },
     {
       kind: "table",
       title: "Extraction previews",
+      disclosureLabel: candidates.length
+        ? `Extraction previews · ${countLabel(candidates.length, "preview")}`
+        : "Extraction previews · None",
       columns: ["Result", "Model", "Evidence", "Decision"],
       rows: candidates.map((item) => ({
         id: item.id,

@@ -1,8 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { MailTriagePreviewInput } from "@cubby/schemas/mailbox-research";
 import {
-  MAILBOX_CLASSIFICATION_LABEL,
-  MAILBOX_CLASSIFICATION_STAGE_LABEL,
+  mailboxClassificationLabel,
+  mailboxClassificationStageLabel,
 } from "@cubby/schemas/mailbox-research";
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
@@ -47,24 +47,6 @@ const models = [
     label: value,
   })),
 ];
-
-const classificationLabel = (value: string | null | undefined) => {
-  if (!value) return "Unknown";
-  return (
-    MAILBOX_CLASSIFICATION_LABEL[
-      value as keyof typeof MAILBOX_CLASSIFICATION_LABEL
-    ] ?? sentenceCase(value)
-  );
-};
-
-const stageLabel = (value: string | null | undefined) => {
-  if (!value) return "Unknown";
-  return (
-    MAILBOX_CLASSIFICATION_STAGE_LABEL[
-      value as keyof typeof MAILBOX_CLASSIFICATION_STAGE_LABEL
-    ] ?? sentenceCase(value)
-  );
-};
 
 /** On-demand classifier and settlement previews for the Email's owner. */
 export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
@@ -140,8 +122,8 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
           {result && !preview.isPending && (
             <div aria-live="polite" className="space-y-1 text-sm">
               <p>
-                {classificationLabel(result.classification)} ·{" "}
-                {result.model ?? stageLabel(result.stage)}
+                {mailboxClassificationLabel(result.classification)} ·{" "}
+                {result.model ?? mailboxClassificationStageLabel(result.stage)}
               </p>
               <Disclosure trace summary="Technical details" className="text-xs">
                 <FactsDensityProvider density="compact">
@@ -157,7 +139,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
                       {
                         label: "Decision model",
                         icon: <AttributeIcon name="ai" />,
-                        value: `${result.triage.model ?? "No model call"}: ${classificationLabel(result.triage.classification)}`,
+                        value: `${result.triage.model ?? "No model call"}: ${mailboxClassificationLabel(result.triage.classification)}`,
                       },
                       {
                         label: "Decision view",
@@ -170,7 +152,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
                         label: "Luna fallback",
                         icon: <AttributeIcon name="agent" />,
                         value: result.relevance
-                          ? `${result.imageEvidence?.rawClassification ? classificationLabel(result.imageEvidence.rawClassification) : "No model call"} → ${classificationLabel(result.relevance.classification)}`
+                          ? `${result.imageEvidence?.rawClassification ? mailboxClassificationLabel(result.imageEvidence.rawClassification) : "No model call"} → ${mailboxClassificationLabel(result.relevance.classification)}`
                           : "Not needed",
                       },
                       ...(result.imageEvidence
