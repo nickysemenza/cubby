@@ -62,10 +62,13 @@ export function QualityResult({
   check,
   aside = false,
   mark = false,
+  omitLabel = false,
 }: {
   check: RecordQualityCheck;
   aside?: boolean;
   mark?: boolean;
+  /** Hide the check's own label when its surrounding fact row already names it. */
+  omitLabel?: boolean;
 }) {
   const Icon = check.state === "excepted" ? ExcludedIcon : ErrorIcon;
   // A diagnostic gap stays quiet beside its evidence.
@@ -96,9 +99,18 @@ export function QualityResult({
         data-quality-label
         className={mark ? "sr-only" : aside ? "min-w-0 flex-1" : undefined}
       >
-        {check.label}
-        {!aside && !mark && state ? ` · ${state}` : null}
-        <span className="sr-only"> · {check.stateLabel}</span>
+        {omitLabel && state ? (
+          <>
+            <span className="sr-only">{check.label} · </span>
+            {state}
+          </>
+        ) : (
+          <>
+            {check.label}
+            {!aside && !mark && state ? ` · ${state}` : null}
+            <span className="sr-only"> · {check.stateLabel}</span>
+          </>
+        )}
       </span>
       {aside && state ? (
         <span aria-hidden className="shrink-0">

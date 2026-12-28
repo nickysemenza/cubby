@@ -29,7 +29,6 @@ import {
   RecordList,
   RecordRow,
 } from "~/ui/domain/record-list";
-import { RecordPillHost } from "~/ui/domain/record-pill";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
@@ -203,13 +202,8 @@ function RowTitle({
   prominent?: boolean;
 }) {
   const entity = routedEntity(row.entity);
-  // A report lists whatever records its section found, so each names its type.
   if (entity !== null && row.id !== null)
-    return (
-      <RecordPillHost host="mixed">
-        <EntityRefLink entity={entity} id={row.id} name={row.title} />
-      </RecordPillHost>
-    );
+    return <EntityRefLink entity={entity} id={row.id} name={row.title} />;
   if (row.title === "") return null;
   return (
     <span

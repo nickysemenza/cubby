@@ -130,7 +130,9 @@ export const imageAssociationItems = (
     entity: association.entityKind,
     id: association.entityId,
     title: association.entityName,
-    lines: association.role ? [{ text: association.role, tone: "muted" }] : [],
+    lines: association.role
+      ? [{ text: phaseLabel(association.role), tone: "muted" }]
+      : [],
     trailing: null,
   }));
 

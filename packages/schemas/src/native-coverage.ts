@@ -400,6 +400,18 @@ export const nativeCoverage = {
       { section: "notifications", label: "Test notifications on web" },
       "Notification preferences live in Settings; web can send a test to this install.",
     ),
+    "image.media": handoff(
+      { section: "media", label: "Open image processing on web" },
+      "ImageEntityDetailView draws the image natively; description corrections and processing actions open on web.",
+    ),
+    "image.suggestions": handoff(
+      { section: "suggestions", label: "Open assignment suggestions on web" },
+      "Assignment suggestion rankings are inspected on web.",
+    ),
+    "email.diagnostics": handoff(
+      { section: "diagnostics", label: "Preview classification on web" },
+      "Ad-hoc classifier and settlement notice previews run on web.",
+    ),
     ...implemented([
       "device.installs",
       "meal.nutrition",
@@ -423,8 +435,6 @@ export const nativeCoverage = {
       "cookbook.import-progress",
       // One generic report view draws these from the server-composed
       // `entityReport.get` blocks (stats, chart, table, note).
-      "project.budget",
-      "project.contribution",
       "expense.attribution-summary",
       "location.contents-valuation",
       "vendor.mail-search",
@@ -436,12 +446,9 @@ export const nativeCoverage = {
       // The same report view draws these as `records` blocks (rows with a thumbnail, badges and a
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
-      "email.review",
       "product.labels",
       "product.cookbooks",
       "product.recipe-appearances",
-      "image.associations",
-      "imageJob.attempts",
       "shipment.tracking",
       "purchase.runs",
       "location.ai-description",
@@ -461,13 +468,17 @@ export const nativeCoverage = {
       "run.changes",
       "run.telemetry",
     ]),
+    "project.report": handoff(
+      { section: "report", label: "Open project report on web" },
+      "The full project report with phases, cost statement and photos opens on web.",
+    ),
     "project.schedule": handoff(
       { section: "schedule", label: "Open schedule on web" },
       "Project schedules are reviewed on web.",
     ),
     "project.analytics": handoff(
       { section: "analytics", label: "Open analytics on web" },
-      "Project analytics are explored on web; budget summaries stay native.",
+      "Project financials, contribution and expense analytics are explored on web.",
     ),
     // Native draws the work section's reports. The agent conversation streams from the import-run
     // agent route, which CubbyKit has no client for, and photo groups, repair answers, undo and

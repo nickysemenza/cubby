@@ -9,6 +9,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { devicePush } from "~/integrations/tanstack-query/generated/domains/devicePush.gen";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -120,31 +121,42 @@ export const DeviceInstallNotifications: DetailSlotComponent<
 > = ({ record }) => {
   const test = useMutation(devicePush.test.mutationOptions());
   const installCode = parseShortcodeFor("deviceInstall", record.id);
+  const errorText = test.error
+    ? test.error.message
+    : test.data && !test.data.accepted
+      ? test.data.error
+      : !test.data
+        ? record.pushLastError
+        : null;
   return (
-    <div className="grid gap-2">
-      <p>
-        {record.pushRegistered
-          ? "Registered for notifications."
-          : "Enable notifications in the Cubby app on this install."}
-      </p>
-      <Button
-        variant="outline"
-        disabled={!record.pushRegistered || test.isPending}
-        onClick={() => test.mutate({ deviceInstallId: installCode })}
-      >
-        {test.isPending ? "Sending…" : "Send test notification"}
-      </Button>
-      {test.data && (
-        <output>
-          {test.data.accepted
-            ? "Accepted by APNs. Check the device for delivery."
-            : test.data.error}
-        </output>
+    <Stack gap="sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-foreground-secondary">
+          {record.pushRegistered
+            ? "Registered for notifications."
+            : "Enable notifications in the Cubby app on this install."}
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!record.pushRegistered || test.isPending}
+          onClick={() => test.mutate({ deviceInstallId: installCode })}
+        >
+          {test.isPending ? "Sending…" : "Send test notification"}
+        </Button>
+      </div>
+      {test.data?.accepted && (
+        <Alert variant="success">
+          <AlertDescription>
+            <output>Accepted by APNs. Check the device for delivery.</output>
+          </AlertDescription>
+        </Alert>
       )}
-      {test.error && <p role="alert">{test.error.message}</p>}
-      {!test.data && record.pushLastError && (
-        <output>{record.pushLastError}</output>
+      {errorText && (
+        <Alert variant="destructive">
+          <AlertDescription>{errorText}</AlertDescription>
+        </Alert>
       )}
-    </div>
+    </Stack>
   );
 };

@@ -443,47 +443,101 @@ const { definition, readSchemas } = defineEntityModel({
         "Track household projects from planning to done \u2014 budget, timeline, and every task and expense along the way.",
       actionLabel: "New Project",
     },
+    sameOutput: [["field:blockedByIds", "relation:blocked-by"]],
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          { title: "Spent", show: "report:project.budget", jump: "analytics" },
+          { title: "Progress", show: "field:taskProgress", jump: "tasks" },
+          {
+            title: "Spend, 12 mo",
+            show: "chart:relation:expenses",
+            jump: "analytics",
+          },
+        ],
+      },
+      {
+        kind: "custom",
+        id: "report",
+        title: "Report",
+        weight: "answer",
+        surfaces: ["page"],
+        draws: ["view:project-report", "field:notes"],
+        reads: ["report:project.budget", "report:project.schedule"],
+      },
+      {
+        kind: "relation",
+        id: "tasks",
+        title: "Tasks",
+        relation: "tasks",
+        filter: { descriptor: "projectId" },
+        groupBy: "status",
+        sort: { field: "dueDate", direction: "desc" },
+      },
+      {
+        kind: "custom",
+        id: "schedule",
+        title: "Schedule",
+        weight: "content",
+        tab: "always",
+        draws: ["report:project.schedule"],
+      },
+      {
+        kind: "custom",
+        id: "analytics",
+        title: "Analytics",
+        weight: "content",
+        tab: "always",
+        draws: [
+          "report:project.analytics",
+          "report:project.budget",
+          "report:project.contribution",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "estimate",
+        title: "This project's own estimate",
+        fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: [
+          "dates",
+          "assigneeId",
+          "kind",
+          "parentProjectId",
+          "locations",
+          "defaultTrade",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "dependencies",
+        title: "Dependencies",
+        fields: ["blockedByIds", "blockingIds"],
+      },
+      {
+        kind: "facts",
+        id: "resource-links",
+        title: "Links",
+        fields: ["googleDriveFolderUrl", "portfolioUrl"],
+      },
+      {
+        kind: "facts",
+        id: "notes",
+        title: "Notes",
+        surfaces: ["inspector", "native"],
+        fields: ["notes"],
+      },
+    ],
     detail: {
       quickFields: ["status", "assigneeId"],
-      summary: [
-        {
-          kind: "fields",
-          id: "progress",
-          title: "Progress",
-          fields: ["taskProgress"],
-        },
-        {
-          kind: "report",
-          id: "budget-coverage",
-          title: "Budget",
-          slot: "project.budget",
-        },
-        {
-          kind: "chart",
-          id: "monthly-spend",
-          title: "Spend, 12 mo",
-          viewKey: "relation:expenses",
-        },
-        {
-          kind: "records",
-          id: "blockers",
-          title: "Blockers",
-          viewKey: "relation:blocked-by",
-        },
-        {
-          kind: "fields",
-          id: "dates",
-          title: "Dates",
-          fields: ["dates"],
-        },
-        {
-          kind: "records",
-          id: "purchased-products",
-          title: "Bought",
-          viewKey: "relation:purchased-products",
-        },
-      ],
-
       activityRelations: [
         { relation: "purchases", dateField: "date" },
         { relation: "defaultPurchases", dateField: "date" },
@@ -497,8 +551,6 @@ const { definition, readSchemas } = defineEntityModel({
         resources: { descriptor: "usedOnProjectId" },
       },
       omitRelations: {
-        "blocked-by":
-          "The Dependencies section edits Blocked by and Blocking in place.",
         "task-products":
           "The Tasks table shows each task's subject product; Resources and Purchased products cover the rest.",
         defaultPurchases:
@@ -506,85 +558,8 @@ const { definition, readSchemas } = defineEntityModel({
       },
       hero: {
         chip: "status",
-
         extraActions: ["setStatus"],
       },
-      sections: [
-        {
-          kind: "relation",
-          id: "tasks",
-          title: "Tasks",
-          relation: "tasks",
-          filter: { descriptor: "projectId" },
-          groupBy: "status",
-          sort: { field: "dueDate", direction: "desc" },
-        },
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: ["emoji", "name", "status", "kind", "parentProjectId"],
-        },
-        {
-          kind: "fields",
-          id: "notes",
-          title: "Notes",
-          fields: ["notes"],
-        },
-        {
-          kind: "slot",
-          id: "schedule",
-          title: "Schedule",
-          group: "standalone",
-        },
-        {
-          kind: "fields",
-          id: "schedule-dates",
-          title: "Schedule",
-          fields: ["dates"],
-        },
-        { kind: "slot", id: "budget", title: "Budget" },
-        {
-          kind: "fields",
-          id: "budget-estimate",
-          title: "Budget",
-          fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
-        },
-        {
-          kind: "fields",
-          id: "dependencies",
-          title: "Dependencies",
-          fields: ["blockedByIds", "blockingIds"],
-        },
-        {
-          kind: "fields",
-          id: "defaults",
-          title: "Defaults",
-          fields: ["locations", "assigneeId", "defaultTrade"],
-        },
-        {
-          kind: "fields",
-          id: "resource-links",
-          title: "Resources",
-          fields: ["googleDriveFolderUrl", "portfolioUrl"],
-        },
-        {
-          kind: "slot",
-          id: "contribution",
-          title: "Contribution",
-        },
-        {
-          kind: "slot",
-          id: "analytics",
-          title: "Analytics",
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: ["updatedAt"],
-        },
-      ],
     },
     list: {
       rail: [{ field: "spent" }, { field: "costEstimate" }],
@@ -892,6 +867,7 @@ Rules:
         display: {
           columnGroup: "Plan",
           columnBar: true,
+          format: "currency",
           mobile: { slot: "trailing", priority: 10 },
           columnLabel: "Estimate",
           preview: true,
@@ -921,6 +897,7 @@ Rules:
         display: {
           columnGroup: "Plan",
           columnLabel: "Upper estimate",
+          format: "currency",
           listHidden: true,
         },
         validation: {

@@ -164,7 +164,7 @@ describe("records reports", () => {
         entity: "product",
         id: product.id,
         title: "Sample canned tomatoes",
-        lines: [{ text: "attachment", tone: "muted" }],
+        lines: [{ text: "Attachment", tone: "muted" }],
       },
     ]);
   });

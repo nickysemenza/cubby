@@ -1,11 +1,16 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { MailTriagePreviewInput } from "@cubby/schemas/mailbox-research";
-import { MAILBOX_CLASSIFICATION_LABEL } from "@cubby/schemas/mailbox-research";
+import {
+  mailboxClassificationLabel,
+  mailboxClassificationStageLabel,
+} from "@cubby/schemas/mailbox-research";
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -25,9 +30,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-
-import type { DetailRecordOf } from "./detail-record";
-import { EntityReportSlot } from "./report-slot";
+import { Stack } from "~/ui/surfaces/stack";
 
 // Review fact glyphs outside the eager core and entity sets.
 registerAttributeIcons({
@@ -45,12 +48,11 @@ const models = [
   })),
 ];
 
-/** Explicit previews use the same read operation as MCP; no automatic inference. */
-export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
+/** On-demand classifier and settlement previews for the Email's owner. */
+export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
   const effectiveRecordOwnedByViewer = fieldValueOf(
     record.fields.ownedByViewer,
   );
-
   const hydrated = useHydrated();
   const client = useQueryClient();
   const [model, setModel] = useState("live");
@@ -75,10 +77,12 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
     preview.variables?.mailboxId === record.mailboxId &&
     preview.variables.messageId === record.messageId;
   const result = isForRecord ? preview.data : undefined;
+
+  if (!effectiveRecordOwnedByViewer) return null;
+
   return (
-    <div className="space-y-3">
-      <EntityReportSlot slot="email.review" id={record.id} record={record} />
-      {effectiveRecordOwnedByViewer && record.provider === "gmail" && (
+    <Stack gap="md">
+      {record.provider === "gmail" && (
         <section aria-label="Classification preview" className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <Picker
@@ -118,8 +122,8 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
           {result && !preview.isPending && (
             <div aria-live="polite" className="space-y-1 text-sm">
               <p>
-                {MAILBOX_CLASSIFICATION_LABEL[result.classification]} ·{" "}
-                {result.model ?? result.stage}
+                {mailboxClassificationLabel(result.classification)} ·{" "}
+                {result.model ?? mailboxClassificationStageLabel(result.stage)}
               </p>
               <Disclosure trace summary="Technical details" className="text-xs">
                 <FactsDensityProvider density="compact">
@@ -135,20 +139,20 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                       {
                         label: "Decision model",
                         icon: <AttributeIcon name="ai" />,
-                        value: `${result.triage.model ?? "No model call"}: ${result.triage.classification}`,
+                        value: `${result.triage.model ?? "No model call"}: ${mailboxClassificationLabel(result.triage.classification)}`,
                       },
                       {
                         label: "Decision view",
                         icon: <AttributeIcon name="document" />,
                         value: result.view
-                          ? `${result.view.bytes} bytes; ${result.view.incompleteReasons.join(", ") || "complete"}`
+                          ? `${result.view.bytes} bytes; ${result.view.incompleteReasons.map(sentenceCase).join(", ") || "complete"}`
                           : "Unavailable",
                       },
                       {
                         label: "Luna fallback",
                         icon: <AttributeIcon name="agent" />,
                         value: result.relevance
-                          ? `${result.imageEvidence?.rawClassification ?? "No model call"} → ${result.relevance.classification}`
+                          ? `${result.imageEvidence?.rawClassification ? mailboxClassificationLabel(result.imageEvidence.rawClassification) : "No model call"} → ${mailboxClassificationLabel(result.relevance.classification)}`
                           : "Not needed",
                       },
                       ...(result.imageEvidence
@@ -161,7 +165,7 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                             {
                               label: "Readability",
                               icon: <AttributeIcon name="quality" />,
-                              value: `${result.imageEvidence.imageReadability ?? "Not reported"}; ${result.imageEvidence.complete ? "complete evidence" : "omitted evidence"}; detail retry ${result.imageEvidence.detailRetried ? "used" : "not used"}`,
+                              value: `${result.imageEvidence.imageReadability ? sentenceCase(result.imageEvidence.imageReadability) : "Not reported"}; ${result.imageEvidence.complete ? "complete evidence" : "omitted evidence"}; detail retry ${result.imageEvidence.detailRetried ? "used" : "not used"}`,
                             },
                             {
                               label: "Image diagnostics",
@@ -195,53 +199,51 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
           )}
         </section>
       )}
-      {effectiveRecordOwnedByViewer && (
-        <section
-          aria-label="Settlement evidence"
-          className="grid justify-items-start gap-2"
+      <section
+        aria-label="Settlement evidence"
+        className="grid justify-items-start gap-2"
+      >
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!hydrated || settlement.isPending}
+          onClick={() => settlement.mutate(record.id)}
         >
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!hydrated || settlement.isPending}
-            onClick={() => settlement.mutate(record.id)}
-          >
-            Preview settlement notice
-          </Button>
-          {settlement.isError && settlement.variables === record.id && (
-            <ErrorDisplay
-              title="settlement preview"
-              error={settlement.error}
-              onRetry={() => settlement.mutate(record.id)}
-            />
-          )}
-          {notice && (
-            <output className="block text-sm">
-              <p>
-                {notice.status === "ready"
-                  ? "Printed evidence"
-                  : notice.status === "review"
-                    ? "Review required"
-                    : "Unsupported notice"}
-                {notice.kind && ` · ${notice.kind}`}
-                {notice.reference && ` · ${notice.reference}`}
-              </p>
-              {notice.reason && <p>{notice.reason}</p>}
-              <ul>
-                {notice.amounts.map((amount) => (
-                  <li key={amount.label + formatOrderExportAmount(amount)}>
-                    {amount.label} {formatOrderExportAmount(amount)}
-                  </li>
-                ))}
-              </ul>
-              <p className="text-muted-foreground">
-                Preview only. No payment or allocation changed.
-              </p>
-            </output>
-          )}
-        </section>
-      )}
-    </div>
+          Preview settlement notice
+        </Button>
+        {settlement.isError && settlement.variables === record.id && (
+          <ErrorDisplay
+            title="settlement preview"
+            error={settlement.error}
+            onRetry={() => settlement.mutate(record.id)}
+          />
+        )}
+        {notice && (
+          <output className="block text-sm">
+            <p>
+              {notice.status === "ready"
+                ? "Printed evidence"
+                : notice.status === "review"
+                  ? "Review required"
+                  : "Unsupported notice"}
+              {notice.kind && ` · ${sentenceCase(notice.kind)}`}
+              {notice.reference && ` · ${notice.reference}`}
+            </p>
+            {notice.reason && <p>{notice.reason}</p>}
+            <ul>
+              {notice.amounts.map((amount) => (
+                <li key={amount.label + formatOrderExportAmount(amount)}>
+                  {amount.label} {formatOrderExportAmount(amount)}
+                </li>
+              ))}
+            </ul>
+            <p className="text-muted-foreground">
+              Preview only. No payment or allocation changed.
+            </p>
+          </output>
+        )}
+      </section>
+    </Stack>
   );
-}
+};

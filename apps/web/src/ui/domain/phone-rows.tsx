@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { Button } from "~/ui/primitives/button";
 
@@ -56,14 +56,20 @@ export function PhoneRows({
             key={row.id}
             leading={row.media}
             primary={row.title}
+            clip={false}
             secondary={
               row.detail.length > 0 ? (
-                <span className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
                   {row.detail.map(({ id, node }, index) => (
-                    <Fragment key={id}>
-                      {index > 0 ? <span aria-hidden>·</span> : null}
+                    <span
+                      key={id}
+                      className="inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap"
+                    >
                       <span className="min-w-0 truncate">{node}</span>
-                    </Fragment>
+                      {index < row.detail.length - 1 ? (
+                        <span aria-hidden>·</span>
+                      ) : null}
+                    </span>
                   ))}
                 </span>
               ) : null
