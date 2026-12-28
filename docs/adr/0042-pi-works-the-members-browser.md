@@ -1,6 +1,6 @@
 # ADR 0042: Pi works the member's browser through thin glue
 
-Status: Accepted, not yet built. Builds on [ADR 0031](0031-household-session-authority.md)
+Status: Accepted, not yet built. Builds on [ADR 0031](0031-member-sessions-answer-record-gaps.md)
 and [ADR 0041](0041-questions-outlive-their-run.md).
 
 Capture decided what mattered on a page before Pi saw it. Each store that broke
