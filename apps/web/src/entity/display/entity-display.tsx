@@ -702,7 +702,14 @@ export function EntityBasicInfo<TRecord extends object>({
               spelled.length > 0 ? (
                 <span className="flex flex-wrap items-start gap-x-2">
                   {spelled.map((check) => (
-                    <QualityResult key={check.check} check={check} />
+                    <QualityResult
+                      key={check.check}
+                      check={check}
+                      omitLabel={
+                        check.label.toLocaleLowerCase() ===
+                        field.label.toLocaleLowerCase()
+                      }
+                    />
                   ))}
                 </span>
               ) : undefined,
