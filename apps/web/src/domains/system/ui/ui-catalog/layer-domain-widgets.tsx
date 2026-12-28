@@ -350,49 +350,24 @@ function SpendChartsSpecimen() {
 
 function PurchaseReconciliationSpecimen() {
   const cases = [
+    { name: "Matched", status: "match", label: "Reconciles" },
+    { name: "Mismatch", status: "mismatch", label: "Needs review −$6.50" },
     {
-      label: "Matched",
-      purchase: {
-        statedTotal: 84.5,
-        expenseTotal: 84.5,
-        unpricedExpenseCount: 0,
-        reconciliation: "match" as const,
-      },
+      name: "Refund adjusted",
+      status: "refund_adjusted",
+      label: "Refund-adjusted −$20",
     },
-    {
-      label: "Mismatch",
-      purchase: {
-        statedTotal: 84.5,
-        expenseTotal: 78.0,
-        unpricedExpenseCount: 0,
-        reconciliation: "mismatch" as const,
-      },
-    },
-    {
-      label: "Refund adjusted",
-      purchase: {
-        statedTotal: 84.5,
-        expenseTotal: 64.5,
-        postedRefundTotal: 20,
-        unpricedExpenseCount: 0,
-        reconciliation: "refund_adjusted" as const,
-      },
-    },
-    {
-      label: "Unknown",
-      purchase: {
-        statedTotal: null,
-        expenseTotal: 42,
-        unpricedExpenseCount: 0,
-        reconciliation: "unknown" as const,
-      },
-    },
-  ];
+    { name: "Unknown", status: "unknown", label: "Nothing to reconcile" },
+  ] as const;
   return (
     <div className="grid min-w-0 gap-4">
       <Demo label="Detail pill view">
         {cases.map((entry) => (
-          <ReconciliationStatus key={entry.label} purchase={entry.purchase} />
+          <ReconciliationStatus
+            key={entry.name}
+            status={entry.status}
+            label={entry.label}
+          />
         ))}
       </Demo>
       <Demo label="Dense table-cell view">
@@ -400,11 +375,14 @@ function PurchaseReconciliationSpecimen() {
           <div className="flex flex-wrap items-center gap-4">
             {cases.map((entry) => (
               <span
-                key={entry.label}
+                key={entry.name}
                 className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
               >
-                <span>{entry.label}:</span>
-                <ReconciliationStatus purchase={entry.purchase} />
+                <span>{entry.name}:</span>
+                <ReconciliationStatus
+                  status={entry.status}
+                  label={entry.label}
+                />
               </span>
             ))}
           </div>

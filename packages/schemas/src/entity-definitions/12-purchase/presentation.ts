@@ -83,12 +83,14 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Payment",
       weight: "answer",
       draws: ["report:purchase.financial-settlement"],
+      explains: "financialReconciliation",
     },
     {
       kind: "custom",
       id: "reconciliation",
       title: "Does it add up?",
       draws: ["report:purchase.reconciliation"],
+      explains: "reconciliation",
     },
     {
       kind: "facts",

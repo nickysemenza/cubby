@@ -1,26 +1,57 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
+import {
+  type PurchasePaperwork,
+  RECONCILIATION_TOLERANCE,
+} from "@cubby/schemas/purchase";
 import type { RawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
-import { formatFxRate, formatSourceMoney } from "@cubby/schemas/values/money";
+import {
+  cents,
+  formatFxRate,
+  formatSourceMoney,
+} from "@cubby/schemas/values/money";
 
 import { formatCurrency } from "~/lib/number-format";
 import {
   sectionBlocks,
   sectionOut,
 } from "~/server/generic/entity-report/repo/finance-section";
+import { paperworkMoney } from "~/server/generic/list/repo/list-display-labels";
 
-/** How far the expenses are from the paperwork; `null` when they agree or nothing is stated. */
-const paperworkGap = (purchase: ReconciliationPurchase): number | null => {
-  if (purchase.statedTotal === null) return null;
-  const gap = purchase.expenseTotal - purchase.statedTotal;
-  return Math.round(gap * 100) === 0 ? null : gap;
+/** The purchase's fields this comparison reads, and the comparison behind its verdict. */
+export type ReconciliationPurchase = Pick<
+  RawPurchaseOut,
+  | "expenseTotal"
+  | "reconciliation"
+  | "sourceCurrency"
+  | "sourceStatedTotalMinor"
+  | "fxStatus"
+  | "fxRate"
+> & {
+  /** Null without a stated total. */
+  paperwork: PurchasePaperwork | null;
+  /** The vendor's own lines in USD: `expenseTotal` without reimbursements. */
+  vendorExpenseTotal: number;
 };
+
+/** The comparison when it leaves a gap; `null` when they agree or there is nothing to compare. */
+const openPaperwork = (
+  purchase: ReconciliationPurchase,
+): PurchasePaperwork | null =>
+  purchase.reconciliation === "mismatch" ||
+  purchase.reconciliation === "refund_adjusted"
+    ? purchase.paperwork
+    : null;
+
+const hasReimbursements = (purchase: ReconciliationPurchase): boolean =>
+  cents(purchase.expenseTotal) !== cents(purchase.vendorExpenseTotal);
+
+/** Reimbursements are in the page's "Expense lines" figure and never in this comparison. */
+const expensesName = (purchase: ReconciliationPurchase): string =>
+  hasReimbursements(purchase) ? "vendor expenses" : "expenses";
 
 /** The gap and which way it goes: "$20 less than the stated total". */
-const gapWords = (purchase: ReconciliationPurchase): string | null => {
-  const gap = paperworkGap(purchase);
-  if (gap === null) return null;
-  return `${formatCurrency(Math.abs(gap))} ${gap < 0 ? "less" : "more"} than the stated total`;
-};
+const gapWords = ({ gapMinor, currency }: PurchasePaperwork): string =>
+  `${paperworkMoney(Math.abs(gapMinor), currency)} ${gapMinor < 0 ? "less" : "more"} than the stated total`;
 
 /**
  * Whether the linked bank activity comes to the stated total. The settlement then differs from the
@@ -31,66 +62,63 @@ export const bankAgreesWithPaperwork = (
   delta: number | null,
 ): boolean =>
   purchase.reconciliation === "mismatch" &&
-  purchase.statedTotal !== null &&
   delta !== null &&
-  Math.round((purchase.expenseTotal + delta - purchase.statedTotal) * 100) ===
-    0;
+  purchase.paperwork !== null &&
+  purchase.paperwork.usdGapMinor !== null &&
+  Math.abs(cents(delta) + purchase.paperwork.usdGapMinor) <=
+    cents(RECONCILIATION_TOLERANCE);
 
 /**
- * What the comparison comes to, in one sentence. The verdict is the purchase's own
- * `reconciliation`, from `reconcilePurchase`, so the list column, this section and the
- * not-reconciling worklist cannot disagree.
+ * What the comparison comes to. The verdict is the purchase's own `reconciliation`, from
+ * `reconcilePurchase`, so the list column, this section and the not-reconciling worklist cannot
+ * disagree.
  */
-const verdictNote = (
+const verdictText = (
   purchase: ReconciliationPurchase,
   bankDelta: number | null,
-): Extract<ReportBlock, { kind: "note" }> => {
-  const gap = gapWords(purchase);
+): string => {
+  const open = openPaperwork(purchase);
+  const name = expensesName(purchase);
   switch (purchase.reconciliation) {
     case "unknown":
-      return {
-        kind: "note",
-        text:
-          purchase.statedTotal === null
-            ? "No stated total yet. Add what the receipt or invoice says to check the expenses against it."
-            : "No expenses to compare with the stated total yet.",
-      };
+      return purchase.paperwork === null
+        ? "No stated total yet. Add what the receipt or invoice says to check the expenses against it."
+        : "No expenses to compare with the stated total yet.";
     case "match":
-      return { kind: "note", text: "The expenses add up to the stated total." };
+      return `The ${name} add up to the stated total.`;
     case "refund_adjusted":
-      return {
-        kind: "note",
-        text: gap
-          ? `The expenses come to ${gap}. Posted refunds explain the difference.`
-          : "Posted refunds explain the difference from the stated total.",
-      };
+      return open
+        ? `The ${name} come to ${gapWords(open)}. Posted refunds explain the difference.`
+        : "Posted refunds explain the difference from the stated total.";
     case "mismatch": {
-      const fact = gap
-        ? `The expenses come to ${gap}.`
-        : "The expenses don't match the stated total.";
-      const next = bankAgreesWithPaperwork(purchase, bankDelta)
-        ? "The linked bank transactions match the stated total, so check the expenses."
-        : "Check the expenses, the stated total and any refunds.";
-      return {
-        kind: "note",
-        strong: true,
-        tone: "warning",
-        text: `${fact} ${next}`,
-      };
+      const fact = open
+        ? `The ${name} come to ${gapWords(open)}.`
+        : `The ${name} don't match the stated total.`;
+      const bank = hasReimbursements(purchase)
+        ? "Without the reimbursements, the linked bank transactions match the stated total, so check the expenses."
+        : "The linked bank transactions match the stated total, so check the expenses.";
+      return `${fact} ${bankAgreesWithPaperwork(purchase, bankDelta) ? bank : "Check the expenses, the stated total and any refunds."}`;
     }
   }
 };
 
-type ReconciliationPurchase = Pick<
-  RawPurchaseOut,
-  "statedTotal" | "expenseTotal" | "reconciliation"
-> &
-  Partial<
-    Pick<
-      RawPurchaseOut,
-      "sourceCurrency" | "sourceStatedTotalMinor" | "fxStatus" | "fxRate"
-    >
-  >;
+/** The verdict in one note, tying the compared amount to the page's own "Expense lines" figure. */
+const verdictNote = (
+  purchase: ReconciliationPurchase,
+  bankDelta: number | null,
+): Extract<ReportBlock, { kind: "note" }> => {
+  const text = [
+    verdictText(purchase, bankDelta),
+    ...(purchase.reconciliation !== "unknown" && hasReimbursements(purchase)
+      ? [
+          `With reimbursements, the expense lines come to ${formatCurrency(purchase.expenseTotal)}.`,
+        ]
+      : []),
+  ].join(" ");
+  return purchase.reconciliation === "mismatch"
+    ? { kind: "note", strong: true, tone: "warning", text }
+    : { kind: "note", text };
+};
 
 const FX_STATUS_LABEL = {
   settled: "Settled",
@@ -120,15 +148,23 @@ const originalCurrencyText = (
 
 /** The sum behind a gap. Totals that agree are the page's own figures, so they are not repeated. */
 const workingRows = (purchase: ReconciliationPurchase) => {
-  const gap = paperworkGap(purchase);
-  if (gap === null || purchase.reconciliation === "unknown") return [];
+  const open = openPaperwork(purchase);
+  if (open === null) return [];
+  const { currency, vendorMinor, statedMinor, gapMinor } = open;
   return [
-    { label: "Expenses", amount: purchase.expenseTotal },
-    { label: "Stated total", amount: purchase.statedTotal },
-    { label: gap < 0 ? "Short by" : "Over by", amount: Math.abs(gap) },
-  ].map(({ label, amount }) => ({
+    {
+      label: hasReimbursements(purchase) ? "Vendor expenses" : "Expenses",
+      minor: vendorMinor,
+    },
+    { label: "Stated total", minor: statedMinor },
+    { label: gapMinor < 0 ? "Short by" : "Over by", minor: Math.abs(gapMinor) },
+  ].map(({ label, minor }) => ({
     label,
-    value: { type: "money" as const, amount },
+    // A money figure is USD, so another currency is printed as text.
+    value:
+      currency === "USD"
+        ? { type: "money" as const, amount: minor / 100 }
+        : { type: "text" as const, text: paperworkMoney(minor, currency) },
   }));
 };
 

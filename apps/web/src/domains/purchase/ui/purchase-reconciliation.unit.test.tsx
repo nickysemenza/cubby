@@ -14,12 +14,8 @@ describe("purchase reconciliation statuses", () => {
   it("renders a posted-refund-explained difference neutrally", () => {
     render(
       <ReconciliationStatus
-        purchase={{
-          statedTotal: 326.36,
-          expenseTotal: 199.26,
-          unpricedExpenseCount: 0,
-          financialReconciliation: { postedRefundTotal: -127.1 },
-        }}
+        status="refund_adjusted"
+        label="Refund-adjusted −$127.10"
       />,
     );
 
@@ -34,14 +30,7 @@ describe("purchase reconciliation statuses", () => {
 
   it("reserves the warning tone and Needs review label for unexplained gaps", () => {
     render(
-      <ReconciliationStatus
-        purchase={{
-          statedTotal: 326.36,
-          expenseTotal: 199.26,
-          unpricedExpenseCount: 0,
-          financialReconciliation: { postedRefundTotal: 0 },
-        }}
-      />,
+      <ReconciliationStatus status="mismatch" label="Needs review −$127.10" />,
     );
 
     const label = screen.getByText("Needs review −$127.10");

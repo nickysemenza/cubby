@@ -396,7 +396,7 @@ describe("finance entity reports", () => {
     await transaction("pending");
     expect(
       verdict(await report("purchase.reconciliation", purchase.shortcode)),
-    ).toContain("$120 less than the stated total");
+    ).toContain("$20 less than the stated total");
     // Posted evidence, not merely a pending refund, explains the vendor gap.
     await transaction("posted");
     const slots = [
@@ -418,7 +418,7 @@ describe("finance entity reports", () => {
     expect(
       verdict(await report("purchase.reconciliation", purchase.shortcode)),
     ).toBe(
-      "The expenses come to $120 less than the stated total. Posted refunds explain the difference.",
+      "The vendor expenses come to $20 less than the stated total. Posted refunds explain the difference. With reimbursements, the expense lines come to −$20.",
     );
     expect(
       stats(await report("purchase.project-allocation", purchase.shortcode))
@@ -437,7 +437,12 @@ describe("finance entity reports", () => {
     await addLine(purchase.id, "New vendor expense", 20);
     expect(
       verdict(await report("purchase.reconciliation", purchase.shortcode)),
-    ).toBe("The expenses add up to the stated total.");
+    ).toBe(
+      "The vendor expenses add up to the stated total. With reimbursements, the expense lines come to $0.",
+    );
+    expect(
+      stats(await report("purchase.reconciliation", purchase.shortcode)),
+    ).toBeUndefined();
     await insertWithShortcode(ctx.db, "expense", {
       purchaseId: purchase.id,
       name: "Incurred unpriced",
@@ -556,10 +561,103 @@ describe("finance entity reports", () => {
     ).toBe(
       "The expenses come to $10 less than the stated total. The linked bank transactions match the stated total, so check the expenses.",
     );
+    // Both on one page: the settlement leaves the gap to the reconciliation.
+    const together = await buildEntityReports(
+      ctx.db,
+      {
+        id: purchase.shortcode,
+        slots: ["purchase.reconciliation", "purchase.financial-settlement"],
+      },
+      async () => null,
+      ctx.actor,
+    );
     expect(
-      (await report("purchase.financial-settlement", purchase.shortcode)).some(
-        (block) => block.kind === "note" && block.tone === "warning",
+      together.reports.map(({ report: { blocks } }) =>
+        blocks.some(
+          (block) => block.kind === "note" && block.tone === "warning",
+        ),
       ),
-    ).toBe(false);
+    ).toEqual([true, false]);
+    // Alone, nothing else has said it.
+    expect(
+      verdict(
+        await report("purchase.financial-settlement", purchase.shortcode),
+      ),
+    ).toContain("$10 more than the expenses");
+  });
+
+  const reimburse = (purchaseId: PurchaseId, cost: bigint) =>
+    insertWithShortcode(ctx.db, "expense", {
+      purchaseId,
+      name: "Invented repayment",
+      cost,
+      economicRole: "reimbursement",
+      date: "2026-09-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      future: false,
+    });
+
+  it("leaves a reimbursement out of the gap, as the verdict does", async () => {
+    const matched = await makePurchase("matched, repaid", 100);
+    await addLine(matched.id, "All of it", 100);
+    await reimburse(matched.id, -3000n);
+    const matchedBlocks = await report(
+      "purchase.reconciliation",
+      matched.shortcode,
+    );
+    expect(verdict(matchedBlocks)).toBe(
+      "The vendor expenses add up to the stated total. With reimbursements, the expense lines come to $70.",
+    );
+    expect(stats(matchedBlocks)).toBeUndefined();
+
+    const short = await makePurchase("short, repaid", 100);
+    await addLine(short.id, "Known line", 90);
+    await reimburse(short.id, -3000n);
+    const shortBlocks = await report(
+      "purchase.reconciliation",
+      short.shortcode,
+    );
+    expect(verdict(shortBlocks)).toBe(
+      "The vendor expenses come to $10 less than the stated total. Check the expenses, the stated total and any refunds. With reimbursements, the expense lines come to $60.",
+    );
+    expect(stats(shortBlocks)?.figures).toMatchObject([
+      { label: "Vendor expenses", value: 90 },
+      { label: "Stated total", value: 100 },
+      { label: "Short by", value: 10 },
+    ]);
+  });
+
+  it("gives a foreign purchase's gap in the currency it was stated in", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Report fixture foreign",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+      statedTotal: moneyToMinor(110),
+      sourceCurrency: "EUR",
+      sourceStatedTotalMinor: 10000,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: purchase.id,
+      name: "Known line",
+      cost: 8800n,
+      sourceCurrency: "EUR",
+      sourceCostMinor: 8000,
+      date: "2026-09-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      future: false,
+    });
+    const blocks = await report("purchase.reconciliation", purchase.shortcode);
+    expect(verdict(blocks)).toContain("€20 less than the stated total");
+    expect(stats(blocks)?.figures.slice(0, 3)).toMatchObject([
+      { label: "Expenses", text: "€80" },
+      { label: "Stated total", text: "€100" },
+      { label: "Short by", text: "€20" },
+    ]);
   });
 });
