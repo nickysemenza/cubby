@@ -1,3 +1,4 @@
+import type { ReportSetting } from "@cubby/schemas/entity-report";
 import type { NutritionBasis } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { useMatch, useNavigate } from "@tanstack/react-router";
@@ -78,18 +79,14 @@ export function useRecipeDecisions(recipe: RecipeOut) {
   return { decisions, setDecisions };
 }
 
-/**
- * The recipe's one view, scale, nutrition basis and set of line choices. On
- * the recipe's own page all but the choices live in the URL, so a link opens
- * the same way for everyone.
- */
-export function useRecipeWorkflow(recipe: RecipeOut) {
+/** View, scale and basis: from the URL on the recipe's own page, else kept here. */
+function useRecipeSearch(recipeId: string) {
   const routed = useMatch({
     from: "/_authenticated/recipes/$shortcode",
     shouldThrow: false,
     // An inspector can show a second recipe over this page.
     select: ({ params, search }): RecipeWorkflowSearch | null =>
-      params.shortcode === recipe.id
+      params.shortcode === recipeId
         ? {
             costingGap: search.costingGap,
             view: search.view,
@@ -100,9 +97,37 @@ export function useRecipeWorkflow(recipe: RecipeOut) {
   });
   const { local } = useSyncExternalStore(
     subscribe,
-    () => entries.get(recipe.id) ?? EMPTY_ENTRY,
+    () => entries.get(recipeId) ?? EMPTY_ENTRY,
     () => EMPTY_ENTRY,
   );
+  return { routed: routed ?? null, local };
+}
+
+/**
+ * What the pantry and cost reports answer for, so every figure on the page is
+ * for the same batch. Unset for the recipe as written.
+ */
+export function useRecipeReportSetting(
+  recipe: RecipeOut,
+): ReportSetting | undefined {
+  const { routed, local } = useRecipeSearch(recipe.id);
+  const { decisions } = useRecipeDecisions(recipe);
+  const { scale = 1 } = routed ?? local;
+  const chosen = Object.keys(decisions).length > 0;
+  if (scale === 1 && !chosen) return undefined;
+  return {
+    scale: scale === 1 ? undefined : scale,
+    decisions: chosen ? decisions : undefined,
+  };
+}
+
+/**
+ * The recipe's one view, scale, nutrition basis and set of line choices. On
+ * the recipe's own page all but the choices live in the URL, so a link opens
+ * the same way for everyone.
+ */
+export function useRecipeWorkflow(recipe: RecipeOut) {
+  const { routed, local } = useRecipeSearch(recipe.id);
   const { decisions, setDecisions } = useRecipeDecisions(recipe);
   const navigate = useNavigate({ from: "/recipes/$shortcode" });
   const update = (patch: RecipeWorkflowSearch, replace?: boolean) => {
@@ -113,6 +138,8 @@ export function useRecipeWorkflow(recipe: RecipeOut) {
     void navigate({
       to: ".",
       search: (previous) => ({ ...previous, ...patch }),
+      // The hash holds the open tab.
+      hash: true,
       replace,
       resetScroll: false,
     });

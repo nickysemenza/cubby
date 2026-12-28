@@ -96,11 +96,14 @@ type ManagedTimer = {
 
 function TimerChip({
   label,
+  step,
   seconds,
   timer,
   onToggle,
 }: {
   label: string;
+  /** Names the step where the chip stands apart from it. */
+  step?: string;
   seconds: number;
   timer?: ManagedTimer;
   onToggle: () => void;
@@ -108,6 +111,7 @@ function TimerChip({
   const remaining = timer?.remaining ?? seconds;
   const running = timer?.running ?? false;
   const done = remaining === 0;
+  const spoken = step ? `${step}, ${label}` : label;
   const pristine = !timer || (remaining === seconds && !running);
   return (
     <button
@@ -118,10 +122,10 @@ function TimerChip({
       }}
       aria-label={
         done
-          ? `${label} timer finished — reset`
+          ? `${spoken} timer finished — reset`
           : running
-            ? `Pause ${label} timer, ${clockText(remaining)} left`
-            : `Start ${label} timer`
+            ? `Pause ${spoken} timer, ${clockText(remaining)} left`
+            : `Start ${spoken} timer`
       }
       className={cn(
         "inline-flex min-h-8 items-center gap-1 rounded-chip border px-2 py-0.5 font-mono text-xs tabular-nums transition-colors duration-(--brand-motion-fast) ease-cozy",
@@ -139,6 +143,7 @@ function TimerChip({
       ) : (
         <PlayIcon className="size-3" />
       )}
+      {step ? `${step} · ` : null}
       {pristine ? label : clockText(remaining)}
     </button>
   );
@@ -611,7 +616,14 @@ function BatchCost({
               },
             ]
           : []),
-        { label: "total weight", value: `${formatCount(totals.weight)} g` },
+        ...(totals.weight > 0
+          ? [
+              {
+                label: "total weight",
+                value: `${formatCount(totals.weight)} g`,
+              },
+            ]
+          : []),
       ]}
     />
   );
@@ -626,6 +638,8 @@ interface RecipeCookSpreadProps {
   onDecisionsChange: (next: RecipeDecisions) => void;
   /** The workflow's lock, so the screen stays awake through a change of view. */
   wakeLock: WakeLockState;
+  /** Another view is showing: only started timers stay on screen. */
+  hidden: boolean;
 }
 
 /**
@@ -642,6 +656,7 @@ export function RecipeCookSpread({
   decisions,
   onDecisionsChange,
   wakeLock,
+  hidden,
 }: RecipeCookSpreadProps) {
   const [kitchen, setKitchen] = useState(false);
   const [done, setDone] = useState<ReadonlySet<string>>(new Set());
@@ -728,90 +743,99 @@ export function RecipeCookSpread({
   };
 
   return (
-    <article className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-6">
-      <header className="flex flex-col gap-4">
-        {!kitchen && heroImage ? (
-          <Image
-            src={preferredImageUrl(heroImage)}
-            alt={recipe.name}
-            fit="cover"
-            className="aspect-[16/7] w-full rounded-sheet"
-            displayWidth={1200}
-          />
-        ) : null}
-        <Row align="center" className="print:hidden">
-          <Button
-            type="button"
-            variant={kitchen ? "default" : "outline"}
-            size="sm"
-            aria-pressed={kitchen}
-            onClick={toggleKitchen}
-            title={
-              wakeLock.supported
-                ? "Keeps the screen awake and enlarges the type"
-                : "Enlarges the type. This browser can't keep the screen awake"
-            }
-          >
-            <DrinkIcon />
-            {kitchen
-              ? wakeLock.supported && wakeLock.active
-                ? "Kitchen mode · awake"
-                : "Kitchen mode on"
-              : "Kitchen mode"}
-          </Button>
+    <>
+      {activeTimers.length > 0 ? (
+        <Row
+          align="center"
+          wrap
+          gap="xs"
+          className="sticky top-2 z-10 rounded-sheet border border-border bg-sheet/95 px-3 py-2 shadow-sm backdrop-blur-xs print:hidden"
+        >
+          <span className="text-xs font-medium text-muted-foreground">
+            Timers
+          </span>
+          {activeTimers.map((timer) => (
+            <TimerChip
+              key={timer.id}
+              step={`Step ${timer.stepNumber}`}
+              label={timer.label}
+              seconds={timer.totalSeconds}
+              timer={timer}
+              onToggle={() =>
+                toggleTimer(
+                  timer.id,
+                  timer.label,
+                  timer.stepNumber,
+                  timer.totalSeconds,
+                )
+              }
+            />
+          ))}
         </Row>
-        {activeTimers.length > 0 ? (
-          <Row
-            align="center"
-            wrap
-            gap="xs"
-            className="sticky top-2 z-10 rounded-sheet border border-border bg-sheet/95 px-3 py-2 shadow-sm backdrop-blur-xs print:hidden"
-          >
-            <span className="text-xs font-medium text-muted-foreground">
-              Timers
-            </span>
-            {activeTimers.map((timer) => (
-              <TimerChip
-                key={timer.id}
-                label={`Step ${timer.stepNumber} · ${timer.label}`}
-                seconds={timer.totalSeconds}
-                timer={timer}
-                onToggle={() =>
-                  toggleTimer(
-                    timer.id,
-                    timer.label,
-                    timer.stepNumber,
-                    timer.totalSeconds,
-                  )
-                }
-              />
-            ))}
+      ) : null}
+      <article
+        hidden={hidden}
+        className={cn(
+          "mx-auto w-full max-w-5xl min-w-0 flex-col gap-6",
+          !hidden && "flex",
+        )}
+      >
+        <header className="flex flex-col gap-4">
+          {!kitchen && heroImage ? (
+            <Image
+              src={preferredImageUrl(heroImage)}
+              alt={recipe.name}
+              fit="cover"
+              className="aspect-[16/7] w-full rounded-sheet"
+              displayWidth={1200}
+            />
+          ) : null}
+          <Row align="center" className="print:hidden">
+            <Button
+              type="button"
+              variant={kitchen ? "default" : "outline"}
+              size="sm"
+              aria-pressed={kitchen}
+              onClick={toggleKitchen}
+              title={
+                wakeLock.supported
+                  ? "Keeps the screen awake and enlarges the type"
+                  : "Enlarges the type. This browser can't keep the screen awake"
+              }
+            >
+              <DrinkIcon />
+              {kitchen
+                ? wakeLock.supported && wakeLock.active
+                  ? "Kitchen mode · awake"
+                  : "Kitchen mode on"
+                : "Kitchen mode"}
+            </Button>
           </Row>
-        ) : null}
-      </header>
-      <div className="grid min-w-0 gap-8 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <MiseEnPlace
-          model={model}
-          decisions={decisions}
-          onDecisionsChange={onDecisionsChange}
-          preference={unitPreference}
-          focusIds={focusIds}
-          large={kitchen}
-        />
-        <Method
-          model={model}
-          steps={steps}
-          done={done}
-          onToggleDone={(key) => setDone((prev) => toggleInSet(prev, key))}
-          onFocusStep={setHoveredStep}
-          currentKey={currentKey}
-          large={kitchen}
-          preference={unitPreference}
-          timers={timers}
-          onToggleTimer={toggleTimer}
-        />
-      </div>
-      <BatchCost recipe={recipe} model={model} factor={factor} />
-    </article>
+        </header>
+        <div className="grid min-w-0 gap-8 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <MiseEnPlace
+            model={model}
+            decisions={decisions}
+            onDecisionsChange={onDecisionsChange}
+            preference={unitPreference}
+            focusIds={focusIds}
+            large={kitchen}
+          />
+          <Method
+            model={model}
+            steps={steps}
+            done={done}
+            onToggleDone={(key) => setDone((prev) => toggleInSet(prev, key))}
+            onFocusStep={setHoveredStep}
+            currentKey={currentKey}
+            large={kitchen}
+            preference={unitPreference}
+            timers={timers}
+            onToggleTimer={toggleTimer}
+          />
+        </div>
+        <BatchCost recipe={recipe} model={model} factor={factor} />
+      </article>
+    </>
   );
 }

@@ -19,13 +19,14 @@ const recipeReports = {
 
 const recipeBuilder = (name: keyof typeof recipeReports) =>
   reportDependency(async (execution): Promise<EntityReportOut> => {
-    const { id: code, services } = execution.request;
+    const { id: code, services, setting } = execution.request;
     if (!services) throw new Error("This report needs the request's services.");
     return {
       blocks: await recipeReports[name](
         code,
         await execution.read(recipeId),
         services,
+        setting,
       ),
     };
   });

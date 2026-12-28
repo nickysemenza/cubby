@@ -586,6 +586,7 @@ export const recipeAvailabilityHandlers = implementOperationDomain(
         input.recipeId,
         undefined,
         input.decisions,
+        input.scale,
       ),
     getMakeable: (context, input) =>
       getMakeableWorkflow(context.db, input, context.services.availability),

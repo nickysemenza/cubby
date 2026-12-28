@@ -1339,12 +1339,13 @@ export class AvailabilityService {
     recipeShortcode: RecipeShortcode,
     resolvedId?: RecipeId,
     decisions?: RecipeDecisions,
+    scale = 1,
   ): Promise<RecipeAvailability> {
     // Resolve first so a missing recipe 404s rather than returning an empty
     // availability that reads as "nothing needed".
     if (!resolvedId) await resolveOrThrow(this.db, "recipe", recipeShortcode);
     const { groups, blocked, rootsByShortcode } = await this.evaluateNeeds([
-      { recipeId: recipeShortcode, scale: 1, decisions },
+      { recipeId: recipeShortcode, scale, decisions },
     ]);
     const recipe = rootsByShortcode.get(recipeShortcode);
     if (!recipe) {

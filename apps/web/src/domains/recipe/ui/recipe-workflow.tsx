@@ -2,7 +2,7 @@ import type { RecipeAvailability } from "@cubby/schemas/availability";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
@@ -15,6 +15,7 @@ import { useWakeLock, type WakeLockState } from "~/lib/hooks/use-wake-lock";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import { useUnitSystemPreference } from "~/lib/quantity-presentation";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
+import { recipeTimeSaysMore } from "~/lib/recipe-time";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -22,6 +23,7 @@ import { DrinkIcon } from "~/ui/icons/drink.gen";
 import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -69,6 +71,11 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
   // Held here so the screen stays awake through a change of view.
   const wakeLock = useWakeLock();
   useEffect(() => () => clearLocalRecipeView(recipe.id), [recipe.id]);
+  // Once opened, Cook stays mounted so timers and ticked steps outlive a look
+  // at another view.
+  const [cookedId, setCookedId] = useState<string | null>(null);
+  if (view === "cook" && cookedId !== recipe.id) setCookedId(recipe.id);
+  const cookOpened = view === "cook" || cookedId === recipe.id;
 
   const model = useRecipeWorkflowModel({
     recipe,
@@ -81,6 +88,7 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
     ...recipeAvailability.getRecipeAvailability.queryOptions({
       recipeId: recipe.id,
       decisions,
+      scale: factor === 1 ? undefined : factor,
     }),
     enabled: hydrated && (activeDecisions > 0 || view === "formula"),
   });
@@ -108,8 +116,7 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
                 onOpenChange={workflow.setCostingGapOpen}
                 resolved={model.costing !== null}
               />
-              {/* Cook has its own kitchen mode over the same lock. */}
-              {view === "cook" ? null : <KeepAwakeButton wakeLock={wakeLock} />}
+              <KeepAwakeButton wakeLock={wakeLock} />
             </Row>
           </Row>
           <Row align="center" wrap gap="sm">
@@ -133,6 +140,8 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
           activeCount={activeDecisions}
           availability={availability.data}
           pending={availability.isPending}
+          error={availability.error}
+          onRetry={() => void availability.refetch()}
           onReset={() => setDecisions({})}
         />
         <RecipeHeadnote recipe={recipe} />
@@ -143,6 +152,19 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
           onFactorChange={workflow.setScale}
           enabled={hydrated}
         />
+        {cookOpened ? (
+          <RecipeCookSpread
+            recipe={recipe}
+            model={model}
+            factor={factor}
+            unitPreference={unitPreference}
+            decisions={decisions}
+            onDecisionsChange={setDecisions}
+            wakeLock={wakeLock}
+            key={recipe.id}
+            hidden={view !== "cook"}
+          />
+        ) : null}
         {view === "standard" ? (
           <RecipeStandardView
             recipe={recipe}
@@ -162,17 +184,7 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
             onDecisionsChange={setDecisions}
             availability={availability.data}
           />
-        ) : view === "cook" ? (
-          <RecipeCookSpread
-            recipe={recipe}
-            model={model}
-            factor={factor}
-            unitPreference={unitPreference}
-            decisions={decisions}
-            onDecisionsChange={setDecisions}
-            wakeLock={wakeLock}
-          />
-        ) : !model.tree ? (
+        ) : view === "cook" ? null : !model.tree ? (
           <LoadingLine align="center" />
         ) : view === "prep" ? (
           <RecipePrepSheetView
@@ -200,13 +212,22 @@ function RecipeHeadnote({ recipe }: { recipe: RecipeOut }) {
   const tags = fieldValueOf(recipe.fields.tags);
   const times = recipe.meta?.times;
   const equipment = recipe.meta?.equipment ?? [];
-  // Total and active minutes are figures of the page; their prose is not.
+  // Total and active minutes are figures of the page, so those two are drawn
+  // here only when the source printed more than the count.
   const facts = [
     ...recipeTimeEntries(times)
       .filter(
         ({ label }) =>
-          !(label === "Total" && times?.totalMinutes != null) &&
-          !(label === "Active" && times?.activeMinutes != null),
+          !(
+            label === "Total" &&
+            times?.totalMinutes != null &&
+            !recipeTimeSaysMore(times.total, times.totalMinutes)
+          ) &&
+          !(
+            label === "Active" &&
+            times?.activeMinutes != null &&
+            !recipeTimeSaysMore(times.active, times.activeMinutes)
+          ),
       )
       .map(({ label, value }) => `${label} ${value}`),
     ...(equipment.length > 0 ? [equipment.join(", ")] : []),
@@ -249,11 +270,15 @@ function ActiveDecisionsBar({
   activeCount,
   availability,
   pending,
+  error,
+  onRetry,
   onReset,
 }: {
   activeCount: number;
   availability: RecipeAvailability | undefined;
   pending: boolean;
+  error: unknown;
+  onRetry: () => void;
   onReset: () => void;
 }) {
   if (activeCount === 0) return null;
@@ -295,6 +320,12 @@ function ActiveDecisionsBar({
               </span>
             ) : null}
           </Row>
+        ) : error ? (
+          <InlineLoadFailure
+            title="what is on hand"
+            error={error}
+            onRetry={onRetry}
+          />
         ) : null}
       </Row>
       <Button type="button" variant="outline" size="xs" onClick={onReset}>

@@ -3,7 +3,7 @@ import {
   type IngredientAvailability,
   needRowLabel,
 } from "@cubby/schemas/availability";
-import type { ReportBlock } from "@cubby/schemas/entity-report";
+import type { ReportBlock, ReportSetting } from "@cubby/schemas/entity-report";
 import { recipeShortcode, type RecipeId } from "@cubby/schemas/identifiers";
 
 import { formatCurrency, formatCurrencyRange } from "~/lib/number-format";
@@ -66,18 +66,20 @@ function recipeAvailabilityVerdict(
 }
 
 /**
- * "Can I make this?": the recipe's ingredient availability at 1x (scaling does not change what
- * you have, and the panel answers "do I have the ingredients", not "how much for 3x"), worded
- * once for web and native. The same engine as /meals/suggestions and the shopping list.
+ * "Can I make this?": the recipe's ingredient availability at the scale and line choices the
+ * member has set (1x as written when unset), worded once for web and native. The same engine as /meals/suggestions and the shopping list.
  */
 export async function recipeAvailabilityReport(
   code: string,
   id: RecipeId,
   services: Services,
+  setting?: ReportSetting,
 ): Promise<ReportBlock[]> {
   const availability = await services.availability.getRecipeAvailability(
     parseInput(recipeShortcode, code),
     id,
+    setting?.decisions,
+    setting?.scale,
   );
   const formatAmount = await amountFormatter();
   const { assumedNames, hasQuantityIssues, shortfalls, ready } =
@@ -271,20 +273,28 @@ export async function recipeAvailabilityReport(
  * Why a recipe's cost, weight or nutrition totals are incomplete, and the one fix that most
  * advances each blocking ingredient or sub-recipe. The gaps are `deriveRecipeTotalsGaps` over the
  * engine's per-row results, the same derivation web's coverage popover and missing-cost cells
- * use; the figure with id `weightGrams` is the unscaled total weight that the total-weight scale
- * anchor measures a target against (`scale_factor_for_total_weight`).
+ * use. Cost and weight are for the scale the member has set. Read without a scale, the figure with
+ * id `weightGrams` is the unscaled total weight that the total-weight scale anchor measures a
+ * target against (`scale_factor_for_total_weight`).
  */
 export async function recipeCostingCoverageReport(
   code: string,
   id: RecipeId,
   services: Services,
+  setting?: ReportSetting,
 ): Promise<ReportBlock[]> {
-  const { costing, ingMap } =
-    await services.recipeCosting.costingWithContext(id);
+  const { costing, ingMap } = await services.recipeCosting.costingWithContext(
+    id,
+    setting?.decisions,
+  );
+  const scale = setting?.scale ?? 1;
   const gaps = deriveRecipeTotalsGaps(costing, ingMap);
-  const weight = costing.totals.weight;
-  const price = costing.totals.price;
-  const priceUpper = costing.totals.priceUpper;
+  const weight = costing.totals.weight * scale;
+  const price = costing.totals.price * scale;
+  const priceUpper =
+    costing.totals.priceUpper == null
+      ? costing.totals.priceUpper
+      : costing.totals.priceUpper * scale;
   const missingPriceCount = costing.totals.missingByType.price.length;
   const hasKnownPrice =
     price > 0 ||

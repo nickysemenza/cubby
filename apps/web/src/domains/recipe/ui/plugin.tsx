@@ -18,6 +18,8 @@ import {
 import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 import { NoneValue } from "~/ui/primitives/none-value";
 
+import { useRecipeReportSetting } from "./recipe-workflow-state";
+
 const slots = () => import("./slots");
 
 const recipeActions = lazyEntityActionModule(
@@ -60,6 +62,7 @@ export const plugin = defineEntityWebPlugin("recipe")({
   },
   headerAction: headerAction<"recipe">(() => named(slots(), "RecipeActions")),
   detailEditOverride: RecipeEditRedirect,
+  useReportSetting: useRecipeReportSetting,
   detailFieldRenderers: {
     "recipe-source": implemented(recipeDetailFields["recipe-source"]),
   },
