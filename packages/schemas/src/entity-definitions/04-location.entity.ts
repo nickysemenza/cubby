@@ -539,7 +539,7 @@ Rules:
             .describe("existing image ids in display order; first = cover"),
         }),
         readField("id", "identifier", locationShortcode, {
-          display: { list: false },
+          display: { list: false, detail: false },
         }),
         {
           key: "product",
@@ -655,8 +655,8 @@ Rules:
           },
           validation: readOnly(locationValuation.nullable()),
         },
-        timestampField("createdAt"),
-        timestampField("updatedAt"),
+        timestampField("createdAt", { detail: false }),
+        timestampField("updatedAt", { detail: false }),
         { output: false, key: "shortcode", kind: "text" },
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       ],

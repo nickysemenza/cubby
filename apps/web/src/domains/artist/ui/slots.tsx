@@ -151,12 +151,8 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
         )}
       </Panel>
 
-      <Panel tone="record" title="Linked merch & products" headingAs="h3">
-        {artist.linkedProducts.length === 0 ? (
-          <EmptyState size="inline">
-            No merch, vinyl, or catalog products linked to this artist yet.
-          </EmptyState>
-        ) : (
+      {artist.linkedProducts.length > 0 && (
+        <Panel tone="record" title="Linked merch & products" headingAs="h3">
           <Row wrap gap="xs">
             {artist.linkedProducts.map((item) => (
               <EntityRefLink
@@ -167,8 +163,8 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
               />
             ))}
           </Row>
-        )}
-      </Panel>
+        </Panel>
+      )}
     </Stack>
   );
 };

@@ -208,7 +208,7 @@ export const productPresentation = defineEntityPresentation({
       kind: "facts",
       id: "identifiers",
       title: "Identifiers",
-      fields: ["primaryGtin", "externalIds"],
+      fields: ["primaryGtin", "externalIds", "id"],
     },
     {
       kind: "facts",
