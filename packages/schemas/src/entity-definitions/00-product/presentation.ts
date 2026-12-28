@@ -220,25 +220,6 @@ export const productPresentation = defineEntityPresentation({
     },
   ],
   sameOutput: [["field:fdc_id", "relation:usda-food"]],
-  leftOut: [
-    {
-      output: "report:product.pricing-summary",
-      surfaces: ["page", "inspector", "native"],
-      reason: "Covered by the Unit price figure and Stock & price facts",
-    },
-    {
-      output: "report:product.evidence-summary",
-      surfaces: ["page", "inspector", "native"],
-      reason:
-        "Covered by Ownership & evidence, Labels, Enrichment history and Emails",
-    },
-    {
-      output: "report:product.use-summary",
-      surfaces: ["page", "inspector", "native"],
-      reason:
-        "Covered directly by Tasks, Plantings, Used on projects, Meals, Cookbooks and Recipes",
-    },
-  ],
   detail: {
     quickActions: ["addToInventory"],
     activityRelations: [

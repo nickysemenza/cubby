@@ -12,10 +12,7 @@ import { expense, product } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
-import {
-  productPricingSummary,
-  productStockSummary,
-} from "~/server/generic/entity-report/repo/summary";
+import { productStockSummary } from "~/server/generic/entity-report/repo/summary";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { drainStoredDerived } from "~/server/testing/background-queue";
@@ -278,23 +275,6 @@ describe("category-based service Products", () => {
       expect(quality.gaps.map((gap) => gap.check)).not.toContain(
         "product_orphaned",
       );
-      const charges = await productPricingSummary(ctx.db, service.id);
-      expect(charges).toContainEqual({
-        kind: "stats",
-        figures: [
-          { label: "Charges", value: 2, format: "count", icon: "expense" },
-          { label: "Credits", value: 1, format: "count", icon: "refund" },
-          {
-            label: "Average charge",
-            value: 65,
-            format: "money",
-            icon: "breakdown",
-          },
-          { label: "Total spent", icon: "money", value: 120, format: "money" },
-        ],
-      });
-      expect(JSON.stringify(charges)).toContain("Latest dated charge");
-      expect(JSON.stringify(charges)).toContain("$90");
       expect(
         JSON.stringify(await productStockSummary(ctx.db, service.id)),
       ).toContain("Stock is not applicable");

@@ -1,4 +1,3 @@
-import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -7,22 +6,19 @@ import {
   isServiceProductFeature,
   productCategoryFeature,
 } from "@cubby/schemas/product-category-fields";
-import { productPricingOut } from "@cubby/schemas/product-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
-import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   loadEntityReportDomainHooks,
   loadEntityScaffold,
 } from "~/server/entity-kernel/plugins";
 import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
-import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -138,57 +134,12 @@ export async function productSellersReport(
   ];
 }
 
-function connectedBlock(
-  title: string,
-  records: ConnectedRecordsOutput,
-  source: { entityKind: "product"; entityId: string },
-  viewKey: string,
-): ReportBlock {
-  return {
-    kind: "records",
-    title,
-    connection: { source, viewKey },
-    rows: records.items.map(({ target, paths }) => ({
-      paths,
-      entity: target.entityKind,
-      id: target.entityId,
-      title: target.label,
-      trailing: null,
-    })),
-    totalCount: records.totalCount,
-    footer: `${records.totalCount} total`,
-    empty: "No records.",
-  };
-}
-
-const PRODUCT_STOCK_FIELDS = ["onHandUnits", "categoryFeature"] as const;
-const PRODUCT_PRICING_FIELDS = [
-  "purchaseDate",
-  "unitPriceLabel",
-  "pricing",
-  "categoryFeature",
-] as const;
-
-const productSummaryRowSchema = z.object({
-  onHandUnits: z.number().nullable().optional(),
-  categoryFeature: productCategoryFeature.nullable().optional(),
-  purchaseDate: z.string().nullable().optional(),
-  unitPriceLabel: z.string().nullish(),
-  pricing: productPricingOut.optional(),
+const productStockRowSchema = z.object({
+  onHandUnits: z.number().nullable(),
+  categoryFeature: productCategoryFeature.nullable(),
 });
-export type ProductSummaryRow = z.infer<typeof productSummaryRowSchema>;
 
-/** One selected Product row for the summary slots a request names, read once. */
-export async function readProductSummaryRow(
-  db: Database,
-  code: string,
-  slots: readonly string[],
-): Promise<ProductSummaryRow> {
-  const fields = new Set<string>(["id"]);
-  if (slots.includes("product.stock-summary"))
-    for (const field of PRODUCT_STOCK_FIELDS) fields.add(field);
-  if (slots.includes("product.pricing-summary"))
-    for (const field of PRODUCT_PRICING_FIELDS) fields.add(field);
+async function readProductStockRow(db: Database, code: string) {
   const productScaffold = await loadEntityScaffold("product");
   const result = await productScaffold.read(db, {
     filters: { ids: [parseShortcodeFor("product", code)] },
@@ -196,10 +147,12 @@ export async function readProductSummaryRow(
     pagination: { pageIndex: 0, pageSize: 1 },
     readIntent: "page",
     projection: selectedListProjection(productRepositoryReadSchema, [
-      ...fields,
+      "id",
+      "onHandUnits",
+      "categoryFeature",
     ]),
   });
-  return productSummaryRowSchema.parse(result.data[0]);
+  return productStockRowSchema.parse(result.data[0]);
 }
 
 const stockedLocationRow = z.object({
@@ -295,17 +248,9 @@ export async function productStockSummary(
   db: Database,
   code: string,
   resolvedId?: ProductId,
-  row?: ProductSummaryRow,
 ): Promise<ReportBlock[]> {
   const productId = resolvedId ?? (await resolveOrThrow(db, "product", code));
-  const product = z
-    .object({
-      onHandUnits: z.number().nullable(),
-      categoryFeature: productCategoryFeature.nullable(),
-    })
-    .parse(
-      row ?? (await readProductSummaryRow(db, code, ["product.stock-summary"])),
-    );
+  const product = await readProductStockRow(db, code);
   if (isServiceProductFeature(product.categoryFeature))
     return [
       {
@@ -318,261 +263,4 @@ export async function productStockSummary(
     onHandUnits: product.onHandUnits,
     locations: await readStockedLocations(db, productId),
   });
-}
-
-export async function productContextSummary(
-  db: Database,
-  code: string,
-  kind: "uses" | "evidence",
-  resolvedId?: ProductId,
-): Promise<ReportBlock[]> {
-  if (!resolvedId) await resolveOrThrow(db, "product", code);
-  const views =
-    kind === "uses"
-      ? [
-          { key: "recipes", title: "Recipes" },
-          { key: "relation:tasks", title: "Subject Tasks" },
-          { key: "relation:components", title: "Kit components" },
-          { key: "relation:containing-kits", title: "Containing kits" },
-        ]
-      : [
-          { key: "source-documents", title: "Purchase documents" },
-          { key: "source-emails", title: "Related Emails" },
-        ];
-  const records = await Promise.all(
-    views.map(async (view) => ({
-      view,
-      records: await getConnectedRecords(db, {
-        source: { entityKind: "product", entityId: code },
-        viewKey: view.key,
-        limit: 3,
-      }),
-    })),
-  );
-  const blocks = records
-    .filter(({ records }) => records.totalCount > 0)
-    .map(({ view, records }) =>
-      connectedBlock(
-        view.title,
-        records,
-        { entityKind: "product", entityId: code },
-        view.key,
-      ),
-    );
-  if (blocks.length && kind === "evidence")
-    blocks.push({
-      kind: "note",
-      text: "Related evidence does not verify every field.",
-    });
-  return blocks;
-}
-
-export async function productPricingSummary(
-  db: Database,
-  code: string,
-  resolvedId?: ProductId,
-  selected?: ProductSummaryRow,
-): Promise<ReportBlock[]> {
-  const productId = resolvedId ?? (await resolveOrThrow(db, "product", code));
-  // Exact ids are canonical shortcodes; Product declares no static list scope. Saved-view
-  // defaults are UI filters and are not applied to this explicit repository request.
-  const row = z
-    .object({
-      purchaseDate: z.string().nullable(),
-      unitPriceLabel: z.string().nullish(),
-      pricing: productPricingOut,
-      categoryFeature: productCategoryFeature.nullable(),
-    })
-    .parse(
-      selected ??
-        (await readProductSummaryRow(db, code, ["product.pricing-summary"])),
-    );
-  if (isServiceProductFeature(row.categoryFeature)) {
-    return serviceChargesSummary(db, productId, code);
-  }
-  return [
-    {
-      kind: "records",
-      empty: "",
-      rows: [
-        {
-          entity: null,
-          id: null,
-          title: "Latest actual purchase",
-          time: row.purchaseDate
-            ? { kind: "date", value: row.purchaseDate }
-            : undefined,
-          trailing: row.unitPriceLabel ?? "Unit price unknown",
-          lines: [
-            {
-              text: row.purchaseDate
-                ? "Current unit price; may differ from the last receipt."
-                : "Purchase date not recorded.",
-            },
-          ],
-        },
-      ],
-    },
-    {
-      kind: "note",
-      text: `Price source: ${row.pricing.source}. ${row.pricing.knownExpenseCount} priced Expenses; ${row.pricing.unknownExpenseCount} unpriced.`,
-    },
-    ...(row.pricing.partial
-      ? [
-          {
-            kind: "note" as const,
-            text: "Price coverage is incomplete.",
-            tone: "warning" as const,
-          },
-        ]
-      : []),
-  ];
-}
-
-/** Expense lines are bills/credits, never settlement transactions or acquired units. */
-async function serviceChargesSummary(
-  db: Database,
-  productId: ProductId,
-  code: string,
-): Promise<ReportBlock[]> {
-  const [totalsResult, historyResult, latestResult] = await Promise.all([
-    unwrapDb(db).execute(
-      sql`
-      SELECT count(*) FILTER (WHERE e."costMinor" > 0)::int AS charges,
-        count(*) FILTER (WHERE e."costMinor" < 0)::int AS credits,
-        count(*) FILTER (WHERE e."costMinor" IS NULL)::int AS unpriced,
-        count(*) FILTER (WHERE e."date" IS NULL)::int AS undated,
-        count(*)::int AS count,
-        (sum(e."costMinor") / 100.0)::double precision AS spent
-        , (avg(e."costMinor") FILTER (WHERE e."costMinor" > 0) / 100)::double precision AS average
-      FROM "Expense" e
-      WHERE e."productId" = ${productId} AND ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
-    `,
-      "objects",
-    ),
-    unwrapDb(db).execute(
-      sql`
-      SELECT e."shortcode" AS id, e."date"::text AS date, (e."costMinor"::float8 / 100) AS cost
-      FROM "Expense" e
-      WHERE e."productId" = ${productId} AND ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
-      ORDER BY e."date" DESC NULLS LAST, e."id" DESC
-      LIMIT 12
-    `,
-      "objects",
-    ),
-    unwrapDb(db).execute(
-      sql`
-      SELECT e."shortcode" AS id, e."date"::text AS date, (e."costMinor"::float8 / 100) AS cost
-      FROM "Expense" e
-      WHERE e."productId" = ${productId} AND ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
-        AND e."date" IS NOT NULL AND e."costMinor" > 0
-      ORDER BY e."date" DESC, e."id" DESC
-      LIMIT 1
-    `,
-      "objects",
-    ),
-  ]);
-  const totals = z
-    .object({
-      charges: z.number(),
-      credits: z.number(),
-      unpriced: z.number(),
-      undated: z.number(),
-      count: z.number(),
-      spent: z.number().nullable(),
-      average: z.number().nullable(),
-    })
-    .parse(totalsResult[0]);
-  const expenseRow = z.object({
-    id: z.string(),
-    date: z.string().nullable(),
-    cost: z.number().nullable(),
-  });
-  const history = z.array(expenseRow).parse(historyResult);
-  const latest = z.array(expenseRow).parse(latestResult)[0];
-  return [
-    {
-      kind: "stats",
-      figures: [
-        {
-          label: "Charges",
-          value: totals.charges,
-          format: "count",
-          icon: "expense",
-        },
-        {
-          label: "Credits",
-          value: totals.credits,
-          format: "count",
-          icon: "refund",
-        },
-        {
-          label: "Average charge",
-          value: totals.average,
-          format: "money",
-          icon: "breakdown",
-        },
-        {
-          label: "Total spent",
-          icon: "money",
-          value: totals.count === 0 ? 0 : totals.spent,
-          format: "money",
-        },
-      ],
-    },
-    {
-      kind: "records",
-      rows: latest
-        ? [
-            {
-              entity: "expense",
-              id: latest.id,
-              title: "Latest dated charge",
-              time: latest.date
-                ? { kind: "date", value: latest.date }
-                : undefined,
-              trailing:
-                latest.cost === null
-                  ? "Amount unknown"
-                  : formatCurrency(latest.cost),
-            },
-          ]
-        : [],
-      empty: "No dated positive charge recorded.",
-    },
-    {
-      kind: "records",
-      title: "Spending history",
-      rows: history.map((expense) => ({
-        entity: "expense",
-        id: expense.id,
-        title:
-          expense.cost === null
-            ? "Unpriced Expense"
-            : expense.cost < 0
-              ? "Credit"
-              : expense.cost > 0
-                ? "Charge"
-                : "Zero-cost Expense",
-        time: expense.date ? { kind: "date", value: expense.date } : undefined,
-        trailing:
-          expense.cost === null
-            ? "Amount unknown"
-            : formatCurrency(expense.cost),
-        lines: expense.date ? [] : [{ text: "Date not recorded" }],
-      })),
-      totalCount: totals.count,
-      listLink: { entity: "expense", filters: { productId: code } },
-      footer:
-        totals.count > 12
-          ? `Showing 12 of ${totals.count} Expenses, dated entries first`
-          : undefined,
-      empty: "No actual Expenses recorded.",
-    },
-    {
-      kind: "note",
-      text: `Average charge uses positive actual Expense lines, excluding credits and unknown amounts. Charges may cover different periods, usage, or seats; this is not a monthly rate. Unit price is unavailable because these charges have no comparable unit. Total spent includes credits. ${totals.unpriced} unpriced Expenses; ${totals.undated} without dates.`,
-      ...(totals.unpriced > 0 ? { tone: "warning" as const } : {}),
-    },
-  ];
 }
