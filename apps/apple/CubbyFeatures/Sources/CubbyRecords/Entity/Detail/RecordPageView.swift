@@ -411,7 +411,12 @@ struct RecordPageContent: View {
                     ?? placement.actionBar.first { $0.prominence == .filled })?.id
                 let barActions: [PlacedAction] =
                     usesCompactTaskChecklist
-                    ? placement.actionBar.filter { $0.id != completionID }
+                    ? placement.actionBar.filter { action in
+                        action.id != completionID
+                            && action.kind != .quickField("status")
+                            && action.kind != .quickField("assigneeId")
+                            && action.kind != .quickField("due")
+                    }
                     : placement.actionBar
                 if !barActions.isEmpty {
                     DetailActionBar(

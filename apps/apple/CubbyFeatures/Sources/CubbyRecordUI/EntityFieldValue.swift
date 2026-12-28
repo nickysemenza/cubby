@@ -165,9 +165,7 @@ package nonisolated enum EntityFieldValue {
     {
         guard let target = field.reference, !target.multiple else { return nil }
         let stem = field.key.hasSuffix("Id") ? String(field.key.dropLast(2)) : field.key
-        if let id = FieldEnvelopePresentation.readValue(in: raw, field: field, surface: surface)?
-            .stringValue, !id.isEmpty
-        {
+        if let id = field.surfaceValue(in: raw, surface: surface)?.stringValue, !id.isEmpty {
             return Reference(
                 entity: target.entity, id: id,
                 name: FieldEnvelopePresentation.referenceName(in: raw, field: field, effectiveID: id),

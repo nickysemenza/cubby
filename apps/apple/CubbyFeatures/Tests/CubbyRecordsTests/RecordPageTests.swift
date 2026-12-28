@@ -1284,4 +1284,22 @@ struct RecordPageTests {
         #expect(NativePresentationCoverage.detailSlot("vendor.spending-classification").handoff != nil)
         #expect(NativePresentationCoverage.detailSlot("shopOrder.payload").handoff != nil)
     }
+
+    @Test("Reference fields with readPath and detailLabelPath resolve to clickable record pills")
+    func referenceFieldWithReadPathResolves() throws {
+        let ingredient = EntityCatalog[.ingredient]
+        let field = try #require(ingredient.field("nutritionSourceProductId"))
+        let raw: JSONValue = [
+            "id": "ING-1001",
+            "name": "Sample grain",
+            "nutritionProduct": [
+                "productId": "PRD-1001",
+                "name": "Sample bagged grain, 500 g",
+            ],
+        ]
+        let ref = EntityFieldValue.reference(in: raw, field: field)
+        #expect(ref?.entity == .product)
+        #expect(ref?.id == "PRD-1001")
+        #expect(ref?.name == "Sample bagged grain, 500 g")
+    }
 }
