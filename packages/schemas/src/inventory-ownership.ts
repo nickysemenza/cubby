@@ -12,6 +12,7 @@ import {
   locationShortcode,
   productShortcode,
   purchaseShortcode,
+  vendorAccountShortcode,
 } from "./identifier-fields";
 import {
   ledgerAttributionInput,
@@ -103,10 +104,12 @@ export const storedInventoryOwnership = z.object({
   inheritedFilter: z.string(),
   inheritedSource: inventoryOwnershipSource,
   fallbackSource: fieldResolutionSourceSchema.nullable(),
+  ruleVersion: z.number().int().positive().optional(),
 });
 export const storedProductOwnership = z.object({
   owners: resolvedListSchema,
   ownerFilters: z.array(z.string()),
+  ruleVersion: z.number().int().positive().optional(),
 });
 
 export const inventoryOwnershipSelection = z.discriminatedUnion("mode", [
@@ -216,6 +219,37 @@ export const setProductOwnerOut = z.object({
 });
 
 export const undoProductOwnerOut = z.object({ message: z.string() });
+
+export const setVendorAccountOwnerDefaultInput = z.object({
+  vendorAccountId: vendorAccountShortcode,
+  enabled: z.boolean(),
+  /** Expected current setting; refuses when another member already changed it. */
+  expectedEnabled: z.boolean(),
+  /** Expected account member; refuses when the store account was reassigned. */
+  expectedLedgerPartyId: ledgerPartyShortcode,
+  /** Required for undo: refuses when anything modified the account since. */
+  expectedUpdatedAt: z.string().min(1).optional(),
+});
+export type SetVendorAccountOwnerDefaultInput = z.infer<
+  typeof setVendorAccountOwnerDefaultInput
+>;
+
+const vendorAccountOwnerDefaultUndo = z.object({
+  vendorAccountId: vendorAccountShortcode,
+  enabled: z.boolean(),
+  expectedEnabled: z.boolean(),
+  expectedLedgerPartyId: ledgerPartyShortcode,
+  expectedUpdatedAt: z.string().min(1),
+});
+export type VendorAccountOwnerDefaultUndo = z.infer<
+  typeof vendorAccountOwnerDefaultUndo
+>;
+
+export const setVendorAccountOwnerDefaultOut = z.object({
+  message: z.string(),
+  /** Null when the account already matched or when the call itself was an undo. */
+  undo: vendorAccountOwnerDefaultUndo.nullable(),
+});
 
 export const expenseInventoryOwnershipContextInput = z.object({
   inventoryEntryId: inventoryShortcode,

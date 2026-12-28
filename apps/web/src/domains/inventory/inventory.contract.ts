@@ -29,6 +29,8 @@ import {
   setInventoryOwnershipInput,
   setProductOwnerInput,
   setProductOwnerOut,
+  setVendorAccountOwnerDefaultInput,
+  setVendorAccountOwnerDefaultOut,
   undoProductOwnerOut,
 } from "@cubby/schemas/inventory-ownership";
 import {
@@ -198,6 +200,14 @@ export const inventoryContract = defineContract(
       input: productOwnerUndo,
       output: undoProductOwnerOut,
       invalidates: ["inventory", "product", "expense", "purchase"],
+    }),
+    setVendorAccountOwnerDefault: mutation({
+      exposure: "view",
+      note: "entity.update on vendorAccount inventoryOwnerDefaultEnabled with stale-state guard",
+      command: { label: "Toggle store owner default", confirmation: null },
+      input: setVendorAccountOwnerDefaultInput,
+      output: setVendorAccountOwnerDefaultOut,
+      invalidates: ["vendorAccount", "inventory", "product"],
     }),
     setOwnership: mutation({
       exposure: "view",

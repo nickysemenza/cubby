@@ -1,0 +1,60 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f6f6ac03-d94b-40ff-a197-4badeec413e2",
+  "prevIds": [
+    "fd785bb2-973e-41dd-9784-68ec9fd1dfdc"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "FinancialAccount",
+        "inventoryOwnerDefaultEnabled"
+      ],
+      "writes": [
+        "s|col|public.FinancialAccount.inventoryOwnerDefaultEnabled",
+        "n|col|public.FinancialAccount.inventoryOwnerDefaultEnabled",
+        "e|col|public.FinancialAccount.inventoryOwnerDefaultEnabled"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialAccount",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "VendorAccount",
+        "inventoryOwnerDefaultEnabled"
+      ],
+      "writes": [
+        "s|colprop|public.VendorAccount.inventoryOwnerDefaultEnabled.default"
+      ],
+      "reads": [
+        "n|tbl|public.VendorAccount",
+        "n|sch|public",
+        "n|col|public.VendorAccount.inventoryOwnerDefaultEnabled"
+      ],
+      "sqlHash": "a74d22de294d50ad"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"FinancialAccount\",\"inventoryOwnerDefaultEnabled\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"VendorAccount\",\"inventoryOwnerDefaultEnabled\"]",
+      "set": {
+        "default": "true"
+      }
+    }
+  ]
+}

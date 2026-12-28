@@ -355,7 +355,6 @@ describe("source claim identity round trip", () => {
         sourceAliases: [],
         ledgerPartyId: null,
         providerVendorId: null,
-        inventoryOwnerDefaultEnabled: false,
         notes: null,
       },
       ctx.actor,
