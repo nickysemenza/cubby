@@ -828,6 +828,11 @@ struct EntityDetailContent: View {
             DetailContentsNavigation(entries: contentsEntries(bands), initialSectionID: initialSectionID))
     }
 
+    private var inventoryGallery: [PhotoAttachment] {
+        guard descriptor.key == .inventory else { return [] }
+        return DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+    }
+
     /// The lead, Properties, open standalone sections, Relations, Evidence, Provenance, Activity,
     /// the Operator inspector and the developer's raw record, in reading order.
     @ViewBuilder private var bandSections: some View {
@@ -855,6 +860,18 @@ struct EntityDetailContent: View {
                     connected: connectedRecords
                 )
                 .detailContentsAnchor(DetailBandID.relations)
+            }
+            let photoGallery = inventoryGallery
+            if !photoGallery.isEmpty {
+                Section {
+                    DetailPhotoGallery(
+                        photos: DetailHeroMedia.summaryPhotos(
+                            gallery: photoGallery, descriptor: descriptor, row: row),
+                        gallery: photoGallery)
+                } header: {
+                    Text("Photos").detailContentsHeader()
+                }
+                .detailContentsAnchor(DetailBandID.photos)
             }
             if !visibleEvidence(bands).isEmpty {
                 Section {
@@ -1144,6 +1161,9 @@ struct EntityDetailContent: View {
         if hasRelations(bands) {
             entries.append(.init(id: DetailBandID.relations, title: "Relations", group: "Record"))
         }
+        if !inventoryGallery.isEmpty {
+            entries.append(.init(id: DetailBandID.photos, title: "Photos", group: "Record"))
+        }
         if !visibleEvidence(bands).isEmpty {
             entries.append(.init(id: DetailBandID.evidence, title: "Evidence", group: "Record"))
         }
@@ -1321,6 +1341,7 @@ enum EntityDetailConcurrency {
 /// The band ids shared with web's record page, so one deep link names the same place on both.
 enum DetailBandID {
     static let relations = "relations"
+    static let photos = "images"
     static let evidence = "evidence"
     static let trace = "trace"
     static let activity = "activity"

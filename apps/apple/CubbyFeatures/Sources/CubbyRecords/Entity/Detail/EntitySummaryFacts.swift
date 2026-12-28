@@ -91,21 +91,7 @@ struct EntitySummaryFacts {
 
         let gallery = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
         self.gallery = gallery
-        let coverURL: URL? =
-            if let hero = DetailHeroMedia.heroPhoto(descriptor: descriptor, row: row),
-                case .remote(let url) = hero.source
-            {
-                url
-            } else {
-                nil
-            }
-        photos = gallery.compactMap { photo in
-            guard case .remote(let url) = photo.source else { return nil }
-            return SummaryPhoto(
-                id: photo.id, url: photo.originalURL ?? url, label: photo.filename,
-                cutoutURL: photo.transparentURL, isCover: photo.isCover,
-                cutoutIsCover: photo.isCover && coverURL != nil && coverURL == photo.transparentURL)
-        }
+        photos = DetailHeroMedia.summaryPhotos(gallery: gallery, descriptor: descriptor, row: row)
 
         milestones = descriptor.fields.compactMap { field -> SummaryMilestone? in
             guard field.showInDetail, !Self.auditKeys.contains(field.key),
