@@ -284,6 +284,19 @@ second look.
 Cubby starts must show how many end with correct items, and how long the daily look for
 mails takes on the household's own data.
 
+### Items the page links nowhere · G1, G6
+
+28 December 2026 · Baseline `fa95289e3e`. Cubby asked the member about every item whose order page
+links no listing. In the household's own answers that was the most common reason to ask, and each
+answer was the choice Pi had sent. Cubby now links the one Product whose name agrees, or makes one
+from a full name the page prints by itself. A cut or general name is held and nobody is asked. A
+saved receipt's refusals no longer say that a member was asked when nobody was.
+[Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase-links.integration.test.ts)
+cover both, the names that are held, a link to another store and the same item weighed twice.
+
+**Proof gap.** No model ran. The answers came from few orders. Live
+Runs must show how many Products made this way a member merges, renames or undoes.
+
 ### Browser repairs without a cap · G2, G8
 
 28 December 2026 · Baseline `99dfddef32`. Cubby started at most three browser repairs a day and

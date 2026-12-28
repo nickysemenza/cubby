@@ -48,6 +48,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { AppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
 
+import { lineProductName, namesStock } from "../policy/receipt-product";
 import { PurchaseProductExternalIdCollisionError } from "./external-id-learning";
 import { loadSellerVendor, provenOrderLineProducts } from "./order-line-proof";
 import { orderLineProductFields, writableBrand } from "./writer";
@@ -59,20 +60,6 @@ type BookingLine = Booking["lines"][number];
 const AUTO_CREATE_SOURCE_KINDS: ReadonlySet<string> = new Set<
   z.infer<typeof importSourceKind>
 >(["vendor_export"]);
-
-const GIFT_CARD_TITLE = /\b(?:e-?gift|gift)[\s-]*cards?\b/iu;
-const SERVICE_TITLE =
-  /\b(?:membership|subscription|protection\s+plan|extended\s+warranty|installation\s+service|delivery\s+fee|service\s+fee)\b/iu;
-/**
- * A weighed produce item's fractional printed weight (e.g. `(0.53 lb)`), kept
- * on the Expense but stripped from the Product name. Whole-integer package
- * sizes like `(5 lb)` are preserved.
- */
-const WEIGHED_SUFFIX = /\s*\(\d+\.\d+\s*lb\)$/iu;
-
-/** The Product name a receipt line proposes: its title without a weight. */
-const receiptLineProductName = (title: string) =>
-  title.trim().replace(WEIGHED_SUFFIX, "").trim();
 
 /** A line identifier any replay of this order states again. */
 const hasStructuredIdentifier = (line: BookingLine) =>
@@ -160,14 +147,13 @@ export async function ensureReceiptLineProducts(
       line.amountMinor !== null &&
       line.amountMinor >= 0n &&
       line.costType !== "services" &&
-      !SERVICE_TITLE.test(title) &&
       !line.productId &&
       !line.binding?.createProduct &&
       !input.lineChoices?.has(stableLineOf(line)) &&
       !input.existingMatches.has(line.lineIndex) &&
       !input.blockedLineIndexes.has(line.lineIndex) &&
-      receiptLineProductName(title).length > 0 &&
-      !GIFT_CARD_TITLE.test(title) &&
+      lineProductName(title).length > 0 &&
+      namesStock(title) &&
       hasStructuredIdentifier(line)
     );
   });
@@ -199,7 +185,7 @@ export async function ensureReceiptLineProducts(
     }
     const source = sourceByUrl.get(urlKey);
     if (!source) continue;
-    const name = receiptLineProductName(line.title);
+    const name = lineProductName(line.title);
     prepared.push({
       line,
       source,

@@ -48,3 +48,21 @@ export function canCreateReceiptProduct(line: PricedGoodsLine) {
     (line.amount ?? 0) > 0
   );
 }
+
+const GIFT_CARD_TITLE = /\b(?:e-?gift|gift)[\s-]*cards?\b/iu;
+const SERVICE_TITLE =
+  /\b(?:membership|subscription|protection\s+plan|extended\s+warranty|installation\s+service|delivery\s+fee|service\s+fee)\b/iu;
+/**
+ * A weighed produce item's fractional printed weight (e.g. `(0.53 lb)`), kept
+ * on the Expense but stripped from the Product name. Whole-integer package
+ * sizes like `(5 lb)` are preserved.
+ */
+const WEIGHED_SUFFIX = /\s*\(\d+\.\d+\s*lb\)$/iu;
+
+/** The Product name a line proposes: its title without a weight. */
+export const lineProductName = (title: string) =>
+  title.trim().replace(WEIGHED_SUFFIX, "").trim();
+
+/** Whether a title names something to stock, not a service or a gift card. */
+export const namesStock = (title: string) =>
+  !SERVICE_TITLE.test(title) && !GIFT_CARD_TITLE.test(title);

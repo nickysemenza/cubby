@@ -27,6 +27,10 @@ import {
 } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
 import { productRows } from "~/domains/product/server/repo/repair-products";
+import {
+  lineProductName,
+  namesStock,
+} from "~/domains/purchase-import/server/policy/receipt-product";
 import { readAcceptedReceiptProductLine } from "~/domains/purchase-import/server/repo/accepted-receipt-product";
 import { resolveAcceptedReceiptProduct } from "~/domains/purchase-import/server/repo/writer";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -68,6 +72,7 @@ import {
 import {
   amountsDiffer,
   hasFirstWord,
+  isFullName,
   sharesTitleWord,
   titleHasProduct,
 } from "../policy/repair-title-proof";
@@ -270,22 +275,16 @@ async function linkAcceptedReceiptLine(
 ) {
   const [choice, rival] = line.choices;
   if (!choice || rival)
-    return refuse(
-      "needs_choice",
-      "Which Product belongs to this receipt item?",
-    );
+    return refuse("held", "Several Products could be this receipt item.");
   const item = await openLine(tx, scope.target.id, line, {
     acceptedReceipt: true,
   });
   if (item.linked)
     return refuse("already_linked", "This item already has a Product.");
-  if (item.doubt) return refuse("needs_choice", item.doubt);
+  if (item.doubt) return refuse("held", item.doubt);
   const accepted = await acceptedReceiptLine(tx, scope, item.id);
   if (!accepted || !scope.target.vendorId)
-    return refuse(
-      "needs_choice",
-      "No verified receipt line matches this booked item.",
-    );
+    return refuse("held", "No verified receipt line matches this booked item.");
   const resolution =
     "create" in choice
       ? { kind: "new" as const }
@@ -330,7 +329,7 @@ async function citedPage(
     return refuse("number_missing", "This purchase has no order number yet.");
   const cited = await readOrderPage(tx, scope, pageRef, orderId);
   // Such a Run keeps an item's link only once the item is recorded. Without
-  // it every item would be a question about a listing the page does have.
+  // it every Product would lack a listing the page does have.
   const reads = cited.pages.filter(
     ({ finalUrl }) => finalUrl === cited.page.finalUrl,
   );
@@ -389,8 +388,25 @@ async function linkLine(
           !found.deniedBy(nameOf(one)) &&
           !(isNew && found.isStandIn(nameOf(one))),
       );
-  const [choice, ...more] = fitting.length ? fitting : line.choices;
-  if (!choice) return constraintViolation("Name a Product for this item.");
+  const [first, ...more] = fitting.length ? fitting : line.choices;
+  if (!first) return constraintViolation("Name a Product for this item.");
+  // A member who asks for a new one gets it.
+  const choice =
+    "create" in first && found.namesake && !scope.confirmed
+      ? { existing: parseShortcodeFor("product", found.namesake) }
+      : first;
+  // A member could not tell either, so this waits for a page that says more.
+  if (
+    "create" in choice &&
+    !more.length &&
+    !scope.confirmed &&
+    found.unlisted &&
+    !(evidence.standsAlone && isFullName(item.name) && namesStock(item.name))
+  )
+    refuse(
+      "held",
+      "The page links no listing for this item and prints no full product name for it, so no Product was made.",
+    );
   const doubts = [
     item.doubt ?? [],
     more.length ? "Several Products could be this item." : [],
@@ -448,7 +464,7 @@ async function linkLine(
       ? async () => {
           const brandId = await printedBrand(tx, evidence, choice.create.brand);
           return kernelCreate(tx, actor, "product", {
-            name: item.name,
+            name: lineProductName(item.name),
             ...(brandId && { brandId }),
           });
         }
@@ -715,10 +731,11 @@ export async function openLine(
  * for the item, under the item's own title, with nothing on the page against
  * it. Otherwise codes, sizes and names only stop a Product: when the pages
  * name two codes for the item, or a code, size or version that is not the
- * Product's. What the title says of a size or version stands, whatever the
- * lines around it say. The listing is returned
- * only while no Product has it and no other item is linked to it, so that no
- * answer can teach what it does not prove.
+ * Product's. Where the page links no listing at all, the names decide: an
+ * existing Product the title names, or else a new one. What the title says of
+ * a size or version stands, whatever the lines around it say. The listing is
+ * returned only while no Product has it and no other item is linked to it, so
+ * that no answer can teach what it does not prove.
  */
 async function weighListing(
   tx: Database,
@@ -745,7 +762,7 @@ async function weighListing(
     .join("");
   const folded = (name: SQL) =>
     sql`regexp_replace(lower(${name}), '[^[:alnum:]]+', '', 'g')`;
-  const named = sql`${folded(sql`item.name`)} = ${folded(sql`${item.name}::text`)}`;
+  const named = sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
   // Every code this store may have issued, and this member's own sightings.
   // A stored address may be spelled otherwise, so each is read as the page's.
   const { rows } = await repositoryQueries(tx).execute<{
@@ -948,6 +965,17 @@ async function weighListing(
       );
     }) &&
     !contradicts(existing);
+  const unlisted = destinations < 2 && !listing;
+  const namesakes = productsOf(rows.filter((row) => row.named));
+  /** Whether the item's title names this Product, and no other by its whole
+   * name. */
+  const isNamed = (existing: string) =>
+    namesakes.every(([code]) => code === existing) &&
+    rows.some(
+      (row) =>
+        row.shortcode === existing && titleHasProduct(item.name, row.name),
+    ) &&
+    !contradicts(existing);
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
   const doubtsOf = (existing: string | null, isOffer = false) => {
@@ -964,8 +992,10 @@ async function weighListing(
       coded.length === 1 ? coded[0] : below.find(([code]) => code === existing);
     if (destinations > 1)
       ask("The page links this item to more than one listing.");
-    else if (!listing)
-      ask("The page links no listing at this store for this item.");
+    else if (unlisted && existing && !isOffer && !isNamed(existing))
+      ask(
+        `The page links no listing for this item, and its name differs from ${chosen}.`,
+      );
     else if (evidence.alsoLinks)
       ask("The page links another item of this purchase to the same listing.");
     if (holders.length > 1)
@@ -1035,6 +1065,10 @@ async function weighListing(
   };
   return {
     listing: holder || evidence.alsoLinks ? null : listing,
+    unlisted,
+    /** The one Product with this item's name, where only names can tell. */
+    namesake:
+      (unlisted && namesakes.map(([code]) => code).find(isNamed)) || null,
     /** Whether a Product has no page at this store, and this one is its own.
      * An old link can be wrong, so their names have to share a word. */
     lacksPage: (shortcode: string) =>

@@ -122,6 +122,11 @@ const titleWords = (title: string) =>
         !PACKAGING_OR_UNIT.test(word),
     );
 
+/** Whether a name is whole and says what the thing is: not cut short, and more
+ * than one such word, unlike "Shirt" or "Online order". */
+export const isFullName = (name: string) =>
+  !/(?:\.{2}|\u2026)\s*$/u.test(name) && new Set(titleWords(name)).size > 1;
+
 /** Whether two names have at least one such word in common. */
 export function sharesTitleWord(title: string, name: string): boolean {
   const words = new Set(titleWords(name));

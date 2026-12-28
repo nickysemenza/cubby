@@ -22,8 +22,7 @@ import {
 // Every member, store, order, item and amount here is synthetic.
 describe("itemizing a repair Run's purchase from a stored page", () => {
   const ctx = withTestDb();
-  const { setRepairWritesSwitch, q, household, undoWrite } =
-    itemizePurchaseFixture(ctx);
+  const { setRepairWritesSwitch, q, undoWrite } = itemizePurchaseFixture(ctx);
 
   describe("linking items to Products", () => {
     const {
@@ -819,25 +818,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).toEqual(["needs_choice"]);
     });
 
-    it("takes a link Chrome marks as a product's, and not an order's", async () => {
-      const home = await household();
-      const as = async (kind: "product" | "order", orderId: string) => {
+    it.each([
+      ["product", 1],
+      ["order", 0],
+    ] as const)(
+      "saves a link Chrome marks as of kind %s as a listing %d times",
+      async (kind, listings) => {
         const { code, link } = await itemized(undefined, {
-          home,
-          orderId,
-          page: orderPage(
-            "Pine mug",
-            { links: [{ ...listed(), kind }] },
-            orderId,
-          ),
+          page: orderPage("Pine mug", { links: [{ ...listed(), kind }] }),
         });
-        return reasons(
-          await link([{ expenseShortcode: code, choices: [newMug] }]),
-        );
-      };
-      expect(await as("order", "TEST-1002")).toEqual(["needs_choice"]);
-      expect(await as("product", "TEST-1003")).toEqual(["applied"]);
-    });
+        expect(
+          reasons(await link([{ expenseShortcode: code, choices: [newMug] }])),
+        ).toEqual(["applied"]);
+        expect(await q().$count(browserProductEvidence)).toBe(listings);
+      },
+    );
 
     it("takes each item once per request", () => {
       const line = {
