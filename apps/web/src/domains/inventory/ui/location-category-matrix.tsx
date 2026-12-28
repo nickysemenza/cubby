@@ -40,6 +40,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -189,7 +190,7 @@ function LocationCategorySliceTable({
       </div>
 
       {query.isError && <QueryError query={query} />}
-      {query.isPending && <Description>Loading stock entries…</Description>}
+      {query.isPending && <LoadingLine label="Loading stock entries…" />}
       {rows && (
         <StaticTable
           rows={rows}

@@ -420,7 +420,6 @@ export const nativeCoverage = {
       "product.product-group",
       "product.nutrition",
       "product.unit-mappings",
-      "product.runs",
       // Scaling and cooking are Rust; the pantry's coverage, the totals gaps (with the unscaled
       // weight a weight target measures against) and the AI walkthrough are server reports
       // (`recipe.availability`, `recipe.costing-coverage`, `recipe.walkthrough`). The flow's
@@ -436,7 +435,6 @@ export const nativeCoverage = {
       // One generic report view draws these from the server-composed
       // `entityReport.get` blocks (stats, chart, table, note).
       "expense.attribution-summary",
-      "location.contents-valuation",
       "vendor.mail-search",
       // The server's recipes (scale, cost) and portions, edited with report commands that carry
       // the exact meal operation: add a recipe, change its scale, remove it (confirmed), set or
@@ -446,12 +444,9 @@ export const nativeCoverage = {
       // The same report view draws these as `records` blocks (rows with a thumbnail, badges and a
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
-      "product.labels",
-      "product.cookbooks",
       "product.recipe-appearances",
       "shipment.tracking",
       "purchase.runs",
-      "location.ai-description",
       "productCategory.catalog",
       "productCategory.spending-classification",
       // Read-only finance status: the same report view draws their `records` rows; a verb the

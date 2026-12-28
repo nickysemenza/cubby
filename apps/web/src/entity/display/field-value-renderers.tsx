@@ -1,6 +1,7 @@
 import type { AuditEntityKind } from "@cubby/schemas/audit";
 import { classificationFieldDisplayRefusal } from "@cubby/schemas/classification-field-policy";
 import { amount as amountSchema } from "@cubby/schemas/codec";
+import { dataCheck, dataCheckLabel } from "@cubby/schemas/data-quality";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import { displayItems } from "@cubby/schemas/entity-definitions/label-field";
@@ -216,7 +217,15 @@ export function renderFormattedScalar(
     case "join": {
       const items = listItems(value);
       if (!items) return renderScalarValue(value, surface);
-      const joined = items.map(joinItemLabel).filter(Boolean).join(", ");
+      const formatItem =
+        context?.field.key === "dataGaps"
+          ? (item: unknown) => {
+              const raw = joinItemLabel(item);
+              const parsed = dataCheck.safeParse(raw);
+              return parsed.success ? dataCheckLabel[parsed.data] : raw;
+            }
+          : joinItemLabel;
+      const joined = items.map(formatItem).filter(Boolean).join(", ");
       return joined ? (
         <span className="text-xs text-muted-foreground">{joined}</span>
       ) : (

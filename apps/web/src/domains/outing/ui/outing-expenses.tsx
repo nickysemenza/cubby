@@ -1,3 +1,7 @@
+import {
+  EXPENSE_LINE_KIND_LABELS,
+  type ExpenseLineKind,
+} from "@cubby/schemas/expense-line-kind";
 import type { ExpenseShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -8,20 +12,26 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
 import { formatPlainDate } from "~/lib/date-format";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { LinkIcon } from "~/ui/icons/link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { showErrorToast } from "~/ui/primitives/error-toast";
-import { Spinner } from "~/ui/primitives/spinner";
-import { Panel } from "~/ui/surfaces/panel";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { type OutingEditorProps, formatCents } from "./outing-editor";
+
+function expenseLineKindLabel(value: string): string {
+  return value in EXPENSE_LINE_KIND_LABELS
+    ? EXPENSE_LINE_KIND_LABELS[value as ExpenseLineKind]
+    : value;
+}
 
 export function OutingExpenses({ outingRecord }: OutingEditorProps) {
   const expensesQuery = useQuery(
@@ -45,16 +55,17 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
   const expenseData = expensesQuery.data;
 
   return (
-    <Panel
-      tone="record"
-      title="Linked expenses & merch"
-      headingAs="h3"
-      caption={
-        expenseData
-          ? countLabel(expenseData.expenses.length, "expense line")
-          : undefined
-      }
-    >
+    <Stack gap="sm" className="border-t border-hairline pt-4">
+      <Row align="baseline" gap="xs">
+        <h3 className="text-sm font-medium text-foreground-strong">
+          Linked expenses & merch
+        </h3>
+        {expenseData && expenseData.expenses.length > 0 && (
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {countLabel(expenseData.expenses.length, "expense line")}
+          </span>
+        )}
+      </Row>
       <Stack gap="sm">
         <Row align="center" gap="xs">
           <div className="min-w-0 flex-1">
@@ -86,48 +97,61 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
         </Row>
 
         {expensesQuery.isPending ? (
-          <Row align="center" gap="xs">
-            <Spinner />
-            <Description size="xs">Loading linked expenses…</Description>
-          </Row>
+          <LoadingLine label="Loading linked expenses…" />
+        ) : expensesQuery.isError ? (
+          <InlineLoadFailure
+            title="linked expenses"
+            error={expensesQuery.error}
+            onRetry={() => {
+              void expensesQuery.refetch();
+            }}
+          />
         ) : !expenseData || expenseData.expenses.length === 0 ? (
-          <EmptyState size="inline">
+          <p className="text-sm text-muted-foreground">
             No spend-ledger expenses linked to this outing yet.
-          </EmptyState>
+          </p>
         ) : (
-          <Stack as="ul" gap="xs">
+          <RecordList aria-label="Linked expenses & merch">
             {expenseData.expenses.map((exp) => (
-              <li
+              <RecordRow
                 key={exp.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border/60 bg-sheet px-2.5 py-1.5 text-sm"
-              >
-                <Row align="center" wrap gap="xs">
-                  {exp.date && (
-                    <span className="font-mono text-xs text-muted-foreground">
+                primary={
+                  <Row align="center" wrap gap="xs">
+                    <EntityRefLink
+                      entity="expense"
+                      id={exp.id}
+                      name={exp.name}
+                    />
+                    <Badge variant="outline" size="xs">
+                      {expenseLineKindLabel(exp.lineKind)}
+                    </Badge>
+                    {exp.purchaseId && (
+                      <EntityRefLink entity="purchase" id={exp.purchaseId} />
+                    )}
+                    {exp.productId && exp.productName && (
+                      <EntityRefLink
+                        entity="product"
+                        id={exp.productId}
+                        name={exp.productName}
+                      />
+                    )}
+                  </Row>
+                }
+                secondary={
+                  exp.date ? (
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
                       {formatPlainDate(exp.date)}
                     </span>
-                  )}
-                  <EntityRefLink entity="expense" id={exp.id} name={exp.name} />
-                  <Badge variant="outline" size="xs">
-                    {exp.lineKind}
-                  </Badge>
-                  {exp.purchaseId && (
-                    <EntityRefLink entity="purchase" id={exp.purchaseId} />
-                  )}
-                  {exp.productId && exp.productName && (
-                    <EntityRefLink
-                      entity="product"
-                      id={exp.productId}
-                      name={exp.productName}
-                    />
-                  )}
-                </Row>
-                <Row align="center" gap="xs">
-                  {exp.costCents != null && (
-                    <span className="font-mono text-xs font-medium">
+                  ) : undefined
+                }
+                trailing={
+                  exp.costCents != null ? (
+                    <span className="font-mono text-xs font-medium text-foreground tabular-nums">
                       {formatCents(exp.costCents)}
                     </span>
-                  )}
+                  ) : undefined
+                }
+                actions={
                   <Button
                     type="button"
                     variant="ghost"
@@ -144,10 +168,11 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
                   >
                     <CloseIcon />
                   </Button>
-                </Row>
-              </li>
+                }
+                clip={false}
+              />
             ))}
-          </Stack>
+          </RecordList>
         )}
 
         {expenseData && expenseData.merchProducts.length > 0 && (
@@ -167,6 +192,6 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
           </Stack>
         )}
       </Stack>
-    </Panel>
+    </Stack>
   );
 }

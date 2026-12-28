@@ -114,6 +114,7 @@ const { definition, readSchemas } = defineEntityModel({
   presentation: {
     searchFacts: ["startDate", "kind"],
     titleField: "name",
+    kind: { field: "kind" },
     domain: "plan",
     description:
       "Concerts, festivals, comedy shows, and other dated outings with sets, per-member attendance, and ticket links.",
@@ -123,68 +124,48 @@ const { definition, readSchemas } = defineEntityModel({
         "Log a concert, festival, comedy show, or other outing to track sets, ratings, and ticket spend.",
       actionLabel: "New Outing",
     },
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "kind",
-          title: "Kind",
-          fields: ["kind"],
-        },
-        {
-          kind: "fields",
-          id: "dates",
-          title: "Date",
-          fields: ["startDate"],
-        },
-        {
-          kind: "fields",
-          id: "place",
-          title: "Place",
-          fields: ["placeId"],
-        },
-        {
-          kind: "fields",
-          id: "project",
-          title: "Trip / Project",
-          fields: ["projectId"],
-        },
-        {
-          kind: "fields",
-          id: "sets",
-          title: "Sets",
-          fields: ["setCount"],
-        },
-      ],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "name",
-            "kind",
-            "startDate",
-            "endDate",
-            "placeId",
-            "projectId",
-            "publicSlug",
-            "notes",
-          ],
-        },
-        {
-          kind: "slot",
-          id: "outing-sets-attendance",
-          title: "Sets, Attendance & Tickets",
-        },
-        {
-          kind: "fields",
-          id: "timestamps",
-          title: "History",
-          fields: ["setCount", "createdAt", "updatedAt"],
-        },
-      ],
-    },
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Sets",
+            show: "field:setCount",
+            jump: "outing-sets-attendance",
+          },
+        ],
+      },
+      {
+        kind: "custom",
+        id: "outing-sets-attendance",
+        title: "Sets, attendance & tickets",
+        weight: "answer",
+        workflow: true,
+        draws: [
+          "field:sets",
+          "field:attendances",
+          "relation:expenses",
+          "view:outing-expenses",
+        ],
+        whenEmpty: "create:expense",
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: [
+          "startDate",
+          "endDate",
+          "placeId",
+          "projectId",
+          "publicSlug",
+          "notes",
+        ],
+      },
+    ],
+    detail: {},
     list: {
       rail: [{ field: "setCount" }],
     },

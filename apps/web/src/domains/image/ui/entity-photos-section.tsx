@@ -233,7 +233,7 @@ export function EntityPhotosSection<E extends GalleryEntity>({
             )}
             {isCapturing ? "Adding photos…" : "Add photos"}
           </Button>
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
             <UploadIcon className="size-3.5" />
             {draggingOver
               ? "Drop photos here"

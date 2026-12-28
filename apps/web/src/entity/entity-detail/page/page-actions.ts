@@ -1,6 +1,5 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 
-import { createActionFor } from "~/entity/actions/action-items";
 import type {
   EntityActionRow,
   ResolvedEntityRecordAction,
@@ -55,11 +54,7 @@ export function resolvePageActionAllowed({
   if (action === "include-descendants") return true;
   if (action.startsWith("create:")) {
     const parsed = entitySchema.safeParse(action.slice("create:".length));
-    if (
-      !parsed.success ||
-      !isGeneratedBrowserCrudEntity(parsed.data) ||
-      createActionFor(parsed.data) === null
-    ) {
+    if (!parsed.success || !isGeneratedBrowserCrudEntity(parsed.data)) {
       return false;
     }
     // The detail read answers for every Add its page declares, so silence is no.

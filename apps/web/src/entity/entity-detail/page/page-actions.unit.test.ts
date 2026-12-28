@@ -80,6 +80,21 @@ describe("resolvePageActionAllowed", () => {
         sectionActions: {},
       }),
     ).toBe(true);
+
+    // Full-intent browser CRUD entities without a navbar capture route still allow scoped create.
+    expect(
+      resolvePageActionAllowed({
+        action: "create:outing",
+        entity: "place",
+        record: {
+          id: "PLC-TEST",
+          actions: [{ id: "create:outing", enabled: true, reason: null }],
+        },
+        onEdit: () => {},
+        registeredActions: [],
+        sectionActions: {},
+      }),
+    ).toBe(true);
   });
 
   it("denies create when the server says nothing, even to a member who may edit", () => {

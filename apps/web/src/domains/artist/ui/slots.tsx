@@ -11,11 +11,11 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
 import { formatPlainDate } from "~/lib/date-format";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
-import { EmptyState } from "~/ui/primitives/empty-state";
-import { Spinner } from "~/ui/primitives/spinner";
-import { Panel } from "~/ui/surfaces/panel";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -39,118 +39,128 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
   );
   const activity = activityQuery.data;
 
+  const setCountSummary =
+    activity && activity.totalCreditedSetCount > 0
+      ? activity.totalCreditedSetCount === activity.directSetCount
+        ? null
+        : `${countLabel(activity.directSetCount, "direct set")} · ${countLabel(activity.totalCreditedSetCount, "total credited set")} including groups`
+      : null;
+
   return (
     <Stack gap="md">
       {(artist.groups.length > 0 || artist.members.length > 0) && (
-        <Panel tone="muted" title="Group & member hierarchy" headingAs="h3">
-          <Stack gap="sm">
-            {artist.groups.length > 0 && (
-              <Stack gap="xs">
-                <Description size="xs">Member of</Description>
-                <Row wrap gap="xs">
-                  {artist.groups.map((group) => (
-                    <EntityRefLink
-                      key={group.id}
-                      entity="artist"
-                      id={group.id}
-                      name={group.name}
-                    />
-                  ))}
-                </Row>
-              </Stack>
-            )}
-            {artist.members.length > 0 && (
-              <Stack gap="xs">
-                <Description size="xs">Members</Description>
-                <Row wrap gap="xs">
-                  {artist.members.map((member) => (
-                    <EntityRefLink
-                      key={member.id}
-                      entity="artist"
-                      id={member.id}
-                      name={member.name}
-                    />
-                  ))}
-                </Row>
-              </Stack>
-            )}
-          </Stack>
-        </Panel>
+        <Stack gap="sm">
+          {artist.groups.length > 0 && (
+            <Stack gap="xs">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                Member of
+              </h3>
+              <Row wrap gap="xs">
+                {artist.groups.map((group) => (
+                  <EntityRefLink
+                    key={group.id}
+                    entity="artist"
+                    id={group.id}
+                    name={group.name}
+                  />
+                ))}
+              </Row>
+            </Stack>
+          )}
+          {artist.members.length > 0 && (
+            <Stack gap="xs">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                Members
+              </h3>
+              <Row wrap gap="xs">
+                {artist.members.map((member) => (
+                  <EntityRefLink
+                    key={member.id}
+                    entity="artist"
+                    id={member.id}
+                    name={member.name}
+                  />
+                ))}
+              </Row>
+            </Stack>
+          )}
+        </Stack>
       )}
 
-      <Panel
-        tone="record"
-        title="Sets seen"
-        headingAs="h3"
-        caption={
-          activity
-            ? activity.totalCreditedSetCount === activity.directSetCount
-              ? countLabel(activity.directSetCount, "direct set")
-              : `${countLabel(activity.directSetCount, "direct set")} · ${countLabel(activity.totalCreditedSetCount, "total credited set")} including groups`
-            : undefined
-        }
-      >
+      <Stack gap="xs">
+        {setCountSummary && (
+          <Description size="xs">{setCountSummary}</Description>
+        )}
         {activityQuery.isPending ? (
-          <Row align="center" gap="xs">
-            <Spinner />
-            <Description size="xs">Loading sets…</Description>
-          </Row>
+          <LoadingLine label="Loading sets…" />
+        ) : activityQuery.isError ? (
+          <InlineLoadFailure
+            title="sets"
+            error={activityQuery.error}
+            onRetry={() => {
+              void activityQuery.refetch();
+            }}
+          />
         ) : !activity || activity.sets.length === 0 ? (
-          <EmptyState size="inline">
+          <p className="text-sm text-muted-foreground">
             No sets credited to this artist yet.
-          </EmptyState>
+          </p>
         ) : (
-          <Stack as="ul" gap="xs">
+          <RecordList aria-label="Sets">
             {activity.sets.map((set) => (
-              <li
+              <RecordRow
                 key={set.setId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border/60 bg-sheet px-2.5 py-1.5 text-sm"
-              >
-                <Row align="center" wrap gap="xs">
-                  <span className="font-mono text-xs text-muted-foreground">
+                primary={
+                  <Row align="center" wrap gap="xs">
+                    <EntityRefLink
+                      entity="outing"
+                      id={set.outingId}
+                      name={set.outingName}
+                    />
+                    {set.placeName && (
+                      <Description as="span" size="xs">
+                        @ {set.placeName}
+                      </Description>
+                    )}
+                    {set.stage && (
+                      <Badge variant="outline" size="xs">
+                        {set.stage}
+                      </Badge>
+                    )}
+                  </Row>
+                }
+                secondary={
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
                     {formatPlainDate(set.date)}
                   </span>
-                  <EntityRefLink
-                    entity="outing"
-                    id={set.outingId}
-                    name={set.outingName}
-                  />
-                  {set.placeName && (
-                    <Description as="span" size="xs">
-                      @ {set.placeName}
-                    </Description>
-                  )}
-                  {set.stage && (
+                }
+                trailing={
+                  <Row align="center" gap="xs">
+                    <Badge variant="secondary" size="xs">
+                      {setTypeLabel(set.setType)}
+                    </Badge>
                     <Badge variant="outline" size="xs">
-                      {set.stage}
+                      {outingKindLabel(set.outingKind)}
                     </Badge>
-                  )}
-                </Row>
-                <Row align="center" gap="xs">
-                  <Badge variant="secondary" size="xs">
-                    {setTypeLabel(set.setType)}
-                  </Badge>
-                  <Badge variant="outline" size="xs">
-                    {outingKindLabel(set.outingKind)}
-                  </Badge>
-                  {!set.direct && (
-                    <Badge variant="plum" size="xs">
-                      via group
-                    </Badge>
-                  )}
-                </Row>
-              </li>
+                    {!set.direct && (
+                      <Badge variant="plum" size="xs">
+                        Via group
+                      </Badge>
+                    )}
+                  </Row>
+                }
+                clip={false}
+              />
             ))}
-          </Stack>
+          </RecordList>
         )}
-      </Panel>
+      </Stack>
 
-      <Panel tone="record" title="Linked merch & products" headingAs="h3">
-        {artist.linkedProducts.length === 0 ? (
-          <EmptyState size="inline">
-            No merch, vinyl, or catalog products linked to this artist yet.
-          </EmptyState>
-        ) : (
+      {artist.linkedProducts.length > 0 && (
+        <Stack gap="xs">
+          <h3 className="text-xs font-medium text-muted-foreground">
+            Linked merch & products
+          </h3>
           <Row wrap gap="xs">
             {artist.linkedProducts.map((item) => (
               <EntityRefLink
@@ -161,8 +171,8 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
               />
             ))}
           </Row>
-        )}
-      </Panel>
+        </Stack>
+      )}
     </Stack>
   );
 };

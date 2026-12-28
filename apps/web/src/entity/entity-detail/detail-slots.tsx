@@ -102,6 +102,8 @@ export interface DetailSlot<E extends GenericDetailEntity> {
    * may create one.
    */
   create?(record: DetailRecordOf<E>): EntityEditDialogRequest;
+  /** Button text for `create` when plain "Add" would be ambiguous beside other commands. */
+  createLabel?: string;
   /** Band title for a slot whose declared section has no title of its own. */
   indexTitle?: string;
 }

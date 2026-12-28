@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { expectedHarvestFor, type PlantMaturityDays } from "./windows";
+import {
+  expectedHarvestFor,
+  plantRoutesFor,
+  type PlantMaturityDays,
+} from "./windows";
 
 const unknownDays: PlantMaturityDays = {
   daysFromSowMin: null,
@@ -91,5 +95,15 @@ describe("expected first harvest", () => {
         "The latest date from sowing · cultivar packet (Jul 1) falls before the earliest date",
       ),
     });
+  });
+});
+
+describe("plantRoutesFor", () => {
+  it("formats start routes in sentence case without raw keys", () => {
+    const routes = plantRoutesFor("lettuce", 12);
+    expect(routes).toContain("Direct sow:");
+    expect(routes).toContain("Start in tray:");
+    expect(routes).toContain("Buy starts:");
+    expect(routes).not.toMatch(/(?:^|· )(?:direct|tray|indoor|bought):/);
   });
 });

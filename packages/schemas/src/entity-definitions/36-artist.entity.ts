@@ -109,53 +109,45 @@ const { definition, readSchemas } = defineEntityModel({
         "Add artists and bands to credit sets on concerts, festivals, and comedy shows.",
       actionLabel: "New Artist",
     },
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "sets",
-          title: "Sets seen",
-          fields: ["setCount"],
-        },
-        {
-          kind: "fields",
-          id: "aliases",
-          title: "Aliases",
-          fields: ["aliases"],
-        },
-        {
-          kind: "fields",
-          id: "spotify",
-          title: "Spotify",
-          fields: ["spotifyArtistId"],
-        },
-      ],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "name",
-            "aliases",
-            "spotifyArtistId",
-            "musicbrainzMbid",
-            "notes",
-          ],
-        },
-        {
-          kind: "slot",
-          id: "artist-activity",
-          title: "Hierarchy, Sets & Merch",
-        },
-        {
-          kind: "fields",
-          id: "timestamps",
-          title: "History",
-          fields: ["setCount", "createdAt", "updatedAt"],
-        },
-      ],
-    },
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Sets seen",
+            show: "field:setCount",
+            jump: "artist-activity",
+          },
+        ],
+      },
+      {
+        kind: "custom",
+        id: "artist-activity",
+        title: "Sets & hierarchy",
+        weight: "answer",
+        draws: [
+          "view:artist-activity",
+          "field:members",
+          "field:groups",
+          "field:linkedProducts",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: ["aliases", "notes"],
+      },
+      {
+        kind: "facts",
+        id: "identifiers",
+        title: "External IDs",
+        fields: ["spotifyArtistId", "musicbrainzMbid"],
+      },
+    ],
+    detail: {},
     list: {
       rail: [{ field: "setCount" }],
     },

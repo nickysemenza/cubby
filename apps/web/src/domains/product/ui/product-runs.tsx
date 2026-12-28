@@ -1,17 +1,18 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { entityListFor } from "~/entity/entity-list";
+import { formatPlainDate } from "~/lib/date-format";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { QueryError } from "~/ui/primitives/error-display";
-import { StatusText } from "~/ui/primitives/status-text";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 function JourneyStep({
@@ -37,6 +38,37 @@ function JourneyStep({
     />
   );
 }
+
+/** One-line summary in the folded Ownership & evidence section heading. */
+export const ProductOwnershipSummary: DetailSlotComponent<"product"> = ({
+  record: product,
+}) => {
+  const service = isServiceProductFeature(
+    fieldValueOf(product.fields.categoryFeature),
+  );
+  const evidence = product.ownershipEvidence;
+  const ownPhotos = product.attachments.filter(
+    (image) => image.source === "own",
+  ).length;
+  const status = service
+    ? "Tracked via expenses"
+    : evidence.state === "exited"
+      ? evidence.exitedAt
+        ? `Exited ${formatPlainDate(evidence.exitedAt)}`
+        : "Ownership ended"
+      : evidence.state === "owned"
+        ? "Owned"
+        : "Ownership uncertain";
+  const parts = [
+    status,
+    !service && ownPhotos > 0 ? countLabel(ownPhotos, "photo") : null,
+  ].filter(Boolean);
+  return (
+    <span className="max-w-72 truncate text-xs text-muted-foreground tabular-nums">
+      {parts.join(" · ")}
+    </span>
+  );
+};
 
 /** Only the canonical backend ownership projection controls guidance. */
 export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
@@ -94,10 +126,16 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
         </RecordList>
       ) : null}
       {purchases.isPending ? (
-        <StatusText>Loading purchase evidence…</StatusText>
+        <LoadingLine label="Loading purchase evidence…" />
       ) : null}
       {purchases.isError ? (
-        <QueryError query={purchases} title="purchases" />
+        <InlineLoadFailure
+          title="purchase evidence"
+          error={purchases.error}
+          onRetry={() => {
+            void purchases.refetch();
+          }}
+        />
       ) : null}
       {linkedPurchases.length ? (
         <RecordList aria-label="Purchase evidence">
@@ -150,8 +188,3 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
     </Stack>
   );
 };
-
-/** Research history uses the same server-owned records report as Purchases. */
-export const ProductRuns: DetailSlotComponent<"product"> = ({ record }) => (
-  <EntityReportSlot slot="product.runs" id={record.id} record={record} />
-);

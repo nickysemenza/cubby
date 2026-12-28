@@ -82,6 +82,7 @@ export async function productSellersReport(
     "objects",
   );
   const sellers = z.array(sellerRow).parse(result);
+  if (sellers.length === 0) return [];
   const [rows, orders] = await Promise.all([
     withCovers(db, "vendor", sellers),
     withCovers(
