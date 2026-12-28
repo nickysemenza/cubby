@@ -172,8 +172,24 @@ describe("a member's Run that ends at a sign-in", () => {
           piTaskId: String(index),
           kind: "follow",
           url: urls[index]!,
-          ...(index && { after: ids[index - 1]! }),
+          ...(index && { after: String(index - 1) }),
         });
+      /** Another Pi task asks for a page that may be queued already. */
+      const share = (piTaskId: string, index: number) =>
+        enqueueBrowserCommand(ctx.db, own.id, {
+          commandId: crypto.randomUUID(),
+          generation: own.dispatchEventId!,
+          piTaskId,
+          kind: "follow",
+          url: urls[index]!,
+        });
+      const taken = async (index: number) =>
+        (
+          await q()
+            .select({ id: browserAgentCommand.id })
+            .from(browserAgentCommand)
+            .where(eq(browserAgentCommand.url, urls[index]!))
+        )[0]!.id;
       const next = () => claimNextBrowserCommand(ctx.db, grant, new Date());
       const fail = (
         command: { id: string; claimToken: string },
@@ -201,7 +217,7 @@ describe("a member's Run that ends at a sign-in", () => {
           kind: "other",
         })),
       });
-      return { own, urls, ids, queue, next, fail, left, grant };
+      return { own, urls, ids, queue, share, taken, next, fail, left, grant };
     }
 
     it("hands out each page once the one before it was read", async () => {
@@ -226,24 +242,47 @@ describe("a member's Run that ends at a sign-in", () => {
         await queue(0);
         await queue(1);
         await fail((await next()).command!, reason);
-        expect(await queue(2)).toMatchObject({ status: "queued" });
         expect((await next()).command).toBeNull();
         expect(await left()).toBe(1);
         expect(await queue(1)).toMatchObject({ status: "refused" });
+        // Nor one that follows a page that is gone.
+        expect(await queue(2)).toMatchObject({ status: "refused" });
       },
     );
 
-    it("leaves only the page no browser took", async () => {
-      const { own, ids, queue, left } = await group();
+    it("refuses one asked for before the page it follows", async () => {
+      const { queue, left } = await group();
+      expect(await queue(1)).toMatchObject({ status: "refused" });
+      expect(await left()).toBe(0);
+    });
+
+    it("lets another task share a queued page once it may open", async () => {
+      const { ids, queue, share, next, grant } = await group();
       await queue(0);
       await queue(1);
-      const ended = await readBrowserCommand(ctx.db, own.id, {
-        commandId: ids[0]!,
-        expireIfPending: true,
+      await report(grant, (await next()).command!, {});
+      expect(await share("9", 1)).toMatchObject({
+        status: "queued",
+        commandId: ids[1],
       });
-      expect(ended.errorCode).toBe("browser_away");
-      expect(await left()).toBe(1);
     });
+
+    it.each(["its own", "a shared"])(
+      "leaves only %s page no browser took",
+      async (whose) => {
+        const { own, queue, share, taken, left } = await group();
+        const shared = whose === "a shared";
+        const first = shared ? await share("9", 0) : await queue(0);
+        expect(shared ? await share("0", 0) : first).toMatchObject(first);
+        expect(await queue(1)).toMatchObject({ status: "queued" });
+        const ended = await readBrowserCommand(ctx.db, own.id, {
+          commandId: await taken(0),
+          expireIfPending: true,
+        });
+        expect(ended.errorCode).toBe("browser_away");
+        expect(await left()).toBe(shared ? 0 : 1);
+      },
+    );
   });
 
   it.each<

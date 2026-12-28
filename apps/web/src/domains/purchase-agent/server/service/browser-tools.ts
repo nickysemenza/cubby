@@ -26,7 +26,6 @@ import {
   repairContextSelection,
   REPAIR_CONTEXT_MAX_BYTES,
 } from "@cubby/schemas/purchase-agent-services";
-import { sha256Uuid } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
@@ -38,6 +37,7 @@ import {
   defineSignal,
   defineTool,
   type Extension,
+  type TaskId,
   type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolPark,
@@ -608,16 +608,9 @@ async function executeParkedBrowserCommand(args: {
     );
     if (observed) kind = "follow";
   }
-  // Pages of a group derive their ids, so each can name the one before it.
-  const [, group, place] = GROUPED_CALL.exec(api.callId) ?? [];
-  const groupId = (index: number) =>
-    sha256Uuid([generation, group, index].join(":"));
   const memo = await api.memo<{ commandId: string; kind?: typeof args.kind }>(
     "browser-command-id",
-    {
-      commandId: place ? await groupId(Number(place)) : crypto.randomUUID(),
-      kind,
-    },
+    { commandId: crypto.randomUUID(), kind },
     context,
   );
   const commandId = memo.commandId;
@@ -641,6 +634,7 @@ async function executeParkedBrowserCommand(args: {
     return present(saved.observation, receipt);
   }
 
+  const after = FOLLOWING_CALL.exec(api.callId)?.[1];
   const enqueued = await args.services().enqueueBrowserCommand({
     commandId,
     generation,
@@ -649,7 +643,7 @@ async function executeParkedBrowserCommand(args: {
     ...(memo.kind === "follow" && args.kind === "read"
       ? { preferStart: true as const }
       : {}),
-    ...(Number(place) && { after: await groupId(Number(place) - 1) }),
+    ...(after && { after }),
     url: args.url,
   });
 
@@ -741,8 +735,9 @@ const readSchema = z.toJSONSchema(readInput);
 // One Chrome tab per investigation. Each child retains the single-page command,
 // grant checks and timeout. Rejoining by key after each wake needs no second
 // copy of the evidence and cannot issue an extra visit. One page is queued ahead,
-// so Chrome goes on while Pi saves the last. Cubby holds it until that was read.
-const GROUPED_CALL = /^(.+)\/listing-(\d+)$/u;
+// so Chrome goes on while Pi saves the last. Its key then names the task it
+// follows, and Cubby holds it until that task's page was read.
+const FOLLOWING_CALL = /\/listing-\d+-after-(\d+)$/u;
 async function readApprovedPages(
   targets: string[],
   reason: string,
@@ -752,7 +747,7 @@ async function readApprovedPages(
 ): Promise<ToolExecutionResult | ToolPark> {
   const pages: JsonValue[] = [];
   const unique = [...new Set(targets)];
-  const open = (target: string, index: number) =>
+  const open = (target: string, index: number, before?: TaskId) =>
     api.executeTool(
       pageRef ? "browser_follow" : "browser_read",
       {
@@ -761,15 +756,36 @@ async function readApprovedPages(
         compact: true,
       },
       context,
-      { key: "listing-" + index, wait: false },
+      {
+        key: `listing-${index}` + (before ? `-after-${before}` : ""),
+        wait: false,
+      },
     );
+  let before: TaskId | undefined;
   for (const [index, target] of unique.entries()) {
-    const child = await open(target, index);
-    if (
-      (await api.getTask(child.taskId, context))?.state.status !== "terminal"
+    const child = await open(target, index, before);
+    const status = async () =>
+      (await api.getTask(child.taskId, context))?.state.status;
+    // It sleeps once its page is queued. Only then can another wait for it.
+    let state = await status();
+    for (
+      let i = 0;
+      i < 40 && (state === "pending" || state === "running");
+      i++
     ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      state = await status();
+    }
+    // Kept, as the next page has to have the same key after each wake.
+    const queued = await api.memo<boolean>(
+      `listing-${index}-queued`,
+      state === "sleeping",
+      context,
+    );
+    before = queued ? child.taskId : undefined;
+    if (state !== "terminal") {
       const next = unique[index + 1];
-      if (next) await open(next, index + 1);
+      if (next && queued) await open(next, index + 1, before);
       await api.details(
         {
           stage: "waiting_for_chrome",

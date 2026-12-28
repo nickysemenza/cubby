@@ -169,7 +169,7 @@ export function waitForLoad(
   url: string,
   timeout = LOAD_TIMEOUT,
   probe = true,
-  sourceDocument?: string,
+  source?: Pick<RunPage, "documentId" | "url">,
 ) {
   return new Promise<chrome.tabs.Tab | null>((resolve) => {
     let settled = false;
@@ -188,11 +188,9 @@ export function waitForLoad(
         change.status === "complete" &&
         tab.url !== "about:blank"
       )
-        void currentDocument(tabId).then((current) => {
-          // The page that was open may finish loading as well.
-          if (!sourceDocument || current?.documentId !== sourceDocument)
-            finish(tab);
-        });
+        // The page that was open may finish loading as well.
+        if (source) void probeReady();
+        else finish(tab);
     };
     const onRemoved = (id: number) => {
       if (id === tabId) finish(null);
@@ -207,14 +205,13 @@ export function waitForLoad(
         !tab.url.startsWith("https://")
       )
         return;
-      if (sourceDocument) {
+      if (source) {
         const current = await currentDocument(tabId);
-        if (
-          !current ||
-          current.documentId === sourceDocument ||
-          current.url !== tab.url
-        )
-          return;
+        // A PDF has no document to ask, so its address has to have changed.
+        const left = current
+          ? current.documentId !== source.documentId && current.url === tab.url
+          : tab.status === "complete" && tab.url !== source.url;
+        if (!left) return;
       }
       if (tab.status === "complete") {
         finish(tab);
@@ -257,7 +254,7 @@ export function waitForLoad(
       .get(tabId)
       .then((tab) => {
         if (
-          !sourceDocument &&
+          !source &&
           tab.status === "complete" &&
           !tab.pendingUrl &&
           tab.url === url
@@ -572,7 +569,7 @@ async function openTab(
       return null;
     if ((await sha256Hex(url)) === previous.reportedHash)
       return { tabId, loaded: Promise.resolve(tab) };
-    const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, documentId);
+    const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, previous);
     // Bind the navigation to the observed document, even across same-URL reloads.
     const [sent] = await chrome.scripting
       .executeScript({

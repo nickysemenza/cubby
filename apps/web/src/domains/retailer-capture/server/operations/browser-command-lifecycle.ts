@@ -936,7 +936,6 @@ async function browserStillAway(tx: Database, runId: RunId, dispatch: string) {
 // A member polls the returned page reference. Pi also needs a durable wake
 // address when it joins a visit initiated by another task or by a member.
 const visitJoin = "browser.join";
-const visitJoinId = (commandId: string) => "browser-join:" + commandId;
 const joinResult = z.object({ commandId: z.uuid(), taskId: z.string() });
 export async function browserWaiters(db: Database, runId: RunId) {
   const rows = await repositoryQueries(db)
@@ -1036,44 +1035,55 @@ function repeatedCommand(
   };
 }
 
+/** The page a Pi task queued or joined. */
+async function commandOfTask(
+  tx: Database,
+  run: { runId: RunId; generation: string },
+  taskId: string,
+) {
+  const [own] = await repositoryQueries(tx)
+    .select({ id: browserAgentCommand.id })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, run.runId),
+        eq(browserAgentCommand.generation, run.generation),
+        eq(browserAgentCommand.piTaskId, taskId),
+      ),
+    );
+  if (own) return own.id;
+  const [joined] = await repositoryQueries(tx)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, run.runId),
+        eq(runOperation.kind, visitJoin),
+        sql`${runOperation.result}->>'taskId' = ${taskId}`,
+      ),
+    )
+    .orderBy(desc(runOperation.createdAt))
+    .limit(1);
+  return joined && joinResult.parse(joined.result).commandId;
+}
+
 /**
  * Whether the page a queued one follows was read. Pi asked for the queued one
  * before it knew, so anything else than a page of the store ends it there.
  */
 async function pageBefore(
   tx: Database,
-  runId: RunId,
   after: string,
 ): Promise<"open" | "read" | "unread"> {
-  const [join] = await repositoryQueries(tx)
-    .select({ result: runOperation.result })
-    .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.runId, runId),
-        eq(runOperation.operationId, visitJoinId(after)),
-        eq(runOperation.kind, visitJoin),
-      ),
-    );
   const [page] = await repositoryQueries(tx)
     .select({
       status: browserAgentCommand.status,
       stopped: sql<boolean>`coalesce(${browserAgentCommand.observation}->'challenge'->>'detected' = 'true', false)`,
     })
     .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, runId),
-        eq(
-          browserAgentCommand.id,
-          join ? joinResult.parse(join.result).commandId : after,
-        ),
-      ),
-    );
-  // A page read shortly before has no command of its own.
-  if (!page) return "read";
-  if (page.status === "pending" || page.status === "claimed") return "open";
-  return page.status === "completed" && !page.stopped ? "read" : "unread";
+    .where(eq(browserAgentCommand.id, after));
+  if (page?.status === "pending" || page?.status === "claimed") return "open";
+  return page?.status === "completed" && !page.stopped ? "read" : "unread";
 }
 
 export async function enqueueBrowserCommand(
@@ -1139,7 +1149,7 @@ export async function enqueueBrowserCommand(
 
   input.kind = kind;
   const memberRequest = isMemberCommand(input.piTaskId);
-  const operationId = visitJoinId(input.commandId);
+  const operationId = "browser-join:" + input.commandId;
   return withTransaction(db, async (tx) => {
     // Match the member path's lock order before a possible ledger insert.
     const [active] = await tx
@@ -1224,10 +1234,17 @@ export async function enqueueBrowserCommand(
         loaded.input.allowedOrigins,
       );
 
+    const own = databaseForTransaction(tx);
+    const afterCommandId =
+      input.after &&
+      (await commandOfTask(
+        own,
+        { runId, generation: input.generation },
+        input.after,
+      ));
     if (
       input.after &&
-      (await pageBefore(databaseForTransaction(tx), runId, input.after)) ===
-        "unread"
+      (!afterCommandId || (await pageBefore(own, afterCommandId)) === "unread")
     )
       return {
         status: "refused" as const,
@@ -1267,8 +1284,9 @@ export async function enqueueBrowserCommand(
         (latest.status === "pending" || latest.status === "claimed") &&
         latest.expiresAt.getTime() > Date.now() &&
         latest.url === parsedUrl.href &&
-        // One that waits for another page may never open.
-        !latest.afterCommandId &&
+        // One that still waits for another page may never open.
+        (!latest.afterCommandId ||
+          (await pageBefore(own, latest.afterCommandId)) === "read") &&
         latest.kind === input.kind &&
         latest.targetGrantId === targetGrantId &&
         latest.userId === loaded.member.userId &&
@@ -1339,7 +1357,6 @@ export async function enqueueBrowserCommand(
     const now = new Date();
     if (inQuietHours(loaded.run, now)) return refused;
     // A Run that saved nothing yet may need this page, so it waits again.
-    const own = databaseForTransaction(tx);
     if (
       !memberRequest &&
       (await browserStillAway(own, runId, input.generation)) &&
@@ -1375,7 +1392,7 @@ export async function enqueueBrowserCommand(
       piTaskId: input.piTaskId,
       kind: input.kind,
       url: parsedUrl.toString(),
-      afterCommandId: input.after,
+      afterCommandId,
       expectedHost: parsedUrl.hostname.toLowerCase(),
       status: "pending",
       targetGrantId,
@@ -1552,38 +1569,48 @@ export async function readBrowserCommand(
     (row.status === "pending" || row.status === "claimed")
   ) {
     const now = new Date();
-    const updated = await repositoryQueries(db)
-      .update(browserAgentCommand)
-      .set({
-        status: "expired",
-        claimedByGrantId: null,
-        claimToken: null,
-        claimExpiresAt: null,
-        errorCode: expiry(BROWSER_AWAY, "timeout"),
-        errorMessage: expiry(
-          "No browser picked this page up in time. The computer may be asleep, Chrome closed or Capture paused.",
-          "Timed out waiting for Chrome to complete the page observation.",
-        ),
-        updatedAt: now,
-        completedAt: now,
-      })
-      .where(
-        and(
-          eq(browserAgentCommand.id, row.id),
-          inArray(browserAgentCommand.status, ["pending", "claimed"]),
-        ),
-      )
-      .returning();
-    const [settled] = updated;
+    const expired = row;
+    // Under the member's lock, so no page can queue behind one that just ended.
+    const settled = await withTransactionOn(
+      boundTransaction(db) ?? db,
+      async (tx) => {
+        const own = databaseForTransaction(tx);
+        await lockMemberCommands(own, expired.ledgerPartyId);
+        const [ended] = await repositoryQueries(own)
+          .update(browserAgentCommand)
+          .set({
+            status: "expired",
+            claimedByGrantId: null,
+            claimToken: null,
+            claimExpiresAt: null,
+            errorCode: expiry(BROWSER_AWAY, "timeout"),
+            errorMessage: expiry(
+              "No browser picked this page up in time. The computer may be asleep, Chrome closed or Capture paused.",
+              "Timed out waiting for Chrome to complete the page observation.",
+            ),
+            updatedAt: now,
+            completedAt: now,
+          })
+          .where(
+            and(
+              eq(browserAgentCommand.id, expired.id),
+              inArray(browserAgentCommand.status, ["pending", "claimed"]),
+            ),
+          )
+          .returning();
+        if (ended)
+          await repositoryQueries(own)
+            .delete(browserAgentCommand)
+            .where(
+              and(
+                eq(browserAgentCommand.afterCommandId, expired.id),
+                eq(browserAgentCommand.status, "pending"),
+              ),
+            );
+        return ended;
+      },
+    );
     if (settled) {
-      await repositoryQueries(db)
-        .delete(browserAgentCommand)
-        .where(
-          and(
-            eq(browserAgentCommand.afterCommandId, row.id),
-            eq(browserAgentCommand.status, "pending"),
-          ),
-        );
       return {
         commandId: row.id,
         status: "expired" as const,
@@ -1753,12 +1780,10 @@ export async function claimNextBrowserCommand(
     const unread: string[] = [];
     let waiting = 0;
     for (const item of candidates) {
-      const { afterCommandId, runId } = item.command;
-      const before = !afterCommandId
-        ? "read"
-        : unread.includes(afterCommandId)
-          ? "unread"
-          : await pageBefore(tx, runId, afterCommandId);
+      const { afterCommandId } = item.command;
+      const before = afterCommandId
+        ? await pageBefore(tx, afterCommandId)
+        : "read";
       if (before === "open") waiting += 1;
       // It never opened, so it counts for nothing.
       if (before === "unread") unread.push(item.command.id);
