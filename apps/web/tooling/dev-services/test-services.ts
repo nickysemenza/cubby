@@ -16,7 +16,8 @@ async function runWithTestServices(
     );
 
   // Live model evaluations run for a long time and mostly wait on providers.
-  if (!args.includes("live-eval")) joinMachineQueue("tests");
+  if (!args.some((arg) => /(?:^|=)live-eval$/u.test(arg)))
+    joinMachineQueue("tests");
   const run = randomBytes(12).toString("hex");
   const directory = await mkdtemp(join(tmpdir(), "cubby-test-"));
   const detached = process.platform !== "win32";

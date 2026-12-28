@@ -12,7 +12,7 @@ const WEB = "apps/web/";
 const LINTED = /\.[cm]?[jt]sx?$/u;
 /** A change here can alter the result for files that did not change. */
 const LINTS_EVERYTHING =
-  /^(?:tools\/(?:oxlint\/|lint\.ts$|vite\/lint\.ts$)|vite\.config\.ts$|pnpm-(?:lock|workspace)\.yaml$|(?:.*\/)?tsconfig[^/]*\.json$)/u;
+  /^(?:tools\/(?:oxlint\/|lint\.ts$|vite\/lint\.ts$)|vite\.config\.ts$|pnpm-(?:lock|workspace)\.yaml$|(?:.*\/)?(?:package|tsconfig[^/]*)\.json$)/u;
 
 /** The changed files to lint in one scope, or `undefined` to lint all of it. */
 export function lintTargets(
@@ -20,7 +20,7 @@ export function lintTargets(
   changed: readonly string[],
 ): string[] | undefined {
   if (changed.some((file) => LINTS_EVERYTHING.test(file))) return undefined;
-  return changed.filter(
+  return [...new Set(changed)].filter(
     (file) => LINTED.test(file) && file.startsWith(WEB) === (scope === "web"),
   );
 }
@@ -85,7 +85,7 @@ function main(): number {
       "lint",
       "--threads=2",
       ...(targets
-        ? ["--no-error-on-unmatched-pattern", ...targets]
+        ? ["--no-error-on-unmatched-pattern", "--", ...targets]
         : everything),
     ],
     { cwd: ROOT, stdio: "inherit" },
