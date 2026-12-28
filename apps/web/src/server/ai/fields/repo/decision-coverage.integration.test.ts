@@ -9,6 +9,7 @@ import {
   decisionChannel,
   decisionKind,
 } from "@cubby/schemas/field-provenance";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -648,7 +649,7 @@ describe("readDecisionCoverage", () => {
       "Actual Rows": number;
       Plans?: PlanNode[];
     };
-    const planNodeSchema: z.ZodType<PlanNode> = z.lazy(() =>
+    const planNodeSchema: ParseableSchema<PlanNode> = z.lazy(() =>
       z.object({
         "Node Type": z.string(),
         "Relation Name": z.string().optional(),

@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   RELATIVE_DATE_TODAY,
   relativeDateOffset,
@@ -29,13 +30,13 @@ const isDateBound = (field: z.ZodType) =>
  * day tomorrow, and repositories only ever see calendar days.
  */
 export function resolveRelativeDateFilters<T>(
-  schema: z.ZodType,
+  schema: ParseableSchema,
   input: T,
   today: string = householdLocalDate(),
 ): T {
   if (!JSON.stringify(input ?? null).includes(`"${RELATIVE_DATE_TODAY}`))
     return input;
-  const visit = <V>(fieldSchema: z.ZodType, value: V): V => {
+  const visit = <V>(fieldSchema: ParseableSchema, value: V): V => {
     const objectSchema = filterObjectSchema(fieldSchema);
     if (
       objectSchema === undefined ||
@@ -69,7 +70,7 @@ export function resolveRelativeDateFilters<T>(
  */
 export async function resolveFilterTokens<T>(
   context: Pick<EntityKernelContext, "db" | "actorContext">,
-  schema: z.ZodType,
+  schema: ParseableSchema,
   input: T,
 ): Promise<T> {
   return resolveRelativeDateFilters(
@@ -87,8 +88,8 @@ const listIdsSchema = z
  * id schema, beside its remaining filters parsed with their tokens resolved.
  */
 export async function parseListFilters<
-  Id extends z.ZodType,
-  Filters extends z.ZodType,
+  Id extends ParseableSchema,
+  Filters extends ParseableSchema,
 >(
   context: Pick<EntityKernelContext, "db" | "actorContext">,
   schemas: { id: Id; filters: Filters },

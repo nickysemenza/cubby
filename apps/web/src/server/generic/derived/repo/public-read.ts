@@ -11,6 +11,7 @@ import {
   fieldResolutionsSchema,
   type FieldResolution,
 } from "@cubby/schemas/field-resolution";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -297,7 +298,7 @@ export function publicFieldEnvelopeRow<S extends z.ZodType>(
   context?: Omit<FieldReadContext, "covered">,
 ): z.output<S>;
 export function publicFieldEnvelopeRow(
-  schema: z.ZodType,
+  schema: ParseableSchema,
   entity: Entity,
   value: ReadRow,
   context?: Omit<FieldReadContext, "covered">,
@@ -379,13 +380,13 @@ export function publicFieldEnvelopeRow(
 // Selections repeat per page request; constructing the schema is measurable
 // Worker CPU. Bounded per entity schema: callers may request arbitrary subsets.
 const selectedSchemas = new WeakMap<
-  z.ZodType,
+  ParseableSchema,
   Map<string, ReturnType<typeof buildSelectedFieldEnvelopeSchema>>
 >();
 const SELECTED_SCHEMA_LIMIT = 64;
 
 export function selectedFieldEnvelopeSchema(
-  schema: z.ZodType,
+  schema: ParseableSchema,
   requested: readonly string[],
 ) {
   let bySelection = selectedSchemas.get(schema);
@@ -404,7 +405,7 @@ export function selectedFieldEnvelopeSchema(
 }
 
 function buildSelectedFieldEnvelopeSchema(
-  schema: z.ZodType,
+  schema: ParseableSchema,
   requested: readonly string[],
 ) {
   if (!(schema instanceof z.ZodObject))

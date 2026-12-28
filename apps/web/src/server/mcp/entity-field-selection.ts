@@ -5,6 +5,7 @@
  * entity or tool carries a hand-curated field list.
  */
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import { entitySummaryFields } from "~/contracts/mcp-projections";
@@ -568,12 +569,12 @@ const projectable = z
 
 const partialPublishedRowSchemas = new WeakMap<
   z.ZodObject,
-  z.ZodType<ListReadRow>
+  ParseableSchema<ListReadRow>
 >();
 
 function partialPublishedRowSchema(
   published: z.ZodObject,
-): z.ZodType<ListReadRow> {
+): ParseableSchema<ListReadRow> {
   const cached = partialPublishedRowSchemas.get(published);
   if (cached) return cached;
   // Field-selected list reads load only the selected columns, so every key is

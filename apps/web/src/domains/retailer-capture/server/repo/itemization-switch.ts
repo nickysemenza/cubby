@@ -53,7 +53,7 @@ async function readSwitch(tx: Database, hold = false) {
     .select({ metadata: appSettings.metadata })
     .from(appSettings)
     .where(eq(appSettings.id, SETTINGS_ID));
-  const [row] = await (hold ? read.for("share") : read);
+  const [row] = hold ? await read.for("share") : await read;
   return row ? storedSwitch.parse(row.metadata) : { enabled: true };
 }
 

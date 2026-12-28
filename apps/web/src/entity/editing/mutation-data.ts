@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
@@ -10,7 +11,7 @@ import type {
   TypedEditableEntity,
 } from "./intent-types";
 
-export type UnparsedEntityEditData = Parameters<z.ZodType["parse"]>[0];
+export type UnparsedEntityEditData = Parameters<ParseableSchema["parse"]>[0];
 export type EntityEditBulkUpdateInput<E extends TypedEditableEntity> =
   EntityEditValidationInputs[E]["bulkUpdate"];
 

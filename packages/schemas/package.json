@@ -335,6 +335,7 @@
     "./entity-definitions/filter-descriptor-spec": "./src/entity-definitions/filter-descriptor-spec.ts",
     "./entity-definitions/problems/problem-actions": "./src/entity-definitions/problems/problem-actions.ts",
     "./statement-decision": "./src/statement-decision.ts",
+    "./parseable-schema": "./src/parseable-schema.ts",
     "./usda-food": "./src/usda-food.ts",
     "./values/*": "./src/values/*.ts",
     "./golden-vectors/*": "./golden-vectors/*"

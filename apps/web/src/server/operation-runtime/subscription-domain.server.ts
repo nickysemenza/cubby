@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { z } from "zod";
 
 import type {
@@ -20,8 +21,8 @@ type SubscriptionDomainDescriptor = {
   readonly id: OperationIdOfKind<"subscription">;
   readonly definition: {
     readonly kind: "subscription";
-    readonly input: z.ZodType;
-    readonly event: z.ZodType;
+    readonly input: ParseableSchema;
+    readonly event: ParseableSchema;
   };
 };
 
@@ -65,14 +66,14 @@ type SubscriptionImplementationMap<Contract extends OperationContract> = {
 
 function declaredInputSchema<Descriptor extends SubscriptionDomainDescriptor>(
   descriptor: Descriptor,
-): z.ZodType<DeclaredSubscriptionInput<Descriptor>>;
+): ParseableSchema<DeclaredSubscriptionInput<Descriptor>>;
 function declaredInputSchema(descriptor: SubscriptionDomainDescriptor) {
   return descriptor.definition.input;
 }
 
 function declaredEventSchema<Descriptor extends SubscriptionDomainDescriptor>(
   descriptor: Descriptor,
-): z.ZodType<z.output<Descriptor["definition"]["event"]>>;
+): ParseableSchema<z.output<Descriptor["definition"]["event"]>>;
 function declaredEventSchema(descriptor: SubscriptionDomainDescriptor) {
   return descriptor.definition.event;
 }

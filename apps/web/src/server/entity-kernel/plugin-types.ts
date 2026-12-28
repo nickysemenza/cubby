@@ -2,6 +2,7 @@ import type {
   EntityReportInput,
   EntityReportOut,
 } from "@cubby/schemas/entity-report";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { SQL } from "drizzle-orm";
 import type { z } from "zod";
 
@@ -16,7 +17,7 @@ import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-c
 import type { ReportDependency } from "~/server/generic/entity-report/repo/dependency";
 
 type EntityReadSchemas = EntityBindingSchemas & {
-  id: z.ZodType<string>;
+  id: ParseableSchema<string>;
   filters: z.ZodObject;
   detail: z.ZodObject;
 };

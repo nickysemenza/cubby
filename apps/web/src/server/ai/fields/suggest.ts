@@ -41,6 +41,7 @@ import {
   undecidedFieldValue,
 } from "@cubby/schemas/field-suggestion-policy";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
@@ -263,13 +264,14 @@ function suggestionFieldEnvelopes(
   input: FieldSuggestionsInput,
   resolutions: FieldResolutions,
 ): NonNullable<FieldSuggestionsOut["fields"]> {
-  const projection: z.ZodType = entityFieldEnvelopeSchemas[input.entity].detail;
+  const projection: ParseableSchema =
+    entityFieldEnvelopeSchemas[input.entity].detail;
   if (!(projection instanceof z.ZodObject))
     throw new Error(`No draft field projection for ${input.entity}`);
   const governed = projection.shape.fields;
   if (!(governed instanceof z.ZodObject))
     throw new Error(`No governed fields for ${input.entity}`);
-  const fieldSchemas: Record<string, z.ZodType> = {};
+  const fieldSchemas: Record<string, ParseableSchema> = {};
   const row = currentReadFacts.parse({
     ...input.basis,
     id: input.entityId ?? "draft",

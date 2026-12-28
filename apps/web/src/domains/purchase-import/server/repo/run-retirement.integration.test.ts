@@ -12,6 +12,7 @@ import {
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
@@ -693,7 +694,7 @@ describe("retired coordinator operation fence", () => {
     await db.execute(sql`VACUUM ANALYZE "Run"`);
     await db.execute(sql`VACUUM ANALYZE "Email"`);
 
-    const planNodeSchema: z.ZodType<{
+    const planNodeSchema: ParseableSchema<{
       "Node Type": string;
       "Relation Name"?: string;
       "Index Name"?: string;

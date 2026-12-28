@@ -6,6 +6,7 @@ import {
   type ImageIngressRoute,
 } from "@cubby/schemas/entity-manifest";
 import { anyShortcodeSchema, parseEntityRef } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import {
@@ -234,7 +235,7 @@ const validateDestinationCode = (route: Route, code: string): void => {
 };
 
 interface RuntimeCreateBinding {
-  schemas: { createInput: z.ZodType | null };
+  schemas: { createInput: ParseableSchema | null };
   repository: {
     create?: (
       context: EntityKernelContext,

@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { z } from "zod";
 
 import { streamOperation } from "~/integrations/tanstack-query/browser-operation-transport";
@@ -17,7 +18,7 @@ import { acceptMemberWriteCookie } from "~/lib/read-consistency";
  */
 export async function openWorkflowStream<
   Input,
-  EventSchema extends z.ZodTypeAny,
+  EventSchema extends ParseableSchema,
 >(options: {
   operation: OperationIdOfKind<"subscription">;
   kind: "query" | "mutation";

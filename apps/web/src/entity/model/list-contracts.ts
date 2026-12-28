@@ -7,6 +7,7 @@ import {
   MAX_SORTS,
 } from "@cubby/schemas/pagination";
 import type { buildPaginatedResponse } from "@cubby/schemas/pagination";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 export type EntityListResultByEntity = {
   [E in ListEntity]: ReturnType<
@@ -139,7 +140,8 @@ export function parseEntityListInput(
 
 // SAFETY: each accepted enum value selects the same plan shape. This exposes
 // the key correlation that z.object with an enum cannot express on its own.
-export const entityListInputSchema = rawEntityListInputSchema as z.ZodType<
-  ParsedEntityListInputByEntity[ListEntity],
-  EntityListInputByEntity[ListEntity]
->;
+export const entityListInputSchema =
+  rawEntityListInputSchema as ParseableSchema<
+    ParsedEntityListInputByEntity[ListEntity],
+    EntityListInputByEntity[ListEntity]
+  >;

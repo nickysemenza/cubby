@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
@@ -531,7 +532,7 @@ export async function runSubscriptionStructured<T>({
   synthetic: true;
   model: string;
   effort?: OpenAiEffort;
-  schema: z.ZodType<T>;
+  schema: ParseableSchema<T>;
   prompt: string;
 }): Promise<{ value: T; model: string; measurement: ReplayTurnMeasurement }> {
   checkReplayScope({ synthetic, maxTurns: 1 });
