@@ -14,6 +14,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import {
@@ -1619,7 +1620,23 @@ Rules:
 
   search: {
     mode: "semantic",
-    inputs: [...imageDescriptionInputs("project")],
+    inputs: [
+      ...imageDescriptionInputs("project"),
+      ...borrowedProductCoverInputs({
+        paths: [
+          [{ table: "Task", from: "subjectProductId", to: "projectId" }],
+          [{ table: "Expense", from: "productId", to: "projectId" }],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "projectTool" },
+            },
+          ],
+        ],
+      }),
+    ],
   },
   capabilities: {
     images: {

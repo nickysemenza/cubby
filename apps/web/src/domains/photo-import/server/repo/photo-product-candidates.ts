@@ -510,11 +510,16 @@ export async function photoProductCandidates(
         : existingBrand?.code
           ? parseShortcodeFor("vendor", existingBrand.code)
           : null;
-  const imageIds = new Set(proposal.images.map((entry) => entry.id));
+  const purposeById = new Map(
+    proposal.images.map((entry) => [entry.id, entry.purpose]),
+  );
   const evidenceTexts = images.flatMap((image) => {
-    if (!imageIds.has(image.id)) return [];
+    const purpose = purposeById.get(image.id);
+    if (!purpose) return [];
     return [
-      ...(image.description
+      // Packaging hides the item, so its visual description must not steer
+      // product matching; legible printed text on a box or tag still counts.
+      ...(image.description && purpose !== "packaging"
         ? [{ source: "photo_description" as const, text: image.description }]
         : []),
       ...(image.recognizedText
@@ -522,9 +527,13 @@ export async function photoProductCandidates(
         : []),
     ];
   });
-  const visual = findVisualMatches
-    ? await findVisualMatches(proposal.images.map((entry) => entry.id))
-    : undefined;
+  const visualImageIds = proposal.images
+    .filter((entry) => entry.purpose !== "packaging")
+    .map((entry) => entry.id);
+  const visual =
+    findVisualMatches && visualImageIds.length > 0
+      ? await findVisualMatches(visualImageIds)
+      : undefined;
   // A pre-bound group's identity is what the photos showed, not only the
   // missing-only changes staged on its target.
   const fields =

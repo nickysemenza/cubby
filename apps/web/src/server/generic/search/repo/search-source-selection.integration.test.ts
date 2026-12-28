@@ -9,11 +9,22 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
+import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
+import { updateProduct } from "~/domains/product/server/repo/crud";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
+import {
+  cookbook as cookbookTable,
+  imageDerivative,
+  location,
+} from "~/server/db/schema";
+import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/entity-kernel/repo/image-media-sql";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
+import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import {
   findGroupedSearchHits,
@@ -21,10 +32,13 @@ import {
 } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   createInventoryFixture,
   createLocationFixture,
   createProductIdentityFixture,
+  insertEntityAttachments,
+  makeCookbookExtraction,
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
@@ -541,5 +555,230 @@ describe("search source selection", () => {
     expect(family.placements[0]?.locationPath).toBe(
       "Home › Synthetic Pantry Shelf",
     );
+  });
+
+  it("refreshes borrowed SearchDocument covers on purpose-only product updates and ready cutout derivatives", async () => {
+    const drainAll = async () => {
+      await drainFixtureDerivedWrites(ctx.db);
+      queue.messages.length = 0;
+    };
+    const readCovers = async (ids: readonly string[]) => {
+      const { rows } = await unwrapDb(ctx.db).execute<{
+        entityKind: string;
+        entityId: string;
+        coverImageKey: string | null;
+      }>(sql`
+        SELECT "entityKind", "entityId"::text AS "entityId", "coverImageKey"
+        FROM "SearchDocument"
+        WHERE "entityId" = ANY(${uuidArrayParam(ids)})
+          AND "deletedAt" IS NULL`);
+      return new Map(
+        rows.map((row) => [
+          `${row.entityKind}:${row.entityId}`,
+          row.coverImageKey,
+        ]),
+      );
+    };
+
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic Hallway Shelf" }),
+      ctx.actor,
+    );
+    const ingredient = await insertWithShortcode(ctx.db, "ingredient", {
+      name: "Synthetic Botanical Wax",
+    });
+    const tote = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Structured Tote",
+        ingredientId: ingredient.shortcode,
+      }),
+      ctx.actor,
+    );
+    const entry = await createInventoryFixture(
+      ctx.db,
+      {
+        productId: tote.id,
+        locationId: shelf.id,
+        amount: { value: 1, unit: "each" },
+      },
+      ctx.actor,
+    );
+    const containerBin = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic Tote Bin" }),
+      ctx.actor,
+    );
+    await getDb(ctx.db)
+      .update(location)
+      .set({ productId: tote.entityId })
+      .where(sql`${location.id} = ${containerBin.entityId}::uuid`);
+    const expenseRow = await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic Tote Line",
+      cost: 5000n,
+      productId: tote.entityId,
+      date: "2026-02-01",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "item_line",
+    });
+    const taskRow = await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic Condition Tote",
+      subjectProductId: tote.entityId,
+      status: "not_started",
+    });
+    const cookbook = await upsertCookbook(
+      ctx.db,
+      {
+        name: "Synthetic Leather Care Manual",
+        rawJson: makeCookbookExtraction(),
+        sourceLabel: "synthetic-care.epub",
+      },
+      ctx.actor,
+    );
+    await getDb(ctx.db)
+      .update(cookbookTable)
+      .set({ productId: tote.entityId })
+      .where(sql`${cookbookTable.id} = ${cookbook.entityId}::uuid`);
+
+    const dustBag = await createUploadedImageRecord(ctx.db, {
+      key: "uploads/synthetic-dust-bag.jpg",
+      filename: "synthetic-dust-bag.jpg",
+      contentType: "image/jpeg",
+      size: 1024,
+      sha256: "a".repeat(64),
+    });
+    const totePhoto = await createUploadedImageRecord(ctx.db, {
+      key: "uploads/synthetic-tote-photo.jpg",
+      filename: "synthetic-tote-photo.jpg",
+      contentType: "image/jpeg",
+      size: 2048,
+      sha256: "b".repeat(64),
+    });
+    await insertEntityAttachments(ctx.db, [
+      {
+        entityId: tote.entityId,
+        imageId: dustBag.id,
+        sortOrder: 0,
+        purpose: "item",
+      },
+      {
+        entityId: tote.entityId,
+        imageId: totePhoto.id,
+        sortOrder: 1,
+        purpose: "item",
+      },
+    ]);
+
+    const trackedIds = [
+      tote.entityId,
+      entry.entityId,
+      ingredient.id,
+      cookbook.entityId,
+      containerBin.entityId,
+      expenseRow.id,
+      taskRow.id,
+    ];
+    await drainAll();
+
+    const initialCovers = await readCovers(trackedIds);
+    expect(initialCovers.get(`product:${tote.entityId}`)).toBe(dustBag.key);
+    expect(initialCovers.get(`inventory:${entry.entityId}`)).toBe(dustBag.key);
+    expect(initialCovers.get(`ingredient:${ingredient.id}`)).toBe(dustBag.key);
+    expect(initialCovers.get(`cookbook:${cookbook.entityId}`)).toBe(
+      dustBag.key,
+    );
+    expect(initialCovers.get(`location:${containerBin.entityId}`)).toBe(
+      dustBag.key,
+    );
+    expect(initialCovers.get(`expense:${expenseRow.id}`)).toBe(dustBag.key);
+    expect(initialCovers.get(`task:${taskRow.id}`)).toBe(dustBag.key);
+
+    // 1. Purpose-only update (no Product scalar change): borrowed covers must follow.
+    await updateProduct(
+      ctx.db,
+      tote.entityId,
+      { pendingImagePurposes: { [dustBag.shortcode]: "packaging" } },
+      ctx.actor,
+    );
+    await drainAll();
+
+    const afterPurposeFlip = await readCovers(trackedIds);
+    expect(afterPurposeFlip.get(`product:${tote.entityId}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterPurposeFlip.get(`inventory:${entry.entityId}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterPurposeFlip.get(`ingredient:${ingredient.id}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterPurposeFlip.get(`cookbook:${cookbook.entityId}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterPurposeFlip.get(`location:${containerBin.entityId}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterPurposeFlip.get(`expense:${expenseRow.id}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterPurposeFlip.get(`task:${taskRow.id}`)).toBe(totePhoto.key);
+
+    // 2. A newly ready transparent cutout derivative updates cutout-eligible covers
+    // with one captured dirty row and one debounced derived_drain wake.
+    const cutoutKey = "derivatives/synthetic-tote-cutout.png";
+    const [pendingDerivative] = await getDb(ctx.db)
+      .insert(imageDerivative)
+      .values({
+        imageId: totePhoto.id,
+        purpose: "transparent",
+        sourceContentHash: "b".repeat(64),
+        processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+        status: "pending",
+        key: cutoutKey,
+      })
+      .returning({ id: imageDerivative.id });
+    await drainAll();
+    expect(
+      (await readCovers(trackedIds)).get(`inventory:${entry.entityId}`),
+    ).toBe(totePhoto.key);
+
+    await getDb(ctx.db)
+      .update(imageDerivative)
+      .set({
+        status: "ready",
+        key: cutoutKey,
+        contentType: "image/png",
+        sha256: "c".repeat(64),
+        width: 512,
+        height: 512,
+      })
+      .where(sql`${imageDerivative.id} = ${pendingDerivative!.id}::uuid`);
+
+    const capturedDerivativeWrites = (
+      await readCapturedWrites(ctx.db, 100)
+    ).filter((row) => row.table === "ImageDerivative");
+    expect(capturedDerivativeWrites).toHaveLength(1);
+    expect(
+      queue.messages.filter(
+        (message) => "kind" in message && message.kind === "derived_drain",
+      ),
+    ).toHaveLength(1);
+
+    await drainAll();
+
+    const afterCutout = await readCovers(trackedIds);
+    expect(afterCutout.get(`product:${tote.entityId}`)).toBe(cutoutKey);
+    expect(afterCutout.get(`inventory:${entry.entityId}`)).toBe(cutoutKey);
+    expect(afterCutout.get(`ingredient:${ingredient.id}`)).toBe(cutoutKey);
+    expect(afterCutout.get(`cookbook:${cookbook.entityId}`)).toBe(cutoutKey);
+    // Non-cutout-eligible entities stay on the original key.
+    expect(afterCutout.get(`location:${containerBin.entityId}`)).toBe(
+      totePhoto.key,
+    );
+    expect(afterCutout.get(`expense:${expenseRow.id}`)).toBe(totePhoto.key);
+    expect(afterCutout.get(`task:${taskRow.id}`)).toBe(totePhoto.key);
   });
 });

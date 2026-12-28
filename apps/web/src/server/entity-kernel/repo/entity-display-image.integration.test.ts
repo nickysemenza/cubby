@@ -1,6 +1,6 @@
 import { entityRefKey } from "@cubby/schemas/entity";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { imageShortcode, parseEntityId } from "@cubby/schemas/identifiers";
 import { rawLocationList } from "@cubby/schemas/location-raw-read";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { eq, sql } from "drizzle-orm";
@@ -2881,6 +2881,59 @@ describe("entity display image resolver", () => {
       expect(revertedCovers.displayCovers.get(jacketEntryKey)?.image?.id).toBe(
         garmentBag.shortcode,
       );
+    });
+
+    it("rejects product.update pendingImagePurposes for unknown or unattached images and rolls back the whole update", async () => {
+      const target = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic Target Bag" }),
+        ctx.actor,
+      );
+      const other = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic Other Bag" }),
+        ctx.actor,
+      );
+      const otherPhoto = await makeImage();
+      await insertEntityAttachments(ctx.db, [
+        {
+          entityId: other.entityId,
+          imageId: otherPhoto.id,
+          sortOrder: 0,
+          purpose: "item",
+        },
+      ]);
+
+      await expect(
+        updateProduct(
+          ctx.db,
+          target.entityId,
+          {
+            name: "Synthetic Should Roll Back Unknown",
+            pendingImagePurposes: {
+              [imageShortcode.parse("IMG-ZZZZ")]: "packaging",
+            },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ reason: "REFERENCED_RECORD_MISSING" });
+
+      await expect(
+        updateProduct(
+          ctx.db,
+          target.entityId,
+          {
+            name: "Synthetic Should Roll Back Unattached",
+            pendingImagePurposes: { [otherPhoto.shortcode]: "packaging" },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+      const readBack = await getDb(ctx.db).execute<{ name: string }>(
+        sql`SELECT name FROM "Product" WHERE id = ${target.entityId}::uuid`,
+      );
+      expect(readBack.rows[0]?.name).toBe("Synthetic Target Bag");
     });
   });
 });

@@ -14,6 +14,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { dateRangeSchema, storedDateRangeSchema } from "../date-range";
@@ -1059,6 +1060,7 @@ const { definition, readSchemas } = defineEntityModel({
     // Subtasks (one level) inherit their parent's project and subject.
     inputs: [
       ...imageDescriptionInputs("task"),
+      ...borrowedProductCoverInputs({ productIdColumn: "subjectProductId" }),
 
       { table: "Task", match: { id: "id" }, path: [SUBTASKS] },
       { table: "Project", match: { id: "projectId" } },

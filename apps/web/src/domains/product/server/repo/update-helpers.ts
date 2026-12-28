@@ -443,6 +443,52 @@ export async function syncProductExternalIds(
  * {@link detachImagesFromEntity}). They have no rollback, so the caller drops
  * the objects only after its transaction commits.
  */
+/**
+ * Applies explicit image purpose assignments to live Product attachments.
+ * Every requested shortcode must resolve to a live image currently attached to
+ * `productId`; missing or unattached shortcodes reject the enclosing write.
+ */
+export async function applyProductImagePurposes(
+  tx: DrizzleTransaction,
+  productId: ProductId,
+  codes: readonly string[],
+  purposes: Readonly<Record<string, ProductImagePurpose>>,
+): Promise<void> {
+  if (codes.length === 0) return;
+  const resolved = await resolveLiveShortcodes(tx, codes, "image");
+  const missingCodes = codes.filter((shortcode) => !resolved.has(shortcode));
+  if (missingCodes.length > 0) {
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      `Image ${missingCodes.join(", ")} was not found`,
+    );
+  }
+  const unattachedCodes: string[] = [];
+  for (const shortcode of codes) {
+    const imageId = resolved.get(shortcode)!;
+    const purpose = purposes[shortcode];
+    if (!purpose) continue;
+    const updated = await tx
+      .update(entityAttachment)
+      .set({ purpose })
+      .where(
+        and(
+          eq(entityAttachment.entityId, productId),
+          eq(entityAttachment.imageId, imageId),
+          notDeleted(entityAttachment),
+        ),
+      )
+      .returning({ id: entityAttachment.id });
+    if (updated.length === 0) unattachedCodes.push(shortcode);
+  }
+  if (unattachedCodes.length > 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Image ${unattachedCodes.join(", ")} is not attached to this Product`,
+    );
+  }
+}
+
 export async function syncProductImages(
   tx: DrizzleTransaction,
   productId: ProductId,
@@ -552,27 +598,12 @@ export async function syncProductImages(
     const directCodes = Object.keys(pendingImagePurposes).filter(
       (shortcode) => !handledCodes.has(shortcode),
     );
-    if (directCodes.length > 0) {
-      const resolvedDirect = await resolveLiveShortcodes(
-        tx,
-        directCodes,
-        "image",
-      );
-      for (const [shortcode, imageId] of resolvedDirect) {
-        const purpose = pendingImagePurposes[shortcode];
-        if (!purpose) continue;
-        await tx
-          .update(entityAttachment)
-          .set({ purpose })
-          .where(
-            and(
-              eq(entityAttachment.entityId, productId),
-              eq(entityAttachment.imageId, imageId),
-              notDeleted(entityAttachment),
-            ),
-          );
-      }
-    }
+    await applyProductImagePurposes(
+      tx,
+      productId,
+      directCodes,
+      pendingImagePurposes,
+    );
   }
 
   return detachedImageKeys;

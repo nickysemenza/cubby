@@ -16,6 +16,7 @@ import { storedInventoryOwnership } from "@cubby/schemas/inventory-ownership";
 import { productPricingInputsFor } from "./product-pricing-inputs";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { inventoryReadSchemas } from "../inventory-fields";
@@ -1077,6 +1078,10 @@ const { definition, readSchemas } = defineEntityModel(
       mode: "semantic",
       inputs: [
         ...imageDescriptionInputs("inventory"),
+        ...borrowedProductCoverInputs({
+          productIdColumn: "productId",
+          cutoutEligible: true,
+        }),
 
         {
           table: "Vendor",

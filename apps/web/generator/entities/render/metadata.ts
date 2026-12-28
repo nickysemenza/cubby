@@ -14,6 +14,7 @@ import { z } from "zod";
 import { compileRelatedViews } from "./related-views.ts";
 
 import { entitySchema } from "@cubby/schemas/entity-core";
+import { CUTOUT_ELIGIBLE_ENTITY_KINDS } from "@cubby/schemas/image-summary";
 import { createConnectionCatalog } from "@cubby/schemas/connected-view-definitions";
 import { entityRelationshipSchema } from "@cubby/schemas/entity-integrity";
 
@@ -1113,7 +1114,16 @@ export const renderEntityMetadataArtifacts = (
                           {
                             table: "Image",
                             match: { id: "id" },
-                            columns: ["deletedAt", "shortcode"],
+                            columns: [
+                              "deletedAt",
+                              "shortcode",
+                              "renderStatus",
+                              "storageStatus",
+                              "detectedContentType",
+                              ...(CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity.key)
+                                ? ["useOriginal", "sha256"]
+                                : []),
+                            ],
                             path: [
                               {
                                 table: "EntityAttachment",
@@ -1123,6 +1133,33 @@ export const renderEntityMetadataArtifacts = (
                               },
                             ],
                           },
+                          ...(CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity.key) &&
+                          entity.imagePolicy.storage !== false
+                            ? [
+                                {
+                                  table: "ImageDerivative",
+                                  match: { imageId: "id" },
+                                  columns: [
+                                    "key",
+                                    "status",
+                                    "sourceContentHash",
+                                    "processorRevision",
+                                  ],
+                                  where: {
+                                    purpose: "transparent",
+                                    status: "ready",
+                                  },
+                                  path: [
+                                    {
+                                      table: "EntityAttachment",
+                                      from: "imageId",
+                                      to: "entityId",
+                                      where: { entityKind: entity.key },
+                                    },
+                                  ],
+                                },
+                              ]
+                            : []),
                           ...entity.searchInputs,
                         ],
                       },

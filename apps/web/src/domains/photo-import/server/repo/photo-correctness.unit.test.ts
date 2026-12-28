@@ -482,6 +482,112 @@ it("keeps a dual size that a remaining label supports", () => {
   expect(uncertain).toEqual([]);
 });
 
+it("rechecks visual facts when an item photo becomes packaging, keeping member-entered and still-supported facts", () => {
+  const only = imageShortcode.parse("IMG-2222");
+  const backup = imageShortcode.parse("IMG-4444");
+  const baseFacts = () => ({
+    name: "Tan tote",
+    color: "tan",
+    model: "K-400",
+    notes: "Tan pebbled leather with brass clasp.\nModel K-400 stamped inside.",
+    tags: ["tan", "everyday"],
+  });
+  const basePhotos = new Map([
+    [
+      only,
+      {
+        printed: "Model K-400",
+        description: "Tan pebbled leather tote bag with brass clasp",
+      },
+    ],
+    [
+      backup,
+      {
+        printed: "",
+        description: "Tan leather tote bag in studio light",
+      },
+    ],
+  ]);
+
+  // 1. Sole item photo flips to packaging: drop visual-only color/notes/tags,
+  // flag visual-only name, keep printed-text-backed model and note line.
+  const soleFacts = baseFacts();
+  const soleUncertain = recheckPhotoFacts({
+    groupKey: "tote",
+    facts: soleFacts,
+    images: [{ id: only, purpose: "packaging" }],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "tote",
+        existing: false,
+        facts: baseFacts(),
+        memberFields: new Set(),
+        images: new Map([[only, "item"]]),
+      },
+    ],
+    photos: basePhotos,
+    brands: [],
+  });
+  expect(soleFacts.color).toBeUndefined();
+  expect(soleFacts.model).toBe("K-400");
+  expect(soleFacts.notes).toBe("Model K-400 stamped inside.");
+  expect(soleFacts.tags).toEqual(["everyday"]);
+  expect(soleUncertain).toContain("name Tan tote");
+
+  // 2. Member-entered fields stay untouched with no concern.
+  const memberFacts = baseFacts();
+  const memberUncertain = recheckPhotoFacts({
+    groupKey: "tote",
+    facts: memberFacts,
+    images: [{ id: only, purpose: "packaging" }],
+    memberFields: new Set(["color", "name"]),
+    sources: [
+      {
+        groupKey: "tote",
+        existing: false,
+        facts: baseFacts(),
+        memberFields: new Set(["color", "name"]),
+        images: new Map([[only, "item"]]),
+      },
+    ],
+    photos: basePhotos,
+    brands: [],
+  });
+  expect(memberFacts.color).toBe("tan");
+  expect(memberFacts.name).toBe("Tan tote");
+  expect(memberUncertain).toEqual([]);
+
+  // 3. Another staying item photo still supports color and name.
+  const supportedFacts = baseFacts();
+  const supportedUncertain = recheckPhotoFacts({
+    groupKey: "tote",
+    facts: supportedFacts,
+    images: [
+      { id: only, purpose: "packaging" },
+      { id: backup, purpose: "item" },
+    ],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "tote",
+        existing: false,
+        facts: baseFacts(),
+        memberFields: new Set(),
+        images: new Map([
+          [only, "item"],
+          [backup, "item"],
+        ]),
+      },
+    ],
+    photos: basePhotos,
+    brands: [],
+  });
+  expect(supportedFacts.color).toBe("tan");
+  expect(supportedFacts.name).toBe("Tan tote");
+  expect(supportedUncertain).toEqual([]);
+});
+
 it("blocks a chosen entry that moved or belongs to someone else", () => {
   const household = { ownershipMode: "explicit", ownerLedgerPartyId: null };
   const member = { ownershipMode: "explicit", ownerLedgerPartyId: "member" };

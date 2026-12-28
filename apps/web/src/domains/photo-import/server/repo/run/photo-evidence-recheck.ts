@@ -203,10 +203,14 @@ export function photoDeparture(
       ? [id]
       : [],
   );
+  const lostVisual = [...before].flatMap(([id, purpose]) =>
+    purpose === "item" && current.get(id) === "packaging" ? [id] : [],
+  );
   return {
     departed,
     departedLabels,
     relabelled,
+    lostVisual,
     /** What left, or the lack of any label now, could undermine any fact. */
     doubtful:
       departedLabels.length > 0 ||
@@ -215,6 +219,30 @@ export function photoDeparture(
   };
 }
 type Departure = ReturnType<typeof photoDeparture>;
+
+function nameNeedsRecheck(
+  name: string,
+  departedLabels: string,
+  lostVisualDescription: string,
+  staying: string,
+  itemRemains: boolean,
+  hasLostVisual: boolean,
+): boolean {
+  const departed = [departedLabels, lostVisualDescription]
+    .filter(Boolean)
+    .join("\n");
+  const sizes = readPrintedSizes(departedLabels);
+  const named = words(name.replace(/['’]s\b/gi, ""));
+  const stayingWords = words(staying);
+  return (
+    leanedOn(name, departed, staying) ||
+    (sizes.some((size) => named.has(size.size!)) &&
+      relateSizes(readPrintedSizes(staying), sizes) !== "same") ||
+    (!itemRemains &&
+      hasLostVisual &&
+      distinctive(name).some((token) => !stayingWords.has(token)))
+  );
+}
 
 /**
  * Drops unsupported facts from `facts` in place and returns the ones kept
@@ -252,10 +280,20 @@ export function recheckPhotoFacts(input: {
           : [];
       })
       .join("\n");
+  // Descriptions of photos that lost `item` status (now `packaging`). Their
+  // printed text still stays in `staying`; only their visual description left.
+  const lostVisualText = (ids: readonly string[]) =>
+    ids
+      .flatMap((id) => {
+        const description = photos.get(id)?.description;
+        return description ? [description] : [];
+      })
+      .join("\n");
 
   /**
    * Where an unchanged value came from; null when this save asserts it, when
-   * the member holds it here, or when none of its photos left.
+   * the member holds it here, or when none of its photos left or lost visual
+   * evidence.
    */
   const originOf = (field: string, matches: (from: PhotoFacts) => boolean) => {
     if (input.memberFields.has(field)) return null;
@@ -265,7 +303,12 @@ export function recheckPhotoFacts(input: {
         : sources.find((from) => matches(from.facts));
     if (!source) return null;
     const departure = photoDeparture(source.images, current);
-    if (!departure.departed.length && !departure.relabelled.length) return null;
+    if (
+      !departure.departed.length &&
+      !departure.relabelled.length &&
+      !departure.lostVisual.length
+    )
+      return null;
     return { ...departure, heldElsewhere: source.memberFields.has(field) };
   };
   const stayingIds = (departure: Departure) =>
@@ -286,16 +329,31 @@ export function recheckPhotoFacts(input: {
       ids.length > 0 &&
       supports(field, facts, text(ids, described), ids, input.brands);
     if (backed(stayingIds(origin), visible)) continue;
+    const backedByLostVisual =
+      visible &&
+      origin.lostVisual.length > 0 &&
+      supports(
+        field,
+        facts,
+        lostVisualText(origin.lostVisual),
+        origin.lostVisual,
+        input.brands,
+      );
     const gone =
-      !backed(origin.relabelled) &&
-      backed(visible ? origin.departedLabels : origin.departed);
+      backedByLostVisual ||
+      (!backed(origin.relabelled) &&
+        backed(visible ? origin.departedLabels : origin.departed));
     if (gone && !origin.heldElsewhere) {
       delete facts[field];
       if (field === "size" && !input.memberFields.has("sizeSystem"))
         delete facts.sizeSystem;
       continue;
     }
-    if (gone || (origin.doubtful && !(visible && itemRemains))) {
+    if (
+      gone ||
+      (origin.doubtful && !(visible && itemRemains)) ||
+      (visible && origin.lostVisual.length > 0 && !itemRemains)
+    ) {
       const value = facts[field];
       flag(FACT_LABELS[field], typeof value === "string" ? value : null);
     }
@@ -323,7 +381,12 @@ export function recheckPhotoFacts(input: {
     facts.notes && originOf("notes", (from) => from.notes === facts.notes);
   if (facts.notes && notesOrigin) {
     const staying = text(stayingIds(notesOrigin), true);
-    const departed = text(notesOrigin.departed);
+    const departed = [
+      text(notesOrigin.departed),
+      lostVisualText(notesOrigin.lostVisual),
+    ]
+      .filter(Boolean)
+      .join("\n");
     const parts = facts.notes.split(/(?<=[.;!?])\s+|\n+/);
     const kept = notesOrigin.heldElsewhere
       ? parts
@@ -336,7 +399,9 @@ export function recheckPhotoFacts(input: {
       kept.length &&
       (notesOrigin.heldElsewhere
         ? leanedOn(facts.notes ?? "", departed, staying)
-        : notesOrigin.departedLabels.some((id) => !text([id]).trim()))
+        : notesOrigin.departedLabels.some((id) => !text([id]).trim()) ||
+          (!itemRemains &&
+            notesOrigin.lostVisual.some((id) => !lostVisualText([id]).trim())))
     )
       flag("notes");
   }
@@ -345,7 +410,12 @@ export function recheckPhotoFacts(input: {
     const origin = originOf("tags", (from) => same(from.tags, facts.tags));
     if (origin && !origin.heldElsewhere) {
       const staying = text(stayingIds(origin), true);
-      const departed = text(origin.departed);
+      const departed = [
+        text(origin.departed),
+        lostVisualText(origin.lostVisual),
+      ]
+        .filter(Boolean)
+        .join("\n");
       facts.tags = facts.tags.filter(
         (tag) => !leanedOn(tag, departed, staying),
       );
@@ -355,18 +425,19 @@ export function recheckPhotoFacts(input: {
 
   const nameOrigin =
     facts.name && originOf("name", (from) => from.name === facts.name);
-  if (facts.name && nameOrigin) {
-    const staying = text(stayingIds(nameOrigin), true);
-    const departed = text(nameOrigin.departedLabels);
-    const sizes = readPrintedSizes(departed);
-    const named = words(facts.name.replace(/['’]s\b/gi, ""));
-    if (
-      leanedOn(facts.name, departed, staying) ||
-      (sizes.some((size) => named.has(size.size!)) &&
-        relateSizes(readPrintedSizes(staying), sizes) !== "same")
+  if (
+    facts.name &&
+    nameOrigin &&
+    nameNeedsRecheck(
+      facts.name,
+      text(nameOrigin.departedLabels),
+      lostVisualText(nameOrigin.lostVisual),
+      text(stayingIds(nameOrigin), true),
+      itemRemains,
+      nameOrigin.lostVisual.length > 0,
     )
-      flag("name", facts.name);
-  }
+  )
+    flag("name", facts.name);
 
   return uncertain;
 }

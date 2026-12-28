@@ -11,6 +11,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { MAX_LOCATION_TREE_DEPTH } from "../location-fields";
@@ -1112,6 +1113,12 @@ Rules:
       mode: "semantic",
       inputs: [
         ...imageDescriptionInputs("location"),
+        ...borrowedProductCoverInputs({ productIdColumn: "productId" }),
+        ...borrowedProductCoverInputs({
+          path: [
+            { table: "InventoryEntry", from: "productId", to: "locationId" },
+          ],
+        }),
 
         {
           table: "AiAnalysis",

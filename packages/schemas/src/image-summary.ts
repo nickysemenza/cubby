@@ -49,7 +49,7 @@ export type DisplayMediaSurface =
   | "viewer"
   | "evidence";
 
-const CUTOUT_ELIGIBLE_ENTITY_KINDS = new Set([
+export const CUTOUT_ELIGIBLE_ENTITY_KINDS = new Set([
   "product",
   "ingredient",
   "device",

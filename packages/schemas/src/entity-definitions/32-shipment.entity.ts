@@ -1,5 +1,6 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
+import { borrowedProductCoverInputs } from "./image-description-inputs";
 import { readField, readOnly, timestampField } from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import {
@@ -1180,7 +1181,28 @@ const { definition, readSchemas } = defineEntityModel({
     ],
   },
 
-  search: "lexical",
+  search: {
+    mode: "lexical",
+    inputs: [
+      ...borrowedProductCoverInputs({
+        paths: [
+          [
+            { table: "Expense", from: "productId", to: "purchaseId" },
+            { table: "Shipment", from: "purchaseId", to: "id" },
+          ],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "purchaseProduct" },
+            },
+            { table: "Shipment", from: "purchaseId", to: "id" },
+          ],
+        ],
+      }),
+    ],
+  },
   capabilities: {
     backgroundResultAlert: {},
     images: {

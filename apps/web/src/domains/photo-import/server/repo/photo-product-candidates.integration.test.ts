@@ -1,5 +1,14 @@
-import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  userId,
+  imageShortcode,
+} from "@cubby/schemas/identifiers";
+import type {
+  PhotoGroupProposal,
+  PhotoRunImage,
+} from "@cubby/schemas/photo-import-run";
 import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -37,6 +46,7 @@ import {
 
 import {
   loadPhotoProductEvidence,
+  photoProductCandidates,
   findPhotoProductCandidates as queryPhotoProductCandidates,
 } from "./photo-product-candidates";
 
@@ -683,5 +693,123 @@ describe("photo product candidates", () => {
         ["Unspecified refund", "unknown"],
       ]),
     );
+  });
+
+  it("excludes packaging descriptions and images from candidate scoring and visual lookup while keeping printed text", async () => {
+    const unrelatedDustBag = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Velvet Drawstring Storage Pouch",
+      }),
+      ctx.actor,
+    );
+    const actualSatchel = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Pebble Leather Satchel",
+        model: "SAT-9912",
+      }),
+      ctx.actor,
+    );
+    await ensureExternalSources(ctx.db, ["synthetic"]);
+    await getDb(ctx.db).insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: actualSatchel.entityId,
+      source: "synthetic",
+      kind: "retailer_sku",
+      externalId: "SAT-9912",
+      isPrimary: true,
+    });
+
+    const packagingCode = imageShortcode.parse("IMG-PKG2");
+    const itemCode = imageShortcode.parse("IMG-BAG2");
+    const runImages: PhotoRunImage[] = [
+      fromPartial<PhotoRunImage>({
+        id: packagingCode,
+        description: "Synthetic Velvet Drawstring Storage Pouch",
+        recognizedText: "SKU SAT-9912",
+      }),
+      fromPartial<PhotoRunImage>({
+        id: itemCode,
+        description: "Structured black leather satchel",
+        recognizedText: null,
+      }),
+    ];
+    const visualCalls: string[][] = [];
+    const visualLookup = async (ids: readonly string[]) => {
+      visualCalls.push([...ids]);
+      if (ids.includes(packagingCode)) {
+        return {
+          matches: new Map([[unrelatedDustBag.entityId, 0.99]]),
+          unavailable: null,
+        };
+      }
+      return { matches: new Map(), unavailable: null };
+    };
+    const proposal = fromPartial<PhotoGroupProposal>({
+      groupKey: "satchel-group",
+      images: [
+        { id: packagingCode, purpose: "packaging" },
+        { id: itemCode, purpose: "item" },
+      ],
+      product: {
+        kind: "create",
+        create: { name: "Unidentified bag" },
+      },
+      inventory: {
+        locationId: parseShortcodeFor("location", TEST_HOME_SHORTCODE),
+        locationName: "Home",
+        quantity: 1,
+        mode: "create",
+      },
+    });
+
+    const withItem = await photoProductCandidates(
+      ctx.db,
+      proposal,
+      runImages,
+      ctx.actor,
+      (args) =>
+        decideProductVariantComparisons({ ...args, port: unknownVariant }),
+      [],
+      visualLookup,
+    );
+    expect(visualCalls).toEqual([[itemCode]]);
+    expect(
+      withItem.candidates.some(
+        (candidate) => candidate.id === unrelatedDustBag.id,
+      ),
+    ).toBe(false);
+    const matched = withItem.candidates.find(
+      (candidate) => candidate.id === actualSatchel.id,
+    );
+    expect(matched?.match.matchedIdentifiers).toEqual(["SAT-9912"]);
+
+    // Packaging-only group skips visual lookup altogether while keeping printed text.
+    visualCalls.length = 0;
+    const packagingOnly = await photoProductCandidates(
+      ctx.db,
+      {
+        ...proposal,
+        images: [{ id: packagingCode, purpose: "packaging" }],
+      },
+      runImages,
+      ctx.actor,
+      (args) =>
+        decideProductVariantComparisons({ ...args, port: unknownVariant }),
+      [],
+      visualLookup,
+    );
+    expect(visualCalls).toEqual([]);
+    expect(
+      packagingOnly.candidates.some(
+        (candidate) => candidate.id === unrelatedDustBag.id,
+      ),
+    ).toBe(false);
+    expect(
+      packagingOnly.candidates.find(
+        (candidate) => candidate.id === actualSatchel.id,
+      )?.match.matchedIdentifiers,
+    ).toEqual(["SAT-9912"]);
   });
 });
