@@ -113,6 +113,7 @@ function useEntityHoverPreview<T extends HTMLElement>(
 
   const triggerProps = renderHoverPreview
     ? {
+        "data-record-preview-link": "",
         // Only an open preview claims Escape; every other key (a table's J/K,
         // Space, "/", a dialog's own Escape) keeps bubbling to its owner.
         onKeyDown: (event: React.KeyboardEvent<T>) => {

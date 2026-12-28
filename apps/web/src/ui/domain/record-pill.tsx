@@ -1,7 +1,21 @@
 import { cn } from "cn";
-import { createContext, type ReactNode, useContext } from "react";
+import {
+  createContext,
+  type PointerEvent,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { Tooltip, TooltipContent } from "~/ui/primitives/tooltip";
+
+export type RecordPillWrap = "truncate" | "words";
 
 /**
  * Which optional slots the surrounding surface has room for. A pill never
@@ -17,39 +31,89 @@ type RecordPillSlots = {
   fact: boolean;
   /** Hold one line and truncate the title, for rows of aligned columns. */
   oneLine: boolean;
+  /** Opt-in word wrapping for full-width detail values. */
+  wrap: RecordPillWrap;
 };
 
 const HOSTS = {
   /** Detail values and anything undeclared: what the reference already carries. */
-  default: { type: false, qualifier: true, fact: true, oneLine: false },
+  default: {
+    type: false,
+    qualifier: true,
+    fact: true,
+    oneLine: true,
+    wrap: "truncate",
+  },
   /** A sentence or note: the pill must not outweigh the words around it. */
-  prose: { type: false, qualifier: false, fact: false, oneLine: false },
+  prose: {
+    type: false,
+    qualifier: false,
+    fact: false,
+    oneLine: true,
+    wrap: "truncate",
+  },
   /** Lists that mix record types. */
-  mixed: { type: true, qualifier: true, fact: true, oneLine: false },
+  mixed: {
+    type: true,
+    qualifier: true,
+    fact: true,
+    oneLine: true,
+    wrap: "truncate",
+  },
   /**
    * Activity rows: the aligned shortcode column names the type and the mark
    * carries the qualifier, so the pill adds only the fact.
    */
-  feed: { type: false, qualifier: false, fact: true, oneLine: true },
+  feed: {
+    type: false,
+    qualifier: false,
+    fact: true,
+    oneLine: true,
+    wrap: "truncate",
+  },
   /** Rows whose columns or header already state the type and the facts. */
-  columns: { type: false, qualifier: false, fact: false, oneLine: false },
-  strip: { type: false, qualifier: false, fact: false, oneLine: true },
+  columns: {
+    type: false,
+    qualifier: false,
+    fact: false,
+    oneLine: true,
+    wrap: "truncate",
+  },
+  strip: {
+    type: false,
+    qualifier: false,
+    fact: false,
+    oneLine: true,
+    wrap: "truncate",
+  },
 } as const satisfies Record<string, RecordPillSlots>;
 
 type RecordPillHostKind = keyof typeof HOSTS;
 
-const RecordPillHostContext = createContext<RecordPillHostKind>("default");
+type RecordPillHostValue = {
+  host: RecordPillHostKind;
+  wrap: RecordPillWrap;
+};
+
+const RecordPillHostContext = createContext<RecordPillHostValue>({
+  host: "default",
+  wrap: "truncate",
+});
 
 /** Declares what the pills inside this surface draw. */
 export function RecordPillHost({
   host,
+  wrap = "truncate",
   children,
 }: {
   host: RecordPillHostKind;
+  /** Opt in to word wrapping where a pill has a full-width value to itself. */
+  wrap?: RecordPillWrap;
   children: ReactNode;
 }) {
+  const value = useMemo(() => ({ host, wrap }), [host, wrap]);
   return (
-    <RecordPillHostContext.Provider value={host}>
+    <RecordPillHostContext.Provider value={value}>
       {children}
     </RecordPillHostContext.Provider>
   );
@@ -57,9 +121,11 @@ export function RecordPillHost({
 
 /** A dense table cell has its own columns for facts, whatever its host says. */
 export function useRecordPillSlots(): RecordPillSlots {
-  const host = HOSTS[useContext(RecordPillHostContext)];
+  const { host, wrap } = useContext(RecordPillHostContext);
+  const base = HOSTS[host];
   const dense = useDenseCell();
-  return dense ? { ...host, fact: false } : host;
+  if (dense) return { ...base, fact: false, oneLine: true, wrap: "truncate" };
+  return { ...base, oneLine: wrap !== "words", wrap };
 }
 
 export type RecordPillFact = {
@@ -86,11 +152,14 @@ export function RecordPill({
   badge,
   title,
   oneLine,
+  wrap,
 }: {
   name: string;
   mark: ReactNode;
-  /** The host's rows align in columns, so the title truncates. */
+  /** Force one-line truncation even inside a wrapping host. */
   oneLine?: boolean;
+  /** Opt in to wrapping on words where a pill has a full-width value to itself. */
+  wrap?: RecordPillWrap;
   /** The record type's shortcode prefix ("EXP"). */
   type?: string | null;
   /** A hierarchy path or the shared part of a title. */
@@ -108,106 +177,195 @@ export function RecordPill({
   /** Full accessible/hover title when hierarchy ancestors are elided or truncated. */
   title?: string;
 }) {
-  // Dense table cells and explicit `oneLine` hosts keep one line and truncate
-  // the title. Default and mixed hosts wrap long names and qualifiers while
-  // keeping any trailing fact atomic.
-  const dense = useDenseCell() || Boolean(oneLine);
+  const slots = useRecordPillSlots();
+  const effectiveWrap = wrap ?? slots.wrap;
+  // Record pills stay one line and truncate by default. Only an explicit
+  // `wrap="words"` outside dense table cells and `oneLine` wraps across lines.
+  const singleLine =
+    useDenseCell() || Boolean(oneLine) || effectiveWrap !== "words";
+  const fullTitle = title ?? (qualifier ? `${name} · ${qualifier}` : name);
+  const pillRef = useRef<HTMLSpanElement>(null);
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const qualifierRef = useRef<HTMLSpanElement>(null);
+  const tooltipId = useId();
+  const [tooltipAnchor, setTooltipAnchor] = useState<HTMLElement | null>(null);
+
+  const shouldRevealFullTitle = useCallback(() => {
+    if (!singleLine) return false;
+    if (title) return true;
+    const nameEl = nameRef.current;
+    if (nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1) return true;
+    const qualifierEl = qualifierRef.current;
+    if (qualifierEl && qualifierEl.scrollWidth > qualifierEl.clientWidth + 1)
+      return true;
+    return false;
+  }, [singleLine, title]);
+
+  useEffect(() => {
+    if (!singleLine) {
+      setTooltipAnchor(null);
+      return;
+    }
+    const pill = pillRef.current;
+    const owner = pill?.closest<HTMLElement>("a, button");
+    if (!pill || !owner || owner.hasAttribute("data-record-preview-link"))
+      return;
+    const onFocus = () => {
+      if (!owner.matches(":focus-visible")) return;
+      if (shouldRevealFullTitle()) setTooltipAnchor(pill);
+    };
+    const onBlur = () => setTooltipAnchor(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setTooltipAnchor(null);
+    };
+    owner.addEventListener("focus", onFocus);
+    owner.addEventListener("blur", onBlur);
+    owner.addEventListener("keydown", onKeyDown);
+    return () => {
+      owner.removeEventListener("focus", onFocus);
+      owner.removeEventListener("blur", onBlur);
+      owner.removeEventListener("keydown", onKeyDown);
+    };
+  }, [singleLine, shouldRevealFullTitle]);
+
+  const handlePointerEnter = (event: PointerEvent<HTMLSpanElement>) => {
+    if (!singleLine || event.pointerType === "touch") return;
+    const pill = event.currentTarget;
+    if (pill.closest("[data-table-scrolling], [data-record-preview-link]"))
+      return;
+    if (shouldRevealFullTitle()) setTooltipAnchor(pill);
+  };
+
+  const handlePointerLeave = (event: PointerEvent<HTMLSpanElement>) => {
+    const owner = event.currentTarget.closest("a, button");
+    if (owner?.matches(":focus-visible")) return;
+    setTooltipAnchor(null);
+  };
+
   return (
-    <span
-      data-entity-pill=""
-      data-state={state}
-      title={title}
-      className={cn(
-        // Entity pill: recessed tonal fill on chip radius without noisy outer
-        // chrome, led by the record's domain mark. Keep the mark inline beside
-        // the title so short labels never drop onto a second line under it.
-        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
-        dense ? "overflow-hidden" : "py-0.5",
-        state === "deleted" &&
-          "border-dashed border-border bg-transparent text-muted-foreground",
-        state === "current" && "bg-fill-3 font-medium",
-        state === "selected" &&
-          "border-primary/40 bg-action-create-surface font-medium text-primary",
-        // Only a pill inside a link or button answers hover; a static pill
-        // must not promise a click it cannot take.
-        state !== "current" &&
-          state !== "selected" &&
-          "in-[a,button]:hover:bg-fill-3",
-      )}
-    >
-      <span className="flex size-(--record-pill-mark) shrink-0 items-center justify-center">
-        {mark}
-      </span>
-      {type ? (
-        // Visual only: a link's accessible name stays the record's own name.
-        <span aria-hidden className="shrink-0 font-mono text-muted-foreground">
-          {type}
+    <>
+      <span
+        ref={pillRef}
+        data-entity-pill=""
+        data-state={state}
+        data-wrap={singleLine ? "truncate" : "words"}
+        title={singleLine ? fullTitle : title}
+        aria-describedby={tooltipAnchor ? tooltipId : undefined}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+        className={cn(
+          // Entity pill: recessed tonal fill on chip radius without noisy outer
+          // chrome, led by the record's domain mark. Keep the mark inline beside
+          // the title so short labels never drop onto a second line under it.
+          "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+          singleLine ? "overflow-hidden" : "py-0.5",
+          state === "deleted" &&
+            "border-dashed border-border bg-transparent text-muted-foreground",
+          state === "current" && "bg-fill-3 font-medium",
+          state === "selected" &&
+            "border-primary/40 bg-action-create-surface font-medium text-primary",
+          // Only a pill inside a link or button answers hover; a static pill
+          // must not promise a click it cannot take.
+          state !== "current" &&
+            state !== "selected" &&
+            "in-[a,button]:hover:bg-fill-3",
+        )}
+      >
+        <span className="flex size-(--record-pill-mark) shrink-0 items-center justify-center">
+          {mark}
         </span>
-      ) : null}
-      {replaced ? (
-        <span className="shrink-0 text-muted-foreground">
-          <span className="font-mono line-through">{replaced}</span>{" "}
-          <span aria-hidden>→</span>
-        </span>
-      ) : null}
-      {qualifier ? (
-        <span
-          className={cn(
-            "min-w-0",
-            dense
-              ? "flex items-baseline gap-1"
-              : "leading-4 wrap-anywhere whitespace-normal",
-          )}
-        >
+        {type ? (
+          // Visual only: a link's accessible name stays the record's own name.
           <span
+            aria-hidden
+            className="shrink-0 font-mono text-muted-foreground"
+          >
+            {type}
+          </span>
+        ) : null}
+        {replaced ? (
+          <span className="shrink-0 text-muted-foreground">
+            <span className="font-mono line-through">{replaced}</span>{" "}
+            <span aria-hidden>→</span>
+          </span>
+        ) : null}
+        {qualifier ? (
+          <span
+            className={cn(
+              "min-w-0",
+              singleLine
+                ? "flex items-baseline gap-1"
+                : "leading-4 break-words whitespace-normal",
+            )}
+          >
+            <span
+              ref={nameRef}
+              data-record-pill-name=""
+              className={cn(
+                "font-medium",
+                state === "deleted" && "line-through",
+                // The title gives way only once the qualifier has none left.
+                singleLine && "min-w-0 truncate",
+              )}
+            >
+              {name}
+            </span>{" "}
+            <span
+              ref={qualifierRef}
+              className={cn(
+                "text-xs text-muted-foreground",
+                singleLine && "min-w-0 shrink-[1000] truncate",
+              )}
+            >
+              {qualifier}
+            </span>
+          </span>
+        ) : (
+          <span
+            ref={nameRef}
             data-record-pill-name=""
             className={cn(
-              "font-medium",
+              "min-w-0",
               state === "deleted" && "line-through",
-              // The title gives way only once the qualifier has none left.
-              dense && "min-w-0 truncate",
+              singleLine
+                ? "truncate"
+                : "leading-4 break-words whitespace-normal",
             )}
           >
             {name}
-          </span>{" "}
+          </span>
+        )}
+        {fact ? (
           <span
             className={cn(
-              "text-xs text-muted-foreground",
-              dense && "min-w-0 shrink-[1000] truncate",
+              "shrink-0 border-s border-border ps-1.5 font-mono text-foreground-secondary tabular-nums",
+              singleLine && "self-stretch",
+              "flex items-center whitespace-nowrap",
+              fact.negative && "text-destructive",
             )}
           >
-            {qualifier}
+            {fact.text}
           </span>
-        </span>
-      ) : (
-        <span
-          data-record-pill-name=""
-          className={cn(
-            "min-w-0",
-            state === "deleted" && "line-through",
-            dense ? "truncate" : "leading-4 wrap-anywhere whitespace-normal",
-          )}
+        ) : null}
+        {badge ? (
+          <span className="shrink-0 rounded-inner-chip bg-action-create-surface px-1 py-px font-mono text-2xs font-normal text-primary">
+            {badge}
+          </span>
+        ) : null}
+      </span>
+      {tooltipAnchor ? (
+        <Tooltip
+          lazy={false}
+          open
+          onOpenChange={(open) => {
+            if (!open) setTooltipAnchor(null);
+          }}
         >
-          {name}
-        </span>
-      )}
-      {fact ? (
-        <span
-          className={cn(
-            "shrink-0 border-s border-border ps-1.5 font-mono text-foreground-secondary tabular-nums",
-            dense && "self-stretch",
-            "flex items-center whitespace-nowrap",
-            fact.negative && "text-destructive",
-          )}
-        >
-          {fact.text}
-        </span>
+          <TooltipContent anchor={tooltipAnchor} id={tooltipId} role="tooltip">
+            {fullTitle}
+          </TooltipContent>
+        </Tooltip>
       ) : null}
-      {badge ? (
-        <span className="shrink-0 rounded-inner-chip bg-action-create-surface px-1 py-px font-mono text-2xs font-normal text-primary">
-          {badge}
-        </span>
-      ) : null}
-    </span>
+    </>
   );
 }

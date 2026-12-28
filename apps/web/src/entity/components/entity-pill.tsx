@@ -80,6 +80,7 @@ export function EntityPill({
       state={state}
       replaced={replaced}
       title={fullTitle}
+      wrap={slots.wrap}
       oneLine={slots.oneLine}
       mark={
         <EntityIdentityMark
