@@ -166,8 +166,13 @@ function MachineryFold<E extends GenericDetailEntity>({
   onOpenChange: (open: boolean) => void;
   onOpenTrace: () => void;
 }) {
+  const queryClient = useQueryClient();
   const { id } = record;
-  const alert = useMachineryAlert(entity, record);
+  const headerShowsState =
+    entityMetadata(queryClient, entity).summary.state !== null;
+  const alert = useMachineryAlert(entity, record, {
+    includeRecordState: !headerShowsState,
+  });
   const [lens, setLens] = useState<CompositionLens | null>(null);
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
   const composed =
@@ -183,6 +188,7 @@ function MachineryFold<E extends GenericDetailEntity>({
       <RecordMachineryDetails
         entity={entity}
         record={record}
+        showState={!headerShowsState}
         onOpenTrace={
           composed
             ? () => {
@@ -609,6 +615,7 @@ function PageSheet<E extends GenericDetailEntity>({
           current={current}
           needs={targets.needs}
           stepper={targets.stepper}
+          editable={onEdit !== null}
         />
       ) : (
         <InspectorMore

@@ -263,14 +263,28 @@ function EntityActionButtonsContent({
 
   return (
     <>
-      {quick.map(({ action }, index) => (
-        <VerbButton
-          key={action.id}
-          verb={action.verb}
-          variant={index === 0 ? "default" : "outline"}
-          onClick={() => action.run(record)}
-        />
-      ))}
+      {quick.map(({ action, availability }, index) => {
+        const tone =
+          availability.status === "available" ? availability.tone : undefined;
+        const variant =
+          tone === "primary"
+            ? "default"
+            : tone === "destructive"
+              ? "destructive"
+              : tone === "outline"
+                ? "outline"
+                : index === 0
+                  ? "default"
+                  : "outline";
+        return (
+          <VerbButton
+            key={action.id}
+            verb={action.verb}
+            variant={variant}
+            onClick={() => action.run(record)}
+          />
+        );
+      })}
       {overflow === "inline" ? (
         <InlineActionButtons visible={rest} record={record} />
       ) : overflow === "panel" ? (

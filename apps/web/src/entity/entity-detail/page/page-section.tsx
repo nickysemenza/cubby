@@ -24,6 +24,7 @@ import { DetailActivity } from "../detail-activity";
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import {
   type CustomSectionPlace,
+  type DetailSlot,
   type DetailSlotComponent,
   detailSlotsFor,
 } from "../detail-slots";
@@ -273,6 +274,20 @@ const EMPTY = (
   <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>
 );
 
+function VisibleCustomSection<E extends GenericDetailEntity>({
+  useVisible,
+  record,
+  opening,
+  children,
+}: {
+  useVisible: NonNullable<DetailSlot<never>["useVisible"]>;
+  record: DetailRecordOf<E>;
+  opening: CustomSectionPlace["opening"];
+  children: ReactNode;
+}) {
+  return useVisible(record as never, opening) ? children : null;
+}
+
 function CustomPageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E> & { explains: string | null },
 ) {
@@ -293,7 +308,7 @@ function CustomPageSection<E extends GenericDetailEntity>(
   const HeaderAction = slot.headerAction as unknown as
     | DetailSlotComponent<E>
     | undefined;
-  return (
+  const content = (
     <Frame
       {...props}
       untitled={slot.untitled}
@@ -322,6 +337,18 @@ function CustomPageSection<E extends GenericDetailEntity>(
       </Suspense>
     </Frame>
   );
+  if (slot.useVisible) {
+    return (
+      <VisibleCustomSection
+        useVisible={slot.useVisible}
+        record={record}
+        opening={opening}
+      >
+        {content}
+      </VisibleCustomSection>
+    );
+  }
+  return content;
 }
 
 /** Draws one planned section. Whether it shows, and how much, is decided. */
@@ -416,7 +443,11 @@ export function PageSection<E extends GenericDetailEntity>(
       return (
         <Frame {...props}>
           {state === "ready" ? (
-            <RecordConnectedPills entity={entity} recordId={id} />
+            <RecordConnectedPills
+              entity={entity}
+              recordId={id}
+              allowedRelations={body.relations}
+            />
           ) : (
             EMPTY
           )}

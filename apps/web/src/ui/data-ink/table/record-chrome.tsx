@@ -178,11 +178,13 @@ export function HintLine({
   current,
   needs,
   stepper,
+  editable = true,
 }: {
   cursor: Cursor | null;
   current: string | undefined;
   needs: boolean;
   stepper: boolean;
+  editable?: boolean;
 }) {
   return (
     <div
@@ -209,9 +211,11 @@ export function HintLine({
         <span>
           <Key>↵</Key> open row
         </span>
-        <span>
-          <Key>E</Key> edit
-        </span>
+        {editable ? (
+          <span>
+            <Key>E</Key> edit
+          </span>
+        ) : null}
         {needs ? (
           <span>
             <Key>1-9</Key> needs you
