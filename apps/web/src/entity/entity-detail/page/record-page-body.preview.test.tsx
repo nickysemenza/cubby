@@ -26,6 +26,7 @@ import { implemented } from "~/entity/presentation-coverage";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { recordPageActionStates } from "~/server/generic/actions/entity-action-states";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 import {
   type DetailSlotComponent,
@@ -782,6 +783,36 @@ it("sends an inspector's tab and Activity links to the record's full page", asyn
   expect(changed.getAttribute("href")).toContain(`${FULL}#activity`);
   await userEvent.click(changed);
   await waitFor(() => expect(at()).toContain(`${FULL}#activity`));
+});
+
+it("keeps links beside a figure that jumps clickable", async () => {
+  const jump = vi.fn();
+  const visit = vi.fn();
+  render(
+    <KeyNumbers
+      layout="column"
+      label="Totals"
+      items={[
+        {
+          label: "On hand",
+          value: "3",
+          onSelect: jump,
+          context: (
+            <button type="button" onClick={visit}>
+              Synthetic shelf
+            </button>
+          ),
+        },
+      ]}
+    />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Synthetic shelf" }),
+  );
+  expect(visit).toHaveBeenCalledTimes(1);
+  expect(jump).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: /On hand/u }));
+  expect(jump).toHaveBeenCalledTimes(1);
 });
 
 it("offers retry on a failed figure and keeps stale data visible on refetch error", async () => {
