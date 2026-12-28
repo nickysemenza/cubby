@@ -73,6 +73,9 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         visited.push(url);
         if (mode === "refusal" && url === third)
           return { status: "refused", reason: "Grant ended" };
+        // Queued while the second was open, and cancelled by its check.
+        if (mode === "challenge" && url === third)
+          return { status: "already_failed", url, errorCode: "cancelled" };
         const cached = {
           status: "already_completed",
           commandId,
@@ -143,6 +146,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       }),
     );
     let transcript = "";
+    const anyRef: unknown = expect.stringMatching(/^p[1-8]$/u);
     faux.setResponses([
       () =>
         fauxAssistantMessage(
@@ -178,7 +182,11 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       for (const [index, url] of parked.entries()) {
         const { commandId, piTaskId } = await firstVisit.promise;
         firstVisit = nextVisit();
-        expect(visited).toEqual(parked.slice(0, index + 1));
+        // The page behind the open one is queued before it is read.
+        const ahead = mode === "full" ? approved.slice(0, index + 2) : [url];
+        await vi.waitFor(() =>
+          expect(visited).toEqual(expect.arrayContaining(ahead)),
+        );
         await pi.commit(
           (tx) =>
             tx.signal(
@@ -191,10 +199,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         );
       }
       expect((await submission.wait(context)).status).toBe("done");
-      const expected =
-        mode === "full"
-          ? approved
-          : approved.slice(0, mode === "challenge" ? 2 : 3);
+      const expected = mode === "full" ? approved : approved.slice(0, 3);
       const stopped = !complete && mode !== "full";
       expect(visited).toEqual(expected);
       expect(readBrowserCommand.mock.calls.map(([c]) => c.commandId)).toEqual(
@@ -209,16 +214,22 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         pages: expected.map((url, i) =>
           mode === "refusal" && url === third
             ? { ok: false, refused: "Grant ended" }
-            : {
-                pageRef: "p" + (i + 1),
-                url,
-                title: "Listing " + (i + 1),
-                challenge: { detected: mode === "challenge" && url === second },
-              },
+            : mode === "challenge" && url === third
+              ? { ok: false, errorCode: "cancelled" }
+              : {
+                  pageRef: anyRef,
+                  url,
+                  title: "Listing " + (i + 1),
+                  challenge: {
+                    detected: mode === "challenge" && url === second,
+                  },
+                },
         ),
-        remaining: stopped ? 1 : 0,
+        remaining: mode === "refusal" ? 1 : 0,
       });
-      expect(output.stoppedAt).toBe(stopped ? expected.length : undefined);
+      expect(output.stoppedAt).toBe(
+        stopped ? (mode === "refusal" ? 3 : 2) : undefined,
+      );
       const snapshot = await pi.snapshot(
         BrowserInvestigationDoc,
         root.id,

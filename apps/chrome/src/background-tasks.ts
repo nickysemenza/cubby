@@ -368,15 +368,15 @@ async function takeRunPage(command?: ClaimedAgentCommand, grantId?: string) {
     !tab.pendingUrl &&
     tab.url === page.url
   ) {
-    const targetHash = command ? await sha256Hex(command.url) : "";
+    // A Run stays in one tab while it stays on one site. Only a reread may
+    // keep the loaded page.
     const same =
       command &&
       command.runShortcode === page.run &&
       grantId === page.grantId &&
-      ((command.kind === "reread" && targetHash === page.reportedHash) ||
-        (command.kind === "follow" &&
-          page.linkHashes.includes(targetHash) &&
-          new URL(command.url).origin === new URL(page.url).origin));
+      new URL(command.url).origin === new URL(page.url).origin &&
+      (command.kind === "reread") ===
+        ((await sha256Hex(command.url)) === page.reportedHash);
     if (await stillOwnDocument(page.tabId, page.documentId)) {
       if (same) return page;
       await closeTab(page.tabId);
@@ -453,7 +453,6 @@ async function keepAgentTab(
   command: ClaimedAgentCommand,
   grantId: string,
   reportedUrl: string,
-  links: { href: string }[],
 ) {
   if (
     !observed?.url ||
@@ -466,7 +465,6 @@ async function keepAgentTab(
     documentId: observed.documentId,
     locationHash: await sha256Hex(observed.url),
     reportedHash: await sha256Hex(reportedUrl),
-    linkHashes: await Promise.all(links.map((link) => sha256Hex(link.href))),
   };
   if (agentTab !== guarded.tabId) return;
   const startedAt = Date.now();
@@ -2065,7 +2063,6 @@ async function observeAgentPage(
         command,
         initiatingGrantId,
         bundle.pageUrl,
-        page.links,
       );
     return ok;
   } catch (error) {
@@ -2783,8 +2780,7 @@ export async function runAgentCommands(
   return reported;
 }
 
-// Pi queues a grouped read's next child only after accepting the previous
-// report. Try once without shifting regular polls or extending interactive
+// Pi may queue its next page just after a claim reported nothing more. Try once without shifting regular polls or extending interactive
 // access. The continuation path checks quiet hours and skips discovery.
 let followUpTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleFollowUp() {

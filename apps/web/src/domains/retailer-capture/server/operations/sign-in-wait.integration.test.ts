@@ -28,6 +28,7 @@ import * as quiet from "~/server/machinery/cron-gate/policy";
 
 import { pageOf, purchaseGapFixture } from "./admit-purchase-gap.fixtures";
 import {
+  listSettledPurchaseRepairSignals,
   readBrowserRunStatusForGrant,
   reportBrowserCommandResult,
   respondBrowserInterventionForGrant,
@@ -144,6 +145,47 @@ describe("a member's Run that ends at a sign-in", () => {
     await block(again);
     await finish(again);
     expect((await status(again))?.pendingIntervention).toBeNull();
+  });
+
+  it("opens none of the pages queued behind the one that asks", async () => {
+    const { code, status, start, grant, runs } = await stopped();
+    await finish(code);
+    await start();
+    const next = (await runs())[0]!.shortcode as RunShortcode;
+    const [first, second] = [page + "/items", page + "/shipping"];
+    await visit(next, page);
+    const opened = await claimed(grant);
+    await report(grant, opened, {
+      links: [first, second].map((href, i) => ({
+        ref: "l" + i,
+        label: "View " + i,
+        href,
+        kind: "other" as const,
+      })),
+    });
+    const queued = [];
+    for (const url of [first, second])
+      queued.push(await visit(next, url, "follow"));
+    expect(queued).toMatchObject([{ status: "queued" }, { status: "queued" }]);
+    const { id, claimToken, url } = await claimed(grant);
+    expect(url).toBe(first);
+    await reportBrowserCommandResult(ctx.db, grant, id, {
+      outcome: "failed",
+      claimToken,
+      errorCode: "login_required",
+      errorMessage: "Synthetic stop",
+    });
+    await expect(claimed(grant)).rejects.toThrow("No command");
+    const told = await listSettledPurchaseRepairSignals(
+      ctx.db,
+      (await load(next)).id,
+    );
+    expect(told.map(({ value }) => value.status)).toEqual([
+      "completed",
+      "failed",
+      "cancelled",
+    ]);
+    expect((await status(next))?.status).toBe("running");
   });
 
   it.each<

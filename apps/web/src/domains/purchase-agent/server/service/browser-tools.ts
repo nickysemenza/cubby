@@ -741,20 +741,34 @@ async function readApprovedPages(
 ): Promise<ToolExecutionResult | ToolPark> {
   const pages: JsonValue[] = [];
   const unique = [...new Set(targets)];
-  for (const [index, target] of unique.entries()) {
-    const child = await api.executeTool(
+  const open = (index: number) =>
+    api.executeTool(
       pageRef ? "browser_follow" : "browser_read",
       {
-        ...(pageRef ? { pageRef, linkRef: target } : { url: target }),
+        ...(pageRef
+          ? { pageRef, linkRef: unique[index]! }
+          : { url: unique[index]! }),
         reason,
         compact: true,
       },
       context,
       { key: "listing-" + index, wait: false },
     );
+  const queued =
+    z.object({ queued: z.number() }).safeParse(api.checkpoint).data?.queued ??
+    0;
+  let stoppedAt: number | undefined;
+  for (const index of unique.keys()) {
+    // A page already queued when the group stopped still counts.
+    if (stoppedAt && index > queued) break;
+    const child = await open(index);
     if (
       (await api.getTask(child.taskId, context))?.state.status !== "terminal"
     ) {
+      // Keep one page queued, so Capture goes on while Pi saves this one.
+      const next = index + 1;
+      const ahead = !stoppedAt && next < unique.length;
+      if (ahead) await open(next);
       await api.details(
         {
           stage: "waiting_for_chrome",
@@ -764,7 +778,12 @@ async function readApprovedPages(
         },
         context,
       );
-      return { kind: "wait", on: [child.taskId], policy: "allSettled" };
+      return {
+        kind: "wait",
+        on: [child.taskId],
+        policy: "allSettled",
+        checkpoint: { queued: ahead ? next : index },
+      };
     }
     const result = await child.result(context);
     const output = result.structuredOutput;
@@ -782,19 +801,14 @@ async function readApprovedPages(
       })
       .safeParse(page);
     pages.push(page ?? { ok: false, errorCode: "no_page_result" });
-    if (
-      result.isError ||
-      !observed.success ||
-      observed.data.challenge.detected
-    ) {
-      return jsonResult({
-        pages,
-        stoppedAt: index + 1,
-        remaining: unique.length - index - 1,
-      });
-    }
+    if (result.isError || !observed.success || observed.data.challenge.detected)
+      stoppedAt ??= index + 1;
   }
-  return jsonResult({ pages, remaining: 0 });
+  return jsonResult({
+    pages,
+    ...(stoppedAt && { stoppedAt }),
+    remaining: unique.length - pages.length,
+  });
 }
 
 const linkRef = z.string().trim().min(1).max(32);

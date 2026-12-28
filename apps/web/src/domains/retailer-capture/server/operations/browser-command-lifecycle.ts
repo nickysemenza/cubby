@@ -44,6 +44,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   ne,
   not,
@@ -92,6 +93,7 @@ import { createLogger } from "~/server/observability/log";
 import {
   isForbiddenBrowserHost,
   isMemberCommand,
+  MEMBER_COMMAND,
   SEED_COMMAND,
   vendorDomainsOf,
 } from "../policy/browser-policy";
@@ -1824,6 +1826,11 @@ export async function reportBrowserCommandResult(
   now = new Date(),
 ): Promise<BrowserAgentCommandResultOut> {
   const input = browserAgentCommandResultInput.parse(rawInput);
+  const stopped =
+    input.outcome === "completed"
+      ? input.observation.challenge.detected
+      : input.errorCode === "captcha" || input.errorCode === "login_required";
+  let skipped: { id: string; piTaskId: string }[] = [];
 
   const settled = await withGrantFence(db, grant, async (tx) => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);
@@ -1895,6 +1902,32 @@ export async function reportBrowserCommandResult(
         .where(claimFence);
       return { accepted: false, status: "cancelled" as const, signal: null };
     }
+
+    // The store asked for the member. Open none of the pages Pi queued behind.
+    skipped = stopped
+      ? await q
+          .update(browserAgentCommand)
+          .set({
+            status: "cancelled",
+            errorMessage:
+              "Not opened: the store asked for a sign-in or a check first.",
+            updatedAt: now,
+            completedAt: now,
+          })
+          .where(
+            and(
+              eq(browserAgentCommand.runId, row.runId),
+              eq(browserAgentCommand.generation, row.generation),
+              eq(browserAgentCommand.expectedHost, row.expectedHost),
+              eq(browserAgentCommand.status, "pending"),
+              not(like(browserAgentCommand.piTaskId, MEMBER_COMMAND + "%")),
+            ),
+          )
+          .returning({
+            id: browserAgentCommand.id,
+            piTaskId: browserAgentCommand.piTaskId,
+          })
+      : [];
 
     if (input.outcome === "completed") {
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
@@ -2073,14 +2106,23 @@ export async function reportBrowserCommandResult(
   if (signal) {
     const recipients = await browserWaiters(db, signal.runId);
     const deliveries = await Promise.all(
-      recipients(signal.key, signal.taskId).map((taskId) =>
-        deliverPurchaseRepairSignal({
-          runId: signal.runId,
-          signalKind: "browser_command",
-          taskId,
-          key: signal.key,
-          value: signal.value,
-        }),
+      [
+        signal,
+        ...skipped.map(({ id, piTaskId }) => ({
+          key: id,
+          taskId: piTaskId,
+          value: { commandId: id, status: "cancelled" },
+        })),
+      ].flatMap(({ key, taskId: owner, value }) =>
+        recipients(key, owner).map((taskId) =>
+          deliverPurchaseRepairSignal({
+            runId: signal.runId,
+            signalKind: "browser_command",
+            taskId,
+            key,
+            value,
+          }),
+        ),
       ),
     );
     if (

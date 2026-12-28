@@ -149,13 +149,14 @@ test("only a rendered, settled empty history ends the wait", async ({
     expect.soft((await read(html)).readiness?.ready, html).toBe(false);
 });
 
-test("a Run rereads the loaded document and follows an observed link in its own tab", async () => {
+test("a Run rereads the loaded document and opens its next pages in the same tab", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
   const { mock, context } = harness;
   const url = "https://shop.example.com/history";
   const earlier = "https://shop.example.com/history?page=22";
   const detail = "https://shop.example.com/order/details";
+  const other = "https://shop.example.com/order/other";
   const visits: string[] = [];
   try {
     mock.setConfig((config) => {
@@ -224,10 +225,14 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     queue("reread", url, "RUN-AAAA");
     queue("follow", earlier, "RUN-AAAA");
     queue("follow", detail, "RUN-AAAA");
+    // Nothing on the open page links to these two.
+    queue("follow", other, "RUN-AAAA");
+    queue("read", detail, "RUN-AAAA");
+    queue("read", detail, "RUN-AAAA");
     queue("reread", detail, "RUN-BBBB");
     // The first command arrived via configuration refresh. Subsequent Pi turns
     // should run before the next one-minute alarm without an explicit wake.
-    await expect.poll(() => mock.results.length, { timeout: 25000 }).toBe(5);
+    await expect.poll(() => mock.results.length, { timeout: 40000 }).toBe(8);
     expect(
       mock.results.map((r) =>
         r.outcome === "completed"
@@ -239,9 +244,13 @@ test("a Run rereads the loaded document and follows an observed link in its own 
       "Fresh tab",
       "Retained tab",
       "Retained tab",
+      "Retained tab",
+      "Retained tab",
+      "Fresh tab",
       "Fresh tab",
     ]);
-    expect(visits).toEqual([url, earlier, detail, detail]);
+    const seen = [url, earlier, detail, other, detail, detail, detail];
+    expect(visits).toEqual(seen);
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -251,8 +260,8 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     await page.bringToFront();
     queue("reread", detail, "RUN-BBBB");
     if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
-    await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(6);
-    expect(visits).toEqual([url, earlier, detail, detail, detail]);
+    await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(9);
+    expect(visits).toEqual([...seen, detail]);
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");

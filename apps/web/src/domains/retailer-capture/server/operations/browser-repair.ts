@@ -3526,7 +3526,11 @@ export async function listSettledPurchaseRepairSignals(
         and(
           eq(browserAgentCommand.runId, runId),
           eq(browserAgentCommand.generation, loaded.run.dispatchEventId),
-          inArray(browserAgentCommand.status, ["completed", "failed"]),
+          inArray(browserAgentCommand.status, [
+            "completed",
+            "failed",
+            "cancelled",
+          ]),
         ),
       )
       .orderBy(asc(browserAgentCommand.createdAt)),
