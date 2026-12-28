@@ -23,6 +23,7 @@ import { InfrastructureIcon } from "~/ui/icons/infrastructure.gen";
 import { InsightsIcon } from "~/ui/icons/insights.gen";
 import { IntegrationIcon } from "~/ui/icons/integration.gen";
 import { MaintenanceIcon } from "~/ui/icons/maintenance.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
 import { QualityIcon } from "~/ui/icons/quality.gen";
@@ -217,6 +218,13 @@ export const HUBS: readonly Hub[] = [
         name: "Shipment insights",
         icon: InsightsIcon,
         aliases: ["Carrier volume", "Transit time", "Delivery speed"],
+      },
+      {
+        to: "/shipments/sales",
+        label: "Sales",
+        name: "Sales ledger",
+        icon: MoneyIcon,
+        aliases: ["Sold items", "Sale gain and loss"],
       },
     ],
   },

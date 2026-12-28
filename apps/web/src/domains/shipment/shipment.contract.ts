@@ -11,6 +11,10 @@ import {
   shipmentTimelineInput,
   shipmentTimelineOut,
 } from "@cubby/schemas/shipment-evidence";
+import {
+  shipmentSalesInput,
+  shipmentSalesOutput,
+} from "@cubby/schemas/shipment-fields";
 import { webFetchProbeOut } from "@cubby/schemas/web-fetch";
 import { z } from "zod";
 
@@ -86,6 +90,23 @@ export const shipmentContract = defineContract(
       input: shipmentTimelineInput,
       output: shipmentTimelineOut,
       cache: { tags: [["shipment.timeline"]] },
+    }),
+    sales: query({
+      exposure: "internal",
+      input: shipmentSalesInput,
+      output: shipmentSalesOutput,
+      readPolicy: "strong",
+      cache: {
+        tags: [
+          ["shipment"],
+          ["purchase"],
+          ["expense"],
+          ["product"],
+          ["vendor"],
+          ["ledgerParty"],
+          ["financialTransaction"],
+        ],
+      },
     }),
   },
   { exposure: "capability", mcpToolGroup: "shipments" },
