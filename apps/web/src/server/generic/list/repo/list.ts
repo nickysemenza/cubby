@@ -501,6 +501,11 @@ type ListScaffoldOptions<E extends Entity, Row> = ([
     read?: ListReadDeclaration<Row>;
     /** Opt-in group folding (Products list on web and Apple). */
     fold?: ListFoldConfig;
+    /** Request-scoped group choices supplied by a repository. */
+    dynamicGrouping?: {
+      matches: (key: string) => boolean;
+      prepare: ListPrepare<ReadonlyMap<string, ListGroupSql>>;
+    };
   };
 
 /** One value of a picker option's detail line, rendered by `format` when set. */
@@ -1426,11 +1431,18 @@ export function listScaffold<
       if (requested.includes(PHASE_GROUPING_KEY))
         requested.push(...phaseInputs);
       const scopes = requestedScopes(values);
+      const dynamicGrouping = options.dynamicGrouping;
       const prepares = new Set(
         [
           ...(referenceFilters.reads(values) ? [referenceFilters.prepare] : []),
           ...(!counting && listGroupByFromFilters(request.filters).length
             ? [groupTitlesPrepare]
+            : []),
+          ...(dynamicGrouping &&
+          listGroupByFromFilters(request.filters).some(({ key }) =>
+            dynamicGrouping.matches(key),
+          )
+            ? [dynamicGrouping.prepare]
             : []),
           ...(!counting &&
           (request.includeMetrics !== false ||
@@ -1834,8 +1846,14 @@ export function listScaffold<
       filters: Filters,
       context: ListContext = ListContext.empty,
     ): ListGroupSql[] {
+      const dynamic = options.dynamicGrouping;
+      const prepared =
+        dynamic && context.has(dynamic.prepare)
+          ? context.get(dynamic.prepare)
+          : undefined;
       return listGroupByFromFilters(filters).map((dimension, index) => {
         const group =
+          prepared?.get(dimension.key) ??
           derivedSetGroupSql(entity, dimension, derivedSql) ??
           groupSql(
             entity,

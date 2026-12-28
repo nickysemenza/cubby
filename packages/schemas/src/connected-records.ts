@@ -4,6 +4,7 @@ import { z } from "zod";
 import { entityGraphRootSchema } from "./entity-graph";
 import { entitySchema } from "./entity";
 import { imageUrlSummary } from "./image-summary";
+import { productPurchased } from "./product-purchased";
 
 export const connectedRecordsInputSchema = z.object({
   source: entityGraphRootSchema,
@@ -36,6 +37,8 @@ const connectedRecordSchema = z
     /** Every distinct witnessed route, shortest first. Includes source and target. */
     paths: z.array(z.array(connectedPathNodeSchema).min(2)).min(1),
     shortestHops: z.number().int().positive(),
+    /** Vendor-scoped paid acquisitions for rows of the vendor Products table. */
+    purchased: productPurchased.optional(),
   })
   .meta({ id: "ConnectedRecord" });
 export const connectedRecordsOutputSchema = z.object({

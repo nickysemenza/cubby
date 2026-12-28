@@ -49,7 +49,7 @@ export interface ViewDefinition {
   /** The Pivot cell share (`?share=`) the saved view opens with. */
   share?: "count" | "row" | "column" | "total";
   /** A shortcut on another surface (the home "Your views" row). */
-  pin?: { surface: "home"; order: number };
+  pin?: NonNullable<DeclaredView["pin"]>;
 }
 
 type DeclaredView =

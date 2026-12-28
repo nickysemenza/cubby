@@ -3,9 +3,14 @@ import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitio
 import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useQuery, useSuspenseInfiniteQuery } from "@tanstack/react-query";
+import {
+  useQueries,
+  useSuspenseInfiniteQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { flexRender, type RowData } from "@tanstack/react-table";
+import { chunk } from "es-toolkit";
 import {
   createContext,
   useCallback,
@@ -40,6 +45,8 @@ import {
   parseEntityListInput,
   type ListEntity,
 } from "~/entity/model/list-contracts";
+import { useEntityWebPlugin } from "~/entity/plugin-registry";
+import type { PurchasedRelationCell } from "~/entity/plugin-types";
 import {
   connectionRefs,
   connectionRoute,
@@ -153,6 +160,7 @@ export function planRelationSection(
 
 export interface EntityRelationTableOperations extends RelationshipMovementOperations {
   list: typeof entityList.list;
+  connectedRecords?: typeof entityGraph.connectedRecords;
   /** Test seam: a local operation adapter for the rows' inline field edits. */
   mutationPort?: EntityMutationPort;
 }
@@ -369,10 +377,37 @@ const EMBEDDED_TABLE_STATE = {
   syncPaginationToUrl: false,
 } as const;
 
+const PURCHASED_COLUMN_LAYOUT = {
+  priority: ["purchased", "dataQuality"],
+  forceVisible: [],
+} as const;
+
 const EvidenceContext = createContext<Map<
   string,
   ConnectedRecordsOutput["items"][number]
 > | null>(null);
+
+const CONNECTED_RECORD_BATCH_SIZE = 50;
+
+function combineConnectionBatches(
+  results: UseQueryResult<ConnectedRecordsOutput>[],
+) {
+  return {
+    items: results.flatMap(({ data }) => data?.items ?? []),
+    error: results.find(({ isError }) => isError)?.error,
+  };
+}
+
+function RelationPurchasedCell({
+  id,
+  Cell,
+}: {
+  id: string;
+  Cell: PurchasedRelationCell;
+}) {
+  const purchased = useContext(EvidenceContext)?.get(id)?.purchased;
+  return <Cell purchased={purchased} />;
+}
 
 function ConnectionEvidenceCell({ id }: { id: string }) {
   const evidence = useContext(EvidenceContext)?.get(id);
@@ -521,6 +556,12 @@ function LiveEntityRelationTable({
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const { target } = plan;
+  const purchasedRelation =
+    plan.source === "vendor" && plan.relation === "products";
+  const PurchasedCell = useEntityWebPlugin(
+    plan.source,
+    purchasedRelation,
+  )?.purchasedRelationCell;
   // Alone on its own detail tab, the table fills the viewport; stacked on
   // Overview or All it keeps the compact cap.
   const fillViewport = useBand()?.solo === true;
@@ -583,6 +624,21 @@ function LiveEntityRelationTable({
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<RelationRow>((add) => {
+        if (PurchasedCell)
+          add(
+            helper.display({
+              id: "purchased",
+              header: "Purchased",
+              size: 150,
+              meta: { numeric: true },
+              cell: ({ row }) => (
+                <RelationPurchasedCell
+                  id={row.original.id}
+                  Cell={PurchasedCell}
+                />
+              ),
+            }),
+          );
         createEntityDisplayColumns<RelationRow>(
           queryClient,
           target,
@@ -635,6 +691,7 @@ function LiveEntityRelationTable({
       target,
       movementSource,
       queryClient,
+      PurchasedCell,
     ],
   );
   const tableStateOptions = useMemo(
@@ -659,6 +716,7 @@ function LiveEntityRelationTable({
     readProjection,
     scopeFilters: scope,
     columns,
+    adaptiveColumns: PurchasedCell ? PURCHASED_COLUMN_LAYOUT : undefined,
     tableStateOptions,
     hiddenFilterColumns,
     groupBy: groupBy ? [{ key: groupBy }] : undefined,
@@ -670,31 +728,47 @@ function LiveEntityRelationTable({
       ? { responsiveInspector: true, mobileBehavior: "sheet" }
       : undefined,
   });
-  const visibleIds = list.workbench.table
-    .getRowModel()
-    .rows.map((row) => row.original.id)
-    .slice(0, 50);
-  const evidenceQuery = useQuery({
-    ...entityGraph.connectedRecords.queryOptions({
-      source: { entityKind: plan.source, entityId: recordId },
-      viewKey: `relation:${plan.relation}`,
-      targetIds: visibleIds,
-      limit: 50,
-    }),
-    enabled: !plan.derived && visibleIds.length > 0,
+  const renderedRows = list.workbench.table.getRowModel().rows;
+  const targetBatches = useMemo(() => {
+    if (PurchasedCell)
+      return chunk(
+        [...new Set(list.data.map((row) => row.id))],
+        CONNECTED_RECORD_BATCH_SIZE,
+      );
+    if (plan.derived || renderedRows.length === 0) return [];
+    return [
+      renderedRows
+        .slice(0, CONNECTED_RECORD_BATCH_SIZE)
+        .map((row) => row.original.id),
+    ];
+  }, [PurchasedCell, list.data, plan.derived, renderedRows]);
+  const connectedRecords =
+    operations.connectedRecords ?? entityGraph.connectedRecords;
+  const connectionQueries = useMemo(
+    () =>
+      targetBatches.map((targetIds) =>
+        connectedRecords.queryOptions({
+          source: { entityKind: plan.source, entityId: recordId },
+          viewKey: `relation:${plan.relation}`,
+          targetIds,
+          limit: CONNECTED_RECORD_BATCH_SIZE,
+        }),
+      ),
+    [connectedRecords, plan.relation, plan.source, recordId, targetBatches],
+  );
+  const { items: evidenceItems, error: evidenceError } = useQueries({
+    queries: connectionQueries,
+    combine: combineConnectionBatches,
   });
   const evidence = useMemo(
-    () =>
-      new Map(
-        evidenceQuery.data?.items.map((item) => [item.target.entityId, item]),
-      ),
-    [evidenceQuery.data?.items],
+    () => new Map(evidenceItems.map((item) => [item.target.entityId, item])),
+    [evidenceItems],
   );
   // A direct reference prints no path. A route every row shares prints once in
   // the band's gutter ("via Purchases"); only routes that differ by row earn
   // the "Connected through" column.
   const routes = new Set(
-    evidenceQuery.data?.items.map((item) => connectionRoute(item.paths)),
+    evidenceItems.map((item) => connectionRoute(item.paths)),
   );
   const sharedRoute = routes.size === 1 ? [...routes][0] : undefined;
   useSectionPath(sharedRoute);
@@ -771,15 +845,11 @@ function LiveEntityRelationTable({
     <RelationshipMovementProvider
       source={movementSource}
       recordId={recordId}
-      targetIds={list.workbench.table
-        .getRowModel()
-        .rows.map((row) => row.original.id)}
+      targetIds={renderedRows.map((row) => row.original.id)}
       operations={operations}
     >
       <div className="space-y-2">
-        <EntityDisplayImagesProvider
-          refs={connectionRefs(evidenceQuery.data?.items ?? [])}
-        >
+        <EntityDisplayImagesProvider refs={connectionRefs(evidenceItems)}>
           <EvidenceContext.Provider value={evidence}>
             {/* Facets and the live count for header filters come from this
                 relation's own query, never an enclosing page list. */}
@@ -806,9 +876,9 @@ function LiveEntityRelationTable({
             </ListQueryProvider>
           </EvidenceContext.Provider>
         </EntityDisplayImagesProvider>
-        {evidenceQuery.isError ? (
+        {evidenceError ? (
           <p role="alert" className="text-xs text-destructive">
-            Could not load connection paths: {String(evidenceQuery.error)}
+            Could not load connection paths: {String(evidenceError)}
           </p>
         ) : null}
         {truncated ? (

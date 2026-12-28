@@ -75,6 +75,47 @@ describe("readReferenceField", () => {
 // Display can diverge from assignment intent: inheritance changes the target,
 // and allocated references can have multiple targets or unresolved shares.
 describe("effective reference display", () => {
+  it.each([
+    { key: "spendingCategoryId", entity: "spendingCategory", id: "SPC-4K7M" },
+    { key: "projectId", entity: "project", id: "PRJ-4K7M" },
+  ])(
+    "keeps the resolved $entity when the allocation breakdown is missing",
+    ({ key, entity, id }) => {
+      const reference = field("expense", key);
+      const read = (outcome: object, shares?: object[]) =>
+        readDisplayReferenceField(
+          {
+            fields: {
+              [key]: {
+                current: {
+                  assignment: null,
+                  controls: { kind: "readonly", reason: "allocated" },
+                },
+                result: {
+                  kind: "live",
+                  decision: { outcome, provenance: { kind: "allocated" } },
+                },
+              },
+            },
+            [key.replace(/Id$/u, "Allocations")]: shares,
+          },
+          reference,
+        );
+      for (const shares of [undefined, []]) {
+        expect(read({ kind: "value", value: id }, shares)).toMatchObject({
+          entity,
+          items: [{ id }],
+          incomplete: true,
+        });
+        expect(read({ kind: "empty", reason: "mixed" }, shares)).toMatchObject({
+          entity,
+          items: [],
+          incomplete: true,
+        });
+      }
+    },
+  );
+
   it("uses effective allocation labels without overwriting the stored assignment", () => {
     const row = {
       spendingCategoryId: "SPC-4K7M",

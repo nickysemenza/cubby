@@ -7,6 +7,7 @@ import {
   productGroupFactKey,
   type ProductGroupFactKey,
   type ProductGroupFacts,
+  type ProductGroupUnitPrice,
 } from "@cubby/schemas/product-group";
 
 import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
@@ -181,15 +182,18 @@ type PricedMember = FactColumns & {
   id: string;
   facts: ProductGroupFacts;
   price: number | null;
+  categoryName?: string | null | undefined;
+  catalogTableTitle?: string | null | undefined;
 };
-type UnitPrice = {
-  price: number;
-  unit: "oz" | "fl oz" | "each";
-  label: string;
-};
+type UnitPrice = ProductGroupUnitPrice;
 
 const GRAMS_PER_OUNCE = 28.349_523_125;
 const ML_PER_FLUID_OUNCE = 29.573_529_562_5;
+const FILAMENT = /\bfilament\b/iu;
+const FILAMENT_CLASS = /\bfilaments?\s*$/iu;
+const STORAGE_CAPACITY =
+  /\b(?:storage (?:bins?|box(?:es)?|containers?)|totes?)\b/iu;
+const isCapacity = (member: FactColumns) => STORAGE_CAPACITY.test(member.name);
 
 /**
  * One basis for the whole group, or no unit prices at all. A Product with both
@@ -217,6 +221,14 @@ export function comparableUnitPrices(
     basis.rows.push({ id: member.id, price: member.price, quantity });
     bases.set(key, basis);
   };
+  const massUnit = members.some(
+    ({ name, categoryName, catalogTableTitle }) =>
+      FILAMENT.test(name) ||
+      FILAMENT_CLASS.test(categoryName ?? "") ||
+      FILAMENT_CLASS.test(catalogTableTitle ?? ""),
+  )
+    ? "kg"
+    : "oz";
   for (const member of members) {
     if (!member.price || member.price <= 0) continue;
     const { amount, count } = member.facts;
@@ -226,20 +238,17 @@ export function comparableUnitPrices(
       aliases: null,
     });
     if (count) {
-      const [only, ...others] = [...quantities].filter(([key]) => isCount(key));
-      const [pieces, ...more] = only?.[1] ?? [];
-      if (
-        only &&
-        pieces &&
-        ![...others, ...more].length &&
-        counts.every((n) => n === pieces)
-      )
-        add(
-          `${only[0]}:${amount ? plain(amount.value) : ""}`,
-          "each",
-          member,
-          pieces,
-        );
+      const declaredCounts = [...quantities].filter(([key]) => isCount(key));
+      const stated = declaredCounts.flatMap(([key, values]) =>
+        values
+          .filter((n) => n > 1 || counts.length === 0)
+          .map((n) => [key, n] as const),
+      );
+      const [only] = stated;
+      if (only && stated.length === 1 && counts.every((n) => n === only[1])) {
+        const basisAmount = amount ? statedValue(amount.value) : "";
+        add(`${only[0]}:${basisAmount}`, "each", member, only[1]);
+      }
       continue;
     }
     // A pack whose count is not one of its facts leaves each-or-total open.
@@ -250,8 +259,15 @@ export function comparableUnitPrices(
     };
     const mass = only("mass");
     const volume = only("volume");
-    if (mass) add("mass", "oz", member, mass / GRAMS_PER_OUNCE);
-    if (volume) add("volume", "fl oz", member, volume / ML_PER_FLUID_OUNCE);
+    if (mass)
+      add(
+        "mass",
+        massUnit,
+        member,
+        mass / (massUnit === "kg" ? 1000 : GRAMS_PER_OUNCE),
+      );
+    if (volume && !isCapacity(member))
+      add("volume", "fl oz", member, volume / ML_PER_FLUID_OUNCE);
   }
   // Mass is inserted before volume for a bare "oz", so a tie reads as weight.
   let best: { unit: UnitPrice["unit"]; rows: Quantity[] } | null = null;
@@ -360,6 +376,170 @@ function parseLengthMm(raw: string): number | null {
                 : u;
   const val = (LENGTH_MM[key] ?? 0) * Number(match[1]);
   return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+const NUMBER_TOKEN = String.raw`(?:\d+(?:[ -]\d+\/\d+|\/\d+|[.,]\d+)?[¼½¾⅐-⅞]?|[¼½¾⅐-⅞]|\.\d+)`;
+const NUMBER_BOUNDARY = String.raw`(?<![\p{L}\p{N}./])`;
+const COUNT_TEXT =
+  /\b(?:pack|box|case|set|bag|carton|bundle)\s+of\s+\d+\b|(?<![\p{L}\p{N}./])\d[\d,]*\s*-?\s*(?:ct|cnt|count|pk|packs?|pcs?|pieces?|cans?|bottles?|bars?|bags?|boxes|pods?|capsules?|tablets?|softgels?|gumm(?:y|ies)|rolls?|sheets?|wipes?|pouches?|packets?|sticks?|jars?|tubes?|pairs?|servings?)\b/giu;
+const AMOUNT_TEXT = new RegExp(
+  String.raw`${NUMBER_BOUNDARY}${NUMBER_TOKEN}\s*-?\s*(?:fl\.?\s*oz|fluid\s+ounces?|ounces?|oz|lbs?|pounds?|kgs?|kilograms?|mg|milligrams?|mcg|micrograms?|g|grams?|ml|milliliters?|millilitres?|l|liters?|litres?|ltr|qts?|quarts?|gals?|gallons?|pts?|pints?)\b`,
+  "giu",
+);
+const LENGTH_UNIT_TEXT = String.raw`(?:mm|cm|yd|ft|in|m|millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|inch(?:es)?|foot|feet|yards?)\b\.?|["”″'’′]`;
+const DIMENSION_TEXT = new RegExp(
+  String.raw`${NUMBER_BOUNDARY}(?:${NUMBER_TOKEN}(?:\s*(?:${LENGTH_UNIT_TEXT}))?\s*[x×]\s*){1,2}${NUMBER_TOKEN}\s*(?:${LENGTH_UNIT_TEXT})`,
+  "giu",
+);
+const LENGTH_TEXT = new RegExp(
+  String.raw`${NUMBER_BOUNDARY}${NUMBER_TOKEN}\s*(?:${LENGTH_UNIT_TEXT})`,
+  "giu",
+);
+
+const measureText = (value: string | null, pattern: RegExp) =>
+  [...(value ?? "").matchAll(pattern)].map(([match]) => match.trim());
+
+/** A labeled count, with no weight, capacity or length. */
+function isCountOnlyMeasure(value: string): boolean {
+  return (
+    sizeColumnKey(value) === "count" &&
+    measureText(value, LENGTH_TEXT).length === 0
+  );
+}
+
+/** A catalog Size column is redundant when the value has a mass or count basis. */
+export function isMassOrCountMeasure(value: string): boolean {
+  return isCountOnlyMeasure(value) || extractNetQuantities([value]).has("mass");
+}
+
+function normalizeCountFacts(facts: ProductGroupFacts) {
+  // Count-only legacy facts can duplicate a count already projected from Product.size.
+  for (const key of ["amount", "size"] as const) {
+    const fact = facts[key];
+    if (!fact || !isCountOnlyMeasure(fact.value)) continue;
+    facts.count ??= fact;
+    delete facts[key];
+  }
+}
+
+/** Repair omissions and obsolete facts in stored answers when projecting reads. */
+export function readProductGroupFacts(
+  member: FactColumns & { facts: ProductGroupFacts },
+  specs?: Readonly<Record<string, string>>,
+): ProductGroupFacts {
+  const spec = (...labels: string[]) =>
+    Object.entries(specs ?? {}).find(([label]) =>
+      labels.includes(plain(label)),
+    )?.[1];
+  const physicalSpec = (...labels: string[]) => {
+    const value = spec(...labels);
+    return value && !isCountOnlyMeasure(value) ? value : undefined;
+  };
+  const stored = member.facts;
+  const proposed = Object.fromEntries(
+    productGroupFactKey.options.map((key) => [key, stored[key]?.value]),
+  );
+  const facts = verifiedFacts(member, {
+    ...proposed,
+    flavor:
+      verifyProductValue(member, stored.flavor?.value)?.value ??
+      spec("flavor", "flavour"),
+    color:
+      verifyProductValue(member, stored.color?.value)?.value ??
+      spec("color", "colour"),
+  });
+  const infer = (value: string | null | undefined) =>
+    verifyProductValue(member, value);
+  normalizeCountFacts(facts);
+  // Some old answers stored the only measure under Size regardless of its units.
+  const capacity = isCapacity(member);
+  if (facts.size && !capacity && sizeColumnKey(facts.size.value) === "amount") {
+    facts.amount ??= facts.size;
+    delete facts.size;
+  }
+  const texts = [member.size, member.name];
+  const declared = declaredSize({ ...member, aliases: null });
+
+  // Ignore one outer package when the same title states the count of pieces.
+  const counts = texts.flatMap((text) => measureText(text, COUNT_TEXT));
+  const candidates = counts.flatMap((value) => {
+    const [[key, values] = []] = extractNetQuantities([value]);
+    return key && isCount(key) && values?.length === 1
+      ? [{ value, count: values[0]! }]
+      : [];
+  });
+  const actualCount =
+    declared.counts.length === 1 ? declared.counts[0] : undefined;
+  if (actualCount !== undefined) {
+    const stated = candidates.find(({ count }) => count === actualCount);
+    const current =
+      facts.count &&
+      [...extractNetQuantities([facts.count.value]).values()].flat();
+    if (stated && !(current?.length === 1 && current[0] === actualCount)) {
+      const count = infer(stated.value);
+      if (count) facts.count = count;
+    }
+  } else if (
+    !facts.count &&
+    declared.counts.length === 0 &&
+    candidates.length
+  ) {
+    const count = infer(candidates[0]!.value);
+    if (count) facts.count = count;
+  }
+
+  if (
+    capacity &&
+    facts.amount &&
+    !extractNetQuantities([facts.amount.value]).has("mass")
+  ) {
+    facts.size ??= facts.amount;
+    delete facts.amount;
+  }
+  const amounts = texts.flatMap((text) => measureText(text, AMOUNT_TEXT));
+  const genericSize = spec("size");
+  const sizeText =
+    physicalSpec("dimensions", "length", "capacity") ??
+    (genericSize && !isMassOrCountMeasure(genericSize)
+      ? genericSize
+      : undefined) ??
+    texts.flatMap((text) => measureText(text, DIMENSION_TEXT))[0] ??
+    inferSingleLength(member.size) ??
+    inferSingleLength(member.name) ??
+    (capacity
+      ? amounts.find((value) => extractNetQuantities([value]).has("volume"))
+      : undefined);
+  const itemSize = infer(sizeText);
+  if (itemSize) facts.size ??= itemSize;
+  if (!facts.amount && !capacity) {
+    const amount = infer(
+      physicalSpec("net weight", "net volume", "amount", "mass") ??
+        amounts.find((value) => {
+          const weights = declaredSize({
+            name: value,
+            size: null,
+            aliases: null,
+          }).weights;
+          return weights.some(([dim, quantity]) => {
+            const matches = declared.weights.filter(([key]) => key === dim);
+            return matches.length === 1 && matches[0]![1] === quantity;
+          });
+        }),
+    );
+    if (amount) facts.amount = amount;
+  }
+  const flavor = infer(/\bflavou?r\s*:\s*([^,;()]+)/iu.exec(member.name)?.[1]);
+  if (flavor) facts.flavor ??= flavor;
+  const color = infer(
+    /\bcolou?r(?:way)?\s*:\s*([^,;()]+)/iu.exec(member.name)?.[1],
+  );
+  if (color) facts.color ??= color;
+  return facts;
+}
+
+function inferSingleLength(name: string | null): string | undefined {
+  const [only, ...more] = new Set(measureText(name, LENGTH_TEXT));
+  return more.length ? undefined : only;
 }
 
 const firstNumber = (raw: string): number | null => {

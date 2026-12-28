@@ -24,6 +24,6 @@ it("calls a suggested share a suggestion rather than incomplete", () => {
     unmount();
     return shown;
   };
-  expect(text(true)).toBe("$6· PositiveSuggested");
-  expect(text()).toBe("$6· PositiveIncomplete");
+  expect(text(true)).toBe("$6Suggested");
+  expect(text()).toBe("$6Incomplete");
 });

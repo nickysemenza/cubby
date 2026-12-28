@@ -9,6 +9,7 @@ import type {
 } from "@cubby/schemas/entity-manifest";
 import type { SectionActionId } from "@cubby/schemas/entity-section-actions";
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
+import type { ProductPurchased } from "@cubby/schemas/product-purchased";
 import type { QueryClient } from "@tanstack/react-query";
 import type {
   ComponentType,
@@ -158,6 +159,10 @@ type CreateFromTermHandler = (
   term: string,
 ) => Promise<ComboboxItem<ProductShortcode>>;
 
+export type PurchasedRelationCell = ComponentType<{
+  purchased: ProductPurchased | undefined;
+}>;
+
 /**
  * Typed per-entity web plugin contract. Enforces at compile time that every
  * manifest-declared detail slot, list slot, detail field renderer, and list
@@ -179,6 +184,7 @@ type EntityWebPluginBody<E extends Entity> = {
     Record<string, ComponentType<{ id: string }>>
   >;
   readonly unitMappingsColumn?: typeof createUnitMappingsColumn;
+  readonly purchasedRelationCell?: PurchasedRelationCell;
   readonly createFromTerm?: CreateFromTermHandler;
   readonly entityActions?: readonly EntityActionDefinition[];
 } & DetailSlotsField<E> &
@@ -241,6 +247,7 @@ export interface AnyEntityWebPlugin {
     Record<string, ComponentType<{ id: string }>>
   >;
   readonly unitMappingsColumn?: typeof createUnitMappingsColumn;
+  readonly purchasedRelationCell?: PurchasedRelationCell;
   readonly createFromTerm?: CreateFromTermHandler;
   readonly entityActions?: readonly EntityActionDefinition[];
 }

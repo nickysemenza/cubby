@@ -234,7 +234,6 @@ const { definition, readSchemas } = defineEntityModel({
     },
     list: {
       rail: [{ field: "lastEventDate" }],
-      // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
       initialFilter: [{ id: "purchaserId", value: MINE_FILTER }],
       savedViews: [
         {
@@ -360,6 +359,27 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(shortcodeSchema("purchase").nullable()),
       },
+      readField(
+        "purchaserId",
+        "identifier",
+        shortcodeSchema("ledgerParty").nullable(),
+        {
+          reference: { entity: "ledgerParty" },
+          nullable: true,
+          label: "Member",
+          description:
+            "Buyer for an incoming package or seller for an outgoing sale.",
+          display: {
+            detail: false,
+            columnGroup: "Purchase",
+            columnLabel: "Member",
+            listOrder: 2,
+            mobile: { slot: "meta", priority: 25 },
+            preview: true,
+            renderer: { list: "shipment-member" },
+          },
+        },
+      ),
       readField(
         "products",
         "identifier",
@@ -672,7 +692,7 @@ const { definition, readSchemas } = defineEntityModel({
     ],
 
     derived: {
-      // The Purchase's effective purchaser.
+      // Purpose-aware member for the Shipments list.
       purchaserId: { type: "text" },
       vendorId: { type: "text" },
       merchantGroupId: { type: "text" },
@@ -1101,16 +1121,15 @@ const { definition, readSchemas } = defineEntityModel({
         columnId: "purchaserId",
         urlKey: "purchaser",
         kind: "idMulti",
-        label: "Purchaser",
-        placeholder: "Filter by purchaser...",
+        label: "Member",
+        placeholder: "Filter by member...",
         brandRef: { entity: "ledgerParty" },
         currentMember: true,
         deriveSchema: true,
         derived: true,
-        // No purchaser: no Purchase, or one nothing resolves a purchaser for.
-        nullable: { field: "purchaserIdPresenceFilter", label: "purchaser" },
+        nullable: { field: "purchaserIdPresenceFilter", label: "member" },
         schemaDescription:
-          "Effective purchaser of the Shipment's Purchase: Ledger Party codes or @me. Values OR together. The presence filter's none matches shipments with no known purchaser.",
+          "Buyer for incoming packages or seller for qualifying outgoing sales: member codes or @me. Values OR together. The presence filter's none matches shipments with no known member.",
       },
       {
         columnId: "vendorId",

@@ -10,7 +10,7 @@ import {
   failedPasses,
   formatAge,
   formatCountdown,
-  VERDICT_BADGE,
+  runHealthBadge,
   waitCauseLabel,
 } from "./run-health-model";
 
@@ -141,7 +141,7 @@ function buildStateTile(
   firstOutId: AnnunciatorTileId | null,
 ): AnnunciatorTile {
   const { health } = run;
-  const badge = VERDICT_BADGE[health.verdict];
+  const badge = runHealthBadge(health);
   let severity: AnnunciatorSeverity = "quiet";
   if (failedStatus || health.verdict === "stalled") severity = "fault";
   else if (health.verdict === "needs_you" || health.verdict === "held")
@@ -153,14 +153,15 @@ function buildStateTile(
       ? "Dispatch failed"
       : "Failed"
     : badge.label;
+  const reason = health.waitingOn
+    ? waitCauseLabel(health.waitingOn.cause)
+    : health.stallReason;
 
   return {
     id: "state",
     label: "State",
     value,
-    detail: health.waitingOn
-      ? waitCauseLabel(health.waitingOn.cause)
-      : (health.stallReason ?? undefined),
+    detail: reason === value ? undefined : (reason ?? undefined),
     severity,
     firstOut: firstOutId === "state",
   };

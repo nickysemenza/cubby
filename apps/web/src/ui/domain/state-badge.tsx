@@ -5,7 +5,9 @@ import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 
+import { SHOP_RATE_LIMIT_WAIT } from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { CloseIcon } from "~/ui/icons/close.gen";
@@ -144,8 +146,10 @@ export function stateRole({
 }
 
 /** The wait on the display clock, so "about 16 min" counts down between reads. */
-function useWaitText(wait: RunWaitingOn | undefined): string | null {
-  const now = useDisplayNow();
+function waitTextAt(
+  wait: RunWaitingOn | undefined,
+  now: number | undefined,
+): string | null {
   if (!wait) return null;
   return now === undefined
     ? wait.label
@@ -225,11 +229,30 @@ export function StateBadge({
   size?: "row" | "header";
   tone?: "default" | "quiet";
 }) {
-  const role = stateRole({ phase, stage: option.stage, stalled, wait });
-  const waitText = useWaitText(wait);
-  const label = stalled ? kernelStageLabel("stuck") : option.label;
-  const trailing =
-    reason ?? (waitText ? withoutLabel(waitText, option.label) : null);
+  const now = useDisplayNow();
+  const shopRetryAt =
+    wait?.reason === "rate_limit" && wait.errorClass === SHOP_RATE_LIMIT_WAIT
+      ? wait.etaAt
+      : null;
+  const retryMs =
+    shopRetryAt && now !== undefined ? Date.parse(shopRetryAt) - now : null;
+  const activeWait = retryMs !== null && retryMs <= 0 ? undefined : wait;
+  const role = stateRole({
+    phase,
+    stage: option.stage,
+    stalled,
+    wait: activeWait,
+  });
+  const shopWait = role === "waiting" && shopRetryAt ? activeWait : undefined;
+  const label = stalled
+    ? kernelStageLabel("stuck")
+    : (shopWait?.label ?? option.label);
+  const waitText = waitTextAt(activeWait, now);
+  const trailing = shopWait
+    ? retryMs === null
+      ? null
+      : `Retry in ${formatDuration(Math.ceil(retryMs / 1000) * 1000)}`
+    : (reason ?? (waitText ? withoutLabel(waitText, option.label) : null));
   const header = size === "header";
   // Pill owns the geometry; a state pill is filled, so its border is clear.
   const pill = cn(

@@ -346,7 +346,7 @@ export const productContract = defineContract(
       native: { method: "productCatalog" },
       exposure: "capability",
       description:
-        "McMaster-style catalog tables for one ProductCategory: ordered tables with non-empty spec columns and rows (Product id, name, brand, size, last paid price in dollars and date, on-hand units, cover image, verified spec cells with numeric sort values, and product group id/title), plus a final Other table for unplaced Products.",
+        "McMaster-style catalog tables for one ProductCategory with verified specs, prices, quantities and product groups. Pass groupingScope (category or subtree) to read only configured table column metadata in that scope.",
       input: productCatalogInputSchema,
       output: productCatalogOutSchema,
       cache: {

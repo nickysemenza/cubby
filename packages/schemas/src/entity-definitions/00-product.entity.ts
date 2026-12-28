@@ -2608,6 +2608,7 @@ Rules:
         upcPresence: { type: "boolean" },
         usdaKey: { type: "boolean" },
         image: { type: "boolean" },
+        excludeFullyExited: { type: "boolean" },
         inventoryMultiplicity: { type: "boolean" },
         kitAccounting: { type: "boolean" },
         ownershipReconciliation: { type: "boolean" },

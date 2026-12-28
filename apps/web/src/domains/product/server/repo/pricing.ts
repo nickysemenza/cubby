@@ -182,7 +182,7 @@ const PRINCIPAL_PRODUCT_FACTS = `NOT ${serviceProductSqlText('kpe."productId"')}
      AND NOT EXISTS (SELECT 1 FROM "Purchase" kpp WHERE kpp.id = kpe."purchaseId" AND ${liveAliasSqlText("kpp")} AND kpp."lifecycleDisposition" = 'cancelled')`;
 
 const ACTUAL_PRINCIPAL_PRODUCT_LINES = `${liveAliasSqlText("kpe")} AND ${PRINCIPAL_PRODUCT_FACTS}`;
-const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
+export const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
      AND kpe."costMinor" > 0`;
 
 /** Bound receipt history per product, not across the entire list. Preserve

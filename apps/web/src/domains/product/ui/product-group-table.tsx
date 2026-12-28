@@ -20,6 +20,18 @@ import { cn } from "cn";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  ComparisonFact,
+  ComparisonStock,
+  LastPaidCell,
+  UnitPriceCell,
+} from "~/domains/product/ui/product-comparison-cells";
+import {
+  comparisonFactLabels,
+  comparisonFacts,
+  comparisonPricePositions,
+} from "~/domains/product/ui/product-comparison-model";
+import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityIcon } from "~/entity/entities";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
@@ -32,8 +44,7 @@ import { Picker } from "~/entity/picker/picker";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatCurrency, formatUnits } from "~/lib/number-format";
+import { formatCount } from "~/lib/number-format";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   StaticTable,
@@ -295,9 +306,11 @@ function AddSizePopover({
 export function ProductGroupSection({
   productId,
   brandId,
+  brandName,
 }: {
   productId: ProductShortcode;
   brandId: VendorShortcode | null;
+  brandName?: string | null;
 }) {
   const queryClient = useQueryClient();
   const groupQuery = useQuery(
@@ -317,6 +330,16 @@ export function ProductGroupSection({
     [differingFacts],
   );
   const title = groupData?.title ?? "Sizes";
+  const comparison = useMemo(() => {
+    const facts = new Map(
+      members.map((member) => [member.id, comparisonFacts(member.facts)]),
+    );
+    return {
+      facts,
+      labels: comparisonFactLabels(facts.values()),
+      positions: comparisonPricePositions(members),
+    };
+  }, [members]);
   const showUnitPrice = useMemo(
     () => members.some(({ unitPrice }) => unitPrice !== null),
     [members],
@@ -420,58 +443,71 @@ export function ProductGroupSection({
           <MemberName member={member} isCurrent={member.id === productId} />
         ),
       },
-      ...factKeys.map((key): StaticTableColumn<ProductGroupMember> => ({
-        id: `fact-${key}`,
-        header: PRODUCT_GROUP_FACT_LABELS[key],
-        headClassName: "whitespace-nowrap",
-        cellClassName: "py-2 text-sm whitespace-nowrap text-foreground",
-        cell: (member) => member.facts[key]?.value ?? <NoneValue />,
-      })),
+      ...comparison.labels.map(
+        (label): StaticTableColumn<ProductGroupMember> => ({
+          id: `fact-${label}`,
+          header: label,
+          numeric: label === "Per pack",
+          headClassName: "whitespace-nowrap",
+          cellClassName: "py-2 text-sm whitespace-nowrap text-foreground",
+          cell: (member) => {
+            const value = comparison.facts.get(member.id)?.get(label);
+            return value ? (
+              <ComparisonFact
+                label={label}
+                value={value}
+                brand={brandName}
+                name={member.name}
+              />
+            ) : (
+              <NoneValue />
+            );
+          },
+        }),
+      ),
       {
         id: "onHand",
         header: "On hand",
         numeric: true,
         headClassName: "whitespace-nowrap",
         cellClassName: "py-2 text-sm whitespace-nowrap",
-        cell: (member) =>
-          member.onHandUnits !== null ? (
-            formatUnits(member.onHandUnits)
-          ) : (
-            <NoneValue />
-          ),
+        cell: (member) => <ComparisonStock units={member.onHandUnits} />,
+      },
+      {
+        id: "purchased",
+        header: "Purchased",
+        align: "right",
+        cellClassName: "py-2",
+        cell: (member) => <ProductPurchasedCell purchased={member.purchased} />,
       },
       {
         id: "lastPaid",
         header: "Last paid",
         align: "right",
         headClassName: "whitespace-nowrap",
-        cellClassName: "py-2 whitespace-nowrap",
-        cell: (member) =>
-          member.lastPaid ? (
-            <div className="flex flex-col items-end">
-              <span className="font-mono text-sm tabular-nums">
-                {formatCurrency(member.lastPaid.price, 2, {
-                  fixedCents: true,
-                })}
-              </span>
-              <span className="text-2xs text-muted-foreground">
-                {formatCalendarDay(member.lastPaid.date, "dateShort")}
-              </span>
-            </div>
-          ) : (
-            <NoneValue />
-          ),
+        cellClassName: "py-2",
+        cell: (member) => (
+          <LastPaidCell
+            price={member.lastPaid?.price ?? null}
+            date={member.lastPaid?.date}
+            position={comparison.positions.lastPaid.get(member.id)}
+          />
+        ),
       },
     ];
     if (showUnitPrice) {
       cols.push({
         id: "unitPrice",
         header: "Unit price",
-        numeric: true,
+        align: "right",
         headClassName: "whitespace-nowrap",
-        cellClassName: "py-2 text-sm whitespace-nowrap text-muted-foreground",
-        cell: (member) =>
-          member.unitPrice ? member.unitPrice.label : <NoneValue />,
+        cellClassName: "py-2",
+        cell: (member) => (
+          <UnitPriceCell
+            label={member.unitPrice?.label}
+            position={comparison.positions.unitPrice.get(member.id)}
+          />
+        ),
       });
     }
     cols.push({
@@ -491,6 +527,8 @@ export function ProductGroupSection({
     });
     return cols;
   }, [
+    brandName,
+    comparison,
     correctMutation.isPending,
     factKeys,
     handleRemoveMember,
@@ -556,6 +594,7 @@ export function ProductGroupSection({
         {members.map((member) => {
           const isCurrent = member.id === productId;
           const summary = memberFactSummary(member, factKeys);
+          const facts = comparison.facts.get(member.id);
           return (
             <li
               key={member.id}
@@ -569,19 +608,24 @@ export function ProductGroupSection({
               <MemberThumbnail member={member} factSummary={summary} />
               <div className="min-w-0 flex-1 space-y-1">
                 <MemberName member={member} isCurrent={isCurrent} wrap />
-                {factKeys.length > 0 ? (
+                {facts?.size ? (
                   <div className="flex flex-wrap gap-1.5 text-xs text-foreground">
-                    {factKeys.map((key) => {
-                      const val = member.facts[key]?.value;
-                      if (!val) return null;
-                      return (
+                    {comparison.labels.map((label) => {
+                      const value = facts.get(label);
+                      return value ? (
                         <span
-                          key={key}
-                          className="rounded-chip bg-muted px-1.5 py-0.5 text-2xs font-medium"
+                          key={label}
+                          className="inline-flex items-center gap-1 rounded-chip bg-muted px-1.5 py-0.5 text-2xs font-medium"
                         >
-                          {PRODUCT_GROUP_FACT_LABELS[key]}: {val}
+                          {label}:{" "}
+                          <ComparisonFact
+                            label={label}
+                            value={value}
+                            brand={brandName}
+                            name={member.name}
+                          />
                         </span>
-                      );
+                      ) : null;
                     })}
                   </div>
                 ) : null}
@@ -589,23 +633,25 @@ export function ProductGroupSection({
                   <span>
                     On hand:{" "}
                     <span className="font-mono text-foreground">
-                      {member.onHandUnits !== null
-                        ? formatUnits(member.onHandUnits)
-                        : "—"}
+                      <ComparisonStock units={member.onHandUnits} />
                     </span>
                   </span>
+                  <span>
+                    Purchased:{" "}
+                    <ProductPurchasedCell purchased={member.purchased} />
+                  </span>
                   {member.lastPaid ? (
-                    <span>
-                      <span className="font-mono text-foreground">
-                        {formatCurrency(member.lastPaid.price, 2, {
-                          fixedCents: true,
-                        })}
-                      </span>{" "}
-                      ({formatCalendarDay(member.lastPaid.date, "dateShort")})
-                    </span>
+                    <LastPaidCell
+                      price={member.lastPaid.price}
+                      date={member.lastPaid.date}
+                      position={comparison.positions.lastPaid.get(member.id)}
+                    />
                   ) : null}
-                  {showUnitPrice && member.unitPrice ? (
-                    <span className="font-mono">{member.unitPrice.label}</span>
+                  {member.unitPrice ? (
+                    <UnitPriceCell
+                      label={member.unitPrice.label}
+                      position={comparison.positions.unitPrice.get(member.id)}
+                    />
                   ) : null}
                 </div>
               </div>
@@ -681,5 +727,6 @@ export const ProductGroupSlot: DetailSlotComponent<"product"> = ({
   <ProductGroupSection
     productId={product.id}
     brandId={fieldValueOf(product.fields.brandId)}
+    brandName={fieldValueOf(product.fields.brandName)}
   />
 );

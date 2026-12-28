@@ -31,6 +31,7 @@ import {
   runStalledSql,
   runNeedsAttentionSql,
 } from "~/domains/run/server/repo/run-rollup";
+import { SHOP_RATE_LIMIT_WAIT } from "~/domains/run/shop-rate-limit-wait";
 import {
   runRepositoryReadSchema,
   runSchemaBindings,
@@ -604,7 +605,10 @@ const runRead = {
               loaded.browser.get(row.id) ??
               loaded.research.get(row.id)?.sort().join(" • ") ??
               runOutcomeLine(row, phrase),
-            stateReason: runStateReason(row, phrase),
+            stateReason:
+              loaded.step.waits.get(row.id)?.cause === SHOP_RATE_LIMIT_WAIT
+                ? null
+                : runStateReason(row, phrase),
             progressMeter: runProgressMeter(
               row,
               phrase,

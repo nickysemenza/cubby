@@ -8,6 +8,7 @@ import {
   named,
   reportDetailSlot,
 } from "~/domains/plugin-helpers";
+import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import type { EntityActionHandles } from "~/entity/actions/entity-actions";
 import { useStagedMerge } from "~/entity/actions/merge-entity-actions";
@@ -57,6 +58,7 @@ function useMergeVendorsEntityAction(): EntityActionHandles {
 }
 
 export const plugin = defineEntityWebPlugin("vendor")({
+  purchasedRelationCell: ProductPurchasedCell,
   detailSlots: {
     "spending-classification": detailSlot<"vendor">(() =>
       named(

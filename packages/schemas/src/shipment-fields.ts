@@ -191,6 +191,60 @@ export function expectsPurchaseItems(purpose: ShipmentPurpose) {
   return purpose === shipmentPurpose.enum.incoming;
 }
 
+const salesRef = <
+  E extends "purchase" | "expense" | "ledgerParty" | "shipment",
+>(
+  entity: E,
+) => z.object({ id: shortcodeSchema(entity), name: z.string() });
+const salePurchase = salesRef("purchase");
+const saleExpense = salesRef("expense");
+const saleMember = salesRef("ledgerParty");
+const minorUnits = z.number().int();
+
+export const shipmentSaleSeller = z.union([
+  shortcodeSchema("ledgerParty"),
+  z.literal("unknown"),
+]);
+
+export const shipmentSalesInput = z.strictObject({
+  seller: shipmentSaleSeller.optional(),
+});
+
+export const shipmentSalesOutput = z.object({
+  members: z.array(saleMember),
+  sales: z.array(
+    z.object({
+      purchase: salePurchase,
+      seller: saleMember.nullable(),
+      date: z.iso.date().nullable(),
+      pickup: z.boolean(),
+      shipments: z.array(salesRef("shipment")),
+      items: z.array(
+        z.object({
+          expense: saleExpense,
+          quantity: z.number().positive().nullable(),
+        }),
+      ),
+      acquisitionLines: z.array(saleExpense),
+      soldForMinor: minorUnits,
+      feesMinor: minorUnits,
+      otherMinor: minorUnits,
+      netMinor: minorUnits,
+      paidMinor: minorUnits.nullable(),
+      gainMinor: minorUnits.nullable(),
+    }),
+  ),
+  summary: z.object({
+    count: z.number().int().nonnegative(),
+    knownCount: z.number().int().nonnegative(),
+    netMinor: minorUnits,
+    gainMinor: minorUnits.nullable(),
+  }),
+});
+
+export type ShipmentSalesInput = z.infer<typeof shipmentSalesInput>;
+export type ShipmentSalesOutput = z.infer<typeof shipmentSalesOutput>;
+
 const shipmentExtraTrackingNumber = z.object({
   carrierId: shortcodeSchema("vendor").nullable(),
   carrierName: z.string().nullable(),

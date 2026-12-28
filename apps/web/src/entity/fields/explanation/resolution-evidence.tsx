@@ -87,6 +87,15 @@ export type AllocationSummary = {
   replacesChain: boolean;
   follows: string;
   count: string;
+  method: string | null;
+};
+
+const categoryAllocationMethods: Partial<Record<string, string>> = {
+  positive:
+    "Cubby splits this charge in proportion to item prices above $0, then adds up the shares in each category. If every item costs $0, the split is even.",
+  refund:
+    "Each refunded item gets a share based on its part of the total item refunds. Cubby adds the shares by category.",
+  default: "Cubby uses the purchase’s default category if one is set.",
 };
 
 /**
@@ -121,15 +130,22 @@ export function allocationSummaryOf(
   const shown = shares.length || contributors;
   // Bounded evidence undercounts, so the server's own total is quoted then.
   const counted = !data.truncated && contributors > 0;
+  const method = shares.find(({ share }) =>
+    Object.hasOwn(categoryAllocationMethods, share.basis),
+  )?.share.basis;
   return {
     shares,
     replacesChain,
-    follows: counted
-      ? `Follows ${contributors} contributing ${contributors === 1 ? "item" : "items"}`
-      : chain.empty,
+    follows:
+      method === "default"
+        ? "No eligible items"
+        : counted
+          ? `Follows ${contributors} contributing ${contributors === 1 ? "item" : "items"}`
+          : chain.empty,
     count:
       (data.truncated && chain.footer) ||
       `${shown} ${shown === 1 ? "share" : "shares"}`,
+    method: method ? (categoryAllocationMethods[method] ?? null) : null,
   };
 }
 

@@ -118,6 +118,24 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           size: "1/2 in.",
           sizeSortValue: 0.5,
           lastPrice: 3.4,
+          lastPricePosition: "Low",
+          onHandUnits: 2,
+          unitPrice: { price: 3.4, unit: "each", label: "$3.40/ea" },
+          unitPricePosition: "Low",
+          purchased: {
+            knownUnitCount: 2,
+            orderCount: 1,
+            unknownQuantityCount: 0,
+            lines: [
+              {
+                expenseId: testShortcode("expense", "elbow-half"),
+                expenseName: "Elbow fitting purchase",
+                purchase: null,
+                date: "2026-04-01",
+                quantity: 2,
+              },
+            ],
+          },
           photoUrl: PHOTO.elbow,
           group: { id: "grp-elbow", title: "Copper 90-Degree Press Elbow" },
           specs: {
@@ -131,6 +149,7 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           size: "3/4 in.",
           sizeSortValue: 0.75,
           lastPrice: 6.15,
+          unitPrice: { price: 6.15, unit: "each", label: "$6.15/ea" },
           photoUrl: PHOTO.elbow,
           group: { id: "grp-elbow", title: "Copper 90-Degree Press Elbow" },
           specs: {
@@ -534,24 +553,31 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
         const row = FITTINGS_CATALOG.tables
           .flatMap((table) => table.rows)
           .find((candidate) => candidate.id === targetId);
-        return {
-          ok: true,
-          data: mock(productDetail, {
-            overrides: {
-              id: row?.id ?? PRD_ELBOW_HALF,
-              name: row?.name ?? "Copper Fitting",
-              attachments: [],
-              cookbooks: [],
-              externalIds: [],
-              linkedArtists: [],
-            },
-          }),
-        };
+        const record = mock(productDetail, {
+          seed: 41,
+          overrides: {
+            id: row?.id ?? PRD_ELBOW_HALF,
+            name: row?.name ?? "Copper Fitting",
+            attachments: [],
+            cookbooks: [],
+            externalIds: [],
+            linkedArtists: [],
+          },
+        });
+        return { ok: true, data: { ...record, actions: [] } };
       }
     }
     if (operation === "product.group") {
       const id = (input as { id?: CatalogRowOut["id"] })?.id ?? PRD_ELBOW_HALF;
-      return { ok: true, data: { productId: id, members: [] } };
+      return {
+        ok: true,
+        data: {
+          productId: id,
+          title: "Versions",
+          differingFacts: [],
+          members: [],
+        },
+      };
     }
     if (operation === "entityReport.get") {
       return { ok: true, data: { blocks: [] } };
@@ -680,6 +706,18 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
   expect(
     fittingsSection.querySelectorAll('[data-catalog-group-end="true"]'),
   ).toHaveLength(1);
+  const elbow = within(fittingsSection).getByRole("row", {
+    name: /1\/2 in\. Copper 90-Degree Press Elbow/u,
+  });
+  expect(within(elbow).getAllByText("Low", { exact: false })).toHaveLength(2);
+  // The costliest elbow is in another category, so this one has no badge.
+  const middleElbow = within(fittingsSection).getByRole("row", {
+    name: /3\/4 in\. Copper 90-Degree Press Elbow/u,
+  });
+  expect(within(middleElbow).queryByText("High", { exact: false })).toBeNull();
+  expect(
+    within(elbow).getByRole("button", { name: "2 units · 1 order" }),
+  ).toBeVisible();
   // Pure leaf category did not trigger catalogHome.
   expect(catalogHomeCalls).toBe(homeCallsBeforeLeaf);
   await captureShot("04-category-tables-desktop");

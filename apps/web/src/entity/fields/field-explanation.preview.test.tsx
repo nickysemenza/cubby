@@ -1007,7 +1007,7 @@ it("renders all allocation contributors expanded without a 6-row cap and keeps n
               trailing: `Synthetic project ${index + 1}`,
               lines: [
                 {
-                  text: `$${index + 10}.00; positive allocation basis`,
+                  text: `$${index + 10} share · $${(index + 10) * 10} item cost`,
                 },
               ],
             },
@@ -1106,7 +1106,7 @@ it("renders all allocation contributors expanded without a 6-row cap and keeps n
     ).toBeVisible(),
   );
   expect(
-    within(allocatedPanel).getByText("$17.00; positive allocation basis"),
+    within(allocatedPanel).getByText("$17 share · $170 item cost"),
   ).toBeVisible();
   unmount();
 
@@ -1322,7 +1322,9 @@ function buildMixedCategoryExplanation() {
           id: testShortcode("expense", `EXP-${index + 1}K7M`),
           title: contributorNames[index],
           trailing: rows.at(-1)?.trailing,
-          lines: [{ text: `$${index + 10}; positive allocation basis` }],
+          lines: [
+            { text: `$${index + 10} share · $${(index + 10) * 10} item cost` },
+          ],
         },
         ...rows,
       ],
@@ -1428,17 +1430,20 @@ for (const [width, theme] of [
           }),
         ).toBeVisible(),
       );
-      expect(shares[0]).toHaveTextContent("$10· Positive");
+      expect(shares[0]).toHaveTextContent("$10");
+      expect(shares[0]).not.toHaveTextContent("Positive");
       expect(shares[0]).not.toHaveTextContent("Incomplete");
-      expect(shares[2]).toHaveTextContent(
-        "UnclassifiedUnpriced· UnclassifiedIncomplete",
-      );
+      expect(shares[2]).toHaveTextContent("UnclassifiedUnpricedIncomplete");
       for (const share of shares)
         expect(share.getBoundingClientRect().height).toBeLessThan(30);
       expect(ui.queryByText("Evidence")).not.toBeInTheDocument();
       expect(ui.queryByText("Category share")).not.toBeInTheDocument();
       expect(ui.getAllByText("Mixed")).toHaveLength(1);
       expect(ui.getByText("Follows 2 contributing items")).toBeVisible();
+      expect(ui.getByText(/in proportion to item prices/)).toBeVisible();
+      expect(
+        ui.getByText(/if every item costs \$0, the split is even/i),
+      ).toBeVisible();
       expect(
         ui.queryByText("All sources in priority order"),
       ).not.toBeInTheDocument();
@@ -1461,7 +1466,7 @@ for (const [width, theme] of [
             .getBoundingClientRect().height,
         ).toBeLessThan(width < 768 ? 45 : 30);
         expect(ledger).toHaveTextContent(
-          `$${index + 10}; positive allocation basis`,
+          `$${index + 10} share · $${(index + 10) * 10} item cost`,
         );
         const rows = [
           ...ledger.querySelectorAll<HTMLElement>("li[data-ledger-row]"),

@@ -47,12 +47,12 @@ import {
 
 import {
   groupBySearchValue,
-  listGroupingFor,
   PIVOT_VIEW_ID,
   pivotAvailable,
 } from "./list-grouping";
 import { useEntityListCardDensity, useListSearch } from "./list-search";
 import { resolveListView } from "./resolve-list-view";
+import { useListGrouping } from "./use-list-grouping";
 
 const VIEW_ICONS = {
   table: TableIcon,
@@ -73,15 +73,13 @@ const groupLevelLabel = (level: number) =>
 function ListViewMenu({ entity }: { entity: BrowserRoutedEntity }) {
   const { search, navigate } = useListSearch();
   const { density, setDensity } = useEntityListCardDensity();
-  const { summary, listFields } = useEntityMetadata(entity);
-  const { grouping } = listFields;
+  const { summary } = useEntityMetadata(entity);
+  const { choices: grouping, dimensions } = useListGrouping(entity, search);
   const { views, view } = resolveListView(useQueryClient(), entity, search);
   const isMobile = useIsMobile();
   // Pivot is built in on desktop wherever two choices can group.
   const pivot = !isMobile && pivotAvailable(grouping);
 
-  const queryClient = useQueryClient();
-  const dimensions = listGroupingFor(queryClient, entity, search);
   const pivotReason =
     dimensions.length < 2
       ? "Group by two fields first: rows, then columns."
@@ -184,7 +182,7 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
   const { search, navigate } = useListSearch();
   const { density } = useEntityListCardDensity();
   const { view } = resolveListView(useQueryClient(), entity, search);
-  const choices = useEntityMetadata(entity).listFields.grouping;
+  const { choices, dimensions: grouping } = useListGrouping(entity, search);
   // A board's columns are its grouping; it declares its own choices.
   const board =
     density !== "contact-sheet" &&
@@ -195,9 +193,7 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
     density !== "contact-sheet" &&
     (view === "timeline" ||
       (typeof view === "object" && view.id === "calendar"));
-  const dimensions = timeline
-    ? []
-    : listGroupingFor(queryClient, entity, search);
+  const dimensions = timeline ? [] : grouping;
   const apply = (next: readonly ListGroupBy[]) =>
     navigate({ groupBy: groupBySearchValue(queryClient, entity, next) });
   const update = (index: number, next: ListGroupBy) =>

@@ -58,6 +58,10 @@ export interface RawCatalogRow {
   readonly sizeSortValue: number | null;
   readonly lastPrice: number | null;
   readonly lastPriceDate: string | null;
+  readonly lastPricePosition?: CatalogRowOut["lastPricePosition"];
+  readonly unitPrice?: CatalogRowOut["unitPrice"];
+  readonly unitPricePosition?: CatalogRowOut["unitPricePosition"];
+  readonly purchased?: CatalogRowOut["purchased"];
   readonly onHandUnits: number | null;
   readonly photoUrl: string | null;
   readonly specs: Readonly<Record<string, RawCatalogSpecCell>>;

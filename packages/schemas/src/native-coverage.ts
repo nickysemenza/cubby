@@ -305,7 +305,12 @@ export const nativeCoverage = {
     // Drawn from the field's declared `display.labelPath`: the server-composed figure (a rule
     // computed once, not per client) or the display name of the record a cell links to. The rich
     // web cell (tooltip, pill, link, workbench) stays web-only; the fact it carries does not.
-    ...generic(["tag-links", "purchase-links", "product-link"]),
+    ...generic([
+      "tag-links",
+      "purchase-links",
+      "product-link",
+      "shipment-member",
+    ]),
     ...generic(SHARED_LIST_RENDERERS),
     // The Image row IS the picture: native draws it as the row thumbnail.
   },

@@ -460,6 +460,10 @@ function ReportRecordLine({
   // the row; one quiet line stays inline evidence.
   const lineCount = row.lines?.length ?? 0;
   const blockText = lineCount > 1 || (lineCount === 1 && isLoud(row));
+  // The repeat folder emits this count and label together for per-event prose.
+  const eventCount = row.detail?.label.match(/^(\d+) events$/)?.[1];
+  const foldedEvents =
+    eventCount !== undefined && row.trailing === `×${eventCount}`;
   return (
     <RecordRow
       stacked={timeline}
@@ -561,8 +565,15 @@ function ReportRecordLine({
             ) : null}
             {row.detail ? (
               <RecordDetail summary={row.detail.label}>
-                <pre className="max-h-80 overflow-auto bg-muted/30 p-2 font-mono break-words whitespace-pre-wrap">
-                  {row.detail.text}
+                <pre
+                  className="max-h-80 overflow-auto bg-muted/30 p-2 font-mono wrap-anywhere whitespace-pre-wrap"
+                  title={foldedEvents ? row.detail.text : undefined}
+                >
+                  {foldedEvents ? (
+                    <ShortcodeProse>{row.detail.text}</ShortcodeProse>
+                  ) : (
+                    row.detail.text
+                  )}
                 </pre>
               </RecordDetail>
             ) : null}

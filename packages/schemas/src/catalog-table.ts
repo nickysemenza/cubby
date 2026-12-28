@@ -5,6 +5,8 @@ import {
   productShortcode,
   runShortcode,
 } from "./identifier-fields";
+import { productGroupUnitPrice } from "./product-group";
+import { productPurchased } from "./product-purchased";
 
 /** Column kinds the catalog reader uses for alignment and numeric sorting. */
 const catalogColumnKind = z.enum([
@@ -38,6 +40,8 @@ const namedProduct = z.object({ id: productShortcode, name: z.string() });
 
 export const productCatalogInputSchema = z.object({
   categoryId: productCategoryShortcode,
+  /** Request table columns in place of product rows. */
+  groupingScope: z.enum(["category", "subtree"]).optional(),
 });
 
 const catalogSpecCellOutSchema = z.object({
@@ -56,6 +60,8 @@ export type CatalogFilterColumnOut = z.infer<
   typeof catalogFilterColumnOutSchema
 >;
 
+const pricePosition = z.enum(["Low", "High"]);
+
 const catalogRowOutSchema = z.object({
   id: productShortcode,
   name: z.string(),
@@ -65,6 +71,10 @@ const catalogRowOutSchema = z.object({
   /** Last paid price in USD dollars, or null when unknown. */
   lastPrice: z.number().nullable(),
   lastPriceDate: z.iso.date().nullable(),
+  lastPricePosition: pricePosition.optional(),
+  unitPrice: productGroupUnitPrice.optional(),
+  unitPricePosition: pricePosition.optional(),
+  purchased: productPurchased.optional(),
   onHandUnits: z.number().nullable(),
   photoUrl: z.string().nullable(),
   specs: z.record(z.string(), catalogSpecCellOutSchema),
@@ -88,11 +98,19 @@ export type CatalogTableSectionOut = z.infer<
   typeof catalogTableSectionOutSchema
 >;
 
+export const catalogGroupingTableSchema = z.object({
+  title: z.string(),
+  categoryName: z.string(),
+  columns: z.array(catalogTableColumnSchema),
+});
+export type CatalogGroupingTable = z.infer<typeof catalogGroupingTableSchema>;
+
 export const productCatalogOutSchema = z.object({
   categoryId: productCategoryShortcode,
   categoryName: z.string(),
   productCount: count,
   tables: z.array(catalogTableSectionOutSchema),
+  groupingTables: z.array(catalogGroupingTableSchema).optional(),
 });
 export type ProductCatalogOut = z.infer<typeof productCatalogOutSchema>;
 

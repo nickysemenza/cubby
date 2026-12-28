@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/purchase";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -94,6 +95,118 @@ describe("EntityRelationTable", () => {
   });
   afterEach(() => {
     harness.dispose();
+  });
+
+  it("shows one vendor purchase batch beside product names", async () => {
+    const vendorId = testShortcode("vendor", "synthetic-seller");
+    const rows = [1, 2].map((seed) =>
+      mock(productListItem, {
+        seed,
+        overrides: {
+          name: `Synthetic vendor product ${seed}`,
+          id: testShortcode("product", `synthetic-sold-${seed}`),
+        },
+      }),
+    );
+    const list = entityList.list.withTransport(async ({ input }) => ({
+      selectedFields: input.fields,
+      items: rows.map((row) => ({ ...row, actions: [] })),
+      meta: {
+        hasNextPage: false,
+        pageIndex: 0,
+        pageSize: 50,
+        totalCount: rows.length,
+        sums: {},
+      },
+    }));
+    let reads = 0;
+    const connectedRecords = entityGraph.connectedRecords.withTransport(
+      async ({ input }) => {
+        expect(input.source).toEqual({
+          entityKind: "vendor",
+          entityId: vendorId,
+        });
+        expect(input.viewKey).toBe("relation:products");
+        expect(input.targetIds).toEqual(rows.map((row) => row.id));
+        reads++;
+        return {
+          targetEntity: "product",
+          totalCount: rows.length,
+          items: rows.map((row, index) => {
+            const target = {
+              entityKind: "product" as const,
+              entityId: row.id,
+              label: row.name,
+            };
+            const purchaseId = testShortcode(
+              "purchase",
+              `synthetic-order-${index}`,
+            );
+            const quantity = 4 + index;
+            return {
+              target,
+              paths: [
+                [
+                  {
+                    entityKind: "vendor",
+                    entityId: vendorId,
+                    label: "Synthetic seller",
+                  },
+                  target,
+                ],
+              ],
+              shortestHops: 1,
+              purchased: {
+                knownUnitCount: quantity,
+                orderCount: 1,
+                unknownQuantityCount: 0,
+                lines: [
+                  {
+                    expenseId: testShortcode(
+                      "expense",
+                      `synthetic-line-${index}`,
+                    ),
+                    expenseName: "Synthetic expense",
+                    purchase: { id: purchaseId, name: "Synthetic order" },
+                    quantity,
+                    date: null,
+                  },
+                ],
+              },
+            };
+          }),
+        };
+      },
+    );
+    const relation = (
+      <EntityRelationTable
+        plan={planFor("vendor", "purchased-products")}
+        recordId={vendorId}
+        title="Purchased products"
+        operations={{ list, connectedRecords }}
+      />
+    );
+    const initial = await act(async () =>
+      render(relation, { wrapper: harness.wrapper }),
+    );
+    await waitFor(() => {
+      const lists = harness.queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) => query.queryKey[1] === "entity.list");
+      expect(lists.some(({ state }) => state.status === "success")).toBe(true);
+    });
+    initial.unmount();
+    render(relation, { wrapper: harness.wrapper });
+    const first = (
+      await screen.findByRole("link", { name: "Synthetic vendor product 1" })
+    ).closest("tr");
+    await waitFor(() => expect(first).toHaveTextContent("4 units · 1 order"));
+    const headers = screen
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent);
+    expect(headers.indexOf("Purchased")).toBe(headers.indexOf("Product") + 1);
+    expect(reads).toBe(1);
   });
 
   // Late metadata must update cells without replacing target list rows, and

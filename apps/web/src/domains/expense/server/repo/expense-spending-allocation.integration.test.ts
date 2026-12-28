@@ -7,6 +7,7 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import {
   loadExpenseAnalysisPeriod,
   loadExpenseFacetCounts,
@@ -18,13 +19,19 @@ import {
 } from "~/domains/expense/server/repo/expense-derived-read";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
+import { readDisplayReferenceField } from "~/entity/entity-references";
+import { entityMetadata } from "~/entity/metadata";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { listOperations } from "~/server/entity-kernel/list-operations";
 import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
 
@@ -93,6 +100,91 @@ const productFixture = async (name: string) => {
 };
 
 describe("joint expense spending allocation", () => {
+  it("publishes category and project shares through the selected expense table read", async () => {
+    const { projects, categories, purchase } = await fixture();
+    const [firstCategory, secondCategory] = categories;
+    const [firstProject, secondProject] = projects;
+    await line("Synthetic first item", 60, "principal", {
+      purchaseId: purchase.id,
+      projectId: firstProject!.id,
+      spendingCategoryId: firstCategory!.id,
+    });
+    const tax = await line("Synthetic tax", 10, "tax", {
+      purchaseId: purchase.id,
+    });
+
+    const queryClient = await metadataQueryClient();
+    const columns = { spendingCategoryId: true, projectId: true };
+    const fields = declaredListReadProjection(queryClient, "expense", columns);
+    const model = entityMetadata(queryClient, "expense").fields;
+    const categoryField = model.fields.find(
+      (field) => field.key === "spendingCategoryId",
+    )!;
+    const projectField = model.fields.find(
+      (field) => field.key === "projectId",
+    )!;
+    const operations = await listOperations("expense");
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const readTax = async () => {
+      const { items } = await operations.listFields(
+        context,
+        {
+          filters: { ids: [tax.shortcode], purchaseId: purchase.shortcode },
+        },
+        fields,
+      );
+      expect(items).toHaveLength(1);
+      return items[0]!;
+    };
+
+    const single = await readTax();
+    expect(readDisplayReferenceField(single, categoryField)).toMatchObject({
+      items: [
+        { id: firstCategory!.shortcode, name: firstCategory!.name, amount: 10 },
+      ],
+      incomplete: false,
+    });
+    expect(readDisplayReferenceField(single, projectField)).toMatchObject({
+      items: [
+        { id: firstProject!.shortcode, name: firstProject!.name, amount: 10 },
+      ],
+      incomplete: false,
+    });
+
+    await line("Synthetic second item", 30, "principal", {
+      purchaseId: purchase.id,
+      projectId: secondProject!.id,
+      spendingCategoryId: secondCategory!.id,
+    });
+    await line("Synthetic uncategorized item", 10, "principal", {
+      purchaseId: purchase.id,
+    });
+    const mixed = await readTax();
+    expect(readDisplayReferenceField(mixed, categoryField)).toMatchObject({
+      items: expect.arrayContaining([
+        { id: firstCategory!.shortcode, name: firstCategory!.name, amount: 6 },
+        {
+          id: secondCategory!.shortcode,
+          name: secondCategory!.name,
+          amount: 3,
+        },
+      ]),
+      unclassifiedAllocations: [{ amount: 1 }],
+      incomplete: true,
+    });
+    expect(readDisplayReferenceField(mixed, projectField)).toMatchObject({
+      items: expect.arrayContaining([
+        { id: firstProject!.shortcode, name: firstProject!.name, amount: 7 },
+        { id: secondProject!.shortcode, name: secondProject!.name, amount: 3 },
+      ]),
+      incomplete: false,
+    });
+  });
+
   it("rounds once by stable principal IDs and groups a Project/category grid without fanout", async () => {
     const { projects, categories, purchase } = await fixture();
     const identities = await Promise.all([

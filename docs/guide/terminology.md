@@ -634,7 +634,13 @@ Entirely unattributed Expense beneficiaries (no rows or only null-party rows, in
 _Avoid_: belongs to, assigned to, buyer
 
 **Mine**:
-The orders, spending and shipments a member bought, plus those whose purchaser is unknown. It follows the purchaser, never the beneficiary: groceries bought for the household are the buyer's, and a gift is the giver's. An Email is mine by its inbox, a Shop order by its connected account, and a charge by its cardholder. Mine is where a view starts, not a permission: any member can switch to Everyone, and search and household totals always cover everyone. Inventory's My stuff follows Owner instead.
+The orders and spending a member bought, plus those whose purchaser is unknown. It follows the purchaser. Groceries bought for the household are the buyer's, and a gift is the giver's. An Email is mine by its inbox, a Shop order by its connected account, and a charge by its cardholder. Any member can switch to Everyone, and search and household totals always cover everyone. Inventory's My stuff follows Owner.
+
+**Shipment member**:
+The linked Purchase's effective member is the buyer for incoming packages and the seller for outgoing packages linked to a recorded sale. Returns, outgoing packages without a recorded sale, and packages whose member is unresolved have no Member. The Shipments list opens on Mine, which includes packages with your name or no known Member. Calendar and notifications continue to use the linked purchaser for package activity.
+
+**Sales ledger**:
+All-time recorded sales, including local pickups, grouped by Purchase. Sold for counts qualifying item proceeds. Fees and shipping use their booked signs, so buyer-paid shipping increases net proceeds, and a fee reversal cancels its charge. Other lines reconcile the balance to the booked vendor total. An order contributes to gain or loss when the cost of all units sold is known and the other booked lines can be attributed to the sale. The total shows how many sales contribute to gain or loss.
 _Avoid_: private, hidden, my purchases
 
 **Inherited**:

@@ -3,7 +3,12 @@ import {
   AGENT_AUTHORIZATION_WAIT,
 } from "@cubby/schemas/import-run-agent";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import { runStatus, type RunProgressEvent } from "@cubby/schemas/run-fields";
+import {
+  runPurpose,
+  runStatus,
+  shopSyncInput,
+  type RunProgressEvent,
+} from "@cubby/schemas/run-fields";
 import {
   runHealth,
   type RunHealth,
@@ -15,6 +20,10 @@ import { sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { isoText } from "~/domains/run/server/repo/run-timing";
+import {
+  SHOP_RATE_LIMIT_LABEL,
+  SHOP_RATE_LIMIT_WAIT,
+} from "~/domains/run/shop-rate-limit-wait";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
@@ -25,11 +34,25 @@ import {
 const RUN_ACTOR_CLAIM = "run_actor";
 const phaseWaitCause = runHealth.shape.phases.element.shape.waitCause;
 
-/**
- * What a Run is waiting on, read from its own steps (ADR 0036): a paused step,
- * or a waiting step's timer. Provider gates arrive separately from CronGateDO.
- */
-export const runWaitSql = (id: SQL) => sql`
+/** The retry recorded on a rate-limited backfill, before its queue backstop. */
+export const shopRateLimitWaitSql = (id: SQL) => sql`
+  SELECT ${isoText(sql`retry.at AT TIME ZONE 'UTC'`)} AS until
+  FROM "Run" r
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN r.progress->>'waitingUntil' ~ ${"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"}
+      AND pg_input_is_valid(r.progress->>'waitingUntil', 'timestamp with time zone')
+      THEN (r.progress->>'waitingUntil')::timestamptz END AS at
+  ) retry
+  WHERE r.id = ${id}
+    AND ${notDeleted("r")}
+    AND r.purpose = ${runPurpose.enum.shop_sync}
+    AND r.status = ${runStatus.enum.running}
+    AND r."endedAt" IS NULL
+    AND r.input->>'mode' = ${shopSyncInput.shape.mode.enum.backfill}
+    AND r."failureCode" = ${"rate_limited"}
+    AND retry.at > now()`;
+
+const runStepWaitSql = (id: SQL) => sql`
   SELECT CASE WHEN s."pausedUntil" IS NULL THEN ${"paused"}::text ELSE ${"timer"}::text END AS cause,
     ${isoText(sql`s."pausedUntil"`)} AS until, coalesce(s."pausedReason", s.label) AS detail
   FROM "RunStep" s
@@ -37,6 +60,16 @@ export const runWaitSql = (id: SQL) => sql`
     AND (s.state = ${runStepState.enum.paused}
       OR (s.state = ${runStepState.enum.waiting} AND s."pausedUntil" > now()))
   ORDER BY s."pausedUntil" NULLS LAST, s.position LIMIT 1`;
+
+/** The provider retry leads a generic step timer while the backfill is waiting. */
+export const runWaitSql = (id: SQL) => sql`
+  SELECT cause, until, detail FROM (
+    SELECT 0 AS priority, ${SHOP_RATE_LIMIT_WAIT}::text AS cause, shop.until,
+      ${SHOP_RATE_LIMIT_LABEL}::text AS detail
+    FROM (${shopRateLimitWaitSql(id)}) shop
+    UNION ALL
+    SELECT 1, step.* FROM (${runStepWaitSql(id)}) step
+  ) waits ORDER BY priority LIMIT 1`;
 
 /** What a Run stopped outside its steps waits for: AI funding, or the member's agent permission. */
 export function runPauseHold(run: {

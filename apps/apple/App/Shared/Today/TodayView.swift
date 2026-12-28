@@ -1168,12 +1168,27 @@ struct TodayContent: View {
     /// its entity's generic list with the view's filters, sort and list view applied.
     @ViewBuilder private var pinnedViewLinks: some View {
         ForEach(pinned) { item in
-            NavigationLink(value: Route.entityList(item.entity, savedView: item.savedView.id)) {
-                TodayLinkLabel(title: item.savedView.label, symbol: EntityCatalog[item.entity].icon)
+            VStack(alignment: .leading, spacing: 0) {
+                NavigationLink(value: Route.entityList(item.entity, savedView: item.savedView.id)) {
+                    TodayLinkLabel(title: item.savedView.label, symbol: EntityCatalog[item.entity].icon)
+                }
+                .todayRowStyle()
+                .accessibilityLabel("\(item.savedView.label), \(EntityCatalog[item.entity].plural)")
+                .accessibilityIdentifier("today.pinned.\(item.id)")
+
+                ForEach(item.savedView.pin?.links ?? [], id: \.self) { link in
+                    let descriptor = EntityCatalog[link.entity]
+                    if let view = descriptor.presentation.savedViews.first(where: { $0.id == link.view }) {
+                        NavigationLink(value: Route.entityList(link.entity, savedView: view.id)) {
+                            TodayLinkLabel(title: link.label, symbol: descriptor.icon)
+                        }
+                        .todayRowStyle()
+                        .accessibilityLabel(view.label)
+                        .accessibilityIdentifier("today.pinned.\(link.entity.rawValue)/\(view.id)")
+                        .padding(.leading, CubbyTokens.Space.lg)
+                    }
+                }
             }
-            .todayRowStyle()
-            .accessibilityLabel("\(item.savedView.label), \(EntityCatalog[item.entity].plural)")
-            .accessibilityIdentifier("today.pinned.\(item.id)")
         }
     }
 

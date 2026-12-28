@@ -144,6 +144,12 @@ export const knownNonpositiveQuantitySql = (productAlias = '"product"') =>
       AND COALESCE(sum(ko."unknownAcquisitionLines"), 0)::int = 0
     ${QUANTITY_PROJECTION_FROM})`;
 
+/** A complete quantity history whose recorded exits account for every acquisition. */
+export const fullyExitedQuantitySql = (productAlias: string) =>
+  `(${kitAncestorCteText(kitSeedForProductAlias(productAlias))}
+    SELECT ${PROJECTED_COMPARABLE_HISTORY} AND ${PROJECTED_EXPECTED} = 0
+    ${QUANTITY_PROJECTION_FROM})`;
+
 /** Projected unquantified acquisition and exit lines together. */
 export const unknownQuantityLinesSql = (productAlias = '"product"') =>
   `(${kitAncestorCteText(kitSeedForProductAlias(productAlias))}

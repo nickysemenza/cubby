@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   comparableUnitPrices,
+  readProductGroupFacts,
   sharedMeasures,
   sortProductGroupMembers,
   verifiedFacts,
@@ -151,6 +152,154 @@ describe("product group facts", () => {
     expect(prices.get("a")?.price).toBeCloseTo(4, 5);
     expect(prices.get("b")?.price).toBeCloseTo(2, 5);
     expect(prices.has("c")).toBe(false);
+  });
+
+  const recover = (name: string, facts = {}) =>
+    readProductGroupFacts({ ...plain, name, facts });
+
+  it("recovers separate count and dimensions from existing titles", () => {
+    expect(
+      recover("Quillmoor 10-Pack Cable, 3 ft", {
+        size: { value: "10-Pack", from: "name" },
+      }),
+    ).toEqual({
+      count: { value: "10-Pack", from: "name" },
+      size: { value: "3 ft", from: "name" },
+    });
+    expect(recover("Quillmoor 25 Pieces Drywall Anchors, 1/4 × 2 in")).toEqual({
+      count: { value: "25 Pieces", from: "name" },
+      size: { value: "1/4 × 2 in", from: "name" },
+    });
+    expect(
+      recover("Quillmoor Oat Bites, Flavor: Honey, 12 oz", {
+        flavor: { value: "Fig", from: "name" },
+      }),
+    ).toEqual({
+      amount: { value: "12 oz", from: "name" },
+      flavor: { value: "Honey", from: "name" },
+    });
+  });
+
+  it("projects a stored battery count once and prices it per piece", () => {
+    const batteries = [4, 12].map((count) => {
+      const size = `${count} count`;
+      const row = {
+        id: String(count),
+        name: `Synthetic AA Battery ${count} pack`,
+        size,
+        color: null,
+        price: 12,
+        facts: {
+          amount: { value: size, from: "size" as const },
+          size: { value: size, from: "size" as const },
+        },
+      };
+      return {
+        ...row,
+        facts: readProductGroupFacts(row, { Size: size, Amount: size }),
+      };
+    });
+    expect(batteries.map(({ facts }) => facts)).toEqual([
+      { count: { value: "4 count", from: "size" } },
+      { count: { value: "12 count", from: "size" } },
+    ]);
+    expect(comparableUnitPrices(batteries).get("4")).toMatchObject({
+      price: 3,
+      unit: "each",
+    });
+    expect(comparableUnitPrices(batteries).get("12")).toMatchObject({
+      price: 1,
+      unit: "each",
+    });
+    expect(
+      readProductGroupFacts(
+        { ...batteries[0]!, name: "Synthetic Cable 4 pack, 3 ft" },
+        { Size: "4 count" },
+      ).size?.value,
+    ).toBe("3 ft");
+  });
+
+  it("prices the piece count when the outer package count is one", () => {
+    const products = [
+      ["a", "Quillmoor Oat Bites, 20 count · Pack of 1"],
+      ["b", "Quillmoor Oat Bites, 30 count · Pack of 1"],
+    ].map(([id, name]) => ({
+      ...plain,
+      id: id!,
+      name: name!,
+      price: 12,
+      facts: recover(name!, { count: { from: "name", value: "Pack of 1" } }),
+    }));
+    expect(products.map(({ facts }) => facts.count?.value)).toEqual([
+      "20 count",
+      "30 count",
+    ]);
+    expect(comparableUnitPrices(products)).toEqual(
+      new Map([
+        ["a", { price: 0.6, unit: "each", label: "$0.60/ea" }],
+        ["b", { price: 0.4, unit: "each", label: "$0.40/ea" }],
+      ]),
+    );
+  });
+
+  it("projects empty tote capacities as size and prices filament by kilogram", () => {
+    const family = (...names: string[]) =>
+      names.map((name, i) => ({
+        ...plain,
+        name,
+        id: String(i),
+        price: 12,
+        facts: recover(name),
+      }));
+    const totes = family(
+      "Quillmoor Storage Tote 12 gal",
+      "Quillmoor Storage Tote 20 gal",
+    );
+    expect(totes[0]?.facts.size?.value).toBe("12 gal");
+    expect(totes[0]?.facts.amount).toBeUndefined();
+    expect(comparableUnitPrices(totes).size).toBe(0);
+    const filament = family(
+      "Quillmoor PLA Filament 1 kg, 1.75 mm",
+      "Quillmoor PLA Filament 500 g, 2.85 mm",
+    );
+    expect(filament[0]?.facts.size?.value).toBe("1.75 mm");
+    expect(comparableUnitPrices(filament).get("0")).toMatchObject({
+      price: 12,
+      unit: "kg",
+    });
+    expect(comparableUnitPrices(filament).get("1")).toMatchObject({
+      price: 24,
+      unit: "kg",
+    });
+  });
+
+  it("treats both Storage Box and Storage Boxes capacities as size", () => {
+    const rows = ["Storage Box 12 gal", "Storage Boxes 24 gal"].map((name) => ({
+      ...plain,
+      name,
+      id: name,
+      price: 12,
+      facts: recover(name),
+    }));
+    expect(rows.map(({ facts }) => facts.size?.value)).toEqual([
+      "12 gal",
+      "24 gal",
+    ]);
+    expect(comparableUnitPrices(rows).size).toBe(0);
+  });
+
+  it("keeps filament diameter when its generic Size spec repeats mass", () => {
+    const facts = readProductGroupFacts(
+      {
+        ...plain,
+        name: "Synthetic PLA Red 1.75 mm",
+        size: "1 kg",
+        facts: {},
+      },
+      { Size: "1 kg" },
+    );
+    expect(facts.size?.value).toBe("1.75 mm");
+    expect(facts.amount?.value).toBe("1 kg");
   });
 
   it("does not price a pack as one of its pieces", () => {

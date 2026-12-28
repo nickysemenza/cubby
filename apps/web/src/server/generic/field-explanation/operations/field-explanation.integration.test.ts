@@ -477,8 +477,11 @@ describe("derived field explanations against canonical records", () => {
       explanation.resolutionEvidence?.contributors
         ?.flatMap((block) => block.chain.rows[0]?.lines ?? [])
         .map((line) => line.text)
-        .join(" "),
-    ).toContain("positive");
+        .sort(),
+    ).toEqual([
+      "$2 share · $10 item cost · Incomplete",
+      "$6 share · $30 item cost · Incomplete",
+    ]);
     const projects = await explainField(context(), {
       entityKind: "expense",
       entityId: parseShortcodeFor("expense", adjustment.shortcode),

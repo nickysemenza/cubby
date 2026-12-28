@@ -5,6 +5,7 @@
  */
 import {
   catalogCellsSchema,
+  catalogGroupingTableSchema,
   catalogTableColumnSchema,
   type CatalogCells,
   type CatalogHomeCategory,
@@ -30,6 +31,7 @@ import { productGroupFacts } from "@cubby/schemas/product-group";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { comparisonPricePositions } from "~/domains/product/comparison-price-positions";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
@@ -42,25 +44,30 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
+import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
+import { catalogCellText, currentCatalogCellsSql } from "./catalog-table-cells";
 import {
   finalizeCatalogTableSection,
   type RawCatalogRow,
 } from "./catalog-table-finalize";
 import {
-  SIZE_COLUMN_KEY,
   productGroupSlot,
   type PlannedCatalogTable,
   type VerifiedCatalogPlacement,
 } from "./catalog-tables-plan";
 import {
+  comparableUnitPrices,
   parseSortableNumber,
+  readProductGroupFacts,
   sortableScalarValue,
   sortProductGroupMembers,
 } from "./product-group-facts";
+import { loadProductGroupFamilies } from "./product-group-read";
 import { groupDisplayTitle } from "./product-group-title";
 import { groupWrite, inputsHashSql } from "./product-groups";
+import { loadProductPurchased } from "./product-purchased";
 
 const productCategoryId = entityIdSchema("productCategory");
 const namesMaker = namesMakerSql("brand");
@@ -164,6 +171,70 @@ export async function loadCategoryTables(
     FROM "CatalogTable" WHERE "categoryId" = ${categoryId}::uuid
     ORDER BY position, id`);
   return z.array(storedTableSchema).parse(rows);
+}
+
+const groupingTableRows = z.array(
+  catalogGroupingTableSchema.extend({ id: z.uuid() }),
+);
+
+export async function loadCatalogGroupingTables(
+  db: RepositoryQueryInput,
+  selected: SQL,
+  includeDescendants: boolean,
+) {
+  const categories = includeDescendants
+    ? hierarchyDescendantsSql("productCategory", selected)
+    : selected;
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT t.id, t.title, c.name AS "categoryName", t.columns
+    FROM "CatalogTable" t
+    JOIN "ProductCategory" c ON c.id = t."categoryId"
+    WHERE c.id IN ${categories} AND ${notDeleted("c")}
+    ORDER BY c."sortOrder", c.name, c.id, t.position, t.id`);
+  return groupingTableRows.parse(rows);
+}
+
+async function readProductCatalogGrouping(
+  db: Database,
+  categoryId: ProductCategoryId,
+  includeDescendants: boolean,
+): Promise<ProductCatalogOut> {
+  const [category, groupingTables] = await Promise.all([
+    repositoryQueries(db).execute<Record<string, unknown>>(sql`
+      SELECT c.shortcode AS "categoryId", c.name AS "categoryName",
+        (SELECT count(*)::int FROM "Product" p
+          WHERE p."categoryId" = c.id AND ${notDeleted("p")}) AS "productCount"
+      FROM "ProductCategory" c
+      WHERE c.id = ${categoryId}::uuid AND ${notDeleted("c")}`),
+    loadCatalogGroupingTables(
+      db,
+      sql`(${categoryId}::uuid)`,
+      includeDescendants,
+    ),
+  ]);
+  const found = z
+    .object({
+      categoryId: productCategoryShortcode,
+      categoryName: z.string(),
+      productCount: z.number().int().nonnegative(),
+    })
+    .safeParse(category.rows[0]);
+  if (!found.success)
+    throw createAppError(
+      "PRODUCT_CATEGORY_NOT_FOUND",
+      "Product category not found",
+    );
+  return {
+    ...found.data,
+    tables: [],
+    groupingTables: groupingTables.map(({ title, categoryName, columns }) => ({
+      title,
+      categoryName,
+      columns,
+    })),
+  };
 }
 
 /** True once any catalog backfill Run has been applied and not undone. */
@@ -551,7 +622,14 @@ const slugId = (pos: number, title: string) =>
 export async function readProductCatalog(
   db: Database,
   categoryId: ProductCategoryId,
+  groupingScope?: "category" | "subtree",
 ): Promise<ProductCatalogOut> {
+  if (groupingScope)
+    return readProductCatalogGrouping(
+      db,
+      categoryId,
+      groupingScope === "subtree",
+    );
   const [catRes, tables, prodRes] = await Promise.all([
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
       SELECT id, shortcode, name FROM "ProductCategory"
@@ -561,8 +639,7 @@ export async function readProductCatalog(
       SELECT p.id, p.shortcode, p.name, brand.id AS "brandId", brand.name AS brand,
         p.size, p.color, entry."groupKey", coalesce(entry.facts, '{}'::jsonb) AS facts,
         entry."tableId",
-        CASE WHEN entry."cellsHash" = ${inputsHashSql}
-          THEN coalesce(entry.cells, '{}'::jsonb) ELSE '{}'::jsonb END AS cells
+        ${currentCatalogCellsSql} AS cells
       FROM "Product" p
       LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
       LEFT JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMaker}
@@ -582,7 +659,10 @@ export async function readProductCatalog(
       "Product category not found",
     );
 
-  const products = z.array(catalogProductSchema).parse(prodRes.rows);
+  const products = z
+    .array(catalogProductSchema)
+    .parse(prodRes.rows)
+    .map((row) => ({ ...row, facts: readProductGroupFacts(row) }));
   if (!products.length)
     return {
       categoryId: category.data.shortcode,
@@ -592,11 +672,48 @@ export async function readProductCatalog(
     };
 
   const ids = products.map((p) => p.id);
-  const [covers, quantities, lastPaid] = await Promise.all([
-    getProductCoverImageUrlsByProductIds(db, ids),
-    loadProductQuantitySummaries(db, ids),
-    loadLatestProductPaidPrices(db, ids),
-  ]);
+  const [covers, quantities, purchased, [families, lastPaid]] =
+    await Promise.all([
+      getProductCoverImageUrlsByProductIds(db, ids),
+      loadProductQuantitySummaries(db, ids),
+      loadProductPurchased(db, ids),
+      loadProductGroupFamilies(db, products).then(async (families) => {
+        const priceIds = new Set(ids);
+        for (const members of families.values())
+          for (const member of members) priceIds.add(member.id);
+        return [
+          families,
+          await loadLatestProductPaidPrices(db, [...priceIds]),
+        ] as const;
+      }),
+    ]);
+  const familyPrices = new Map(
+    [...families.values()].flatMap((members) => {
+      const unitPrices = comparableUnitPrices(
+        members.map((member) => ({
+          ...member,
+          price: lastPaid.get(member.shortcode)?.price ?? null,
+        })),
+      );
+      const prices = members.map(({ id, shortcode }) => ({
+        id,
+        lastPaid: lastPaid.get(shortcode),
+        unitPrice: unitPrices.get(id),
+      }));
+      const positions = comparisonPricePositions(prices);
+      return prices.map(
+        ({ id, unitPrice }) =>
+          [
+            id,
+            {
+              lastPricePosition: positions.lastPaid.get(id),
+              unitPrice,
+              unitPricePosition: positions.unitPrice.get(id),
+            },
+          ] as const,
+      );
+    }),
+  );
 
   const validTableIds = new Set(tables.map((t) => t.id));
   const byTable = new Map<string, CatalogProductRow[]>();
@@ -613,12 +730,8 @@ export async function readProductCatalog(
     cols: StoredCatalogTable["columns"],
     rows: CatalogProductRow[],
   ): CatalogTableSectionOut => {
-    const cellText = (r: CatalogProductRow, key: string) =>
-      r.cells[key]?.value?.trim() ||
-      (key === SIZE_COLUMN_KEY && r.size?.trim()) ||
-      null;
     const specColumns = cols
-      .filter((col) => rows.some((r) => cellText(r, col.key)))
+      .filter((col) => rows.some((r) => catalogCellText(r, col.key)))
       .map((col) => ({
         ...col,
         align: col.kind === "text" ? ("start" as const) : ("end" as const),
@@ -662,7 +775,7 @@ export async function readProductCatalog(
           { text: string | null; sortValue: number | null }
         > = {};
         for (const col of specColumns) {
-          const text = cellText(m, col.key);
+          const text = catalogCellText(m, col.key);
           specs[col.key] = {
             text,
             sortValue: text ? parseSortableNumber(text, col.kind) : null,
@@ -676,6 +789,8 @@ export async function readProductCatalog(
           sizeSortValue: sortableScalarValue(m),
           lastPrice: paidInfo?.price ?? null,
           lastPriceDate: paidInfo?.date ?? null,
+          ...familyPrices.get(m.id),
+          purchased: purchased.get(m.id),
           onHandUnits: quantities.get(m.id)?.onHandUnits ?? null,
           photoUrl: covers.get(m.id) ?? null,
           specs,

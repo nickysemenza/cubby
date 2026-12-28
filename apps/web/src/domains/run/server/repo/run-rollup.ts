@@ -16,6 +16,7 @@ import {
   PREPARED_IMPORT_WAIT,
   fundingWaitUntilSql,
 } from "~/domains/run/server/repo/run-execution";
+import { shopRateLimitWaitSql } from "~/domains/run/server/repo/run-health";
 import {
   memberStoppedRunPredicate,
   retiredRunPredicate,
@@ -24,6 +25,10 @@ import {
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
 } from "~/domains/run/server/repo/work-attention";
+import {
+  SHOP_RATE_LIMIT_LABEL,
+  SHOP_RATE_LIMIT_WAIT,
+} from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
 import {
   householdDateTime,
@@ -106,10 +111,16 @@ export function runStalledSql({
     QUIET_HOURS_END * 60,
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
+  const shopRetryPending = sql`CASE
+    WHEN ${outer(run.purpose)} = ${runPurpose.enum.shop_sync}
+      AND ${outer(run.failureCode)} = ${"rate_limited"}
+    THEN EXISTS (${shopRateLimitWaitSql(outer(run.id))})
+    ELSE false END`;
   const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
     AND (${automaticHadTime} OR NOT ${outer(run.routine)})
     AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
     AND NOT ${hasActiveNonStuckAsk}
+    AND NOT (${shopRetryPending})
     AND NOT (${outer(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff)}))`;
 
   return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND (${hasStuckAsk} OR ${staleRunning}))`;
@@ -144,6 +155,9 @@ export async function readRunRollups(
         funding: sql<
           string | null
         >`to_char((${fundingWaitUntilSql(sql`${run.id}`)}), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        shopRetryAt: sql<
+          string | null
+        >`(${shopRateLimitWaitSql(outer(run.id))})`,
         stalled: runStalledSql({ now }),
       })
       .from(run)
@@ -154,6 +168,24 @@ export async function readRunRollups(
         AND s.state IN (${runStepState.enum.running}, ${runStepState.enum.waiting})`),
   ]);
   return owners.map((owner) => {
+    if (owner.shopRetryAt) {
+      return {
+        runId: owner.code,
+        stalled: false,
+        waitingOn: {
+          reason: "rate_limit",
+          label: SHOP_RATE_LIMIT_LABEL,
+          etaAt: owner.shopRetryAt,
+          kind: null,
+          position: null,
+          total: null,
+          perMinute: null,
+          paceMinutes: 7 * 24 * 60,
+          errorClass: SHOP_RATE_LIMIT_WAIT,
+          jobs: null,
+        },
+      };
+    }
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
     if (owner.status === "running" && !owner.stalled) {
       counts.leased = 1;

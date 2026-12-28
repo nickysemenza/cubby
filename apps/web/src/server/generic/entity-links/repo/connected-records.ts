@@ -29,6 +29,7 @@ import {
   interactiveStatementTimeoutMs,
   withOperationReadBudget,
 } from "~/server/db/interactive-read-budget";
+import { loadConnectedRecordDomainHooks } from "~/server/entity-kernel/plugins";
 import { isStatementTimeout } from "~/server/errors/db-errors";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { resolvePublicEntityDisplayImagesWithAvatars } from "~/server/generic/entity-links/repo/entity-media";
@@ -402,7 +403,27 @@ export async function getConnectedRecords(
         )[0],
       )
     : connectedPage(plan.target, emptyPage);
-  return (await withCanonicalCovers(db, [page]))[0] ?? page;
+  const { targetIds } = input;
+  const [covered, purchased] = await Promise.all([
+    withCanonicalCovers(db, [page]),
+    input.source.entityKind === "vendor" &&
+    input.viewKey === "relation:products" &&
+    targetIds?.length
+      ? loadConnectedRecordDomainHooks().then(
+          ({ loadVendorProductPurchased }) =>
+            loadVendorProductPurchased(db, input.source.entityId, targetIds),
+        )
+      : undefined,
+  ]);
+  const result = covered[0] ?? page;
+  if (!purchased?.size) return result;
+  return {
+    ...result,
+    items: result.items.map((item) => {
+      const summary = purchased.get(item.target.entityId);
+      return summary ? { ...item, purchased: summary } : item;
+    }),
+  };
 }
 
 /** Every requested group shares one statement while retaining its own complete count and page. */

@@ -4,6 +4,10 @@ import { AGENT_AUTHORIZATION_WAIT } from "@cubby/schemas/import-run-agent";
 import type { RunHealth, RunWaitingOn } from "@cubby/schemas/run-health";
 import { useEffect, useState } from "react";
 
+import {
+  SHOP_RATE_LIMIT_LABEL,
+  SHOP_RATE_LIMIT_WAIT,
+} from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
 
 import { humanizeKey } from "./run-view-model";
@@ -28,6 +32,7 @@ const WAIT_CAUSE_LABEL: Record<string, string> = {
   quiet_hours: "Held for quiet hours",
   rate_limited: "Paused for rate limit",
   rate_limit: "Paused for rate limit",
+  [SHOP_RATE_LIMIT_WAIT]: SHOP_RATE_LIMIT_LABEL,
   funding: "Waiting for AI funding",
   authorization: AGENT_AUTHORIZATION_WAIT,
   gate_contention: "Waiting on money write gate",
@@ -43,6 +48,20 @@ const WAIT_CAUSE_LABEL: Record<string, string> = {
 
 export const waitCauseLabel = (cause: string) =>
   WAIT_CAUSE_LABEL[cause] ?? humanizeKey(cause);
+
+export const runHealthBadge = (health: RunHealth) => {
+  const badge = VERDICT_BADGE[health.verdict];
+  return health.verdict === "waiting" &&
+    health.waitingOn?.cause === SHOP_RATE_LIMIT_WAIT
+    ? { ...badge, label: SHOP_RATE_LIMIT_LABEL }
+    : badge;
+};
+
+export const canWakeRunNow = (health: RunHealth) =>
+  health.waitingOn?.cause !== SHOP_RATE_LIMIT_WAIT &&
+  (health.verdict === "held" ||
+    health.verdict === "waiting" ||
+    health.verdict === "stalled");
 
 /**
  * A span that waits rather than computes. Every recorded wait cause is a
@@ -97,6 +116,14 @@ function waitLine(wait: RunWaitingOn, nowMs: number): string {
 
 /** The muted reason after the verdict badge. */
 export function verdictReason(health: RunHealth, nowMs: number): string | null {
+  const wait = health.waitingOn;
+  if (
+    health.verdict === "waiting" &&
+    wait?.cause === SHOP_RATE_LIMIT_WAIT &&
+    wait.until
+  ) {
+    return `Retry at ${clockTime(wait.until)} (${formatCountdown(Date.parse(wait.until), nowMs)})`;
+  }
   if (health.waitingOn) return waitLine(health.waitingOn, nowMs);
   if (health.verdict === "stalled")
     return health.stallReason ?? "No progress and no scheduled wake";

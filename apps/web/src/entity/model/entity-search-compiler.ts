@@ -1,6 +1,7 @@
 import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
+import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
 import {
   urlEnumListParam,
   urlPlainDateParam,
@@ -28,11 +29,20 @@ const enumCatchField = <const Values extends readonly [string, ...string[]]>(
 
 const groupByField = <const Keys extends readonly [string, ...string[]]>(
   keys: Keys,
+  catalog = false,
 ) =>
   z
     .array(
       z.object({
-        key: z.enum(keys),
+        key: z.union([
+          z.enum(keys),
+          z.custom<`catalog:${string}`>(
+            (key) =>
+              catalog &&
+              typeof key === "string" &&
+              isInventoryCatalogSpecKey(key),
+          ),
+        ]),
         level: z.number().int().positive().optional(),
         bucket: z.enum(["day", "week", "month", "quarter", "year"]).optional(),
       }),
@@ -149,7 +159,10 @@ const isEnumOptions = (
   source: z.ZodType<string> | readonly [string, ...string[]],
 ): source is readonly [string, ...string[]] => Array.isArray(source);
 
-const compileSearchField = (spec: SearchFieldSpec): z.ZodType => {
+const compileSearchField = (
+  spec: SearchFieldSpec,
+  catalogGrouping: boolean,
+): z.ZodType => {
   if (spec === "s") return urlStringParam;
   if (spec === "d") return urlPlainDateParam;
   if (spec === "b") return createSearchField;
@@ -171,7 +184,7 @@ const compileSearchField = (spec: SearchFieldSpec): z.ZodType => {
     case "c":
       return enumCatchField(spec[1]);
     case "g":
-      return groupByField(spec[1]);
+      return groupByField(spec[1], catalogGrouping);
   }
 };
 
@@ -187,8 +200,20 @@ function createLazyEntitySearchEntry(
   const getSchema = () => {
     if (compiled !== undefined) return compiled;
     const shape: Record<string, z.ZodType> = {};
+    // Inventory is the catalog-category list with the stock/installed selector.
+    // The mounted list and repository validate the key against that category.
+    const category = fields.category;
+    const placement = fields.placement;
+    const catalogGrouping =
+      category?.[0] === "i" &&
+      category[1] === "productCategory" &&
+      typeof placement !== "string" &&
+      placement?.[0] === "e" &&
+      isEnumOptions(placement[1]) &&
+      placement[1].includes("stock") &&
+      placement[1].includes("installed");
     for (const [key, spec] of Object.entries(fields)) {
-      shape[key] = compileSearchField(spec);
+      shape[key] = compileSearchField(spec, catalogGrouping);
     }
     compiled = z.object({ ...shape, ...tableSearchFields });
     return compiled;

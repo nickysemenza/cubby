@@ -5,6 +5,7 @@ import {
   reassignShipmentEvidence,
   editShipmentObservation,
 } from "~/domains/shipment/server/repo/evidence";
+import { readShipmentSales } from "~/domains/shipment/server/repo/sales";
 import { readShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import {
   fetchShipmentTrackingLinks,
@@ -34,4 +35,5 @@ export const shipmentHandlers = implementOperationDomain(shipmentContract, {
     ),
   timeline: (context, input) =>
     readShipmentTimeline(context.db, input.shipmentId),
+  sales: (context, input) => readShipmentSales(context.db, input),
 });

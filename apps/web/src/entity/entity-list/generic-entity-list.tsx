@@ -93,12 +93,12 @@ import type { GroupDrillBack } from "./group-drill-down";
 import { GroupLabelsProvider } from "./group-value-label";
 import {
   groupBySearchValue,
-  listGroupingFor,
   PIVOT_VIEW_ID,
   pivotAvailable,
   pivotShare,
 } from "./list-grouping";
 import { listNested, nestSearchValue } from "./list-nesting";
+import { useListGrouping } from "./use-list-grouping";
 export { listGroupBy } from "./list-grouping";
 import { ListDisplaySections } from "./list-display-sections";
 import {
@@ -589,8 +589,11 @@ function ServerListBody({
     [entity, navigate, queryClient, context.search, readProjection, parts.tree],
   );
   // Absent rather than empty, so SSR and the client share one query key.
-  const grouping = listGroupingFor(queryClient, entity, context.search);
-  const groupBy = grouping.length > 0 ? [...grouping] : undefined;
+  const { choices: groupingChoices, dimensions } = useListGrouping(
+    entity,
+    context.search,
+  );
+  const groupBy = dimensions.length > 0 ? [...dimensions] : undefined;
   const onGroupByChange = useCallback(
     (key: string | null) =>
       navigate({
@@ -656,6 +659,7 @@ function ServerListBody({
     nestToggle,
     // Timeline is already arranged by date, so it reads the list flat.
     groupBy: view === "timeline" ? undefined : groupBy,
+    groupingChoices,
     onGroupByChange: view === "timeline" ? undefined : onGroupByChange,
     // Timeline reads ungrouped, so it never drills.
     onGroupByDrill,
@@ -666,7 +670,7 @@ function ServerListBody({
   const [chipsTarget, setChipsTarget] = useState<HTMLDivElement | null>(null);
   const groupAdd = useGroupAddRows({
     entity,
-    grouping: entityMetadata(queryClient, entity).listFields.grouping,
+    grouping: groupingChoices,
     groupBy: list.groupSummary?.groupBy,
   });
   const workbench = useMemo(() => {
@@ -912,25 +916,15 @@ function ServerListBody({
                   ...entityMetadata(queryClient, entity).summary.list
                     .evidenceMetrics,
                 ]}
-                labels={listGroupingFor(
-                  queryClient,
-                  entity,
-                  context.search,
-                ).map(
+                labels={dimensions.map(
                   (dimension) =>
-                    entityMetadata(
-                      queryClient,
-                      entity,
-                    ).listFields.grouping.find(
+                    groupingChoices.find(
                       (choice) => choice.key === dimension.key,
                     )?.label ?? dimension.key,
                 )}
-                icons={listGroupingFor(queryClient, entity, context.search).map(
+                icons={dimensions.map(
                   (dimension) =>
-                    entityMetadata(
-                      queryClient,
-                      entity,
-                    ).listFields.grouping.find(
+                    groupingChoices.find(
                       (choice) => choice.key === dimension.key,
                     )?.icon ?? "kind",
                 )}
@@ -1009,7 +1003,7 @@ function ServerListBody({
   );
   return (
     <GroupLabelsProvider
-      grouping={entityMetadata(queryClient, entity).listFields.grouping}
+      grouping={groupingChoices}
       groupBy={list.groupSummary?.groupBy}
       groups={list.groupSummary?.groups ?? []}
     >
