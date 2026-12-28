@@ -20,10 +20,12 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   MAILBOX_CLASSIFICATION_LABEL,
+  MAILBOX_CLASSIFICATION_STAGE_LABEL,
   mailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput, runWorkLabel } from "@cubby/schemas/run-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
@@ -300,9 +302,61 @@ const stageStep = {
   model: "Relevance model",
 } as const satisfies Record<(typeof automatedStages)[number], string>;
 
+const classificationLabel = (value: string | null | undefined) => {
+  if (!value) return "Unknown";
+  return (
+    MAILBOX_CLASSIFICATION_LABEL[
+      value as keyof typeof MAILBOX_CLASSIFICATION_LABEL
+    ] ?? sentenceCase(value)
+  );
+};
+
+const stageLabel = (value: string | null | undefined) => {
+  if (!value) return "Unknown";
+  return (
+    MAILBOX_CLASSIFICATION_STAGE_LABEL[
+      value as keyof typeof MAILBOX_CLASSIFICATION_STAGE_LABEL
+    ] ?? sentenceCase(value)
+  );
+};
+
+const EXECUTOR_LABEL: Record<string, string> = {
+  human: "you",
+  agent: "an agent",
+  system: "Cubby",
+};
+
+const RUN_STATUS_LABEL: Record<string, string> = {
+  queued: "Queued",
+  running: "Running",
+  paused: "Paused",
+  paused_auth: "Paused for sign-in",
+  paused_funding: "Paused for funding",
+  completed: "Completed",
+  completed_with_errors: "Completed with errors",
+  failed: "Failed",
+  dispatch_failed: "Dispatch failed",
+  cancelled: "Cancelled",
+  canceled: "Cancelled",
+  timed_out: "Timed out",
+};
+
+const runStatusLabel = (status: string) =>
+  RUN_STATUS_LABEL[status] ?? sentenceCase(status);
+
+const plainReason = (text: string | null | undefined) =>
+  text
+    ? text
+        .replace(/^#{1,6}\s+/gmu, "")
+        .replace(/\*\*([^*]+)\*\*/gu, "$1")
+        .replace(/__([^_]+)__/gu, "$1")
+        .replace(/`([^`]+)`/gu, "$1")
+        .trim()
+    : null;
+
 const conflictText = (conflict: Observation["conflict"]) =>
   conflict?.kind === "member_review"
-    ? `Disagrees with member: ${conflict.memberClassification}`
+    ? `Disagrees with member: ${classificationLabel(conflict.memberClassification)}`
     : conflict?.kind === "accepted_unrelated"
       ? "Unrelated despite an accepted Purchase"
       : "";
@@ -352,7 +406,7 @@ function stageRow(
     return pipelineRow(step, "Ran", {
       lines: [
         `${MAILBOX_CLASSIFICATION_LABEL[latest.classification]}${latest.model ? ` · ${latest.model}` : ""}`,
-        latest.reason,
+        plainReason(latest.reason),
       ],
       at: latest.createdAt,
       conflict: latest.conflict,
@@ -365,7 +419,7 @@ function stageRow(
         entity: "run",
         id: classifier.shortcode,
         lines: [
-          `${classifier.shortcode} · ${classifier.status}`,
+          `${classifier.shortcode} · ${runStatusLabel(classifier.status)}`,
           classifier.dispatchError,
         ],
         at: classifier.endedAt ?? classifier.startedAt,
@@ -586,8 +640,9 @@ function previewRow(
   if (preview) {
     const result =
       preview.preview.status === "selected"
-        ? `${preview.preview.candidate.extraction.status} candidate`
-        : preview.preview.reason;
+        ? `${sentenceCase(preview.preview.candidate.extraction.status)} candidate`
+        : (plainReason(preview.preview.reason) ??
+          sentenceCase(preview.preview.status));
     return pipelineRow("Extraction preview", "Ran", {
       lines: [`${result} · ${preview.preview.model ?? "No model call"}`],
       at: preview.createdAt,
@@ -642,16 +697,20 @@ function outcomeRow(
     lines: [
       [
         IMPORT_OUTCOME_LABEL[detail.outcome],
-        detail.category ? mailImportGapLabel(detail.category) : null,
-        detail.category,
-        detail.executor ? `settled by ${detail.executor}` : null,
+        detail.category
+          ? (mailImportGapLabel(detail.category) ??
+            sentenceCase(detail.category))
+          : null,
+        detail.executor
+          ? `settled by ${EXECUTOR_LABEL[detail.executor] ?? sentenceCase(detail.executor)}`
+          : null,
       ]
         .filter(Boolean)
         .join(" · "),
       detail.outcome === "imported" && !accepted
         ? "The recorded import has no current accepted Purchase source. Review the original before importing again."
         : null,
-      detail.reason,
+      plainReason(detail.reason),
       detail.waitingOn ? waitingOnLine(detail.waitingOn) : null,
     ],
   });
@@ -701,7 +760,7 @@ function importRow(
         entity: "run",
         id: importRun.shortcode,
         lines: [
-          `${importRun.shortcode} · ${importRun.status} · ${sources} Email(s) in Run`,
+          `${importRun.shortcode} · ${runStatusLabel(importRun.status)} · ${sources} Email(s) in Run`,
           ...usageLines,
           ...estimate,
         ],
@@ -1206,7 +1265,7 @@ export async function emailReviewReport(
           {
             kind: "note" as const,
             tone: "warning" as const,
-            text: `The latest ${latestAutomated.stage ?? "automated"} result is ${latestAutomated.classification}; Relevance stays ${email.classification} until you accept it. Resolve the Email unrelated to accept, or correct its relevance.`,
+            text: `The latest ${stageLabel(latestAutomated.stage).toLowerCase()} result is ${classificationLabel(latestAutomated.classification)}; Relevance stays ${classificationLabel(email.classification)} until you accept it. Resolve the Email unrelated to accept, or correct its relevance.`,
           },
         ]
       : []),
@@ -1222,10 +1281,10 @@ export async function emailReviewReport(
       rows: predictions.map((item) => ({
         id: item.id,
         cells: [
-          item.classification,
-          item.stage ?? "Unknown",
+          classificationLabel(item.classification),
+          stageLabel(item.stage),
           item.model ?? "Unknown",
-          item.reason ?? "Unknown",
+          plainReason(item.reason) ?? "Unknown",
           conflictText(item.conflict),
         ],
       })),
@@ -1238,12 +1297,14 @@ export async function emailReviewReport(
       rows: reviews.map(({ label, prediction }) => ({
         id: label.id,
         cells: [
-          label.correction.present
-            ? String(label.correction.value)
-            : prediction.classification,
-          prediction.classification,
+          classificationLabel(
+            label.correction.present
+              ? String(label.correction.value)
+              : prediction.classification,
+          ),
+          classificationLabel(prediction.classification),
           prediction.checksum === email.checksum ? "Current" : "Stale",
-          label.reason ?? "Unknown",
+          plainReason(label.reason) ?? "Unknown",
         ],
       })),
       empty: "No member review label is recorded for this Email.",
@@ -1255,12 +1316,12 @@ export async function emailReviewReport(
       rows: candidates.map((item) => ({
         id: item.id,
         cells: [
-          item.preview.status,
+          sentenceCase(item.preview.status),
           item.preview.model ?? "No model call",
           item.preview.checksum === email.checksum ? "Current" : "Stale",
           item.preview.status === "selected"
-            ? `${item.preview.candidate.extraction.status} candidate; review before import`
-            : item.preview.reason,
+            ? `${sentenceCase(item.preview.candidate.extraction.status)} candidate; review before import`
+            : (plainReason(item.preview.reason) ?? "Unknown"),
         ],
       })),
       empty: "No extraction preview has been recorded.",

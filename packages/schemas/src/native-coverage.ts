@@ -408,6 +408,10 @@ export const nativeCoverage = {
       { section: "suggestions", label: "Open assignment suggestions on web" },
       "Assignment suggestion rankings are inspected on web.",
     ),
+    "email.diagnostics": handoff(
+      { section: "diagnostics", label: "Preview classification on web" },
+      "Ad-hoc classifier and settlement notice previews run on web.",
+    ),
     ...implemented([
       "device.installs",
       "meal.nutrition",
@@ -444,7 +448,6 @@ export const nativeCoverage = {
       // The same report view draws these as `records` blocks (rows with a thumbnail, badges and a
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
-      "email.review",
       "product.labels",
       "product.cookbooks",
       "product.recipe-appearances",

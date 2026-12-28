@@ -1,3 +1,5 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+
 import { detailSlot, named } from "~/domains/plugin-helpers";
 import {
   EMAIL_PAIR_READ_FIELDS,
@@ -14,8 +16,9 @@ import { implemented } from "~/entity/presentation-coverage";
 
 export const plugin = defineEntityWebPlugin("email")({
   detailSlots: {
-    review: detailSlot<"email">(() =>
-      named(import("~/entity/entity-detail/email-review"), "EmailReview"),
+    diagnostics: detailSlot<"email">(
+      () => named(import("./email-diagnostics"), "EmailDiagnostics"),
+      (email) => fieldValueOf(email.fields.ownedByViewer) === true,
     ),
   },
   detailFieldRenderers: {
