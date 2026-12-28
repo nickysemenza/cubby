@@ -29,6 +29,7 @@ import { z } from "zod";
 
 import type { RunDetail, RunLogEntry } from "~/domains/run/run.contract";
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
+import type { RunTargetRow } from "~/domains/run/server/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { readRunCommands } from "~/domains/run/server/repo/run-commands";
 import {
@@ -93,6 +94,161 @@ const publicRunOperations = (runId: RunId) =>
 
 const iso = (value: Date | null) => value?.toISOString() ?? null;
 
+/** The person who controlled a Run, by public values only. */
+const controller = (event: {
+  name: string | null;
+  ledgerPartyId: string | null;
+  ledgerPartyName: string | null;
+}) => ({
+  name: event.name,
+  ledgerParty: event.ledgerPartyId
+    ? { id: event.ledgerPartyId, name: event.ledgerPartyName }
+    : null,
+});
+
+type RunProgressEvidence = Pick<
+  RunDetail,
+  "progress" | "latestProgress" | "controllingMembers" | "controlHistory"
+>;
+
+/** The bounded phase history the Run row keeps, and who controlled the Run. */
+export async function loadRunProgressEvidence(
+  db: Database,
+  runId: RunId,
+): Promise<RunProgressEvidence> {
+  const database = getDb(db);
+  const [[run], events] = await Promise.all([
+    database
+      .select({ progressHistory: runTable.progressHistory })
+      .from(runTable)
+      .where(eq(runTable.id, runId))
+      .limit(1),
+    database
+      .select({
+        action: runControlEvent.action,
+        userId: runControlEvent.controllerUserId,
+        name: runControlEvent.controllerName,
+        ledgerPartyId: runControlEvent.controllerLedgerPartyShortcode,
+        ledgerPartyName: runControlEvent.controllerLedgerPartyName,
+        createdAt: runControlEvent.createdAt,
+      })
+      .from(runControlEvent)
+      .where(eq(runControlEvent.runId, runId))
+      .orderBy(asc(runControlEvent.createdAt)),
+  ]);
+  const progress = (run?.progressHistory ?? []).map((event) => ({
+    eventId: event.eventId,
+    phase: event.phase,
+    currentItem: event.currentItem,
+    awaitingApproval: event.awaitingApproval,
+    detail: event.detail,
+    createdAt: event.createdAt,
+  }));
+  return {
+    progress,
+    latestProgress: progress.at(-1) ?? null,
+    controllingMembers: [
+      ...new Map(
+        events
+          .filter((event) => event.ledgerPartyId !== null)
+          .map((event) => [event.userId, controller(event)]),
+      ).values(),
+    ],
+    controlHistory: events.map((event) => ({
+      action: event.action,
+      ...controller(event),
+      createdAt: event.createdAt.toISOString(),
+    })),
+  };
+}
+
+/** The live purchases a Run's own audit entries touched. */
+export async function loadRunPurchases(
+  db: Database,
+  runId: RunId,
+): Promise<RunDetail["affectedPurchases"]> {
+  const purchases = await getDb(db)
+    .selectDistinct({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      orderId: purchase.orderId,
+    })
+    .from(auditLog)
+    .innerJoin(
+      purchase,
+      and(eq(purchase.id, auditLog.entityId), notDeleted(purchase)),
+    )
+    .where(and(eq(auditLog.runId, runId), eq(auditLog.entityKind, "purchase")));
+  const names = await lookupEntityLabels(
+    db,
+    purchases.map(({ id }) => parseEntityRef("purchase", id)),
+  );
+  return purchases.map(({ id, shortcode, orderId }) => ({
+    shortcode,
+    displayName: names.get(entityRefKey("purchase", id)) ?? shortcode,
+    orderId,
+  }));
+}
+
+const publicSourceKey = (
+  target: Pick<RunTargetRow, "sourceKind" | "sourceExternalKey">,
+  vendorRef: string | null,
+) => {
+  if (target.sourceKind === "mail_message") return null;
+  return target.sourceKind === "vendor_purchases"
+    ? vendorRef
+    : target.sourceExternalKey;
+};
+
+/** A Run's roster as its readers see it: names, sources and mail gaps. */
+export async function describeRunTargets(
+  db: Database,
+  run: { id: RunId; purpose: string; vendorRef: string | null },
+  targets: readonly RunTargetRow[],
+): Promise<RunDetail["targets"]> {
+  const [names, gapCategories] = await Promise.all([
+    lookupEntityLabels(
+      db,
+      targets.map((target) =>
+        parseEntityRef(target.entityKind, target.entityId),
+      ),
+    ),
+    run.purpose === "mail_import"
+      ? readMailRunGapCategories(getDb(db), run.id)
+      : new Map<string, never>(),
+  ]);
+  return targets.map((target) => {
+    const sourceKey = publicSourceKey(target, run.vendorRef);
+    return {
+      id: target.id,
+      targetType: target.entityKind,
+      // Image targets need their IMG- code too: photos often share a filename.
+      targetShortcode: target.entityCode,
+      targetName:
+        names.get(entityRefKey(target.entityKind, target.entityId)) ?? null,
+      sourceId: null,
+      sourceLabel: target.sourceKind
+        ? `${target.sourceKind}${sourceKey ? ` · ${sourceKey}` : ""}`
+        : null,
+      vendorAccountLabel: target.vendorAccountLabel,
+      state: target.state,
+      fingerprint:
+        target.sourceKind === "mail_message" ? null : target.targetFingerprint,
+      outcome: target.outcome,
+      warning: target.warning,
+      category:
+        target.entityKind === "email"
+          ? (gapCategories.get(target.entityId) ?? null)
+          : null,
+      diff: z
+        .json()
+        .nullable()
+        .parse(target.diff ?? null),
+      completedAt: iso(target.completedAt),
+    };
+  });
+}
+
 async function loadPreparedReviewRows(db: Database, runId: RunId) {
   const database = getDb(db);
   return database
@@ -122,26 +278,32 @@ async function loadPreparedReviewRows(db: Database, runId: RunId) {
     );
 }
 
-function projectPreparedOrders(
-  rows: Awaited<ReturnType<typeof loadPreparedReviewRows>>,
-  operations: Pick<
-    typeof runOperation.$inferSelect,
-    "kind" | "state" | "result"
-  >[],
-): RunDetail["preparedOrders"] {
-  const committedOrders = new Set<string>();
-  for (const operation of operations) {
-    if (
-      operation.kind !== "commit_purchase_import" ||
-      operation.state !== "completed"
-    )
-      continue;
-    const result = commitPurchaseImportOut.safeParse(operation.result);
-    if (result.success) {
-      for (const item of result.data.items)
-        committedOrders.add(item.stableOrderId);
-    }
-  }
+/** Prepared orders, each marked committed when a completed commit names it. */
+export async function loadRunPreparedOrders(
+  db: Database,
+  runId: RunId,
+): Promise<RunDetail["preparedOrders"]> {
+  const [rows, commits] = await Promise.all([
+    loadPreparedReviewRows(db, runId),
+    getDb(db)
+      .select({ result: runOperation.result })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.runId, runId),
+          eq(runOperation.kind, "commit_purchase_import"),
+          eq(runOperation.state, "completed"),
+        ),
+      ),
+  ]);
+  const committedOrders = new Set(
+    commits.flatMap(({ result }) => {
+      const commit = commitPurchaseImportOut.safeParse(result);
+      return commit.success
+        ? commit.data.items.map((item) => item.stableOrderId)
+        : [];
+    }),
+  );
   const reviewOrders = new Map<string, RunDetail["preparedOrders"][number]>();
   for (const row of rows) {
     let order = reviewOrders.get(row.orderId);
@@ -278,7 +440,6 @@ export async function loadRunDetail(
         >`CASE WHEN ${runTable.input}->>'kind'='browser_evidence' THEN NULL ELSE ${runTable.dispatchEventId} END`,
         retirementReason: runTable.retirementReason,
         purpose: runTable.purpose,
-        progressHistory: runTable.progressHistory,
         heartbeatAt: runTable.heartbeatAt,
         actorLedgerPartyShortcode: runTable.actorLedgerPartyShortcode,
         actorLedgerPartyName: runTable.actorLedgerPartyName,
@@ -321,13 +482,11 @@ export async function loadRunDetail(
     successor,
     operations,
     preparedOrders,
-    progress,
+    progressEvidence,
     affectedPurchases,
     reportedWork,
-    controlHistory,
     targets,
     agentModelUsage,
-    gapCategories,
     [lastStep],
     commands,
   ] = await Promise.all([
@@ -339,42 +498,14 @@ export async function loadRunDetail(
       .orderBy(desc(runTable.startedAt))
       .limit(1),
     database
-      .select({
-        ...PUBLIC_OPERATION_COLUMNS,
-        result: runOperation.result,
-      })
+      .select(PUBLIC_OPERATION_COLUMNS)
       .from(runOperation)
       .where(publicRunOperations(run.id))
       .orderBy(asc(runOperation.startedAt)),
-    loadPreparedReviewRows(db, run.id),
-    Promise.resolve(run.progressHistory ?? []),
-    database
-      .selectDistinct({
-        id: purchase.id,
-        shortcode: purchase.shortcode,
-        orderId: purchase.orderId,
-      })
-      .from(auditLog)
-      .innerJoin(
-        purchase,
-        and(eq(purchase.id, auditLog.entityId), notDeleted(purchase)),
-      )
-      .where(
-        and(eq(auditLog.runId, run.id), eq(auditLog.entityKind, "purchase")),
-      ),
+    loadRunPreparedOrders(db, run.id),
+    loadRunProgressEvidence(db, run.id),
+    loadRunPurchases(db, run.id),
     loadRunReportedWork(db, run.id),
-    database
-      .select({
-        action: runControlEvent.action,
-        userId: runControlEvent.controllerUserId,
-        name: runControlEvent.controllerName,
-        ledgerPartyId: runControlEvent.controllerLedgerPartyShortcode,
-        ledgerPartyName: runControlEvent.controllerLedgerPartyName,
-        createdAt: runControlEvent.createdAt,
-      })
-      .from(runControlEvent)
-      .where(eq(runControlEvent.runId, run.id))
-      .orderBy(asc(runControlEvent.createdAt)),
     runTargets(database, run),
     database
       .select({
@@ -388,9 +519,6 @@ export async function loadRunDetail(
       .from(aiUsage)
       .where(eq(aiUsage.runId, run.id))
       .groupBy(aiUsage.model),
-    run.purpose === "mail_import"
-      ? readMailRunGapCategories(database, run.id)
-      : Promise.resolve(new Map<string, never>()),
     database
       .select({
         at: sql<Date | null>`max(${runStep.updatedAt})`.mapWith(
@@ -401,34 +529,11 @@ export async function loadRunDetail(
       .where(eq(runStep.runId, run.id)),
     viewer ? readRunCommands(db, [run.id], viewer) : undefined,
   ]);
-  const targetNames = await lookupEntityLabels(db, [
-    ...targets.map((target) =>
-      parseEntityRef(target.entityKind, target.entityId),
-    ),
-    ...affectedPurchases.map(({ id }) => parseEntityRef("purchase", id)),
-  ]);
-  const publicSourceKey = (
-    target: Pick<(typeof targets)[number], "sourceKind" | "sourceExternalKey">,
-  ) => {
-    if (target.sourceKind === "mail_message") return null;
-    return target.sourceKind === "vendor_purchases"
-      ? header.vendorId
-      : target.sourceExternalKey;
-  };
-  const controller = (event: (typeof controlHistory)[number]) => ({
-    name: event.name,
-    ledgerParty: event.ledgerPartyId
-      ? { id: event.ledgerPartyId, name: event.ledgerPartyName }
-      : null,
-  });
-  const browserProgress = progress.map((event) => ({
-    eventId: event.eventId,
-    phase: event.phase,
-    currentItem: event.currentItem,
-    awaitingApproval: event.awaitingApproval,
-    detail: event.detail,
-    createdAt: event.createdAt,
-  }));
+  const describedTargets = await describeRunTargets(
+    db,
+    { id: run.id, purpose: run.purpose, vendorRef: header.vendorId },
+    targets,
+  );
   const readers = agentModelUsage.filter((row) => row.used);
   const byTier: Record<string, number> = {};
   const cost = { micros: 0, tokensIn: 0, tokensOut: 0, byTier };
@@ -459,14 +564,14 @@ export async function loadRunDetail(
     failureCode: header.failureCode,
     heartbeat: run.heartbeatAt,
     endedAt: header.endedAt,
-    progress,
+    progress: progressEvidence.progress,
     lastStepAt: lastStep?.at ?? null,
     lastTool: operations.at(-1),
     cost,
     lastWatchdogNudgeAt:
-      controlHistory
-        .findLast((e) => e.action === "watchdog_nudge")
-        ?.createdAt.toISOString() ?? null,
+      progressEvidence.controlHistory.findLast(
+        (event) => event.action === "watchdog_nudge",
+      )?.createdAt ?? null,
     externalGate,
   });
   const agentPurpose = agentImportRunPurpose.safeParse(header.purpose);
@@ -551,7 +656,7 @@ export async function loadRunDetail(
                 target.entityKind === "product" ? target.entityCode : null,
               vendorAccount: target.vendorAccountCode,
               sourceKind: target.sourceKind,
-              sourceExternalKey: publicSourceKey(target),
+              sourceExternalKey: publicSourceKey(target, header.vendorId),
               targetFingerprint:
                 target.sourceKind === "mail_message"
                   ? null
@@ -570,64 +675,20 @@ export async function loadRunDetail(
       (sum, row) => sum + Number(row.agentMs),
       0,
     ),
-    operations: operations.map(({ result: _result, ...operation }) => ({
+    operations: operations.map((operation) => ({
       ...operation,
       startedAt: operation.startedAt.toISOString(),
       completedAt: iso(operation.completedAt),
     })),
-    preparedOrders: projectPreparedOrders(preparedOrders, operations),
-    targets: targets.map((target) => ({
-      id: target.id,
-      targetType: target.entityKind,
-      // Image targets need their IMG- code too: photos often share a filename.
-      targetShortcode: target.entityCode,
-      targetName:
-        targetNames.get(entityRefKey(target.entityKind, target.entityId)) ??
-        null,
-      sourceId: null,
-      sourceLabel: target.sourceKind
-        ? `${target.sourceKind}${publicSourceKey(target) ? ` · ${publicSourceKey(target)}` : ""}`
-        : null,
-      vendorAccountLabel: target.vendorAccountLabel,
-      state: target.state,
-      fingerprint:
-        target.sourceKind === "mail_message" ? null : target.targetFingerprint,
-      outcome: target.outcome,
-      warning: target.warning,
-      category:
-        target.entityKind === "email"
-          ? (gapCategories.get(target.entityId) ?? null)
-          : null,
-      diff: z
-        .json()
-        .nullable()
-        .parse(target.diff ?? null),
-      completedAt: iso(target.completedAt),
-    })),
-    affectedPurchases: affectedPurchases.map(({ id, shortcode, orderId }) => ({
-      shortcode,
-      displayName: targetNames.get(entityRefKey("purchase", id)) ?? shortcode,
-      orderId,
-    })),
+    preparedOrders,
+    targets: describedTargets,
+    affectedPurchases,
     reportedWork,
-    controllingMembers: [
-      ...new Map(
-        controlHistory
-          .filter((event) => event.ledgerPartyId !== null)
-          .map((event) => [event.userId, controller(event)]),
-      ).values(),
-    ],
     ...(viewer && {
       controlledByViewer: run.controlledByViewer === true,
       availableCommands: commands?.get(run.id)?.availableCommands ?? [],
     }),
-    controlHistory: controlHistory.map((event) => ({
-      action: event.action,
-      ...controller(event),
-      createdAt: event.createdAt.toISOString(),
-    })),
-    progress: browserProgress,
-    latestProgress: browserProgress.at(-1) ?? null,
+    ...progressEvidence,
   };
 }
 

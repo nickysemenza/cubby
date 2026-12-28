@@ -8,7 +8,10 @@ import { proposedImportFix } from "@cubby/schemas/purchase-import";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
-import { importReportBlocks } from "~/domains/run/server/repo/report-run";
+import {
+  importPreparedOrdersBlocks,
+  runFindingBlocks,
+} from "~/domains/run/server/repo/report-run";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 const RUN_ID = shortcode("RUN-4K7M");
@@ -91,9 +94,7 @@ describe("import report blocks", () => {
       expiresAt: null,
     } satisfies RunDetail["reportedWork"][number];
     const firstRow = (findings: RunDetail["reportedWork"]) =>
-      recordsOf(
-        importReportBlocks("run.open-work", run({ reportedWork: findings })),
-      ).rows[0];
+      recordsOf(runFindingBlocks(findings)).rows[0];
     const purchaseId = parseEntityId(
       "purchase",
       "0e6c4a7a-3e61-4d53-b8d7-8a2f3b6a1c11",
@@ -245,8 +246,7 @@ describe("prepared orders", () => {
     });
 
   it("asks for an explicit decision on every Product line and preselects none", () => {
-    const blocks = importReportBlocks(
-      "run.import-prepared-orders",
+    const blocks = importPreparedOrdersBlocks(
       reviewing([
         order("o1", [
           // One exact match is a suggestion only: identity is never chosen for the person.
@@ -299,8 +299,7 @@ describe("prepared orders", () => {
   });
 
   it("warns when several candidates match exactly", () => {
-    const [block] = importReportBlocks(
-      "run.import-prepared-orders",
+    const [block] = importPreparedOrdersBlocks(
       reviewing([
         order("o1", [
           line("l1", {
@@ -320,8 +319,7 @@ describe("prepared orders", () => {
   });
 
   it("builds the approve command from the batch it belongs to, with a confirmation", () => {
-    const blocks = importReportBlocks(
-      "run.import-prepared-orders",
+    const blocks = importPreparedOrdersBlocks(
       reviewing([
         order("o1", [
           line("l1"),
@@ -388,8 +386,7 @@ describe("prepared orders", () => {
   ])(
     "offers no choices for %s and says why",
     (_name, orderChange, runChange, reason) => {
-      const blocks = importReportBlocks(
-        "run.import-prepared-orders",
+      const blocks = importPreparedOrdersBlocks(
         reviewing([order("o1", [line("l1")], orderChange)], runChange),
       );
       const block = recordsOf(blocks);
