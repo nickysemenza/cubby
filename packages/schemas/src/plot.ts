@@ -5,6 +5,8 @@ import { ENTITY_ANALYTICS_MEASURES } from "./generated/entity-analytics-measures
 import {
   ledgerPartyShortcode,
   outingShortcode,
+  productCategoryShortcode,
+  productShortcode,
   projectShortcode,
   shortcodeSchema,
   spendingCategoryShortcode,
@@ -171,6 +173,8 @@ export const plotMetricIdSchema = z.enum([
   "expense.spending_credits",
   "expense.spending_cumulative",
   "expense.spending_count",
+  "expense.purchased_weight",
+  "expense.purchased_weight_unknown_count",
   // Coaching (backed by live coaching replay)
   "coaching.trend_weight",
   "coaching.scale_weight",
@@ -209,7 +213,13 @@ export const plotMetricIdSchema = z.enum([
 ]);
 export type PlotMetricId = z.infer<typeof plotMetricIdSchema>;
 
-const plotSeriesFiltersSchema = z
+const plotCatalogSpecSchema = z.strictObject({
+  categoryId: productCategoryShortcode,
+  tableTitle: z.string().min(1),
+  columnKey: z.string().trim().min(1).max(40),
+});
+
+const plotSparklineFiltersSchema = z
   .object({
     /** When set with `groupBy: "spendingCategory"`, drills into direct children + direct parent spend. */
     spendingCategoryParent: spendingCategoryShortcode.optional(),
@@ -242,11 +252,25 @@ const plotSeriesFiltersSchema = z
   })
   .optional();
 
+const plotSeriesFiltersSchema = plotSparklineFiltersSchema
+  .unwrap()
+  .extend({
+    catalogSpec: plotCatalogSpecSchema
+      .extend({ value: z.string().trim().min(1).nullable() })
+      .optional(),
+    productId: productShortcode.optional(),
+    productCategoryId: productCategoryShortcode.optional(),
+  })
+  .strict()
+  .optional();
+
 export const plotSeriesRequestSchema = z.object({
   seriesKey: z.string().min(1).max(64).optional(),
   metric: plotMetricIdSchema,
   groupBy: plotGroupBySchema.nullish(),
   dimensions: z.array(plotGroupBySchema).min(1).max(3).optional(),
+  /** Required with the catalogSpec breakdown. Identifies the source column. */
+  catalogSpec: plotCatalogSpecSchema.optional(),
   topN: z.number().int().min(1).max(20).optional(),
   filters: plotSeriesFiltersSchema,
 });
@@ -342,6 +366,31 @@ export const plotQueryInputSchema = z
         });
       keys.add(key);
       const dimensions = request.dimensions;
+      const catalogGrouped =
+        request.groupBy === "catalogSpec" ||
+        dimensions?.includes("catalogSpec");
+      if (Boolean(catalogGrouped) !== Boolean(request.catalogSpec)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["series", index, "catalogSpec"],
+          message:
+            "Catalog spec breakdown requires a category, table title and column key.",
+        });
+      }
+      if (
+        request.catalogSpec &&
+        request.filters?.catalogSpec &&
+        (request.catalogSpec.categoryId !==
+          request.filters.catalogSpec.categoryId ||
+          request.catalogSpec.tableTitle !==
+            request.filters.catalogSpec.tableTitle)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["series", index, "filters", "catalogSpec", "tableTitle"],
+          message: "Use the same catalog table for the breakdown and filter.",
+        });
+      }
       if (!dimensions) return;
       if (request.groupBy || new Set(dimensions).size !== dimensions.length) {
         ctx.addIssue({
@@ -436,7 +485,7 @@ export const plotSparklinesInputSchema = z
     dateFrom: plotDateSchema,
     dateTo: plotDateSchema,
     granularity: plotGranularitySchema.default("month"),
-    filters: plotSeriesFiltersSchema,
+    filters: plotSparklineFiltersSchema,
   })
   .superRefine((input, ctx) => {
     validatePlotDateRange(input, ctx);
@@ -514,6 +563,11 @@ export type PlotDrillTarget = z.infer<typeof plotDrillTargetSchema>;
 
 const plotSeriesMetaSchema = z
   .object({
+    /** Purchased lines whose weight could not be established, including zero when all weights are known. */
+    unknownCount: z.number().int().nonnegative().optional(),
+    unknownCounts: z.array(z.number().int().nonnegative()).optional(),
+    compareUnknownCount: z.number().int().nonnegative().optional(),
+    compareUnknownCounts: z.array(z.number().int().nonnegative()).optional(),
     grossCents: z.number().int().optional(),
     creditsCents: z.number().int().optional(),
     unpricedCount: z.number().int().nonnegative().optional(),
@@ -616,6 +670,7 @@ export type PlotPreset = z.infer<typeof plotPresetSchema>;
 export const plotCatalogInputSchema = z
   .object({
     member: ledgerPartyShortcode.optional(),
+    includeCatalogSpecs: z.boolean().optional(),
   })
   .optional();
 
@@ -623,8 +678,21 @@ export const plotCatalogOutputSchema = z.object({
   metrics: z.array(plotMetricDescriptorSchema),
   presets: z.array(plotPresetSchema),
   healthAuthorized: z.boolean(),
+  catalogSpecTables: z
+    .array(
+      z.object({
+        categoryId: productCategoryShortcode,
+        title: z.string(),
+        categoryName: z.string(),
+        columns: z.array(z.object({ key: z.string(), label: z.string() })),
+      }),
+    )
+    .optional(),
 });
 export type PlotCatalogOutput = z.infer<typeof plotCatalogOutputSchema>;
+export type PlotCatalogSpecTable = NonNullable<
+  PlotCatalogOutput["catalogSpecTables"]
+>[number];
 
 const FINANCE_FILTERS: PlotFilterKey[] = [
   "spendingCategoryParent",
@@ -713,6 +781,19 @@ const EXPENSE_METRIC: PlotMetricFamily = {
   requiresHealthAccess: false,
   supportsCompare: true,
 };
+const PURCHASED_WEIGHT_METRIC: PlotMetricFamily = {
+  ...EXPENSE_METRIC,
+  missingPolicy: "gap",
+  countNoun: ["purchased line", "purchased lines"],
+  supportedGroupBys: ["catalogSpec"],
+  supportedFilters: ["productId", "productCategoryId", "catalogSpec"],
+};
+const PURCHASED_WEIGHT_CAPABILITIES = {
+  grain: "Purchased expense line",
+  eligibility:
+    "Positive principal expenses linked to a purchase or product. Future expenses are excluded.",
+  drill: { supported: false, kind: "none", supportsPivot: false },
+} as const;
 const MEMBER_DAY_METRIC: Omit<PlotMetricFamily, "source" | "domain"> = {
   missingPolicy: "gap",
   defaultAggregation: "avg",
@@ -806,6 +887,28 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       shortLabel: "Expenses",
       description: "Distinct expenses recorded in each bucket.",
       unit: "count",
+      defaultAggregation: "count",
+    },
+  ]),
+  ...metrics(PURCHASED_WEIGHT_METRIC, [
+    {
+      ...PURCHASED_WEIGHT_CAPABILITIES,
+      id: "expense.purchased_weight",
+      label: "Purchased weight",
+      shortLabel: "Purchased weight",
+      description:
+        "Known pounds on paid purchase lines. Lines with unknown weight are counted separately.",
+      unit: "pounds",
+    },
+    {
+      ...PURCHASED_WEIGHT_CAPABILITIES,
+      id: "expense.purchased_weight_unknown_count",
+      label: "Purchased lines with unknown weight",
+      shortLabel: "Unknown weights",
+      description:
+        "Paid purchase lines without enough evidence to determine their weight.",
+      unit: "count",
+      missingPolicy: "zero",
       defaultAggregation: "count",
     },
   ]),

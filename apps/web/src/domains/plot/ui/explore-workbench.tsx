@@ -174,7 +174,9 @@ interface ExploreWorkbenchProps {
   renderCanvas?: (props: PlotCanvasProps) => ReactNode;
 }
 export function ExploreWorkbench(props: ExploreWorkbenchProps) {
-  const catalog = useQuery(plot.catalog.queryOptions(undefined));
+  const catalog = useQuery(
+    plot.catalog.queryOptions({ includeCatalogSpecs: true }),
+  );
   if (catalog.error && !catalog.data)
     return <QueryErrorSheet label="Chart catalog" error={catalog.error} />;
   if (!catalog.data) return <Skeleton className="h-64 w-full" />;
@@ -1609,6 +1611,7 @@ function ResolvedWorkbench({
             presets={presets}
             metricById={metricById}
             domainStarters={domainStarters}
+            catalogSpecTables={catalog.catalogSpecTables}
             onDisplayChange={(seriesDisplay) =>
               updatePanelAt(activePanelIndex, (p) => ({ ...p, seriesDisplay }))
             }
@@ -1630,6 +1633,11 @@ function ResolvedWorkbench({
                 activePanel.series.map((s, i) =>
                   i === seriesIdx ? withSeriesDimensions(s, nextDims) : s,
                 ),
+              )
+            }
+            onUpdateCatalogSpec={(seriesIdx, next) =>
+              updateActiveSeries(
+                activePanel.series.map((s, i) => (i === seriesIdx ? next : s)),
               )
             }
             onApplyStarter={applyStarterToActive}
@@ -1928,6 +1936,7 @@ function BreakdownPicker({
   const [open, setOpen] = useState(false);
   const supported = desc?.supportedGroupBys ?? [];
   const current = getSeriesDimensions(request);
+  if (supported.includes("catalogSpec")) return null;
 
   if (supported.length === 0) {
     return (

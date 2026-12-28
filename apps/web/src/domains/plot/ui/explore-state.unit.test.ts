@@ -68,6 +68,40 @@ function syntheticSeriesOut(
 }
 
 describe("explore-state: dimensions (up to 3)", () => {
+  it("preserves catalog table scope and missing-value filters in Explore links", () => {
+    const table = {
+      categoryId: testShortcode("productCategory", "sample"),
+      tableTitle: "Synthetic table",
+    };
+    const request = {
+      metric: "expense.purchased_weight",
+      groupBy: "catalogSpec",
+      catalogSpec: { ...table, columnKey: "size" },
+      filters: {
+        catalogSpec: { ...table, columnKey: "material", value: null },
+      },
+    };
+    const state = parseExploreSearch(
+      exploreSearchSchema.parse({ series: JSON.stringify([request]) }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    const { queryString } = buildExploreLink(state, PLOT_PRESETS);
+    const parsed = parseExploreQueryString(
+      queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    const pane = parsed.panels[0]!;
+    expect(pane.series[0]).toMatchObject(request);
+    expect(
+      withSeriesDimensions(pane.series[0]!, []).catalogSpec,
+    ).toBeUndefined();
+    expect(withSeriesDimensions(pane.series[0]!, []).filters).toEqual(
+      request.filters,
+    );
+  });
+
   it("uses groupBy for 1 dimension and exclusive dimensions for 2..3", () => {
     const base = { metric: "expense.spending_net" as const };
     const one = withSeriesDimensions(base, ["spendingCategory"]);

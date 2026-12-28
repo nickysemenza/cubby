@@ -106,6 +106,50 @@ const sampleTable: CatalogTableSectionOut = {
   ],
 };
 
+it("sorts and filters specs by the server's canonical option", () => {
+  const rows = [
+    makeRow("ground-bison", {
+      name: "Ground bison",
+      specs: {
+        meat_type: {
+          text: "Ground Bison",
+          filterOption: "Bison",
+          sortValue: null,
+        },
+      },
+    }),
+    makeRow("chicken", {
+      name: "Chicken",
+      specs: {
+        meat_type: {
+          text: "Chicken",
+          filterOption: "Chicken",
+          sortValue: null,
+        },
+      },
+    }),
+    makeRow("bison", {
+      name: "Bison",
+      specs: {
+        meat_type: { text: "Bison", filterOption: "Bison", sortValue: null },
+      },
+    }),
+  ];
+  const table = { ...sampleTable, rows, filterColumns: [] };
+  const sort = { key: specSortKey("meat_type"), direction: "asc" } as const;
+  expect(rowIds(filterAndSortCatalogTable(table, {}, sort).entries)).toEqual([
+    rows[0]!.id,
+    rows[2]!.id,
+    rows[1]!.id,
+  ]);
+  expect(
+    rowIds(
+      filterAndSortCatalogTable(table, { meat_type: new Set(["Bison"]) }, sort)
+        .entries,
+    ),
+  ).toEqual([rows[0]!.id, rows[2]!.id]);
+});
+
 describe("catalog-table-model", () => {
   it("filters merged filterOption variants under their canonical server option", () => {
     const sizedTable: CatalogTableSectionOut = {

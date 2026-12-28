@@ -336,7 +336,15 @@ function PlotEvidencePanel({
   const bucketSampleCount = series.meta?.sampleCounts?.[bucketIndex];
   const bucketEligibleCount = series.meta?.eligibleCounts?.[bucketIndex];
   const bucketQuality = series.meta?.quality?.[bucketIndex];
-  const sampleCount = bucketSampleCount ?? (bucket ? null : series.count);
+  const sampleCount =
+    bucketSampleCount ??
+    (bucket ? null : (series.meta?.sampleCount ?? series.count));
+  const unknownCount = bucket
+    ? series.meta?.unknownCounts?.[bucketIndex]
+    : series.meta?.unknownCount;
+  const compareUnknownCount = bucket
+    ? series.meta?.compareUnknownCounts?.[bucketIndex]
+    : series.meta?.compareUnknownCount;
 
   return (
     <SidePanel
@@ -384,11 +392,24 @@ function PlotEvidencePanel({
               {humanize(bucketQuality)}
             </Fact>
           ) : null}
+          {unknownCount !== undefined ? (
+            <Fact
+              label="Unknown weights"
+              className="font-mono text-xs tabular-nums"
+            >
+              {formatCount(unknownCount)}
+              {compareUnknownCount !== undefined
+                ? ` (${formatCount(compareUnknownCount)} in comparison)`
+                : ""}
+            </Fact>
+          ) : null}
         </dl>
         {series.role === "unresolved" ? (
           <p className="text-xs text-muted-foreground">
-            These records are missing the field this chart groups by. Inspect
-            the rows below to resolve them.
+            These records are missing the field this chart groups by.
+            {plan.kind !== "unavailable"
+              ? " Inspect the rows below to resolve them."
+              : ""}
           </p>
         ) : null}
       </div>

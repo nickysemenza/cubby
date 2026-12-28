@@ -76,23 +76,29 @@ package actor PlotCatalogCache {
 
 extension CubbyClient {
     /// Reads `plot.catalog` through the client's shared 15-minute TTL cache with in-flight
-    /// coalescing. Pass `forceRefresh: true` only on an explicit user refresh.
+    /// coalescing. Catalog spec requests bypass the cache. Pass `forceRefresh: true` only on
+    /// an explicit user refresh.
     public func cachedPlotCatalog(
         _ input: PlotCatalogInput = .init(), forceRefresh: Bool = false
     ) async throws -> PlotCatalogOutput {
-        try await plotCatalogCache.load(for: input.member, forceRefresh: forceRefresh) {
+        if input.includeCatalogSpecs == true {
+            return try await plotCatalog(input)
+        }
+        return try await plotCatalogCache.load(for: input.member, forceRefresh: forceRefresh) {
             try await self.plotCatalog(input)
         }
     }
 
     /// True when the shared `plot.catalog` cache holds an unexpired answer for `input`.
     public func hasFreshPlotCatalog(_ input: PlotCatalogInput = .init()) async -> Bool {
-        await plotCatalogCache.hasFresh(for: input.member)
+        guard input.includeCatalogSpecs != true else { return false }
+        return await plotCatalogCache.hasFresh(for: input.member)
     }
 
     /// Seeds the shared `plot.catalog` cache from a batched read so follow-up `plot.query` callers
     /// avoid a redundant round trip.
     public func seedPlotCatalog(_ output: PlotCatalogOutput, for input: PlotCatalogInput = .init()) async {
+        guard input.includeCatalogSpecs != true else { return }
         await plotCatalogCache.seed(output, for: input.member)
     }
 

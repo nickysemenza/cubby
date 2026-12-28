@@ -73,6 +73,7 @@ import {
 } from "../money-reconcile";
 import type { TimeSpine } from "../spine";
 import type { PlotSourceContext, PlotSourceResult } from "../types";
+import { runPurchasedWeightPlotSource } from "./purchased-weight";
 
 export type ExpensePlotFilterInput = Omit<
   Pick<
@@ -1939,6 +1940,12 @@ function resolveRequestedDimensions(
 export async function runExpensePlotSource(
   ctx: PlotSourceContext,
 ): Promise<PlotSourceResult> {
+  if (
+    ctx.request.metric === "expense.purchased_weight" ||
+    ctx.request.metric === "expense.purchased_weight_unknown_count"
+  ) {
+    return runPurchasedWeightPlotSource(ctx);
+  }
   const db = ctx.operationContext.db;
   const dimensions = resolveRequestedDimensions(ctx);
   const metric = ctx.request.metric as ExpensePlotMetricId;

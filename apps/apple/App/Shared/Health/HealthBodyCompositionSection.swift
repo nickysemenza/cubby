@@ -135,7 +135,7 @@ final class HealthBodyCompositionModel {
         selection.release()
         do {
             let catalog = try await client.cachedPlotCatalog(
-                HealthScope(member: member), forceRefresh: forceRefreshCatalog)
+                PlotCatalogInput(member: member), forceRefresh: forceRefreshCatalog)
             try Task.checkCancellation()
             guard current == generation else { return }
             guard

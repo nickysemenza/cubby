@@ -1,10 +1,12 @@
 import type {
+  PlotCatalogSpecTable,
   PlotGranularity,
   PlotGroupBy,
   PlotMetricDescriptor,
   PlotMetricId,
   PlotPreset,
   PlotQueryOutput,
+  PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useState } from "react";
@@ -26,6 +28,7 @@ import {
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { CatalogSpecControls } from "./catalog-spec-controls";
 import {
   EXPLORE_GRANULARITY_LABELS,
   EXPLORE_GROUP_BY_LABELS,
@@ -52,6 +55,7 @@ export interface ExploreWatchlistProps {
   presets: readonly PlotPreset[];
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
   domainStarters: readonly ExploreStarterItem[];
+  catalogSpecTables?: readonly PlotCatalogSpecTable[];
   onDisplayChange?: (display: SeriesDisplay) => void;
   onSelectPanel: (panelId: string) => void;
   onSwapPanelWithMain: (panelIndex: number) => void;
@@ -59,6 +63,10 @@ export interface ExploreWatchlistProps {
   onUpdateSeriesDimensions: (
     seriesIndex: number,
     nextDimensions: PlotGroupBy[],
+  ) => void;
+  onUpdateCatalogSpec?: (
+    seriesIndex: number,
+    request: PlotSeriesRequest,
   ) => void;
   onApplyStarter: (preset: PlotPreset) => void;
   onOpenAllStarters: () => void;
@@ -80,11 +88,13 @@ export function ExploreWatchlist({
   presets,
   metricById,
   domainStarters,
+  catalogSpecTables,
   onDisplayChange,
   onSelectPanel,
   onSwapPanelWithMain,
   onRemoveSeries,
   onUpdateSeriesDimensions,
+  onUpdateCatalogSpec,
   onApplyStarter,
   onOpenAllStarters,
 }: ExploreWatchlistProps) {
@@ -145,7 +155,10 @@ export function ExploreWatchlist({
               tokens.palette[idx % tokens.palette.length] ??
               tokens.foreground;
             const dims = getSeriesDimensions(req);
-            const supportedGroups = desc?.supportedGroupBys ?? [];
+            const supportedGroups =
+              desc?.supportedGroupBys.filter(
+                (dimension) => dimension !== "catalogSpec",
+              ) ?? [];
             const availableGroups = supportedGroups.filter(
               (g) => !dims.includes(g),
             );
@@ -239,6 +252,17 @@ export function ExploreWatchlist({
                     }
                   />
                 )}
+                {desc?.supportedGroupBys.includes("catalogSpec") &&
+                catalogSpecTables &&
+                onUpdateCatalogSpec ? (
+                  <div className="mt-2">
+                    <CatalogSpecControls
+                      request={req}
+                      tables={catalogSpecTables}
+                      onChange={(next) => onUpdateCatalogSpec(idx, next)}
+                    />
+                  </div>
+                ) : null}
                 {/* Ordered breakdown dimensions (up to 3) */}
                 {supportedGroups.length > 0 ? (
                   <div className="mt-2 flex flex-wrap items-center gap-1">

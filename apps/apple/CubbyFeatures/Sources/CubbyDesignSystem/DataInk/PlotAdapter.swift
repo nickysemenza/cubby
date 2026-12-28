@@ -72,12 +72,15 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
 
     /// Percentiles require a pooled provider value. Bucket percentiles cannot be averaged.
     package nonisolated var figure: Double? {
+        // The provider leaves the total absent when none of the purchased lines have known weight.
+        if metric == .expensePurchasedWeight { return total }
         if aggregation == .p50 || aggregation == .p90 { return total }
         return total ?? (sums ? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points))
     }
 
     /// The comparison period's figure on the same rule, when there is one.
     package nonisolated var compareFigure: Double? {
+        if metric == .expensePurchasedWeight { return compareTotal }
         if aggregation == .p50 || aggregation == .p90 { return compareTotal }
         guard let comparePoints else { return nil }
         return compareTotal
@@ -156,7 +159,8 @@ nonisolated package struct PlotFrame: Hashable, Sendable {
             figure = parts[0].figure
             compare = parts[0].compareFigure
         } else if sumsParts {
-            figure = summed.compactMap(\.figure).reduce(0, +)
+            let figures = summed.compactMap(\.figure)
+            figure = figures.isEmpty ? nil : figures.reduce(0, +)
             if summed.allSatisfy({ $0.compareFigure != nil }) {
                 compare = summed.compactMap(\.compareFigure).reduce(0, +)
             }

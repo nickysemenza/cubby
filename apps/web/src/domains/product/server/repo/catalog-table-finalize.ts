@@ -4,6 +4,11 @@ import type {
   CatalogTableSectionOut,
 } from "@cubby/schemas/catalog-table";
 
+import {
+  catalogValue,
+  hasCanonicalCatalogValues,
+} from "~/domains/product/catalog-value";
+
 const MIN_FILTER_TABLE_ROWS = 8;
 const MIN_FILTER_VALUES = 2;
 const MAX_FILTER_VALUES = 12;
@@ -29,20 +34,29 @@ function normalizeForSizeMatch(value: string | null | undefined): string {
 }
 
 function normalizeCatalogSpecCell(
-  cell:
-    | { readonly text: string | null; readonly sortValue: number | null }
-    | undefined,
-): { readonly text: string | null; readonly sortValue: number | null } {
-  if (cell == null) return { text: null, sortValue: null };
-  const trimmed = cell.text?.trim() ?? "";
+  key: string,
+  cell: RawCatalogSpecCell | undefined,
+): {
+  readonly text: string | null;
+  readonly canonical: string | null;
+  readonly sortValue: number | null;
+} {
+  const trimmed = cell?.text?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return { text: null, canonical: null, sortValue: null };
+  }
+  if (hasCanonicalCatalogValues(key)) {
+    return {
+      text: trimmed,
+      canonical: catalogValue(key, trimmed),
+      sortValue: null,
+    };
+  }
   const sortValue =
-    typeof cell.sortValue === "number" && Number.isFinite(cell.sortValue)
+    typeof cell?.sortValue === "number" && Number.isFinite(cell.sortValue)
       ? cell.sortValue
       : (LETTER_SIZE_ORDER.get(trimmed.toLowerCase()) ?? null);
-  return {
-    text: trimmed.length > 0 ? trimmed : null,
-    sortValue: trimmed.length > 0 ? sortValue : null,
-  };
+  return { text: trimmed, canonical: null, sortValue };
 }
 
 interface RawCatalogSpecCell {
@@ -96,9 +110,7 @@ export function finalizeCatalogTableSection(input: {
 
       for (const row of input.rows) {
         const sizeText = normalizeForSizeMatch(row.size);
-        const specText = normalizeForSizeMatch(
-          normalizeCatalogSpecCell(row.specs[column.key]).text,
-        );
+        const specText = normalizeForSizeMatch(row.specs[column.key]?.text);
         if (specText.length > 0) {
           filledSpecCount += 1;
           if (sizeText.length === 0 || specText !== sizeText) {
@@ -133,16 +145,18 @@ export function finalizeCatalogTableSection(input: {
         { sortValue: number | null; texts: Map<string, number> }
       >();
       for (const row of input.rows) {
-        const { text, sortValue } = normalizeCatalogSpecCell(
+        const { text, canonical, sortValue } = normalizeCatalogSpecCell(
+          column.key,
           row.specs[column.key],
         );
-        if (text == null) continue;
+        const label = canonical ?? text;
+        if (label == null) continue;
         const key =
           sortValue === null
-            ? normalizeForSizeMatch(text)
+            ? normalizeForSizeMatch(label)
             : `= ${Math.round(sortValue * 10_000)}`;
         const entry = values.get(key) ?? { sortValue, texts: new Map() };
-        entry.texts.set(text, (entry.texts.get(text) ?? 0) + 1);
+        entry.texts.set(label, (entry.texts.get(label) ?? 0) + 1);
         values.set(key, entry);
       }
       if (values.size < MIN_FILTER_VALUES || values.size > MAX_FILTER_VALUES) {
@@ -177,10 +191,15 @@ export function finalizeCatalogTableSection(input: {
   const rows: CatalogRowOut[] = input.rows.map((row) => {
     const specs: CatalogRowOut["specs"] = {};
     for (const col of resolvedColumns) {
-      const { text, sortValue } = normalizeCatalogSpecCell(row.specs[col.key]);
+      const { text, canonical, sortValue } = normalizeCatalogSpecCell(
+        col.key,
+        row.specs[col.key],
+      );
+      const label = canonical ?? text;
+      // Clients also use canonical labels to sort tables without filter chips.
       const filterOption =
-        text !== null
-          ? (optionOfByColumn.get(col.key)?.get(text) ?? null)
+        label !== null
+          ? (optionOfByColumn.get(col.key)?.get(label) ?? canonical)
           : null;
       specs[col.key] = { text, sortValue, filterOption };
     }

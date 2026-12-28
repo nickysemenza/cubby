@@ -148,6 +148,7 @@ const entityDimensionKeys = [
 ] as const;
 
 export const plotGroupBySchema = z.enum([
+  "catalogSpec",
   "spendingCategory",
   "vendor",
   "project",
@@ -167,6 +168,9 @@ export const plotGroupBySchema = z.enum([
 export type PlotGroupBy = z.infer<typeof plotGroupBySchema>;
 
 export const plotFilterKeySchema = z.enum([
+  "catalogSpec",
+  "productId",
+  "productCategoryId",
   "spendingCategoryParent",
   "spendingCategory",
   "vendor",

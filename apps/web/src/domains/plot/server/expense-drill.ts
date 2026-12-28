@@ -1,9 +1,9 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type {
+  ExpensePlotMetricId,
   PlotDrillFilter,
   PlotDrillTarget,
-  PlotMetricId,
 } from "@cubby/schemas/plot";
 import { expenseCostSign } from "@cubby/schemas/project";
 
@@ -20,7 +20,7 @@ import {
 } from "./money-reconcile";
 import type { PlotSourceContext } from "./types";
 
-export type ExpensePlotMetricId = Extract<PlotMetricId, `expense.${string}`>;
+export type { ExpensePlotMetricId };
 
 export type ExpensePlotDimension =
   | "spendingCategory"
