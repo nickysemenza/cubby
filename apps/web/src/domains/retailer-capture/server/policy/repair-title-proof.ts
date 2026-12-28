@@ -1,4 +1,5 @@
 import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
+import { lineProductName } from "~/domains/purchase-import/server/policy/receipt-product";
 
 const TITLE_STOP_WORDS = new Set([
   "an",
@@ -105,15 +106,14 @@ export function tokenSetCorroboratesTitle(
 const PACKAGING_OR_UNIT =
   /^(?:pack(?:age|et)?|piece|bundle|box|carton|case|bag|pouch|bottle|can|jar|tube|roll|pair|set|dozen|(?:milli|centi|kilo|mega|giga|tera)?(?:liter|litre|meter|metre|gram|byte|watt)|ounce|fluid|pound|gallon|quart|pint|inch|feet|foot|yard|small|medium|large)$/u;
 
+const singular = (word: string) =>
+  word.replace(/(?<=x|[cs]h|ss)es$|(?<!s)s$/u, "");
+
 /** The words of a title that say what it is: no size, unit, packaging or
  * number. */
 const titleWords = (title: string) =>
   extractTitleEvidenceTokens(title.normalize("NFD").replace(/\p{M}/gu, ""))
-    .map((token) =>
-      token
-        .replace(/^[\p{N}.,/]+/u, "")
-        .replace(/(?<=x|[cs]h|ss)es$|(?<!s)s$/u, ""),
-    )
+    .map((token) => singular(token.replace(/^[\p{N}.,/]+/u, "")))
     .filter(
       (word) =>
         /\p{L}{2}/u.test(word) &&
@@ -121,6 +121,16 @@ const titleWords = (title: string) =>
         !TITLE_UNIT_TOKENS.has(word) &&
         !PACKAGING_OR_UNIT.test(word),
     );
+
+/** Whether a name ends in dots, as one that was cut short does. A weight may
+ * follow them. */
+export const isCut = (name: string) =>
+  /(?:\.{2}|\u2026)$/u.test(lineProductName(name));
+
+/** Whether a name is whole and says what the thing is, in more than one such
+ * word, unlike "Shirt" or "Online order". */
+export const isFullName = (name: string) =>
+  !isCut(name) && new Set(titleWords(name)).size > 1;
 
 /** Whether two names have at least one such word in common. */
 export function sharesTitleWord(title: string, name: string): boolean {
@@ -195,6 +205,20 @@ export function titleHasProduct(title: string, name: string): boolean {
     (!missing.length || said.every((word) => words.includes(word))) &&
     amounts(name).every((amount) => printed.includes(amount))
   );
+}
+
+/** Whether two names are the same words, numbers and sizes in any order, apart
+ * from a printed weight or "1 each". */
+export function sameWords(title: string, name: string): boolean {
+  const [these, those] = [title, name].map((text) => {
+    const tokens = extractTitleEvidenceTokens(
+      lineProductName(text)
+        .normalize("NFD")
+        .replace(/\p{M}|\b1 each\b/giu, ""),
+    ).filter((token) => !TITLE_STOP_WORDS.has(token));
+    return [...new Set(tokens.map(singular))].sort().join(" ");
+  });
+  return Boolean(these) && these === those;
 }
 
 // A base name can occur verbatim inside an accessory or bundle name.

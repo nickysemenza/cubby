@@ -558,6 +558,16 @@ item's title. The proof is one listing at the Purchase's store that the page
 links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
+If the page links no listing at the store for an item, the names decide and nobody is asked. One
+Product is linked when its name is the same words, numbers and sizes as the title, in any order.
+Otherwise Cubby
+makes a new Product when the page prints the title by itself and it says what the thing is, in at
+least two words besides sizes and numbers. A cut, general or longer line, a free item, a service or a gift card
+is `held`: the item stays without a Product until a page says more. A printed weight, as in
+"(0.92 lb)", is no part of a new Product's name. Cubby still asks when the Run names a Product with
+another name, or several, or when the page speaks against the choice. A Product linked this way
+gains no listing.
+
 Some mails cut an item's name short and end it in dots. The page's title then
 stands for it, if that is the one thing the page prints that starts with the
 name, and no other item could be it. A new Product gets the full title. The item

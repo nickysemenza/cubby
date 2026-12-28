@@ -219,37 +219,31 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         [
           "a new Product",
           "Add it as a new Product",
-          ["Pine mug", "Pine mug tall"],
+          ["Pine mug", "Pine mug tall blue"],
         ],
-        ["one it has", "Use Pine mug tall", ["Pine mug tall"]],
+        ["one it has", "Use Pine mug tall blue", ["Pine mug tall blue"]],
       ])(
-        "asks for an item that a transaction page does not link, then saves %s",
+        "asks when only a Product with another name is offered, then saves %s",
         async (_, label, names) => {
           const item = await itemized(["Pine mug"], {
             page: transactionPage(),
           });
-          const existing = await stocked(item.home, "Pine mug tall");
-          const products = async () =>
-            (await q().select({ name: product.name }).from(product))
-              .map(({ name }) => name)
-              .toSorted();
-          // Neither a new Product nor a likely one is taken without an answer.
-          for (const choice of [newMug, { existing }]) {
-            const asked = await item.link(
-              [{ expenseShortcode: item.code, choices: [choice] }],
-              JSON.stringify(choice).slice(0, 20),
-            );
-            expect(asked).toMatchObject({
-              lines: [
-                {
-                  reason: "needs_choice",
-                  detail: expect.stringContaining("links no listing"),
-                },
-              ],
-            });
-          }
+          const existing = await stocked(item.home, "Pine mug tall blue");
+          expect(
+            await item.link([
+              { expenseShortcode: item.code, choices: [{ existing }] },
+            ]),
+          ).toMatchObject({
+            lines: [
+              {
+                reason: "needs_choice",
+                detail: expect.stringContaining(
+                  "does not settle that it is Pine mug tall blue",
+                ),
+              },
+            ],
+          });
           expect(await linkOf(item.code)).toBeNull();
-          expect(await products()).toEqual(["Pine mug tall"]);
 
           await over(item);
           const [question] = await questions(item.home);
@@ -257,7 +251,100 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             choiceOf(question, "Pine mug", label),
           ]);
           expect(await linkOf(item.code)).not.toBeNull();
-          expect(await products()).toEqual(names);
+          expect(
+            (await q().select({ name: product.name }).from(product))
+              .map(({ name }) => name)
+              .toSorted(),
+          ).toEqual(names);
+          expect(await q().$count(browserProductEvidence)).toBe(0);
+        },
+      );
+
+      it.each([
+        ["Pine mug", "Use Pine mug", 1],
+        ["a new Product", "Add it as a new Product", 2],
+      ])(
+        "takes %s for one of two items with one title, at the first answer",
+        async (_, label, count) => {
+          const item = await itemized(["Pine mug", "Pine, Mug"], {
+            page: transactionPage(),
+          });
+          await stocked(item.home, "Pine mug");
+          const asked = [{ expenseShortcode: item.code, choices: [newMug] }];
+          expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+          await over(item);
+          const [question] = await questions(item.home);
+          await answer(item.home, question!.id, [
+            question!.parts![0]!.choices.find((one) =>
+              one.label.startsWith(label),
+            )!.id,
+          ]);
+          expect(await linkOf(item.code)).not.toBeNull();
+          expect(await q().$count(product)).toBe(count);
+        },
+      );
+
+      it("makes the new Product a member asks for, also beside its namesake", async () => {
+        const item = await itemized(["Pine mug"], { page: transactionPage() });
+        const existing = await stocked(item.home, "Pine mug tall blue");
+        const namesake = await stocked(item.home, "Pine mug");
+        const asked = [
+          { expenseShortcode: item.code, choices: [{ existing }] },
+        ];
+        expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+        await over(item);
+        const [question] = await questions(item.home);
+        await answer(item.home, question!.id, [
+          question!.parts![0]!.choices.find(({ label }) =>
+            label.startsWith("Add it as a new Product"),
+          )!.id,
+        ]);
+        const linked = await linkOf(item.code);
+        expect(linked).not.toBeNull();
+        expect([existing, namesake]).not.toContain(linked);
+      });
+
+      it.each<[string, string[], "create" | "existing", string]>([
+        ["a new Product", [], "create", "Pine mug"],
+        [
+          "the Product that already has its name",
+          ["Pine Mug"],
+          "create",
+          "Pine Mug",
+        ],
+        [
+          "a Product with the same words",
+          ["Mug, pine"],
+          "existing",
+          "Mug, pine",
+        ],
+      ])(
+        "saves %s for an item the page links nowhere, and asks nobody",
+        async (_, known, choice, name) => {
+          const item = await itemized(["Pine mug"], {
+            page: transactionPage(),
+          });
+          const codes = [];
+          for (const one of known) codes.push(await stocked(item.home, one));
+          expect(
+            reasons(
+              await item.link([
+                {
+                  expenseShortcode: item.code,
+                  choices: [
+                    choice === "create" ? newMug : { existing: codes[0]! },
+                  ],
+                },
+              ]),
+            ),
+          ).toEqual(["applied"]);
+          expect(
+            await q()
+              .select({ name: product.name, code: product.shortcode })
+              .from(product),
+          ).toEqual([{ name, code: await linkOf(item.code) }]);
+          expect(await questions(item.home)).toEqual([]);
+          // A page without its listing teaches none.
           expect(await q().$count(browserProductEvidence)).toBe(0);
         },
       );
@@ -408,7 +495,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "asks about a new Product of %s with only a brand it would get",
         async (brand, kept) => {
           const name = `${brand} pine mug`;
-          const page = orderPage(name);
+          const page = orderPage(name, {
+            links: [listed(LISTING, name), listed(`${LISTING}-2`, name, "l2")],
+          });
           const item = await itemized([name], { page });
           const { home, target, code } = item;
           const ask = (
