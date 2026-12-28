@@ -184,9 +184,6 @@ settings:
 
 catalogs:
   default:
-    '@faker-js/faker':
-      specifier: ^10.6.0
-      version: 10.6.0
     '@playwright/test':
       specifier: 1.66.0
       version: 1.66.0
@@ -253,9 +250,6 @@ importers:
       '@cubby/schemas':
         specifier: workspace:*
         version: link:packages/schemas
-      '@faker-js/faker':
-        specifier: 'catalog:'
-        version: 10.6.0
       '@iconify-json/logos':
         specifier: ^1.2.21
         version: 1.2.21
@@ -588,7 +582,7 @@ importers:
         specifier: 1.11.0
         version: 1.11.0
       '@faker-js/faker':
-        specifier: 'catalog:'
+        specifier: ^10.6.0
         version: 10.6.0
       '@hookform/devtools':
         specifier: ^4.4.0
@@ -722,6 +716,9 @@ importers:
 
   packages/schemas:
     dependencies:
+      '@cubby/design-tokens':
+        specifier: workspace:*
+        version: link:../design-tokens
       '@opencode-ai/models':
         specifier: 0.0.105
         version: 0.0.105(effect@4.2.1)

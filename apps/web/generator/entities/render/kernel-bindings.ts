@@ -1,4 +1,4 @@
-import { isServerModule } from "../../../tooling/web-paths.ts";
+import { isServerModule } from "#web/tooling/web-paths.ts";
 import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
 import { renderEdgePolicyChecks } from "../edges.ts";
 import {

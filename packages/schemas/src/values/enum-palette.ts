@@ -1,4 +1,4 @@
-import tokens from "../../../design-tokens/tokens.json" with { type: "json" };
+import tokens from "@cubby/design-tokens/tokens.json" with { type: "json" };
 import { z } from "zod";
 import type { CrossPlatformIconName } from "./icons.ts";
 

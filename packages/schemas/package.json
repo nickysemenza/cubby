@@ -350,6 +350,7 @@
     "test:watch": "vp test"
   },
   "dependencies": {
+    "@cubby/design-tokens": "workspace:*",
     "@opencode-ai/models": "0.0.105",
     "es-toolkit": "catalog:",
     "nanoid": "^6.0.2",

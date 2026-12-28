@@ -15,7 +15,7 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { test } from "vite-plus/test";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
 import { assertOperationDiscoveryInvariants } from "../../generator/operations/collect.ts";
-import config from "../../../../vite.config.ts";
+import config from "cubby/tooling/vite-config";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),

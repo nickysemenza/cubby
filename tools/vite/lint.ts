@@ -24,6 +24,15 @@ type PropertyBan = Extract<
   unknown[]
 >[1];
 
+const DEEP_RELATIVE_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex: "^(?:\\.\\./){2,}\\.\\.(?:/|$)",
+      message:
+        "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
+    },
+  ],
+};
 const ICON_IMPORTS: ImportBans = {
   patterns: [
     {
@@ -140,18 +149,21 @@ const SERVER_IMPORTS = [
 
 /**
  * Oxlint replaces, never merges, a rule's options across overrides, so every
- * `no-restricted-imports` entry is built here: the icon and dialog bans always
- * apply, and each scope lists the shared groups it keeps. `exempt` drops one
- * group for its owning modules. Group-negation patterns end the pattern scan,
- * so allowlists go last.
+ * `no-restricted-imports` entry is built here: the deep-relative, icon, and
+ * dialog bans always apply, and each scope lists the shared groups it keeps.
+ * `exempt` drops one group for its owning modules. Group-negation patterns end
+ * the pattern scan, so allowlists go last.
  */
 function restrictImports(
   groups: ImportBans[],
   exempt?: ImportBans,
 ): ["error", ImportOptions] {
-  const all = [ICON_IMPORTS, DIALOG_IMPORTS, ...groups].filter(
-    (group) => group !== exempt,
-  );
+  const all = [
+    DEEP_RELATIVE_IMPORTS,
+    ICON_IMPORTS,
+    DIALOG_IMPORTS,
+    ...groups,
+  ].filter((group) => group !== exempt);
   return [
     "error",
     {

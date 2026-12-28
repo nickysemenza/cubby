@@ -15,8 +15,8 @@
         "!**/{.*,dist,coverage,artifacts,DerivedData,DerivedData-*,SourcePackages}/**",
       ],
       "ignoreDependencies": [
-        // Filtered Apple builds run the web generator without apps/web/node_modules.
-        "@faker-js/faker",
+        // Filtered Apple builds run apps/web/generator without apps/web/node_modules;
+        // dynamically loaded cloudflare.config.ts and drizzle-schema.ts resolve these from root.
         "cf",
         "drizzle-orm",
       ],

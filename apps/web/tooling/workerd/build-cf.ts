@@ -11,7 +11,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { prepareWebArtifacts } from "../../../../tools/ensure.ts";
+import { prepareWebArtifacts } from "cubby/tooling/ensure";
 import { joinMachineQueue } from "cubby/tooling/machine-queue";
 import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";

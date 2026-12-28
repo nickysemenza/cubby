@@ -13,6 +13,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { runPublicManualPickup } from "#web/tooling/research/public-manual-runner.ts";
 import {
   configuredPublicManualRunner,
   handleResearchPickup,
@@ -46,7 +47,6 @@ import { requireActor } from "~/server/http/request-context";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { runPublicManualPickup } from "../../../tooling/research/public-manual-runner";
 import { verifyMcpToken } from "./auth";
 import { createMcpServer } from "./server";
 

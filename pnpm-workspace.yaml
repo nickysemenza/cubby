@@ -111,7 +111,6 @@ catalog:
   vite-plus: 1.10.0
   "@vitest/browser-playwright": 5.1.2
   "@vitest/ui": 5.1.2
-  "@faker-js/faker": ^10.6.0
   "@playwright/test": 1.66.0
   "@types/node": ^26.6.5
   "@types/pluralize": ^0.0.33
