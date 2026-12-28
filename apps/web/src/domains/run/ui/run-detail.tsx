@@ -1,10 +1,7 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { isStepRunPurpose } from "@cubby/schemas/run-fields";
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -21,18 +18,11 @@ import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
-import { QueryError } from "~/ui/primitives/error-display";
-import { Skeleton } from "~/ui/primitives/skeleton";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
-import { ResearchPickupControls } from "./research-pickup-controls";
-import { RunDebugDrawer } from "./run-debug-drawer";
-import { RUN_DEBUG_ID, RunHealthHeader } from "./run-health-header";
-import { useSecondClock } from "./run-health-model";
+import { useRunAnchorPrefix } from "./run-anchor";
 import { useRun } from "./run-lineage";
-import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { runHealthPollInterval } from "./run-polling";
 import {
   type BreakdownGroup,
@@ -41,18 +31,12 @@ import {
 } from "./run-step-timeline";
 import { humanizeKey, runOverview, type RunStepView } from "./run-view-model";
 
-// The declared Run slot ids, which the detail page uses as section ids.
-const DIAGNOSTICS_ID = "diagnostics";
-const DECISIONS_ID = "decisions";
+const DECISIONS_SUFFIX = "decisions";
 
-/**
- * The ledger facet a step tally drilled into. The Steps and Decisions slots
- * are separate sections of one page, so the selection lives beside them,
- * keyed by Run.
- */
 const facetByRun = new Map<string, string | null>();
 const facetListeners = new Set<() => void>();
 const familyByRun = new Map<string, SuggestionFamily>();
+
 function useRunFamily(runId: string) {
   const family = useSyncExternalStore(
     (listener) => {
@@ -100,10 +84,6 @@ const scrollTo = (id: string) =>
     block: "start",
   });
 
-/**
- * The reads every Run detail slot shares; React Query dedupes them, so the
- * Steps, Decisions and Diagnostics sections poll once together.
- */
 function useRunDetail(record: RunOut) {
   const health = useRun(record.id).data?.health;
   const polling = () => runHealthPollInterval(health);
@@ -112,7 +92,6 @@ function useRunDetail(record: RunOut) {
     ...runDetail.steps.queryOptions({ runId: record.id }),
     refetchInterval: polling,
   });
-  // The steps poll keeps live elapsed times fresh between minute ticks.
   const now = Math.max(useDisplayNow() ?? 0, steps.dataUpdatedAt);
   const overview = steps.data
     ? runOverview(steps.data, undefined, now, steps.data.input)
@@ -123,7 +102,6 @@ function useRunDetail(record: RunOut) {
         [],
     ),
   ];
-  // Start with the latest publication; earlier families remain selectable.
   const family: SuggestionFamily | null =
     selectedFamily && families.includes(selectedFamily)
       ? selectedFamily
@@ -159,12 +137,13 @@ function useRunDetail(record: RunOut) {
 
 /**
  * A step-ledger Run's Steps section: its decision figures, plan and the
- * RunStep timeline. The step strip lives in the Work waterfall; Decisions
- * and Diagnostics are their own declared slots.
+ * RunStep timeline.
  */
 export function RunStepsDetail({ record }: { record: RunOut }) {
   useEntityMetadata("financialTransaction");
   useEntityMetadata("sourceTransactionRecord");
+  const prefix = useRunAnchorPrefix();
+  const decisionsId = `${prefix}${DECISIONS_SUFFIX}`;
   const {
     steps,
     overview,
@@ -194,7 +173,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
   const drill = (key: string) => {
     setFacet(key);
-    scrollTo(DECISIONS_ID);
+    scrollTo(decisionsId);
   };
   const figures: KeyNumber[] = facets.map((def) => ({
     id: def.key,
@@ -268,36 +247,37 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
           size="sm"
           onClick={() => {
             if (step.results) setFamily(step.results);
-            scrollTo(DECISIONS_ID);
+            scrollTo(decisionsId);
           }}
         >
           Review these decisions
         </Button>
       ) : null}
       <a
-        href={`#${DIAGNOSTICS_ID}`}
+        href="#tab:telemetry"
         className="inline-flex items-center gap-1 text-link hover:underline"
       >
         <StackIcon aria-hidden className="size-3" />
-        Passes and asks
+        Telemetry & passes
       </a>
     </>
   );
 
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 gap-4">
       {figures.length ? (
         <KeyNumbers layout="inline" label="Run figures" items={figures} />
       ) : null}
-      <ReportBlocks
-        blocks={runPlanBlocks({
-          runId: record.id,
-
-          purpose: record.purpose,
-          input: steps.data?.input,
-          steps: steps.data?.steps ?? [],
-        })}
-      />
+      <div className="min-w-0 overflow-x-auto">
+        <ReportBlocks
+          blocks={runPlanBlocks({
+            runId: record.id,
+            purpose: record.purpose,
+            input: steps.data?.input,
+            steps: steps.data?.steps ?? [],
+          })}
+        />
+      </div>
       <RunStepTimeline
         steps={overview.steps}
         breakdownOf={breakdownOf}
@@ -309,6 +289,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
 /** The Suggestions the Run published in its current family, with evidence. */
 export function RunDecisions({ record }: { record: RunOut }) {
+  const prefix = useRunAnchorPrefix();
   const { decisions, presenter, rows, family, families, setFamily } =
     useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);
@@ -316,7 +297,10 @@ export function RunDecisions({ record }: { record: RunOut }) {
   useSectionEmpty(!presenter);
   if (!presenter) return null;
   return (
-    <div className="grid gap-2">
+    <div
+      id={`${prefix}${DECISIONS_SUFFIX}`}
+      className="grid scroll-mt-24 gap-2"
+    >
       {families.length > 1 ? (
         <Picker
           label="Decision family"
@@ -355,63 +339,6 @@ export function RunDecisions({ record }: { record: RunOut }) {
           facet={facet}
           onFacet={setFacet}
         />
-      )}
-    </div>
-  );
-}
-
-/**
- * The Run's Work section, first on every Run purpose: the shared health
- * header, the phase waterfall, and the raw debug drawer. Every
- * read here refreshes on the health verdict's cadence.
- */
-export function RunDiagnostics({ record }: { record: RunOut }) {
-  const runQuery = useRun(record.id);
-  const health = runQuery.data?.health;
-  const polling = () => runHealthPollInterval(health);
-  // The record carries the active-work estimate; keep it as fresh as health.
-  const detail = useQuery({
-    ...entityDetailFor("run").queryOptions(record.id),
-    refetchInterval: polling,
-  });
-  const stepRun = isStepRunPurpose(record.purpose);
-  const steps = useQuery({
-    ...runDetail.steps.queryOptions({ runId: record.id }),
-    enabled: stepRun,
-    refetchInterval: polling,
-  });
-  const now = useSecondClock(
-    health !== undefined && health.verdict !== "ended",
-  );
-  if (runQuery.isPending) return <Skeleton className="h-24 w-full" />;
-  if (runQuery.isError)
-    return <QueryError query={runQuery} title="this Run's health" />;
-  const run = runQuery.data;
-  const overview =
-    stepRun && steps.data
-      ? runOverview(steps.data, undefined, now, steps.data.input)
-      : null;
-  return (
-    <div className="grid min-w-0 gap-3">
-      <RunHealthHeader
-        run={run}
-        workPhase={
-          fieldValueOf((detail.data ?? record).fields.workProgress)?.current ??
-          null
-        }
-        now={now}
-      />
-      <RunPhaseWaterfall
-        health={run.health}
-        overview={overview}
-        waitUntil={run.health.waitingOn?.until ?? null}
-        now={now}
-      />
-      <RunDebugDrawer health={run.health} id={RUN_DEBUG_ID} />
-      {record.purpose === "background" && (
-        <Disclosure summary="Research pickup settings" trace>
-          <ResearchPickupControls />
-        </Disclosure>
       )}
     </div>
   );

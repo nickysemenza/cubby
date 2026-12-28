@@ -14,12 +14,10 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { runHref } from "~/entity/routing/purchase-import-links";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { formatCount } from "~/lib/number-format";
 
 import {
   agentUrl,
@@ -29,12 +27,7 @@ import {
 } from "./agent-observation";
 import { traceTool } from "./agent-tool-renderers";
 import { buildAnnunciatorTiles } from "./run-annunciator";
-import {
-  canWakeRunNow,
-  clockTime,
-  failedPasses,
-  useSecondClock,
-} from "./run-health-model";
+import { clockTime, useSecondClock } from "./run-health-model";
 import { useRun } from "./run-lineage";
 import type { WaterfallMarker } from "./run-phase-waterfall";
 import { runHealthPollInterval, runPollInterval } from "./run-polling";
@@ -44,14 +37,6 @@ export type RunOut = DetailRecordOf<"run">;
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
-const TERMINAL_RUN_STATUSES = new Set([
-  "completed",
-  "cancelled",
-  "failed",
-  "needs_review",
-  "dispatch_failed",
-]);
-
 const USAGE_SETTLE_MS = 60_000;
 
 const EMPTY_AGENT_SNAPSHOT: AgentConversationObservationSnapshot = {
@@ -60,174 +45,8 @@ const EMPTY_AGENT_SNAPSHOT: AgentConversationObservationSnapshot = {
 const emptyAgentSnapshot = () => EMPTY_AGENT_SNAPSHOT;
 const noopAgentSubscribe = () => () => {};
 
-type RunControlAction = Parameters<
-  typeof runOperations.control.call
->[0]["action"];
-
-export interface ArmedRunCommand {
-  id: string;
-  kind: "control" | "abort_agent";
-  controlAction?: RunControlAction;
-  label: string;
-  preflight: string;
-  tone: "primary" | "outline" | "destructive";
-  /** If true, requires 2-step arm -> confirm before firing. */
-  armed: boolean;
-}
-
 function isActiveRunStatus(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
-}
-
-/**
- * Every lifecycle and recovery command this Run's current state allows,
- * unified in one list with honest preflight copy.
- */
-export function unifiedRunCommands(
-  run: RunDetail,
-  hasActiveAgent: boolean,
-): ArmedRunCommand[] {
-  if (run.purpose === "agent_work") return [];
-  const { health } = run;
-  const commands: ArmedRunCommand[] = [];
-
-  if (run.status.startsWith("paused")) {
-    commands.push({
-      id: "resume",
-      kind: "control",
-      controlAction: "resume",
-      label: "Resume",
-      preflight:
-        health.waitingOn?.cause === "funding"
-          ? "Resumes this paused Run. It pauses again if no AI funding source answers."
-          : "Resumes this paused Run; queued work is admitted again from where it stopped.",
-      tone: "primary",
-      armed: true,
-    });
-  }
-
-  if (canWakeRunNow(health)) {
-    commands.push({
-      id: "wake_now",
-      kind: "control",
-      controlAction: "wake_now",
-      label: "Wake now",
-      preflight:
-        health.waitingOn?.cause === "quiet_hours"
-          ? "Starts this Run's held work now, bypassing quiet hours for this Run only."
-          : health.waitingOn?.until
-            ? `Wakes this Run's waiting work now instead of at ${clockTime(health.waitingOn.until)}.`
-            : "Wakes this Run's waiting work now; nothing already finished runs again.",
-      tone: "outline",
-      armed: true,
-    });
-  }
-
-  const stuck = failedPasses(health).length;
-  if (health.verdict !== "ended" && stuck > 0) {
-    commands.push({
-      id: "retry_failed_slice",
-      kind: "control",
-      controlAction: "retry_failed_slice",
-      label: "Retry failed slice",
-      preflight: `Re-admits ${formatCount(stuck)} failed ${stuck === 1 ? "pass" : "passes"} with fresh attempts; finished work is kept.`,
-      tone: "outline",
-      armed: true,
-    });
-  }
-
-  if (
-    !run.dispatch.coordinatorStartedAt &&
-    run.dispatch.state !== "started" &&
-    agentImportRunPurpose.safeParse(run.purpose).success
-  ) {
-    commands.push(
-      {
-        id: "retry_dispatch",
-        kind: "control",
-        controlAction: "retry_dispatch",
-        label: "Retry dispatch",
-        preflight:
-          "Re-dispatches this Run to the coordinator without erasing existing inputs.",
-        tone: "primary",
-        armed: true,
-      },
-      {
-        id: "abort",
-        kind: "control",
-        controlAction: "abort",
-        label: "Abort",
-        preflight:
-          "Aborts this Run permanently before the coordinator starts. Finished writes stay recorded.",
-        tone: "destructive",
-        armed: true,
-      },
-    );
-  }
-
-  if (ACTIVE_STATUSES.has(run.status)) {
-    commands.push({
-      id: "cancel",
-      kind: "control",
-      controlAction: "cancel",
-      label: "Stop run",
-      preflight:
-        "Stops this Run after any in-flight tool settles. Already committed records remain intact.",
-      tone: "destructive",
-      armed: true,
-    });
-    if (hasActiveAgent) {
-      commands.push({
-        id: "abort_agent",
-        kind: "abort_agent",
-        label: "Abort agent",
-        preflight:
-          "Interrupts the live model generation immediately. The durable transcript stays intact.",
-        tone: "destructive",
-        armed: true,
-      });
-    }
-  }
-
-  if (
-    TERMINAL_RUN_STATUSES.has(run.status) &&
-    agentImportRunPurpose.safeParse(run.purpose).success &&
-    run.purpose !== "purchase_repair" &&
-    !runInputsErased(run.retirementReason)
-  ) {
-    if (
-      run.purpose !== "photo_inventory" &&
-      !run.successorRunPublicId &&
-      run.status !== "dispatch_failed"
-    ) {
-      commands.push({
-        id: "retry",
-        kind: "control",
-        controlAction: "retry",
-        label: "Retry unresolved",
-        preflight:
-          "Starts a successor Run covering only unresolved targets from this Run.",
-        tone: "outline",
-        armed: true,
-      });
-    }
-    commands.push({
-      id: "restart",
-      kind: "control",
-      controlAction: "restart",
-      label: run.successorRunPublicId ? "Start another run" : "Start new run",
-      preflight:
-        run.purpose === "photo_inventory"
-          ? "Reuses these uploaded photos and existing image analysis in a new grouping Run."
-          : "Starts a fresh Run with the same inputs; proposals and conversation do not carry over.",
-      tone: "primary",
-      armed: true,
-    });
-  }
-
-  return run.dispatch.state === "managed_by_parent"
-    ? commands.filter((command) => command.controlAction === "cancel")
-    : commands;
 }
 
 /** Collects every recorded failure string for one-click issue/chat copy. */
@@ -312,9 +131,39 @@ function useLastLiveTrace(
   return lastLive;
 }
 
+function resolveAgentSnapshot({
+  observing,
+  observed,
+  historyData,
+  historyError,
+  hasAgent,
+  run,
+}: {
+  observing: boolean;
+  observed: AgentConversationObservationSnapshot;
+  historyData: AgentConversation | undefined;
+  historyError: Error | null;
+  hasAgent: boolean;
+  run: RunDetail | undefined;
+}): AgentConversationObservationSnapshot {
+  if (observing) return observed;
+  if (historyData) {
+    return {
+      phase: historyData.status === "absent" ? "absent" : "live",
+      conversation: historyData,
+    };
+  }
+  if (historyError) return { phase: "error", error: historyError };
+  if (hasAgent && run && !runHasAgent(run)) {
+    return { phase: "absent" };
+  }
+  return EMPTY_AGENT_SNAPSHOT;
+}
+
 /**
- * Unified data hook shared by Orchard Console (`?lens=summary`) and Telemetry
- * Deck (`?lens=record`). Only the Deck requests the full AI timeline.
+ * Shared data hook for the Run workflow, evidence, trace and telemetry
+ * sections. React Query and `useAgentObservation` dedupe reads across every
+ * section mounted for the same Run.
  */
 export function useRunConsoleData(
   record: RunOut,
@@ -343,10 +192,13 @@ export function useRunConsoleData(
   const isAgentPurpose = agentImportRunPurpose.safeParse(
     record.purpose,
   ).success;
+  const coordinatorStarted = Boolean(run?.dispatch.coordinatorStartedAt);
   const hasAgent = Boolean(
     run &&
     run.dispatch.state !== "managed_by_parent" &&
-    (runHasAgent(run) || isAgentPurpose),
+    (runHasAgent(run) ||
+      coordinatorStarted ||
+      (isAgentPurpose && record.purpose !== "photo_inventory")),
   );
   const active = Boolean(run && isActiveRunStatus(run.status));
   const observing = Boolean(
@@ -365,7 +217,9 @@ export function useRunConsoleData(
   const history = useQuery({
     queryKey: ["agent-history", record.id],
     queryFn: () => fetchAgentHistory(record.id),
-    enabled: Boolean(!paused && run && hasAgent && !observing),
+    enabled: Boolean(
+      !paused && run && hasAgent && !observing && runHasAgent(run),
+    ),
     refetchInterval: (query) =>
       paused
         ? false
@@ -377,17 +231,16 @@ export function useRunConsoleData(
           : false,
   });
 
-  const agentSnapshot: AgentConversationObservationSnapshot = observing
-    ? observed
-    : history.data
-      ? {
-          phase: history.data.status === "absent" ? "absent" : "live",
-          conversation: history.data,
-        }
-      : history.error
-        ? { phase: "error", error: history.error }
-        : EMPTY_AGENT_SNAPSHOT;
+  const agentSnapshot = resolveAgentSnapshot({
+    observing,
+    observed,
+    historyData: history.data,
+    historyError: history.error,
+    hasAgent,
+    run,
+  });
 
+  // Live conversation only (never stale fallback) for approvals/interventions.
   const conversation = agentSnapshot.conversation;
   const retained =
     !observing &&
@@ -459,14 +312,6 @@ export function useRunConsoleData(
     else void history.refetch();
   };
 
-  const controlMutation = useMutation(
-    runOperations.control.mutationOptions({
-      onSuccess: ({ successor }) => {
-        if (successor) window.location.assign(runHref(successor.publicId));
-      },
-    }),
-  );
-
   const promptMutation = useMutation({
     mutationFn: async (value: string) => {
       const response = await fetch(agentUrl(record.id), {
@@ -483,21 +328,6 @@ export function useRunConsoleData(
     },
     onSuccess: () => {
       refreshConversation();
-    },
-  });
-
-  const abortAgentMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch(`${agentUrl(record.id)}/abort`, {
-        method: "POST",
-        credentials: "same-origin",
-      });
-      if (!response.ok)
-        throw new Error(`Agent abort responded ${response.status}`);
-    },
-    onSuccess: () => {
-      refreshConversation();
-      void invalidateOperationTags(queryClient, ripple.runOnly);
     },
   });
 
@@ -528,8 +358,6 @@ export function useRunConsoleData(
     annunciator,
     waterfallMarkers,
     refreshConversation,
-    controlMutation,
     promptMutation,
-    abortAgentMutation,
   };
 }
