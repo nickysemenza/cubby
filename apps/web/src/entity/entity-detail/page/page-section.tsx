@@ -57,6 +57,7 @@ import { SpendFigure } from "../record-signals";
 import { EntityReportSlot } from "../report-slot";
 import { FoldedFactsSummary, FoldedReportSummary } from "./folded-summary";
 import { createActionOf } from "./page-actions";
+import { fullViewTarget } from "./page-links";
 import { PageSectionReporterProvider } from "./page-loads-context";
 import type { PageOperations } from "./page-operations";
 
@@ -175,8 +176,12 @@ function ViewAll<E extends GenericDetailEntity>({
   entity,
   record,
   section,
+  descendants,
   onOpenAll,
-}: Pick<PageSectionProps<E>, "entity" | "record" | "section" | "onOpenAll">) {
+}: Pick<
+  PageSectionProps<E>,
+  "entity" | "record" | "section" | "descendants" | "onOpenAll"
+>) {
   if (section.viewAll === null) return null;
   const text = section.body.kind === "photos" ? "Show all" : "View all";
   const label = `${text} ${section.title.toLocaleLowerCase()}`;
@@ -193,7 +198,7 @@ function ViewAll<E extends GenericDetailEntity>({
       render={
         <Link
           {...browserEntityDetailLink(entity, record.id)}
-          hash={`tab:${section.id}`}
+          hash={fullViewTarget(section.id, descendants.included)}
           aria-label={label}
         />
       }
