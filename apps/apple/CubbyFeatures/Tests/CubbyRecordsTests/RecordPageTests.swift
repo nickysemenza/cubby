@@ -180,79 +180,18 @@ struct RecordPageTests {
         #expect(DetailHeaderLine.text(descriptor: descriptor, row: row) == nil)
     }
 
-    @Test("Connected drops direct links outside the resolved page remainder")
-    func connectedFiltersToDirectUnownedLinks() throws {
-        let previewData = Data(
-            """
-            {
-              "views": [
-                {
-                  "viewKey": "products",
-                  "title": "Products",
-                  "targetEntity": "product",
-                  "totalCount": 1,
-                  "evidence": false,
-                  "items": [{
-                    "target": {"entityKind": "product", "entityId": "PRD-2222", "label": "Shelf"},
-                    "paths": [[
-                      {"entityKind": "productCategory", "entityId": "CAT-2234", "label": "Supplies"},
-                      {
-                        "entityKind": "product",
-                        "entityId": "PRD-2222",
-                        "label": "Shelf",
-                        "via": {"relationshipKey": "products", "label": "Products", "sourceKey": "productCategory", "provenance": []}
-                      }
-                    ]],
-                    "shortestHops": 1
-                  }]
-                },
-                {
-                  "viewKey": "purchases",
-                  "title": "Purchases",
-                  "targetEntity": "purchase",
-                  "totalCount": 2,
-                  "evidence": false,
-                  "items": [
-                    {
-                      "target": {"entityKind": "purchase", "entityId": "PUR-2222", "label": "Unowned direct order"},
-                      "paths": [[
-                        {"entityKind": "productCategory", "entityId": "CAT-2234", "label": "Supplies"},
-                        {
-                          "entityKind": "purchase",
-                          "entityId": "PUR-2222",
-                          "label": "Unowned direct order",
-                          "via": {"relationshipKey": "purchases", "label": "Purchases", "sourceKey": "productCategory", "provenance": []}
-                        }
-                      ]],
-                      "shortestHops": 1
-                    },
-                    {
-                      "target": {"entityKind": "purchase", "entityId": "PUR-3333", "label": "Owned direct link"},
-                      "paths": [[
-                        {"entityKind": "productCategory", "entityId": "CAT-2234", "label": "Supplies"},
-                        {
-                          "entityKind": "purchase",
-                          "entityId": "PUR-3333",
-                          "label": "Owned direct link",
-                          "via": {"relationshipKey": "subcategories", "label": "Subcategories", "sourceKey": "productCategory", "provenance": []}
-                        }
-                      ]],
-                      "shortestHops": 1
-                    }
-                  ]
-                }
-              ]
-            }
-            """.utf8)
-        let preview = try JSONDecoder().decode(ConnectedRecordsPreviewOutput.self, from: previewData)
-        let filtered = RecordPageLoadStore.filterConnectedPreviewViews(
-            views: preview.views,
-            allowedRelations: ["purchases"]
-        )
-        #expect(filtered.count == 1)
-        #expect(filtered.first?.view.viewKey == "purchases")
-        #expect(filtered.first?.items.map(\.target.entityId) == ["PUR-2222"])
-        #expect(filtered.first?.totalCount == 1)
+    @Test("Native Connected remainder supplies server allowedDirectRelations without owned relations")
+    func nativeConnectedRemainderExcludesOwnedRelations() throws {
+        let categoryRelations = try #require(
+            EntityCatalog[.productCategory].nativeConnectedDirectRelations)
+        #expect(!categoryRelations.contains("products"))
+        #expect(!categoryRelations.contains("subcategories"))
+        #expect(!categoryRelations.contains("spendingCategory"))
+
+        let runRelations = try #require(EntityCatalog[.run].nativeConnectedDirectRelations)
+        #expect(!runRelations.contains("purchases"))
+        #expect(!runRelations.contains("children"))
+        #expect(!runRelations.contains("image-jobs"))
     }
 
     @Test("Run presentation hides zero-call AI cost, resolves Started by, and explains stuck runs")
@@ -437,6 +376,9 @@ struct RecordPageTests {
         #expect(notice.title == "Agent stopped with an error")
         #expect(notice.detail == "Synthetic failure")
         #expect(RunWorkPresentation.shouldShowPhotoProgress(in: failedRaw, review: nil) == false)
+        #expect(
+            RunWorkPresentation.emptyPhotoBatchMessage(in: failedRaw, review: nil)
+                == "No photos have been uploaded for this batch.")
 
         let unknownCodeRaw: JSONValue = [
             "id": "RUN-FAIL2",
@@ -453,6 +395,7 @@ struct RecordPageTests {
             "status": "running",
         ]
         #expect(RunWorkPresentation.shouldShowPhotoProgress(in: activePhotoRaw, review: nil) == true)
+        #expect(RunWorkPresentation.emptyPhotoBatchMessage(in: activePhotoRaw, review: nil) == nil)
     }
 
     @Test("Run commands appear in exactly one place: action bar first, overflow and cancel in More")

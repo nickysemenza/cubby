@@ -128,7 +128,7 @@ final class RecordPageLoadStore {
                 group.addTask { await self.loadActivity(client: client, replacing: replacing) }
             }
             if self.descriptor.key == .run {
-                for rel in ["children", "image-jobs"]
+                for rel in ["children", "image-jobs", "purchases"]
                 where outputs.contains("relation:\(rel)") {
                     group.addTask { await self.loadRunRelation(rel, client: client) }
                 }
@@ -141,6 +141,7 @@ final class RecordPageLoadStore {
             switch relationKey {
             case "children": (EntityCatalog[.run], "parentRunId")
             case "image-jobs": (EntityCatalog[.imageJob], "runId")
+            case "purchases": (EntityCatalog[.purchase], "runId")
             default: nil
             }
         guard let (targetDescriptor, filterKey) = target else { return }
@@ -378,93 +379,6 @@ final class RecordPageLoadStore {
         return nil
     }
 
-    struct FilteredConnectedView {
-        let view: ConnectedRecordsPreviewOutputViewsItem
-        let items: [ConnectedRecord]
-        let totalCount: Int
-    }
-
-    /// Filters `preview.views` matching web's `filterConnectedPreviewViews`: keeps only
-    /// connections not already owned by another section on the resolved page. Any 1-hop path
-    /// through a relationship outside the page's `connected` remainder is excluded.
-    static func filterConnectedPreviewViews(
-        descriptor: EntityDescriptor,
-        preview: ConnectedRecordsPreviewOutput
-    ) -> [FilteredConnectedView] {
-        let allowedRelations: [String]? =
-            descriptor.presentation.page.sections.compactMap { section -> [String]? in
-                if case .connected(let relations) = section.body { return relations }
-                return nil
-            }.first
-        return filterConnectedPreviewViews(
-            views: preview.views,
-            allowedRelations: allowedRelations
-        )
-    }
-
-    static func filterConnectedPreviewViews(
-        views: [ConnectedRecordsPreviewOutputViewsItem],
-        allowedRelations: [String]?
-    ) -> [FilteredConnectedView] {
-        let nonEmpty = views.filter { $0.totalCount > 0 }
-        guard let allowedRelations else {
-            return nonEmpty.map {
-                FilteredConnectedView(view: $0, items: $0.items, totalCount: $0.totalCount)
-            }
-        }
-        let allowed = Set(allowedRelations)
-        func keepItem(_ item: ConnectedRecord) -> Bool {
-            if item.paths.isEmpty { return true }
-            let directKeys: [String] = item.paths.compactMap { path in
-                let steps = path.dropFirst().filter { $0.via != nil }
-                guard steps.count == 1 else { return nil }
-                return steps[0].via?.relationshipKey
-            }
-            if directKeys.isEmpty { return true }
-            return directKeys.contains { allowed.contains($0) }
-        }
-        return nonEmpty.compactMap { view in
-            if view.items.isEmpty {
-                return FilteredConnectedView(view: view, items: [], totalCount: view.totalCount)
-            }
-            let items = view.items.filter(keepItem)
-            guard !items.isEmpty else { return nil }
-            let excluded = view.items.count - items.count
-            return FilteredConnectedView(
-                view: view,
-                items: items,
-                totalCount: max(items.count, view.totalCount - excluded)
-            )
-        }
-    }
-
-    /// Direct purchases linked to a Run through `relation:purchases`, derived from the
-    /// already-loaded connected records preview (no extra list request).
-    static func directRunPurchases(
-        from preview: ConnectedRecordsPreviewOutput?
-    ) -> [RecordReference] {
-        guard let preview else { return [] }
-        var seen = Set<String>()
-        var out: [RecordReference] = []
-        for view in preview.views where view.targetEntity == .purchase {
-            for item in view.items {
-                let isDirectPurchase = item.paths.contains { path in
-                    let steps = path.dropFirst().filter { $0.via != nil }
-                    return steps.count == 1 && steps[0].via?.relationshipKey == "purchases"
-                }
-                guard isDirectPurchase, seen.insert(item.target.entityId).inserted else { continue }
-                out.append(
-                    RecordReference(
-                        entity: .purchase,
-                        id: item.target.entityId,
-                        title: item.target.label,
-                        imageURL: item.target.imageURL
-                    ))
-            }
-        }
-        return out
-    }
-
     private func rawLoad(
         _ output: String,
         row: EntityRow,
@@ -479,9 +393,7 @@ final class RecordPageLoadStore {
                 .first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
         if connectedDraws.contains(output) {
             if let preview = connectedRecords?.preview {
-                let filtered = Self.filterConnectedPreviewViews(
-                    descriptor: descriptor, preview: preview)
-                let total = filtered.reduce(0) { $0 + $1.totalCount }
+                let total = preview.views.filter { $0.totalCount > 0 }.reduce(0) { $0 + $1.totalCount }
                 return total == 0 ? .empty : .ready(count: total)
             }
             if connectedRecords?.error != nil { return .error }
@@ -506,12 +418,8 @@ final class RecordPageLoadStore {
                     return count == 0 ? .empty : .ready(count: count)
                 }
             }
-            if descriptor.key == .run, ["children", "image-jobs"].contains(rel) {
+            if descriptor.key == .run, ["children", "image-jobs", "purchases"].contains(rel) {
                 return runRelationLoads[rel]?.load ?? .pending
-            }
-            if descriptor.key == .run && rel == "purchases" {
-                let purchases = Self.directRunPurchases(from: connectedRecords?.preview)
-                return purchases.isEmpty ? .empty : .ready(count: purchases.count)
             }
             // Custom sections that draw a relation without a RelationSectionModel (e.g.
             // productCategory.catalog drawing `relation:products`) report via `customLoads`.

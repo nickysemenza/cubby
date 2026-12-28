@@ -858,16 +858,31 @@ struct ReportSlotModelTests {
         #expect(rowIDs(batch.presentation(for: .runSteps)) == ["a"])
     }
 
-    @Test("Run report batch derives from Run manifest within 1...16 and keeps paged reports separate")
-    func runReportBatchDerivedFromManifest() {
+    @Test("Run report batch derives from Run manifest and splits past REPORT_BATCH_LIMIT (16)")
+    func runReportBatchDerivedFromManifestAndSplitsPastLimit() async throws {
         let slots = RunReportBatch.batchableSlots(for: EntityCatalog[.run])
         #expect(!slots.isEmpty)
-        #expect(slots.count <= RunReportBatch.maxBatchSize)
         #expect(Set(slots).count == slots.count)
         #expect(!slots.contains(.runChanges))
         #expect(!slots.contains(.runAiUsage))
         #expect(!RunReportBatch.contains(.runChanges))
         #expect(!RunReportBatch.contains(.runAiUsage))
+
+        let eighteen: [ReportSlot] = (1...18).map { ReportSlot(rawValue: "run.synthetic-\($0)") }
+        let chunks = RunReportBatch.chunked(eighteen)
+        #expect(chunks.map(\.count) == [16, 2])
+
+        let service = FakeReports([
+            try report(live: false, status: "completed", rows: [row("r1")]),
+            try report(live: false, status: "completed", rows: [row("r2")]),
+        ])
+        let batch = ReportBatchModel(id: "RUN-4K7M", slots: eighteen, service: service)
+        await batch.refresh()
+        #expect(service.calls.withLock { $0.reads } == ["batch:16", "batch:2"])
+        #expect(batch.isLoaded)
+        #expect(batch.presentations.count == 18)
+        #expect(batch.presentation(for: eighteen[0]) != nil)
+        #expect(batch.presentation(for: eighteen[17]) != nil)
     }
 
     @Test("Paged run.changes loads page two independently and survives a poll")

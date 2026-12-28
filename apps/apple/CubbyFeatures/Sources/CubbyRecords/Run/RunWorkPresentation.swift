@@ -116,6 +116,20 @@ enum RunWorkPresentation {
         return true
     }
 
+    /// Message shown below the failure notice on a photo run that ended/failed before any photo
+    /// arrived. Matches web's wording; pairs with suppressing zero counts and progress blocks.
+    static func emptyPhotoBatchMessage(
+        in raw: JSONValue,
+        review: PhotoRunReviewResponse?
+    ) -> String? {
+        guard raw.recordValue("purpose")?.stringValue == "photo_inventory" else { return nil }
+        guard isFailedOrStopped(in: raw) || isEnded(in: raw) else { return nil }
+        let hasPhotosOrProposals =
+            review.map { !$0.images.isEmpty || !$0.review.proposals.isEmpty } ?? false
+        guard !hasPhotosOrProposals else { return nil }
+        return "No photos have been uploaded for this batch."
+    }
+
     /// Ordered Work report slots drawn inside Work. Excludes `run.results` because the Records
     /// changed figure and the Changes tab own "Changed by this Run" and "Records changed".
     static func orderedWorkSlots(declaredDraws: [String], isLive: Bool) -> [ReportSlot] {

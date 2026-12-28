@@ -1007,12 +1007,17 @@ struct RecordPageSectionView: View {
         let stallNotice = RunFieldPresentation.stallNotice(in: row.raw)
         let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
             in: row.raw, review: runSession?.review)
+        let emptyPhotoBatchMessage = RunWorkPresentation.emptyPhotoBatchMessage(
+            in: row.raw, review: runSession?.review)
         let showsRepairLink = purpose == "purchase_repair"
         let declaredDraws =
             descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
         let orderedSlots = RunWorkPresentation.orderedWorkSlots(
             declaredDraws: declaredDraws, isLive: isLive)
         let visibleSlots = orderedSlots.filter { slot in
+            // A photo run that ended/failed with zero uploaded photos shows its failure once and
+            // the empty-batch line with no zero-count progress blocks.
+            if emptyPhotoBatchMessage != nil, slot != .runOpenWork { return false }
             guard let presentation = reportBatch?.presentation(for: slot) else { return false }
             let filtered = RunWorkPresentation.filterWorkReport(
                 slot: slot, report: presentation, isLive: isLive, isEnded: isEnded)
@@ -1020,14 +1025,21 @@ struct RecordPageSectionView: View {
         }
         let openWorkSlots = visibleSlots.filter { $0 == .runOpenWork }
         let currentWorkSlots = visibleSlots.filter { $0 != .runOpenWork }
-        let directPurchases = RecordPageLoadStore.directRunPurchases(
-            from: connectedRecords?.preview)
+        let directPurchases: [RecordReference] = (loads.runRelationLoads["purchases"]?.rows ?? []).map {
+            RecordReference(
+                entity: .purchase,
+                id: $0.id,
+                title: $0.title,
+                imageURL: $0.imageURL
+            )
+        }
         let isStillLoading =
             reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false
         let hasWorkContent =
             failureNotice != nil
             || stallNotice != nil
             || showsPhotoProgress
+            || emptyPhotoBatchMessage != nil
             || showsRepairLink
             || !visibleSlots.isEmpty
             || !directPurchases.isEmpty
@@ -1096,6 +1108,12 @@ struct RecordPageSectionView: View {
                         label: "Review photo groups on web",
                         sectionKey: RecordSectionKey.Run.work
                     )
+                } else if let emptyPhotoBatchMessage {
+                    Text(emptyPhotoBatchMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("run.work.emptyPhotoBatch")
                 }
 
                 if showsRepairLink {
@@ -1309,14 +1327,11 @@ struct RecordPageSectionView: View {
 
     @ViewBuilder
     private var connectedSection: some View {
-        let filteredViews =
-            connectedRecords?.preview.map {
-                RecordPageLoadStore.filterConnectedPreviewViews(descriptor: descriptor, preview: $0)
-            } ?? []
-        let total = filteredViews.reduce(0) { $0 + $1.totalCount }
+        let views = connectedRecords?.preview?.views.filter { $0.totalCount > 0 } ?? []
+        let total = views.reduce(0) { $0 + $1.totalCount }
         let countSummary: String? =
             total > 0
-            ? "\(ValueFormat.count(total)) · \(ValueFormat.count(filteredViews.count)) \(filteredViews.count == 1 ? "type" : "types")"
+            ? "\(ValueFormat.count(total)) · \(ValueFormat.count(views.count)) \(views.count == 1 ? "type" : "types")"
             : nil
         RecordPageSectionFrame(
             section: section,
@@ -1331,51 +1346,53 @@ struct RecordPageSectionView: View {
         ) {
             EmptyView()
         } content: {
-            let sampleItems = filteredViews.flatMap { entry in
-                entry.items.prefix(2).map { item in
+            let sampleItems = views.flatMap { view in
+                view.items.prefix(2).map { item in
                     RecordReference(
                         entity: item.target.entityKind,
                         id: item.target.entityId,
                         title: item.target.label,
                         imageURL: item.target.imageURL,
-                        relationship: entry.view.title
+                        relationship: view.title
                     )
                 }
             }
             let visibleItems = Array(sampleItems.prefix(8))
-            if visibleItems.isEmpty {
+            if total == 0 {
                 emptyLine("No direct connections outside existing sections.")
             } else {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                        ForEach(visibleItems, id: \.self) { ref in
-                            RecordReferenceLink(ref: ref, style: .chip)
-                                .font(.caption)
+                    if !visibleItems.isEmpty {
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                            ForEach(visibleItems, id: \.self) { ref in
+                                RecordReferenceLink(ref: ref, style: .chip)
+                                    .font(.caption)
+                            }
                         }
                     }
-                    if total > visibleItems.count {
-                        Button {
-                            onOpenConnections()
-                        } label: {
-                            Text("All \(ValueFormat.count(total)) →")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(CubbyTokens.interaction)
-                                .padding(.vertical, 2)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("recordPage.connected.all")
+                    Button {
+                        onOpenConnections()
+                    } label: {
+                        Text("All \(ValueFormat.count(total)) →")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CubbyTokens.interaction)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("recordPage.connected.all")
                 }
             }
         }
     }
 
-    // MARK: Photos (strip of 4 in side column with Show all)
+    // MARK: Photos (strip of 4 in side column with Show all, pairing originals and cutouts)
 
     @ViewBuilder
     private var photosSection: some View {
         let allPhotos = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+        let summaryPhotos = DetailHeroMedia.summaryPhotos(
+            gallery: allPhotos, descriptor: descriptor, row: row)
         let isStrip = place == .side
         let limit =
             isStrip
@@ -1401,10 +1418,12 @@ struct RecordPageSectionView: View {
         } content: {
             if shown.isEmpty {
                 emptyLine("No photos yet.")
+            } else if isStrip && !summaryPhotos.isEmpty {
+                DetailPhotoGallery(photos: summaryPhotos, gallery: allPhotos)
             } else {
                 let columns = Array(
                     repeating: GridItem(.flexible(), spacing: CubbyTokens.Space.sm),
-                    count: isStrip ? 4 : 3
+                    count: 3
                 )
                 LazyVGrid(columns: columns, spacing: CubbyTokens.Space.sm) {
                     ForEach(shown) { photo in
@@ -1412,7 +1431,7 @@ struct RecordPageSectionView: View {
                             selectedPhoto = PhotoSelection(id: photo.id)
                         } label: {
                             PhotoAttachmentImage(
-                                photo: photo, renderedWidth: isStrip ? 84 : 140, contentMode: .fill
+                                photo: photo, renderedWidth: 140, contentMode: .fill
                             )
                             .aspectRatio(1, contentMode: .fill)
                             .frame(minWidth: 0, maxWidth: .infinity)
@@ -1566,45 +1585,83 @@ struct RecordPhotosSheet: View {
     @State private var selectedPhoto: Selection?
     @State private var showingImageChain = false
 
-    private struct Selection: Identifiable { let id: String }
+    private struct Selection: Identifiable {
+        let id: String
+        let cutout: Bool
+    }
 
     private var photos: [PhotoAttachment] {
         DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+    }
+
+    private var summaryPhotos: [SummaryPhoto] {
+        DetailHeroMedia.summaryPhotos(gallery: photos, descriptor: descriptor, row: row)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 110, maximum: 180), spacing: CubbyTokens.Space.sm)],
+                    columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: CubbyTokens.Space.sm)],
                     spacing: CubbyTokens.Space.sm
                 ) {
                     ForEach(photos) { photo in
-                        Button {
-                            selectedPhoto = Selection(id: photo.id)
-                        } label: {
+                        let pair = summaryPhotos.first { $0.id == photo.id }
+                        if let cutoutURL = pair?.cutoutURL, cutoutURL != pair?.url {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                                PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
-                                    .aspectRatio(1, contentMode: .fill)
-                                    .background(CubbyTokens.well)
-                                    .clipShape(
-                                        RoundedRectangle(
-                                            cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                                HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
+                                    pairedTile(
+                                        photo: photo,
+                                        useCutout: true,
+                                        version: "Cutout · Derived",
+                                        isCover: pair?.isCover == true && pair?.cutoutIsCover == true
                                     )
-                                    .overlay(
-                                        RoundedRectangle(
-                                            cornerRadius: CubbyTokens.Radius.well, style: .continuous
-                                        )
-                                        .strokeBorder(
-                                            CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                                    pairedTile(
+                                        photo: photo,
+                                        useCutout: false,
+                                        version: "Original",
+                                        isCover: pair?.isCover == true && pair?.cutoutIsCover == false
+                                    )
+                                }
+                                .padding(CubbyTokens.Space.xs)
+                                .background(
+                                    CubbyTokens.well,
+                                    in: RoundedRectangle(
+                                        cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                                )
                                 Text(photo.ownerLabel ?? photo.filename)
                                     .font(.caption)
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
+                        } else {
+                            Button {
+                                selectedPhoto = Selection(id: photo.id, cutout: false)
+                            } label: {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                    PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
+                                        .aspectRatio(1, contentMode: .fill)
+                                        .background(CubbyTokens.well)
+                                        .clipShape(
+                                            RoundedRectangle(
+                                                cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(
+                                                cornerRadius: CubbyTokens.Radius.well, style: .continuous
+                                            )
+                                            .strokeBorder(
+                                                CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                                    Text(photo.ownerLabel ?? photo.filename)
+                                        .font(.caption)
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(CubbyTokens.Space.md)
@@ -1627,7 +1684,7 @@ struct RecordPhotosSheet: View {
                 }
             }
             .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                PhotoPreview(photos: photos, selectedID: selection.id)
+                PhotoPreview(photos: photos, selectedID: selection.id, initialCutout: selection.cutout)
             }
             .sheet(isPresented: $showingImageChain) {
                 NavigationStack {
@@ -1641,5 +1698,55 @@ struct RecordPhotosSheet: View {
         #if os(macOS)
             .frame(minWidth: 520, idealWidth: 640, minHeight: 420, idealHeight: 540)
         #endif
+    }
+
+    @ViewBuilder
+    private func pairedTile(
+        photo: PhotoAttachment,
+        useCutout: Bool,
+        version: String,
+        isCover: Bool
+    ) -> some View {
+        let source: PhotoAttachment.Source =
+            if useCutout {
+                photo.transparentURL.map { .remote($0) } ?? photo.source
+            } else {
+                photo.originalURL.map { .remote($0) } ?? photo.source
+            }
+        let asset = PhotoAttachment(
+            id: photo.id,
+            filename: photo.filename,
+            source: source,
+            isCover: isCover
+        )
+        Button {
+            selectedPhoto = Selection(id: photo.id, cutout: useCutout)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                PhotoAttachmentImage(photo: asset, renderedWidth: 120, contentMode: .fit)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .background(CubbyTokens.canvas)
+                    .overlay(alignment: .topLeading) {
+                        if isCover {
+                            Text("Cover")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(CubbyTokens.inset, in: Capsule())
+                                .padding(3)
+                        }
+                    }
+                    .clipShape(
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                    )
+                Text(version)
+                    .font(.caption2)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(photo.filename), \(version)\(isCover ? ", Cover" : "")")
     }
 }

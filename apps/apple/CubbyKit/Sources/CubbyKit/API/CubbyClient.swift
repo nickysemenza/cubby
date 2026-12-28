@@ -290,12 +290,20 @@ public actor CubbyClient {
     }
 
     /// Every curated connected view of `source` in manifest order: each view's complete count and
-    /// its first `limit` rows.
-    public func connectedRecordsPreview(source: EntityRef, limit: Int = 3) async throws
-        -> ConnectedRecordsPreviewOutput
-    {
+    /// its first `limit` rows. When `allowedDirectRelations` is set, the server filters 1-hop
+    /// routes to those direct relations before sampling and counting while retaining indirect
+    /// multi-hop connections.
+    public func connectedRecordsPreview(
+        source: EntityRef,
+        limit: Int = 3,
+        allowedDirectRelations: [String]? = nil
+    ) async throws -> ConnectedRecordsPreviewOutput {
         return try await native_entity_connectedRecordsPreview(
-            body: .init(source: source.graphRootInput, limit: limit)
+            body: .init(
+                source: source.graphRootInput,
+                limit: limit,
+                allowedDirectRelations: allowedDirectRelations.map { $0.sorted() }
+            )
         )
     }
 

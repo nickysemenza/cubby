@@ -523,7 +523,12 @@ package struct EntityDetailView: View {
     private func ensureFullRecordSidecars(for survivorID: String) {
         if connectedRecords?.source.id != survivorID, !descriptor.presentation.connectedViews.isEmpty {
             connectedRecords = ConnectedRecordsPreviewModel(
-                source: EntityRef(entity: key, id: survivorID), client: appModel.client)
+                source: EntityRef(entity: key, id: survivorID),
+                client: appModel.client,
+                allowedDirectRelations: Self.usesRecordPage(key)
+                    ? descriptor.nativeConnectedDirectRelations
+                    : nil
+            )
         }
         if quality?.subject.id != survivorID, DetailQualityModel.applies(to: descriptor) {
             quality = DetailQualityModel(

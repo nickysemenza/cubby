@@ -435,7 +435,10 @@ package struct RunConsoleView: View {
         }
         if screen.connectedRecords?.source.id != runID, !descriptor.presentation.connectedViews.isEmpty {
             let preview = ConnectedRecordsPreviewModel(
-                source: EntityRef(entity: .run, id: runID), client: appModel.client)
+                source: EntityRef(entity: .run, id: runID),
+                client: appModel.client,
+                allowedDirectRelations: descriptor.nativeConnectedDirectRelations
+            )
             screen.connectedRecords = preview
             await preview.loadInitial()
         }

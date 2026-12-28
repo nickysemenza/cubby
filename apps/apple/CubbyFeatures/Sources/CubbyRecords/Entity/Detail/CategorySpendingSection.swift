@@ -59,10 +59,6 @@ struct CategorySpendingSection: View {
                     ),
                     style: .chip
                 )
-            } else {
-                Text("No spending category")
-                    .font(.subheadline)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
 
             provenanceLine(mapping)
@@ -111,9 +107,9 @@ struct CategorySpendingSection: View {
         } else {
             let text: String =
                 switch mapping.state {
-                case "blocked": "Kept unresolved on this category"
+                case "blocked": "No spending category, kept unresolved here"
                 case "direct": "Set on this category"
-                default: "No category above this one sets it"
+                default: "None set here or on a category above"
                 }
             Text(text)
                 .font(.caption)
@@ -136,7 +132,7 @@ struct CategorySpendingHeaderAction: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(CubbyTokens.interaction)
         .buttonStyle(.plain)
-        .frame(minHeight: CubbyTokens.hitTarget)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .accessibilityLabel("Change spending")
         .accessibilityIdentifier("detail.productCategory.spending.change")

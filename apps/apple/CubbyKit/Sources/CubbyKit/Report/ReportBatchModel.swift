@@ -16,7 +16,8 @@ public enum RunReportBatch {
     ]
 
     /// Derives the distinct batchable report slots from `descriptor.presentation.page.sections`,
-    /// preserving declaration order, excluding cursor-paged slots, and capping at `maxBatchSize`.
+    /// preserving declaration order and excluding cursor-paged slots. `ReportBatchModel` splits
+    /// batches larger than `maxBatchSize` (`REPORT_BATCH_LIMIT`) into sequential chunks.
     public static func batchableSlots(
         for descriptor: EntityDescriptor = EntityCatalog[.run]
     ) -> [ReportSlot] {
@@ -30,9 +31,20 @@ public enum RunReportBatch {
             let slot = ReportSlot(rawValue: rawSlot)
             guard !pagedSlots.contains(slot), seen.insert(slot).inserted else { continue }
             result.append(slot)
-            if result.count == maxBatchSize { break }
         }
         return result
+    }
+
+    /// Splits `slots` into chunks within the server's `REPORT_BATCH_LIMIT` (`maxBatchSize`).
+    public static func chunked(
+        _ slots: [ReportSlot],
+        limit: Int = maxBatchSize
+    ) -> [[ReportSlot]] {
+        let size = max(1, limit)
+        guard !slots.isEmpty else { return [] }
+        return stride(from: 0, to: slots.count, by: size).map { start in
+            Array(slots[start..<min(start + size, slots.count)])
+        }
     }
 
     public static var slots: [ReportSlot] { batchableSlots() }
@@ -86,15 +98,18 @@ public final class ReportBatchModel: PolledReadOwner {
 
     public func presentation(for slot: ReportSlot) -> ReportPresentation? { presentations[slot] }
 
-    /// Reads the batch. A refresh asked for while one is in flight waits for it and then reads
-    /// again, so a change made just before (an action) is never hidden behind a stale poll.
+    /// Reads the batch, splitting requests into chunks of at most `RunReportBatch.maxBatchSize`
+    /// (`REPORT_BATCH_LIMIT`). A refresh asked for while one is in flight waits for it and then
+    /// reads again, so a change made just before (an action) is never hidden behind a stale poll.
     public func refresh() async {
         await poll.read {
             do {
-                let reports = try await service.reports(slots: slots, id: id)
-                try Task.checkCancellation()
                 var next: [ReportSlot: ReportPresentation] = [:]
-                for (slot, report) in reports { next[slot] = ReportPresentation(report) }
+                for chunk in RunReportBatch.chunked(slots) {
+                    let reports = try await service.reports(slots: chunk, id: id)
+                    try Task.checkCancellation()
+                    for (slot, report) in reports { next[slot] = ReportPresentation(report) }
+                }
                 presentations = next
                 live = next.values.contains { $0.live }
                 if let status = next.values.compactMap(\.status).first {
