@@ -26,6 +26,8 @@
     "artifacts",
     ".cloudflare",
     "tooling/dev/preview/**",
+    "tooling/dev/dev-session.test.ts",
+    "tooling/dev-services/**",
     "tooling/test/ui-test-setup.ts",
     "tooling/test/ui-browser-apis.ts",
     "tooling/test/preview-test-setup.ts",

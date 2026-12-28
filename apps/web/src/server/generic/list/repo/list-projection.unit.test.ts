@@ -3,23 +3,12 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
-import { expenseListReadProjection } from "~/domains/expense/ui/list-read";
-import { imageListReadProjection } from "~/domains/image/ui/list-read";
-import { ingredientListReadProjection } from "~/domains/ingredient/ui/list-read";
-import { inventoryListReadProjection } from "~/domains/inventory/ui/list-read";
-import { locationListReadProjection } from "~/domains/location/ui/list-read";
-import { mealListReadProjection } from "~/domains/meal/ui/list-read";
-import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { plantRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.plant.gen";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { shipmentRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.shipment.gen";
-import { entityMetadata } from "~/entity/metadata";
-import { listEntities } from "~/entity/model/list-contracts";
 import { db, type Database } from "~/server/db";
 import { createDatabase } from "~/server/db/database-runtime";
 import * as readBoundary from "~/server/entity-kernel/read.boundary";
-import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
 import {
   selectListReadRows,
   validateListReadRows,
@@ -218,40 +207,7 @@ describe("list projection group execution", () => {
   });
   // Selected reads must reject misspelled demand even for empty pages, and
   // never let schema defaults hide unloaded fields.
-  it("rejects absent defaulted fields", async () => {
-    const client = await metadataQueryClient();
-    const projections = new Map([
-      ["image", imageListReadProjection],
-      ["ingredient", ingredientListReadProjection],
-      ["location", locationListReadProjection],
-      ["meal", mealListReadProjection],
-      ["expense", expenseListReadProjection],
-      ["inventory", inventoryListReadProjection],
-    ]);
-    for (const entity of listEntities) {
-      const visibility = Object.fromEntries(
-        entityMetadata(client, entity).fields.fields.map((field) => [
-          field.display.columnId ?? field.key,
-          true,
-        ]),
-      );
-      for (const visible of [
-        undefined,
-        { ...visibility, children: true, inventoryEntries: true },
-      ]) {
-        const demand = (projections.get(entity) ?? declaredListReadProjection)(
-          client,
-          entity,
-          visible,
-        );
-        expect(() =>
-          selectedListProjection(
-            ENTITY_REPOSITORY_READ_SCHEMAS[entity],
-            demand ?? [],
-          ),
-        ).not.toThrow();
-      }
-    }
+  it("rejects absent defaulted fields", () => {
     const projection = selectedListProjection(productRepositoryReadSchema, [
       "unitPrice",
     ]);

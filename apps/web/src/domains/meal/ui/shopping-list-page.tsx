@@ -35,8 +35,8 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import type { ShoppingListView } from "../meal-search";
 import { MealDependencyTree } from "./meal-dependency-tree";
-import type { ShoppingListView } from "./meal-search";
 import { buildShoppingByMealTree } from "./meal-tree-model";
 import { RecipeDecisionNodesList } from "./recipe-decision-nodes";
 import { ShoppingCard } from "./shopping-card";

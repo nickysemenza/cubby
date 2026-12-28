@@ -7,7 +7,6 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import {
   loadExpenseAnalysisPeriod,
   loadExpenseFacetCounts,
@@ -19,14 +18,14 @@ import {
 } from "~/domains/expense/server/repo/expense-derived-read";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
+import { declaredListReadProjectionFromMetadata } from "~/entity/entity-list/list-read-demand-core";
 import { readDisplayReferenceField } from "~/entity/entity-references";
-import { entityMetadata } from "~/entity/metadata";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
+import { loadEntityMetadata } from "~/server/entity-kernel/metadata/read.boundary";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -113,10 +112,14 @@ describe("joint expense spending allocation", () => {
       purchaseId: purchase.id,
     });
 
-    const queryClient = await metadataQueryClient();
+    const { primary } = await loadEntityMetadata("expense");
     const columns = { spendingCategoryId: true, projectId: true };
-    const fields = declaredListReadProjection(queryClient, "expense", columns);
-    const model = entityMetadata(queryClient, "expense").fields;
+    const fields = declaredListReadProjectionFromMetadata(
+      primary,
+      "expense",
+      columns,
+    );
+    const model = primary.fields;
     const categoryField = model.fields.find(
       (field) => field.key === "spendingCategoryId",
     )!;

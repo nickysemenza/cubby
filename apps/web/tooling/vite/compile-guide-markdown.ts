@@ -1,6 +1,6 @@
 import type { ComponentPropsWithoutRef, JSX } from "react";
 
-import type { GuideSegment } from "../../src/domains/docs/ui/guide-segments.ts";
+import type { GuideSegment } from "../../src/domains/docs/guide-segments.ts";
 
 type ElementProps<T extends keyof JSX.IntrinsicElements> =
   ComponentPropsWithoutRef<T> & { node?: unknown };

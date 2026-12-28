@@ -7,8 +7,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateFinancialAccount } from "~/domains/financial-account/server/repo/financial-account";
+import { drillListFilters } from "~/domains/plot/drill-filters";
 import { executePlotQuery } from "~/domains/plot/server/engine";
-import { drillListFilters } from "~/domains/plot/ui/plot-format";
 import { loadItemizationGraph } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";

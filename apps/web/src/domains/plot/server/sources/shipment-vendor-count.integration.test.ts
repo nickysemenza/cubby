@@ -40,7 +40,7 @@ import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
-import { drillListFilters } from "../../ui/plot-format";
+import { drillListFilters } from "../../drill-filters";
 import { executePlotQuery } from "../engine";
 import { OTHER_BUCKET } from "../fold";
 import { executePlotShipmentRows } from "../shipment-rows";

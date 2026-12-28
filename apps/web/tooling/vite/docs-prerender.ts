@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Plugin } from "vite-plus";
 
-import type { GuideSegment } from "../../src/domains/docs/ui/guide-segments.ts";
+import type { GuideSegment } from "../../src/domains/docs/guide-segments.ts";
 import { compileGuideMarkdown } from "./compile-guide-markdown.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");

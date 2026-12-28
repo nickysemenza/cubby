@@ -20,7 +20,7 @@ import {
 import {
   aggregateSleepByWakeDate,
   type SleepStageKey,
-} from "../sleep-aggregation";
+} from "../../sleep-aggregation";
 import { bucketDaily, pairCompareValues, type TimeSpine } from "../spine";
 import {
   memoizePlotQuery,

@@ -1,7 +1,7 @@
 import { lazy, type ReactNode } from "react";
 
+import type { GuideSegment } from "../guide-segments";
 import { docSlug } from "./doc-paths";
-import type { GuideSegment } from "./guide-segments";
 
 // This registry is imported by the eager route tree. Each Markdown guide is
 // pre-rendered at build/dev time by `docsPrerender()` into a lazy module of

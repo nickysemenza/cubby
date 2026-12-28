@@ -4,7 +4,7 @@ import { MealsSuggestionsRoutePage } from "#web/route-page/meal/ui/pages/suggest
 import {
   mealSuggestionsSearchDefaults,
   mealSuggestionsSearchSchema,
-} from "~/domains/meal/ui/meal-search";
+} from "~/domains/meal/meal-search";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { pageTitle } from "~/lib/page-title";

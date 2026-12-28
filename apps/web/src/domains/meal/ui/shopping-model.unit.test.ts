@@ -21,8 +21,8 @@ import {
 } from "~/lib/meal-shopping-rules";
 import { computeDualCost } from "~/lib/quantity-presentation";
 
+import { mealAllocationStart } from "../meal-search";
 import { shortText } from "./meal-format";
-import { mealAllocationStart } from "./meal-search";
 import {
   activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,

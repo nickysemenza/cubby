@@ -1,6 +1,6 @@
 import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
 
-import { resolveSleepByWakeDate, type SleepStageKey } from "../sleep-stages";
+import { resolveSleepByWakeDate, type SleepStageKey } from "./sleep-stages";
 
 export type { SleepStageKey };
 

@@ -3,12 +3,12 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { addDays, format, parseISO } from "date-fns";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupItemsByDay } from "./calendar-agenda";
 import {
   plantingCalendarSourceFixture,
   mealCalendarSourceFixture,
   taskCalendarSourceFixture,
-} from "./calendar-source.fixtures";
+} from "../calendar-source.fixtures";
+import { groupItemsByDay } from "./calendar-agenda";
 
 /** All-day events are half-open: a single day ends on the NEXT day, the same
  * shape `repo/calendar.ts` emits via `shiftPlainDate(date, 1)`. */

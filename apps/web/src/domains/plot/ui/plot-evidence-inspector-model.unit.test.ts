@@ -6,7 +6,7 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { aggregateSleepByWakeDate } from "../server/sleep-aggregation";
+import { aggregateSleepByWakeDate } from "../sleep-aggregation";
 import {
   canInspectPlotSeries,
   clipSleepEvidenceSamples,

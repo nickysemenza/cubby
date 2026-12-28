@@ -50,23 +50,23 @@
   },
   "devDependencies": {
     "@cubby/schemas": "workspace:*",
-    "@faker-js/faker": "^10.6.0",
+    "@faker-js/faker": "catalog:",
     "@iconify-json/logos": "^1.2.21",
     "@iconify-json/ph": "^1.2.2",
     "@iconify-json/simple-icons": "^1.2.107",
     "@iconify/utils": "^3.1.8",
     "@tanstack/router-generator": "1.169.1",
-    "@types/node": "^26.6.5",
+    "@types/node": "catalog:",
     "@types/proper-lockfile": "^4.1.4",
     "agent-device": "0.22.4",
-    "cf": "1.1.0",
-    "drizzle-orm": "1.0.0-rc.6",
+    "cf": "catalog:",
+    "drizzle-orm": "catalog:",
     "knip": "^6.41.0",
     "oxc-parser": "0.162.0",
     "proper-lockfile": "^4.1.2",
     "vite-plus": "catalog:",
     "wasm-pack": "0.15.2",
-    "zod": "^4.6.7"
+    "zod": "catalog:"
   },
   "packageManager": "pnpm@12.29.0"
 }

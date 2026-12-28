@@ -184,12 +184,39 @@ settings:
 
 catalogs:
   default:
+    '@faker-js/faker':
+      specifier: ^10.6.0
+      version: 10.6.0
+    '@playwright/test':
+      specifier: 1.66.0
+      version: 1.66.0
+    '@types/node':
+      specifier: ^26.6.5
+      version: 26.6.5
+    '@types/pluralize':
+      specifier: ^0.0.33
+      version: 0.0.33
     '@vitest/browser-playwright':
       specifier: 5.1.2
       version: 5.1.2
     '@vitest/ui':
       specifier: 5.1.2
       version: 5.1.2
+    cf:
+      specifier: 1.1.0
+      version: 1.1.0
+    drizzle-orm:
+      specifier: 1.0.0-rc.6
+      version: 1.0.0-rc.6
+    es-toolkit:
+      specifier: ^1.52.0
+      version: 1.54.0
+    pluralize:
+      specifier: ^8.0.0
+      version: 8.0.0
+    ts-pattern:
+      specifier: ^5.9.2
+      version: 5.9.2
     vite:
       specifier: npm:@voidzero-dev/vite-plus-core@8.4.2000
       version: 8.4.2000
@@ -227,7 +254,7 @@ importers:
         specifier: workspace:*
         version: link:packages/schemas
       '@faker-js/faker':
-        specifier: ^10.6.0
+        specifier: 'catalog:'
         version: 10.6.0
       '@iconify-json/logos':
         specifier: ^1.2.21
@@ -245,7 +272,7 @@ importers:
         specifier: 1.169.1
         version: 1.169.1(supports-color@10.2.2)
       '@types/node':
-        specifier: ^26.6.5
+        specifier: 'catalog:'
         version: 26.6.5
       '@types/proper-lockfile':
         specifier: ^4.1.4
@@ -254,10 +281,10 @@ importers:
         specifier: 0.22.4
         version: 0.22.4(ai@7.1.1(zod@4.6.7))
       cf:
-        specifier: 1.1.0
+        specifier: 'catalog:'
         version: 1.1.0(@types/node@26.6.5)
       drizzle-orm:
-        specifier: 1.0.0-rc.6
+        specifier: 'catalog:'
         version: 1.0.0-rc.6(@cloudflare/workers-types@5.20261207.1)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(effect@4.2.1)(pg@8.23.1(@types/pg@8.23.1))(zod@4.6.7)
       knip:
         specifier: ^6.41.0
@@ -287,10 +314,10 @@ importers:
         specifier: workspace:*
         version: link:../../packages/schemas
       '@playwright/test':
-        specifier: 1.66.0
+        specifier: 'catalog:'
         version: 1.66.0
       '@types/node':
-        specifier: ^26.6.5
+        specifier: 'catalog:'
         version: 26.6.5
       '@types/ws':
         specifier: 8.18.2
@@ -446,7 +473,7 @@ importers:
         specifier: ^4.4.0
         version: 4.4.0
       drizzle-orm:
-        specifier: 1.0.0-rc.6
+        specifier: 'catalog:'
         version: 1.0.0-rc.6(@cloudflare/workers-types@5.20261210.1)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(effect@4.2.1)(pg@8.23.1(@types/pg@8.23.1))(zod@4.6.7)
       echarts:
         specifier: 6.1.0
@@ -455,7 +482,7 @@ importers:
         specifier: 4.2.1
         version: 4.2.1
       es-toolkit:
-        specifier: ^1.52.0
+        specifier: 'catalog:'
         version: 1.54.0
       eventsource-parser:
         specifier: ^4.1.2
@@ -469,6 +496,9 @@ importers:
       ipaddr.js:
         specifier: ^2.5.0
         version: 2.5.0
+      jose:
+        specifier: 6.3.0
+        version: 6.3.0
       liveline:
         specifier: ^0.0.7
         version: 0.0.7(@types/react@19.3.0)(react@19.3.1)
@@ -488,7 +518,7 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1(@types/pg@8.23.1)
       pluralize:
-        specifier: ^8.0.0
+        specifier: 'catalog:'
         version: 8.0.0
       pretty-bytes:
         specifier: ^7.2.0
@@ -533,7 +563,7 @@ importers:
         specifier: 7.6.2
         version: 7.6.2
       ts-pattern:
-        specifier: ^5.9.2
+        specifier: 'catalog:'
         version: 5.9.2
       zod:
         specifier: 4.6.7
@@ -558,13 +588,13 @@ importers:
         specifier: 1.11.0
         version: 1.11.0
       '@faker-js/faker':
-        specifier: ^10.6.0
+        specifier: 'catalog:'
         version: 10.6.0
       '@hookform/devtools':
         specifier: ^4.4.0
         version: 4.4.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       '@playwright/test':
-        specifier: 1.66.0
+        specifier: 'catalog:'
         version: 1.66.0
       '@tailwindcss/vite':
         specifier: ^4.3.4
@@ -591,13 +621,13 @@ importers:
         specifier: ^30.0.0
         version: 30.0.0
       '@types/node':
-        specifier: ^26.6.5
+        specifier: 'catalog:'
         version: 26.6.5
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
       '@types/pluralize':
-        specifier: ^0.0.33
+        specifier: 'catalog:'
         version: 0.0.33
       '@types/qrcode':
         specifier: ^1.5.6
@@ -624,7 +654,7 @@ importers:
         specifier: ^13.0.3
         version: 13.2.0
       cf:
-        specifier: 1.1.0
+        specifier: 'catalog:'
         version: 1.1.0(@types/node@26.6.5)
       csv-parse:
         specifier: ^7.0.3
@@ -635,12 +665,6 @@ importers:
       drizzle-kit:
         specifier: 1.0.0-rc.6
         version: 1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@5.20261210.1)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(effect@4.2.1)(pg@8.23.1(@types/pg@8.23.1))(zod@4.6.7))(oxc-parser@0.162.0)
-      esbuild:
-        specifier: ^0.28.2
-        version: 0.28.2
-      jose:
-        specifier: 6.3.0
-        version: 6.3.0
       js-tiktoken:
         specifier: ^1.0.21
         version: 1.0.21
@@ -702,23 +726,23 @@ importers:
         specifier: 0.0.105
         version: 0.0.105(effect@4.2.1)
       es-toolkit:
-        specifier: ^1.52.0
+        specifier: 'catalog:'
         version: 1.54.0
       nanoid:
         specifier: ^6.0.2
         version: 6.0.2
       pluralize:
-        specifier: ^8.0.0
+        specifier: 'catalog:'
         version: 8.0.0
       ts-pattern:
-        specifier: ^5.9.2
+        specifier: 'catalog:'
         version: 5.9.2
       zod:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@types/pluralize':
-        specifier: ^0.0.33
+        specifier: 'catalog:'
         version: 0.0.33
       vite-plus:
         specifier: 'catalog:'

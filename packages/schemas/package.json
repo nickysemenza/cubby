@@ -351,14 +351,14 @@
   },
   "dependencies": {
     "@opencode-ai/models": "0.0.105",
-    "es-toolkit": "^1.52.0",
+    "es-toolkit": "catalog:",
     "nanoid": "^6.0.2",
-    "pluralize": "^8.0.0",
-    "ts-pattern": "^5.9.2",
-    "zod": "^4.6.7"
+    "pluralize": "catalog:",
+    "ts-pattern": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/pluralize": "^0.0.33",
+    "@types/pluralize": "catalog:",
     "vite-plus": "catalog:"
   }
 }

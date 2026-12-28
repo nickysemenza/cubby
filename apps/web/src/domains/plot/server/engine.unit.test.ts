@@ -12,7 +12,6 @@ import { createDatabase } from "~/server/db/database-runtime";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-import { series } from "../ui/plot-readout.fixtures";
 import { executePlotQuery, trimLeadingEmptyBuckets } from "./engine";
 import { executePlotSparklines, summarizeSparkline } from "./sparklines";
 
@@ -29,16 +28,30 @@ function makeBucket(month: string): PlotQueryOutput["buckets"][number] {
 function makeSeries(
   overrides: Partial<PlotSeriesOut> & { values: Array<number | null> },
 ): PlotSeriesOut {
-  return series({
+  return {
     id: "s0",
     requestId: "s0",
+    metric: "expense.spending_net",
     label: "Net spend",
+    unit: "currency_cents",
+    missingPolicy: "zero",
+    aggregation: "sum",
+    role: "named",
+    rank: 0,
+    additive: true,
+    countNoun: ["expense", "expenses"],
+    semanticTone: null,
     breakdownKey: null,
     breakdownLabel: null,
+    emoji: null,
+    compareValues: null,
     total: 100,
+    compareTotal: null,
     count: 1,
+    drill: null,
+    meta: undefined,
     ...overrides,
-  });
+  };
 }
 
 describe("trimLeadingEmptyBuckets", () => {

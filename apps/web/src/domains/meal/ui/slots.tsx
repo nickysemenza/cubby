@@ -39,6 +39,7 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { mealAllocationStart } from "../meal-search";
 import { AddFoodDialog } from "./add-food-dialog";
 import { MealDependencyTree } from "./meal-dependency-tree";
 import { MealPortions } from "./meal-nutrition-summary";
@@ -47,7 +48,6 @@ import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays
 import { PreparedDishes } from "./meal-preparation/prepared-dishes";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
-import { mealAllocationStart } from "./meal-search";
 import { buildMealDetailTree } from "./meal-tree-model";
 import { ShoppingCard } from "./shopping-card";
 import { ShoppingMatrix } from "./shopping-matrix";

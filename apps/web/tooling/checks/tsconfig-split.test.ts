@@ -8,10 +8,10 @@ import { typeChecker } from "cubby/tooling/type-checker";
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-function listProgramFiles(tsconfigName: string): string[] {
+function listProgramFiles(tsconfigPath: string): string[] {
   return execFileSync(
     process.execPath,
-    [typeChecker, "--listFilesOnly", "-p", resolve(webRoot, tsconfigName)],
+    [typeChecker, "--listFilesOnly", "-p", tsconfigPath],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   )
     .split("\n")
@@ -58,13 +58,21 @@ const ALLOWED_BROWSER_SERVER_FILES = new Set([
 ]);
 
 test("split browser, server, and tooling tsconfigs cover every apps/web source file and stay decoupled", () => {
-  const browserFiles = listProgramFiles("tsconfig.browser.json");
-  const serverFiles = listProgramFiles("tsconfig.server.json");
-  const toolingFiles = listProgramFiles("tsconfig.tooling.json");
+  const browserFiles = listProgramFiles(
+    resolve(webRoot, "tsconfig.browser.json"),
+  );
+  const serverFiles = listProgramFiles(
+    resolve(webRoot, "tsconfig.server.json"),
+  );
+  const toolingFiles = listProgramFiles(
+    resolve(webRoot, "tsconfig.tooling.json"),
+  );
+  const rootFiles = listProgramFiles(resolve(webRoot, "../../tsconfig.json"));
 
   const browserRel = toWebRelative(browserFiles);
   const serverRel = toWebRelative(serverFiles);
   const toolingRel = toWebRelative(toolingFiles);
+  const rootRel = toWebRelative(rootFiles);
 
   // 1. Complete coverage of every .ts/.tsx file under apps/web with zero exemptions.
   const allWebSources = globSync(["**/*.ts", "**/*.tsx"], {
@@ -75,19 +83,22 @@ test("split browser, server, and tooling tsconfigs cover every apps/web source f
     .sort();
   const uncovered = allWebSources.filter(
     (file) =>
-      !browserRel.has(file) && !serverRel.has(file) && !toolingRel.has(file),
+      !browserRel.has(file) &&
+      !serverRel.has(file) &&
+      !toolingRel.has(file) &&
+      !rootRel.has(file),
   );
   assert.deepEqual(
     uncovered,
     [],
-    `Files in apps/web not covered by browser, server, or tooling tsconfigs:\n${uncovered.join("\n")}`,
+    `Files in apps/web not covered by browser, server, tooling, or root tsconfigs:\n${uncovered.join("\n")}`,
   );
 
-  // 2. Browser program must not reach Drizzle, MCP, wrangler/miniflare, or server implementations.
+  // 2. Browser program must not reach Drizzle, MCP, wrangler/miniflare, generator, or server implementations.
   const leakedBrowserServer = [...browserRel]
     .filter(
       (file) =>
-        /^src\/(?:server\/|domains\/[^/]+\/server\/|start\.ts$|server\.ts$|env\.ts$)/u.test(
+        /^(?:src\/(?:server\/|domains\/[^/]+\/server\/|start\.ts$|server\.ts$|env\.ts$)|generator\/)/u.test(
           file,
         ) && !ALLOWED_BROWSER_SERVER_FILES.has(file),
     )
@@ -95,7 +106,7 @@ test("split browser, server, and tooling tsconfigs cover every apps/web source f
   assert.deepEqual(
     leakedBrowserServer,
     [],
-    `Server implementations leaked into tsconfig.browser.json (put behind a #web/* boundary or move the test to tsconfig.server.json):\n${leakedBrowserServer.join("\n")}`,
+    `Server implementations or generator files leaked into tsconfig.browser.json (put behind a #web/* boundary or move the test):\n${leakedBrowserServer.join("\n")}`,
   );
 
   const leakedBrowserPackages = browserFiles.filter(
@@ -111,10 +122,10 @@ test("split browser, server, and tooling tsconfigs cover every apps/web source f
     `Server-only packages leaked into tsconfig.browser.json:\n${leakedBrowserPackages.slice(0, 10).join("\n")}`,
   );
 
-  // 3. Server program must not reach routeTree.gen.ts, router.tsx, routes, UI registry, generator, or build-only packages.
+  // 3. Server program must not reach browser UI, routeTree.gen.ts, router.tsx, routes, UI registry, generator, or browser/build-only packages.
   const leakedServerFiles = [...serverRel]
     .filter((file) =>
-      /^(?:src\/(?:routes\/|routeTree\.gen\.ts$|router\.tsx$|domains\/registry\.tsx$)|generator\/)/u.test(
+      /^(?:src\/(?:routes\/|routeTree\.gen\.ts$|router\.tsx$|domains\/registry\.tsx$|ui\/|domains\/[^/]+\/ui\/)|generator\/)/u.test(
         file,
       ),
     )
@@ -122,19 +133,22 @@ test("split browser, server, and tooling tsconfigs cover every apps/web source f
   assert.deepEqual(
     leakedServerFiles,
     [],
-    `Browser route/UI registry or generator files leaked into tsconfig.server.json:\n${leakedServerFiles.join("\n")}`,
+    `Browser UI, route/UI registry, or generator files leaked into tsconfig.server.json:\n${leakedServerFiles.join("\n")}`,
   );
 
   const leakedServerPackages = serverFiles.filter(
     (file) =>
       file.includes("/drizzle-kit/") ||
       file.includes("/@cloudflare/vite-plugin/") ||
-      file.includes("/@playwright/test/"),
+      file.includes("/@playwright/test/") ||
+      file.includes("/@tanstack/react-table/") ||
+      file.includes("/@base-ui/react/") ||
+      file.includes("/@dnd-kit/"),
   );
   assert.deepEqual(
     leakedServerPackages,
     [],
-    `Tooling-only packages leaked into tsconfig.server.json:\n${leakedServerPackages.slice(0, 10).join("\n")}`,
+    `Browser- or tooling-only packages leaked into tsconfig.server.json:\n${leakedServerPackages.slice(0, 10).join("\n")}`,
   );
 });
 
