@@ -195,20 +195,42 @@ export async function showDetailSection(
         : `[data-detail-section][data-section-title="${target.title}"]`,
     )
     .first();
-  await expect(section).toBeAttached();
-  // A record page keeps the sections of other tabs mounted with `hidden`;
-  // switch to the section's own tab (or All) before
-  // scrolling it into view.
-  if ((await section.getAttribute("hidden")) !== null) {
-    const id = await section.getAttribute("id");
-    const tab = id
-      ? page.locator(`[data-record-tab="${id}"]`).first()
-      : page.locator('[data-record-tab="all"]').first();
-    if ((await tab.count()) > 0) await tab.click();
+  const attached = await section
+    .waitFor({ state: "attached", timeout: 15_000 })
+    .then(() => true)
+    .catch(() => false);
+  // A record page mounts some sections of other tabs `hidden` and leaves the
+  // rest out until their tab opens. Later tabs are named only in More.
+  if (!attached || (await section.getAttribute("hidden")) !== null) {
+    const id =
+      typeof target === "string"
+        ? target
+        : attached
+          ? await section.getAttribute("id")
+          : null;
+    const tab = page.locator(`[data-record-tab="${id}"]`).first();
+    if (id !== null && (await tab.count()) > 0) await tab.click();
     else {
-      const allTab = page.locator('[data-record-tab="all"]').first();
-      if ((await allTab.count()) > 0) await allTab.click();
+      const title =
+        typeof target === "string"
+          ? attached
+            ? await section.getAttribute("data-section-title")
+            : null
+          : target.title;
+      await page.locator("[data-page-more]").first().click();
+      const all = page.getByRole("menuitem", {
+        name: "All sections",
+        exact: true,
+      });
+      await expect(all).toBeVisible();
+      const named = page.getByRole("menuitem", {
+        name: title ?? "",
+        exact: true,
+      });
+      await (title !== null && (await named.count()) > 0 ? named : all).click();
     }
+    await expect(section).toBeAttached();
+    await expect(section).not.toHaveAttribute("hidden");
   }
   // A section still waiting on its batched count is busy until it resolves.
   await expect(section).not.toHaveAttribute("aria-busy", "true");
