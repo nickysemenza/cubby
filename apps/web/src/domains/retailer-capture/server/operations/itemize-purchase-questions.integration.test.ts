@@ -7,7 +7,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -67,6 +67,7 @@ import {
   HOST,
   type Household,
   type Item,
+  partyOf,
   itemizePurchaseFixture,
   ORDER,
   productLinkFixture,
@@ -134,7 +135,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { questionId, actionId: ids[0]! },
           {
             memberPartyId: party.id,
-            answer: (tx, row) => answerRepairQuestion(tx, ctx.actor, row, ids),
+            answer: (tx, row) =>
+              answerRepairQuestion(tx, ctx.actor, partyOf({ party }), row, ids),
           },
         );
       const linkOf = async (code: string) => {
@@ -1867,7 +1869,27 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const [yes] = question!.parts![0]!.choices;
         const before = await stateOf(target.id);
         await over(active);
-        await answer(home, question!.id, [yes!.id]);
+        const followUps = () =>
+          q()
+            .select({ input: run.input, trigger: run.trigger })
+            .from(run)
+            .where(ne(run.id, active.run.id));
+        expect(await answer(home, question!.id, [yes!.id])).toMatchObject({
+          notice: "Saved 1 answer. Cubby is reading the order for its items.",
+        });
+        const [followUp, ...more] = await followUps();
+        expect(more).toEqual([]);
+        expect(followUp).toMatchObject({
+          trigger: "manual",
+          input: {
+            mode: "repair",
+            purchaseShortcode: target.shortcode,
+            initialUrl: expect.stringContaining(HOST),
+          },
+        });
+        await expect(answer(home, question!.id, [yes!.id])).rejects.toThrow(
+          "already been answered",
+        );
         const orderId = async () => {
           const [row] = await q()
             .select({ orderId: purchase.orderId })
@@ -1893,6 +1915,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await answer(home, again!.id, [no]);
         expect(await readRunAsks(ctx.db, active.run.id)).toHaveLength(1);
         expect(await save("after no")).toMatchObject({ reason: "held" });
+        expect(await followUps()).toHaveLength(1);
         expect(await questions(home)).toEqual([]);
       });
 

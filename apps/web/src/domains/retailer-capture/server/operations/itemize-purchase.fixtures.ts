@@ -8,6 +8,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type EntityId,
+  type LedgerPartyId,
   type PurchaseId,
   type RunId,
   type VendorId,
@@ -29,6 +30,7 @@ import { expect, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
@@ -158,6 +160,17 @@ export const readingOf = (change: Reading = {}) => ({
 });
 
 type TestContext = ReturnType<typeof withTestDb>;
+
+/** The member as a signed-in request knows them. */
+export const partyOf = ({
+  party,
+}: {
+  party: { id: LedgerPartyId; shortcode: string; name: string };
+}): CurrentParty => ({
+  id: party.id,
+  shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+  name: party.name,
+});
 
 /** What every itemization test sets up and reads back. Test files share one fork,
  * so this holds no hooks: each file passes the `ctx` of its own `withTestDb()`. */
