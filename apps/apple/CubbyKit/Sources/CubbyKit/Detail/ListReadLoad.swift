@@ -34,7 +34,18 @@ extension DetailPagePlanner.ReadLoad {
         case .loaded:
             let failed = list.refreshError != nil || list.nextPageError != nil
             guard let meta = list.meta else {
-                return resolved(list.rows.isEmpty ? nil : .ready(), failed: failed)
+                // Keep the last known overflow state while a filter toggle (e.g. Include
+                // descendants) is reloading so the full tab does not vanish mid-request.
+                let kept = section.lastKnownHasMore
+                return resolved(
+                    list.rows.isEmpty && !kept
+                        ? nil
+                        : .ready(
+                            count: section.includesDescendants
+                                ? section.effectiveDirectCount : nil,
+                            kept: kept,
+                            hasMore: kept),
+                    failed: failed)
             }
             let listed = meta.totalCount ?? (list.hasMore ? nil : list.rows.count)
             let count = section.includesDescendants ? section.effectiveDirectCount : listed

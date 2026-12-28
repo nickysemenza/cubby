@@ -16,9 +16,29 @@ enum RecordPageTabs {
         let hidden: Bool
     }
 
-    /// `tab`, or Overview once the plan no longer has it.
-    static func current(_ tab: String, in plan: DetailPagePlanner.Plan) -> String {
-        tab == all || (plan.tabs + plan.moreTabs).contains { $0.id == tab } ? tab : overview
+    /// `tab`, or Overview once the plan no longer has it. When `page` is provided, a declared
+    /// section that the member is actively viewing stays selected even if its own reload or empty
+    /// result removed it from `plan.tabs`.
+    static func current(
+        _ tab: String, in plan: DetailPagePlanner.Plan, page: RecordPageSpec? = nil
+    ) -> String {
+        if tab == all { return tab }
+        if (plan.tabs + plan.moreTabs).contains(where: { $0.id == tab }) { return tab }
+        if let page, page.sections.contains(where: { $0.id == tab }) { return tab }
+        return overview
+    }
+
+    /// Resolves a section chip for an active tab that is not in `plan.tabs` (an overflow tab from
+    /// `moreTabs`, or an active section tab whose own reload became empty).
+    static func extraTabChip(
+        for current: String, in plan: DetailPagePlanner.Plan, page: RecordPageSpec
+    ) -> DetailPagePlanner.PlannedSection? {
+        guard current != overview, current != all, !plan.tabs.contains(where: { $0.id == current })
+        else { return nil }
+        if let more = plan.moreTabs.first(where: { $0.id == current }) { return more }
+        if let main = plan.main.first(where: { $0.id == current }) { return main.asFullTab }
+        return page.sections.first(where: { $0.id == current }).map(
+            DetailPagePlanner.PlannedSection.activeFallbackTab(for:))
     }
 
     /// The main column under `tab`, in one list whatever the tab, so a section that keeps state
@@ -26,10 +46,17 @@ enum RecordPageTabs {
     static func drawn(
         _ plan: DetailPagePlanner.Plan, page: RecordPageSpec, tab: String
     ) -> [Drawn] {
-        let tab = current(tab, in: plan)
+        let tab = current(tab, in: plan, page: page)
         let inMain = Set(plan.main.map(\.id))
         let kept = Set(page.sections.filter(staysMounted).map(\.id))
-        let elsewhere = (plan.tabs + plan.moreTabs).filter { !inMain.contains($0.id) }
+        var elsewhere = (plan.tabs + plan.moreTabs).filter { !inMain.contains($0.id) }
+        if tab != overview, tab != all,
+            !inMain.contains(tab),
+            !elsewhere.contains(where: { $0.id == tab }),
+            let declared = page.sections.first(where: { $0.id == tab })
+        {
+            elsewhere.append(DetailPagePlanner.PlannedSection.activeFallbackTab(for: declared))
+        }
         return (plan.main + elsewhere).compactMap { section in
             let full = tab == all || tab == section.id
             let shown = full || (tab == overview && inMain.contains(section.id))

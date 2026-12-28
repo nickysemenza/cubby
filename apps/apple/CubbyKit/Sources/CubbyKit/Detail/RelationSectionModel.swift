@@ -12,6 +12,9 @@ public final class RelationSectionModel: Identifiable {
     public let source: EntityDescriptor
     public let recordID: String
     public let target: EntityDescriptor
+    /// Overview row limit declared on the owning `RecordPageSection`, used to preserve overflow
+    /// (`lastKnownHasMore`) across filter reloads while `list.meta` is temporarily nil.
+    public let overviewLimit: Int?
     /// The compiler-selected create intent's writable roster.
     public var createFields: [String]? { spec.plan.seed?.fields }
     public let list: GenericEntityListModel
@@ -20,6 +23,9 @@ public final class RelationSectionModel: Identifiable {
     /// Last direct (non-widened) total count, preserved while `includesDescendants` is on so
     /// descendant rows never overwrite the host record's own count.
     private var savedDirectCount: Int?
+    /// Last known overflow state (whether rows exceeded `overviewLimit` or paged past page 1),
+    /// preserved across in-flight filter reloads while `list.meta` is cleared to nil.
+    public private(set) var lastKnownHasMore = false
     public private(set) var connectionEvidence: [String: ConnectedRecord] = [:]
     public private(set) var connectionError: String?
     private let client: CubbyClient
@@ -33,7 +39,8 @@ public final class RelationSectionModel: Identifiable {
     ) {
         guard case .relation(let spec) = pageSection.body else { return nil }
         self.init(
-            id: pageSection.id, title: pageSection.title, spec: spec, source: source,
+            id: pageSection.id, title: pageSection.title, spec: spec,
+            overviewLimit: pageSection.limit, source: source,
             recordID: recordID, client: client)
     }
 
@@ -41,6 +48,7 @@ public final class RelationSectionModel: Identifiable {
         id: String,
         title: String,
         spec: RelationSectionSpec,
+        overviewLimit: Int?,
         source: EntityDescriptor,
         recordID: String,
         client: CubbyClient
@@ -50,6 +58,7 @@ public final class RelationSectionModel: Identifiable {
         self.id = id
         self.title = title
         self.spec = spec
+        self.overviewLimit = overviewLimit
         self.source = source
         self.recordID = recordID
         self.client = client
@@ -68,15 +77,63 @@ public final class RelationSectionModel: Identifiable {
         )
     }
 
+    private func recordHasMoreFromMeta() {
+        guard let meta = list.meta else { return }
+        let listed = meta.totalCount ?? (list.hasMore ? nil : list.rows.count)
+        let overflows = overviewLimit.flatMap { limit in listed.map { $0 > limit } } ?? false
+        lastKnownHasMore = list.hasMore || overflows
+    }
+
     /// The host record's own row count (excluding descendants). While `includesDescendants` is
     /// active, this stays at the last direct count rather than adopting the widened total.
     public var effectiveDirectCount: Int? {
         includesDescendants ? savedDirectCount : list.meta?.totalCount
     }
 
+    /// Loads the first page, updates overflow tracking, and loads indirect connection evidence.
+    public func loadInitial() async {
+        await list.loadInitial()
+        recordHasMoreFromMeta()
+        await loadConnectionEvidence()
+    }
+
+    /// Refreshes the relation rows, connection evidence, and (while widened with descendants)
+    /// re-reads the host record's own direct count via a one-row read.
+    public func refresh() async {
+        recordHasMoreFromMeta()
+        await list.refresh()
+        recordHasMoreFromMeta()
+        await withDiscardingTaskGroup { group in
+            group.addTask { await self.loadConnectionEvidence() }
+            if includesDescendants {
+                group.addTask { await self.refreshDirectCount() }
+            }
+        }
+    }
+
+    /// Re-reads the host record's own direct count (`subtree = false`) via a one-row read while
+    /// widened. On failure, clears `savedDirectCount` to `nil` (unknown) rather than keeping a
+    /// stale count on screen.
+    public func refreshDirectCount() async {
+        guard includesDescendants, let subtree = spec.plan.subtree else { return }
+        var directFilters = EntityFilterState([spec.plan.filterKey: [recordID]])
+        directFilters.set(["false"], for: subtree)
+        do {
+            let page = try await client.list(
+                target, page: 1, pageSize: 1, filters: directFilters, includeTotals: false)
+            try Task.checkCancellation()
+            savedDirectCount =
+                page.meta.totalCount ?? (page.meta.hasNextPage ? nil : page.items.count)
+        } catch  where Task.isCancelled || error.isCancellation {
+        } catch {
+            savedDirectCount = nil
+        }
+    }
+
     /// Toggles `spec.plan.subtree` ("Include descendants") and reloads the relation rows.
     public func setIncludesDescendants(_ include: Bool) async {
         guard let subtree = spec.plan.subtree, include != includesDescendants else { return }
+        recordHasMoreFromMeta()
         if include {
             savedDirectCount = list.meta?.totalCount ?? savedDirectCount
         }
@@ -84,6 +141,7 @@ public final class RelationSectionModel: Identifiable {
         var next = list.filters
         next.set([include ? "true" : "false"], for: subtree)
         await list.apply(filters: next)
+        recordHasMoreFromMeta()
         await loadConnectionEvidence()
     }
 

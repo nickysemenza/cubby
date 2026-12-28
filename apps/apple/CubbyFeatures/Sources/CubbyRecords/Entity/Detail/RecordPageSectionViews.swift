@@ -965,7 +965,7 @@ struct RecordPageSectionView: View {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             HStack(spacing: 0) {
                                 RelationRowCommand(entity: model.target.key, row: item) {
-                                    Task { await list.refresh() }
+                                    Task { await model.refresh() }
                                 }
                                 NavigationLink(
                                     value: Route.entityDetail(model.target.key, id: item.id)

@@ -295,10 +295,7 @@ struct RecordPageContent: View {
                     createFields: draft.createFields
                 ) { _ in
                     if let relation = relationSections.first(where: { $0.id == draft.sectionID }) {
-                        Task {
-                            await relation.list.refresh()
-                            await relation.loadConnectionEvidence()
-                        }
+                        Task { await relation.refresh() }
                     } else {
                         onChanged()
                     }
@@ -575,7 +572,8 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private func tabBar(plan: DetailPagePlanner.Plan) -> some View {
-        let current = RecordPageTabs.current(activeTab, in: plan)
+        let page = descriptor.presentation.page
+        let current = RecordPageTabs.current(activeTab, in: plan, page: page)
         if !plan.tabs.isEmpty || current != RecordPageTabs.overview {
             ScrollView(.horizontal) {
                 HStack(spacing: CubbyTokens.Space.sm) {
@@ -583,7 +581,7 @@ struct RecordPageContent: View {
                     ForEach(plan.tabs) { tab in
                         tabChip(id: tab.id, label: tab.title, count: tab.count, current: current)
                     }
-                    if let extra = plan.moreTabs.first(where: { $0.id == current }) {
+                    if let extra = RecordPageTabs.extraTabChip(for: current, in: plan, page: page) {
                         tabChip(id: extra.id, label: extra.title, count: extra.count, current: current)
                     } else if current == RecordPageTabs.all {
                         tabChip(id: current, label: "All sections", count: nil, current: current)
@@ -968,7 +966,8 @@ struct RecordPageContent: View {
         else { return }
         if target.place == .hidden { revealedSectionID = sectionID }
         activeTab = RecordPageTabs.tab(
-            showing: section, from: RecordPageTabs.current(activeTab, in: plan))
+            showing: section,
+            from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page))
         if section.weight == .reference && !section.tab {
             detailsExpanded = true
             showsInspector = true

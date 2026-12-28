@@ -1179,6 +1179,130 @@ struct RecordPageReadTests {
         await fullTabModel?.setIncludesDescendants(false)
         #expect(!inventory.includesDescendants)
     }
+
+    @Test("Toggling Include descendants in the full tab keeps the tab active mid-reload and when empty")
+    func togglingDescendantsInFullTabKeepsActiveTabThroughReloadAndEmptyResult() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let holdReload = Switch()
+        let reloadGate = Gate()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let filters = input["filters"]?.objectValue ?? [:]
+            let includeDescendants = filters["includeSubLocations"]?.boolValue == true
+            if holdReload.isOn && !includeDescendants {
+                reloadGate.holdBlocking()
+            }
+            let rows: [JSONValue] =
+                includeDescendants
+                ? (1...10).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
+                : []
+            return (
+                200,
+                Self.data([
+                    "items": .array(rows),
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25,
+                        "totalCount": .number(Double(rows.count)),
+                        "hasNextPage": false,
+                    ],
+                ])
+            )
+        }
+
+        let client = try makeClient()
+        let page = EntityCatalog[.location].presentation.page
+        let locationRow = try row(.location, ["id": "LOC-ROOT", "name": "Synthetic House"])
+        let relationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: locationRow.id, client: client)
+        let inventory = try #require(relationSections.first { $0.spec.plan.subtree != nil })
+        let store = RecordPageLoadStore(
+            descriptor: EntityCatalog[.location], recordID: locationRow.id)
+
+        await inventory.list.loadInitial()
+        await inventory.setIncludesDescendants(true)
+
+        // Hold the direct reload so `list.meta` is nil while in flight.
+        holdReload.isOn = true
+        let togglingOff = Task { await inventory.setIncludesDescendants(false) }
+        await reloadGate.arrivals()
+        #expect(inventory.list.meta == nil)
+
+        // While meta is nil, ReadLoad retains the last known hasMore so the tab does not disappear.
+        let midReloadPlan = DetailPagePlanner.plan(
+            page: page, actions: [],
+            loadOf: { load(store, $0, locationRow, relations: relationSections) },
+            can: { _ in false })
+        #expect(midReloadPlan.tabs.contains { $0.id == inventory.id })
+        #expect(
+            RecordPageTabs.drawn(midReloadPlan, page: page, tab: inventory.id)
+                .contains { $0.id == inventory.id && $0.full && !$0.hidden })
+
+        // Finish reload with 0 direct rows: the active tab stays mounted and visible instead of
+        // kicking the member back to Overview.
+        reloadGate.open()
+        await togglingOff.value
+        let emptyPlan = DetailPagePlanner.plan(
+            page: page, actions: [],
+            loadOf: { load(store, $0, locationRow, relations: relationSections) },
+            can: { _ in false })
+        let drawnEmpty = RecordPageTabs.drawn(emptyPlan, page: page, tab: inventory.id)
+        #expect(drawnEmpty.contains { $0.id == inventory.id && $0.full && !$0.hidden })
+    }
+
+    @Test("Refreshing a widened relation re-reads its direct count and clears it to unknown on failure")
+    func widenedRefreshRereadsDirectCountAndClearsToUnknownOnFailure() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let directCountOnServer = Mutex(0)
+        let failDirectCount = Switch()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let filters = input["filters"]?.objectValue ?? [:]
+            let includeDescendants = filters["includeSubLocations"]?.boolValue == true
+            if !includeDescendants && failDirectCount.isOn {
+                return (500, Data())
+            }
+            let count = includeDescendants ? 10 : directCountOnServer.withLock { $0 }
+            let rows: [JSONValue] = (0..<min(count, 10)).map { i in
+                ["id": .string("INV-\(i + 1)"), "name": .string("Item \(i + 1)")]
+            }
+            return (
+                200,
+                Self.data([
+                    "items": .array(rows),
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25,
+                        "totalCount": .number(Double(count)),
+                        "hasNextPage": false,
+                    ],
+                ])
+            )
+        }
+
+        let client = try makeClient()
+        let locationRow = try row(.location, ["id": "LOC-ROOT", "name": "Synthetic House"])
+        let relationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: locationRow.id, client: client)
+        let inventory = try #require(relationSections.first { $0.spec.plan.subtree != nil })
+        let store = RecordPageLoadStore(
+            descriptor: EntityCatalog[.location], recordID: locationRow.id)
+
+        await inventory.list.loadInitial()
+        #expect(inventory.effectiveDirectCount == 0)
+        await inventory.setIncludesDescendants(true)
+        #expect(inventory.effectiveDirectCount == 0)
+
+        // Two direct items are added while widened; refreshing updates the direct count.
+        directCountOnServer.withLock { $0 = 2 }
+        await store.refreshRelations(for: [inventory.target.key], in: relationSections)
+        #expect(inventory.effectiveDirectCount == 2)
+        #expect(inventory.headingCountText == "2")
+
+        // If re-reading the direct count fails, report unknown (nil) rather than a stale count.
+        failDirectCount.isOn = true
+        await store.refreshRelations(for: [inventory.target.key], in: relationSections)
+        #expect(inventory.effectiveDirectCount == nil)
+        #expect(inventory.headingCountText == nil)
+    }
 }
 
 private nonisolated final class Switch: Sendable {

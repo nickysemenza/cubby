@@ -217,8 +217,11 @@ final class RecordPageLoadStore {
         await withDiscardingTaskGroup { group in
             for section in relationSections {
                 group.addTask {
-                    await Self.read(section.list, again: !replacing)
-                    await section.loadConnectionEvidence()
+                    if replacing {
+                        await section.loadInitial()
+                    } else {
+                        await section.refresh()
+                    }
                 }
             }
             let deferred = deferredRunRelations
@@ -286,8 +289,7 @@ final class RecordPageLoadStore {
         await withDiscardingTaskGroup { group in
             for section in relationSections where changedKeys.contains(section.target.key) {
                 group.addTask {
-                    await section.list.refresh()
-                    await section.loadConnectionEvidence()
+                    await section.refresh()
                 }
             }
             for (relation, list) in runRelations {
@@ -482,9 +484,10 @@ final class RecordPageLoadStore {
         for output in outputs where !viaPreview.contains(output) {
             let key = output.firstIndex(of: ":").map { String(output[output.index(after: $0)...]) } ?? ""
             if output.hasPrefix("relation:") {
-                if let list = list(for: key, in: relationSections) {
+                if let section = relationSections.first(where: { $0.spec.relation == key }) {
+                    await section.refresh()
+                } else if let list = runRelations[key] {
                     await list.refresh()
-                    await relationSections.first { $0.spec.relation == key }?.loadConnectionEvidence()
                 } else if relationCounts[key] != nil {
                     await loadRelationCount(key, client: client)
                 }

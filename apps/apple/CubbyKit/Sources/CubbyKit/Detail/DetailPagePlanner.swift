@@ -126,6 +126,15 @@ public enum DetailPagePlanner {
                 rows: nil, viewAll: nil, folded: false, emptyActions: emptyActions,
                 opening: opening)
         }
+
+        /// Fallback full-tab representation when the member is already viewing a section tab and
+        /// its own reload returns empty, so the tab stays open instead of dropping to Overview.
+        public static func activeFallbackTab(for section: RecordPageSection) -> PlannedSection {
+            PlannedSection(
+                id: section.id, title: section.title, state: .empty, body: section.body,
+                retry: [], count: 0, rows: nil, viewAll: nil, folded: false, emptyActions: [],
+                opening: nil)
+        }
     }
 
     /// An entry in the page's More menu.
