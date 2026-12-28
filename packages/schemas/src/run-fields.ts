@@ -196,8 +196,7 @@ export const runSummaryAnalysis = z.object({
 });
 
 /** Bounded acquisition and independent full/scoped mailbox coverage. */
-const mailDiscoveryRunInput = mailboxDiscoveryInput;
-type MailDiscoveryRunInput = z.infer<typeof mailDiscoveryRunInput>;
+type MailDiscoveryRunInput = z.infer<typeof mailboxDiscoveryInput>;
 export const mailDiscoveryRunProgress = mailboxDiscoveryProgress;
 type MailDiscoveryRunProgress = z.infer<typeof mailDiscoveryRunProgress>;
 /**

@@ -31,8 +31,6 @@ export const browserCaptureMs = z.object({
 });
 export type BrowserCaptureMs = z.infer<typeof browserCaptureMs>;
 
-const identityDigest = sha256HexSchema;
-
 export const httpsOrigin = z
   .url({ protocol: /^https$/u })
   .max(256)
@@ -45,7 +43,7 @@ export const httpsOrigin = z
 // The history path can contain private capabilities. Only Chrome knows it.
 const historyBinding = z.strictObject({
   origin: httpsOrigin,
-  key: identityDigest,
+  key: sha256HexSchema,
 });
 export const historyOrderNumber = z
   .string()
@@ -116,7 +114,7 @@ const browserEvidenceApproval = z.discriminatedUnion("kind", [
     vendorAccount: vendorAccountShortcode,
     // Optional only so historical Run rows remain parseable.
     history: historyBinding.optional(),
-    accountIdentityDigest: identityDigest,
+    accountIdentityDigest: sha256HexSchema,
     orderNumber: historyOrderNumber,
   }),
   z.strictObject({
@@ -319,9 +317,9 @@ export const repairAdmission = z.strictObject({
   vendorAccount: vendorAccountShortcode,
   history: historyBinding.optional(),
   orderNumber: historyOrderNumber,
-  binding: identityDigest,
+  binding: sha256HexSchema,
   /** The store's own mail that confirms an order nothing has paid yet. */
-  confirmation: identityDigest.optional(),
+  confirmation: sha256HexSchema.optional(),
   /** That mail's Email, for the trace. `confirmation` is what is compared. */
   confirmationEmailId: z.uuid().optional(),
 });
@@ -336,7 +334,7 @@ export const browserEvidenceRunInput = z.strictObject({
   parcelReview: z.literal(true).optional(),
   approval: browserEvidenceApproval,
   /** Fingerprint of the current source binding (record and tracking identity or retailer account). */
-  binding: identityDigest,
+  binding: sha256HexSchema,
   approvedUntil: z.iso.datetime(),
   nextPage: page,
   attempts: z.int().min(0).max(3),

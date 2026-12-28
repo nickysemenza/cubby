@@ -185,8 +185,6 @@ export const mealRecipeInput = z.object({
 });
 export type MealRecipeInput = z.infer<typeof mealRecipeInput>;
 
-const scaledTotals = nutritionTotals;
-
 /** A recipe as summarized inside a meal (no ingredient graph). */
 const rawMealRecipeSummary = rawRecipeTopLevel
   .pick({
@@ -236,7 +234,7 @@ export const rawMealRecipeOut = z.object({
   closedAt: dateTime.nullable().optional(),
   decisions: recipeDecisions.optional(),
   /** Current recipe totals scaled to this occurrence. */
-  scaledTotals,
+  scaledTotals: nutritionTotals,
   ...timestampedFields,
 });
 export type RawMealRecipeOut = z.infer<typeof rawMealRecipeOut>;

@@ -1,14 +1,17 @@
-import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import { aiProvenance, capturedFieldInput } from "./ai-evaluation";
 import { z } from "zod";
 import { suggestionChildHandle } from "./suggestion-reference";
-import { emailId, ledgerPartyId } from "./identifier-fields.js";
+import {
+  emailId,
+  entityIdSchema,
+  ledgerPartyId,
+  sha256HexSchema,
+} from "./identifier-fields.js";
 import {
   mailboxClassification,
   mailboxClassificationStage,
 } from "./mailbox-research.js";
 
-const originalDigest = sha256HexSchema;
 const originalBinding = z.object({
   provider: z.literal("gmail"),
   ledgerPartyId,
@@ -32,8 +35,8 @@ export const emailOriginalCaptureProblem = z.object({
 });
 export const emailOriginalPartCapture = z.object({
   path: z.string().min(1),
-  metadataDigest: originalDigest,
-  bodyDigest: originalDigest,
+  metadataDigest: sha256HexSchema,
+  bodyDigest: sha256HexSchema,
   bodyBytes: z.number().int().nonnegative(),
 });
 /** Complete source capture is evidence, never an equivalence rule or application authority. */
@@ -43,7 +46,7 @@ export const emailOriginalCapture = z.discriminatedUnion("status", [
     status: z.literal("complete"),
     binding: originalBinding,
     parts: z.array(emailOriginalPartCapture).min(1).max(512),
-    contentDigest: originalDigest,
+    contentDigest: sha256HexSchema,
   }),
   z.object({
     version: z.literal("gmail-original-v1"),

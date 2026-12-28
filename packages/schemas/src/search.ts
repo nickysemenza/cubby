@@ -104,11 +104,10 @@ export const searchScopeNarrowed = (input: SearchEntityScopeInput): boolean =>
 export const searchQueryInputSchema = z.object(searchQueryInputFields);
 export type SearchQueryInput = z.infer<typeof searchQueryInputSchema>;
 
-const similarEntityPairKeys = activeRelatednessPairKeys;
-const similarEntityPairSchema = z.enum(similarEntityPairKeys);
+const similarEntityPairSchema = z.enum(activeRelatednessPairKeys);
 
 export const similarEntityPairs = Object.fromEntries(
-  similarEntityPairKeys.map((key) => [key, relatednessPairRegistry[key]]),
+  activeRelatednessPairKeys.map((key) => [key, relatednessPairRegistry[key]]),
 );
 
 export const similarEntitiesInputSchema = z.object({

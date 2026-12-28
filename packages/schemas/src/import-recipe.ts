@@ -1,4 +1,3 @@
-import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook";
 import { z } from "zod";
 import { batchProgressEvent } from "./batch";
@@ -15,10 +14,12 @@ import {
 } from "./recipe-shared";
 import {
   cookbookShortcode,
+  entityIdSchema,
   imageShortcode,
   productShortcode,
   recipeShortcode,
   runShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 import { cookbookExtractionSchema, cookbookRunReportSchema } from "./cookbook";
 
@@ -38,12 +39,11 @@ const bundlePath = z
         .some((part) => part === ".." || part === "." || part === ""),
     "Unsafe bundle path",
   );
-const bundleDigest = sha256HexSchema;
 export const cookbookBundleImageSchema = z.object({
   source_path: bundlePath,
   path: bundlePath,
   mime: z.enum(ALLOWED_IMAGE_TYPES),
-  sha256: bundleDigest,
+  sha256: sha256HexSchema,
   bytes: z.int().positive().max(MAX_IMAGE_UPLOAD_BYTES),
 });
 export const cookbookBundleManifestSchema = z.object({
@@ -51,7 +51,7 @@ export const cookbookBundleManifestSchema = z.object({
   version: z.literal(1),
   extraction: bundlePath,
   preview: bundlePath,
-  source_sha256: bundleDigest,
+  source_sha256: sha256HexSchema,
   run_id: z.string().min(1),
   incomplete: z.boolean(),
   images: z.array(cookbookBundleImageSchema).max(10_000),

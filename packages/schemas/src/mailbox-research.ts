@@ -385,8 +385,6 @@ export const mailEvent = z.enum([
 ]);
 export type MailEvent = z.infer<typeof mailEvent>;
 
-const sha256 = sha256HexSchema;
-
 /**
  * A retained Email, named by its provider identity so a caller can correlate
  * it with its own mail connector (Gmail `messageId`; `threadId` is context).
@@ -700,7 +698,7 @@ export const paymentNoticeMatch = z.strictObject({
 
 const reviewedMailAssociation = mailFinancialReview.extend({
   currentAccountId: financialAccountShortcode.nullable(),
-  evidenceChecksum: sha256,
+  evidenceChecksum: sha256HexSchema,
   reviewedAt: z.iso.datetime(),
   transactionDeleted: z.boolean(),
   reviewedAccountDeleted: z.boolean(),
@@ -874,7 +872,7 @@ export const mailState = z.strictObject({
   revision: z.string().nullable(),
 });
 export const mailResolveInput = mailMessageRef.extend({
-  checksum: sha256.describe(
+  checksum: sha256HexSchema.describe(
     "The checksum purchase_import_read.mail_read returned for this Email.",
   ),
   disposition: mailResolveDisposition,
@@ -992,7 +990,7 @@ export const mailReadOut = mailMessageRef.extend({
   /** The Email's EML- code: what purchase_import.email_import and purchase_import.email_purchase_decide take. */
   id: emailShortcode,
   threadId: z.string().nullable(),
-  checksum: sha256,
+  checksum: sha256HexSchema,
   sender: z.string().nullable(),
   subject: z.string().nullable(),
   receivedAt: z.iso.datetime().nullable(),
@@ -1034,7 +1032,7 @@ export const mailSearchOut = z.object({
     mailMessageRef.extend({
       /** With `checksum`, the exact selection purchase_import.email_import takes. */
       id: emailShortcode,
-      checksum: sha256,
+      checksum: sha256HexSchema,
       threadId: z.string().nullable(),
       classification: mailboxClassification.nullable(),
       status: emailStatus,

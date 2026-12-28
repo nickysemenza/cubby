@@ -12,7 +12,6 @@ import { currencyCode } from "./money";
 
 export const ORDER_EXPORT_MAX_BYTES = 2_000_000;
 export const ORDER_EXPORT_PAGE_SIZE = 20;
-const fingerprint = sha256HexSchema;
 
 export const orderExportInput = z.strictObject({
   csv: z.string().min(1).max(ORDER_EXPORT_MAX_BYTES),
@@ -44,7 +43,7 @@ const orderExportRow = z.object({
   purchaseId: purchaseShortcode.nullable(),
   possibleShipmentCharges: z.array(financialTransactionShortcode).optional(),
   selectable: z.boolean(),
-  targetFingerprint: fingerprint.nullable(),
+  targetFingerprint: sha256HexSchema.nullable(),
   amounts: z.array(orderExportAmount),
   items: z.array(
     z.object({
@@ -59,17 +58,17 @@ export const orderExportPreviewOut = z.object({
   provider: z.enum(["amazon", "ebay"]),
   page: z.number().int().nonnegative(),
   total: z.number().int().nonnegative(),
-  fingerprint,
+  fingerprint: sha256HexSchema,
   rows: z.array(orderExportRow).max(ORDER_EXPORT_PAGE_SIZE),
 });
 
 export const orderExportCommitInput = orderExportInput.extend({
-  fingerprint,
+  fingerprint: sha256HexSchema,
   selected: z
     .array(
       z.object({
         key: z.string().min(1).max(200),
-        targetFingerprint: fingerprint.nullable(),
+        targetFingerprint: sha256HexSchema.nullable(),
       }),
     )
     .min(1)

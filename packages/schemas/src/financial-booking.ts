@@ -353,11 +353,9 @@ export type FinancialAmountRevisionPreview = z.infer<
   typeof financialAmountRevisionPreview
 >;
 
-/** The digest naming one applied revision; Undo names it. */
-const amountRevisionToken = sha256HexSchema;
-
 export const financialAmountRevisionResult = z.object({
-  revision: amountRevisionToken,
+  /** The digest naming one applied revision; Undo names it. */
+  revision: sha256HexSchema,
   transactionId: financialTransactionShortcode,
   originalAmount: wholeCentAmount,
   revisedAmount: wholeCentAmount,
@@ -370,14 +368,14 @@ export type FinancialAmountRevisionResult = z.infer<
 
 export const financialAmountRevisionUndoInput = z.strictObject({
   transactionId: financialTransactionShortcode,
-  revision: amountRevisionToken,
+  revision: sha256HexSchema,
 });
 export type FinancialAmountRevisionUndoInput = z.infer<
   typeof financialAmountRevisionUndoInput
 >;
 
 export const financialAmountRevisionUndoResult = z.object({
-  revision: amountRevisionToken,
+  revision: sha256HexSchema,
   transactionId: financialTransactionShortcode,
   restoredAmount: wholeCentAmount,
   retiredExpenseIds: z.array(expenseShortcode),

@@ -61,8 +61,6 @@ const rawInventoryListProduct = rawProductInventoryEmbed.omit({
 });
 export type RawInventoryListProduct = z.infer<typeof rawInventoryListProduct>;
 
-const rawInventoryListLocation = locationListRefOut;
-
 export const rawInventoryDetailProduct = z.object({
   displayImages: displayImagesField.default([]),
   ...productInventoryEmbedFields,
@@ -77,12 +75,12 @@ export function inventoryReadSchemas<S extends z.ZodRawShape>(
   const list = base.extend({
     displayImages: displayImagesField,
     product: rawInventoryListProduct,
-    location: rawInventoryListLocation,
+    location: locationListRefOut,
     displayName: z.string(),
   });
   const detail = base.extend({
     product: rawInventoryDetailProduct,
-    location: rawInventoryListLocation,
+    location: locationListRefOut,
     displayName: z.string(),
   });
 

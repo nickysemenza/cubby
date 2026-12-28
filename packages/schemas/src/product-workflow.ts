@@ -58,9 +58,8 @@ const productSearchOut = createPaginatedResponseSchemaWithContext(
   "product",
 ).extend({ semanticUnavailable: optionalAiUnavailableSchema.optional() });
 
-const progressEvent = batchProgressEvent;
 export const productBackfillUpcImagesEvent = z.discriminatedUnion("type", [
-  progressEvent,
+  batchProgressEvent,
   z.object({
     type: z.literal("done"),
     result: z.object({

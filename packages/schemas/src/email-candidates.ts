@@ -3,11 +3,10 @@ import { z } from "zod";
 import { confidence } from "./ai.js";
 import { importExtractionOutcome } from "./purchase-import.js";
 
-const checksum = sha256HexSchema;
 export const emailCandidateSource = z
   .object({
     sourceKey: z.string().min(1).max(512),
-    checksum,
+    checksum: sha256HexSchema,
     content: z.string().max(200_000),
   })
   .strict();
@@ -17,10 +16,10 @@ export type EmailCandidateSource = z.infer<typeof emailCandidateSource>;
  */
 const emailEvidenceCandidate = z
   .object({
-    id: checksum,
+    id: sha256HexSchema,
     sourceKey: z.string().min(1).max(512),
-    checksum,
-    contentChecksum: checksum,
+    checksum: sha256HexSchema,
+    contentChecksum: sha256HexSchema,
     span: z
       .object({
         start: z.number().int().nonnegative(),
@@ -39,8 +38,8 @@ export type EmailEvidenceCandidate = z.infer<typeof emailEvidenceCandidate>;
 export const preparedEmailCandidates = z
   .object({
     sourceKey: z.string().min(1).max(512),
-    checksum,
-    contentChecksum: checksum,
+    checksum: sha256HexSchema,
+    contentChecksum: sha256HexSchema,
     candidates: z.array(emailEvidenceCandidate).max(8),
     reason: z.string().nullable(),
   })
@@ -67,8 +66,8 @@ export const emailCandidateDecision = z
 export type EmailCandidateDecision = z.infer<typeof emailCandidateDecision>;
 const metadata = {
   sourceKey: z.string().min(1).max(512),
-  checksum,
-  contentChecksum: checksum,
+  checksum: sha256HexSchema,
+  contentChecksum: sha256HexSchema,
   candidates: z.array(emailEvidenceCandidate).max(8),
   model: z.string().nullable(),
   promptVersion: z.string().nullable(),
@@ -81,7 +80,7 @@ export const emailCandidatePreview = z.discriminatedUnion("status", [
     .object({
       ...metadata,
       status: z.literal("selected"),
-      candidateId: checksum,
+      candidateId: sha256HexSchema,
       candidate: emailEvidenceCandidate,
       decision: emailCandidateDecision,
     })

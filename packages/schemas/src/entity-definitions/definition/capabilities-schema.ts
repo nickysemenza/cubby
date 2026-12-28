@@ -52,7 +52,6 @@ export const buildCapabilitiesSchemas = (
    * display fallbacks and import routes are separate facts: a displayed image
    * must never become an implicit attachment or identity assertion.
    */
-  const imageStorageMetadataSchema = imageStorageSchema;
   const imageRelationPathSchema = z.array(nonEmptyString()).min(1);
   const imageDisplaySourceClassSchema = z.enum(
     borrowedImageDisplaySourceClassValues,
@@ -165,7 +164,7 @@ export const buildCapabilitiesSchemas = (
       routeId: nonEmptyString(),
       /** Overrides the created record's own `imagePolicy.storage` for this route only; omit
        * to use the entity's declared storage (the common case — target === source here). */
-      storage: imageStorageMetadataSchema.optional(),
+      storage: imageStorageSchema.optional(),
       bindings: z.array(imageIngressSelfBindingMetadataSchema).default([]),
       enabled: bool(),
       /** Required exactly when `enabled` is false (`validateImageIngress` enforces this). */
@@ -221,7 +220,7 @@ export const buildCapabilitiesSchemas = (
   });
   const imagePolicyMetadataSchema = z
     .strictObject({
-      storage: imageStorageMetadataSchema,
+      storage: imageStorageSchema,
       /** Attachment purpose omitted from the ranked display chain. */
       excludedDisplayPurpose: orNull(z.literal("label")),
       /** The domain-shaped gallery keeps its own attachment fields. */

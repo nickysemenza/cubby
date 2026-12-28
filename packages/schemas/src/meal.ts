@@ -231,13 +231,9 @@ const mealPreparationSourceMealOut = z.object({
   displayName: z.string(),
 });
 
-const mealPreparationTargetMealOut = mealPreparationSourceMealOut;
-
-const mealPreparationEaterOut = ledgerPartyPersonSummary;
-
 const mealRecipePreparationPortionOut = z.object({
-  targetMeal: mealPreparationTargetMealOut,
-  eater: mealPreparationEaterOut,
+  targetMeal: mealPreparationSourceMealOut,
+  eater: ledgerPartyPersonSummary,
   amount: mealFoodAmount,
   grams: z.number().positive().nullable(),
   weight: measureEstimate,

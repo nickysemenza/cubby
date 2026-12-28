@@ -81,8 +81,6 @@ const transferPairOverlap = z
   })
   .meta({ id: "TransferPairOverlap" });
 
-const transferPairOwner = ledgerPartyRefOut;
-
 const transferPairLeg = z.object({
   /** Stable identity: `ftx:<FTX code>`, `stmt:<source>:<chargeKey>` or `cash:<FAC code>:<outflow key>`. */
   key: z.string().min(1),
@@ -91,7 +89,7 @@ const transferPairLeg = z.object({
   accountName: z.string(),
   /** The account identity kind, e.g. `cash`, `bank_account`, `credit_card`. */
   accountKind: z.string(),
-  owner: transferPairOwner.nullable(),
+  owner: ledgerPartyRefOut.nullable(),
   /** Null until the apply creates a statement or cash leg. */
   transactionId: financialTransactionShortcode.nullable(),
   charge: transferPairCharge.nullable(),

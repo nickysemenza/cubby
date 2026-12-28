@@ -111,9 +111,7 @@ export type LocationValuationSummaryOut = z.infer<
 >;
 
 export type LocationListRefOut = z.infer<typeof locationListRefOut>;
-
-const locationAncestorOut = locationListRefOut;
-export type LocationAncestorOut = z.infer<typeof locationAncestorOut>;
+export type LocationAncestorOut = LocationListRefOut;
 
 /** A deliberately lean inventory-count tree for the location drill-down. */
 export type LocationInventoryBreakdownOut = {

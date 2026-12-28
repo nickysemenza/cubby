@@ -65,8 +65,6 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       .default([]),
   });
 
-  /** One glyph for web (Phosphor component name) and Apple (SF Symbol). */
-  const enumOptionIconSchema = enumIconSchema;
   /** Option facts shared by select controls and display rosters. */
   const enumOptionStateFields = {
     /** The state phase this option places its record in; see `ENTITY_PHASES`. */
@@ -100,7 +98,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
             /** Named design token; compilation emits the client color. */
             color: colorTokenSchema.optional(),
             /** Contextual glyph, or the explicitly selected status tone's default. */
-            glyph: enumOptionIconSchema.optional(),
+            glyph: enumIconSchema.optional(),
             /** Explicit option role, otherwise the declared roster role. */
             role: z.enum(enumRoles).optional(),
             /** The expected value native rows leave unsaid; one per roster. */
@@ -357,7 +355,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
             value: nonEmptyString(),
             label: nonEmptyString(),
             color: colorTokenSchema.optional(),
-            glyph: enumOptionIconSchema.optional(),
+            glyph: enumIconSchema.optional(),
             /** Explicit option role, otherwise the declared roster role. */
             role: z.enum(enumRoles).optional(),
             /** The expected value native rows leave unsaid; one per roster. */

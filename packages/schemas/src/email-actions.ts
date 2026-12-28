@@ -16,11 +16,9 @@ import {
 
 import { emailClassificationObservationInput } from "./email-observations.js";
 
-const sha256 = sha256HexSchema;
-
 /** One Email at the checksum the member reviewed. */
 export const emailAtChecksum = z
-  .object({ id: emailShortcode, expectedChecksum: sha256 })
+  .object({ id: emailShortcode, expectedChecksum: sha256HexSchema })
   .strict();
 export const receiptNumberPreview = z.strictObject({
   email: emailAtChecksum,
@@ -79,8 +77,8 @@ export const emailPurchaseDecisionOut = z
 export const correctEmailRelevanceInput = z
   .object({
     id: emailShortcode,
-    expectedChecksum: sha256,
-    reviewedChecksum: sha256,
+    expectedChecksum: sha256HexSchema,
+    reviewedChecksum: sha256HexSchema,
     classification: z.enum(["related", "uncertain"]),
     reason: z.string().trim().min(1),
   })
@@ -88,7 +86,7 @@ export const correctEmailRelevanceInput = z
 export const correctEmailRelevanceOut = z
   .object({
     id: emailShortcode,
-    checksum: sha256,
+    checksum: sha256HexSchema,
     classification: z.enum(["related", "uncertain"]),
     originalAvailable: z.literal(true),
   })

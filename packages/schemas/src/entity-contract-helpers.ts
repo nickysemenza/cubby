@@ -44,8 +44,7 @@ type RelatedFilterFieldSpec =
   | Readonly<{ kind: "relatedPresence" }>
   | Readonly<{ kind: "relatedSearch" }>;
 
-const relatedPresenceSchema = () => presenceFilter;
-const relatedSearchSchema = () => z.string().optional();
+const relatedSearchSchema = z.string().optional();
 
 type PartyFilterOf<S> = S extends z.ZodTypeAny
   ? ReturnType<typeof partyFilter<S>>
@@ -65,9 +64,9 @@ type CompiledRelatedFilterField<Spec extends RelatedFilterFieldSpec> =
         >
       >
     : Spec extends Extract<RelatedFilterFieldSpec, { kind: "relatedPresence" }>
-      ? ReturnType<typeof relatedPresenceSchema>
+      ? typeof presenceFilter
       : Spec extends Extract<RelatedFilterFieldSpec, { kind: "relatedSearch" }>
-        ? ReturnType<typeof relatedSearchSchema>
+        ? typeof relatedSearchSchema
         : never;
 
 type CompiledRelatedFilterFieldsByEntity<
@@ -98,11 +97,11 @@ export function compileRelatedFilterFields<
           break;
         }
         case "relatedPresence": {
-          out[key] = relatedPresenceSchema();
+          out[key] = presenceFilter;
           break;
         }
         case "relatedSearch": {
-          out[key] = relatedSearchSchema();
+          out[key] = relatedSearchSchema;
           break;
         }
       }
