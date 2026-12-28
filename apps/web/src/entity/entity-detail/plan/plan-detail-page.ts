@@ -227,6 +227,8 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     const { body, empty } = section;
     const stays =
       plan.state !== "empty" ||
+      // An answer report stays in the main column to show its own empty sentence.
+      (body.kind === "report" && section.weight === "answer") ||
       // A workflow owner stays mounted, so its drafts survive a quiet moment.
       (body.kind === "custom" && body.workflow) ||
       input.reveal === id ||
