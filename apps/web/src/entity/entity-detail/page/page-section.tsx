@@ -1,0 +1,472 @@
+import { reportSlot } from "@cubby/schemas/entity-report-slots";
+import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
+import type {
+  PageSurface,
+  ResolvedRecordPage,
+} from "@cubby/schemas/record-page";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { type ReactNode, Suspense, useMemo, useState } from "react";
+
+import { browserEntityDetailLink } from "~/entity/entity-identity";
+import { WhyValue } from "~/entity/fields/explanation/why-value";
+import { formatCount } from "~/lib/number-format";
+import { BandContext } from "~/ui/data-ink/table/detail-section-state";
+import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
+import { FactsDensityProvider } from "~/ui/domain/facts";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { SectionFrame } from "~/ui/surfaces/section-frame";
+
+import { EntityTimeline } from "../../timeline/entity-timeline";
+import { DetailActivity } from "../detail-activity";
+import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
+import { type DetailSlotComponent, detailSlotsFor } from "../detail-slots";
+import { EntityRecordFields } from "../entity-record-fields";
+import {
+  EntityRelationTable,
+  planRelationSection,
+  useRelationCreateDialog,
+} from "../entity-relation-table";
+import { detailFiles } from "../generic-entity-summary";
+import type { PlannedSection } from "../plan/plan-detail-page";
+import { photosContent, PhotoStrip, WhyThisCover } from "../record-photos";
+import { QualityOwnedChecks } from "../record-quality";
+import { RecordConnectedPills } from "../record-relations";
+import { SpendFigure } from "../record-signals";
+import { EntityReportSlot } from "../report-slot";
+import type { PageOperations } from "./page-operations";
+
+/** Bodies that draw their own loading rows while the section still counts. */
+const LOADS_ITSELF: ReadonlySet<string> = new Set([
+  "relation",
+  "custom",
+  "report",
+  "timeline",
+  "activity",
+]);
+
+export interface PageSectionProps<E extends GenericDetailEntity> {
+  entity: E;
+  record: DetailRecordOf<E>;
+  page: ResolvedRecordPage;
+  surface: PageSurface;
+  section: PlannedSection;
+  place: "main" | "side";
+  operations: PageOperations;
+  domId: string;
+  /** Alone in its own tab, so a table may fill the page. */
+  solo?: boolean;
+  hidden?: boolean;
+  fold?: { open: boolean; onOpenChange: (open: boolean) => void };
+  failure: { error: unknown; onRetry: () => void } | null;
+  /** More's Add revealed this section: its create dialog opens with it. */
+  adding: boolean;
+  onOpenAll: () => void;
+}
+
+function Command({
+  children,
+  onClick,
+  pressed,
+  label,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+  pressed?: boolean;
+  label?: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className="text-xs text-link aria-pressed:bg-well aria-pressed:text-foreground"
+    >
+      {children}
+    </Button>
+  );
+}
+
+/** The rest of a section: its own tab, or the full page from an inspector. */
+function ViewAll<E extends GenericDetailEntity>({
+  entity,
+  record,
+  section,
+  onOpenAll,
+}: Pick<PageSectionProps<E>, "entity" | "record" | "section" | "onOpenAll">) {
+  if (section.viewAll === null) return null;
+  const text = section.body.kind === "photos" ? "Show all" : "View all";
+  const label = `${text} ${section.title.toLocaleLowerCase()}`;
+  return section.viewAll === "tab" ? (
+    <Command onClick={onOpenAll} label={label}>
+      {text}
+    </Command>
+  ) : (
+    <Button
+      variant="ghost"
+      size="xs"
+      nativeButton={false}
+      className="text-xs text-link"
+      render={
+        <Link
+          {...browserEntityDetailLink(entity, record.id)}
+          hash={`tab:${section.id}`}
+          aria-label={label}
+        />
+      }
+    >
+      {text}
+    </Button>
+  );
+}
+
+type RelationSectionBody = Extract<
+  PlannedSection["body"],
+  { kind: "relation" }
+>;
+
+/** A direct relation: its rows here, the rest behind View all. */
+function RelationPageSection<E extends GenericDetailEntity>(
+  props: PageSectionProps<E> & { body: RelationSectionBody },
+) {
+  const { entity, record, section, body, operations, solo, adding } = props;
+  const queryClient = useQueryClient();
+  const [descendants, setDescendants] = useState(false);
+  const { id, rows, count } = section;
+  const plan = useMemo(() => {
+    const declared = planRelationSection(queryClient, entity, {
+      id,
+      relation: body.relation,
+      plan: body.plan,
+    });
+    return { ...declared, limit: null, pageSize: rows ?? declared.pageSize };
+  }, [body.plan, body.relation, entity, id, queryClient, rows]);
+  const { setCreating, dialog } = useRelationCreateDialog(
+    plan,
+    record.id,
+    adding,
+  );
+  const creates =
+    plan.seed !== null &&
+    (section.emptyActions.length === 0 ||
+      section.emptyActions.includes(`create:${plan.target}`));
+  return (
+    <Frame
+      {...props}
+      actions={
+        <>
+          {plan.subtree !== null && !solo ? (
+            <Command
+              pressed={descendants}
+              onClick={() => setDescendants((value) => !value)}
+            >
+              Include descendants
+            </Command>
+          ) : null}
+          {creates ? (
+            <Command
+              label={`${body.createLabel ?? "Add"} ${section.title.toLocaleLowerCase()}`}
+              onClick={() => setCreating(true)}
+            >
+              <AddIcon aria-hidden />
+              {body.createLabel ?? "Add"}
+            </Command>
+          ) : null}
+          <ViewAll {...props} />
+          {dialog}
+        </>
+      }
+    >
+      {body.contextFields.length > 0 ? (
+        <EntityRecordFields
+          entity={entity}
+          record={record}
+          fields={body.contextFields}
+        />
+      ) : null}
+      <EntityRelationTable
+        plan={plan}
+        recordId={record.id}
+        title={section.title}
+        expectedRows={
+          count === null || rows === null ? undefined : Math.min(count, rows)
+        }
+        descendants={descendants}
+        declaredOnly
+        operations={operations.list}
+        emptyLabel={body.empty ?? "None yet."}
+      />
+    </Frame>
+  );
+}
+
+/** The frame every section shares: heading, count, checks, load state. */
+function Frame<E extends GenericDetailEntity>({
+  section,
+  place,
+  page,
+  surface,
+  domId,
+  hidden,
+  fold,
+  failure,
+  solo = false,
+  actions,
+  children,
+}: PageSectionProps<E> & { actions?: ReactNode; children: ReactNode }) {
+  const { id, state, body, count } = section;
+  const band = useMemo(
+    () => ({ empty: false, count: count ?? undefined, solo }),
+    [count, solo],
+  );
+  const checks = useMemo(
+    () =>
+      Object.entries(page.quality).flatMap(([check, owner]) =>
+        owner[surface] === id ? [check] : [],
+      ),
+    [id, page.quality, surface],
+  );
+  // Fact rows carry their own checks.
+  const rows = body.kind === "facts" || body.kind === "details";
+  return (
+    <SectionFrame
+      id={domId}
+      title={section.title}
+      place={place}
+      count={count === null || count === 0 ? null : formatCount(count)}
+      actions={actions}
+      loading={state === "pending" && !LOADS_ITSELF.has(body.kind)}
+      failure={failure}
+      fold={fold}
+      hidden={hidden}
+      // The connected pills name and count themselves.
+      untitled={body.kind === "connected" && state === "ready"}
+    >
+      <BandContext.Provider value={band}>
+        {rows ? null : <QualityOwnedChecks checks={checks} />}
+        {/* A custom body reads its own data; only its count may have failed. */}
+        {state === "error" && body.kind !== "custom" ? null : children}
+      </BandContext.Provider>
+    </SectionFrame>
+  );
+}
+
+const EMPTY = (
+  <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>
+);
+
+function CustomPageSection<E extends GenericDetailEntity>(
+  props: PageSectionProps<E> & { explains: string | null },
+) {
+  const { entity, record, section, explains, onOpenAll } = props;
+  // SAFETY: `detailSlotsFor` hands back this entity's own slots, each typed
+  // against the record this page received.
+  const slot = detailSlotsFor(entity)?.[section.id];
+  if (slot === undefined)
+    throw new Error(`${entity}.${section.id} has no web component`);
+  const { rows } = section;
+  const place = useMemo(() => ({ rows, onOpenAll }), [rows, onOpenAll]);
+  if (slot.applies?.(record as never) === false) return null;
+  const Body = slot.component as unknown as DetailSlotComponent<E>;
+  const HeaderAction = slot.headerAction as unknown as
+    | DetailSlotComponent<E>
+    | undefined;
+  return (
+    <Frame
+      {...props}
+      actions={
+        <>
+          {explains ? (
+            <WhyValue
+              entity={entity}
+              id={record.id}
+              field={explains}
+              resolution={fieldEnvelopeFor(record, explains)}
+              label={section.title}
+            />
+          ) : null}
+          {HeaderAction ? (
+            <Suspense fallback={null}>
+              <HeaderAction record={record} place={place} />
+            </Suspense>
+          ) : null}
+          <ViewAll {...props} />
+        </>
+      }
+    >
+      <Suspense fallback={<LoadingLine />}>
+        <Body record={record} place={place} />
+      </Suspense>
+    </Frame>
+  );
+}
+
+/** Draws one planned section. Whether it shows, and how much, is decided. */
+export function PageSection<E extends GenericDetailEntity>(
+  props: PageSectionProps<E>,
+) {
+  const { entity, record, section, operations, place } = props;
+  const { body, state, rows } = section;
+  const { id } = record;
+  switch (body.kind) {
+    // The top of the side column.
+    case "figures":
+      return null;
+    case "relation":
+      return <RelationPageSection {...props} body={body} />;
+    case "custom":
+      return <CustomPageSection {...props} explains={body.explains} />;
+    case "facts":
+    case "details":
+      return (
+        <Frame {...props}>
+          <FactsDensityProvider density="compact">
+            <EntityRecordFields
+              entity={entity}
+              record={record}
+              fields={body.fields}
+              sectionTitle={section.title}
+            />
+          </FactsDensityProvider>
+        </Frame>
+      );
+    case "report":
+      return (
+        <Frame
+          {...props}
+          actions={
+            body.explains ? (
+              <WhyValue
+                entity={entity}
+                id={id}
+                field={body.explains}
+                resolution={fieldEnvelopeFor(record, body.explains)}
+                label={section.title}
+              />
+            ) : null
+          }
+        >
+          <EntityReportSlot
+            slot={reportSlot.parse(body.report)}
+            id={id}
+            record={record}
+            entity={entity}
+          />
+        </Frame>
+      );
+    case "chart": {
+      const slot = {
+        kind: "chart" as const,
+        id: section.id,
+        title: section.title,
+        viewKey: body.view,
+      };
+      const part = (name: "figure" | "spark" | "context") => (
+        <SpendFigure entity={entity} id={id} slot={slot} part={name} />
+      );
+      return (
+        <Frame {...props}>
+          <div className="flex min-w-0 flex-wrap items-end gap-3">
+            <span className="font-mono text-lg tabular-nums">
+              {part("figure")}
+            </span>
+            {part("spark")}
+            <span className="text-xs">{part("context")}</span>
+          </div>
+        </Frame>
+      );
+    }
+    case "timeline":
+      return (
+        <Frame {...props}>
+          <EntityTimeline
+            // SAFETY: the compiler only admits a timeline section on an
+            // entity with `capabilities.timeline`.
+            entity={entity as never}
+            ids={[id]}
+            mode={body.mode}
+            operations={operations.timeline}
+          />
+        </Frame>
+      );
+    case "connected":
+      return (
+        <Frame {...props}>
+          {state === "ready" ? (
+            <RecordConnectedPills entity={entity} recordId={id} />
+          ) : (
+            EMPTY
+          )}
+        </Frame>
+      );
+    case "photos": {
+      const strip = place === "side";
+      return (
+        <Frame
+          {...props}
+          actions={
+            <>
+              {/* The full set explains its cover; a strip only when it is all there is. */}
+              {strip && section.viewAll !== null ? null : (
+                <WhyThisCover
+                  entity={entity}
+                  id={id}
+                  explain={operations.imageChain}
+                />
+              )}
+              <ViewAll {...props} />
+            </>
+          }
+        >
+          {strip && state === "ready" ? (
+            <PhotoStrip
+              entity={entity}
+              record={record}
+              limit={rows ?? 4}
+              explainImageChain={operations.imageChain}
+            />
+          ) : (
+            (photosContent({
+              entity,
+              record,
+              explainImageChain: operations.imageChain,
+            }) ?? EMPTY)
+          )}
+        </Frame>
+      );
+    }
+    case "documents": {
+      const { documents } = detailFiles(entity, record);
+      return (
+        <Frame {...props} actions={<ViewAll {...props} />}>
+          {documents.length > 0 ? (
+            <DocumentViewerList
+              documents={rows === null ? documents : documents.slice(0, rows)}
+            />
+          ) : (
+            EMPTY
+          )}
+        </Frame>
+      );
+    }
+    case "activity":
+      return (
+        <Frame {...props}>
+          {state === "empty" ? (
+            EMPTY
+          ) : (
+            <DetailActivity entity={entity} id={id} />
+          )}
+        </Frame>
+      );
+    default: {
+      const unreachable: never = body;
+      return unreachable;
+    }
+  }
+}

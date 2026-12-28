@@ -1,0 +1,203 @@
+import type {
+  PageSurface,
+  ResolvedRecordPage,
+} from "@cubby/schemas/record-page";
+import { useLocation, useNavigate } from "@tanstack/react-router";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { landOn } from "~/ui/data-ink/table/indexed-sections";
+
+/** A section's full view has its own fragment: `#tab:products`. */
+export const TAB_PREFIX = "tab:";
+
+/** Fragments written before the generic sections took their own ids. */
+const RENAMED: Readonly<Record<string, string>> = {
+  images: "photos",
+  relations: "connected",
+};
+
+/** What "How Cubby knows this" holds; a link to either opens it. */
+const MACHINERY_IDS: ReadonlySet<string> = new Set(["provenance", "operator"]);
+
+/** What a fragment asks for. `section` waits for the plan to say which tab. */
+export type PageVisit =
+  | { kind: "overview" | "all" | "machinery" | "gaps" }
+  | { kind: "full" | "section"; id: string };
+
+interface PageLink {
+  visit: PageVisit;
+  /** DOM ids to focus, best first. */
+  land: readonly string[];
+}
+
+/** Keeps the target in place while sections above it load, until the reader moves. */
+function holdInPlace(target: HTMLElement, region: HTMLElement) {
+  if (typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() =>
+    target.scrollIntoView({ behavior: "instant", block: "start" }),
+  );
+  const moves = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
+  const stop = () => {
+    observer.disconnect();
+    clearTimeout(timer);
+    for (const move of moves) window.removeEventListener(move, stop);
+  };
+  const timer = setTimeout(stop, 4_000);
+  for (const move of moves)
+    window.addEventListener(move, stop, { passive: true });
+  observer.observe(region);
+  return stop;
+}
+
+const drawn = (element: HTMLElement) => element.getClientRects().length > 0;
+
+/**
+ * Which part of a record page is open, from the URL fragment. A link opens
+ * the tab or fold that holds its section, waits for it to be drawn, then
+ * focuses it: on a cold load, on back and forward, and when the same link is
+ * followed twice. An inspector keeps this to itself, because the fragment
+ * belongs to the page behind it.
+ */
+export function usePageLinks({
+  page,
+  surface,
+  extra,
+  workspace,
+  domId,
+  anchorOf,
+}: {
+  page: Pick<ResolvedRecordPage, "sections">;
+  surface: PageSurface;
+  /** A view the page adds beside its resolved sections. */
+  extra?: string;
+  workspace: RefObject<HTMLElement | null>;
+  domId: (id: string) => string;
+  /** What draws a quality check's own anchor. */
+  anchorOf: (hash: string) => PageVisit | null;
+}) {
+  const hydrated = useHydrated();
+  const navigate = useNavigate();
+  const hash = useLocation({
+    select: (location) => location.hash.replace(/^#/u, ""),
+  });
+  const owner = surface === "page";
+  const [visit, setVisit] = useState<PageVisit>({ kind: "overview" });
+  const landing = useRef<readonly string[] | null>(null);
+  const held = useRef<(() => void) | undefined>(undefined);
+  /** Whether the next fragment change moves focus; links do, tabs keep it. */
+  const quiet = useRef(false);
+
+  const resolve = (target: string): PageLink | null => {
+    if (target === "" || target === "overview")
+      return { visit: { kind: "overview" }, land: [] };
+    if (target === "all") return { visit: { kind: "all" }, land: [] };
+    if (MACHINERY_IDS.has(target))
+      return { visit: { kind: "machinery" }, land: [domId(target)] };
+    if (target.startsWith(TAB_PREFIX)) {
+      const id = target.slice(TAB_PREFIX.length);
+      return { visit: { kind: "full", id }, land: [domId(id)] };
+    }
+    const id = RENAMED[target] ?? target;
+    if (id === extra || page.sections.some((section) => section.id === id))
+      return { visit: { kind: "section", id }, land: [domId(id)] };
+    const behind = anchorOf(target);
+    return behind === null
+      ? null
+      : {
+          visit: behind,
+          land: "id" in behind ? [target, domId(behind.id)] : [target],
+        };
+  };
+  const follow = (target: string, focus: boolean) => {
+    const link = resolve(target);
+    if (link === null) {
+      // Not a section: an element the page already draws keeps its place.
+      if (owner && document.getElementById(target)) landing.current = [target];
+      return;
+    }
+    setVisit(link.visit);
+    landing.current = focus && link.land.length > 0 ? link.land : null;
+  };
+  const latest = useRef({ follow, hash, anchorOf });
+  useEffect(() => {
+    latest.current = { follow, hash, anchorOf };
+  });
+
+  // The fragment decides on arrival and on every change, back and forward too.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (!hydrated) return;
+    const first = !arrived.current;
+    arrived.current = true;
+    if (first && hash === "") return;
+    if (!owner && latest.current.anchorOf(hash) === null) return;
+    // A tab that is only reopened, by a reload or by Back, takes no focus.
+    const focus = !quiet.current && !(first && hash.startsWith(TAB_PREFIX));
+    quiet.current = false;
+    latest.current.follow(hash, focus);
+  }, [hydrated, hash, owner]);
+
+  // The router ignores a link to the fragment it is already on.
+  useEffect(() => {
+    if (!owner) return;
+    const again = (event: MouseEvent) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        return;
+      const link =
+        event.target instanceof Element
+          ? event.target.closest<HTMLAnchorElement>("a[href]")
+          : null;
+      if (
+        link &&
+        link.hash.length > 1 &&
+        link.pathname === window.location.pathname &&
+        link.hash.slice(1) === latest.current.hash
+      )
+        latest.current.follow(latest.current.hash, true);
+    };
+    document.addEventListener("click", again);
+    return () => document.removeEventListener("click", again);
+  }, [owner]);
+
+  // After every render: the target may only now have its tab, fold or place.
+  useEffect(() => {
+    const root = workspace.current;
+    if (landing.current === null || !root) return;
+    const target = landing.current
+      .map((id) => document.getElementById(id))
+      .find((element) => element && root.contains(element) && drawn(element));
+    if (!target) return;
+    landing.current = null;
+    held.current?.();
+    landOn(target);
+    held.current = holdInPlace(target, root);
+  });
+  useEffect(() => () => held.current?.(), []);
+
+  const open = useCallback(
+    (target: string, { focus = true, replace = false } = {}) => {
+      if (!owner || latest.current.hash === target) {
+        latest.current.follow(target, focus);
+        return;
+      }
+      quiet.current = !focus;
+      void navigate({
+        to: ".",
+        search: true,
+        hash: target,
+        replace,
+        resetScroll: false,
+        hashScrollIntoView: false,
+      });
+    },
+    [navigate, owner],
+  );
+  return { visit, open };
+}

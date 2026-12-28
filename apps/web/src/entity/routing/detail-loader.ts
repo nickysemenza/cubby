@@ -4,6 +4,11 @@ import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { mealShortcode } from "@cubby/schemas/identifiers";
 import {
+  type ResolvedRecordPage,
+  sectionShows,
+  sectionsOn,
+} from "@cubby/schemas/record-page";
+import {
   parseShortcode,
   type ShortcodeType,
 } from "@cubby/schemas/values/shortcode";
@@ -34,22 +39,52 @@ export function countedDetailRelations(
   if (!entityRoster[entity].graph) return [];
   const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return [];
-  const { detail } = metadata.summary;
-  return detail.sections.flatMap((section) => {
-    if (section.kind !== "relation" || !onDetailSurface(section, "web"))
-      return [];
-    if (detail.relationFilterOverrides?.[section.relation]) return [];
+  const { detail, page } = metadata.summary;
+  // SECTIONS-SHIM: keep only the resolved page's relations.
+  const shown = isMigratedPage(metadata.summary)
+    ? pageRelations(page)
+    : detail.sections.flatMap((section) =>
+        section.kind === "relation" && onDetailSurface(section, "web")
+          ? [section.relation]
+          : [],
+      );
+  return shown.filter((relation) => {
+    if (detail.relationFilterOverrides?.[relation]) return false;
     const declared = metadata.descriptor.relationships.find(
-      (candidate) => candidate.key === section.relation,
+      (candidate) => candidate.key === relation,
     );
-    return declared !== undefined &&
+    return (
+      declared !== undefined &&
       relationshipSources(declared).every(
         (source) => source.provenance.kind === "local-path",
       )
-      ? [section.relation]
-      : [];
+    );
   });
 }
+
+/**
+ * SECTIONS-SHIM: whether an entity declares its page as `sections`. Until the
+ * last one does, this picks the renderer, once per entity.
+ */
+export const isMigratedPage = (summary: {
+  detail: { sections: readonly unknown[]; summary: readonly unknown[] };
+}) =>
+  summary.detail.sections.length === 0 && summary.detail.summary.length === 0;
+
+/** Every relation the record page or its inspector draws or counts. */
+const pageRelations = (page: ResolvedRecordPage): string[] => [
+  ...new Set(
+    (["page", "inspector"] as const).flatMap((surface) =>
+      sectionsOn(page, surface).flatMap((section) =>
+        sectionShows(page, section, surface).flatMap((output) =>
+          output.startsWith("relation:")
+            ? [output.slice("relation:".length)]
+            : [],
+        ),
+      ),
+    ),
+  ),
+];
 
 export function relationCountsQueryOptions(
   entity: Entity,

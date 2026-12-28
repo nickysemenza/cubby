@@ -88,9 +88,13 @@ import {
   type RelationshipMovementOperations,
 } from "./relationship-movement";
 
-type RelationSection = Extract<
-  CompiledEntityPresentation["detail"]["sections"][number],
-  { kind: "relation" }
+/** What a section says about its table, on an old page or a resolved one. */
+type RelationSection = Pick<
+  Extract<
+    CompiledEntityPresentation["detail"]["sections"][number],
+    { kind: "relation" }
+  >,
+  "id" | "relation" | "plan"
 >;
 
 /** A compiled relation section, bound to its source entity for runtime actions. */
@@ -101,6 +105,25 @@ export type RelationSectionPlan = Omit<
 
 const isListEntity = (value: string): value is ListEntity =>
   listEntities.some((entity) => entity === value);
+
+/** Hides the columns every list adds beside the ones a section declared. */
+function declaredColumnVisibility(
+  queryClient: QueryClient,
+  target: ListEntity,
+  columns: readonly string[],
+): Record<string, boolean> {
+  const { fields, relatedViews } = entityMetadata(queryClient, target);
+  const added = [
+    "machineryStage",
+    ...relatedViews.map((view) => `related:${view.key}`),
+    ...fields.fields
+      .filter((field) => field.display.list && field.display.standard)
+      .map((field) => field.display.columnId ?? field.key),
+  ];
+  return Object.fromEntries(
+    added.filter((id) => !columns.includes(id)).map((id) => [id, false]),
+  );
+}
 
 /** The section's declared columns determine its canonical row demand. */
 const relationReadProjection =
@@ -175,8 +198,12 @@ const productionOperations: EntityRelationTableOperations = {
  * instance (only one is ever visible at a time), so neither has to reach
  * into the other's state.
  */
-function useRelationCreateDialog(plan: RelationSectionPlan, recordId: string) {
-  const [creating, setCreating] = useState(false);
+export function useRelationCreateDialog(
+  plan: RelationSectionPlan,
+  recordId: string,
+  startOpen = false,
+) {
+  const [creating, setCreating] = useState(startOpen);
   const dialog =
     plan.seed !== null ? (
       <EntityEditDialog
@@ -431,6 +458,13 @@ type EntityRelationTableProps = {
   operations?: EntityRelationTableOperations;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
+  /** Rows from deeper levels too, for a caller with its own switch. */
+  descendants?: boolean;
+  /**
+   * Opens on the declared columns alone; quality, stage and preview columns
+   * wait in the column menu of the full view.
+   */
+  declaredOnly?: boolean;
 };
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
@@ -553,6 +587,8 @@ function LiveEntityRelationTable({
   title,
   emptyLabel,
   expectedRows,
+  descendants = false,
+  declaredOnly = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const { target } = plan;
@@ -567,11 +603,20 @@ function LiveEntityRelationTable({
   const fillViewport = useBand()?.solo === true;
   const [includeDescendants, setIncludeDescendants] = useState(false);
   const canIncludeDescendants = fillViewport && plan.subtree !== null;
-  const subtree = canIncludeDescendants && includeDescendants;
+  const subtree =
+    plan.subtree !== null &&
+    (descendants || (canIncludeDescendants && includeDescendants));
   const inspectRows = isBrowserRoutedEntity(target);
   const queryClient = useQueryClient();
   useEntityMetadata(target);
   const readProjection = useMemo(() => relationReadProjection(plan), [plan]);
+  const initialColumnVisibility = useMemo(
+    () =>
+      declaredOnly && plan.columns !== null
+        ? declaredColumnVisibility(queryClient, target, plan.columns)
+        : undefined,
+    [declaredOnly, plan.columns, queryClient, target],
+  );
   const movementSource = relationshipMovementSource(
     plan.source,
     plan.target,
@@ -716,6 +761,7 @@ function LiveEntityRelationTable({
     readProjection,
     scopeFilters: scope,
     columns,
+    initialColumnVisibility,
     adaptiveColumns: PurchasedCell ? PURCHASED_COLUMN_LAYOUT : undefined,
     tableStateOptions,
     hiddenFilterColumns,

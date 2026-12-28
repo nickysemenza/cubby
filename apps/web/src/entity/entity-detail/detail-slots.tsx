@@ -4,9 +4,20 @@ import { getEntityWebPlugin } from "~/entity/plugin-registry";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 
-/** A slot renders one declared section body against the loaded record. */
+/** Where a record page draws a custom section, and how much of it. */
+export interface CustomSectionPlace {
+  /** Rows to draw here; null draws everything. */
+  rows: number | null;
+  /** Opens the section's full view. */
+  onOpenAll: () => void;
+}
+
+/**
+ * A slot renders one declared section body against the loaded record.
+ * SECTIONS-SHIM: `place` is absent on an old page; then it is always given.
+ */
 export type DetailSlotComponent<E extends GenericDetailEntity> =
-  FunctionComponent<{ record: DetailRecordOf<E> }>;
+  FunctionComponent<{ record: DetailRecordOf<E>; place?: CustomSectionPlace }>;
 
 export interface DetailSlot<E extends GenericDetailEntity> {
   component: LazyExoticComponent<DetailSlotComponent<E>>;
@@ -16,6 +27,8 @@ export interface DetailSlot<E extends GenericDetailEntity> {
    * purpose: it decides the section ledger before anything loads.
    */
   applies?(record: DetailRecordOf<E>): boolean;
+  /** Quiet commands in the section's heading: Add, Change…. */
+  headerAction?: LazyExoticComponent<DetailSlotComponent<E>>;
   /** Band title for a slot whose declared section has no title of its own. */
   indexTitle?: string;
 }

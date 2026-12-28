@@ -29,8 +29,14 @@ export const detailSlot = <E extends GenericDetailEntity>(
   load: () => SlotModule<DetailSlotComponent<E>>,
   applies?: (record: DetailRecordOf<E>) => boolean,
   indexTitle?: string,
+  loadHeaderAction?: () => SlotModule<DetailSlotComponent<E>>,
 ): PresentationCoverage<DetailSlot<E>> =>
-  implemented({ component: lazy(load), applies, indexTitle });
+  implemented({
+    component: lazy(load),
+    applies,
+    indexTitle,
+    headerAction: loadHeaderAction && lazy(loadHeaderAction),
+  });
 
 /** Reports share one renderer on every entity; only the declared slot changes. */
 export const reportDetailSlot = <E extends GenericDetailEntity>(

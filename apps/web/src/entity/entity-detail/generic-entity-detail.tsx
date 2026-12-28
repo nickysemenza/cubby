@@ -9,7 +9,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { entityAttachmentRead } from "@cubby/schemas/entity-read-media";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
+import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 // Keep the catalog constructor and its universal metadata off the detail entry.
 import { absorbedRecordNotice } from "@cubby/schemas/field-envelope-presentation";
 import {
@@ -56,23 +56,10 @@ import {
   EntityDisplayImagesProvider,
   extractSeededDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import {
-  BorrowedMediaGallery,
-  SingularMediaTile,
-} from "~/entity/entity-media/entity-media-section";
 import { readRecordField } from "~/entity/entity-references";
-import { featureRegistry } from "~/entity/feature-registry";
-import {
-  ImageChainPopover,
-  type ImageChainQueryOptions,
-} from "~/entity/fields/explanation/image-chain";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
-import {
-  rowDisplayCover,
-  rowDisplayFallbacks,
-  rowDisplayImages,
-} from "~/entity/model/row-display-cover";
+import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { getPreloadedDetailSummary } from "~/entity/plugin-loader-core";
@@ -80,6 +67,7 @@ import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";
 import {
   countedDetailRelations,
+  isMigratedPage,
   relationCountsQueryOptions,
 } from "~/entity/routing/detail-loader";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
@@ -102,13 +90,9 @@ import {
   verbDef,
 } from "../actions/action-verbs";
 import { EntityActionButtons } from "../actions/entity-actions";
-import EntityImageList from "../components/entity-image-list";
 import { supportsEntityGraph } from "../relationships/entity-relations";
 import { DetailSections } from "../table/detail-page";
-import {
-  EntityTimeline,
-  type EntityTimelineOperations,
-} from "../timeline/entity-timeline";
+import { EntityTimeline } from "../timeline/entity-timeline";
 import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
 import { DetailActivity } from "./detail-activity";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
@@ -118,12 +102,13 @@ import { detailSectionFields, railFieldKeys } from "./detail-summary";
 import { EntityRecordFields } from "./entity-record-fields";
 import {
   EntityRelationTable,
-  type EntityRelationTableOperations,
   planRelationSection,
   RelationSectionActions,
 } from "./entity-relation-table";
 import { detailFiles, RecordStatus } from "./generic-entity-summary";
 import { OperatorSection } from "./operator-section";
+import type { PageOperations } from "./page/page-operations";
+import { RecordPageBody } from "./page/record-page-body";
 import { factBandIds, factBands } from "./record-facts";
 import {
   aiSummaryOf,
@@ -136,6 +121,7 @@ import {
   RecordMachineryColumn,
   RecordMachineryStrip,
 } from "./record-machinery-column";
+import { photosContent, recordPhotos, WhyThisCover } from "./record-photos";
 import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
@@ -225,20 +211,12 @@ function orderSections(
   return [...relations, ...rest];
 }
 
-/** Reads the relation tables and timeline section perform; a test seam. */
-interface GenericEntityDetailOperations {
-  list?: EntityRelationTableOperations;
-  timeline?: EntityTimelineOperations;
-  imageChain?: ImageChainQueryOptions;
-  graph?: Pick<typeof entityGraph, "graph">;
-}
-
 function declaredSections<E extends GenericDetailEntity>(
   queryClient: QueryClient,
   entity: E,
   record: DetailRecordOf<E>,
   bag: DetailRecordBag,
-  operations: GenericEntityDetailOperations,
+  operations: PageOperations,
   relationCount: (relation: string) => number | undefined,
 ): IndexedSection[] {
   const { detail, singular } = presentationOf(queryClient, entity);
@@ -451,7 +429,7 @@ function detailWayfinding<E extends GenericDetailEntity>(
 type GenericEntityDetailProps<E extends GenericDetailEntity> = {
   entity: E;
   record: DetailRecordOf<E>;
-  operations?: GenericEntityDetailOperations;
+  operations?: PageOperations;
 };
 
 export function GenericEntityDetail<E extends GenericDetailEntity>(
@@ -468,12 +446,12 @@ export function GenericEntityDetail<E extends GenericDetailEntity>(
 function useRecordSections<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
-  operations: GenericEntityDetailOperations,
+  operations: PageOperations,
 ) {
   const queryClient = useQueryClient();
   const { detail } = presentationOf(queryClient, entity);
   const bag = detailRecordSchema.parse(record);
-  const { images, documents } = detailFiles(entity, record);
+  const { documents } = detailFiles(entity, record);
   const declaredRelations = countedDetailRelations(queryClient, entity);
   const relationCounts = useRelationCounts(
     entity,
@@ -492,21 +470,16 @@ function useRecordSections<E extends GenericDetailEntity>(
   const similar = similarBand(queryClient, { entity, recordId: bag.id });
   if (similar) sections.push(similar);
   const policy = entityManifest[entity].images;
-  const cover = rowDisplayCover(record);
-  const borrowedImages = rowDisplayImages(record);
-  const borrowedFallbacks = rowDisplayFallbacks(record);
+  const { images, cover, count: photoCount } = recordPhotos(entity, record);
   const hasMediaPolicy =
     policy.storage !== false || policy.displaySources.length > 0;
+  const photos = photosContent({
+    entity,
+    record,
+    explainImageChain: operations.imageChain,
+  });
   const whyCoverAction = (
-    <ImageChainPopover
-      entity={entity}
-      id={bag.id}
-      explain={operations.imageChain}
-    >
-      <span className="text-xs text-muted-foreground hover:text-foreground hover:underline">
-        Why this cover
-      </span>
-    </ImageChainPopover>
+    <WhyThisCover entity={entity} id={bag.id} explain={operations.imageChain} />
   );
   const plantingLocationId =
     entity === "planting"
@@ -529,88 +502,28 @@ function useRecordSections<E extends GenericDetailEntity>(
   // Archetype-driven Photos band: ImageChain moves out of the band into the
   // calm "Why this cover" header popover, and non-media entities omit the band.
   if (isGalleryEntity(entity) && isGeneratedBrowserCrudEntity(entity)) {
-    const { EntityPhotosSection } = featureRegistry();
     sections.push({
       id: "images",
       title: "Photos",
       count: images.length > 0 ? images.length : undefined,
       headerAction: whyCoverAction,
-      content: (
-        <Suspense fallback={<BandPending />}>
-          <EntityPhotosSection
-            entity={entity}
-            id={bag.id}
-            images={images}
-            coverImageId={cover.image?.id ?? null}
-            coverMode={cover.coverMode}
-            explainImageChain={operations.imageChain}
-          />
-        </Suspense>
-      ),
+      content: photos,
     });
   } else if (policy.storage === "logo" || policy.storage === "cover") {
-    const primary = images[0];
-    const singularRepresentations =
-      (primary?.fields.representations
-        ? fieldValueOf(primary.fields.representations)
-        : undefined) ?? undefined;
     sections.push({
       id: "images",
       title: policy.storage === "logo" ? "Logo" : "Cover",
       knownCount: images.length || cover.count,
       headerAction: whyCoverAction,
-      content: primary ? (
-        <SingularMediaTile
-          entity={entity}
-          recordId={bag.id}
-          image={{
-            id: primary.id,
-            url: primary.url,
-            filename: primary.filename,
-            representations: singularRepresentations,
-          }}
-          explainImageChain={operations.imageChain}
-        />
-      ) : borrowedImages.length > 0 || borrowedFallbacks.length > 0 ? (
-        <BorrowedMediaGallery
-          entity={entity}
-          recordId={bag.id}
-          images={borrowedImages}
-          fallbacks={borrowedFallbacks}
-          coverImageId={cover.image?.id ?? null}
-          coverMode={cover.coverMode}
-          explainImageChain={operations.imageChain}
-        />
-      ) : null,
+      content: photos,
     });
   } else if (hasMediaPolicy || images.length > 0) {
     sections.push({
       id: "images",
       title: "Photos",
-      knownCount: images.length || borrowedImages.length || cover.count,
+      knownCount: photoCount,
       headerAction: borrowerHeaderAction,
-      content:
-        images.length > 0 ? (
-          <EntityImageList
-            images={images}
-            showViewAllButton={false}
-            entity={entity}
-            recordId={bag.id}
-            coverImageId={cover.image?.id ?? null}
-            coverMode={cover.coverMode}
-            explainImageChain={operations.imageChain}
-          />
-        ) : (
-          <BorrowedMediaGallery
-            entity={entity}
-            recordId={bag.id}
-            images={borrowedImages}
-            fallbacks={borrowedFallbacks}
-            coverImageId={cover.image?.id ?? null}
-            coverMode={cover.coverMode}
-            explainImageChain={operations.imageChain}
-          />
-        ),
+      content: photos,
     });
   }
   sections.push({
@@ -714,18 +627,31 @@ function AddJournalPhotoButton({
  * column. The full page and the inspector draw the same body; the pane's
  * width alone decides its layout.
  */
-export function RecordDetailBody<E extends GenericDetailEntity>({
-  entity,
-  record,
-  operations = {},
-  onEdit,
-  compact,
-  onOpenSummary,
-  page = true,
-}: {
+export function RecordDetailBody<E extends GenericDetailEntity>(
+  props: RecordDetailBodyProps<E>,
+) {
+  const { entity, record, operations, onEdit, compact, page = true } = props;
+  // SECTIONS-SHIM: one renderer per entity. The last migrated declaration
+  // leaves `RecordPageBody` here and deletes `DeclaredDetailBody` with every
+  // helper only it uses.
+  return isMigratedPage(entityMetadata(useQueryClient(), entity).summary) ? (
+    <RecordPageBody
+      entity={entity}
+      record={record}
+      operations={operations}
+      onEdit={onEdit}
+      compact={compact}
+      surface={page ? "page" : "inspector"}
+    />
+  ) : (
+    <DeclaredDetailBody {...props} />
+  );
+}
+
+interface RecordDetailBodyProps<E extends GenericDetailEntity> {
   entity: E;
   record: DetailRecordOf<E>;
-  operations?: GenericEntityDetailOperations;
+  operations?: PageOperations;
   /** Where Add on an empty fact goes; null when the record cannot be edited. */
   onEdit: (() => void) | null;
   /** The record's cover, title and state on the page's sticky line. */
@@ -733,7 +659,18 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   onOpenSummary?: () => void;
   /** False beside a list: no page identity or keys. */
   page?: boolean;
-}) {
+}
+
+/** SECTIONS-SHIM: the page of a record type still declared in `detail`. */
+function DeclaredDetailBody<E extends GenericDetailEntity>({
+  entity,
+  record,
+  operations = {},
+  onEdit,
+  compact,
+  onOpenSummary,
+  page = true,
+}: RecordDetailBodyProps<E>) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [provenanceLens, setProvenanceLens] = useState<CompositionLens | null>(
@@ -967,7 +904,7 @@ const BRIDGE_LINKS = 8;
 function useFullRecordLinks<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
-  operations: GenericEntityDetailOperations,
+  operations: PageOperations,
 ): FullRecordBridgeItem[] {
   const queryClient = useQueryClient();
   const { detail } = presentationOf(queryClient, entity);
@@ -1041,7 +978,7 @@ function DomainSummary<E extends GenericDetailEntity>({
 }: {
   entity: E;
   record: DetailRecordOf<E>;
-  operations: GenericEntityDetailOperations;
+  operations: PageOperations;
   onOpenFullRecord: (sectionId?: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -1170,7 +1107,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
 }: {
   entity: E;
   record: DetailRecordOf<E>;
-  operations?: GenericEntityDetailOperations;
+  operations?: PageOperations;
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata(entity);

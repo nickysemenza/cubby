@@ -321,7 +321,7 @@ function ItemNumber({ index }: { index: number }) {
  * items, else the record's open Needs you questions, each numbered for the
  * page's 1-9 keys. Null when nothing waits.
  */
-function RailNeeds<E extends GenericDetailEntity>({
+export function RailNeeds<E extends GenericDetailEntity>({
   entity,
   record,
 }: {
@@ -411,7 +411,7 @@ function RailNeeds<E extends GenericDetailEntity>({
  * fragment that names one unfolds the list. Accepted exceptions and the
  * checks' explanation live under Record machinery. Null with nothing open.
  */
-function RecordGapsSection() {
+export function RecordGapsSection() {
   const headingId = useId();
   const assessment = useQualityAssessment();
   const hash = useLocation({ select: (location) => location.hash });
@@ -558,6 +558,54 @@ function TechnicalFacts<E extends GenericDetailEntity>({
   );
 }
 
+/** How the record came to be: state, quality, provenance, trace and bookkeeping. */
+export function RecordMachineryDetails<E extends GenericDetailEntity>({
+  entity,
+  record,
+  diagnostics,
+  onOpenTrace,
+  children,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  /** Drawn before the technical details: the compact Activity of an old page. */
+  children?: ReactNode;
+  /** Composition & quality and the operator view. */
+  diagnostics?: ReactNode;
+  /** Opens the record's Trace lens. */
+  onOpenTrace?: () => void;
+}) {
+  return (
+    <div className="grid min-w-0 gap-4 pt-2">
+      <RailState entity={entity} record={record} />
+      <QualityTally />
+      <QualityBreakdown />
+      {diagnostics}
+      <RecordProvenance entity={entity} record={record} />
+      <RecordTraceStrip
+        entity={entity}
+        id={record.id}
+        onSeeValues={onOpenTrace}
+      />
+      {children}
+      <TechnicalFacts record={record} />
+    </div>
+  );
+}
+
+/** The machinery needs a look: the record failed, or its questions did not load. */
+export function useMachineryAlert<E extends GenericDetailEntity>(
+  entity: E,
+  record: DetailRecordOf<E>,
+) {
+  const queryClient = useQueryClient();
+  const needs = useNeedsYou(entity, record);
+  return (
+    recordStateOf(queryClient, entity, record)?.failed === true ||
+    needs.error != null
+  );
+}
+
 /**
  * The flat 260px hairline rail, in the order a member reads it: Needs you
  * (full dossier pages), State, the top Gaps, Connected, then one "Record
@@ -591,15 +639,12 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
     queryClient,
     entity,
   ).summary.detail;
-  const needs = useNeedsYou(entity, record);
   // Change history plus declared dated relations, merged into one timeline.
   const timeline =
     activity &&
     (entityMetadata(queryClient, entity).descriptor.auditable ||
       detail.activityRelations.length > 0);
-  const alert =
-    recordStateOf(queryClient, entity, record)?.failed === true ||
-    needs.error != null;
+  const alert = useMachineryAlert(entity, record);
   const [open, setOpen] = useState(alert);
   useEffect(() => {
     const reveal = () => {
@@ -631,17 +676,12 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
             <span className="text-xs font-semibold">How Cubby knows this</span>
           }
         >
-          <div className="grid min-w-0 gap-4 pt-2">
-            <RailState entity={entity} record={record} />
-            <QualityTally />
-            <QualityBreakdown />
-            {diagnostics}
-            <RecordProvenance entity={entity} record={record} />
-            <RecordTraceStrip
-              entity={entity}
-              id={record.id}
-              onSeeValues={onOpenTrace}
-            />
+          <RecordMachineryDetails
+            entity={entity}
+            record={record}
+            diagnostics={diagnostics}
+            onOpenTrace={onOpenTrace}
+          >
             {timeline ? (
               <section
                 id="activity"
@@ -655,8 +695,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
                 <DetailActivity entity={entity} id={record.id} />
               </section>
             ) : null}
-            <TechnicalFacts record={record} />
-          </div>
+          </RecordMachineryDetails>
         </Disclosure>
       </div>
     </div>

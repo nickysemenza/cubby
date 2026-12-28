@@ -170,6 +170,19 @@ export function QualitySectionChecks({ section }: { section: string }) {
   return <QualityCheckRows checks={checks} />;
 }
 
+/** The named checks, beside the evidence of a section that draws no fact rows. */
+export function QualityOwnedChecks({ checks }: { checks: readonly string[] }) {
+  const context = useContext(QualityContext);
+  return (
+    <QualityCheckRows
+      checks={
+        context?.checks.filter(({ check }) => checks.includes(check)) ??
+        EMPTY_CHECKS
+      }
+    />
+  );
+}
+
 type RecordQualityProps = {
   entity: Entity;
   id: string;

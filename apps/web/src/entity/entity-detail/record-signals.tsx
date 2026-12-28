@@ -438,7 +438,7 @@ function useGlanceSpend(
   });
 }
 
-function SpendFigure({
+export function SpendFigure({
   entity,
   id,
   slot,
