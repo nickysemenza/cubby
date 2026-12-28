@@ -5,11 +5,20 @@ import type {
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { Link } from "@tanstack/react-router";
+import { useCallback, useMemo, useState } from "react";
 
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { captureRequest } from "~/entity/editing/editor-requests";
+import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
+import type {
+  CustomSectionPlace,
+  DetailSlotComponent,
+} from "~/entity/entity-detail/detail-slots";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { formatCount } from "~/lib/number-format";
+import { AddIcon } from "~/ui/icons/add.gen";
+import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -34,6 +43,10 @@ function CatalogLoading({ surface }: { readonly surface: "detail" | "list" }) {
   );
 }
 
+const EMPTY_CATEGORY = (
+  <EmptyState size="inline">No products in this category yet.</EmptyState>
+);
+
 /**
  * Loads one category's catalog tables and, only when subcategories can exist,
  * its non-empty subcategory tiles. Mixed categories show tables immediately
@@ -46,6 +59,7 @@ export function CategoryCatalogView({
   surface,
   headingAs = "h3",
   onSelectSubcategory,
+  place,
 }: {
   readonly categoryId: ProductCategoryShortcode;
   readonly groupOnly?: boolean;
@@ -54,6 +68,8 @@ export function CategoryCatalogView({
   readonly surface: "detail" | "list";
   readonly headingAs?: "h2" | "h3";
   readonly onSelectSubcategory?: (category: CatalogHomeNode) => void;
+  /** Where a category's own page draws it, and how much of it. */
+  readonly place?: CustomSectionPlace;
 }) {
   const queryClient = useQueryClient();
   const catalogQuery = useQuery(
@@ -125,6 +141,12 @@ export function CategoryCatalogView({
               preview.isInspectorOpen ? (preview.preview?.id ?? null) : null
             }
             onOpen={handleOpenRow}
+            flat={surface === "detail"}
+            preview={
+              place && place.rows !== null
+                ? { rows: place.rows, onOpenAll: place.onOpenAll }
+                : undefined
+            }
           />
           {subcategories.length > 0 ? (
             <Section
@@ -144,7 +166,12 @@ export function CategoryCatalogView({
     );
   }
 
-  if (surface === "detail") return null;
+  if (surface === "detail")
+    return (
+      <p className="text-sm text-muted-foreground">
+        No products in this category yet.
+      </p>
+    );
   if (canHaveSubcategories && homeQuery.isPending) {
     return <CatalogLoading surface={surface} />;
   }
@@ -162,24 +189,70 @@ export function CategoryCatalogView({
     );
   }
 
-  return (
-    <EmptyState size="inline">No products in this category yet.</EmptyState>
-  );
+  return EMPTY_CATEGORY;
 }
 
-/** Category page Catalog section (appended to Summary and shown on Full Record). */
+/**
+ * A category page's Products: the category's own catalog tables, then the way
+ * to the products its subcategories hold.
+ */
 export const ProductCategoryCatalogSlot: DetailSlotComponent<
   "productCategory"
-> = ({ record }) => (
-  <Section id="catalog" title="Catalog" headingAs="h2">
-    <CategoryCatalogView
-      categoryId={record.id}
-      groupOnly={record.groupOnly}
-      subtreeProductCount={
-        fieldValueOf(record.fields.productCount) ?? undefined
-      }
-      surface="detail"
-      headingAs="h3"
-    />
-  </Section>
-);
+> = ({ record, place }) => {
+  const total = fieldValueOf(record.fields.productCount) ?? undefined;
+  const direct = useQuery(
+    productOperations.catalog.queryOptions({ categoryId: record.id }),
+  ).data?.productCount;
+  const below =
+    total === undefined || direct === undefined ? 0 : total - direct;
+  return (
+    <Stack gap="sm" className="max-w-full min-w-0">
+      <CategoryCatalogView
+        categoryId={record.id}
+        groupOnly={record.groupOnly}
+        subtreeProductCount={total}
+        surface="detail"
+        headingAs="h3"
+        place={place}
+      />
+      {below > 0 ? (
+        <Link
+          to="/products"
+          search={{ category: record.id, includeSubProductCategories: "true" }}
+          className="w-fit text-xs text-link hover:underline"
+        >
+          {formatCount(below)} more in subcategories
+        </Link>
+      ) : null}
+    </Stack>
+  );
+};
+
+/** Adds a product already filed in this category. */
+export const ProductCategoryCatalogAction: DetailSlotComponent<
+  "productCategory"
+> = ({ record }) => {
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label="Add product"
+        className="text-xs text-link"
+        onClick={() => setAdding(true)}
+      >
+        <AddIcon aria-hidden />
+        Add
+      </Button>
+      {adding ? (
+        <EntityEditDialog
+          open
+          onOpenChange={setAdding}
+          request={captureRequest("product", { categoryId: record.id })}
+        />
+      ) : null}
+    </>
+  );
+};

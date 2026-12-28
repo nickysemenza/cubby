@@ -145,85 +145,70 @@ const { definition, readSchemas } = defineEntityModel({
     recordEmojiField: "emoji",
     recordGlyph: { field: "effectiveFeature", options: "feature" },
     titleField: "name",
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "category-position",
-          title: "Category position",
-          fields: ["path"],
-        },
-        {
-          kind: "records",
-          id: "products",
-          title: "Products",
-          viewKey: "relation:products",
-        },
-        {
-          kind: "records",
-          id: "child-categories",
-          title: "Child categories",
-          viewKey: "relation:children",
-        },
-        {
-          kind: "fields",
-          id: "spending-classification",
-          title: "Spending classification",
-          fields: ["effectiveSpendingCategory"],
-        },
-        {
-          kind: "chart",
-          id: "monthly-spend",
-          title: "Spend over 12 months",
-          viewKey: "expenses",
-        },
-      ],
-
-      sections: [
-        {
-          kind: "slot",
-          id: "catalog",
-          title: null,
-          group: "standalone",
-        },
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "emoji",
-            "spendingCategoryMode",
-            "spendingCategoryId",
-            "name",
-            "aliases",
-            "description",
-            "parentId",
-            "sortOrder",
-            "feature",
-            "stockTracked",
-            "commodity",
-            "groupOnly",
-          ],
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: [
-            "effectiveSpendingCategory",
-            "path",
-            "productCount",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-        {
-          kind: "slot",
-          id: "spending-classification",
-          title: "Spending classification",
-        },
-      ],
-    },
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Products",
+            show: "field:productCount",
+            including: "children",
+            jump: "catalog",
+          },
+          { title: "Spend over 12 months", show: "chart:expenses" },
+        ],
+      },
+      {
+        kind: "relation",
+        id: "subcategories",
+        title: "Subcategories",
+        relation: "children",
+        weight: "answer",
+        filter: { descriptor: "parentId" },
+        columns: ["name", "productCount", "effectiveSpendingCategory"],
+      },
+      {
+        // The category's own products, as its catalog tables.
+        kind: "custom",
+        id: "catalog",
+        title: "Products",
+        weight: "answer",
+        rows: 12,
+        draws: ["relation:products"],
+        reads: ["view:catalog", "field:productCount"],
+        whenEmpty: "create:product",
+      },
+      {
+        // Changed only through a reviewed preview, never as single fields.
+        kind: "custom",
+        id: "spending-classification",
+        title: "Spending",
+        weight: "reference",
+        draws: [
+          "field:effectiveSpendingCategory",
+          "field:spendingCategoryMode",
+          "field:spendingCategoryId",
+        ],
+        explains: "effectiveSpendingCategory",
+      },
+      {
+        kind: "facts",
+        id: "stock",
+        title: "Stock",
+        fields: ["stockTracked", "commodity"],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: ["description", "aliases", "feature", "groupOnly", "sortOrder"],
+      },
+    ],
+    // The breadcrumb draws every category above this one.
+    sameOutput: [["field:path", "field:parentId"]],
+    detail: { hero: { breadcrumb: "parentId" } },
     domain: null,
     description: "An editable product classification path.",
     emptyState: {

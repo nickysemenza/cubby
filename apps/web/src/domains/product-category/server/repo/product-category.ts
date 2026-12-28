@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/entities/productCategory";
 import { productCategoryRawOut as rawProductCategoryOut } from "@cubby/schemas/entity-contracts/productCategory";
 import { normalizeAliases } from "@cubby/schemas/entity-definitions/field-policy";
+import type { DetailBreadcrumb } from "@cubby/schemas/entity-detail-summary";
 import type {
   FieldResolution,
   FieldResolutions,
@@ -389,6 +390,16 @@ function mappedCategoryIdentity(
   return { ...mapping.category, name: `${mapping.category.name}${suffix}` };
 }
 
+/** A category and the categories above it, outermost first. */
+async function productCategoryBreadcrumb(
+  db: Database,
+  shortcode: string,
+): Promise<DetailBreadcrumb> {
+  const id = await resolveOrThrow(db, "productCategory", shortcode);
+  const path = (await pathsFor(db, [id])).get(id) ?? [];
+  return path.map((rung) => ({ entity: "productCategory", ...rung }));
+}
+
 export const productCategoryScaffold = listScaffold(
   "productCategory",
   productCategory,
@@ -399,6 +410,7 @@ export const productCategoryScaffold = listScaffold(
     },
     read: {
       ...categoryRead,
+      breadcrumb: { reference: productCategoryBreadcrumb },
       monthlySpendScope: (shortcode) => ({
         productCategoryId: parseShortcodeFor("productCategory", shortcode),
         includeSubProductCategories: true,

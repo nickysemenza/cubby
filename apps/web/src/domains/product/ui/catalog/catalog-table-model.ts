@@ -29,6 +29,46 @@ export interface CatalogTablesProps {
   readonly headingAs?: "h2" | "h3" | "h4";
   readonly photoSizeStorageKey?: string;
   readonly className?: string;
+  /** Set flat on a page section's own surface instead of in panels. */
+  readonly flat?: boolean;
+  /** The first `rows` rows; tables past them fold to one line each. */
+  readonly preview?: {
+    readonly rows: number;
+    readonly onOpenAll: () => void;
+  };
+}
+
+/** Rows each table gets from one shared allowance; 0 folds the table. */
+export function allotCatalogRows(
+  tables: readonly CatalogTableSectionOut[],
+  rows: number,
+): readonly number[] {
+  let left = rows;
+  return tables.map((table, index) => {
+    // A later table shows whole or not at all, so no group starts mid-list.
+    if (index > 0 && table.rows.length > left) {
+      left = 0;
+      return 0;
+    }
+    const allotted = Math.min(table.rows.length, left);
+    left -= allotted;
+    return allotted;
+  });
+}
+
+/** The entries up to the `limit`th row, without a band left empty at the end. */
+export function firstCatalogRows(
+  entries: readonly CatalogDisplayEntry[],
+  limit: number,
+): readonly CatalogDisplayEntry[] {
+  let rows = 0;
+  const end = entries.findIndex((entry) => {
+    if (entry.kind === "group") return rows >= limit;
+    rows += 1;
+    return rows > limit;
+  });
+  const shown = end === -1 ? entries : entries.slice(0, end);
+  return shown.at(-1)?.kind === "group" ? shown.slice(0, -1) : shown;
 }
 
 export type CatalogSortKey =

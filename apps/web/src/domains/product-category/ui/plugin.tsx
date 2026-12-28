@@ -1,22 +1,23 @@
 import { detailSlot, named } from "~/domains/plugin-helpers";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 
+const catalog = () =>
+  import("~/domains/product/ui/catalog/category-catalog-view");
+const spending = () => import("./spending-section");
+
 export const plugin = defineEntityWebPlugin("productCategory")({
   detailSlots: {
     catalog: detailSlot<"productCategory">(
-      () =>
-        named(
-          import("~/domains/product/ui/catalog/category-catalog-view"),
-          "ProductCategoryCatalogSlot",
-        ),
+      () => named(catalog(), "ProductCategoryCatalogSlot"),
       undefined,
-      "Catalog",
+      undefined,
+      () => named(catalog(), "ProductCategoryCatalogAction"),
     ),
-    "spending-classification": detailSlot<"productCategory">(() =>
-      named(
-        import("~/domains/finance/ui/spending-classification-review"),
-        "ProductCategoryClassification",
-      ),
+    "spending-classification": detailSlot<"productCategory">(
+      () => named(spending(), "CategorySpending"),
+      undefined,
+      undefined,
+      () => named(spending(), "ChangeCategorySpending"),
     ),
   },
 });

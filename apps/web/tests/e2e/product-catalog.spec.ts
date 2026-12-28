@@ -218,14 +218,14 @@ test("Products Catalog switch opens seeded tables with specs, group band, real s
   });
   await expect(categoryFittings).toBeVisible();
   await expect(categoryFittings.getByText("Equal tee")).toBeVisible();
-  // The tables come before the category's own fields.
-  const record = page.getByRole("heading", { name: "Record", exact: true });
-  await expect(record).toBeVisible();
-  const [tablesBox, recordBox] = await Promise.all([
+  // The category's own facts sit beside its tables.
+  const about = page.getByRole("region", { name: "About", exact: true });
+  await expect(about).toBeVisible();
+  const [tablesBox, aboutBox] = await Promise.all([
     categoryFittings.boundingBox(),
-    record.boundingBox(),
+    about.boundingBox(),
   ]);
-  expect(tablesBox!.y).toBeLessThan(recordBox!.y);
+  expect(tablesBox!.x + tablesBox!.width).toBeLessThan(aboutBox!.x);
   await expect(
     page
       .getByRole("region", { name: /Brass pipe nipples/u })
