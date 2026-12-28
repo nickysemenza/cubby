@@ -26,6 +26,7 @@ import {
   type CustomSectionPlace,
   type DetailSlot,
   type DetailSlotComponent,
+  type SectionLoadReport,
   detailSlotsFor,
 } from "../detail-slots";
 import { EntityRecordFields } from "../entity-record-fields";
@@ -41,6 +42,7 @@ import { QualityOwnedChecks } from "../record-quality";
 import { RecordConnectedPills } from "../record-relations";
 import { SpendFigure } from "../record-signals";
 import { EntityReportSlot } from "../report-slot";
+import { PageSectionReporterProvider } from "./page-loads-context";
 import type { PageOperations } from "./page-operations";
 
 /** Bodies that draw their own loading rows while the section still counts. */
@@ -68,8 +70,14 @@ export interface PageSectionProps<E extends GenericDetailEntity> {
   /** Alone in its own tab, so a table may fill the page. */
   solo?: boolean;
   hidden?: boolean;
-  fold?: { open: boolean; onOpenChange: (open: boolean) => void };
+  fold?: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    keepMounted?: boolean;
+  };
   failure: { error: unknown; onRetry: () => void } | null;
+  /** Reports self-loaded section state (custom sections, uncounted relations, paged reports). */
+  reportLoad?: (load: SectionLoadReport) => void;
   /** More's Add revealed this section: its create dialog opens with it. */
   adding: boolean;
   onOpenAll: () => void;
@@ -224,6 +232,7 @@ function Frame<E extends GenericDetailEntity>({
   hidden,
   fold,
   failure,
+  reportLoad,
   solo = false,
   untitled = false,
   actions,
@@ -238,6 +247,13 @@ function Frame<E extends GenericDetailEntity>({
     () => ({ empty: false, count: count ?? undefined, solo }),
     [count, solo],
   );
+  const reporter = useMemo(
+    () =>
+      reportLoad
+        ? { sectionId: id, reportLoad, handledFailure: failure !== null }
+        : null,
+    [failure, id, reportLoad],
+  );
   const checks = useMemo(
     () =>
       Object.entries(page.quality).flatMap(([check, owner]) =>
@@ -247,6 +263,13 @@ function Frame<E extends GenericDetailEntity>({
   );
   // Fact rows carry their own checks.
   const rows = body.kind === "facts" || body.kind === "details";
+  const inner = (
+    <BandContext.Provider value={band}>
+      {rows ? null : <QualityOwnedChecks checks={checks} />}
+      {/* A custom body reads its own data; only its count may have failed. */}
+      {state === "error" && body.kind !== "custom" ? null : children}
+    </BandContext.Provider>
+  );
   return (
     <SectionFrame
       id={domId}
@@ -261,11 +284,13 @@ function Frame<E extends GenericDetailEntity>({
       // The connected pills name and count themselves.
       untitled={untitled || (body.kind === "connected" && state === "ready")}
     >
-      <BandContext.Provider value={band}>
-        {rows ? null : <QualityOwnedChecks checks={checks} />}
-        {/* A custom body reads its own data; only its count may have failed. */}
-        {state === "error" && body.kind !== "custom" ? null : children}
-      </BandContext.Provider>
+      {reporter ? (
+        <PageSectionReporterProvider value={reporter}>
+          {inner}
+        </PageSectionReporterProvider>
+      ) : (
+        inner
+      )}
     </SectionFrame>
   );
 }
@@ -291,7 +316,7 @@ function VisibleCustomSection<E extends GenericDetailEntity>({
 function CustomPageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E> & { explains: string | null },
 ) {
-  const { entity, record, section, explains, onOpenAll } = props;
+  const { entity, record, section, explains, onOpenAll, reportLoad } = props;
   const { surface, opening, anchor } = props;
   // SAFETY: `detailSlotsFor` hands back this entity's own slots, each typed
   // against the record this page received.
@@ -300,8 +325,8 @@ function CustomPageSection<E extends GenericDetailEntity>(
     throw new Error(`${entity}.${section.id} has no web component`);
   const { rows } = section;
   const place = useMemo(
-    () => ({ surface, rows, opening, anchor, onOpenAll }),
-    [surface, rows, opening, anchor, onOpenAll],
+    () => ({ surface, rows, opening, anchor, onOpenAll, reportLoad }),
+    [surface, rows, opening, anchor, onOpenAll, reportLoad],
   );
   if (slot.applies?.(record as never, opening) === false) return null;
   const Body = slot.component as unknown as DetailSlotComponent<E>;

@@ -703,6 +703,38 @@ it("draws one record on a page and in an inspector without sharing ids", async (
   expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
 });
 
+it("offers retry on a failed figure and keeps stale data visible on refetch error", async () => {
+  let failSpend = true;
+  const spendRead = answers["entity.monthlyExpenseSpend"];
+  answers["entity.monthlyExpenseSpend"] = (input) => {
+    if (failSpend) throw new Error("Spend unavailable");
+    return spendRead?.(input);
+  };
+  open(fullCategory());
+  const retrySpend = await within(section("totals")).findByRole("button", {
+    name: /retry spend over 12 months/iu,
+  });
+  expect(section("totals")).toHaveTextContent("—");
+  failSpend = false;
+  await userEvent.click(retrySpend);
+  await waitFor(() => expect(section("totals")).toHaveTextContent("$36"));
+
+  // A refetch error after cached data loaded keeps the stale figure visible with Retry.
+  failSpend = true;
+  await harness.queryClient.refetchQueries({
+    predicate: (query) =>
+      Array.isArray(query.queryKey) &&
+      query.queryKey.some(
+        (part) =>
+          typeof part === "string" && part.includes("monthlyExpenseSpend"),
+      ),
+  });
+  await within(section("totals")).findByRole("button", {
+    name: /retry spend over 12 months/iu,
+  });
+  expect(section("totals")).toHaveTextContent("$36");
+});
+
 /** Commands answer once the page is hydrated. */
 async function waitForReady(element: HTMLElement) {
   await waitFor(() => expect(element).toBeEnabled());

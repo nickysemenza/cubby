@@ -53,6 +53,11 @@ import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { SummarySlotBody } from "./detail-summary";
 import { fieldRecorded, publishedValue } from "./entity-record-fields";
+import {
+  usePageChart,
+  usePageRecords,
+  usePageReport,
+} from "./page/page-loads-context";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
 import { connectionsPreviewOptions } from "./record-relations";
 import { ReportTimeDisplay } from "./records-ledger";
@@ -202,11 +207,15 @@ function cellAnchor<E extends GenericDetailEntity>(
   }
 }
 
-function useGlanceReport(id: string, slots: SlotOf<"report">["slot"][]) {
+function useGlanceReport(
+  id: string,
+  slots: SlotOf<"report">["slot"][],
+  enabled = true,
+) {
   const hydrated = useHydrated();
   return useQuery({
     ...entityReport.getMany.queryOptions({ id, slots }),
-    enabled: hydrated && slots.length > 0,
+    enabled: enabled && hydrated && slots.length > 0,
   });
 }
 
@@ -239,9 +248,13 @@ export function ReportFigure({
   slots: SlotOf<"report">["slot"][];
   part: "figure" | "context";
 }) {
-  const query = useGlanceReport(id, slots);
-  const entry = query.data?.reports.find((entry) => entry.slot === slot.slot);
-  const report = entry?.report;
+  const shared = usePageReport(slot.slot);
+  const query = useGlanceReport(id, slots, shared === undefined);
+  const report = shared
+    ? shared.report
+    : query.data?.reports.find((entry) => entry.slot === slot.slot)?.report;
+  const isPending = shared ? shared.isPending : query.isPending;
+  const isError = shared ? shared.isError : query.isError;
   if (slot.slot === "product.sellers" && report && part === "context") {
     const block = report.blocks.find((item) => item.kind === "records");
     const seller = block?.rows[0];
@@ -301,11 +314,12 @@ export function ReportFigure({
     return place ?? "0";
   }
   if (part === "context") return report?.context ?? null;
-  if (query.isPending) return <Skeleton className="h-5 w-14" />;
+  if (isPending) return <Skeleton className="h-5 w-14" />;
+  if (isError && !report) return "—";
   return (
     report?.figure ??
     report?.digest ??
-    (entry?.report.blocks.length ? "View" : "None")
+    (report?.blocks.length ? "View" : "None")
   );
 }
 
@@ -362,12 +376,13 @@ function useGlanceRecords(
   entity: GenericDetailEntity,
   id: string,
   viewKey: string,
+  enabled = true,
 ) {
   const hydrated = useHydrated();
   const shared = sharedViewKey(useQueryClient(), entity, viewKey);
   const preview = useQuery({
     ...connectionsPreviewOptions(entity, id),
-    enabled: hydrated && shared !== undefined,
+    enabled: enabled && hydrated && shared !== undefined,
   });
   const own = useQuery({
     ...entityGraph.connectedRecords.queryOptions({
@@ -375,11 +390,13 @@ function useGlanceRecords(
       viewKey,
       limit: 2,
     }),
-    enabled: hydrated && shared === undefined,
+    enabled: enabled && hydrated && shared === undefined,
   });
-  if (shared === undefined) return { isPending: own.isPending, data: own.data };
+  if (shared === undefined)
+    return { isPending: own.isPending, isError: own.isError, data: own.data };
   return {
     isPending: preview.isPending,
+    isError: preview.isError,
     data: preview.data?.views.find((view) => view.viewKey === shared),
   };
 }
@@ -395,14 +412,20 @@ export function RecordsFigure({
   slot: SlotOf<"records">;
   part: "figure" | "context";
 }) {
-  const query = useGlanceRecords(entity, id, slot.viewKey);
+  const pageRecords = usePageRecords(slot.viewKey);
+  const fallback = useGlanceRecords(
+    entity,
+    id,
+    slot.viewKey,
+    pageRecords === undefined,
+  );
+  const query = pageRecords ?? fallback;
   const total = query.data?.totalCount ?? 0;
-  if (part === "figure")
-    return query.isPending ? (
-      <Skeleton className="h-6 w-8" />
-    ) : (
-      formatCount(total)
-    );
+  if (part === "figure") {
+    if (query.isPending) return <Skeleton className="h-6 w-8" />;
+    if (query.isError && query.data === undefined) return "—";
+    return formatCount(total);
+  }
   const records = query.data?.items.slice(0, 2) ?? [];
   if (!records.length) return null;
   return (
@@ -427,6 +450,7 @@ function useGlanceSpend(
   entity: GenericDetailEntity,
   id: string,
   viewKey: string,
+  enabled = true,
 ) {
   const hydrated = useHydrated();
   return useQuery({
@@ -434,7 +458,7 @@ function useGlanceSpend(
       source: { entityKind: entity, entityId: id },
       viewKey,
     }),
-    enabled: hydrated,
+    enabled: enabled && hydrated,
   });
 }
 
@@ -449,15 +473,21 @@ export function SpendFigure({
   slot: SlotOf<"chart">;
   part: "figure" | "spark" | "context";
 }) {
-  const spend = useGlanceSpend(entity, id, slot.viewKey);
+  const pageChart = usePageChart(slot.viewKey);
+  const fallback = useGlanceSpend(
+    entity,
+    id,
+    slot.viewKey,
+    pageChart === undefined,
+  );
+  const spend = pageChart ?? fallback;
   const months = spend.data ?? [];
   const total = months.reduce((sum, month) => sum + month.cents, 0);
-  if (part === "figure")
-    return spend.isPending ? (
-      <Skeleton className="h-6 w-20" />
-    ) : (
-      formatCurrency(total / 100)
-    );
+  if (part === "figure") {
+    if (spend.isPending) return <Skeleton className="h-6 w-20" />;
+    if (spend.isError && spend.data === undefined) return "—";
+    return formatCurrency(total / 100);
+  }
   if (months.length === 0) return null;
   if (part === "spark")
     return (

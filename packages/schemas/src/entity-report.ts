@@ -59,12 +59,15 @@ export const entityReportInput = z.object({
 });
 export type EntityReportInput = z.infer<typeof entityReportInput>;
 
+/** Maximum report slots accepted by one `entityReport.getMany` request. */
+export const REPORT_BATCH_LIMIT = 16;
+
 /**
  * Several slots of one record in one read. The server shares declared dependencies within
  * this request while retaining requested slot order and duplicates.
  */
 export const entityReportManyInput = z.object({
-  slots: z.array(reportSlot).min(1).max(16),
+  slots: z.array(reportSlot).min(1).max(REPORT_BATCH_LIMIT),
   id: z.string().min(1),
 });
 export type EntityReportManyInput = z.infer<typeof entityReportManyInput>;

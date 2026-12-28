@@ -68,6 +68,38 @@ describe("planDetailPage", () => {
     });
   });
 
+  it("keeps stale content visible beside a refetch error and never hides an empty refetch error", () => {
+    const staleError = plan(page, {
+      "relation:products": { state: "ready", count: 4, error: true },
+    });
+    expect(staleError.main[0]).toMatchObject({
+      id: "products",
+      state: "ready",
+      count: 4,
+      retry: ["relation:products"],
+    });
+
+    const emptyError = plan(page, {
+      "relation:products": { state: "ready", count: 0, error: true },
+    });
+    expect(emptyError.main[0]).toMatchObject({
+      id: "products",
+      state: "error",
+      retry: ["relation:products"],
+    });
+  });
+
+  it("opens a full tab when a list reports hasMore without a total count", () => {
+    const paged = plan(page, {
+      "relation:products": { state: "ready", hasMore: true },
+    });
+    expect(paged.main[0]).toMatchObject({
+      id: "products",
+      viewAll: "tab",
+    });
+    expect(paged.tabs[0]).toMatchObject({ id: "products", rows: null });
+  });
+
   it("limits the overview and sends the rest to a tab, or to the page from an inspector", () => {
     const loads = {
       "relation:products": { state: "ready", count: 40 },
