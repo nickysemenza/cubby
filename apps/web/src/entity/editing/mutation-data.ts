@@ -24,14 +24,14 @@ const validateCanonicalEdit = createServerFn({
   .validator(canonicalEditRequest)
   .handler(async ({ data }) => {
     const { validateEntityEditInput } =
-      await import("~/server/entity-kernel/metadata/read.boundary");
+      await import("#web/entity-kernel-metadata-boundary");
     return validateEntityEditInput(data);
   });
 
 const validateEdit = createIsomorphicFn()
   .server(async (data: z.output<typeof canonicalEditRequest>) => {
     const { validateEntityEditInput } =
-      await import("~/server/entity-kernel/metadata/read.boundary");
+      await import("#web/entity-kernel-metadata-boundary");
     return validateEntityEditInput(data);
   })
   .client((data) => validateCanonicalEdit({ data }));

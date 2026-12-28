@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { Page } from "@playwright/test";
 
 import { auditLog, product as productTable } from "~/server/db/schema";
-import type { NativeWorkspaceMessage } from "~/lib/native-workspace";
+import type { NativeWorkspaceMessage } from "~/lib/native-workspace/contract";
 import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { fixtureUserId, getFixtureDb } from "./fixtures/core";

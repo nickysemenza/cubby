@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
-import { getEntityListOutputSchema } from "~/server/entity-reads/list-contracts";
+import { getEntityListOutputSchema } from "~/entity/model/read-schemas/list-contracts";
 import { mock } from "~/lib/test/mock-schema";
 import type { BaseListRow } from "~/entity/hooks/use-entity-list";
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";

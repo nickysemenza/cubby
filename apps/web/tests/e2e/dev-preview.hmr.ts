@@ -1,4 +1,4 @@
-import { entities } from "~/entity/entities";
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 
 import { expect, test } from "./support/hmr-test";
 
@@ -15,7 +15,7 @@ for (const entity of ["task", "product"] as const) {
   test(`${entity} preview renders each list state from schema fixtures`, async ({
     page,
   }) => {
-    const list = entities[entity].routes.list;
+    const list = generatedBrowserRoutes[entity].routes.list;
     const open = (state: "error" | "empty" | "edge") =>
       page
         .getByRole("group", { name: "Preview state" })

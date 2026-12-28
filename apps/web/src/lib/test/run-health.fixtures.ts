@@ -1,4 +1,5 @@
 import type { RunHealth } from "@cubby/schemas/run-health";
+
 export const syntheticEndedRunHealth: RunHealth = {
   verdict: "ended",
   waitingOn: null,

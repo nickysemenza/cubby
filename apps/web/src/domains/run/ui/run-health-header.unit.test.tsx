@@ -21,7 +21,7 @@ import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web
 import type { RunDetail } from "~/domains/run/run.contract";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import { unifiedRunCommands } from "./run-console-shared";
 import { RunDiagnostics } from "./run-detail";

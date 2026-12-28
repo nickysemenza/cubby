@@ -14,12 +14,12 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { mock } from "~/lib/test/mock-schema";
 import {
   getEntityListItemSchema,
   getEntityListOutputSchema,
-} from "~/server/entity-reads/list-contracts";
+} from "~/entity/model/read-schemas/list-contracts";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { mock } from "~/lib/test/mock-schema";
 
 import { CategoryLinkedRecords } from "./category-linked-records";
 import type { CategoryWorkspaceData } from "./use-category-workspace-data";

@@ -1,0 +1,53 @@
+{
+  // Server, Worker, Drizzle, generator, tooling, E2E, and server-side test
+  // program. Keeps React domain UI, TanStack Table, and chart surfaces out of
+  // the server checker.
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "*.ts",
+    "*.tsx",
+    "src/server/**/*.ts",
+    "src/server/**/*.tsx",
+    "src/domains/*/server/**/*.ts",
+    "src/domains/*/server/**/*.tsx",
+    "src/server.ts",
+    "src/start.ts",
+    "src/env.ts",
+    "src/env.unit.test.ts",
+    "src/globals.d.ts",
+    "src/types/**/*.d.ts",
+    "generator/**/*.ts",
+    "generator/**/*.tsx",
+    "tooling/**/*.ts",
+    "tooling/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "src/lib/display-format.unit.test.ts",
+    "src/lib/operation-wire.unit.test.ts",
+    "src/lib/recipe-availability.unit.test.ts",
+    "src/lib/recipe-decisions.unit.test.ts",
+    "src/lib/recipe-signature.unit.test.ts",
+    "src/lib/unit-mapping-utils.unit.test.ts",
+    "src/entity/problems/problem-registry.unit.test.ts",
+    "src/integrations/tanstack-query/mutation-attempt.unit.test.ts",
+    "src/domains/plot/ui/plot-evidence-inspector.unit.test.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "artifacts",
+    ".cloudflare",
+    "tooling/dev/preview/**",
+    "tooling/vite/docs-prerender.unit.test.ts",
+    "tooling/test/ui-test-setup.ts",
+    "tooling/test/ui-browser-apis.ts",
+    "tooling/test/preview-test-setup.ts",
+    "tooling/test/preview-start-storage.fixtures.ts",
+    "tooling/test/vitest-browser-plugins.ts",
+    "tests/editor-metadata.fixtures.ts",
+    "tests/entity-metadata.ts"
+  ],
+  "compilerOptions": {
+    "types": ["vite/client", "@cloudflare/vitest-plugin/types"]
+  }
+}

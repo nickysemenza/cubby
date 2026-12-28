@@ -16,7 +16,7 @@ import { importReportBlocks } from "~/domains/run/server/repo/report-run";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import {
   RunImportAgentActive,

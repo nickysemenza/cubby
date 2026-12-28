@@ -1,0 +1,45 @@
+{
+  // Browser, route, entity UI, shared contract, and UI test program. Server
+  // boundaries stay behind `#web/*` `.d.ts` subpaths so Drizzle, Better Auth,
+  // MCP, and Worker runtime graphs never enter this checker.
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tooling/dev/preview/**/*.ts",
+    "tooling/dev/preview/**/*.tsx",
+    "tooling/vite/docs-prerender.unit.test.ts",
+    "tooling/test/ui-test-setup.ts",
+    "tooling/test/ui-browser-apis.ts",
+    "tooling/test/preview-test-setup.ts",
+    "tooling/test/preview-start-storage.fixtures.ts",
+    "tooling/test/vitest-browser-plugins.ts",
+    "tests/editor-metadata.fixtures.ts",
+    "tests/entity-metadata.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "artifacts",
+    ".cloudflare",
+    "src/server/**",
+    "src/domains/*/server/**",
+    "src/server.ts",
+    "src/start.ts",
+    "src/env.ts",
+    "src/env.unit.test.ts",
+    "src/types/cloudflare-workers.d.ts",
+    "src/lib/display-format.unit.test.ts",
+    "src/lib/operation-wire.unit.test.ts",
+    "src/lib/recipe-availability.unit.test.ts",
+    "src/lib/recipe-decisions.unit.test.ts",
+    "src/lib/recipe-signature.unit.test.ts",
+    "src/lib/unit-mapping-utils.unit.test.ts",
+    "src/entity/problems/problem-registry.unit.test.ts",
+    "src/integrations/tanstack-query/mutation-attempt.unit.test.ts",
+    "src/domains/plot/ui/plot-evidence-inspector.unit.test.ts"
+  ],
+  "compilerOptions": {
+    "types": ["vite/client"]
+  }
+}

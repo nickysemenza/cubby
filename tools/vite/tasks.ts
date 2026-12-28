@@ -279,21 +279,38 @@ export const run: NonNullable<UserConfig["run"]> = {
       dependsOn: web,
       cache: typecheckRootCache,
     },
-    "typecheck-web": {
+    "typecheck-web-browser": {
       command:
-        "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p apps/web/tsconfig.json",
+        "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p apps/web/tsconfig.browser.json",
       dependsOn: web,
       cache: checkCache,
+    },
+    "typecheck-web-server": {
+      command:
+        "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p apps/web/tsconfig.server.json",
+      dependsOn: web,
+      cache: checkCache,
+    },
+    "typecheck-web": {
+      command: "true",
+      dependsOn: ["typecheck-web-browser", "typecheck-web-server"],
+      cache: false,
     },
     "lint-web": {
       command: "CUBBY_TASK=1 node tools/lint.ts web",
       dependsOn: web,
-      cache: lintCache(checkCache),
+      cache: lintCache({
+        ...checkCache,
+        untrackedEnv: ["RAYON_NUM_THREADS"],
+      }),
     },
     "lint-other": {
       command: "CUBBY_TASK=1 node tools/lint.ts other",
       dependsOn: web,
-      cache: lintCache(lintOtherCache),
+      cache: lintCache({
+        ...lintOtherCache,
+        untrackedEnv: ["RAYON_NUM_THREADS"],
+      }),
     },
     "knip-web": {
       command:

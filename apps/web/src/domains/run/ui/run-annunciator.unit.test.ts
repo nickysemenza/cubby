@@ -4,7 +4,7 @@ import type { RunHealth } from "@cubby/schemas/run-health";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import { buildAnnunciatorTiles, formatLiveTimer } from "./run-annunciator";
 

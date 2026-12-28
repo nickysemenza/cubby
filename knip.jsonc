@@ -43,11 +43,14 @@
         "src/ui/icons/*.gen.tsx!",
         // Loaded dynamically per entity in src/entity/metadata-loader.ts.
         "src/entity/generated/attribute-icon-data.*.gen.ts!",
+        "src/server/boundary-checks.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
         "src/server/http/routes/route-checks.gen.ts!",
         "src/lib/generated/route-page-checks.gen.ts!",
         // Read only through `import()` types in worker-environment.d.ts.
         "src/server/worker-bindings.ts!",
+        // Ambient global declaration referenced via split tsconfigs.
+        "src/types/js-self-profile.d.ts!",
         // Scripts invoked via Vite+'s `vpx` runner (Knip does not parse `vpx` yet).
         "generator/main.ts",
         "tooling/ai/mail-prompt-stdin.ts",
@@ -90,7 +93,7 @@
         "!src/server/testing/**!",
         "!src/domains/purchase-import/server/service/agent-model-eval.score.ts!",
         "!src/domains/purchase-import/server/service/mail-replay-report.ts!",
-        "!src/server/entity-reads/{list,detail}-contracts.ts!",
+        "!src/entity/model/read-schemas/{list,detail}-contracts.ts!",
       ],
       "ignoreDependencies": [
         // The registry CLI behind `shadcn add` for src/ui/primitives.

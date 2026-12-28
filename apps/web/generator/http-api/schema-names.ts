@@ -30,8 +30,8 @@ const WEB_SCHEMA_MODULES = [
   "contracts/entity-kernel-wire.ts",
   "server/entity-kernel/contracts.ts",
   "server/generated/entity-bindings.gen.ts",
-  "server/entity-reads/list-contracts.ts",
-  "server/entity-reads/detail-contracts.ts",
+  "entity/model/read-schemas/list-contracts.ts",
+  "entity/model/read-schemas/detail-contracts.ts",
 ] as const;
 
 const packageExports = z.object({
@@ -217,7 +217,7 @@ export async function registerSchemaNames(
     new URL("entity/generated/entity-read-keys.gen.ts", srcUrl).href
   );
   const { getEntityListItemSchema } = await import(
-    new URL("server/entity-reads/list-contracts.ts", srcUrl).href
+    new URL("entity/model/read-schemas/list-contracts.ts", srcUrl).href
   );
   for (const entity of listEntities) {
     const schema = getEntityListItemSchema(entity);

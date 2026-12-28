@@ -1,8 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 
+import { readGuardSession } from "#web/guard-session-boundary";
 import { authClient } from "~/lib/auth-client";
-import { readGuardSession } from "~/server/http/guard-session.boundary";
 
 /**
  * Server-side session read for the `_authenticated` route guard.

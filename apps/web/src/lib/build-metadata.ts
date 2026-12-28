@@ -1,7 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 
-import { readSourceRelease } from "~/server/http/source-release.boundary";
+import { readSourceRelease } from "#web/source-release-boundary";
 
 // The deployed Worker's values, not build constants: one bundle serves every
 // commit. The root head also hands the release to browser Sentry (router.tsx).
