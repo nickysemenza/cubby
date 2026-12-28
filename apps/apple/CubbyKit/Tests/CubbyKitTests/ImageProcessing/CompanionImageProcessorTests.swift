@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import CubbyTestSupport
 import Foundation
 import FoundationModels
 import ImageIO
@@ -329,6 +330,39 @@ struct CompanionImageProcessorTests {
                 contentType: "image/png"))
         #expect(result == .alreadyTransparent)
         #expect(await upload.count == 0)
+    }
+
+    // A phone's image-work slots outnumber the lifts its memory can hold at once.
+    @Test("Waits for a lift permit before decoding", .timeLimit(.minutes(1)))
+    func waitsForLiftPermit() async throws {
+        let bytes = try ImageEncoding.encode(
+            TestImages.canvas(width: 16, height: 16, subject: false), as: .png)
+        let queued = Gate()
+        let gate = PhotoVisionGate(permits: 1) { _ in queued.signal() }
+        let lifting = Gate()
+        let holder = Task { try await gate.withPermit(.background) { try await lifting.pass() } }
+        await lifting.arrivals(1)
+        var processor = CompanionImageProcessor(
+            download: { _ in bytes },
+            put: { _, _, _ in Issue.record("A cancelled lift must not upload") })
+        processor.liftGate = gate
+        let source = CompanionImageSource(
+            url: URL(string: "https://images.example.invalid/queued.png")!,
+            sha256: Self.sha256(bytes), contentType: "image/png")
+        let output = CompanionImageOutput(
+            uploadURL: URL(string: "https://uploads.example.invalid/cutout.png")!,
+            contentType: "image/png")
+        let waiting = Task { [processor] in
+            try await processor.makeTransparentCutout(source: source, output: output)
+        }
+        await queued.arrivals(1)
+        #expect(await gate.waitingCount(.background) == 1)
+
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        lifting.open()
+        try await holder.value
+        #expect(await gate.heldCount == 0)
     }
 
     // Regression: a vendor photo padded onto a transparent square was skipped as "already

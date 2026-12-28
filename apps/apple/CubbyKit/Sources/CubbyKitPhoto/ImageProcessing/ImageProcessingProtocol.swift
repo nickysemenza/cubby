@@ -33,7 +33,8 @@ public enum CompanionImageConcurrency {
     /// Automatic, measured per platform. Mac (M3, `cubby companion --jobs N` against the household
     /// queue, 3.5 min per N, Oct 2026): 8 slots roughly tripled throughput over 2–4; past 8 the
     /// on-device describe queue lengthened (median 14–30 s, one 2-minute stall at 12) without a
-    /// clean gain. iPhone/iPad keep the original 4 until measured.
+    /// clean gain. iPhone/iPad keep the original 4 until measured. Subject lifts are further
+    /// bounded by `PhotoVisionGate.subjectLifts`.
     public static var automatic: Int {
         #if os(macOS)
             8

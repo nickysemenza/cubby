@@ -21,6 +21,7 @@ import {
   lockDevicePulls,
   readClaimedImageRequester,
   releaseImageProcessingLease,
+  replaceOutdatedSubjectLifts,
   retireCancelledImageProcessingJobs,
   retireObsoleteImageProcessingJobs,
   SERVER_FAILURE_RETRYABLE,
@@ -476,6 +477,8 @@ export async function pullCompanionImageProcessing(
 const COMPANION_CLAIM_TRIES = 3;
 /** A hand-off that failed waits this long, so a persistent storage error cannot spin. */
 const HANDOFF_RETRY_MS = 60_000;
+/** Unfinished lifts from an earlier processor that one pull moves to the current one. */
+const OUTDATED_LIFT_BATCH = 100;
 
 type CompanionImageClaimInput = {
   device: CompanionDevice;
@@ -499,6 +502,8 @@ export async function claimCompanionImageCommands(
   const batch = await withImageProcessingTransaction(db, async (tx) => {
     await lockDevicePulls(tx);
     await retireCancelledImageProcessingJobs(tx, { lane: "device" });
+    if (kinds.includes("subject_lift"))
+      await replaceOutdatedSubjectLifts(tx, { limit: OUTDATED_LIFT_BATCH });
     const claimBatch: DeviceImageClaimBatch = {
       handedOffIds: [],
       refusedIds: [],

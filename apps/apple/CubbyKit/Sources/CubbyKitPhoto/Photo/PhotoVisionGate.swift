@@ -24,6 +24,16 @@ public actor PhotoVisionGate {
 
     public static let shared = PhotoVisionGate(permits: 4)
 
+    /// Subject lifts running at once, whatever the number of image-work slots. Each holds a
+    /// decoded source and many full-size planes (hundreds of megabytes at its peak), so a phone
+    /// runs one at a time and its other slots stay free for descriptions and transfers. A Mac
+    /// keeps the four that the server leases across all devices.
+    #if os(macOS)
+        static let subjectLifts = PhotoVisionGate(permits: 4)
+    #else
+        static let subjectLifts = PhotoVisionGate(permits: 1)
+    #endif
+
     public nonisolated let permits: Int
     private var held = 0
     private var interactiveWaiters: [Waiter] = []

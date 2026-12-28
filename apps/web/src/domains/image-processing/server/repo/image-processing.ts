@@ -40,6 +40,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   notExists,
@@ -547,7 +548,8 @@ export async function createImageProcessingJob(
       return null;
 
     // A finished job keeps its own answer; a new job runs the current processor.
-    // An unfinished one is left alone: its next claim moves to that processor.
+    // An unfinished one is left alone: its next cloud claim moves to that
+    // processor, and `ensureImageProcessingJob` replaces an outdated lift.
     if (options.replaceOutdated)
       await tx
         .update(imageProcessingJob)
@@ -623,6 +625,7 @@ export async function createImageProcessingJobs(
           imageId: imageProcessingJob.imageId,
           kind: imageProcessingJob.kind,
           sourceContentHash: imageProcessingJob.sourceContentHash,
+          processorRevision: imageProcessingJob.processorRevision,
           state: imageProcessingJob.state,
           lane: imageProcessingJob.lane,
           lastError: imageProcessingJob.lastError,
@@ -699,8 +702,19 @@ export async function createImageProcessingJobs(
       for (const [requesterId, ids] of cancelledByRequester)
         for (const id of await reopenCancelledImageJobs(tx, ids, requesterId))
           reopened.add(id);
+      const replaced = await replaceOutdatedSubjectLifts(tx, {
+        jobIds: [...found.values()].flatMap((row) =>
+          isOutdatedSubjectLift(row) &&
+          (row.state === "pending" || reopened.has(row.id))
+            ? [row.id]
+            : [],
+        ),
+      });
       jobIds.push(
-        ...rows.map((row) => parseEntityId("imageJob", String(row.id))),
+        ...rows.map((row) => {
+          const id = parseEntityId("imageJob", String(row.id));
+          return replaced.get(id) ?? id;
+        }),
       );
       if (
         rows.some(
@@ -770,12 +784,149 @@ async function ensureImageProcessingJob(
       row.lastError === REQUESTER_CANCELLED
         ? await reopenCancelledImageJobs(tx, [row.id], values.runId)
         : null;
-    if (
-      row.lane === "device" &&
-      (row.state === "pending" || reopened?.has(row.id))
-    )
+    const open = row.state === "pending" || reopened?.has(row.id) === true;
+    if (open && isOutdatedSubjectLift(row)) {
+      const replaced = await replaceOutdatedSubjectLifts(tx, {
+        jobIds: [row.id],
+      });
+      return { id: replaced.get(row.id) ?? row.id };
+    }
+    if (open && row.lane === "device")
       await ringImageProcessingCompanionsAfterCommit(tx);
-    return row;
+    return { id: row.id };
+  });
+}
+
+const isOutdatedSubjectLift = (
+  job: Pick<
+    typeof imageProcessingJob.$inferSelect,
+    "kind" | "processorRevision"
+  >,
+) =>
+  job.kind === "subject_lift" &&
+  job.processorRevision < IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION;
+
+/**
+ * Move unfinished subject lifts from an earlier processor to fresh jobs on the
+ * current one, returning each replacement by the job it replaced. A device
+ * claims and completes only the current revision, so an earlier job left open
+ * would wait forever. `limit` takes the oldest open ones; `jobIds` names jobs
+ * the caller locked and wants run. Finished work is never picked up by itself,
+ * and no ready cutout is touched.
+ */
+export async function replaceOutdatedSubjectLifts(
+  db: Database | DrizzleTransaction,
+  scope:
+    | { limit: number }
+    | { jobIds: readonly ImageJobId[]; submissionId?: string },
+): Promise<Map<ImageJobId, ImageJobId>> {
+  if ("jobIds" in scope && !scope.jobIds.length) return new Map();
+  return withTransactionOn(db, async (tx) => {
+    const reason = "Subject lift processor was replaced";
+    const outdated = tx
+      .select({
+        id: imageProcessingJob.id,
+        imageId: imageProcessingJob.imageId,
+        sourceContentHash: imageProcessingJob.sourceContentHash,
+        attemptId: imageProcessingJob.attemptId,
+        leaseUntil: imageProcessingJob.leaseUntil,
+        lastError: imageProcessingJob.lastError,
+        runId: imageProcessingJob.runId,
+        submissionId: imageProcessingJob.submissionId,
+      })
+      .from(imageProcessingJob)
+      .innerJoin(image, claimableImageSource())
+      .where(
+        and(
+          eq(imageProcessingJob.kind, "subject_lift"),
+          lt(
+            imageProcessingJob.processorRevision,
+            IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+          ),
+          isNull(imageProcessingJob.supersededAt),
+          notDeleted(imageProcessingJob),
+          "jobIds" in scope
+            ? inArray(imageProcessingJob.id, [...scope.jobIds])
+            : eq(imageProcessingJob.state, "pending"),
+        ),
+      )
+      .orderBy(asc(imageProcessingJob.createdAt), asc(imageProcessingJob.id));
+    const lock = { of: [imageProcessingJob, image] };
+    const jobs = await ("limit" in scope
+      ? outdated.limit(scope.limit).for("update", { ...lock, skipLocked: true })
+      : outdated.for("update", lock));
+    if (!jobs.length) return new Map();
+    for (const job of jobs)
+      if (job.attemptId && job.leaseUntil)
+        await releaseImageProcessingLease(databaseForTransaction(tx), {
+          jobId: job.id,
+          attemptId: job.attemptId,
+          reason,
+          event: "execution.released",
+        });
+    const ids = jobs.map((job) => job.id);
+    await tx
+      .update(imageProcessingJob)
+      .set({
+        state: sql`CASE WHEN ${imageProcessingJob.state} = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE ${imageProcessingJob.state} END`,
+        completedAt: sql`coalesce(${imageProcessingJob.completedAt}, now())`,
+        lastError: sql`coalesce(${imageProcessingJob.lastError}, ${reason})`,
+        waitReason: null,
+        supersededAt: new Date(),
+      })
+      .where(inArray(imageProcessingJob.id, ids));
+    await tx
+      .update(imageDerivative)
+      .set({ status: "skipped", failureReason: reason })
+      .from(imageProcessingJob)
+      .where(
+        and(
+          inArray(imageProcessingJob.id, ids),
+          eq(imageDerivative.id, imageProcessingJob.derivativeId),
+          eq(
+            imageDerivative.processorRevision,
+            imageProcessingJob.processorRevision,
+          ),
+          eq(imageDerivative.status, "pending"),
+        ),
+      );
+    // The claim creates the current revision's derivative and output key.
+    const created = await insertManyWithShortcode(
+      tx,
+      "imageJob",
+      jobs.map((job) => ({
+        id: parseEntityId("imageJob", crypto.randomUUID()),
+        imageId: job.imageId,
+        kind: "subject_lift" as const,
+        sourceContentHash: job.sourceContentHash,
+        processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+        lane: "device" as const,
+        derivativeId: null,
+        runId: job.lastError === REQUESTER_CANCELLED ? null : job.runId,
+        submissionId:
+          ("jobIds" in scope ? scope.submissionId : undefined) ??
+          job.submissionId,
+        supersededAt: null,
+        state: "pending" as const,
+      })),
+    );
+    const replacements = new Map<ImageJobId, ImageJobId>();
+    for (const [index, job] of jobs.entries()) {
+      const replacement = created[index];
+      if (!replacement) throw new Error("Subject lift was not replaced");
+      replacements.set(job.id, parseEntityId("imageJob", replacement.id));
+    }
+    const change = await imageProcessingRecordChanges(tx, {
+      jobIds: [...ids, ...replacements.values()],
+      statusImageIds: jobs.map((job) => parseEntityId("image", job.imageId)),
+    });
+    await recordChange(tx, {
+      kind: "projection",
+      ...change,
+      ringFromBackground: true,
+    });
+    await ringImageProcessingCompanionsAfterCommit(tx);
+    return replacements;
   });
 }
 
@@ -1807,6 +1958,8 @@ export async function retryImageProcessingNow(
       .select({
         id: imageProcessingJob.id,
         imageId: imageProcessingJob.imageId,
+        kind: imageProcessingJob.kind,
+        processorRevision: imageProcessingJob.processorRevision,
         attempts: imageProcessingJob.attempts,
       })
       .from(imageProcessingJob)
@@ -1836,7 +1989,17 @@ export async function retryImageProcessingNow(
       .orderBy(asc(imageProcessingJob.id))
       .for("update", { skipLocked: true });
     if (!rows.length) return [];
-    const ids = rows.map((row) => row.id);
+    const replaced = await replaceOutdatedSubjectLifts(tx, {
+      jobIds: rows.filter(isOutdatedSubjectLift).map((row) => row.id),
+      submissionId: options.submissionId,
+    });
+    const retried = rows.flatMap((row) => {
+      if (!isOutdatedSubjectLift(row)) return [row];
+      const id = replaced.get(row.id);
+      return id ? [{ ...row, id, attempts: 0 }] : [];
+    });
+    if (!retried.length) return [];
+    const ids = retried.map((row) => row.id);
     await tx
       .update(imageProcessingJob)
       .set({
@@ -1854,7 +2017,7 @@ export async function retryImageProcessingNow(
       await tx
         .insert(imageProcessingSubmissionJob)
         .values(
-          rows.map((row) => ({
+          retried.map((row) => ({
             submissionId: options.submissionId!,
             jobId: row.id,
             disposition: "retry",
@@ -1865,7 +2028,7 @@ export async function retryImageProcessingNow(
     await ringImageProcessingCompanionsAfterCommit(tx);
     const retryChange = await imageProcessingRecordChanges(tx, {
       jobIds: ids,
-      statusImageIds: rows.map((row) => row.imageId),
+      statusImageIds: retried.map((row) => row.imageId),
     });
     await recordChange(tx, {
       kind: "projection",

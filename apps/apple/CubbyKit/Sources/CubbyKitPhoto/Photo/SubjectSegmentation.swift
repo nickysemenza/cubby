@@ -16,8 +16,12 @@ enum SubjectSegmentation {
     private static let tileSide = 640
     private static let tileInput = 1024
 
-    /// Downloads the system's segmentation model on first use.
-    static func prepare() async throws {
+    /// Downloads the system's segmentation model on first use, once for all concurrent lifts.
+    static func prepare() async throws { try await preparation.run() }
+
+    private static let preparation = SharedPreparation(downloadAssets)
+
+    private static func downloadAssets() async throws {
         let request = GenerateIterativeSegmentationRequest(
             seedScribbleBuffer: try seedBuffer(MattePlane(width: 16, height: 16)) { _ in true })
         if case .ready = await request.assetStatus { return }
