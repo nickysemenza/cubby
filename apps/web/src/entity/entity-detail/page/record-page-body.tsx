@@ -365,6 +365,28 @@ function placeSections({
   return { main, side };
 }
 
+/** The section being read, unless it has since turned out empty and closed. */
+const sectionTitled = (
+  drawn: readonly DrawnSection[],
+  activeId: string | undefined,
+  domId: (id: string) => string,
+) =>
+  drawn.find(({ section, hidden }) => !hidden && domId(section.id) === activeId)
+    ?.section.title;
+
+/** One line where the overview has no sections, so its card is never blank. */
+function EmptyOverview({
+  filled,
+  main,
+}: {
+  /** Something other than a section already fills the overview. */
+  filled: boolean;
+  main: readonly DrawnSection[];
+}) {
+  if (filled || main.some(({ hidden }) => !hidden)) return null;
+  return <p className="record-page-empty">Nothing else recorded yet.</p>;
+}
+
 /** Count recorded facts in a side section for the phone fact budget. */
 function countSectionRecordedFacts<E extends GenericDetailEntity>(
   queryClient: ReturnType<typeof useQueryClient>,
@@ -670,9 +692,7 @@ function PageSheet<E extends GenericDetailEntity>({
   const targets = useKeyTargets(workspaceRef);
   const titleGone = useTitleGone(titleRef, owner && !hosted);
   const [activeId] = useActiveSection(mainRef);
-  const current = page.sections.find(
-    (section) => domId(section.id) === activeId,
-  )?.title;
+  const current = sectionTitled(placed.main, activeId, domId);
   const summary = owner ? aiSummaryOf(queryClient, entity, record) : null;
 
   return (
@@ -817,6 +837,9 @@ function PageSheet<E extends GenericDetailEntity>({
                   </div>
                 ) : null}
                 {mainSections}
+                {view === OVERVIEW ? (
+                  <EmptyOverview filled={summary !== null} main={placed.main} />
+                ) : null}
                 {similar && (view === SIMILAR || view === ALL) ? (
                   <SectionFrame id={domId(SIMILAR)} title="Similar">
                     {similar}

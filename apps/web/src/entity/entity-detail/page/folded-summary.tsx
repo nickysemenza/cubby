@@ -13,6 +13,7 @@ import { readDisplayReferenceField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
 import { formatInstant, formatPlainDate } from "~/lib/date-format";
+import { formatText } from "~/lib/display-format";
 import { formatCount } from "~/lib/number-format";
 
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
@@ -21,6 +22,9 @@ import { usePageReport } from "./page-loads-context";
 
 /** How many facts one closed line names, like a report's own digest. */
 const FACTS = 3;
+
+/** How a value nobody set reads, also when an option stands for it. */
+const NOT_RECORDED = formatText(null, undefined, true);
 
 /** The report's digest, reusing the page's loaded batch. */
 export function FoldedReportSummary({ slot }: { slot: ReportSlot }) {
@@ -59,7 +63,8 @@ function factText<E extends GenericDetailEntity>(
   const value = readScalarField(queryClient, entity, record, field);
   if (value.kind === "empty") return null;
   if (value.kind === "json") return listSize(value.raw);
-  if (value.kind === "enum") return value.label;
+  if (value.kind === "enum")
+    return value.label === NOT_RECORDED ? null : value.label;
   if (value.kind === "date") return formatPlainDate(value.raw);
   if (value.kind === "timestamp")
     return formatInstant(value.raw, "dateShortTime");

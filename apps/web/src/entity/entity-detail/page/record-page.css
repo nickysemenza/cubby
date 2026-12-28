@@ -44,6 +44,11 @@
 .record-page-summary {
   padding: 0.875rem 1rem 0;
 }
+.record-page-empty {
+  padding: var(--section-frame-pad);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
 
 .record-page-side {
   --section-frame-pad: 0.75rem 0.875rem;

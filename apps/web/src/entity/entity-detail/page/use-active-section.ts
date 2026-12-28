@@ -28,7 +28,9 @@ export function useActiveSection(body: RefObject<HTMLElement | null>) {
     const update = () => {
       frame = 0;
       const targets = Array.from(
-        region.querySelectorAll<HTMLElement>("[data-detail-section]"),
+        region.querySelectorAll<HTMLElement>(
+          "[data-detail-section]:not([hidden])",
+        ),
       );
       const top = targets[0]
         ? parseFloat(getComputedStyle(targets[0]).scrollMarginTop) || 88
