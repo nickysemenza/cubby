@@ -1,3 +1,4 @@
+import { userId } from "@cubby/schemas/identifiers";
 import {
   AGENT_AUTHORIZATION_REQUIRED,
   AGENT_AUTHORIZATION_WAIT,
@@ -233,7 +234,7 @@ describe("purchase agent permission", () => {
         row!.shortcode,
         undefined,
         undefined,
-        viewerUserId,
+        { ...ctx.actor, userId: userId.parse(viewerUserId) },
       );
       expect(detail.health.waitingOn?.detail).toBe(AGENT_AUTHORIZATION_WAIT);
       return detail.controlledByViewer;

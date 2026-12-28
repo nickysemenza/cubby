@@ -1,10 +1,6 @@
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import { REPAIR_CONTEXT_MAX_BYTES } from "@cubby/schemas/purchase-agent-services";
-import {
-  runPurpose,
-  runStatus,
-  isExecutedRunPurpose,
-} from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
@@ -80,7 +76,6 @@ import {
   readPublicManualCase,
 } from "~/domains/run/server/repo/research-pickup";
 import {
-  controlRun,
   loadAgentMcpAuth,
   ownsPrivatePurchaseRepair,
   pauseAuthorizedRuns,
@@ -126,7 +121,6 @@ import {
 import { isDirectMember } from "~/server/lib/member-actor";
 import { readExternalGateForRun } from "~/server/machinery/cron-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { controlWorkflowRun } from "~/server/workflows/runs/control";
 import {
   readRunConversation,
   readRunPurposeSnapshot,
@@ -145,6 +139,7 @@ import {
   searchInvestigationMail,
 } from "./investigation-mail";
 import { repairContextPage } from "./repair-context-page";
+import { applyRunControl, runCommandOperation } from "./run-command";
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -307,6 +302,7 @@ function sweepScopes(input: SweepStartInput): SweepFamilyScope[] {
   });
 }
 
+// RUN-COMMANDS-OLD: `run.command` replaces this once the run page moves.
 async function controlRunOperation(
   context: AuthenticatedRequestContext,
   { runId, ...input }: z.infer<typeof runContract.ops.control.input>,
@@ -318,48 +314,22 @@ async function controlRunOperation(
     .from(runTable)
     .where(eq(runTable.shortcode, runShortcode.parse(runId)))
     .limit(1);
+  if (!target) throw createAppError("RUN_NOT_FOUND", "Run was not found");
   if (
     context.actorContext.agentId?.startsWith("pi:") &&
-    target?.id !== context.actorContext.runId
+    target.id !== context.actorContext.runId
   )
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "The Pi can cancel only its own Run.",
     );
-  if (target?.purpose === "mail_search")
-    throw new Error(
-      "Historical vendor-search Runs cannot execute again; start current research instead.",
-    );
-  // A Workflow executes these Runs: cancel and retry act on its instance.
-  if (
-    target &&
-    isExecutedRunPurpose(target.purpose) &&
-    input.action !== "wake_now" &&
-    input.action !== "retry_failed_slice"
-  ) {
-    await controlWorkflowRun(
-      context.db,
-      context.actorContext,
-      { runPublicId: runId, ...input },
-      target.purpose,
-    );
-    return { run: await loadRunDetail(context.db, runId), successor: null };
-  }
-  const control = await controlRun(context.db, context.actorContext, {
-    runPublicId: runId,
-    ...input,
-  });
-  return {
-    run: await loadRunDetail(context.db, runId),
-    successor:
-      "successorRunPublicId" in control && control.successorRunPublicId
-        ? {
-            publicId: control.successorRunPublicId,
-            status: control.successorStatus,
-            created: control.created,
-          }
-        : null,
-  };
+  const successor = await applyRunControl(
+    context.db,
+    context.actorContext,
+    target,
+    { runPublicId: runId, ...input },
+  );
+  return { run: await loadRunDetail(context.db, runId), successor };
 }
 
 export const runHandlers = implementOperationDomain(runContract, {
@@ -853,7 +823,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       input.runId,
       undefined,
       (run) => readExternalGateForRun(context.db, run),
-      context.auth.userId,
+      context.actorContext,
     );
   },
   importUndoPreview: async ({ db, ...context }, { purchaseId }) => {
@@ -880,6 +850,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     });
   },
   control: controlRunOperation,
+  command: runCommandOperation,
   sweep: async (context, input) => {
     let families: SweepFamilyScope[];
     let party: Awaited<ReturnType<typeof memberParty>>;
@@ -936,8 +907,6 @@ export const runHandlers = implementOperationDomain(runContract, {
     await retryRunStep(context.db, target.id, stepKey);
     return { run: await loadRunDetail(context.db, runId) };
   },
-  lifecycle: (context, { controlAction, ...input }) =>
-    controlRunOperation(context, { ...input, action: controlAction }),
   logs: async (context, input) => {
     await memberParty(context);
     return loadRunLog(context.db, input.runId);

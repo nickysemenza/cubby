@@ -10,12 +10,15 @@ export function MemberSessionPanel({ code }: { code: string }) {
   const runId = runShortcode.parse(code);
   const read = useQuery(run.memberSessionRead.queryOptions({ run: runId }));
   const stop = useMutation(
-    run.lifecycle.mutationOptions({ onSuccess: () => void read.refetch() }),
+    run.command.mutationOptions({ onSettled: () => void read.refetch() }),
   );
   const finish = useMutation(
     run.memberSessionComplete.mutationOptions({
       onSuccess: () => void read.refetch(),
     }),
+  );
+  const cancel = read.data?.availableCommands.find(
+    (command) => command.id === "cancel",
   );
   const records =
     read.data?.assignments
@@ -32,12 +35,18 @@ export function MemberSessionPanel({ code }: { code: string }) {
       >
         Copy session prompt
       </Button>
-      {read.data?.assignments.some((item) => item.state === "active") ? (
+      {cancel && records.length ? (
         <Button
           variant="outline"
           size="sm"
           disabled={stop.isPending}
-          onClick={() => stop.mutate({ runId, controlAction: "cancel" })}
+          onClick={() =>
+            stop.mutate({
+              runId,
+              command: cancel.id,
+              revision: cancel.revision,
+            })
+          }
         >
           End session
         </Button>

@@ -21,6 +21,7 @@ import {
   publishQualitySnapshots,
 } from "~/server/generic/data-quality/repo/stored";
 
+import { readRunCommands } from "./run-commands";
 import { queueRunSummary } from "./run-summary-job";
 
 const KIND = "member_session_assignment";
@@ -289,6 +290,9 @@ export async function readMemberSession(
     );
   return {
     run: session.shortcode,
+    availableCommands:
+      (await readRunCommands(db, [session.id], actor)).get(session.id)
+        ?.availableCommands ?? [],
     assignments: rows.map((row) => ({
       record: z.object({ record: z.string() }).parse(row.result).record,
       state:

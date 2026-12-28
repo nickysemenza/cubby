@@ -1,6 +1,8 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, userId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
+import { runCommand } from "@cubby/schemas/run-commands";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -16,7 +18,9 @@ import { getDb } from "~/server/db/helpers/core";
 import { appSettings, run as runTable } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
+import { withMcpPrincipal } from "~/server/mcp/principal-context";
 import { createMcpServer } from "~/server/mcp/server";
+import { RunTaskStore } from "~/server/mcp/tasks";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { callMcpTool, mcpTestPrincipal } from "../testing/mcp-test-utils";
@@ -33,23 +37,44 @@ describe("Run lifecycle through MCP", () => {
   });
   afterEach(() => setCfEnv(undefined));
 
+  // Reads the Run as an agent does, then sends the command it was offered.
   const call = async (
     runId: string,
-    controlAction: string,
-    extra: Record<string, JSONType> = {},
+    command: string,
+    actor: Partial<ActorContext> = {},
   ) => {
-    const request = requireActor(
+    const base = requireActor(
       createTestRequestContext(ctx.db, {
         auth: { userId: ctx.actor.userId },
       }),
     );
-    return callMcpTool(
-      createMcpServer(),
-      "run",
-      { action: "lifecycle", input: { runId, controlAction, ...extra } },
-      request,
-      { entityKernel: entityKernelContextSchema.parse(request) },
-    );
+    const request = {
+      ...base,
+      actorContext: { ...base.actorContext, ...actor },
+    };
+    const tool = (name: string, args: Parameters<typeof callMcpTool>[2]) =>
+      callMcpTool(createMcpServer(), name, args, request, {
+        entityKernel: entityKernelContextSchema.parse(request),
+      });
+    const read = await tool("entity_read", {
+      action: "get",
+      input: { entity: "run", id: runId, fields: ["availableCommands"] },
+    });
+    const { availableCommands } = z
+      .object({
+        item: z.object({ availableCommands: z.array(runCommand) }),
+      })
+      .parse(read.structuredContent).item;
+    return tool("run", {
+      action: "command",
+      input: {
+        runId,
+        command,
+        revision:
+          availableCommands.find(({ id }) => id === command)?.revision ??
+          "not-offered",
+      },
+    });
   };
 
   const prepare = async () => {
@@ -135,6 +160,44 @@ describe("Run lifecycle through MCP", () => {
       .where(eq(runTable.shortcode, successor.publicId))
       .limit(1);
     expect(nextRow?.predecessorRunId).toBe(previous?.id);
+  });
+
+  it("cancels a Run task once and reports a finished one as cancelled", async () => {
+    const original = await prepare();
+    const principal = mcpTestPrincipal(
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+    );
+    const cancel = () =>
+      withMcpPrincipal(principal, () =>
+        new RunTaskStore().cancel(original.shortcode),
+      );
+    const read = async () =>
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(runTable)
+          .where(eq(runTable.id, original.id))
+      )[0];
+    expect(await cancel()).toBe(true);
+    const cancelled = await read();
+    expect(cancelled?.status).toBe("cancelled");
+    expect(await cancel()).toBe(true);
+    expect(await read()).toEqual(cancelled);
+  });
+
+  it("lets the Pi working on a Run read its cancel command and send it", async () => {
+    const own = await prepare();
+    const pi = { agentId: "pi:synthetic", runId: own.id };
+    expect((await call(own.shortcode, "pause", pi)).isError).toBe(true);
+    const cancelled = await call(own.shortcode, "cancel", pi);
+    expect(cancelled.structuredContent).toMatchObject({
+      run: { status: "cancelled" },
+      successor: null,
+    });
   });
 
   it("refuses foreign ownership before changing a Run", async () => {

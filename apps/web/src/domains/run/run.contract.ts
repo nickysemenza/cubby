@@ -72,6 +72,7 @@ import {
   undoRepairWriteResult,
 } from "@cubby/schemas/repair-writes";
 import { runHistoryOut } from "@cubby/schemas/run";
+import { runCommand, runCommandId } from "@cubby/schemas/run-commands";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { runRestartInput } from "@cubby/schemas/run-fields";
 import {
@@ -161,6 +162,8 @@ const runDetail = z
     controllingMembers: z.array(runController),
     /** Whether the member reading the Run may act on it; absent when no member is reading. */
     controlledByViewer: z.boolean().optional(),
+    /** What `run.command` accepts from that member now; absent when no member is reading. */
+    availableCommands: z.array(runCommand).optional(),
     controlHistory: z.array(
       runController.extend({
         action: z.string().min(1),
@@ -271,6 +274,13 @@ const agentConnection = z.object({
   authorized: z.boolean(),
 });
 
+const runSuccessor = z.object({
+  publicId: runShortcode,
+  status: z.string().min(1),
+  created: z.boolean(),
+});
+
+// RUN-COMMANDS-OLD: `run.command` replaces this once the run page moves.
 const runControlInput = z.object({
   runId: runShortcode,
   action: runControlAction,
@@ -283,13 +293,7 @@ const runRetryStepInput = z.object({
 
 const runControlOutput = z.object({
   run: runDetail,
-  successor: z
-    .object({
-      publicId: runShortcode,
-      status: z.string().min(1),
-      created: z.boolean(),
-    })
-    .nullable(),
+  successor: runSuccessor.nullable(),
 });
 
 export const runContract = defineContract(
@@ -325,6 +329,7 @@ export const runContract = defineContract(
             state: z.enum(["active", "completed", "released"]),
           }),
         ),
+        availableCommands: z.array(runCommand),
       }),
       cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
     }),
@@ -709,9 +714,10 @@ export const runContract = defineContract(
       output: commitPurchaseImportOut,
       invalidates: ["runOnly", "purchase", "product"],
     }),
+    // RUN-COMMANDS-OLD: the run page, its row verbs and older clients.
     control: mutation({
       exposure: "view",
-      note: "MCP reserves `action`, so agents name it controlAction",
+      note: "Older clients only; agents use run.command",
       command: {
         label: "Update Run",
         confirmation: null,
@@ -730,21 +736,31 @@ export const runContract = defineContract(
       output: z.object({ run: runDetail }),
       invalidates: ["runOnly"],
     }),
-    lifecycle: mutation({
+    command: mutation({
       description:
-        "Control an owned Run with controlAction: cancel stops active work; retry/restart preserve the previous attempt and return its admitted successor; pause, resume, escalate_sol, retry_dispatch, abort, upload_evidence and no_evidence_available follow the Run page. Unsupported states refuse without changing the Run.",
+        "Act on one Run with a command from its availableCommands, read with entity_read get and fields ['availableCommands'], or run_read.member_session_read. Send that command's id and revision. cancel stops active work. retry opens the Run's existing successor or starts one with its unresolved targets, or relaunches a failed workflow Run in place. restart starts a fresh Run with the same inputs. A command the Run does not offer, or an old revision, refuses without changing it.",
       destructive: true,
       openWorld: true,
-      input: runControlInput
-        .omit({ action: true })
-        .extend({ controlAction: runControlAction }),
-      output: runControlOutput.extend({
+      command: {
+        label: "Update Run",
+        confirmation: null,
+        navigateRunPath: "successor.publicId",
+      },
+      nativeModels: { input: "json", output: "json" },
+      input: z.object({
+        runId: runShortcode,
+        command: runCommandId,
+        revision: runCommand.shape.revision,
+      }),
+      output: z.object({
         run: runDetail.pick({
           publicId: true,
           status: true,
           failureCode: true,
           endedAt: true,
         }),
+        /** The Run to open next, when the command started or found one. */
+        successor: runSuccessor.nullable(),
       }),
       invalidates: ["runOnly"],
     }),

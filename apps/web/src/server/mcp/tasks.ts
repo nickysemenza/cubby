@@ -1,4 +1,5 @@
 import { runShortcode } from "@cubby/schemas/purchase-import";
+import { runCommand } from "@cubby/schemas/run-commands";
 import {
   ProtocolError,
   ProtocolErrorCode,
@@ -14,12 +15,16 @@ import {
   type TaskStore,
 } from "@modelcontextprotocol/server/ext/tasks";
 import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
 
 import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import { dispatchOperation } from "~/server/operation-runtime/operation-dispatch.server";
 
 import { readDirectMemberPrincipal } from "./principal-context";
+
+/** What `run.work` says this member can do to the Run. */
+const offeredCommands = z.object({ availableCommands: z.array(runCommand) });
 
 const DEFAULT_TASK_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_TASK_TTL_MS = 86_400_000;
@@ -106,8 +111,8 @@ function buildRunCompletedResult(row: {
  * - Every read/cancel/update is fail-closed to the creating direct member's
  *   `actorUserId` (refuses delegated run tokens and foreign users with no
  *   existence leak).
- * - `cancel` delegates to the canonical `controlRun(..., { action: "cancel" })`
- *   path so coordinator retirement and audit logging stay consistent.
+ * - `cancel` sends the Run's own `cancel` command through `run.command`
+ *   so coordinator retirement and audit logging stay consistent.
  */
 export class RunTaskStore implements TaskStore {
   async create(params: CreateTaskParams): Promise<Task> {
@@ -297,15 +302,45 @@ export class RunTaskStore implements TaskStore {
     if (!row) return false;
     if (TERMINAL_RUN_STATUSES.has(row.status)) return true;
 
-    const dispatched = await dispatchOperation(
-      principal,
+    const dispatch = (
+      operation: string,
+      input: Record<string, string>,
+      kind: "query" | "mutation",
+    ) =>
+      dispatchOperation(
+        principal,
+        {
+          operation,
+          input,
+          headers: new Headers(),
+          signal: new AbortController().signal,
+        },
+        [kind],
+      );
+    const read = await dispatch(
+      "run.work",
+      { runId: parsedRunId.data },
+      "query",
+    );
+    const cancel =
+      "result" in read && read.result.ok
+        ? offeredCommands
+            .parse(read.result.data)
+            .availableCommands.find((command) => command.id === "cancel")
+        : undefined;
+    if (!cancel)
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        "This Run cannot be cancelled now.",
+      );
+    const dispatched = await dispatch(
+      "run.command",
       {
-        operation: "run.control",
-        input: { runId: parsedRunId.data, action: "cancel" },
-        headers: new Headers(),
-        signal: new AbortController().signal,
+        runId: parsedRunId.data,
+        command: cancel.id,
+        revision: cancel.revision,
       },
-      ["mutation"],
+      "mutation",
     );
     if (!("result" in dispatched) || !dispatched.result.ok) {
       const message =

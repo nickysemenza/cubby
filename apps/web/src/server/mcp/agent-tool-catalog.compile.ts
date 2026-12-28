@@ -50,11 +50,11 @@ const writers = {
     "field_authority.research",
     "finance.allocate_settlement",
     "finance.converge",
-    "run.lifecycle",
+    "run.command",
   ],
   photo_inventory: [
     "run.propose_groups",
-    "run.lifecycle",
+    "run.command",
     "entity.update",
     "entity.commands",
     "field_authority.research",
@@ -121,7 +121,7 @@ function delegatedTools(
             name === "shipments"
               ? "Use purchase_import.mail_resolve with disposition.shipments to settle this Email and its packages together. Each package needs printed tracking or a proved open Shipment from known.shipments via order. If neither exists, preserve the gap without inventing a package."
               : name === "run"
-                ? "Only cancel is available through lifecycle on the current Run."
+                ? "Only cancel is available through command on the current Run. Read the Run with entity_read get and fields ['availableCommands'], then send the revision of its cancel command."
                 : "Cubby " +
                   name +
                   " for the current Run. Only the offered records are in scope.",

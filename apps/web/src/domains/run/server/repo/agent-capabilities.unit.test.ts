@@ -6,7 +6,7 @@ import { assertPiControl } from "~/domains/run/server/repo/agent-capabilities";
 it.each([
   ["purchase_import.discover_mail", {}],
   ["ai_funding.reset_funding_refusal", {}],
-  ["run.lifecycle", { controlAction: "resume" }],
+  ["run.command", { command: "resume" }],
   ["machinery.decide_cluster", { remember: true }],
   ["machinery.decide", {}],
   ["purchase_import.mail_resolve", { disposition: { kind: "unrelated" } }],

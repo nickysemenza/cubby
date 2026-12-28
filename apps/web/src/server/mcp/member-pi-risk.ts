@@ -270,7 +270,7 @@ export function classifyMemberPiCall(
       "money",
       `${facts.name} moves money or its evidence.`,
     );
-  if (facts.name === "run.lifecycle")
+  if (facts.name === "run.command")
     return decide(
       "approve",
       "run_control",

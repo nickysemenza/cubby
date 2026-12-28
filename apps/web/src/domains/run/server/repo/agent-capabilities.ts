@@ -24,7 +24,7 @@ export function assertPiControl(action: string, args: AgentToolArguments) {
     (action === "purchase_import.mail_resolve" &&
       disposesOriginal.safeParse(args.disposition).success) ||
     (action === "entity.merge" && args.entity === "ingredient") ||
-    (action === "run.lifecycle" && args.controlAction !== "cancel")
+    (action === "run.command" && args.command !== "cancel")
   )
     throw memberControlRequired();
 }

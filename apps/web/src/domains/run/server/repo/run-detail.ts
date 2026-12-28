@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
 import {
@@ -29,6 +30,7 @@ import { z } from "zod";
 import type { RunDetail, RunLogEntry } from "~/domains/run/run.contract";
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
+import { readRunCommands } from "~/domains/run/server/repo/run-commands";
 import {
   buildRunHealth,
   readRunHealthRows,
@@ -261,7 +263,7 @@ export async function loadRunDetail(
   shortcode: string,
   preparedHeader?: ReturnType<typeof getRunHeaderByShortcode>,
   resolveExternalGate?: RunExternalGateResolver,
-  viewerUserId?: string,
+  viewer?: ActorContext,
 ): Promise<RunDetail> {
   const publicId = parseInput(runShortcode, shortcode);
   const database = getDb(db);
@@ -281,11 +283,11 @@ export async function loadRunDetail(
         actorLedgerPartyShortcode: runTable.actorLedgerPartyShortcode,
         actorLedgerPartyName: runTable.actorLedgerPartyName,
         input: runTable.input,
-        controlledByViewer: viewerUserId
+        controlledByViewer: viewer
           ? workflowRunControlledBy(
               runTable.actorUserId,
               ledgerParty.userId,
-              viewerUserId,
+              viewer.userId,
             )
           : sql<null>`NULL`,
       })
@@ -327,6 +329,7 @@ export async function loadRunDetail(
     agentModelUsage,
     gapCategories,
     [lastStep],
+    commands,
   ] = await Promise.all([
     readRunHealthRows(db, run.id, now),
     database
@@ -396,6 +399,7 @@ export async function loadRunDetail(
       })
       .from(runStep)
       .where(eq(runStep.runId, run.id)),
+    viewer ? readRunCommands(db, [run.id], viewer) : undefined,
   ]);
   const targetNames = await lookupEntityLabels(db, [
     ...targets.map((target) =>
@@ -613,8 +617,9 @@ export async function loadRunDetail(
           .map((event) => [event.userId, controller(event)]),
       ).values(),
     ],
-    ...(viewerUserId && {
+    ...(viewer && {
       controlledByViewer: run.controlledByViewer === true,
+      availableCommands: commands?.get(run.id)?.availableCommands ?? [],
     }),
     controlHistory: controlHistory.map((event) => ({
       action: event.action,

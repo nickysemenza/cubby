@@ -73,10 +73,10 @@ describe("agent tool catalog", () => {
     expect(description).not.toContain("Requires: _runExecution");
     expect(actions("shipments", "mail_import")).toEqual(["record"]);
     expect(actions("run", "photo_inventory")).toEqual([
-      "lifecycle",
+      "command",
       "propose_groups",
     ]);
-    expect(actions("run", "mail_import")).toEqual(["lifecycle"]);
+    expect(actions("run", "mail_import")).toEqual(["command"]);
     for (const purpose of ["mail_import", "photo_inventory"] as const) {
       expect(actions("run_read", purpose)).not.toContain("repair_context");
       expect(actions("run_read", purpose)).not.toContain("browser_page");

@@ -1422,8 +1422,12 @@ describe("non-agent host service authority", () => {
         name: "run",
         arguments: {
           ...read,
-          action: "lifecycle",
-          input: { runId: owned.shortcode, controlAction: "cancel" },
+          action: "command",
+          input: {
+            runId: owned.shortcode,
+            command: "cancel",
+            revision: "synthetic",
+          },
         },
       },
     ];
