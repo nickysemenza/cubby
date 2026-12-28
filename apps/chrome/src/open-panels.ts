@@ -37,6 +37,17 @@ export function openPanels(expectedUrl: string) {
     }
     return true;
   };
+  const MONEY = /[$€£¥]\s?\d|\d[.,]\d{2}\b/u;
+  /** A line's own name or photo can be the button that opens its details. */
+  const besidePrice = (button: Element) => {
+    let around = button.parentElement;
+    for (let up = 0; around && up < 3; up++, around = around.parentElement) {
+      if (around.matches("main,body,article,h1")) return false;
+      const text = around.textContent;
+      if (MONEY.test(text)) return text.length <= 600;
+    }
+    return false;
+  };
   const roots: ParentNode[] = [document];
   for (let i = 0; i < roots.length; i++)
     for (const element of roots[i]!.querySelectorAll("*"))
@@ -82,10 +93,9 @@ export function openPanels(expectedUrl: string) {
     if (panel && (!inside(panel) || panel.querySelector("form,input,select")))
       continue;
     const holdsItems =
-      !!panel?.querySelector("img") ||
-      /[$€£]\s?\d/u.test(panel?.textContent ?? "");
+      !!panel?.querySelector("img") || MONEY.test(panel?.textContent ?? "");
     if (
-      !(closed && (holdsItems || SHOWS.test(name))) &&
+      !(closed && (holdsItems || SHOWS.test(name) || besidePrice(button))) &&
       !SHOWS_REST.test(label)
     )
       continue;

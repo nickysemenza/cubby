@@ -1416,6 +1416,34 @@ export function compactPageBundle(
     const anchors = all<HTMLAnchorElement>("a[href]").filter(
       (anchor) => anchor.ownerDocument === document,
     );
+    const queries = new Map<string, Set<string | undefined>>();
+    for (const anchor of anchors) {
+      const raw = anchor.getAttribute("href");
+      const href = safeUrl(raw);
+      if (!raw || !href) continue;
+      const signatures = queries.get(href) ?? new Set();
+      queries.set(href, signatures.add(inspectQueryLoss(raw, href)?.sig));
+    }
+    /**
+     * Stores add their own query parts to a product's address. The path alone
+     * names the product, unless a part picks its variant or tells it from
+     * another link here.
+     */
+    const namesProduct = (raw: string, href: string) => {
+      const loss = inspectQueryLoss(raw, href);
+      return (
+        !!loss &&
+        queries.get(href)?.size === 1 &&
+        PRODUCT_HREF_PATH.test(new URL(href).pathname) &&
+        loss.dropped.every(
+          ({ name }) =>
+            !SECRET_QUERY_KEY.test(name) &&
+            !/colou?r|size|style|varia|option|swatch|model|sku|item|product|select|config|^p?id$/iu.test(
+              name,
+            ),
+        )
+      );
+    };
     /** An unnamed link can still be a card's photo, or cover the whole card. */
     const hasRoom = (anchor: HTMLAnchorElement) =>
       [anchor, ...anchor.querySelectorAll("img")].some((element) => {
@@ -1448,6 +1476,7 @@ export function compactPageBundle(
         return null;
       if (
         losslessUrl(rawHref) !== href &&
+        (menu || !namesProduct(rawHref!, href)) &&
         !(normalizedDetails.get(anchor) === href && pairedDetails.has(href))
       )
         return null;

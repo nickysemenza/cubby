@@ -67,6 +67,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       ${button("View all")}
       ${button("View all orders")}
       ${button("Sort", 'aria-expanded="false"')}
+      <div><div>${button("Paper Lantern", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}
       ${button("Show details", 'aria-expanded="false" disabled')}
       ${button("Show products", 'aria-expanded="false" style="display:none"')}
@@ -78,13 +79,21 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
     <footer>${button("Show 6 more")}</footer>`,
   );
   expect(await page.evaluate(openPanels, PAGE)).toEqual({
-    opened: ["Package 1", "Package 2", "Package 3", "Tax", "Show 2 more"],
-    waiting: false,
+    opened: [
+      "Package 1",
+      "Package 2",
+      "Package 3",
+      "Tax",
+      "Show 2 more",
+      "Paper Lantern",
+    ],
+    waiting: true,
   });
   expect(await page.evaluate("pressed")).toEqual([
     "Package 3",
     "Tax",
     "Show 2 more",
+    "Paper Lantern",
   ]);
   const { compactText } = await read(page, "investigation");
   for (const shown of [
@@ -142,6 +151,26 @@ test("Pi reads what a page draws outside its plain text", async ({ page }) => {
   // A page saved without a Run keeps its earlier text.
   const saved = await read(page, "evidence");
   expect(saved.compactText).not.toMatch(/Oak Spoon|\$24\.99|Tea Towel/u);
+});
+
+test("a product's own address survives the query parts a store adds", async ({
+  page,
+}) => {
+  const links = [
+    "/gp/product/B0KETTLE?ref_=x&brandId=QUJD&fpw=alm",
+    "/p/mug?color=blue",
+    "/p/cup?shade=1",
+    "/p/cup?shade=2",
+    "/p/bowl?token=abcdef",
+    "/account?tab=orders",
+  ];
+  await show(
+    page,
+    `<main><h1>Order SYN-1</h1>${links.map((href, i) => `<p><a href="${href}">Thing ${i}</a></p>`).join("")}</main>`,
+  );
+  expect((await read(page, "investigation")).links).toEqual([
+    { href: "https://fixture.test/gp/product/B0KETTLE", text: "Thing 0" },
+  ]);
 });
 
 test("a Run's read opens folded items in Cubby's own tab only", async () => {
