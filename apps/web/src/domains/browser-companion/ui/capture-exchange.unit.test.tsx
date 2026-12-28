@@ -10,7 +10,7 @@ it("opens each side independently and keeps remote markup inert", () => {
     <CaptureExchange
       source="synthetic"
       data={{
-        request: { sectionHint: "Order history" },
+        request: { label: "Order history" },
         response: {
           observation: { text: '<img src="https://shop.example/remote.png">' },
         },

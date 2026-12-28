@@ -38,74 +38,27 @@ function queueRead(
   });
 }
 
-test("a Run can revisit a visible section beyond the text limit without reading hidden parts", async ({
-  page,
-}) => {
+test("a hidden, unusable or action link is never offered", async ({ page }) => {
   await page.route("https://fixture.test/**", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<main><h1>Overview</h1><p>${"intro ".repeat(100)}</p><section aria-hidden="true"><h2>Statement</h2>private note</section><h2>Statement</h2><p aria-hidden="true">secret</p><p>Amount paid</p><h3>Taxes</h3><h3>Taxes</h3></main>`,
-    }),
-  );
-  await page.goto("https://fixture.test/records");
-  const read = async (sectionHint: string) =>
-    (
-      await page.evaluate(compactPageBundle, {
-        text: 90,
-        recipeHtml: 0,
-        mode: "investigation" as const,
-        sectionHint,
-        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-      })
-    ).compactText;
-  const original = await read("");
-  expect(original).toContain("Overview");
-  expect(original).not.toContain("Amount paid");
-  const focused = await read("statement");
-  expect(focused).toContain("Amount paid");
-  expect(focused).not.toMatch(/private note|secret|Overview/);
-  expect(await read("Taxes")).toBe(original);
-  expect(await read(".*")).toBe(original);
-});
-
-test("rereading a heading can reach links beyond the initial page budget", async ({
-  page,
-}) => {
-  const grid = Array.from(
-    { length: 65 },
-    (_, i) => `<a href="/grid/${i}">Entry ${i}</a>`,
-  ).join("");
-  await page.route("https://fixture.test/**", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<main><h1>Overview</h1>${grid}
-      <h2 style="opacity:0">Archives</h2>
-      <h2>Archives</h2>
+      body: `<main><h1>Archives</h1>
       <a title="Delete item" href="/dossier/23">Dossier 23</a>
       <a onclick="return false" href="/dossier/24">Dossier 24</a>
       <a href="/dossier/25"><span style="opacity:0">Dossier 25</span></a>
       <a aria-hidden="true" href="/dossier/27">Private</a>
       <a href="/dossier/28" inert>Inactive</a>
-      <a href="/dossier/29">Dossier 29</a>
-      <h3>Repeated</h3><h3>Repeated</h3></main>`,
+      <a href="/dossier/29">Dossier 29</a></main>`,
     }),
   );
   await page.goto("https://fixture.test/index");
-  const links = async (sectionHint: string) =>
-    (
-      await page.evaluate(compactPageBundle, {
-        text: 90,
-        linkLimit: 60,
-        recipeHtml: 0,
-        mode: "investigation" as const,
-        sectionHint,
-        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
-      })
-    ).links.map((link) => link.text);
-  const original = await links("");
-  expect(original).not.toContain("Dossier 29");
-  expect(await links("Archives")).toEqual(["Dossier 29"]);
-  expect(await links("Repeated")).toEqual(original);
+  const { links } = await page.evaluate(compactPageBundle, {
+    text: 90,
+    recipeHtml: 0,
+    mode: "investigation" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(links.map((link) => link.text)).toEqual(["Dossier 29"]);
 });
 
 test("short order details are ready while sparse histories and busy pages wait", async ({
@@ -4408,7 +4361,6 @@ const commandedLinks = async (page: Page, url: string) => {
       "investigation",
       { fields: {}, aliases: {}, implied: {} },
       url,
-      null,
       "shop.example",
     ),
   );

@@ -185,9 +185,6 @@ async function enqueueMemberPage(
     piTaskId: MEMBER_COMMAND + (await sha256Hex(JSON.stringify(input))),
     kind: input.kind,
     url,
-    ...(input.kind === "reread" && input.sectionHint
-      ? { sectionHint: input.sectionHint }
-      : {}),
   });
   if (result.status === "refused") throw refused(result.reason);
   const pageRef = await reference(result.commandId);

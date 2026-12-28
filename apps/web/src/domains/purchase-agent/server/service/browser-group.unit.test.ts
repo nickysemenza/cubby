@@ -899,7 +899,7 @@ it("settles a resumed read and reuses its authorized section without another vis
   const enqueueBrowserCommand = vi
     .fn()
     .mockResolvedValue({ status: "refused", reason: "Visit limit" });
-  let generation = "fixture";
+  const generation = "fixture";
   const tools = browserRepairExtension({
     services: () => fromPartial({ readBrowserCommand, enqueueBrowserCommand }),
     generationFor: async () => generation,
@@ -939,32 +939,16 @@ it("settles a resumed read and reuses its authorized section without another vis
     await browserPageReference(commandId),
   );
 
-  const section = (sectionHint?: string) =>
-    reread.execute(
-      { pageRef: "p1", sectionHint, reason: "Check capacity" },
-      fromPartial<ToolExecutionApi>({
-        taskId: 2,
-        snapshot: vi.fn().mockResolvedValue(doc),
-        memo: vi.fn().mockResolvedValueOnce({ commandId: crypto.randomUUID() }),
-      }),
-      context,
-    );
   readBrowserCommand.mockClear();
-  const result = await section("Specifications");
-  expect(readBrowserCommand).toHaveBeenCalledWith({ commandId });
-  expect(JSON.stringify(result)).toContain("Capacity: 1.2L");
-  expect(doc.pageOrder).toEqual(["p1"]);
-  readBrowserCommand.mockResolvedValueOnce({
-    status: "cancelled",
-    observation: null,
-  });
-  expect(await section("Specifications")).toMatchObject({ isError: true });
-  expect(enqueueBrowserCommand).not.toHaveBeenCalled();
-
-  await section("Warranty");
-  await section();
-  generation = "next";
-  await section("Specifications");
-  expect(readBrowserCommand).toHaveBeenCalledTimes(3);
-  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(3);
+  await reread.execute(
+    { pageRef: "p1", reason: "Check capacity" },
+    fromPartial<ToolExecutionApi>({
+      taskId: 2,
+      snapshot: vi.fn().mockResolvedValue(doc),
+      memo: vi.fn().mockResolvedValueOnce({ commandId: crypto.randomUUID() }),
+    }),
+    context,
+  );
+  expect(readBrowserCommand).not.toHaveBeenCalled();
+  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });

@@ -7,7 +7,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   PAGE_PREVIEW_BYTES,
-  savedSection,
   summarizeObservationForModel,
 } from "./browser-preview";
 
@@ -228,40 +227,4 @@ describe("summarizeObservationForModel", () => {
       expect(preview.truncated).toBe(true);
     },
   );
-});
-
-it("reads only the requested saved section and preserves its observation time", () => {
-  const page = makeOrderObservation({
-    headings: ["Order", "Contents", "Returns"],
-    text: "Order\nContents\nTea\nTea\nReturns\nOther items",
-  });
-  expect(savedSection("p2", page, "contents")).toEqual({
-    pageRef: "p2",
-    observedAt: page.observedAt,
-    source: "saved",
-    text: "Contents\nTea\nTea",
-    truncated: false,
-  });
-  expect(
-    savedSection(
-      "p2",
-      { ...page, text: "Contents\nReturns\nOther items" },
-      "Contents",
-    ),
-  ).toBeUndefined();
-});
-
-it("leaves ambiguous or partial sections for Chrome", () => {
-  const page = makeOrderObservation();
-  for (const changes of [
-    { headings: [...page.headings, ...page.headings] },
-    { text: page.text + "\nOrder summary" },
-    { text: "See Order summary below" },
-    { challenge: { detected: true, reason: "login_required" as const } },
-    { truncated: true },
-  ]) {
-    expect(
-      savedSection("p1", { ...page, ...changes }, "Order summary"),
-    ).toBeUndefined();
-  }
 });

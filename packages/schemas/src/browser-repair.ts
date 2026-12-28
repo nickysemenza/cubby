@@ -299,7 +299,6 @@ export const memberBrowserCommand = z.discriminatedUnion("kind", [
     ...browserRequest,
     kind: z.literal("reread"),
     pageRef: browserPageRef,
-    sectionHint: z.string().trim().min(1).max(200).optional(),
   }),
 ]);
 export const memberBrowserReceipt = z.object({
@@ -332,7 +331,8 @@ const browserAgentCommandClaim = z.object({
   /** The Run's approved site here. One order may link to listings on any host
    * of it. Unlike `storeDomain` it never lets the page itself move. */
   listingDomain: z.string().min(1).max(255).optional(),
-  sectionHint: z.string().max(200).nullable(),
+  /** Always null. A Capture from before 2027 refuses a command without it. */
+  sectionHint: z.null(),
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */
   skipImages: z.literal(true).optional(),

@@ -44,7 +44,6 @@ import { z } from "zod";
 
 import {
   PAGE_PREVIEW_BYTES,
-  savedSection,
   summarizeObservationForModel,
 } from "./browser-preview";
 import type { RunServices } from "./environment";
@@ -503,8 +502,6 @@ async function executeParkedBrowserCommand(args: {
   kind: "read" | "reread" | "follow";
   compact?: boolean;
   url: string;
-  sectionHint?: string;
-  page?: StoredPageRecord;
   label: string;
   services: () => RunServices;
   generation: string | undefined;
@@ -613,17 +610,10 @@ async function executeParkedBrowserCommand(args: {
   // A cache hit uses the source command's ID. Persist that receipt before
   // recording its page so a replay after expiry cannot queue a second visit.
   const receipt = await api.memo<string>("browser-page-receipt", context);
-  // A section request can use its original command without opening another
-  // tab. Both paths recheck the current grant, generation and URL scope.
-  const page =
-    args.sectionHint && args.page?.generation === generation
-      ? args.page
-      : undefined;
-  const savedId = receipt ?? page?.commandId;
-  if (savedId) {
+  if (receipt) {
     const saved = await args
       .services()
-      .readBrowserCommand({ commandId: savedId });
+      .readBrowserCommand({ commandId: receipt });
     if (saved.status !== "completed" || !saved.observation) {
       return jsonResult(
         {
@@ -633,15 +623,7 @@ async function executeParkedBrowserCommand(args: {
         { isError: true },
       );
     }
-    if (receipt) return present(saved.observation, receipt);
-    if (page && args.sectionHint) {
-      const excerpt = savedSection(
-        page.pageRef,
-        saved.observation,
-        args.sectionHint,
-      );
-      if (excerpt) return jsonResult(excerpt);
-    }
+    return present(saved.observation, receipt);
   }
 
   const enqueued = await args.services().enqueueBrowserCommand({
@@ -653,7 +635,6 @@ async function executeParkedBrowserCommand(args: {
       ? { preferStart: true as const }
       : {}),
     url: args.url,
-    ...(args.sectionHint ? { sectionHint: args.sectionHint } : {}),
   });
 
   if (enqueued.status === "refused") {
@@ -824,14 +805,6 @@ const rereadInput = z.object({
   pageRef: followInput.shape.pageRef.describe(
     "Page reference to re-read (e.g. after sign-in or SPA load).",
   ),
-  sectionHint: z
-    .string()
-    .trim()
-    .max(200)
-    .optional()
-    .describe(
-      "Exact heading. Read saved text there first, even after the page budget is spent. Otherwise ask Chrome. Omit for a fresh visit.",
-    ),
   reason: readInput.shape.reason,
 });
 
@@ -1372,11 +1345,9 @@ export function browserRepairExtension(input: {
           return executeParkedBrowserCommand({
             kind: "reread",
             url: page.url,
-            sectionHint: parsed.sectionHint,
             label: parsed.reason,
             services,
             generation: await generationFor(api, context),
-            page,
             api,
             context,
           });

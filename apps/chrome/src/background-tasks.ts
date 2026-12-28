@@ -1068,7 +1068,6 @@ async function openGuardedBackgroundTab(options: {
 async function readReadyBundle(
   tabId: number,
   remainingMs: number,
-  sectionHint: string | null,
   documentId: string | undefined,
   requestedPage?: string,
   listingDomain?: string,
@@ -1077,7 +1076,6 @@ async function readReadyBundle(
     readBundle(
       tabId,
       "investigation",
-      sectionHint,
       documentId,
       requestedPage,
       listingDomain,
@@ -1881,7 +1879,6 @@ async function observeAgentPage(
     const bundle = await readReadyBundle(
       guarded.tabId,
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
-      command.kind === "reread" ? command.sectionHint : null,
       documentId,
       command.url,
       command.listingDomain,
@@ -1981,7 +1978,7 @@ async function observeAgentPage(
           ...(incomplete ? { incomplete } : {}),
           ...(opened?.length && { opened }),
           challenge: { detected: false },
-          truncated: Boolean(command.sectionHint) || page.truncated,
+          truncated: page.truncated,
           observedAt: new Date().toISOString(),
         },
       },
@@ -2059,7 +2056,6 @@ export async function buildSeedObservationForTab(
   const bundle = await readBundle(
     tabId,
     "investigation",
-    null,
     undefined,
     history,
     listingDomain,

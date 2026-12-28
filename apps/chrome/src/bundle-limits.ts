@@ -24,7 +24,6 @@ export function bundleLimits(
   mode: BundleReadMode,
   jsonLdSchema: Limits["jsonLdSchema"],
   requestedPage?: string,
-  sectionHint?: string | null,
   listingDomain?: string,
 ): Limits {
   const base = { jsonLdSchema, sharedPlatformHosts };
@@ -47,7 +46,6 @@ export function bundleLimits(
       viewParams: PAGE_VIEW_PARAMS,
     }),
     recipeHtml: RECIPE_HTML_LIMIT,
-    ...(sectionHint && { sectionHint }),
     ...(domain && { orderLinkDomain: domain }),
     ...(listingDomain && { listingDomain }),
     // A shared host identifies no store. Bind links to the requested history across redirects.

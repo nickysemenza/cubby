@@ -22,44 +22,6 @@ function fit<T>(max: number, render: (n: number) => T, limit: number) {
   return render(lo);
 }
 
-// A grouped preview can omit text that Chrome already sent. A saved
-// excerpt identifies its original observation and grants no new links.
-export function savedSection(
-  pageRef: string,
-  page: BrowserCommandObservation,
-  hint: string,
-) {
-  if (page.challenge.detected || page.incomplete || page.truncated) return;
-  const heading = hint.trim().toLowerCase();
-  const matches = (line: string) => line.trim().toLowerCase() === heading;
-  if (page.headings.filter(matches).length !== 1) return;
-  const lines = page.text.split("\n");
-  const start = lines.findIndex(matches);
-  if (start < 0 || lines.findLastIndex(matches) !== start) return;
-  const headings = new Set(page.headings);
-  const end = lines.findIndex(
-    (line, i) => i > start && headings.has(line.trim()),
-  );
-  const section = lines.slice(start, end < 0 ? undefined : end);
-  if (!section.slice(1).some((line) => line.trim())) return;
-  const text = section.join("\n");
-  const result = {
-    pageRef,
-    source: "saved",
-    observedAt: page.observedAt,
-    text,
-    truncated: false,
-  };
-  const limit = BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES;
-  if (bytes(result) <= limit) return result;
-  const chars = Array.from(text);
-  return fit(
-    chars.length,
-    (n) => ({ ...result, text: chars.slice(0, n).join(""), truncated: true }),
-    limit,
-  );
-}
-
 /** A page cannot print a reference of its own. */
 const plain = (words: string) => words.replace(/\[(?=[li]\d)/gu, "(");
 

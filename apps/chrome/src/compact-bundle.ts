@@ -178,7 +178,6 @@ type BundleLimits = {
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
-  sectionHint?: string;
   sharedPlatformHosts?: readonly string[];
   jsonLdSchema: {
     fields: Record<string, readonly string[]>;
@@ -899,25 +898,6 @@ export function compactPageBundle(
       ? anchor.getAttribute("href")
       : anchor.href;
 
-  const focusedHeading = () => {
-    // Move the same bounded, filtered walk to a visible heading. Treat the
-    // hint literally. Ambiguous or missing headings keep the original view.
-    const hint = clean(limits.sectionHint).toLowerCase();
-    if (hint && fullRead) {
-      const matches = [
-        ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),
-      ].filter(
-        (el) =>
-          visible(el) &&
-          !el.closest(SITE_CHROME) &&
-          !el.closest(CART_SIDEBAR) &&
-          !isInSupportLinkCluster(el) &&
-          visibleRowText(el).toLowerCase() === hint,
-      );
-      if (matches.length === 1) return matches[0];
-    }
-    return undefined;
-  };
   // Join by DOM node. Link rank differs from text order, and identical labels
   // can occur on controls that were excluded from navigation entirely.
   const selectedAnchors = new Map<Element, BundleLink>();
@@ -973,7 +953,6 @@ export function compactPageBundle(
       for (let node = walker.nextNode(); node; node = walker.nextNode())
         yield node;
     };
-    const from = sectionStart ? flow.indexOf(sectionStart) + 1 : 0;
     let lastParent: Element | null | undefined = undefined;
     let lastElement: Element | null = null;
     let lastAnchor: Element | null = null;
@@ -1011,7 +990,7 @@ export function compactPageBundle(
       lastSection = section;
       lastParent = undefined;
     };
-    for (const node of investigation ? flow.slice(from) : textNodes()) {
+    for (const node of investigation ? flow : textNodes()) {
       if (textCut) break;
       if (listed && !listed.item.contains(node)) listed = undefined;
       if (node.nodeType === Node.ELEMENT_NODE) {
@@ -1075,8 +1054,7 @@ export function compactPageBundle(
     }
     flush();
     if (positions.length > 600) positions.length = 0;
-    if (textCut || limits.sectionHint)
-      for (const point of positions) delete point.end;
+    if (textCut) for (const point of positions) delete point.end;
     return lines.join("\n");
   };
 
@@ -1514,15 +1492,6 @@ export function compactPageBundle(
     const content = new Map<string, Found>();
     const site = new Map<string, Found>();
     for (const anchor of anchors) {
-      if (
-        sectionStart &&
-        !(
-          anchor.ownerDocument === document &&
-          sectionStart.compareDocumentPosition(anchor) &
-            Node.DOCUMENT_POSITION_FOLLOWING
-        )
-      )
-        continue;
       const menu = !!near(anchor, `${menus},${CART_SIDEBAR},[role='menu']`);
       const candidate = navigationCandidate(anchor, menu);
       if (!candidate) continue;
@@ -3528,7 +3497,6 @@ export function compactPageBundle(
   );
   const queryOrderIds = readQueryOrderIds();
 
-  const sectionStart = focusedHeading();
   const wantText = () =>
     fullRead ||
     (mode === "context" &&
