@@ -29,13 +29,13 @@ export const hasBookedSaleReversalSql = (expenseId: SQL) => sql`EXISTS (
 // PostgreSQL's word boundaries keep "presale" and "resold" out. A generic
 // listing or a price ("for sale", "sale price", "on sale") is not evidence.
 const completedSale =
-  "(^\\s*(sale\\s*:|sold\\s+)|\\s[-–—]\\s*sale\\s*$|\\msale\\s+[-–—]\\s*[^[:space:]]|\\s+(sold|selling)\\s*[.!]?\\s*$)";
+  "(^\\s*(sale\\s*:|sold(?!\\s+by\\M)\\s+)|\\s[-–—]\\s*sale\\s*$|\\msale\\s+[-–—]\\s*[^[:space:]]|\\s+(sold|selling)\\s*[.!]?\\s*$)";
 const listing =
   "\\m(for sale|on sale|sale price|not sold|unsold|never sold)\\M";
 const saleTerms =
   "\\m(no[ -]+(returns?|refunds?)([[:blank:]]*(/|and|or)[[:blank:]]*(returns?|refunds?))?|non[ -]?refundable|returns? (are )?not accepted|refunds? (are )?not (offered|available))\\M";
 const otherCredit =
-  "\\m(refund(s|ed)?|returned|return (label|credit|refund|requested|received|processed|approved|of)|for return|chargeback|rebate|reimbursement|store credit|offset|write[ -]?off|discarded)\\M";
+  "\\m(refund(s|ed)?|return(s|ed)?|chargeback|rebate|reimbursement|store credit|offset|write[ -]?off|discarded)\\M";
 
 const matches = (field: SQL, pattern: string) =>
   sql`coalesce(${field} ~* ${pattern}, false)`;

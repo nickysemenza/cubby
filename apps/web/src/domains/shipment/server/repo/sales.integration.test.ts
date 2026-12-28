@@ -188,6 +188,23 @@ it("counts booked sales once and uses the same member for shipment rows and filt
     "outgoing",
     listing.id,
   );
+  const deskReturn = await order("2026-04-01", "Sale: Desk");
+  await item(
+    deskReturn.id,
+    "Desk return",
+    "2026-04-01",
+    -500n,
+    credits.id,
+    -1,
+    {
+      notes: "Sold by Synthetic Vendor",
+    },
+  );
+  const vendorCredit = await order("2026-04-01");
+  await item(vendorCredit.id, "Desk", "2026-04-01", -500n, credits.id, -1, {
+    notes: "Sold by Synthetic Vendor",
+  });
+
   const refund = await order(
     "2026-04-02",
     "Sale: refund for return",
