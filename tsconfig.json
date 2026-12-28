@@ -1,7 +1,7 @@
 {
   // Dependency-free CLIs and node:test files use Node's native type
   // stripping, wherever they live. The generator (apps/web/generator) imports
-  // web aliases and is checked by apps/web/tsconfig.json.
+  // web aliases and is checked by apps/web/tsconfig.tooling.json.
   "compilerOptions": {
     "incremental": true,
     "target": "es2023",

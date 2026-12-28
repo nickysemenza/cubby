@@ -14,11 +14,11 @@ import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
 import { RunChildrenSection } from "~/domains/run/ui/run-children";
 import type { SectionLoadReport } from "~/entity/entity-detail/detail-slots";
 import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 
 const runDetail = getEntityDetailOutputSchema("run");
 const runListItem = getEntityListItemSchema("run");

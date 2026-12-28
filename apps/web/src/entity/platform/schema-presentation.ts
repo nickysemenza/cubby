@@ -9,7 +9,7 @@ const readOverview = createServerFn({ method: "GET" })
   .validator(z.null())
   .handler(async () => {
     const { loadSchemaOverview } =
-      await import("~/server/entity-metadata/read.boundary");
+      await import("#web/entity-metadata-boundary");
     return loadSchemaOverview();
   });
 
@@ -17,15 +17,14 @@ const readOverrides = createServerFn({ method: "GET" })
   .validator(z.null())
   .handler(async () => {
     const { loadSchemaOverrides } =
-      await import("~/server/entity-metadata/read.boundary");
+      await import("#web/entity-metadata-boundary");
     return loadSchemaOverrides();
   });
 
 const readEntity = createServerFn({ method: "GET" })
   .validator(entitySchema)
   .handler(async ({ data }) => {
-    const { loadSchemaEntity } =
-      await import("~/server/entity-metadata/read.boundary");
+    const { loadSchemaEntity } = await import("#web/entity-metadata-boundary");
     return loadSchemaEntity(data);
   });
 

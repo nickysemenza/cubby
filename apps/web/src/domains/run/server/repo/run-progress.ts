@@ -22,6 +22,7 @@ import {
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
 
+import type { RunLiveProgress, RunWorkflowSnapshot } from "./run-report-types";
 import { getRunWorkProgress } from "./work-progress";
 
 /** The execution behind a Run's detail, read directly from its Postgres Run row. */
@@ -31,7 +32,7 @@ function readRunWorkflow(owner: {
   status: string;
   progress: unknown;
   dispatchError: string | null;
-}) {
+}): RunWorkflowSnapshot | null {
   if (!hostedRunStepPurposeSchema.safeParse(owner.purpose).success) return null;
 
   const attempt =
@@ -64,7 +65,10 @@ function readRunWorkflow(owner: {
 }
 
 /** The small, durable progress read shared by every Run detail page. */
-export async function getRunLiveProgress(db: Database, shortcode: string) {
+export async function getRunLiveProgress(
+  db: Database,
+  shortcode: string,
+): Promise<RunLiveProgress | null> {
   const database = getDb(db);
   const [record] = await database
     .select({

@@ -228,6 +228,7 @@ describe("PlotFacets UI", () => {
       label: "Other (3)",
       series: otherDelivered,
       bucket: null,
+      value: null,
       dateBasis: "shipment_activity",
     };
 

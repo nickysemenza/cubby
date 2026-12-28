@@ -20,7 +20,7 @@ import { RecordPageBody } from "~/entity/entity-detail/page/record-page-body";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 
 installFeatures();

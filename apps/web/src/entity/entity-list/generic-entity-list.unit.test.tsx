@@ -32,11 +32,11 @@ import { specialistListReadProjection } from "~/entity/entity-list/list-read-dem
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { listPage } from "~/entity/routing/list-page";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 const ledgerPartyListItem = getEntityListItemSchema("ledgerParty");
 
 import type {

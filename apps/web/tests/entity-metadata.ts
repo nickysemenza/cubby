@@ -1,8 +1,8 @@
 import { entityKeys } from "@cubby/schemas/entity-roster";
 import { QueryClient } from "@tanstack/react-query";
 
+import { loadEntityMetadata } from "#web/entity-kernel-metadata-boundary";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { loadEntityMetadata } from "~/server/entity-kernel/metadata/loader.server";
 
 /** Compiler declarations only: no household records, database, or HTTP request. */
 export async function metadataQueryClient() {

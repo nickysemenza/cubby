@@ -1,50 +1,15 @@
 {
-  // `apps/web/generator` runs under this tsconfig (`pnpm generate`), so it is
-  // type-checked here rather than by the root project.
-  "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "dist", "artifacts", ".cloudflare"],
+  // Solution tsconfig pointing editors, `oxlint`/`tsrs --lint`, and tooling at
+  // the split browser and server programs while keeping `paths` available for
+  // `vpx --tsconfig apps/web/tsconfig.json` and `tsconfig.worker-types.json`.
+  "extends": "./tsconfig.base.json",
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.browser.json" },
+    { "path": "./tsconfig.server.json" },
+    { "path": "./tsconfig.tooling.json" }
+  ],
   "compilerOptions": {
-    // The typecheck script uses one native checker to avoid duplicating the
-    // large generic type graph. Measurements:
-    // `git show 18f8bd430:docs/reports/local-check-performance.md`.
-    //
-    // The default buildinfo path is beside this tsconfig, which is what keeps
-    // parallel worktrees from clobbering each other's cache — do not point it
-    "incremental": true,
-    "target": "ES2023",
-    "jsx": "react-jsx",
-    "module": "ESNext",
-    "lib": [
-      "ES2023",
-      "ES2024.Promise",
-      "ESNext.Disposable",
-      "DOM",
-      "DOM.Iterable"
-    ],
-    "types": ["vite/client", "@cloudflare/vitest-plugin/types"],
-
-    /* Bundler mode */
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": false,
-    // Vite already compiles each file alone. For tsc it also skips recomputing
-    // declaration signatures across an edited file's importer closure, which
-    // roughly halves the first incremental check after an edit; measurements
-    // in `git show 18f8bd430:docs/reports/local-check-performance.md`.
-    "isolatedModules": true,
-    "noEmit": true,
-
-    /* Linting */
-    "skipLibCheck": true,
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUncheckedSideEffectImports": true,
-    "paths": {
-      "~/*": ["./src/*"],
-      "tooling/*": ["./tooling/*"]
-    }
+    "types": ["vite/client", "@cloudflare/vitest-plugin/types"]
   }
 }

@@ -31,13 +31,13 @@ import {
   runCommandRefusal,
 } from "~/domains/run/server/run-control-rules";
 import { entityMetadata } from "~/entity/metadata";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { authClient } from "~/lib/auth-client";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import {
   agentSnapshot,

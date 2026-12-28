@@ -11,11 +11,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 
 import {
   EntityRelationTable,

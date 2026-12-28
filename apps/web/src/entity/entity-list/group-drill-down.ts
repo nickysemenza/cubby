@@ -6,20 +6,17 @@ import type {
 } from "@cubby/schemas/pagination";
 import type { ColumnFiltersState } from "@tanstack/react-table";
 
-import type { FilterSpec } from "~/entity/filter-manifest";
 import {
   FILTER_NONE,
   type FilterSpecCore,
   withSubtree,
 } from "~/entity/filters";
-import type { entityMetadata } from "~/entity/metadata";
+import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
 import { shiftPlainDate, shiftPlainDateMonths } from "~/lib/household-date";
 
-type GroupingChoice = ReturnType<
-  typeof entityMetadata
->["listFields"]["grouping"][number];
+type GroupingChoice = EntityMetadataSlice["listFields"]["grouping"][number];
 
-export interface GroupDrillContext<F extends FilterSpecCore = FilterSpec> {
+export interface GroupDrillContext<F extends FilterSpecCore = FilterSpecCore> {
   groupBy: readonly ListGroupBy[] | undefined;
   grouping: readonly GroupingChoice[];
   fields: readonly F[];
@@ -190,7 +187,7 @@ export const withoutGroupDrill = (
 ];
 
 /** The root-level section's exact record-exclusion filter. */
-export function groupRootField<F extends FilterSpecCore = FilterSpec>(
+export function groupRootField<F extends FilterSpecCore = FilterSpecCore>(
   context: GroupDrillContext<F>,
   key: string,
 ) {

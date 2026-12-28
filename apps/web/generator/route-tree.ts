@@ -10,7 +10,57 @@ import { generatedHeader } from "./artifacts.ts";
 type ServerRouteEntry = {
   readonly routeId: string;
   readonly stubImportPath: string;
+  readonly methods: readonly string[];
 };
+
+function extractLazyServerRouteMethods(
+  file: string,
+  expectedRouteId: string,
+): readonly string[] {
+  const source = readFileSync(file, "utf8");
+  const ast = parseSync(file, source).program;
+  for (const statement of ast.body) {
+    if (statement.type !== "VariableDeclaration") continue;
+    for (const declaration of statement.declarations) {
+      const init = declaration.init;
+      if (
+        init?.type !== "CallExpression" ||
+        init.callee.type !== "Identifier" ||
+        init.callee.name !== "lazyServerRoute"
+      ) {
+        continue;
+      }
+      const [idArg, methodsArg] = init.arguments;
+      if (
+        idArg?.type !== "Literal" ||
+        idArg.value !== expectedRouteId ||
+        methodsArg?.type !== "ArrayExpression"
+      ) {
+        throw new Error(
+          `Expected lazyServerRoute(${JSON.stringify(expectedRouteId)}, [...methods]) in ${file}`,
+        );
+      }
+      const methods: string[] = [];
+      for (const element of methodsArg.elements) {
+        if (element?.type !== "Literal" || typeof element.value !== "string") {
+          throw new Error(
+            `Expected literal HTTP method strings in lazyServerRoute() in ${file}`,
+          );
+        }
+        methods.push(element.value);
+      }
+      if (methods.length === 0) {
+        throw new Error(
+          `Expected at least one HTTP method in lazyServerRoute() in ${file}`,
+        );
+      }
+      return methods;
+    }
+  }
+  throw new Error(
+    `Missing lazyServerRoute(${JSON.stringify(expectedRouteId)}, [...]) call in ${file}`,
+  );
+}
 
 // Keep the router's module augmentation independent of page implementations.
 // Package imports still resolve to the original TSX at runtime. Only the leaf
@@ -60,9 +110,14 @@ function collectRoutePageImports(
 function routePageArtifacts(
   domainPages: Map<string, Set<string>>,
   generatedPages: Map<string, Set<string>>,
+  serverRoutes: readonly ServerRouteEntry[],
 ) {
   const domainTargets = [...domainPages.keys()].sort();
   const generatedTargets = [...generatedPages.keys()].sort();
+  const stubTableEntries = serverRoutes.map(
+    ({ routeId, stubImportPath }) =>
+      `  ${JSON.stringify(routeId)}: import(${JSON.stringify(stubImportPath)}).ServerRoute;`,
+  );
   return [
     ...domainTargets.map((target) => ({
       relativePath: `apps/web/src/lib/generated/route-pages/${target}.gen.ts`,
@@ -93,7 +148,46 @@ function routePageArtifacts(
       source:
         generatedHeader +
         [
+          'import type { ServerRouteParams } from "~/lib/http/route-handler";',
+          'import type { LazyServerRouteId, LazyServerRouteMethods, LazyServerRouteStub } from "~/lib/http/server-route-loader";',
+          'import type { FileRoutesById } from "~/routeTree.gen";',
+          'import type { ServerRouteMethodTable } from "~/server/http/routes/route-stubs.gen";',
+          "",
           "type Check<Page, Implementation extends Page> = Implementation;",
+          "type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? ([keyof A] extends [keyof B] ? ([keyof B] extends [keyof A] ? A : never) : never) : never) : never;",
+          "",
+          "type RawServerRouteStubTable = {",
+          ...stubTableEntries,
+          "};",
+          "",
+          "type AssertServerRouteStubs<",
+          "  Table extends {",
+          "    [Id in keyof ServerRouteMethodTable]: LazyServerRouteStub<Id>;",
+          "  } & Record<Exclude<keyof Table, keyof ServerRouteMethodTable>, never>,",
+          "  _ExactIds extends {",
+          "    [Id in keyof ServerRouteMethodTable]: Exact<LazyServerRouteId<Table[Id]>, Id>;",
+          "  },",
+          "  _ExactMethods extends {",
+          "    [Id in keyof ServerRouteMethodTable]: Exact<",
+          "      LazyServerRouteMethods<Table[Id]>,",
+          "      ServerRouteMethodTable[Id]",
+          "    >;",
+          "  },",
+          "  _ExactParams extends {",
+          "    [Id in keyof ServerRouteMethodTable]: Exact<",
+          "      ServerRouteParams<Id>,",
+          '      FileRoutesById[Id]["types"]["allParams"]',
+          "    >;",
+          "  },",
+          "> = Table;",
+          "",
+          "export type VerifiedServerRouteStubs = AssertServerRouteStubs<",
+          "  RawServerRouteStubTable,",
+          "  { [Id in keyof ServerRouteMethodTable]: Id },",
+          "  { [Id in keyof ServerRouteMethodTable]: ServerRouteMethodTable[Id] },",
+          "  { [Id in keyof ServerRouteMethodTable]: ServerRouteParams<Id> }",
+          ">;",
+          "",
           "export type VerifiedRoutePageModules = {",
           '  "#web/route-chrome": Check<typeof import("#web/route-chrome"), typeof import("~/entity/routing/route-chrome")>;',
           '  "#web/route-registry": Check<typeof import("#web/route-registry"), typeof import("~/domains/registry")>;',
@@ -122,30 +216,14 @@ function routePageArtifacts(
 
 function renderServerRouteStubs(entries: readonly ServerRouteEntry[]): string {
   const tableEntries = entries.map(
-    ({ routeId, stubImportPath }) =>
-      `  ${JSON.stringify(routeId)}: import(${JSON.stringify(stubImportPath)}).ServerRoute;`,
+    ({ routeId, methods }) =>
+      `  ${JSON.stringify(routeId)}: ${methods.map((method) => JSON.stringify(method)).join(" | ")};`,
   );
   return [
     generatedHeader.trimEnd(),
-    'import type { LazyServerRouteId, LazyServerRouteStub } from "~/lib/http/server-route-loader";',
-    "",
-    "type RawServerRouteStubTable = {",
+    "export type ServerRouteMethodTable = {",
     ...tableEntries,
     "};",
-    "",
-    "type AssertExactStubIds<",
-    "  Table extends {",
-    "    [Id in keyof Table & string]: LazyServerRouteStub<Id>;",
-    "  },",
-    "  _NonNever extends {",
-    "    [Id in keyof Table & string]: LazyServerRouteId<Table[Id]>;",
-    "  },",
-    "> = Table;",
-    "",
-    "export type ServerRouteStubTable = AssertExactStubIds<",
-    "  RawServerRouteStubTable,",
-    "  { [Id in keyof RawServerRouteStubTable]: Id }",
-    ">;",
     "",
   ].join("\n");
 }
@@ -157,7 +235,7 @@ function renderServerRouteChecks(entries: readonly ServerRouteEntry[]): string {
   );
   return [
     generatedHeader.trimEnd(),
-    'import type { ServerRouteStubTable } from "./route-stubs.gen";',
+    'import type { ServerRouteMethodTable } from "./route-stubs.gen";',
     'import type { ServerRouteHandlers } from "./route-types";',
     "",
     "type ServerRouteModules = {",
@@ -166,9 +244,9 @@ function renderServerRouteChecks(entries: readonly ServerRouteEntry[]): string {
     "",
     "type AssertServerRouteModules<",
     "  Modules extends {",
-    "    [Id in keyof ServerRouteStubTable]: ServerRouteHandlers<Id> &",
+    "    [Id in keyof ServerRouteMethodTable]: ServerRouteHandlers<Id> &",
     "      Record<Exclude<keyof Modules[Id], keyof ServerRouteHandlers<Id>>, never>;",
-    "  } & Record<Exclude<keyof Modules, keyof ServerRouteStubTable>, never>,",
+    "  } & Record<Exclude<keyof Modules, keyof ServerRouteMethodTable>, never>,",
     "> = Modules;",
     "",
     "export type VerifiedServerRouteModules =",
@@ -239,9 +317,11 @@ declare module '@tanstack/react-start' {
       continue;
     }
     const stubImportPath = `~/routes/${normalizedFile.replace(/\.tsx?$/u, "")}`;
+    const methods = extractLazyServerRouteMethods(absoluteFile, node.routePath);
     serverRoutesById.set(node.routePath, {
       routeId: node.routePath,
       stubImportPath,
+      methods,
     });
   }
   const serverRoutes = [...serverRoutesById.values()].sort((a, b) =>
@@ -253,6 +333,7 @@ declare module '@tanstack/react-start' {
     ...routePageArtifacts(
       routePageExportsByTarget,
       generatedPageExportsByTarget,
+      serverRoutes,
     ),
     {
       relativePath: "apps/web/src/server/http/routes/route-stubs.gen.ts",

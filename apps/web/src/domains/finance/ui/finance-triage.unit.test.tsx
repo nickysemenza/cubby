@@ -7,7 +7,7 @@ import { TriageRulesSection } from "~/domains/work-queue/ui/triage-rules";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import { FinanceTriagePage } from "./finance-triage";
 

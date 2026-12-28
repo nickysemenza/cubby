@@ -7,6 +7,22 @@
       "types": "./src/integrations/tanstack-query/browser-operation-dispatch.d.ts",
       "default": "./src/server/operation-runtime/browser-operation-dispatch.ts"
     },
+    "#web/entity-kernel-metadata-boundary": {
+      "types": "./src/entity/entity-kernel-metadata-boundary.d.ts",
+      "default": "./src/server/entity-kernel/metadata/read.boundary.ts"
+    },
+    "#web/entity-metadata-boundary": {
+      "types": "./src/entity/platform/entity-metadata-boundary.d.ts",
+      "default": "./src/server/entity-metadata/read.boundary.ts"
+    },
+    "#web/guard-session-boundary": {
+      "types": "./src/lib/guard-session-boundary.d.ts",
+      "default": "./src/server/http/guard-session.boundary.ts"
+    },
+    "#web/source-release-boundary": {
+      "types": "./src/lib/source-release-boundary.d.ts",
+      "default": "./src/server/http/source-release.boundary.ts"
+    },
     "#web/route-chrome": {
       "types": "./src/lib/route-chrome.d.ts",
       "default": "./src/entity/routing/route-chrome.ts"
@@ -49,7 +65,7 @@
     "test:e2e:affected": "pnpm test:e2e --only-changed=origin/main",
     "test:e2e:ci:desktop": "NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test --project='Gmail profile tests' --project='Authenticated tests'",
     "test:e2e:ci:purchase-import": "NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test --project='Purchase import agent'",
-    "typecheck": "node ../../tools/ensure.ts web && node ../../tools/tsc.ts --noEmit -p tsconfig.json",
+    "typecheck": "node ../../tools/ensure.ts web && node ../../tools/tsc.ts --noEmit -p tsconfig.browser.json && node ../../tools/tsc.ts --noEmit -p tsconfig.server.json && node ../../tools/tsc.ts --noEmit -p tsconfig.tooling.json",
     "db:generate": "node ../../tools/ensure.ts generate && drizzle-kit generate",
     "db:check": "node ../../tools/ensure.ts generate && drizzle-kit check && node tooling/dev-services/test-services.ts -- vpx tooling/db/db-check.ts",
     "db:migrate": "vpx tooling/db/db-migrate.ts",

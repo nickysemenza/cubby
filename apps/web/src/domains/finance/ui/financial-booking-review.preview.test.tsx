@@ -14,10 +14,10 @@ import { userEvent } from "vite-plus/test/browser";
 import { z } from "zod";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
+import { getEntityListOutputSchema } from "~/entity/model/read-schemas/list-contracts";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
-import { getEntityListOutputSchema } from "~/server/entity-reads/list-contracts";
 const purchaseListItem = getEntityListItemSchema("purchase");
 
 import { FinancialBookingReview } from "./financial-booking-review";

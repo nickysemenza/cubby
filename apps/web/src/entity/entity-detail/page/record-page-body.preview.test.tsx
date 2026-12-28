@@ -16,6 +16,8 @@ import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtu
 import { finalizeCatalogTableSection } from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import {
   ensureAllEntityWebPlugins,
   getEntityWebPlugin,
@@ -23,8 +25,6 @@ import {
 import { implemented } from "~/entity/presentation-coverage";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 import { recordPageActionStates } from "~/server/generic/actions/entity-action-states";
 
 import {

@@ -30,8 +30,10 @@ import { runContract } from "~/domains/run/run.contract";
 import type { RunDetail, RunLogEntry } from "~/domains/run/run.contract";
 import { findingHasExpired } from "~/domains/run/server/repo/import-review-expiry";
 import { runHasCapability } from "~/domains/run/server/repo/purpose-policy-rules";
-import type { getRunLiveProgress } from "~/domains/run/server/repo/run-progress";
-import type { RunStepRead } from "~/domains/run/server/repo/run-step";
+import type {
+  RunLiveProgress,
+  RunStepReportRow,
+} from "~/domains/run/server/repo/run-report-types";
 import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -55,9 +57,6 @@ import {
  * hides its section. The builders are pure over declared dependency results.
  */
 
-type RunLiveProgress = NonNullable<
-  Awaited<ReturnType<typeof getRunLiveProgress>>
->;
 type Block<Kind extends ReportBlock["kind"]> = Extract<
   ReportBlock,
   { kind: Kind }
@@ -907,7 +906,7 @@ export type RunStepsReport = {
   status: string;
   /** Whether this viewer controls the Run. */
   canRetry: boolean;
-  steps: RunStepRead[];
+  steps: RunStepReportRow[];
   input?: unknown;
 };
 
@@ -918,7 +917,10 @@ const STEP_STATE = {
   paused: { kind: "warning", label: "Paused" },
   done: { kind: "done", label: "Done" },
   failed: { kind: "failed", label: "Failures" },
-} as const satisfies Record<RunStepRead["state"], NonNullable<Row["state"]>>;
+} as const satisfies Record<
+  RunStepReportRow["state"],
+  NonNullable<Row["state"]>
+>;
 
 const words = (key: string) => key.replaceAll("_", " ");
 const tallyText = (tallies: Record<string, number> | undefined) =>

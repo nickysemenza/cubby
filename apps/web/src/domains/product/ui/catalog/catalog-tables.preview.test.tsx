@@ -24,11 +24,11 @@ import {
 import { EntityListCardDensityProvider } from "~/entity/entity-list/list-search";
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { resolveListView } from "~/entity/entity-list/resolve-list-view";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { Page } from "~/entity/page/page";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
 import { Button } from "~/ui/primitives/button";
 
 import { CatalogHomePage } from "./catalog-home-page";

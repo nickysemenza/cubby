@@ -1,8 +1,9 @@
 import type { UserConfig } from "vite-plus";
 
+const rayonThreads = process.env.RAYON_NUM_THREADS || "2";
+
 export const staged: NonNullable<UserConfig["staged"]> = {
-  "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}":
-    "vp lint --fix --threads=2 --no-error-on-unmatched-pattern",
+  "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}": `env RAYON_NUM_THREADS=${rayonThreads} vp lint --fix --threads=2 --no-error-on-unmatched-pattern`,
   "*": "vp fmt --threads=2 --no-error-on-unmatched-pattern",
   // Any package.json (basename match) or the workspace file.
   "{package.json,pnpm-workspace.yaml}": () =>

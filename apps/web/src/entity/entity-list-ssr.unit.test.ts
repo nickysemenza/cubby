@@ -8,6 +8,7 @@ import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query
 import { attachRouterServerSsrUtils } from "@tanstack/react-router/ssr/server";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { loadEntityMetadata } from "#web/entity-kernel-metadata-boundary";
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
 import { productCategoryListReadProjection } from "~/domains/product-category/ui/list-read";
@@ -22,7 +23,6 @@ import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityListDefaultSort } from "~/entity/sortable-fields";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { infiniteOperationQueryKey } from "~/integrations/tanstack-query/operation-catalog";
-import { loadEntityMetadata } from "~/server/entity-kernel/metadata/loader.server";
 
 import {
   ensureEntityListSsr,

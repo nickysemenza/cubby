@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { entityMetadata } from "~/entity/metadata";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
 
 import { EntityReportSlot } from "../report-slot";
 import { PageFigures } from "./page-figures";

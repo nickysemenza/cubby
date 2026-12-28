@@ -21,7 +21,7 @@ import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
 import { summarizeRepairEvidence } from "./browser-repair-run-detail";

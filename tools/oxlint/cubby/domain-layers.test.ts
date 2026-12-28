@@ -127,5 +127,12 @@ test("specifiers resolve against the alias and the importer", () => {
     targetPath(from, "../../product/server/repo/crud"),
     `${D}/product/server/repo/crud`,
   );
+  const guardBoundary = targetPath(from, "#web/guard-session-boundary");
+  assert.equal(guardBoundary, `${S}/http/guard-session.boundary.ts`);
+  assert.equal(violation(from, guardBoundary, false), "repoHttp");
+  assert.equal(
+    violation("apps/web/src/lib/auth-guard.ts", guardBoundary, false),
+    undefined,
+  );
   assert.equal(targetPath(from, "zod"), undefined);
 });

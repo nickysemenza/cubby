@@ -13,10 +13,10 @@ import { installFeatures } from "~/domains/registry";
 import { ListViewSwitcher } from "~/entity/entity-list/list-display-sections";
 import { EntityListCardDensityProvider } from "~/entity/entity-list/list-search";
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { Page } from "~/entity/page/page";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
 import { Button } from "~/ui/primitives/button";
 
 import { productListSlots } from "./product-catalog-slot";

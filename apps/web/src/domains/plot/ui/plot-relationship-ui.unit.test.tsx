@@ -21,7 +21,7 @@ describe("PlotRelationshipView UI", () => {
     const xSeries: PlotSeriesOut = makeSeries({
       id: "spend",
       requestId: "r0",
-      metric: "finance.spending",
+      metric: "expense.spending_net",
       label: "Spend",
       unit: "currency_cents",
       breakdownKey: null,

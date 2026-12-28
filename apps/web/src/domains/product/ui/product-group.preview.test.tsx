@@ -10,11 +10,11 @@ import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { listPage } from "~/entity/routing/list-page";
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 
 import { productListReadProjection } from "./list-read";
 import { ProductGroupSection } from "./product-group-table";

@@ -1,0 +1,38 @@
+{
+  // Server, Worker, Drizzle, and server-side test program. Keeps browser UI,
+  // TanStack Table, routes, and generator/tooling/E2E graphs out of server checks.
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "cloudflare.config.ts",
+    "worker-environment.d.ts",
+    "src/server/**/*.ts",
+    "src/server/**/*.tsx",
+    "src/domains/*/server/**/*.ts",
+    "src/domains/*/server/**/*.tsx",
+    "src/server.ts",
+    "src/start.ts",
+    "src/env.ts",
+    "src/env.unit.test.ts",
+    "src/globals.d.ts",
+    "src/types/**/*.d.ts",
+    "src/lib/display-format.unit.test.ts",
+    "src/lib/operation-wire.unit.test.ts",
+    "src/lib/recipe-availability.unit.test.ts",
+    "src/lib/recipe-decisions.unit.test.ts",
+    "src/lib/recipe-signature.unit.test.ts",
+    "src/lib/unit-mapping-utils.unit.test.ts",
+    "src/entity/problems/problem-registry.unit.test.ts",
+    "src/integrations/tanstack-query/mutation-attempt.unit.test.ts",
+    "src/domains/plot/ui/plot-evidence-inspector.unit.test.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "artifacts",
+    ".cloudflare",
+    "src/**/*.live-eval.test.ts"
+  ],
+  "compilerOptions": {
+    "types": ["vite/client", "@cloudflare/vitest-plugin/types"]
+  }
+}

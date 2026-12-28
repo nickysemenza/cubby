@@ -36,6 +36,7 @@ const CACHE_SEED = `cubby-mcp-catalogs-v${CACHE_VERSION}`;
 const META_INPUT_FILES = [
   "pnpm-lock.yaml",
   "tsconfig.json",
+  "apps/web/tsconfig.base.json",
   "apps/web/tsconfig.json",
   "apps/web/tooling/workerd/mcp-catalogs.ts",
   "apps/web/tooling/workerd/catalog-input.ts",
