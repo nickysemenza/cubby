@@ -257,7 +257,7 @@ installed unpacked directory. The separate `com.cubby.capture` native host is
 the local inspection and capture bridge.
 
 Use the Node version in `.nvmrc` and run `pnpm install` at the root. A cold
-capture WebAssembly build needs Rust and `wasm-pack`.
+capture WebAssembly build needs Rust.
 
 ```sh
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build

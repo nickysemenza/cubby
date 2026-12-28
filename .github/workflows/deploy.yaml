@@ -43,7 +43,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         if: steps.current_main.outputs.current == 'true'
         with:
-          wasm: "toolchain"
           ignore-scripts: "true"
           workspace-filter: "cubby @cubby/web..."
 
@@ -404,7 +403,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         if: steps.plan.outputs.publish == 'true'
         with:
-          wasm: "toolchain"
           ignore-scripts: "true"
           workspace-filter: "cubby @cubby/chrome..."
 
