@@ -12,6 +12,7 @@ export const plugin = defineEntityWebPlugin("outing")({
         named(import("./slots"), "OutingSetsAttendanceSlot"),
       ),
       create: ({ id }) => captureRequest("expense", { outingId: id }),
+      createLabel: "Add expense",
     }),
   },
 });
