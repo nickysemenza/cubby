@@ -1723,9 +1723,9 @@ async function observeAgentPage(
     if (errorCode === "captcha" || errorCode === "login_required") {
       const tabId = await signInTab(command.url, url);
       const { runShortcode: run, url: page } = command;
-      // A homepage asks for nothing, so nothing there tells when it is over.
-      if (tabId && kind !== "root_redirect")
-        await mayWait({ run, grantId: initiatingGrantId, url: page, tabId });
+      const homepage = kind === "root_redirect";
+      const grantId = initiatingGrantId;
+      if (tabId) await mayWait({ run, grantId, url: page, tabId, homepage });
     }
     return reportAgentFailure(
       connection,

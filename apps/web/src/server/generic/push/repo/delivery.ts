@@ -46,6 +46,7 @@ import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
   DAILY_QUESTIONS_KEY_PREFIX,
   RUN_QUESTIONS_KEY_PREFIX,
+  SIGN_IN_KEY_PREFIX,
   SHIPMENT_MILESTONE_KEY_PREFIX,
   shipmentMilestoneKind,
 } from "~/server/generic/push/repo/admission";
@@ -554,6 +555,42 @@ async function questionContent(
   };
 }
 
+/** Where a Run ended at a sign-in or bot check. Null once it is over, and in the quiet hours. */
+async function signInContent(db: Database, creationKey: string) {
+  if (quietHoursEnd()) return null;
+  const { readSignInWait } = await loadQuestionHooks();
+  const runId = parseEntityId(
+    "run",
+    creationKey.slice(SIGN_IN_KEY_PREFIX.length),
+  );
+  const wait = await readSignInWait(db, runId);
+  if (!wait) return null;
+  const store = wait.store ?? new URL(wait.url).hostname;
+  return {
+    collapseId: `sign-in-${store}`.slice(0, 64),
+    content: {
+      aps: {
+        alert:
+          wait.kind === "captcha"
+            ? {
+                title: `${store} asks if you are human`,
+                body: "Complete the check in the browser Cubby uses, and Cubby will continue.",
+              }
+            : {
+                title: `Sign in to ${store}`,
+                body: "Use the browser Cubby uses, and Cubby will continue.",
+              },
+        sound: "default",
+      },
+      ...(wait.purchase && {
+        entity: "purchase",
+        entityId: wait.purchase,
+        backgroundResults: true,
+      }),
+    },
+  };
+}
+
 /**
  * Frozen batch membership and a fenced lease survive a crash before or after
  * APNs acceptance. Admission offers every install each record, because the
@@ -601,14 +638,17 @@ export async function dispatchBackgroundAlerts(
       RUN_QUESTIONS_KEY_PREFIX,
       DAILY_QUESTIONS_KEY_PREFIX,
     ].some((prefix) => key.startsWith(prefix));
+    const isSignIn = key.startsWith(SIGN_IN_KEY_PREFIX);
     const own = !current
       ? null
       : isMilestone
         ? await shipmentMilestoneContent(db, key, current.member)
         : isQuestion
           ? await questionContent(db, key, current.ledgerPartyId)
-          : null;
-    const isResult = !isMilestone && !isQuestion;
+          : isSignIn
+            ? await signInContent(db, key)
+            : null;
+    const isResult = !isMilestone && !isQuestion && !isSignIn;
     const receipts =
       current && isResult
         ? await getDb(db)

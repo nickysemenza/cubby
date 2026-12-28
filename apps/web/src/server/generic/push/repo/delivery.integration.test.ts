@@ -34,7 +34,11 @@ import {
 } from "~/server/db/schema";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
-import { admitRunQuestions, SHIPMENT_MILESTONE_KEY_PREFIX } from "./admission";
+import {
+  admitRunNotice,
+  RUN_QUESTIONS_KEY_PREFIX,
+  SHIPMENT_MILESTONE_KEY_PREFIX,
+} from "./admission";
 import type { ApnsTransport } from "./apns";
 import { dispatchBackgroundAlerts } from "./delivery";
 import { givePhone, syntheticApnsCredentials } from "./delivery.fixtures";
@@ -691,7 +695,7 @@ it("tells what a Run asked by day, and admits nothing in the quiet hours", async
       now: at.getTime() - admissionClockOffset(),
       toFake: ["Date"],
     });
-    return admitRunQuestions(ctx.db, asked);
+    return admitRunNotice(ctx.db, RUN_QUESTIONS_KEY_PREFIX, asked, at);
   };
   try {
     expect(await admitAt(2)).toBe(false);

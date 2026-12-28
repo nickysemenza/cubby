@@ -327,7 +327,8 @@ export function projectBrowserLiveState(
 // ---- Tool helpers --------------------------------------------------------
 
 const COMMAND_PARK_MS = BROWSER_COMMAND_TTL_MS;
-const MEMBER_WAIT_PARK_MS = 30 * 60_000;
+/** Then the Run ends. Cubby starts again once the member has signed in. */
+const MEMBER_WAIT_PARK_MS = 60_000;
 
 function normalizeHttpsUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -1437,7 +1438,7 @@ export function browserRepairExtension(input: {
             }
             return jsonResult({
               action: "timeout",
-              note: "Timed out waiting for member response.",
+              note: "The member did not answer in time. Open no page of that store again. Save what is proven and report what is missing.",
             });
           }
 

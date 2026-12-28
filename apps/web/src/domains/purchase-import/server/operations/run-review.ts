@@ -33,6 +33,7 @@ import {
 } from "~/domains/product/server/repo/public-product-research";
 import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { tellSignIn } from "~/domains/retailer-capture/server/operations/tell-member";
 import { repairLeftWork } from "~/domains/retailer-capture/server/repo/repair-writes";
 import {
   loadRunScope,
@@ -256,6 +257,7 @@ async function reconcileSettledRunOnce(
             updatedAt: now,
           })
           .where(eq(runTable.id, scope.public.runId));
+        await tellSignIn(txDb, scope.public.runId);
         return "completed" as const;
       }
       const { failed } = await markRunFailed(txDb, {
@@ -270,6 +272,7 @@ async function reconcileSettledRunOnce(
               : "Browser investigation timed out without completing"
             : "Browser investigation ended without a terminal proposal"),
       });
+      if (failed) await tellSignIn(txDb, scope.public.runId);
       return failed ? ("failed" as const) : null;
     });
     if (outcome) {
