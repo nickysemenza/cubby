@@ -93,7 +93,8 @@ struct DetailPagePlannerTests {
 
         func nativePageSpec() throws -> RecordPageSpec {
             let nativeRemainder = remainder["native"] ?? Remainder(fields: [], relations: [])
-            let nativeSections: [RecordPageSection] = try sections
+            let nativeSections: [RecordPageSection] =
+                try sections
                 .filter { $0.surfaces.contains("native") }
                 .map { section in
                     let kind = section.body["kind"]?.stringValue ?? ""
