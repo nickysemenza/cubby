@@ -1507,7 +1507,7 @@ export async function readBrowserCommand(
         claimExpiresAt: null,
         errorCode: expiry(BROWSER_AWAY, "timeout"),
         errorMessage: expiry(
-          "No browser picked this page up in time. The computer may be asleep or Chrome closed.",
+          "No browser picked this page up in time. The computer may be asleep, Chrome closed or Capture paused.",
           "Timed out waiting for Chrome to complete the page observation.",
         ),
         updatedAt: now,

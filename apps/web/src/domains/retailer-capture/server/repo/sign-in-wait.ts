@@ -19,7 +19,10 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
-import { browserAgentCommand } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run, vendor } from "~/server/db/schema";
@@ -51,6 +54,7 @@ export async function readSignInWait(db: Database, runId: RunId) {
       reason: browserAgentCommand.errorCode,
       stoppedAt: browserAgentCommand.completedAt,
       store: vendor.name,
+      browser: browserCompanionGrant.deviceLabel,
       memberPartyId: run.ledgerPartyId,
       vendorId: run.vendorId,
       vendorAccountId: run.vendorAccountId,
@@ -60,6 +64,10 @@ export async function readSignInWait(db: Database, runId: RunId) {
     .from(run)
     .innerJoin(browserAgentCommand, eq(browserAgentCommand.runId, run.id))
     .leftJoin(vendor, eq(vendor.id, run.vendorId))
+    .leftJoin(
+      browserCompanionGrant,
+      eq(browserCompanionGrant.id, browserAgentCommand.targetGrantId),
+    )
     .where(
       and(
         eq(run.id, runId),

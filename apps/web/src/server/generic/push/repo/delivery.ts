@@ -573,6 +573,8 @@ async function signInContent(db: Database, creationKey: string) {
   const wait = await readSignInWait(db, runId);
   if (!wait) return null;
   const { store } = wait;
+  // A member can have several. Only this one holds the page.
+  const browser = wait.browser ?? "the browser Cubby uses";
   return {
     collapseId: `sign-in-${runId}`,
     content: {
@@ -581,11 +583,11 @@ async function signInContent(db: Database, creationKey: string) {
           wait.kind === "captcha"
             ? {
                 title: `${store} asks if you are human`,
-                body: "Complete the check in the browser Cubby uses, and Cubby will continue.",
+                body: `Complete the check in ${browser}, and Cubby will continue.`,
               }
             : {
                 title: `Sign in to ${store}`,
-                body: "Use the browser Cubby uses, and Cubby will continue.",
+                body: `Use ${browser}, and Cubby will continue.`,
               },
         sound: "default",
       },
