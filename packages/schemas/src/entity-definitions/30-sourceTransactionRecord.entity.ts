@@ -6,6 +6,7 @@ import {
   sourceOccurrenceIdentityKind,
   sourceOccurrenceReviewState,
 } from "../source-occurrence-fields";
+import { labelField } from "./label-field";
 import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
@@ -286,12 +287,12 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Identity and history",
         weight: "evidence",
         fields: [
-          "eventId",
           "version",
           "current",
+          "lastObservedAt",
+          "eventId",
           "batchId",
           "rowPosition",
-          "lastObservedAt",
           "withdrawnAt",
           "withdrawalImportId",
           "externalId",
@@ -340,6 +341,8 @@ const { definition, readSchemas } = defineEntityModel({
         "relation:supersededByRecord",
       ],
       ["field:withdrawalImportId", "relation:withdrawalProof"],
+      // The file a row came from is one of the imports that list it.
+      ["relation:imports", "relation:physicalImport"],
     ],
     leftOut: [
       {
@@ -545,8 +548,13 @@ const { definition, readSchemas } = defineEntityModel({
           referenceOptions: { column: "slug", onUpdate: "cascade" },
         },
         audit: true,
-        display: { columnGroup: "Source" },
+        display: {
+          columnGroup: "Source",
+          labelPath: "sourceLabel",
+          detailLabelPath: "sourceLabel",
+        },
       }),
+      labelField("sourceLabel", "The source's registered name"),
       {
         audit: true,
         key: "externalId",

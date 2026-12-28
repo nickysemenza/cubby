@@ -11,6 +11,8 @@ import { fkEdge } from "./edges";
 import {
   SHOP_DELIVERY_STATUS_OPTIONS,
   SHOP_ORDER_SOURCE_OPTIONS,
+  SHOP_ORDER_STATUS_OPTIONS,
+  SHOP_PAYMENT_STATUS_OPTIONS,
   shopOrderSource as sources,
 } from "../shop-fields";
 const byPurchase = {
@@ -26,19 +28,23 @@ const byProduct = {
 const nullableText = <const K extends string>(
   key: K,
   display?: Record<string, unknown>,
+  label?: string,
 ) =>
   readField(key, "text", z.string().nullable(), {
     column: true,
     nullable: true,
+    ...(label ? { label } : {}),
     ...(display ? { display } : {}),
   });
 const amount = <const K extends string>(
   key: K,
   display?: Record<string, unknown>,
+  label?: string,
 ) =>
   readField(key, "number", z.number().nullable(), {
     column: { specialized: "minor-unit-money" },
     nullable: true,
+    ...(label ? { label } : {}),
     ...(display ? { display } : {}),
   });
 
@@ -323,21 +329,29 @@ const { definition, readSchemas } = defineEntityModel({
       nullableText("myshopifyDomain", { listHidden: true }),
       nullableText("shopifyShopId", { listHidden: true }),
       nullableText("shopifyOrderId", { listHidden: true }),
-      nullableText("orderStatusToken", { listHidden: true }),
+      nullableText(
+        "orderStatusToken",
+        { listHidden: true },
+        "Order page token",
+      ),
       readField("placedAt", "timestamp", dateTime.nullable(), {
         column: true,
         nullable: true,
         display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
       }),
       // Shop's order status mostly repeats Delivery; the Display menu keeps it.
-      nullableText("status", {
-        listOrder: 10,
-        columnLabel: "Status",
-        listHidden: true,
-        optionRole: "status",
-        optionColor: "neutral-status",
-        valueOptions: deliveryStatusOptions,
-      }),
+      nullableText(
+        "status",
+        {
+          listOrder: 10,
+          columnLabel: "Status",
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [...SHOP_ORDER_STATUS_OPTIONS],
+        },
+        "Order status",
+      ),
       readField("deliveryStatus", "text", z.string().nullable(), {
         column: true,
         nullable: true,
@@ -367,7 +381,16 @@ const { definition, readSchemas } = defineEntityModel({
           valueOptions: deliveryStatusOptions,
         },
       }),
-      nullableText("paymentStatus", { listHidden: true }),
+      nullableText(
+        "paymentStatus",
+        {
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [...SHOP_PAYMENT_STATUS_OPTIONS],
+        },
+        "Payment",
+      ),
       nullableText("currency", { listHidden: true }),
       amount("total", {
         listOrder: 4,
@@ -375,9 +398,21 @@ const { definition, readSchemas } = defineEntityModel({
         format: "currency",
         width: "sm",
       }),
-      amount("lineSum", { listHidden: true, format: "currency" }),
-      amount("unitemizedDelta", { listHidden: true, format: "currency" }),
-      nullableText("financialChecksum", { listHidden: true }),
+      amount(
+        "lineSum",
+        { listHidden: true, format: "currency" },
+        "Items total",
+      ),
+      amount(
+        "unitemizedDelta",
+        { listHidden: true, format: "currency" },
+        "Not in the items",
+      ),
+      nullableText(
+        "financialChecksum",
+        { listHidden: true },
+        "Totals fingerprint",
+      ),
       readField("rawPayload", "json", z.json(), {
         column: true,
         output: false,

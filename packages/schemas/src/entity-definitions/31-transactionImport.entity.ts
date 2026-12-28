@@ -1,5 +1,6 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
+import { labelField } from "./label-field";
 import { readField, readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
@@ -190,8 +191,11 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Source",
+          labelPath: "sourceLabel",
+          detailLabelPath: "sourceLabel",
         },
       }),
+      labelField("sourceLabel", "The source's registered name"),
       readField("label", "text", z.string(), {
         column: {},
         audit: true,
@@ -228,6 +232,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "rowCountDeclared",
+        label: "Rows in the file",
         column: {},
         kind: "number",
         nullable: true,
@@ -275,6 +280,7 @@ const { definition, readSchemas } = defineEntityModel({
       readField("shortcode", "text", z.string(), { output: false }),
       {
         key: "rowCountStored",
+        label: "Rows kept",
         provenance: {
           kind: "derived",
           sources: [{ label: "Retained import membership" }],

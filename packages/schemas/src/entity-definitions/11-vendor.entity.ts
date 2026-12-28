@@ -817,6 +817,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "principalLineCount",
+        label: "Item lines",
         provenance: { kind: "derived", sources: [{ entity: "expense" }] },
         kind: "number",
         display: { list: false },
@@ -824,6 +825,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "unknownCategoryLineCount",
+        label: "Lines without a category",
         provenance: {
           kind: "derived",
           sources: [{ entity: "expense" }, { entity: "product" }],
@@ -1316,6 +1318,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "brandCategoryCount",
+        label: "Product categories",
         kind: "number",
         display: {
           columnGroup: "Brand / catalog",
@@ -1336,6 +1339,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "purchasedBrandProductCount",
+        label: "Products bought",
         kind: "number",
         display: {
           columnGroup: "Brand / catalog",
@@ -1356,6 +1360,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "brandSpend",
+        label: "Spend on this brand",
         kind: "number",
         display: {
           columnGroup: "Brand / catalog",
@@ -1378,6 +1383,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "expenseCount",
+        label: "Expense lines",
         kind: "number",
         display: {
           columnGroup: "Purchasing",
@@ -1414,6 +1420,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "documentedPurchaseCount",
+        label: "Purchases with a document",
         kind: "number",
         display: {
           columnGroup: "Purchasing",
@@ -1431,6 +1438,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "missingItemizationCount",
+        label: "Purchases missing items",
         kind: "number",
         display: {
           columnGroup: "Purchasing",
@@ -1448,6 +1456,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "brandedProductCount",
+        label: "Products of this brand",
         kind: "number",
         display: {
           columnGroup: "Brand / catalog",

@@ -103,6 +103,12 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Shipments",
       relation: "shipments",
       filter: { descriptor: "purchaseId" },
+      columns: [
+        "trackingNumber",
+        "deliveryStatus",
+        "lastEventDate",
+        "carrierId",
+      ],
     },
     {
       kind: "custom",
