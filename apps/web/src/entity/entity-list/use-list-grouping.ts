@@ -19,16 +19,22 @@ export function useListGrouping(entity: Entity, search: ListSearch) {
     entity === "inventory"
       ? inventoryCatalogCategory(search.category, search.placement)
       : undefined;
+  const includeDescendants =
+    search.includeSubProductCategories !== "false" &&
+    search.includeSubProductCategories !== false;
   const [catalogQuery] = useQueries({
     queries: (categoryId ? [categoryId] : []).map((id) =>
-      product.catalog.queryOptions({ categoryId: id }),
+      product.catalog.queryOptions({
+        categoryId: id,
+        groupingScope: includeDescendants ? "subtree" : "category",
+      }),
     ),
   });
   const data = catalogQuery?.data;
   const catalog = useMemo(
     () =>
-      data && data.categoryId === categoryId
-        ? inventoryCatalogGroupingFor(data)
+      data?.groupingTables && data.categoryId === categoryId
+        ? inventoryCatalogGroupingFor(data.categoryName, data.groupingTables)
         : undefined,
     [categoryId, data],
   );

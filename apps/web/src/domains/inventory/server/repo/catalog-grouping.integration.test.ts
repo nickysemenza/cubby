@@ -3,7 +3,10 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { loadCategoryCatalogInputs } from "~/domains/product/server/repo/catalog-tables";
+import {
+  loadCategoryCatalogInputs,
+  readProductCatalog,
+} from "~/domains/product/server/repo/catalog-tables";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { catalogTable, productCatalogEntry } from "~/server/db/schema";
@@ -13,6 +16,40 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 describe("inventory catalog grouping", () => {
   const ctx = withTestDb();
+
+  it("reads child-only grouping columns for the subtree without loading any product rows", async () => {
+    const parent = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "3D printing supplies",
+    });
+    const child = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Filaments",
+      parentId: parent.id,
+    });
+    await getDb(ctx.db)
+      .insert(catalogTable)
+      .values({
+        categoryId: child.id,
+        title: "Spools",
+        columns: [{ key: "type", label: "Material", kind: "text" }],
+      });
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "PLA spool",
+      categoryId: child.id,
+    });
+
+    const subtree = await readProductCatalog(ctx.db, parent.id, "subtree");
+    expect(subtree.tables).toEqual([]);
+    expect(subtree.groupingTables).toEqual([
+      {
+        title: "Spools",
+        categoryName: "Filaments",
+        columns: [{ key: "type", label: "Material", kind: "text" }],
+      },
+    ]);
+    const exact = await readProductCatalog(ctx.db, parent.id, "category");
+    expect(exact.groupingTables).toEqual([]);
+    expect((await readProductCatalog(ctx.db, child.id)).tables).toHaveLength(1);
+  });
 
   it("groups stock before paging and preserves every entry with missing or invalid catalog evidence", async () => {
     const req = requireActor(

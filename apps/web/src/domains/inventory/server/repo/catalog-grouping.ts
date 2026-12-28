@@ -1,7 +1,5 @@
-import { catalogTableColumnSchema } from "@cubby/schemas/catalog-table";
 import { listGroupByDimensionsSchema } from "@cubby/schemas/pagination";
 import { sql } from "drizzle-orm";
-import { z } from "zod";
 
 import {
   inventoryCatalogCategory,
@@ -10,21 +8,16 @@ import {
   isInventoryCatalogGroup,
 } from "~/domains/inventory/catalog-grouping";
 import { currentCatalogCellsSql } from "~/domains/product/server/repo/catalog-table-cells";
+import { loadCatalogGroupingTables } from "~/domains/product/server/repo/catalog-tables";
 import { SIZE_COLUMN_KEY } from "~/domains/product/server/repo/catalog-tables-plan";
 import { inputsHashSql } from "~/domains/product/server/repo/product-groups";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { inventoryEntry } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
   listPrepare,
   type ListGroupSql,
 } from "~/server/generic/list/repo/field-compiler";
-import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
-
-const catalogTableRows = z.array(
-  z.object({ id: z.uuid(), columns: z.array(catalogTableColumnSchema) }),
-);
 
 export const inventoryCatalogGrouping = {
   matches: isInventoryCatalogGroup,
@@ -45,17 +38,11 @@ export const inventoryCatalogGrouping = {
 
       const selected = sql`(SELECT id FROM "ProductCategory"
         WHERE shortcode = ${category} AND ${notDeleted("ProductCategory")})`;
-      const categories =
-        filters.includeSubProductCategories === false
-          ? selected
-          : hierarchyDescendantsSql("productCategory", selected);
-      const { rows } = await repositoryQueries(db).execute<
-        Record<string, unknown>
-      >(
-        sql`SELECT id, columns FROM "CatalogTable"
-          WHERE "categoryId" IN ${categories} ORDER BY position, id`,
+      const tables = await loadCatalogGroupingTables(
+        db,
+        selected,
+        filters.includeSubProductCategories !== false,
       );
-      const tables = catalogTableRows.parse(rows);
       const choices = inventoryCatalogChoices(tables);
       const groups = new Map<string, ListGroupSql>();
       for (const dimension of dimensions) {

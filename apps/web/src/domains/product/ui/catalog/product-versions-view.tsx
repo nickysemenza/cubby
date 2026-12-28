@@ -353,8 +353,14 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
     [brandId, groups, show, sort],
   );
   const categoryNavigation = useMemo(
-    () => versionCategoryNavigation(categories, filteredSections, categoryId),
-    [categories, categoryId, filteredSections],
+    () =>
+      versionCategoryNavigation(
+        categories,
+        filteredSections,
+        categoryId,
+        includeCategoryDescendants,
+      ),
+    [categories, categoryId, filteredSections, includeCategoryDescendants],
   );
   const { branches, ancestors } = categoryNavigation;
   const sections = useMemo(
@@ -379,11 +385,10 @@ export const ProductVersionsListSlot: ListSlotComponent = ({
   const expandedIds = expanded ?? branches;
   const categorySelection = categoryId ?? ALL_VERSION_CATEGORIES;
   const selectCategory = (id: string) =>
-    navigate(
-      id === ALL_VERSION_CATEGORIES
-        ? { category: undefined, includeSubProductCategories: undefined }
-        : { category: id },
-    );
+    navigate({
+      category: id === ALL_VERSION_CATEGORIES ? undefined : id,
+      ...(id !== categoryId && { includeSubProductCategories: undefined }),
+    });
 
   const isGroupOpen = useCallback(
     (id: string) =>

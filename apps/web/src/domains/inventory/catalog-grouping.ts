@@ -1,6 +1,6 @@
 import type {
   CatalogTableColumn,
-  ProductCatalogOut,
+  CatalogGroupingTable,
 } from "@cubby/schemas/catalog-table";
 import type { GeneratedGroupChoice } from "@cubby/schemas/entity-projection-types";
 import { productCategoryShortcode } from "@cubby/schemas/identifiers";
@@ -72,21 +72,16 @@ export function inventoryCatalogChoices(
 }
 
 export function inventoryCatalogGroupingFor(
-  catalog: Pick<ProductCatalogOut, "categoryName"> & {
-    tables: readonly Pick<
-      ProductCatalogOut["tables"][number],
-      "title" | "specColumns"
-    >[];
-  },
+  categoryName: string,
+  tables: readonly CatalogGroupingTable[],
 ) {
   const hasFilaments = (name: string) => /\bfilaments?\b/iu.test(name);
-  const tables = catalog.tables.map(({ title, specColumns }) => ({
-    title,
-    columns: specColumns,
-  }));
-  const filamentTables = hasFilaments(catalog.categoryName)
+  const filamentTables = hasFilaments(categoryName)
     ? tables
-    : tables.filter(({ title }) => hasFilaments(title));
+    : tables.filter(
+        (table) =>
+          hasFilaments(table.title) || hasFilaments(table.categoryName),
+      );
   const material = inventoryCatalogChoices(filamentTables).find(
     ({ key }) => key === "catalog:text:material",
   );

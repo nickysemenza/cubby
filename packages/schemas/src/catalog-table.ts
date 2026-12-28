@@ -40,6 +40,8 @@ const namedProduct = z.object({ id: productShortcode, name: z.string() });
 
 export const productCatalogInputSchema = z.object({
   categoryId: productCategoryShortcode,
+  /** Request table columns in place of product rows. */
+  groupingScope: z.enum(["category", "subtree"]).optional(),
 });
 
 const catalogSpecCellOutSchema = z.object({
@@ -96,11 +98,19 @@ export type CatalogTableSectionOut = z.infer<
   typeof catalogTableSectionOutSchema
 >;
 
+export const catalogGroupingTableSchema = z.object({
+  title: z.string(),
+  categoryName: z.string(),
+  columns: z.array(catalogTableColumnSchema),
+});
+export type CatalogGroupingTable = z.infer<typeof catalogGroupingTableSchema>;
+
 export const productCatalogOutSchema = z.object({
   categoryId: productCategoryShortcode,
   categoryName: z.string(),
   productCount: count,
   tables: z.array(catalogTableSectionOutSchema),
+  groupingTables: z.array(catalogGroupingTableSchema).optional(),
 });
 export type ProductCatalogOut = z.infer<typeof productCatalogOutSchema>;
 

@@ -34,6 +34,7 @@ export function versionCategoryNavigation(
   categories: readonly VersionCategory[],
   sections: readonly VersionsSection[],
   selectedId: string | null,
+  includeCategoryDescendants: boolean,
 ) {
   const categoriesById = new Map(
     categories.map((category) => [category.id, category]),
@@ -49,9 +50,11 @@ export function versionCategoryNavigation(
   const ancestors = versionCategoryAncestors([...categoriesById.values()]);
   const counts = new Map<string, number>();
   let total = 0;
+  let selectedDirectCount = 0;
   for (const section of sections) {
     const versionCount = section.entries.length - section.groupCount;
     total += versionCount;
+    if (section.id === selectedId) selectedDirectCount = versionCount;
     for (const id of ancestors(section.id)) {
       counts.set(id, (counts.get(id) ?? 0) + versionCount);
     }
@@ -60,8 +63,12 @@ export function versionCategoryNavigation(
   const selectedPath = selectedId ? ancestors(selectedId) : new Set<string>();
   const nodesById = new Map<string, OutlineNode<CategoryCount>>();
   for (const { id, name } of categoriesById.values()) {
-    const count = counts.get(id) ?? 0;
-    if (count > 0 || selectedPath.has(id)) {
+    const subtreeCount = counts.get(id) ?? 0;
+    if (subtreeCount > 0 || selectedPath.has(id)) {
+      const count =
+        id === selectedId && !includeCategoryDescendants
+          ? selectedDirectCount
+          : subtreeCount;
       nodesById.set(id, { id, name, data: { count }, children: [] });
     }
   }

@@ -391,6 +391,9 @@ it("keeps exact category URLs when clearing unrelated filters", async () => {
   if (SHOT_DIR)
     await page.screenshot({ path: `${SHOT_DIR}/versions-exact.png` });
   expect(kitchen).toHaveAttribute("aria-selected", "true");
+  expect(within(kitchen).getByText("0")).toBeVisible();
+  const mugs = within(tree).getByRole("treeitem", { name: "Mugs" });
+  expect(within(mugs).getByText("2")).toBeVisible();
   expect(screen.queryByRole("region", { name: /Mugs/u })).toBeNull();
   expect(screen.getByText("No versions match these filters.")).toBeVisible();
 
@@ -405,11 +408,13 @@ it("keeps exact category URLs when clearing unrelated filters", async () => {
   expect(screen.queryByText(/not by search or other filters/u)).toBeNull();
   expect(screen.queryByRole("region", { name: /Mugs/u })).toBeNull();
 
-  await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(within(kitchen).getByText("0")).toBeVisible();
+  await userEvent.click(within(mugs).getByRole("button", { name: "Mugs" }));
   await userEvent.click(
     within(kitchen).getByRole("button", { name: "Kitchenware" }),
   );
   expect(await screen.findByRole("region", { name: /Mugs/u })).toBeVisible();
+  expect(within(kitchen).getByText("2")).toBeVisible();
 });
 
 it("searches the category rail and reveals matches under collapsed branches", async () => {

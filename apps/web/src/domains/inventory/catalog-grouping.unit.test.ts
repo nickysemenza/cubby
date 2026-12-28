@@ -14,31 +14,26 @@ import {
   inventoryCatalogGroupingFor,
 } from "./catalog-grouping";
 
-const catalog = inventoryCatalogGroupingFor({
-  categoryName: "3D printing supplies",
-  tables: [
-    {
-      title: "Nozzles",
-      specColumns: [
-        { key: "type", label: "Thread", kind: "text", align: "start" },
-      ],
-    },
-    {
-      title: "Filaments",
-      specColumns: [
-        { key: "type", label: "Material", kind: "text", align: "start" },
-        { key: "diameter", label: "Diameter", kind: "length", align: "end" },
-      ],
-    },
-    {
-      title: "Resins",
-      specColumns: [
-        { key: "material", label: "Material", kind: "text", align: "start" },
-        { key: "viscosity", label: "Viscosity", kind: "number", align: "end" },
-      ],
-    },
-  ],
-});
+const catalog = inventoryCatalogGroupingFor("3D printing supplies", [
+  {
+    categoryName: "3D printing supplies",
+    title: "Nozzles",
+    columns: [{ key: "type", label: "Thread", kind: "text" }],
+  },
+  {
+    categoryName: "Filaments",
+    title: "Spools",
+    columns: [
+      { key: "type", label: "Material", kind: "text" },
+      { key: "diameter", label: "Diameter", kind: "length" },
+    ],
+  },
+  {
+    categoryName: "Resins",
+    title: "Bottles",
+    columns: [{ key: "viscosity", label: "Viscosity", kind: "number" }],
+  },
+]);
 
 describe("inventory catalog grouping", () => {
   const client = new QueryClient();
@@ -71,6 +66,7 @@ describe("inventory catalog grouping", () => {
     for (const dimensions of [
       [],
       [{ key: "catalog:length:diameter" }],
+      [{ key: "catalog:text:material" }],
       [{ key: "location" }],
     ]) {
       const groupBy = groupBySearchValue(client, "inventory", dimensions);

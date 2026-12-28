@@ -5,6 +5,7 @@
  */
 import {
   catalogCellsSchema,
+  catalogGroupingTableSchema,
   catalogTableColumnSchema,
   type CatalogCells,
   type CatalogHomeCategory,
@@ -43,6 +44,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
+import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 import { catalogCellText, currentCatalogCellsSql } from "./catalog-table-cells";
@@ -169,6 +171,70 @@ export async function loadCategoryTables(
     FROM "CatalogTable" WHERE "categoryId" = ${categoryId}::uuid
     ORDER BY position, id`);
   return z.array(storedTableSchema).parse(rows);
+}
+
+const groupingTableRows = z.array(
+  catalogGroupingTableSchema.extend({ id: z.uuid() }),
+);
+
+export async function loadCatalogGroupingTables(
+  db: RepositoryQueryInput,
+  selected: SQL,
+  includeDescendants: boolean,
+) {
+  const categories = includeDescendants
+    ? hierarchyDescendantsSql("productCategory", selected)
+    : selected;
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT t.id, t.title, c.name AS "categoryName", t.columns
+    FROM "CatalogTable" t
+    JOIN "ProductCategory" c ON c.id = t."categoryId"
+    WHERE c.id IN ${categories} AND ${notDeleted("c")}
+    ORDER BY c."sortOrder", c.name, c.id, t.position, t.id`);
+  return groupingTableRows.parse(rows);
+}
+
+async function readProductCatalogGrouping(
+  db: Database,
+  categoryId: ProductCategoryId,
+  includeDescendants: boolean,
+): Promise<ProductCatalogOut> {
+  const [category, groupingTables] = await Promise.all([
+    repositoryQueries(db).execute<Record<string, unknown>>(sql`
+      SELECT c.shortcode AS "categoryId", c.name AS "categoryName",
+        (SELECT count(*)::int FROM "Product" p
+          WHERE p."categoryId" = c.id AND ${notDeleted("p")}) AS "productCount"
+      FROM "ProductCategory" c
+      WHERE c.id = ${categoryId}::uuid AND ${notDeleted("c")}`),
+    loadCatalogGroupingTables(
+      db,
+      sql`(${categoryId}::uuid)`,
+      includeDescendants,
+    ),
+  ]);
+  const found = z
+    .object({
+      categoryId: productCategoryShortcode,
+      categoryName: z.string(),
+      productCount: z.number().int().nonnegative(),
+    })
+    .safeParse(category.rows[0]);
+  if (!found.success)
+    throw createAppError(
+      "PRODUCT_CATEGORY_NOT_FOUND",
+      "Product category not found",
+    );
+  return {
+    ...found.data,
+    tables: [],
+    groupingTables: groupingTables.map(({ title, categoryName, columns }) => ({
+      title,
+      categoryName,
+      columns,
+    })),
+  };
 }
 
 /** True once any catalog backfill Run has been applied and not undone. */
@@ -556,7 +622,14 @@ const slugId = (pos: number, title: string) =>
 export async function readProductCatalog(
   db: Database,
   categoryId: ProductCategoryId,
+  groupingScope?: "category" | "subtree",
 ): Promise<ProductCatalogOut> {
+  if (groupingScope)
+    return readProductCatalogGrouping(
+      db,
+      categoryId,
+      groupingScope === "subtree",
+    );
   const [catRes, tables, prodRes] = await Promise.all([
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
       SELECT id, shortcode, name FROM "ProductCategory"

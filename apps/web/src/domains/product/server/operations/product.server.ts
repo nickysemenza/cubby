@@ -554,6 +554,7 @@ export const productHandlers = implementOperationDomain(productContract, {
     readProductCatalog(
       context.db,
       await categoryShortcodes.one(context.db, input.categoryId),
+      input.groupingScope,
     ),
   catalogHome: async (context) => readProductCatalogHome(context.db),
   correctGroup: async (context, { id: shortcode, correction }) => {
