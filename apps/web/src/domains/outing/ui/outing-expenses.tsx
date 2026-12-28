@@ -15,8 +15,8 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { showErrorToast } from "~/ui/primitives/error-toast";
-import { InlineLoadFailure } from "~/ui/primitives/inline-load-failure";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -90,7 +90,7 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
           <LoadingLine label="Loading linked expenses…" />
         ) : expensesQuery.isError ? (
           <InlineLoadFailure
-            what="linked expenses"
+            title="linked expenses"
             error={expensesQuery.error}
             onRetry={() => {
               void expensesQuery.refetch();

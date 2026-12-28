@@ -14,7 +14,7 @@ import { formatPlainDate } from "~/lib/date-format";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/inline-load-failure";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -95,7 +95,7 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
           <LoadingLine label="Loading sets…" />
         ) : activityQuery.isError ? (
           <InlineLoadFailure
-            what="sets"
+            title="sets"
             error={activityQuery.error}
             onRetry={() => {
               void activityQuery.refetch();

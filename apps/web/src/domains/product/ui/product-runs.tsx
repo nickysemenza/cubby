@@ -9,7 +9,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { InlineLoadFailure } from "~/ui/primitives/inline-load-failure";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -97,7 +97,7 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
       ) : null}
       {purchases.isError ? (
         <InlineLoadFailure
-          what="purchase evidence"
+          title="purchase evidence"
           error={purchases.error}
           onRetry={() => {
             void purchases.refetch();
