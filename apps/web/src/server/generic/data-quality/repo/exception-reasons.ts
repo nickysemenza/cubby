@@ -39,27 +39,23 @@ const EXCEPTION_REASONS = {
   email_original_missing: ["unavailable"],
   order_id: ["not_issued", "unavailable"],
   stated_total: ["not_issued", "unavailable"],
-  empty_expenses: ["unavailable", "history_expired"],
-  purchase_itemization: ["unavailable", "history_expired"],
-  purchase_primary_evidence: [
-    "unavailable",
-    "history_expired",
-    "not_applicable",
-  ],
-  financial_transaction_itemization: ["unavailable", "history_expired"],
-  financial_transaction_products: ["unavailable", "insufficient_detail"],
-  settlement_reference: ["not_applicable", "insufficient_detail"],
+  empty_expenses: ["unavailable"],
+  purchase_itemization: ["unavailable"],
+  purchase_primary_evidence: ["unavailable", "not_applicable"],
+  financial_transaction_itemization: ["unavailable"],
+  financial_transaction_products: ["unavailable"],
+  settlement_reference: ["not_applicable", "unavailable"],
   // Settlement evidence and the expense ledger can both be correct while a
   // source leaves a small residual. This is never a tolerance: it requires a
   // reasoned, evidence-bound exception and reopens on any evidence change.
-  settlement_mismatch: ["expected_mismatch"],
-  paperwork_mismatch: ["expected_mismatch"],
+  settlement_mismatch: ["confirmed"],
+  paperwork_mismatch: ["confirmed"],
   // A member may genuinely pay for another member's order (a shared card, a
   // gift); the order's own payment evidence may also omit a tender. Both are
   // member assertions, recorded with the acknowledged write or afterwards.
-  settlement_party_conflict: ["confirmed_shared_use"],
-  settlement_tender_conflict: ["confirmed_tender"],
-  amazon_asin: ["unavailable", "insufficient_detail"],
+  settlement_party_conflict: ["confirmed"],
+  settlement_tender_conflict: ["confirmed"],
+  amazon_asin: ["unavailable"],
   // A check absent from this map admits no reason and cannot be excepted.
   // Unbranded components and separately uncatalogued kit parts may have no
   // brandName or issued identifier to record.
@@ -91,12 +87,12 @@ const EXCEPTION_REASONS = {
   product_whole_unit_mapping: ["not_applicable"],
   product_manual_kcal_mapping: ["unavailable", "not_applicable"],
   purchase_date: ["unavailable"],
-  unpriced_expense: ["unavailable", "history_expired"],
-  expense_cost: ["unavailable", "history_expired"],
+  unpriced_expense: ["unavailable"],
+  expense_cost: ["unavailable"],
   expense_purchase: ["not_applicable"],
-  expense_product_resolution: ["unavailable", "insufficient_detail"],
+  expense_product_resolution: ["unavailable"],
   // A receipt that prices a line without counting it (by weight, a bundle).
-  expense_quantity: ["unavailable", "insufficient_detail"],
+  expense_quantity: ["unavailable"],
   // A hand-to-hand cash transfer leaves no statement transaction.
   ledger_transfer_transaction: ["not_issued", "unavailable"],
   // A crop the garden guide does not cover has no guide key to record.
@@ -104,8 +100,8 @@ const EXCEPTION_REASONS = {
   // Statement-sourced facts that no source states: a blank merchant, or a
   // booking that cannot be allocated from the detail the statement carries.
   financial_transaction_merchant: ["unavailable"],
-  financial_transaction_allocation: ["unavailable", "insufficient_detail"],
-  financial_transaction_booking: ["unavailable", "insufficient_detail"],
+  financial_transaction_allocation: ["unavailable"],
+  financial_transaction_booking: ["unavailable"],
   // Checks whose gap is closed by classifying the record (category origin,
   // itemization expectation, transaction kind, duplicate ids) declare
   // `exceptions: "forbidden"` instead of carrying a reason list.

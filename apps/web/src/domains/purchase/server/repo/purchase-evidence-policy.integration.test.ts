@@ -669,7 +669,7 @@ describe("purchase evidence policy", () => {
     );
   });
 
-  it.each(["unavailable", "history_expired"] as const)(
+  it.each(["unavailable"] as const)(
     "reopens %s itemization when a new receipt arrives",
     async (reason) => {
       const { purchase } = await fixture();

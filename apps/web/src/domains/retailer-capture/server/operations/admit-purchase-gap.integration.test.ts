@@ -298,7 +298,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       {
         entityId: waived.shortcode,
         check: "purchase_itemization",
-        reason: "history_expired",
+        reason: "unavailable",
         note: "The synthetic archive expired.",
       },
       ctx.actor,
@@ -1011,7 +1011,7 @@ describe("a repair Run that Cubby starts by itself", () => {
           {
             entityId: (await q().select().from(purchase))[0]!.shortcode,
             check: "purchase_itemization",
-            reason: "history_expired",
+            reason: "unavailable",
             note: "Synthetic archive expired.",
           },
           ctx.actor,

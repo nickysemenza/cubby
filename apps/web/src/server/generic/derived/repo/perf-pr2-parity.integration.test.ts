@@ -576,7 +576,7 @@ describe("PR 2 relational projections parity", () => {
       {
         entityId: parseShortcodeFor("purchase", waived.shortcode),
         check: "paperwork_mismatch",
-        reason: "expected_mismatch",
+        reason: "confirmed",
         note: "Synthetic rounding variance",
       },
       ctx.actor,

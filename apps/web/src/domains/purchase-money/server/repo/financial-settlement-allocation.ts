@@ -201,8 +201,7 @@ export async function applyFinancialSettlementAllocation(
                 kind === "party"
                   ? "settlement_party_conflict"
                   : "settlement_tender_conflict",
-              reason:
-                kind === "party" ? "confirmed_shared_use" : "confirmed_tender",
+              reason: "confirmed",
               note,
             },
             actor,

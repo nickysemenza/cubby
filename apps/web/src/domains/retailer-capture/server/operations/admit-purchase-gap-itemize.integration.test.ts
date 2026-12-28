@@ -1210,7 +1210,7 @@ describe("a repair Run that Cubby starts by itself", () => {
             {
               entityId: target.shortcode,
               check: "purchase_itemization",
-              reason: "history_expired",
+              reason: "unavailable",
               note: "Synthetic archive expired.",
             },
             ctx.actor,

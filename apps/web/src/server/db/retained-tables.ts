@@ -44,6 +44,7 @@ import {
   type AuditChannel,
   type WriteSource,
 } from "@cubby/schemas/context";
+import { dataExceptionReason } from "@cubby/schemas/data-quality-shape";
 import {
   type EntityAttachmentRole,
   entityAttachmentRoleValues,
@@ -345,6 +346,15 @@ export const dataExceptionRecord = pgTable(
       table.check,
     ),
     entityRefFk("DataException_entity_fk", table),
+    check(
+      "DataException_reason_check",
+      sql`${table.reason} IN (${sql.join(
+        dataExceptionReason.options.map((reason) =>
+          sqlEnumConstant(dataExceptionReason, reason),
+        ),
+        sql`, `,
+      )})`,
+    ),
   ],
 );
 

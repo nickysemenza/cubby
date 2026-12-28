@@ -202,7 +202,7 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
         {
           entityId: product.id,
           check: "product_brand",
-          reason: "research_no_public_source",
+          reason: "research_unresolvable",
           note: "Checked synthetic catalogs with no brand listing.",
           checkedAt: new Date(clock!.time).toISOString(),
         },

@@ -191,7 +191,7 @@ describe("settlement conflicts", () => {
     expect(quality?.exceptions).toContainEqual(
       expect.objectContaining({
         check: "settlement_party_conflict",
-        reason: "confirmed_shared_use",
+        reason: "confirmed",
         state: "active",
       }),
     );

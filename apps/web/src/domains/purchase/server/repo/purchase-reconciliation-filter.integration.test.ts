@@ -44,7 +44,7 @@ import { purchaseOperatorReport } from "./report-purchase-operator";
 
 // The `purchasesNotReconciling` Problem filters `reconciliation=mismatch`. That
 // worklist must be the `paperwork_mismatch` gap (declared binding), so a
-// recorded `expected_mismatch` exception removes a purchase from it.
+// recorded `confirmed` exception removes a purchase from it.
 // Shared aggregates must retain zero and signed totals, cent tolerance, vendor
 // line liveness and null-cost counts while waivers remain durable.
 describe("purchase reconciliation=mismatch filter", () => {
@@ -128,7 +128,7 @@ describe("purchase reconciliation=mismatch filter", () => {
       {
         entityId: excepted.shortcode,
         check: "paperwork_mismatch",
-        reason: "expected_mismatch",
+        reason: "confirmed",
         note: "Receipt rounding residual verified by hand.",
       },
       ctx.actor,

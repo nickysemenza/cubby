@@ -105,13 +105,6 @@ const STATUS_FACETS = {
     description:
       "A later publication replaced this recommendation. Review the current recommendation instead.",
   },
-  resolved: {
-    key: "resolved",
-    label: DECISION_STATUS_LABEL.resolved,
-    tone: "neutral",
-    description:
-      "Review is complete; no pending action remains on this suggestion.",
-  },
 } as const satisfies Record<RunDecision["status"], DecisionFacetDef>;
 
 const NOT_CURRENT: DecisionFacetDef = {
@@ -562,7 +555,6 @@ const transferPairPresenter: DecisionPresenter = {
     TRANSFER_FACETS.applied,
     TRANSFER_FACETS.rejected,
     TRANSFER_FACETS.superseded,
-    TRANSFER_FACETS.resolved,
     NOT_CURRENT,
   ],
   facetOf: transferFacet,

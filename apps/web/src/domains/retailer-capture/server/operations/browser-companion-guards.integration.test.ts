@@ -3285,7 +3285,7 @@ describe("Browser Companion guards", () => {
             entityKind: "expense",
             entityId: saved!.id,
             check: "expense_product_resolution",
-            reason: "insufficient_detail",
+            reason: "unavailable",
             note: "The receipt has no model number.",
           });
         if (scenario === "member decline")

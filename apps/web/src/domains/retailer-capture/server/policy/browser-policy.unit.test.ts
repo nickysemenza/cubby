@@ -547,7 +547,7 @@ describe("purchase stage", () => {
         },
       }).completenessScore,
     ).toBe(0.99);
-    // A waiting waiver (e.g. history_expired) flips back to an open gap and halves the score.
+    // A waiting waiver (e.g. unavailable) flips back to an open gap and halves the score.
     expect(
       purchaseStateOf({
         itemized: false,

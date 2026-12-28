@@ -19,7 +19,7 @@ export const dataQualityContract = defineContract(
     setException: mutation({
       native: { method: "setDataException" },
       description:
-        "Record why a fact is absent or a mismatch is expected. For research that found no public source or could not identify the record, use research_no_public_source or research_not_identifiable on each checked gap, with the sources searched in the note. Include the evidence read time (checkedAt) or an optional batch Run. The research gap waits for new evidence on that record.",
+        "Record why a fact is absent or a mismatch is expected. For research that found no public source or could not identify the record, use research_unresolvable on each checked gap, with the sources searched in the note. Include the evidence read time (checkedAt) or an optional batch Run. The research gap waits for new evidence on that record.",
       input: setDataExceptionInput,
       output: dataQuality,
       invalidates: [

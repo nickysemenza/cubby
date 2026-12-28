@@ -15,4 +15,4 @@ Try `product_enrichment_read.lookup_shopify_variant` (up to 50 Shopify URLs/vari
 2. Write via the owning writer (`field_authority.research`, `imports.ingest_retailer_capture`). For Email triage, page `purchase_import_read.mail_classification_queue` until `nextCursor` is null and call `purchase_import.classify_mail` with the `mail_read` checksum.
 3. Read back receipts (`work.capture_convergence`; `run.member_session_complete` if grouped); recover lost replies via `purchase_import_read.operation_status` and log open causes under [open work](../../../docs/guide/work-queue.md#open-work).
 
-For sourceless or unidentifiable gaps, call `data_exception.set_exception` (`research_no_public_source` or `research_not_identifiable`) with sources and `checkedAt`. Report duplicates via `data_exception.report_research_duplicate`. Park last with fresh read time; attaching an image reopens the check.
+For sourceless or unidentifiable gaps, call `data_exception.set_exception` (`research_unresolvable`) with sources and `checkedAt`. Report duplicates via `data_exception.report_research_duplicate`. Park last with fresh read time; attaching an image reopens the check.
