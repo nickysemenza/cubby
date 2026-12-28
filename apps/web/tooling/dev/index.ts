@@ -536,8 +536,9 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
   // Interrupting the run closes every scope, which stops each owned child.
   const interrupt = new AbortController();
   const onSignal = () => interrupt.abort();
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  // The launcher can repeat a signal; a second one must not cut cleanup short.
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   const exit = await Effect.runPromiseExit(Effect.scoped(supervise), {
     signal: interrupt.signal,
   });
