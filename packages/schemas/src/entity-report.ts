@@ -617,7 +617,6 @@ const entityReportFailure = z.object({
   /** The saved Sentry event, for "Report a problem". */
   sentryEventId: z.string().optional(),
 });
-export type EntityReportFailure = z.infer<typeof entityReportFailure>;
 
 export const entityReportManyOut = z.object({
   /** The reports that were built, in the order asked for. */
