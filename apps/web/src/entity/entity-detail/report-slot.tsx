@@ -45,6 +45,7 @@ import { Stack } from "~/ui/surfaces/stack";
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { useReportSectionLoad } from "./detail-slots";
 import {
+  type SharedReportEntry,
   usePageReport,
   usePageSectionReporter,
 } from "./page/page-loads-context";
@@ -52,6 +53,7 @@ import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
 import { ReportVerb, ReportRefLink } from "./records-ledger";
 import { reportIsEmpty } from "./report-empty";
+import { reportFailureOf } from "./report-failure";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
@@ -575,9 +577,28 @@ function useReportBlocks(
     }),
     enabled: !useShared && !batched,
   });
-  const report = useShared
-    ? shared.report
-    : batch.data?.reports.find((entry) => entry.slot === input.slot)?.report;
+  const batchFailure = batched ? reportFailureOf(batch.data, input.slot) : null;
+  const read: SharedReportEntry = useShared
+    ? shared
+    : batched
+      ? {
+          isPending: batch.isPending,
+          isError: batch.isError || batchFailure !== null,
+          isSuccess: batch.isSuccess && batchFailure === null,
+          error: batch.error ?? batchFailure,
+          report: batch.data?.reports.find((entry) => entry.slot === input.slot)
+            ?.report,
+          refetch: () => void batch.refetch(),
+        }
+      : {
+          isPending: paged.isPending,
+          isError: paged.isError,
+          isSuccess: paged.isSuccess,
+          error: paged.error,
+          report: undefined,
+          refetch: () => void paged.refetch(),
+        };
+  const { isPending, isError, error, refetch, report } = read;
   const serverStatus = report?.status;
   const syncRunStatus = batchGroup?.syncRunStatus ?? false;
   useEffect(() => {
@@ -587,26 +608,7 @@ function useReportBlocks(
     useShared || batched
       ? (report?.blocks ?? [])
       : mergePages(paged.data?.pages ?? []);
-  const loaded = useShared
-    ? shared.isSuccess
-    : batched
-      ? batch.isSuccess
-      : paged.isSuccess;
-  const isError = useShared
-    ? shared.isError
-    : batched
-      ? batch.isError
-      : paged.isError;
-  const isPending = useShared
-    ? shared.isPending
-    : batched
-      ? batch.isPending
-      : paged.isPending;
-  const error = useShared ? shared.error : batched ? batch.error : paged.error;
-  const refetch = useShared
-    ? shared.refetch
-    : () => void (batched ? batch.refetch() : paged.refetch());
-  const isEmpty = loaded && !isError && reportIsEmpty(blocks);
+  const isEmpty = read.isSuccess && !isError && reportIsEmpty(blocks);
 
   // Self-report paged reports to the enclosing PageSection so planning stays accurate.
   const sectionReporter = usePageSectionReporter();

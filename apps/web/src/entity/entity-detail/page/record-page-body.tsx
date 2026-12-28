@@ -480,6 +480,8 @@ function PageSheet<E extends GenericDetailEntity>({
   const registeredActions =
     surface === "inspector" ? inspectorActions : detailActions;
   const sectionActions = sectionActionsFor(entity);
+  const [view, setView] = useState(OVERVIEW);
+  const [folds, setFolds] = useState<Readonly<Record<string, boolean>>>({});
   const {
     loadOf,
     watches,
@@ -493,6 +495,8 @@ function PageSheet<E extends GenericDetailEntity>({
     surface,
     quality,
     operations,
+    isOpen: (sectionId) =>
+      view === ALL || view === sectionId || folds[sectionId] === true,
   });
   const plan = planDetailPage({
     page,
@@ -519,7 +523,6 @@ function PageSheet<E extends GenericDetailEntity>({
   const fullViews = new Map(
     [...plan.tabs, ...plan.moreTabs].map((section) => [section.id, section]),
   );
-  const [view, setView] = useState(OVERVIEW);
   // Until counts say a section overflows, its full view is the overview.
   const drawable =
     view === OVERVIEW ||
@@ -534,7 +537,6 @@ function PageSheet<E extends GenericDetailEntity>({
   // The side column's folds, opened by a link that lands inside them.
   const [machineryOpen, setMachineryOpen] = useState<boolean | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [folds, setFolds] = useState<Readonly<Record<string, boolean>>>({});
   const [followed, setFollowed] = useState<PageVisit | null>(null);
   if (visit !== followed) {
     setFollowed(visit);

@@ -71,6 +71,7 @@ describe("shared page report loader", () => {
         surface: "page",
         quality: null,
         operations: {},
+        isOpen: () => false,
       });
       return (
         <PageLoadsProvider value={context}>
@@ -114,6 +115,90 @@ describe("shared page report loader", () => {
     expect(getSingleCalls).toHaveLength(0);
   });
 
+  it("reads evidence reports only while their section is open, and keeps one failure to its report", async () => {
+    restore();
+    restore = overrideOperationDispatch(async (operation, input) => {
+      calls.push({ operation, input });
+      if (operation !== "entityReport.getMany")
+        return {
+          ok: true,
+          data: { nodes: [], edges: [], branches: [], truncated: false },
+        } as never;
+      const { slots } = input as { slots: string[] };
+      const broken = "run.import-debug-log";
+      return {
+        ok: true,
+        data: {
+          reports: slots
+            .filter((slot) => slot !== broken)
+            .map((slot) => ({ slot, report: emptyReport })),
+          ...(slots.includes(broken)
+            ? { failures: [{ slot: broken, message: "Synthetic log failure" }] }
+            : {}),
+        },
+      } as never;
+    });
+    const record = mock(runDetail, { seed: 3, overrides: { id: RUN_ID } });
+    const page = entityMetadata(harness.queryClient, "run").summary.page;
+
+    function Harness({ open }: { open: boolean }) {
+      const { loadOf, failureOf } = usePageLoads({
+        entity: "run",
+        record,
+        page,
+        surface: "page",
+        quality: null,
+        operations: {},
+        isOpen: (section) => open && section === "telemetry",
+      });
+      const states = [
+        "report:run.results",
+        "report:run.import-timeline",
+        "report:run.diagnostics",
+        "report:run.import-debug-log",
+      ] as const;
+      return (
+        <>
+          <output>
+            {states.map((output) => loadOf(output)?.state).join(" ")}
+          </output>
+          <p>
+            {failureOf(["report:run.diagnostics"]) === null
+              ? "diagnostics fine"
+              : "diagnostics failed"}
+          </p>
+          <p>
+            {String(
+              (failureOf(["report:run.import-debug-log"])?.error as Error)
+                ?.message,
+            )}
+          </p>
+        </>
+      );
+    }
+    const asked = () =>
+      calls.flatMap(({ operation, input }) =>
+        operation === "entityReport.getMany"
+          ? (input as { slots: string[] }).slots
+          : [],
+      );
+
+    const { rerender } = render(<Harness open={false} />, {
+      wrapper: harness.wrapper,
+    });
+    await screen.findByText("ready pending pending pending");
+    expect(asked()).toContain("run.open-work");
+    expect(asked()).not.toContain("run.import-timeline");
+    expect(asked()).not.toContain("run.diagnostics");
+    expect(asked()).not.toContain("run.import-debug-log");
+
+    rerender(<Harness open />);
+    await screen.findByText("ready pending ready error");
+    expect(screen.getByText("diagnostics fine")).toBeTruthy();
+    expect(screen.getByText("Synthetic log failure")).toBeTruthy();
+    expect(asked()).not.toContain("run.import-timeline");
+  });
+
   it("lets a custom view section report pending, error with retry, empty and ready transitions", async () => {
     const record = mock(runDetail, { seed: 2, overrides: { id: RUN_ID } });
     const page = entityMetadata(harness.queryClient, "run").summary.page;
@@ -132,6 +217,7 @@ describe("shared page report loader", () => {
         surface: "page",
         quality: null,
         operations: {},
+        isOpen: () => false,
       });
       reportNext = (load) => reportSectionLoad("evidence", load);
       const load = loadOf("view:repair-evidence");

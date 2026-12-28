@@ -33,11 +33,13 @@ import {
 } from "./page/page-loads-context";
 import { connectionsPreviewOptions } from "./record-relations";
 import { ReportTimeDisplay } from "./records-ledger";
+import { wholeReportBatch } from "./report-failure";
 
 function useGlanceReport(id: string, slots: ReportSlot[], enabled = true) {
   const hydrated = useHydrated();
   return useQuery({
     ...entityReport.getMany.queryOptions({ id, slots }),
+    select: wholeReportBatch,
     enabled: enabled && hydrated && slots.length > 0,
   });
 }

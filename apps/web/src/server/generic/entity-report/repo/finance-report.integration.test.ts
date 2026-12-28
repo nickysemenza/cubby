@@ -480,6 +480,35 @@ describe("finance entity reports", () => {
     }
   });
 
+  it("keeps the other reports of a batch when one fails", async () => {
+    const purchase = await makePurchase("one report fails", 10);
+    await addLine(purchase.id, "Only line", 10);
+    const read = (
+      slots: Parameters<typeof buildEntityReports>[1]["slots"],
+      id: string = purchase.shortcode,
+    ) =>
+      buildEntityReports(
+        ctx.db,
+        { id, slots },
+        // Only the runs report asks who is looking.
+        () => Promise.reject(new Error("Synthetic member read failure")),
+        ctx.actor,
+      );
+    const out = await read(["purchase.runs", "purchase.project-allocation"]);
+    expect(out.reports.map(({ slot }) => slot)).toEqual([
+      "purchase.project-allocation",
+    ]);
+    expect(out.failures).toMatchObject([
+      { slot: "purchase.runs", message: "Synthetic member read failure" },
+    ]);
+    await expect(read(["purchase.runs"])).rejects.toThrow(
+      "Synthetic member read failure",
+    );
+    await expect(
+      read(["purchase.project-allocation"], "PUR-0000"),
+    ).rejects.toThrow(/not found/i);
+  });
+
   it("shows each purchase only its slice of a charge that settled two orders", async () => {
     const first = await makePurchase("settle-first", 42.5);
     const second = await makePurchase("settle-second", 48.5);

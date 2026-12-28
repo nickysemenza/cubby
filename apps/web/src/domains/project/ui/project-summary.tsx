@@ -23,6 +23,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { RecordStatus } from "~/entity/entity-detail/generic-entity-summary";
 import { recordSectionLink } from "~/entity/entity-detail/plan/record-section-link";
+import { wholeReportBatch } from "~/entity/entity-detail/report-failure";
 import {
   EntityDisplayImagesProvider,
   useEntityDisplayImage,
@@ -1147,6 +1148,7 @@ function useProjectFinancialData(
       id: record.id,
       slots: [...BUDGET_SLOTS],
     }),
+    select: wholeReportBatch,
     enabled: hydrated,
   });
   const analytics = useQuery({

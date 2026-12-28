@@ -154,6 +154,18 @@ export const isPageRead = (
   return true;
 };
 
+/**
+ * Whether a section's reports wait until it is opened. Evidence is a run's
+ * history, its logs, how a record was made: slow to read and seldom wanted, so
+ * its closed fold or tab shows without them.
+ */
+export const readsWhenOpened = ({
+  weight,
+  folded,
+  tab,
+}: Pick<ResolvedSection, "weight" | "folded" | "tab">): boolean =>
+  weight === "evidence" && (folded || tab);
+
 /** Overview limits, baked into each resolved section so no client restates them. */
 export const PAGE_LIMITS = {
   figures: 3,

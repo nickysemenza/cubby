@@ -58,6 +58,8 @@ Relation tables that can create a record or include descendants offer that from 
 
 A closed section stays unmounted and reads nothing until it is opened. The page still knows whether it is empty when it can read one of its outputs itself: a field, a report, a chart, `records:`, or a relation the record graph counts.
 
+An `evidence` section's reports are the exception: they wait until its fold or tab is open. Until then the section always shows, without a digest, and once opened it stays and says when it is empty.
+
 When a closed `relation`, `report` or `custom` section draws only what its own component can read (a `view:`, a report that loads a page at a time, an uncounted relation), the generator asks you to choose:
 
 - `selfReporting: true`: the component calls `useReportSectionLoad`. It mounts and reads while closed, so the page can hide it when empty.
@@ -174,7 +176,7 @@ You get these without declaring anything. Don't rebuild them in a component.
 - **Checks.** Gaps lists a check only while the section that owns it is folded, in another tab or drawing nothing.
 - **Facts.** A fact's filter link shows on hover. On touch, tapping the label names it and tapping anywhere else on the row edits the value.
 - **Zero figures.** A context line of nothing but zeros is dropped under a 0.
-- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest. A custom section passes `summary` to `useReportSectionLoad`.
+- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest; an `evidence` one only after it has been opened. A custom section passes `summary` to `useReportSectionLoad`.
 - **An empty overview.** When nothing fills the main column, the page says so in one line.
 
 ## Errors you will meet
@@ -188,6 +190,7 @@ Each starts with `<entity>.presentation.sections:`.
 | `… (same output as …)`                                  | A `sameOutput` group already has an owner                                                                |
 | `no section draws …` (or `… on the inspector`)          | Give it an owner, group it with its twin in `sameOutput`, list it in `leftOut`, or delete it             |
 | `leftOut names …`                                       | A section draws it there, or it never needed an owner. Delete the entry                                  |
+| `… names report …, which does not answer for one …`     | The slot is another entity's, an operator view or a report over a collection. Declare one of your own    |
 | `quality rule … has no placement`                       | Set the rule's `placement` to the field or section showing its evidence                                  |
 | `quality rule … points at …`                            | The field or section is gone. Point at its new owner; `images` and `documents` follow whoever draws them |
 | `figure "…" jumps to "…", which is not …`               | Use an id that exists on each of the figure's surfaces. A derived table's id is in the generated page    |

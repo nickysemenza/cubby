@@ -10,7 +10,7 @@ import {
   runStatus,
   isStepRunPurpose,
 } from "@cubby/schemas/run-fields";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import { loadRunReportedWork } from "~/domains/run/server/repo/import-review-gaps";
 import {
@@ -59,11 +59,15 @@ import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-re
 
 const PAGE_SIZE = 25;
 
-const ENDED_STEP_STATES: readonly string[] = ["done", "failed"];
-const ENDED_OPERATION_STATES: readonly string[] = ["completed", "failed"];
-
-/** A Run's steps and durable operations, straight from `RunStep` and `RunOperation`. */
-async function runWork(db: Database, id: string): Promise<RunWork> {
+/**
+ * A Run's steps and durable operations, straight from `RunStep` and `RunOperation`. `open` reads
+ * only the ones that have not ended: that list is polled, and a long run's history is not in it.
+ */
+async function runWork(
+  db: Database,
+  id: string,
+  scope: "all" | "open",
+): Promise<RunWork> {
   const q = getDb(db);
   const [steps, operations] = await Promise.all([
     q
@@ -75,7 +79,14 @@ async function runWork(db: Database, id: string): Promise<RunWork> {
         errors: runStep.errors,
       })
       .from(runStep)
-      .where(sql`${runStep.runId} = ${id}::uuid`)
+      .where(
+        and(
+          sql`${runStep.runId} = ${id}::uuid`,
+          scope === "open"
+            ? notInArray(runStep.state, ["done", "failed"])
+            : undefined,
+        ),
+      )
       .orderBy(runStep.position),
     q
       .select({
@@ -85,7 +96,14 @@ async function runWork(db: Database, id: string): Promise<RunWork> {
         error: runOperation.error,
       })
       .from(runOperation)
-      .where(sql`${runOperation.runId} = ${id}::uuid`)
+      .where(
+        and(
+          sql`${runOperation.runId} = ${id}::uuid`,
+          scope === "open"
+            ? notInArray(runOperation.state, ["completed", "failed"])
+            : undefined,
+        ),
+      )
       .orderBy(runOperation.startedAt),
   ]);
   return {
@@ -306,16 +324,10 @@ export const RUN_REPORTS = {
   "run.open-work": runSlot(async (execution) => {
     const id = await execution.read(runId);
     const db = execution.request.db;
-    const [evidence, work] = await Promise.all([
+    const [evidence, current] = await Promise.all([
       loadRunReportedWork(db, id),
-      runWork(db, id),
+      runWork(db, id, "open"),
     ]);
-    const current: RunWork = {
-      steps: work.steps.filter((row) => !ENDED_STEP_STATES.includes(row.state)),
-      operations: work.operations.filter(
-        (row) => !ENDED_OPERATION_STATES.includes(row.state),
-      ),
-    };
     return {
       blocks: [
         ...(current.steps.length || current.operations.length
@@ -347,7 +359,7 @@ export const RUN_REPORTS = {
     if (!isExecutedRunPurpose(purpose)) return { blocks: [] };
     return {
       blocks: runDiagnosticsBlocks(
-        await runWork(execution.request.db, await execution.read(runId)),
+        await runWork(execution.request.db, await execution.read(runId), "all"),
       ),
     };
   }),

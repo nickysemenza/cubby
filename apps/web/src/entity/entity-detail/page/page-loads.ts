@@ -16,6 +16,7 @@ import {
   isPageRead,
   type OutputKey,
   type PageSurface,
+  readsWhenOpened,
   type ResolvedRecordPage,
   type ResolvedSection,
   sectionShows,
@@ -27,7 +28,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { chunk } from "es-toolkit";
+import { chunk, partition } from "es-toolkit";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
@@ -49,6 +50,7 @@ import { connectedViews, type ReadLoad } from "../plan/plan-detail-page";
 import { recordPhotos } from "../record-photos";
 import { connectionsPreviewOptions } from "../record-relations";
 import { reportIsEmpty } from "../report-empty";
+import { reportFailureOf } from "../report-failure";
 import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
 import type {
   PageLoadsContextValue,
@@ -192,6 +194,8 @@ export function mergeSectionReport(
  * How far every read behind a record page has got, in the terms the planner
  * uses, and how to try a failed one again. Each output names one query shared
  * by planning and drawing, so counts, figures and sections never disagree.
+ * Evidence reports wait until their section is open (`readsWhenOpened`); until
+ * then they are pending, which keeps the closed section in place.
  */
 export function usePageLoads<E extends GenericDetailEntity>({
   entity,
@@ -200,6 +204,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
   surface,
   quality,
   operations,
+  isOpen,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
@@ -207,6 +212,8 @@ export function usePageLoads<E extends GenericDetailEntity>({
   surface: PageSurface;
   quality: DataQuality | null | undefined;
   operations: PageOperations;
+  /** Whether the member has a section's fold or tab open. */
+  isOpen: (sectionId: string) => boolean;
 }) {
   const queryClient = useQueryClient();
   const hydrated = useHydrated();
@@ -290,19 +297,38 @@ export function usePageLoads<E extends GenericDetailEntity>({
     })),
   });
 
-  const allReportSlots = suffixes(owned, "report:").map((slot): ReportSlot =>
-    reportSlot.parse(slot),
-  );
-  const reportBatches = chunkReportSlots(allReportSlots);
+  const reportSlotsOf = (outputs: Iterable<OutputKey>): ReportSlot[] =>
+    suffixes(outputs, "report:").map((slot) => reportSlot.parse(slot));
+  const outputsOf = (section: ResolvedSection): OutputKey[] => [
+    ...sectionShows(page, section, surface),
+    ...section.reads,
+  ];
+  const [onOpening, atOnce] = partition(sections, readsWhenOpened);
+  const readAtOnce = new Set(reportSlotsOf(atOnce.flatMap(outputsOf)));
+  // A closed section's reports keep what they last read, but neither read nor poll.
+  const reportBatches = [
+    ...chunkReportSlots([...readAtOnce]).map((slots) => ({
+      slots,
+      atOnce: true,
+      open: true,
+    })),
+    ...onOpening.flatMap((section) =>
+      chunkReportSlots(
+        reportSlotsOf(outputsOf(section)).filter(
+          (slot) => !readAtOnce.has(slot),
+        ),
+      ).map((slots) => ({ slots, atOnce: false, open: isOpen(section.id) })),
+    ),
+  ];
   const useReportSetting =
     useEntityWebPlugin(entity)?.useReportSetting ?? useNoReportSetting;
   // SAFETY: the plugin registered for `entity` reads that entity's record.
   const setting = useReportSetting(record as never);
   const pollReports = entity === "run";
   const reportBatchQueries = useQueries({
-    queries: reportBatches.map((wanted) => ({
-      ...entityReport.getMany.queryOptions({ id, slots: wanted, setting }),
-      enabled: hydrated,
+    queries: reportBatches.map(({ slots, open }) => ({
+      ...entityReport.getMany.queryOptions({ id, slots, setting }),
+      enabled: hydrated && open,
       refetchInterval: pollReports
         ? (state: {
             state: {
@@ -323,7 +349,10 @@ export function usePageLoads<E extends GenericDetailEntity>({
       : undefined;
   const batchServerStatus = pollReports
     ? reportBatchQueries
-        .flatMap((query) => query.data?.reports ?? [])
+        // A closed section's last read can hold a status the run has left.
+        .flatMap((query, index) =>
+          reportBatches[index]?.atOnce ? (query.data?.reports ?? []) : [],
+        )
         .find((entry) => entry.report.status !== undefined)?.report.status
     : undefined;
   useEffect(() => {
@@ -333,8 +362,8 @@ export function usePageLoads<E extends GenericDetailEntity>({
   }, [pollReports, queryClient, id, batchServerStatus, shownStatus]);
 
   const batchIndexBySlot = new Map<ReportSlot, number>();
-  reportBatches.forEach((batch, index) => {
-    for (const slot of batch) batchIndexBySlot.set(slot, index);
+  reportBatches.forEach(({ slots }, index) => {
+    for (const slot of slots) batchIndexBySlot.set(slot, index);
   });
 
   const gaps = gapOutputs(page, quality);
@@ -450,11 +479,14 @@ export function usePageLoads<E extends GenericDetailEntity>({
           return (
             query &&
             resolveQueryLoad(query, (data) => {
+              if (reportFailureOf(data, parsed.data)) return { state: "error" };
               const report = data.reports.find(
                 ({ slot }) => slot === key,
               )?.report;
               if (report && !reportIsEmpty(report.blocks))
                 return { state: "ready" };
+              // It was opened to be read, so it stays and says it is empty.
+              if (!reportBatches[batchIndex]?.atOnce) return { state: "ready" };
               return {
                 state: "empty",
                 figure: (report?.figure ?? report?.digest ?? null) !== null,
@@ -513,7 +545,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
     );
   };
 
-  /** The query behind an output that can fail. */
+  /** The query behind an output that can fail as a whole. */
   const queryOf = (output: OutputKey) => {
     if (viaPreview.has(output)) return preview;
     if (output.startsWith("relation:")) {
@@ -535,17 +567,29 @@ export function usePageLoads<E extends GenericDetailEntity>({
     return undefined;
   };
 
+  /** What failed behind an output: its whole read, or this one report of it. */
+  const errorOf = (output: OutputKey): Error | null => {
+    const query = queryOf(output);
+    if (query?.isError) return query.error;
+    const slot = reportSlot.safeParse(output.replace("report:", ""));
+    const index = slot.success ? batchIndexBySlot.get(slot.data) : undefined;
+    return index === undefined || !slot.success
+      ? null
+      : reportFailureOf(reportBatchQueries[index]?.data, slot.data);
+  };
+
   const reportOf = (slot: ReportSlot): SharedReportEntry | undefined => {
     const batchIndex = batchIndexBySlot.get(slot);
     if (batchIndex === undefined) return undefined;
     const query = reportBatchQueries[batchIndex];
     if (!query) return undefined;
     const entry = query.data?.reports.find((item) => item.slot === slot);
+    const failure = reportFailureOf(query.data, slot);
     return {
       isPending: query.isPending,
-      isError: query.isError,
-      isSuccess: query.isSuccess,
-      error: query.error,
+      isError: query.isError || failure !== null,
+      isSuccess: query.isSuccess && failure === null,
+      error: query.error ?? failure,
       report: entry?.report,
       refetch: () => void query.refetch(),
     };
@@ -591,9 +635,11 @@ export function usePageLoads<E extends GenericDetailEntity>({
     context,
     /** What failed among `outputs`, ready for a section's or figure's retry. */
     failureOf: (outputs: readonly OutputKey[]) => {
-      const failedQueries = [
-        ...new Set(outputs.map(queryOf).filter((query) => query?.isError)),
-      ];
+      const failed = outputs.flatMap((output) => {
+        const error = errorOf(output);
+        return error === null ? [] : [{ error, query: queryOf(output) }];
+      });
+      const failedQueries = [...new Set(failed.map(({ query }) => query))];
       const failedSections = [
         ...new Set(
           outputs
@@ -609,7 +655,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
         return null;
       }
       const error =
-        failedQueries[0]?.error ??
+        failed[0]?.error ??
         reported[failedSections[0] ?? ""]?.error ??
         new Error("Failed to load");
       return {
