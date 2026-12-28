@@ -171,6 +171,8 @@ type BundleLimits = {
   imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
+  /** Site that may hold the listings of one order. Absent for passive captures. */
+  listingDomain?: string;
   sharedHistory?: string;
   text: number;
   recipeHtml: number;
@@ -1176,6 +1178,38 @@ export function compactPageBundle(
     }
     return false;
   };
+  // A title in an address is mostly plain words, however long, with short
+  // numbers and perhaps a barcode at the end. Other parts are few and short:
+  // a token is mostly those.
+  const isTitleSlug = (name: string) => {
+    if (
+      name.length > 200 ||
+      /(?:^|-)[\da-f]{8}(?:-[\da-f]{4}){3}-/iu.test(name)
+    )
+      return false;
+    const parts = name
+      .replace(/\.html?$/iu, "")
+      .split(/-+/u)
+      .filter(Boolean);
+    if (/^\d{5,14}$/u.test(parts.at(-1) ?? "")) parts.pop();
+    const words = parts.filter((part) =>
+      /^(?=.{1,18}$)(?:\p{Lu}?\p{Ll}+|\p{Lu}{1,5})$/u.test(part),
+    );
+    const others = parts.filter(
+      (part) => !words.includes(part) && !/^\d{1,4}(?:\.\d{1,2})?$/u.test(part),
+    );
+    return (
+      words.length >= 3 &&
+      words.filter((word) => word.length >= 3).length >= 2 &&
+      words.length * 2 >= parts.length &&
+      others.length <= 3 &&
+      others.every((part) =>
+        /^(?:\p{L}{1,5}\d{1,4}|\d{1,4}\p{L}{1,5}|(?=.{1,18}$)\p{Lu}?\p{Ll}+\p{Lu}\p{Ll}+)$/u.test(
+          part,
+        ),
+      )
+    );
+  };
   // A store can pair a printed order number with an opaque detail key.
   const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
     const detailKey =
@@ -1194,11 +1228,7 @@ export function compactPageBundle(
         name === undefined ||
         !/^[\p{L}\p{N}_.-]*$/u.test(name) ||
         (secretValue(name) &&
-          // A short count can appear anywhere in a readable slug. Still
-          // require three words and reject any other opaque component.
-          !/^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}$/u.test(
-            name.replace(/^\d{1,3}-|-\d{1,3}(?=-|$)/u, ""),
-          ) &&
+          !isTitleSlug(name) &&
           !(
             i === segments.length - 1 &&
             (segment === detailKey || printedInRow(anchor, url, segment))
@@ -1303,15 +1333,10 @@ export function compactPageBundle(
     const links = new Map<string, BundleLink>();
     const { photoHrefs, labels } = linkedPhotoDestinations();
     const photos = new Map<string, BundleLink>();
-    const rememberPhotoLink = (
-      anchor: HTMLAnchorElement,
-      link: BundleLink,
-      parsed: URL,
-    ) => {
+    const rememberPhotoLink = (anchor: HTMLAnchorElement, link: BundleLink) => {
       const { text, href } = link;
       if (
         photoHrefs.has(anchor.href) &&
-        parsed.origin === location.origin &&
         !pairedDetails.has(href) &&
         !anchor.closest(AD_OR_CHROME_IMAGE)
       ) {
@@ -1327,6 +1352,55 @@ export function compactPageBundle(
       }
     };
     const here = safeUrl(location.href);
+    // Only a page that prints one order number has items. Its links beside a
+    // price precede other content, so a long menu can't crowd them out.
+    const items = new Map<string, BundleLink>();
+    const oneOrder =
+      investigation &&
+      orderRows.length < 2 &&
+      new Set(
+        lines.flatMap((line) =>
+          labeledOrderIds(line.replaceAll("#:", "#")).map((id) =>
+            id.toUpperCase(),
+          ),
+        ),
+      ).size === 1;
+    const besidePrice = (anchor: HTMLAnchorElement) => {
+      if (
+        !oneOrder ||
+        items.size >= 40 ||
+        ACCOUNT.test(anchor.pathname) ||
+        !visible(anchor) ||
+        anchor.closest(`${SITE_CHROME},header,[role='banner'],${CART_SIDEBAR}`)
+      )
+        return false;
+      let row = anchor.parentElement;
+      while (row && !row.matches("main,[role=main],body")) {
+        if (row.querySelector("h1")) return false;
+        if (HAS_MONEY.test(visibleRowText(row)))
+          return (
+            row.querySelectorAll("a[href]").length <= 12 &&
+            !insideRecommendationSection(anchor, "visible")
+          );
+        row = row.parentElement;
+      }
+      return false;
+    };
+    // Any other link that leaves the page's host must be in `pairedDetails`.
+    const listing = (url: URL) => {
+      const path = decodeStrict(url.pathname)?.at(-1);
+      return (
+        Boolean(limits.listingDomain && path) &&
+        !url.port &&
+        (url.hostname === limits.listingDomain ||
+          url.hostname.endsWith("." + limits.listingDomain)) &&
+        [...url.searchParams.keys()].every((key) =>
+          /^(?:variant|sku)$/u.test(key),
+        ) &&
+        PRODUCT_HREF_PATH.test(url.pathname) &&
+        !EVIDENCE_ACTION_SEGMENT.test(path!)
+      );
+    };
     const anchors = [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ];
@@ -1340,11 +1414,15 @@ export function compactPageBundle(
       !room &&
       (pages.size >= 10 || (!next && !anchor.search)) &&
       !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
-    const navigationCandidate = (anchor: HTMLAnchorElement) => {
+    const navigationCandidate = (
+      anchor: HTMLAnchorElement,
+      isItem: boolean,
+    ) => {
       if (!visible(anchor)) return null;
       if (
         inactiveLink(anchor) ||
-        anchor.closest("[onclick]") ||
+        // Cubby opens an item's address and never runs its row's handler.
+        (isItem ? anchor.matches("[onclick]") : anchor.closest("[onclick]")) ||
         LINK_ACTION.test(anchor.title)
       )
         return null;
@@ -1353,7 +1431,11 @@ export function compactPageBundle(
       if (!href || href.length > 2000) return null;
       const parsed = new URL(href);
       if (outsideHistory(parsed)) return null;
-      if (parsed.origin !== location.origin && !pairedDetails.has(href))
+      if (
+        parsed.origin !== location.origin &&
+        !pairedDetails.has(href) &&
+        !(isItem && listing(parsed))
+      )
         return null;
       if (
         losslessUrl(rawHref) !== href &&
@@ -1406,8 +1488,9 @@ export function compactPageBundle(
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size <= 10);
-      if (atCapacity(anchor, Boolean(room), next)) continue;
-      const candidate = navigationCandidate(anchor);
+      const isItem = !next && besidePrice(anchor);
+      if (!isItem && atCapacity(anchor, Boolean(room), next)) continue;
+      const candidate = navigationCandidate(anchor, isItem);
       if (!candidate) continue;
       const { href, parsed, path, printed } = candidate;
       const product = productAnchor(anchor);
@@ -1418,7 +1501,7 @@ export function compactPageBundle(
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
-      rememberPhotoLink(anchor, link, parsed);
+      rememberPhotoLink(anchor, link);
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
@@ -1428,6 +1511,9 @@ export function compactPageBundle(
         pages.size < 10
       ) {
         pages.set(href, link);
+      } else if (isItem && text) {
+        if (product) link.product = true;
+        items.set(href, link);
       } else if (menu && room && text && !product && path === "index") {
         const entries = group ?? [];
         entries.push(link);
@@ -1459,7 +1545,7 @@ export function compactPageBundle(
         }
       }
       // Keep one path out of each landmark and a page continuation before
-      // the order rows.
+      // the order rows and items.
       // Additional menu entries and page numbers can follow those rows.
       const pagination = [...pages.values()];
       const navigationLinks = [...menuLinks, ...pagination];
@@ -1470,10 +1556,11 @@ export function compactPageBundle(
       const priority = new Set(menuLinks.slice(0, menus.size));
       if (continuation) priority.add(continuation);
       const ranked = [
-        ...(details.size
+        ...(details.size || items.size
           ? [
               ...priority,
               ...details.values(),
+              ...items.values(),
               ...navigationLinks.filter((link) => !priority.has(link)),
             ]
           : navigationLinks),

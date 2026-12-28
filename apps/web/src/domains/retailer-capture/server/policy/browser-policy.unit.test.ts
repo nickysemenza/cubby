@@ -19,6 +19,7 @@ import {
 import { etagMatches } from "./browser-policy";
 import {
   approvalScope,
+  holdsManyStores,
   registrableDomain,
   resolveVendorCandidates,
   sameStoreOrigin,
@@ -976,4 +977,13 @@ describe("a doubt that is only an estimated label", () => {
   ])("is not one of these: %j", (...warnings) => {
     expect(isOnlyEstimated({ warnings })).toBe(false);
   });
+});
+
+it("tells a host of many stores from a store or marketplace", () => {
+  expect(
+    ["square.site", "shop.app", "notion.site"].map(holdsManyStores),
+  ).toEqual([true, true, true]);
+  expect(
+    ["alpha.square.site", "ebay.com", "shop.example"].map(holdsManyStores),
+  ).toEqual([false, false, false]);
 });

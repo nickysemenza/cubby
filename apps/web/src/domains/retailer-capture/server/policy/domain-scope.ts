@@ -3,7 +3,10 @@ import {
   browserHostMatchesDomain,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
-import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
+import {
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+  TENANT_HOST_DOMAINS,
+} from "@cubby/schemas/values/browser-domains";
 import { getDomain } from "tldts";
 
 import { SHARED_PLATFORM_DOMAINS } from "~/lib/vendor/domains";
@@ -260,6 +263,21 @@ export function approvalScope(host: string): string | null {
     })()
   );
 }
+
+/** The site a Run may open for a page there: its whole store, as an order and
+ * its listings are often on different hosts, or else the host alone. */
+export function runSite(host: string): string | null {
+  const store = approvalScope(host);
+  return store && !holdsManyStores(store)
+    ? store
+    : normalizeBrowserDomain(host);
+}
+
+/** Whether each subdomain of `domain` is an unrelated store. A marketplace's
+ * subdomains are its own. */
+export const holdsManyStores = (domain: string) =>
+  isHostingPlatformDomain(domain) ||
+  TENANT_HOST_DOMAINS.some((host) => host === domain);
 
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {

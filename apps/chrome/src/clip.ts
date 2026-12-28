@@ -160,6 +160,7 @@ export async function readBundle(
   sectionHint?: string | null,
   documentId?: string,
   requestedPage?: string,
+  listingDomain?: string,
 ): Promise<PageBundle | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
@@ -170,7 +171,15 @@ export async function readBundle(
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
-    args: [bundleLimits(mode, jsonLdSchema, requestedPage, sectionHint)],
+    args: [
+      bundleLimits(
+        mode,
+        jsonLdSchema,
+        requestedPage,
+        sectionHint,
+        listingDomain,
+      ),
+    ],
   });
   if (documentId && injected?.documentId !== documentId) return null;
   const bundle = injected?.result ?? null;
