@@ -139,7 +139,7 @@ import {
   searchInvestigationMail,
 } from "./investigation-mail";
 import { repairContextPage } from "./repair-context-page";
-import { applyRunControl, runCommandOperation } from "./run-command";
+import { runCommandOperation } from "./run-command";
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -300,36 +300,6 @@ function sweepScopes(input: SweepStartInput): SweepFamilyScope[] {
     );
     return { family: entry.family, scope: { records: [...records.values()] } };
   });
-}
-
-// RUN-COMMANDS-OLD: `run.command` replaces this once the run page moves.
-async function controlRunOperation(
-  context: AuthenticatedRequestContext,
-  { runId, ...input }: z.infer<typeof runContract.ops.control.input>,
-): Promise<z.input<typeof runContract.ops.control.output>> {
-  await memberParty(context);
-  if (input.action !== "cancel") requireMemberControl(context.actorContext);
-  const [target] = await getDb(context.db)
-    .select({ id: runTable.id, purpose: runTable.purpose })
-    .from(runTable)
-    .where(eq(runTable.shortcode, runShortcode.parse(runId)))
-    .limit(1);
-  if (!target) throw createAppError("RUN_NOT_FOUND", "Run was not found");
-  if (
-    context.actorContext.agentId?.startsWith("pi:") &&
-    target.id !== context.actorContext.runId
-  )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The Pi can cancel only its own Run.",
-    );
-  const successor = await applyRunControl(
-    context.db,
-    context.actorContext,
-    target,
-    { runPublicId: runId, ...input },
-  );
-  return { run: await loadRunDetail(context.db, runId), successor };
 }
 
 export const runHandlers = implementOperationDomain(runContract, {
@@ -849,7 +819,6 @@ export const runHandlers = implementOperationDomain(runContract, {
       _runExecution: { run: runId, operationId },
     });
   },
-  control: controlRunOperation,
   command: runCommandOperation,
   sweep: async (context, input) => {
     let families: SweepFamilyScope[];

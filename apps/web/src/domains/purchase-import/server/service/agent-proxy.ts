@@ -14,7 +14,6 @@ import {
 } from "~/domains/purchase-agent/server/service/transcript-value";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import {
-  controlRun,
   findRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/domains/run/server/repo/run-control";
@@ -33,7 +32,7 @@ import type {
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
 const detailSuffix = /^calls\/[a-f0-9]{64}$/u;
-const allowedSuffix = /^(?:|abort|stream)$/u;
+const allowedSuffix = /^(?:|stream)$/u;
 
 const FOREIGN_RUN = "Import Run does not belong to this member";
 
@@ -161,7 +160,6 @@ export function purchaseAgentRequestIsWritable(input: {
   return (
     input.method === "GET" ||
     input.method === "HEAD" ||
-    input.suffix === "abort" ||
     ACTIVE_STATUSES.has(input.status)
   );
 }
@@ -213,30 +211,16 @@ export async function proxyPurchaseAgentRequest(input: {
   }
 
   const forwarded = createPurchaseAgentRequest(input.request, suffix);
-  // RUN-COMMANDS-OLD: the run page posts here until it sends abort_agent.
-  const aborts = input.request.method === "POST" && suffix === "abort";
   const agents = getPurchaseImportRunAgentNamespace();
-  const response = aborts
-    ? await abortAgent({
-        scope,
-        publicId,
-        context: input.context,
-        request: forwarded,
-        cancel: () =>
-          controlRun(input.context.db, input.context.actorContext, {
-            runPublicId: publicId,
-            action: "cancel",
-          }),
-      })
-    : agents
-      ? await runCoordinator(agents, scope.public.agentId).fetch(forwarded)
-      : null;
+  const response = agents
+    ? await runCoordinator(agents, scope.public.agentId).fetch(forwarded)
+    : null;
   if (!response)
     return Response.json(
       { error: AGENT_UNAVAILABLE },
       { status: 503, headers },
     );
-  if (response.ok && input.request.method === "POST" && !aborts) {
+  if (response.ok && input.request.method === "POST") {
     await recordRunControlEvent(input.context.db, input.context.actorContext, {
       runPublicId: publicId,
       action: "prompt",

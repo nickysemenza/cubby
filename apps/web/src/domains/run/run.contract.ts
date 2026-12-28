@@ -76,7 +76,6 @@ import { runCommand, runCommandId } from "@cubby/schemas/run-commands";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { runRestartInput } from "@cubby/schemas/run-fields";
 import {
-  runControlAction,
   runPurpose,
   runRetirementReason,
   runStatus,
@@ -280,20 +279,10 @@ const runSuccessor = z.object({
   created: z.boolean(),
 });
 
-// RUN-COMMANDS-OLD: `run.command` replaces this once the run page moves.
-const runControlInput = z.object({
-  runId: runShortcode,
-  action: runControlAction,
-});
 const runRetryStepInput = z.object({
   runId: runShortcode,
   /** The RunStep key (`exif`, `field_roster`) whose failures run again. */
   stepKey: z.string().min(1),
-});
-
-const runControlOutput = z.object({
-  run: runDetail,
-  successor: runSuccessor.nullable(),
 });
 
 export const runContract = defineContract(
@@ -713,20 +702,6 @@ export const runContract = defineContract(
       }),
       output: commitPurchaseImportOut,
       invalidates: ["runOnly", "purchase", "product"],
-    }),
-    // RUN-COMMANDS-OLD: the run page, its row verbs and older clients.
-    control: mutation({
-      exposure: "view",
-      note: "Older clients only; agents use run.command",
-      command: {
-        label: "Update Run",
-        confirmation: null,
-        navigateRunPath: "successor.publicId",
-      },
-      nativeModels: { input: "json", output: "json" },
-      input: runControlInput,
-      output: runControlOutput,
-      invalidates: ["runOnly"],
     }),
     retryStep: mutation({
       description:

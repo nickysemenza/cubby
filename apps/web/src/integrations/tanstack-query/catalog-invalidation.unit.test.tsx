@@ -94,7 +94,7 @@ describe("catalog-driven invalidation", () => {
     const detail = cacheQuery("detail", run.history);
     const untagged = cacheQuery("untagged", run.workSnapshot);
 
-    await runMutation(wrapper, run.control, {});
+    await runMutation(wrapper, run.command, {});
 
     expect(detail.state.isInvalidated).toBe(true);
     expect(untagged.state.isInvalidated).toBe(false);
