@@ -769,8 +769,8 @@ export async function syncShipmentTrackingKeys(
       RETURNING k."shipmentId"
     ),
     inserted AS (
-      INSERT INTO "ShipmentTrackingKey" ("shipmentId", "trackingKey", "carrierKey", "firstDay", "lastDay")
-      SELECT d.shipment_id, d.tk, NULL, NULL, NULL
+      INSERT INTO "ShipmentTrackingKey" ("shipmentId", "trackingKey")
+      SELECT d.shipment_id, d.tk
       FROM desired_clean d
       ORDER BY d.shipment_id, d.tk COLLATE "C"
       ON CONFLICT ("shipmentId", "trackingKey") DO NOTHING

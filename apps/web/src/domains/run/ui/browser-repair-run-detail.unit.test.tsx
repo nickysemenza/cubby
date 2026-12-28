@@ -526,7 +526,7 @@ it("still shows what an older Run proposed, with nothing to approve", async () =
         },
       ],
       latestProposal: {
-        status: "proposed",
+        status: "findings_only",
         proposal: {
           summary: "One number needs review",
           findings: [
@@ -568,7 +568,7 @@ it("still shows what an older Run proposed, with nothing to approve", async () =
       },
     }),
   });
-  expect(await screen.findByText("Expired")).toBeTruthy();
+  expect(await screen.findByText("Suggestions only")).toBeTruthy();
   expect(screen.getByText("Fill missing order number")).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("button", { name: /approve|reject/i })).toBeNull();

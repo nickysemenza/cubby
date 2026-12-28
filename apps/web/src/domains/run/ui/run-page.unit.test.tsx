@@ -757,7 +757,6 @@ describe("Run state and recovery on the page", () => {
           tokensOut: 3_400,
           byTier: { standard: 420_000, flex: 0 },
         },
-        lastWatchdogNudgeAt: at(-180),
         externalGate: {
           gateKey: "shop:synthetic",
           provider: "shop",
@@ -783,7 +782,6 @@ describe("Run state and recovery on the page", () => {
     expect(alert).toHaveTextContent(
       "External gate: Shop · Synthetic Member · Rate limited · 3× 429",
     );
-    expect(alert.textContent).toMatch(/Nudged/u);
 
     // The first click asks; only the confirmation wakes the Run.
     fireEvent.click(await screen.findByRole("button", { name: "Wake now" }));

@@ -10,7 +10,6 @@ const STATE_LABEL = {
   leased: "Processing",
   waiting_for_device: "Waiting for Apple",
   failed: "Failed",
-  abandoned: "Abandoned",
 } as const satisfies Record<
   ImageProcessingJobState | ImageDerivativeStatus,
   string

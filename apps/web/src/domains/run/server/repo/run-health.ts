@@ -237,7 +237,6 @@ export function buildRunHealth(
     now: Date;
     lastTool: WorkOperation | undefined;
     cost: RunHealth["cost"];
-    lastWatchdogNudgeAt: string | null;
     externalGate?: ProviderGateState | null;
   },
 ): RunHealth {
@@ -315,7 +314,6 @@ export function buildRunHealth(
     cost: input.cost,
     phases,
     stallReason: verdict === "stalled" ? stallReason : null,
-    lastWatchdogNudgeAt: input.lastWatchdogNudgeAt,
     externalGate: ended ? null : externalGate,
     debug: { passes },
   };

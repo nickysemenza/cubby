@@ -984,7 +984,7 @@ export async function controlRun(
         dispatchEventId,
       };
     }
-    if (input.action === "retry" || input.action === "escalate_sol") {
+    if (input.action === "retry") {
       if (liveSuccessor) {
         return {
           publicId: input.runPublicId,
@@ -1073,8 +1073,10 @@ export async function controlRun(
         dispatchEventId,
       };
     }
-    if (input.action === "cancel" || input.action === "abort") {
-      const dispatchAbort = input.action === "abort";
+    if (input.action === "cancel") {
+      const dispatchAbort =
+        locked.status === "dispatch_failed" &&
+        locked.coordinatorStartedAt === null;
       await tx
         .update(runTable)
         .set({
@@ -1141,6 +1143,7 @@ export async function controlRun(
       };
     }
 
-    throw new Error(`Unsupported Run control: ${input.action}`);
+    const exhaustive: never = input.action;
+    throw new Error(`Unsupported Run control: ${String(exhaustive)}`);
   });
 }

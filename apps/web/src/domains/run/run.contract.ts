@@ -713,7 +713,7 @@ export const runContract = defineContract(
     }),
     command: mutation({
       description:
-        "Act on one Run with a command from its availableCommands, read with entity_read get and fields ['availableCommands'], or run_read.member_session_read. Send that command's id and revision. cancel stops active work. retry opens the Run's existing successor or starts one with its unresolved targets, or relaunches a failed workflow Run in place. restart starts a fresh Run with the same inputs. A command the Run does not offer, or an old revision, refuses without changing it.",
+        "Act on one Run with a command from its availableCommands, read with entity_read get and fields ['availableCommands'], or run_read.member_session_read. Send that command's id and revision. cancel stops active or failed-dispatch work. retry opens the Run's existing successor or starts one with its unresolved targets, or relaunches a failed workflow Run in place. restart starts a fresh Run with the same inputs. A command the Run does not offer, or an old revision, refuses without changing it.",
       destructive: true,
       openWorld: true,
       command: {

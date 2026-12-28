@@ -404,7 +404,7 @@ export const browserRepairProposal = pgTable(
     piTaskId: text("piTaskId").notNull(),
     status: text("status")
       .notNull()
-      .default("proposed")
+      .default("findings_only")
       .$type<BrowserRepairProposalStatus>(),
     proposal: jsonb("proposal").$type<BrowserRepairProposalPayload>().notNull(),
     proposalHash: text("proposalHash").notNull(),

@@ -477,6 +477,24 @@ describe("run.command", () => {
     expect((await rowOf(own)).status).toBe("cancelled");
   });
 
+  it("stops a Run whose dispatch failed before any coordinator picked it up", async () => {
+    const id = await mailRun(await members());
+    await set(id, { status: "dispatch_failed", coordinatorStartedAt: null });
+    const offers = (await offered(id)).map((item) => item.id);
+    expect(offers).toEqual(
+      expect.arrayContaining(["retry_dispatch", "cancel"]),
+    );
+    expect(offers).not.toContain("abort_agent");
+
+    const { shortcode } = await rowOf(id);
+    const { revision } = await offer(id, "cancel");
+    await command(ctx.db, shortcode, "cancel", revision);
+    expect(await rowOf(id)).toMatchObject({
+      status: "cancelled",
+      failureCode: "dispatch_aborted",
+    });
+  });
+
   it("ends the Run before telling its agent, and never reaches a foreign agent", async () => {
     const people = await members();
     const id = await mailRun(people);
@@ -509,10 +527,7 @@ describe("run.command", () => {
       .select({ action: runControlEvent.action })
       .from(runControlEvent)
       .where(eq(runControlEvent.runId, id));
-    expect(events.map(({ action }) => action).sort()).toEqual([
-      "abort",
-      "cancel",
-    ]);
+    expect(events.map(({ action }) => action)).toEqual(["cancel"]);
 
     // An agent that does not answer leaves the Run stopped, and says so.
     const silent = await mailRun(people);

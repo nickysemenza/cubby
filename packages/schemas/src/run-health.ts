@@ -58,7 +58,6 @@ export const runHealth = z.object({
     }),
   ),
   stallReason: z.string().nullable(),
-  lastWatchdogNudgeAt: timestamp.nullable(),
   externalGate: providerGateState.nullable().default(null),
   debug: z.object({
     // A measured step carries wall time only. It cannot be retried or hold a lease.

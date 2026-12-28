@@ -85,11 +85,6 @@ export function RunDebugDrawer({
                       : formatAge(health.heartbeatAgeS),
                   className: mono,
                 },
-                {
-                  label: "Watchdog nudge",
-                  value: exact(health.lastWatchdogNudgeAt),
-                  className: mono,
-                },
                 ...gateFacts(health.externalGate),
               ]}
             />

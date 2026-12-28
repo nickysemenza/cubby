@@ -20,6 +20,7 @@ import { createLogger, withLogContext } from "~/server/observability/log";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
+  backgroundJobLabel,
   backgroundJobMessageSchema,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
@@ -602,7 +603,15 @@ async function runQueueInvocation(
                           },
                           async () => {
                             try {
-                              await executeBackgroundJobV4(db, entry.job);
+                              await withInvocationDbOperationMetric(
+                                env,
+                                {
+                                  route: backgroundJobLabel(entry.job),
+                                  workload,
+                                },
+                                () => executeBackgroundJobV4(db, entry.job),
+                                "db_job",
+                              );
                               entry.message.ack();
                               anySucceeded = true;
                             } catch (error) {

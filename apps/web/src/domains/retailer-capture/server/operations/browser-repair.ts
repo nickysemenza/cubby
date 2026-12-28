@@ -4294,15 +4294,6 @@ export async function repairRunFinished(
       and(
         eq(browserRepairProposal.runId, runId),
         eq(browserRepairProposal.generation, generation),
-        inArray(browserRepairProposal.status, [
-          "applied",
-          "partially_applied",
-          "failed",
-          "findings_only",
-          "reverted",
-          "rejected",
-          "expired",
-        ]),
       ),
     )
     .limit(1);

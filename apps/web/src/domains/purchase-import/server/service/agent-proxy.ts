@@ -102,7 +102,7 @@ export async function readPurchaseAgentConversation(input: {
 
 /**
  * Stop a Run and its live agent, in this order: the caller proved it holds the
- * agent, the Run is cancelled, the coordinator is told, the event is recorded.
+ * agent, the Run is cancelled (which records the event), the coordinator is told.
  * An agent that is not loaded keeps the abort for its next page
  * (`agent-host.ts`), so telling it can succeed after the Run has ended.
  */
@@ -120,11 +120,6 @@ async function abortAgent(input: {
     agents,
     input.scope.public.agentId,
   ).fetch(input.request);
-  if (response.ok)
-    await recordRunControlEvent(input.context.db, input.context.actorContext, {
-      runPublicId: input.publicId,
-      action: "abort",
-    });
   return response;
 }
 

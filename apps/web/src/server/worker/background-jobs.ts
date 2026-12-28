@@ -257,6 +257,20 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;
 
+/** The job's telemetry name: its kind, plus what tells two of that kind apart. */
+export function backgroundJobLabel(job: BackgroundJobMessage): string {
+  switch (job.kind) {
+    case "scheduled_job":
+      return `${job.kind}:${job.jobKey}`;
+    case "run_step":
+      return `${job.kind}:${job.purpose}`;
+    case "derived_target_sweep":
+      return `${job.kind}:${job.target}`;
+    default:
+      return job.kind;
+  }
+}
+
 export function parseBackgroundJobMessage(
   body: unknown,
 ): BackgroundJobMessage | null {
