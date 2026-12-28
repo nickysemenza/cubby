@@ -317,9 +317,12 @@ function hasFoodDetails(product: z.infer<typeof productDetailOut>) {
 
 export const plugin = defineEntityWebPlugin("product")({
   detailSlots: {
-    "product-group": detailSlot(() =>
-      named(import("./product-group-table"), "ProductGroupSlot"),
-    ),
+    "product-group": implemented({
+      component: lazy(() =>
+        named(import("./product-group-table"), "ProductGroupSlot"),
+      ),
+      untitled: true,
+    }),
     ownership: detailSlot(() =>
       named(import("./product-runs"), "ProductOwnershipEvidence"),
     ),
@@ -331,19 +334,10 @@ export const plugin = defineEntityWebPlugin("product")({
       () => named(import("./slots"), "ProductUnitMappings"),
       (product) => product.unitMappings.length > 0 || hasFoodDetails(product),
     ),
-    cookbooks: detailSlot(
-      () => named(import("./slots"), "ProductCookbooks"),
-      (product) => product.cookbooks.length > 0,
-    ),
     "recipe-appearances": detailSlot(
       () => named(import("./slots"), "ProductRecipeAppearances"),
       (product) => product.ingredient !== null,
     ),
-    labels: detailSlot(
-      () => named(import("./slots"), "ProductLabels"),
-      (product) => product.labelImages.length > 0,
-    ),
-    runs: detailSlot(() => named(import("./product-runs"), "ProductRuns")),
   },
   listSlots: {
     catalog: productList("catalog"),

@@ -408,7 +408,6 @@ export const nativeCoverage = {
       "product.product-group",
       "product.nutrition",
       "product.unit-mappings",
-      "product.runs",
       // Scaling and cooking are Rust; the pantry's coverage, the totals gaps (with the unscaled
       // weight a weight target measures against) and the AI walkthrough are server reports
       // (`recipe.availability`, `recipe.costing-coverage`, `recipe.walkthrough`). The flow's
@@ -436,8 +435,6 @@ export const nativeCoverage = {
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
       "email.review",
-      "product.labels",
-      "product.cookbooks",
       "product.recipe-appearances",
       "image.associations",
       "imageJob.attempts",

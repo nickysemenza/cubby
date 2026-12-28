@@ -6,12 +6,11 @@ import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { entityListFor } from "~/entity/entity-list";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { QueryError } from "~/ui/primitives/error-display";
-import { StatusText } from "~/ui/primitives/status-text";
+import { InlineLoadFailure } from "~/ui/primitives/inline-load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 function JourneyStep({
@@ -94,10 +93,16 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
         </RecordList>
       ) : null}
       {purchases.isPending ? (
-        <StatusText>Loading purchase evidence…</StatusText>
+        <LoadingLine label="Loading purchase evidence…" />
       ) : null}
       {purchases.isError ? (
-        <QueryError query={purchases} title="purchases" />
+        <InlineLoadFailure
+          what="purchase evidence"
+          error={purchases.error}
+          onRetry={() => {
+            void purchases.refetch();
+          }}
+        />
       ) : null}
       {linkedPurchases.length ? (
         <RecordList aria-label="Purchase evidence">
@@ -150,8 +155,3 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
     </Stack>
   );
 };
-
-/** Research history uses the same server-owned records report as Purchases. */
-export const ProductRuns: DetailSlotComponent<"product"> = ({ record }) => (
-  <EntityReportSlot slot="product.runs" id={record.id} record={record} />
-);

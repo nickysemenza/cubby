@@ -34,7 +34,11 @@ import {
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityIcon } from "~/entity/entities";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type {
+  CustomSectionPlace,
+  DetailSlotComponent,
+} from "~/entity/entity-detail/detail-slots";
+import { useReportSectionLoad } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import {
   pagination,
@@ -307,10 +311,12 @@ export function ProductGroupSection({
   productId,
   brandId,
   brandName,
+  place,
 }: {
   productId: ProductShortcode;
   brandId: VendorShortcode | null;
   brandName?: string | null;
+  place?: CustomSectionPlace;
 }) {
   const queryClient = useQueryClient();
   const groupQuery = useQuery(
@@ -323,6 +329,22 @@ export function ProductGroupSection({
   const members = groupData?.members ?? EMPTY_MEMBERS;
   const isEmpty = members.length < 2;
   useSectionEmpty(isEmpty);
+  useReportSectionLoad(
+    place,
+    groupQuery.isPending
+      ? { state: "pending" }
+      : groupQuery.isError
+        ? {
+            state: "error",
+            error: groupQuery.error,
+            retry: () => {
+              void groupQuery.refetch();
+            },
+          }
+        : isEmpty
+          ? { state: "empty", count: 0 }
+          : { state: "ready", count: members.length },
+  );
 
   const differingFacts = groupData?.differingFacts ?? EMPTY_DIFFERING_FACTS;
   const factKeys = useMemo(
@@ -723,10 +745,12 @@ export function SameItemAsDialog({
 
 export const ProductGroupSlot: DetailSlotComponent<"product"> = ({
   record: product,
+  place,
 }) => (
   <ProductGroupSection
     productId={product.id}
     brandId={fieldValueOf(product.fields.brandId)}
     brandName={fieldValueOf(product.fields.brandName)}
+    place={place}
   />
 );
