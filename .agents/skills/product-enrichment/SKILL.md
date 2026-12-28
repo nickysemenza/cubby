@@ -48,7 +48,7 @@ Use a descriptive name such as "Unidentified free seed packet"; keep the
 retailer in purchase provenance rather than inferring a packet brand. A generic
 free-gift SKU or compatible tool model is not an exact item identifier. After
 exhausting available originals and member knowledge, record the missing checks
-with `data_exception.set_exception` and reason `research_not_identifiable`.
+with `data_exception.set_exception` and reason `research_unresolvable`.
 Name the sources checked. New evidence on that Product reopens the check.
 Preserve zero cost,
 source quantity and existing stock; binding a Product never receives it.
@@ -94,7 +94,7 @@ identifier kinds and issuer ownership.
 Your writes are the member's: a supported value may replace an existing one, and
 preserve useful prior research in notes with enough context to distinguish it. A
 fact with no official source after searching gets a `data_exception` on that gap
-(`reason: research_no_public_source`, with the sources searched in its note) so the record leaves the Research queue until new evidence changes
+(`reason: research_unresolvable`, with the sources searched in its note) so the record leaves the Research queue until new evidence changes
 it; do not loop on unchanged failures. The same rules cover a Vendor's website
 and logo gaps: the Vendor's own site and its own logo image, found by search,
 fill them; a Vendor with no official site found gets the exception, and several
