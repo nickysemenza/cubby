@@ -42,10 +42,17 @@ await ensureAllEntityWebPlugins();
 const queryClient = createEditorTestQueryClient();
 
 const relationSection = (entity: keyof typeof entitySummary, id: string) => {
-  const section = entitySummary[entity].detail.sections.find(
-    (candidate) => candidate.id === id,
-  );
-  if (section === undefined || section.kind !== "relation")
+  const { detail, page } = entitySummary[entity];
+  // SECTIONS-SHIM: read only the resolved page's plans.
+  const section = [
+    ...detail.sections.flatMap((candidate) =>
+      candidate.kind === "relation" ? [candidate] : [],
+    ),
+    ...page.sections.flatMap(({ id: pageId, body }) =>
+      body.kind === "relation" ? [{ ...body, id: pageId }] : [],
+    ),
+  ].find((candidate) => candidate.id === id);
+  if (section === undefined)
     throw new Error(`${entity} declares no relation section ${id}`);
   return section;
 };

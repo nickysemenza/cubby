@@ -173,7 +173,17 @@ beforeEach(() => {
         kind: "records",
         disclosureLabel: "Retained observations (4)",
         empty: "No source evidence recorded.",
-        rows: [],
+        rows: [
+          {
+            entity: null,
+            id: null,
+            key: "observation-1",
+            title: "Retained page",
+            trailing: null,
+            time: { kind: "date", value: "2026-12-15" },
+            lines: [],
+          },
+        ],
       },
     ],
   };
