@@ -1,4 +1,3 @@
-import { entitySummary } from "@cubby/schemas/entity-summary";
 import type {
   ExpenseId,
   LedgerPartyId,
@@ -324,7 +323,6 @@ it("counts booked sales once and uses the same member for shipment rows and filt
     gainMinor: null,
   });
 
-  expect(entitySummary.shipment.list.initialFilter).toEqual([]);
   const expectAttribution = async () => {
     const expected = new Map([
       [one.shortcode, seller.shortcode],

@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/values/filter";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
+import { MINE_FILTER } from "../filter-sentinel-fields";
 import { shortcodeSchema } from "../identifier-fields";
 import {
   type ShipmentPurpose,
@@ -233,6 +234,7 @@ const { definition, readSchemas } = defineEntityModel({
     },
     list: {
       rail: [{ field: "lastEventDate" }],
+      initialFilter: [{ id: "purchaserId", value: MINE_FILTER }],
       savedViews: [
         {
           id: "carrier-by-vendor",

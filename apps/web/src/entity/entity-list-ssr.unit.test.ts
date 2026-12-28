@@ -58,19 +58,12 @@ describe("searchWithInitialFilter", () => {
   });
 });
 
-it("opens shipments on Everyone and preserves an explicit member", () => {
-  expect(searchWithInitialFilter(metadataClient, "shipment", {})).toEqual({});
-  const filter = { purchaser: "LPY-2345" };
-  expect(searchWithInitialFilter(metadataClient, "shipment", filter)).toEqual(
-    filter,
-  );
-});
-
 describe("lists that open on Mine", () => {
   // Failure: a household total linking to a list that hides part of it.
   it.each([
     ["purchase", "purchaser", "@me,__none__"],
     ["expense", "purchaser", "@me,__none__"],
+    ["shipment", "purchaser", "@me,__none__"],
     ["financialTransaction", "cardholder", "@me,__none__"],
     ["email", "ledgerPartyId", "@me"],
     ["shopOrder", "ledgerPartyId", "@me"],
