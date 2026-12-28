@@ -255,7 +255,9 @@ function RelationPageSection<E extends GenericDetailEntity>(
             section={section}
             request={relationCreateRequest(plan, record.id)}
             text={body.createLabel}
-            label={`${body.createLabel ?? "Add"} ${section.title.toLocaleLowerCase()}`}
+            label={
+              body.createLabel ?? `Add ${section.title.toLocaleLowerCase()}`
+            }
             adding={adding}
             onAdding={onAdding}
           />

@@ -464,11 +464,11 @@ const RUN_BATCH_SLOTS = [
 ] as const satisfies readonly EntityReportInput["slot"][];
 
 /**
- * The Purchase finance slots shared across both Summary header actions and
- * Record sections through `purchaseFinance`: one `getMany` read resolves the
- * purchase once for both, with no live polling or Run status-sync invalidation.
- * `purchase.project-allocation` stays standalone so Summary lens never computes
- * project-allocation summaries that only mount on Record lens.
+ * The Purchase finance slots the header actions and the page's sections share
+ * through `purchaseFinance`: one `getMany` read resolves the purchase once for
+ * both, with no live polling or Run status-sync invalidation.
+ * `purchase.project-allocation` stays standalone, so the header never computes
+ * what only its own section shows.
  */
 const PURCHASE_BATCH_SLOTS = [
   "purchase.financial-settlement",

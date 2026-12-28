@@ -106,7 +106,7 @@ One page draws every record type (`entity/entity-detail/page/`). An entity lists
 - **Sections and weights.** `answer`, `content` and `evidence` sections fill the main column in that order; `reference` sections go in the rail. `SectionFrame` draws the heading, count, commands, loading line and a failed read with Retry. Sections share one sheet and are ruled by hairlines, so never put a card inside one.
 - **Rows.** The overview shows the first six rows. **View all** opens the rest in a tab.
 - **Folds.** Evidence, traces, setup and logs start folded. The closed heading keeps a one-line summary of what is recorded, and never lists an unset value. A closed section reads nothing until it opens.
-- **Tabs.** Overview, up to three section tabs with counts, and Activity. Later tabs, empty sections that can be added to, and **All sections** (for browser search) are in **More**. Drafts survive a change of tab. The URL fragment names the open section.
+- **Tabs.** Overview and up to four more, with counts; Activity is the last. Later tabs, empty sections that can be added to, and **All sections** (for browser search) are in **More**. Drafts survive a change of tab. The URL fragment names the open section.
 - **Notices.** What needs the member now goes in `PageNotice`: above the main column, or under the title on a phone. Say each thing once.
 - **Add.** A section's Add sits in its heading. When the section is empty and hidden, the same Add is in **More**. Only members who may create that record see it.
 - **Record pills.** A linked record is an `<EntityRefLink />` pill with its picture or icon. A bare shortcode appears only in How Cubby knows this.
