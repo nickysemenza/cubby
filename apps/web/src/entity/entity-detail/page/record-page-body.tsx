@@ -55,7 +55,7 @@ import {
 import { PageFigures } from "./page-figures";
 import { type PageVisit, TAB_PREFIX, usePageLinks } from "./page-links";
 import { usePageLoads } from "./page-loads";
-import { PageLoadsProvider } from "./page-loads-context";
+import { PageLoadsProvider, usePublishPageLoads } from "./page-loads-context";
 import { InspectorMore, PageMoreMenu, SIMILAR } from "./page-more";
 import { PageNoticeProvider } from "./page-notice";
 import type { PageOperations } from "./page-operations";
@@ -503,6 +503,7 @@ function PageSheet<E extends GenericDetailEntity>({
     isOpen: (sectionId) =>
       view === ALL || view === sectionId || folds[sectionId] === true,
   });
+  usePublishPageLoads(owner ? loadsContext : null);
   const plan = planDetailPage({
     page,
     surface,

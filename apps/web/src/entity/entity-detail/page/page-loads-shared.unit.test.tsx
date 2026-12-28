@@ -11,11 +11,12 @@ import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 
+import { DetailActionProvider, DetailActionTarget } from "../detail-action-bar";
 import { planDetailPage } from "../plan/plan-detail-page";
 import { EntityReportSlot } from "../report-slot";
 import { PageFigures } from "./page-figures";
 import { usePageLoads } from "./page-loads";
-import { PageLoadsProvider } from "./page-loads-context";
+import { PageLoadsProvider, usePublishPageLoads } from "./page-loads-context";
 
 installFeatures();
 await ensureAllEntityWebPlugins();
@@ -242,6 +243,50 @@ describe("shared page report loader", () => {
         : [],
     );
     expect(batches).toContainEqual(["product.labels", "product.runs"]);
+  });
+
+  it("draws the header's report commands from the page's own read", async () => {
+    const record = mock(getEntityDetailOutputSchema("purchase"), {
+      seed: 5,
+      overrides: { id: testShortcode("purchase", "shared-loads") },
+    });
+    const page = entityMetadata(harness.queryClient, "purchase").summary.page;
+    function PageBelow() {
+      const { context, loadOf } = usePageLoads({
+        entity: "purchase",
+        record,
+        page,
+        surface: "page",
+        quality: null,
+        operations: {},
+        isOpen: () => false,
+      });
+      usePublishPageLoads(context);
+      return (
+        <output>{loadOf("report:purchase.financial-settlement")?.state}</output>
+      );
+    }
+    render(
+      <DetailActionProvider>
+        <DetailActionTarget entity="purchase" record={record} />
+        <PageBelow />
+      </DetailActionProvider>,
+      { wrapper: harness.wrapper },
+    );
+    await screen.findByText("ready");
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const read = calls.flatMap(({ operation, input }) =>
+      operation === "entityReport.getMany"
+        ? (input as { slots: string[] }).slots
+        : operation === "entityReport.get"
+          ? [(input as { slot: string }).slot]
+          : [],
+    );
+    for (const slot of [
+      "purchase.financial-settlement",
+      "purchase.reconciliation",
+    ])
+      expect(read.filter((candidate) => candidate === slot)).toHaveLength(1);
   });
 
   it("lets a custom view section report pending, error with retry, empty and ready transitions", async () => {

@@ -9,6 +9,7 @@ import {
   type DetailSlotComponent,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
+import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
@@ -23,8 +24,6 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
-
-import { useRunReport } from "./run-report";
 
 const SOURCE_LABEL: Readonly<Record<string, string>> = {
   run: "Run log",
@@ -116,7 +115,7 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
  * of event count and errors.
  */
 export function RunSystemLog({ runId }: { runId: string }) {
-  const log = useRunReport("run.import-debug-log", runId);
+  const log = useRecordReport("run.import-debug-log", runId);
   const [allLogRows, setAllLogRows] = useState(false);
 
   const folded = useMemo(
@@ -232,7 +231,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
  * state and last error. A kind of run that records neither has no fold.
  */
 export function RunWorkStates({ runId }: { runId: string }) {
-  const report = useRunReport("run.diagnostics", runId);
+  const report = useRecordReport("run.diagnostics", runId);
   const count = report.blocks.reduce(
     (sum, block) => sum + (block.kind === "table" ? block.rows.length : 0),
     0,

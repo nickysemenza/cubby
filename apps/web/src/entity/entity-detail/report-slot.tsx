@@ -45,9 +45,11 @@ import { Stack } from "~/ui/surfaces/stack";
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { useReportSectionLoad } from "./detail-slots";
 import {
+  PageLoadsProvider,
   type SharedReportEntry,
   usePageReport,
   usePageSectionReporter,
+  usePublishedPageLoads,
 } from "./page/page-loads-context";
 import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
@@ -742,8 +744,20 @@ export function EntityReportSlot({
   );
 }
 
-/** Header reads share the section's cache and the Run's existing batched poll. */
-export function ReportDetailActions({
+/** The header's commands come from the report the page below it has read. */
+export function ReportDetailActions(
+  props: RecordReportInput & { status?: string; record?: object },
+) {
+  const loads = usePublishedPageLoads();
+  if (loads === undefined) return <ReportCommands {...props} />;
+  return loads === null ? null : (
+    <PageLoadsProvider value={loads}>
+      <ReportCommands {...props} />
+    </PageLoadsProvider>
+  );
+}
+
+function ReportCommands({
   slot,
   id,
   status,

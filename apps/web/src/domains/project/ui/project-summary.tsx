@@ -22,14 +22,13 @@ import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { RecordStatus } from "~/entity/entity-detail/generic-entity-summary";
+import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import { recordSectionLink } from "~/entity/entity-detail/plan/record-section-link";
-import { wholeReportBatch } from "~/entity/entity-detail/report-failure";
 import {
   EntityDisplayImagesProvider,
   useEntityDisplayImage,
 } from "~/entity/entity-media/entity-display-images";
 import { reportFigureIcon } from "~/entity/report-figure-icon";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
@@ -76,7 +75,6 @@ type SpendBasis = "actual" | "committed";
 type StatsBlock = Extract<ReportBlock, { kind: "stats" }>;
 type TableBlock = Extract<ReportBlock, { kind: "table" }>;
 
-const BUDGET_SLOTS = ["project.budget", "project.schedule"] as const;
 const VENDOR_LIMIT = 5;
 const SERIES_COLORS = 8;
 /** Root-level spend (not under any sub-project) in the phase breakdown. */
@@ -1143,14 +1141,16 @@ function useProjectFinancialData(
   options: { includePaid?: boolean } = {},
 ) {
   const hydrated = useHydrated();
-  const reports = useQuery({
-    ...entityReport.getMany.queryOptions({
-      id: record.id,
-      slots: [...BUDGET_SLOTS],
-    }),
-    select: wholeReportBatch,
-    enabled: hydrated,
-  });
+  const budgetReport = useRecordReport("project.budget", record.id);
+  const scheduleReport = useRecordReport("project.schedule", record.id);
+  const reports = {
+    isPending: budgetReport.isPending || scheduleReport.isPending,
+    error: budgetReport.error ?? scheduleReport.error,
+    refetch: () => {
+      budgetReport.refetch();
+      scheduleReport.refetch();
+    },
+  };
   const analytics = useQuery({
     ...expense.analytics.queryOptions({
       projectId: record.id,
@@ -1175,11 +1175,8 @@ function useProjectFinancialData(
     enabled: hydrated,
   });
 
-  const blocksOf = (slot: (typeof BUDGET_SLOTS)[number]) =>
-    reports.data?.reports.find((entry) => entry.slot === slot)?.report.blocks ??
-    [];
-  const budgetBlocks = blocksOf("project.budget");
-  const scheduleBlocks = blocksOf("project.schedule");
+  const budgetBlocks = budgetReport.blocks;
+  const scheduleBlocks = scheduleReport.blocks;
   const budget = budgetFigures(budgetBlocks);
   const budgetNotes = budgetBlocks.flatMap((block) =>
     block.kind === "note"
@@ -1293,7 +1290,7 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {reports.isError ? (
+      {reports.error ? (
         <QueryError query={reports} title="project budget and schedule" />
       ) : null}
       <ProjectReport
@@ -1361,7 +1358,7 @@ export const ProjectAnalyticsSlot: DetailSlotComponent<"project"> = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-8">
-      {reports.isError ? (
+      {reports.error ? (
         <QueryError query={reports} title="project budget" />
       ) : (
         <FinancialsMode

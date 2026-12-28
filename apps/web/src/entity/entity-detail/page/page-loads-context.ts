@@ -1,7 +1,13 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import type { MonthlyExpenseSpend } from "@cubby/schemas/entity-detail-data";
 import type { EntityReportOut, ReportSlot } from "@cubby/schemas/entity-report";
-import { createContext, useContext } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type { SectionLoadReport } from "../detail-slots";
 
@@ -64,3 +70,55 @@ export const usePageChart = (viewKey: string): SharedChartEntry | undefined =>
 
 export const usePageSectionReporter = () =>
   useContext(PageSectionReporterContext);
+
+/**
+ * The record page's loads, for the header drawn above them. The page publishes
+ * after each render, so the header reads what the sections read and never asks
+ * again.
+ */
+class PublishedPageLoads {
+  private current: PageLoadsContextValue | null = null;
+  private readonly listeners = new Set<() => void>();
+
+  readonly get = () => this.current;
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+  publish(loads: PageLoadsContextValue | null) {
+    this.current = loads;
+    for (const listener of this.listeners) listener();
+  }
+}
+
+const PublishedPageLoadsContext = createContext<PublishedPageLoads | null>(
+  null,
+);
+export const PublishedPageLoadsProvider = PublishedPageLoadsContext.Provider;
+export const usePublishedPageLoadsStore = () =>
+  useState(() => new PublishedPageLoads())[0];
+
+/** `loads` is null in an inspector, which has no header of its own to serve. */
+export function usePublishPageLoads(loads: PageLoadsContextValue | null) {
+  const store = useContext(PublishedPageLoadsContext);
+  useEffect(() => {
+    if (loads) store?.publish(loads);
+  });
+}
+
+const unsubscribed = () => () => {};
+const nothing = () => null;
+
+/** Undefined where no record page sits below; null until it has rendered. */
+export function usePublishedPageLoads():
+  | PageLoadsContextValue
+  | null
+  | undefined {
+  const store = useContext(PublishedPageLoadsContext);
+  const loads = useSyncExternalStore(
+    store?.subscribe ?? unsubscribed,
+    store?.get ?? nothing,
+    nothing,
+  );
+  return store === null ? undefined : loads;
+}
