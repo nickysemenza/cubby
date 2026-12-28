@@ -29,7 +29,7 @@ import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detai
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import { RunConsoleSummary } from "./run-console";
 import { RunDeck } from "./run-deck";

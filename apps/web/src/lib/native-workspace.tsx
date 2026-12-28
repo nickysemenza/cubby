@@ -10,10 +10,6 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { postNativeWorkspaceMessage } from "./native-workspace/bridge";
-import { isHostedRecords } from "./native-workspace/records";
-export type { NativeWorkspaceMessage } from "./native-workspace/contract";
-
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
@@ -27,6 +23,9 @@ import type {
 } from "~/integrations/tanstack-query/operation-meta";
 import { registeredInvalidations } from "~/integrations/tanstack-query/query-context";
 import { pageTitle, TITLE_SEPARATOR } from "~/lib/page-title";
+
+import { postNativeWorkspaceMessage } from "./native-workspace/bridge";
+import { isHostedRecords } from "./native-workspace/records";
 
 /** A record page: the bare `/$shortcode` or the code under its entity's full
  * declared base path (`/garden/plantings/PLT-…`). */

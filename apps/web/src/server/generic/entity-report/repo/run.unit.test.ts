@@ -9,7 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { importReportBlocks } from "~/domains/run/server/repo/report-run";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 const RUN_ID = shortcode("RUN-4K7M");
 const FINDING_ID = "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91";

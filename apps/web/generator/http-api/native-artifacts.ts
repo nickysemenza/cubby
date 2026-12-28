@@ -28,7 +28,7 @@ export async function renderDirectNativeArtifacts(
   );
   const contracts = await loadContracts();
   const { detailEntities, getEntityDetailOutputSchema } =
-    await import("../../src/server/entity-reads/detail-contracts.ts");
+    await import("../../src/entity/model/read-schemas/detail-contracts.ts");
   const records = new Map<string, z.ZodType>();
   for (const [name, schema] of named) {
     if (nativeSchemaRegistry.get(schema)?.nativeRecord) {

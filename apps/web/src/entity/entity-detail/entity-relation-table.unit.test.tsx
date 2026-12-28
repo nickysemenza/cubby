@@ -20,12 +20,12 @@ import {
 import { installFeatures } from "~/domains/registry";
 import { createEntityMutationPort } from "~/entity/editing/use-entity-commands";
 import type { EntityListInputByEntity } from "~/entity/model/list-contracts";
+import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import { mock } from "~/lib/test/mock-schema";
-import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 import { SectionIndexRegistryContext } from "~/ui/data-ink/table/detail-section-state";
 import { SectionBands } from "~/ui/data-ink/table/indexed-sections";
 const productListItem = getEntityListItemSchema("product");

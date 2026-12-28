@@ -106,6 +106,7 @@ describe("PlotEvidenceInspector", () => {
       lineKind: "purchase",
       basis: "category_split",
       incomplete: false,
+      suggested: false,
       allocatedCents: 4500,
       receiptCents: 9000,
       contributionCount: 1,
