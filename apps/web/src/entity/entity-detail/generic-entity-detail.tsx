@@ -632,6 +632,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>(
   // helper only it uses.
   return isMigratedPage(entityMetadata(useQueryClient(), entity).summary) ? (
     <RecordPageBody
+      key={entity}
       entity={entity}
       record={record}
       operations={operations}

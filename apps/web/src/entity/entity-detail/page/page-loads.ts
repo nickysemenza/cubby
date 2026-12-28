@@ -7,6 +7,7 @@ import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import {
   REPORT_BATCH_LIMIT,
   reportSlot,
+  type ReportSetting,
   type ReportSlot,
 } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -30,6 +31,7 @@ import { chunk } from "es-toolkit";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
+import { useEntityWebPlugin } from "~/entity/plugin-registry";
 import {
   countedDetailRelations,
   relationCountsQueryOptions,
@@ -57,6 +59,8 @@ import type {
 import type { PageOperations } from "./page-operations";
 
 type Field = EntityFieldModel["fields"][number];
+
+const useNoReportSetting = (): ReportSetting | undefined => undefined;
 
 /** Bookkeeping "How Cubby knows this" always shows, so Details leaves it out. */
 const BOOKKEEPING: ReadonlySet<string> = new Set(["createdAt", "updatedAt"]);
@@ -285,10 +289,14 @@ export function usePageLoads<E extends GenericDetailEntity>({
     reportSlot.parse(slot),
   );
   const reportBatches = chunkReportSlots(allReportSlots);
+  const useReportSetting =
+    useEntityWebPlugin(entity)?.useReportSetting ?? useNoReportSetting;
+  // SAFETY: the plugin registered for `entity` reads that entity's record.
+  const setting = useReportSetting(record as never);
   const pollReports = entity === "run";
   const reportBatchQueries = useQueries({
     queries: reportBatches.map((wanted) => ({
-      ...entityReport.getMany.queryOptions({ id, slots: wanted }),
+      ...entityReport.getMany.queryOptions({ id, slots: wanted, setting }),
       enabled: hydrated,
       refetchInterval: pollReports
         ? (state: {
