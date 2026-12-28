@@ -148,7 +148,7 @@ function RecordsRows({
   const recipes = block.rows.every((row) => row.entity === "recipe");
   const searchThreshold = block.presentation === "timeline" ? 25 : 8;
   const searchable =
-    (recipes || block.rows.length >= searchThreshold) &&
+    block.rows.length >= searchThreshold &&
     !block.rows.some((row) => row.choice);
   const needle = searchable ? search.trim().toLocaleLowerCase() : "";
   const rows = needle
