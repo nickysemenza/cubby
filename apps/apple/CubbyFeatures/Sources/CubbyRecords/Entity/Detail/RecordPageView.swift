@@ -60,6 +60,7 @@ struct RecordPageContent: View {
     @State private var scrollTargetID: String?
     @State private var scrollRevision = 0
     @State private var showingPhotosSheet = false
+    @State private var showingCategorySpendingSheet = false
     @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
     @State private var pageNotices: [RecordPageNoticeItem] = []
@@ -135,6 +136,20 @@ struct RecordPageContent: View {
         #endif
     }
 
+    /// Whether the current width has a trailing column for facts or a pinned explanation.
+    private var seatsColumn: Bool { usesSideColumn || usesMacInspector }
+
+    /// Keeps `InspectorDock` in sync with column availability and restores the member's pinned
+    /// field across records when the new record carries an explanation for it.
+    private func seatInspector() {
+        dock.hasRoom = seatsColumn
+        dock.onFieldChange = { pinnedField = $0 ?? "" }
+        guard seatsColumn, dock.pinned == nil, let field = descriptor.field(pinnedField),
+            field.explanation != nil
+        else { return }
+        dock.pin(InspectionTrail(FieldInspection(field: field, subject: subject)))
+    }
+
     /// Compact phone Tasks keep the checklist header (44pt completion toggle beside title) and
     /// quick-tap Due / Status / Assignee rows.
     private var usesCompactTaskChecklist: Bool {
@@ -182,128 +197,134 @@ struct RecordPageContent: View {
 
     var body: some View {
         let currentPlan = plan
-        ScrollViewReader { proxy in
-            mainLayout(plan: currentPlan)
-                .environment(\.hasRecordPageNoticeHost, true)
-                .onPreferenceChange(RecordPageNoticePreferenceKey.self) { notices in
-                    if pageNotices != notices { pageNotices = notices }
-                }
-                .background(CubbyTokens.canvas)
-                .onGeometryChange(for: Bool.self) {
-                    $0.size.width >= Self.wideMinimumWidth
-                } action: {
-                    wide = $0
-                }
-                #if os(macOS)
-                    .inspector(
-                        isPresented: Binding(
-                            get: { (usesMacInspector && showsInspector) || dock.visible != nil },
-                            set: { shown in
-                                if !shown { dock.unpin() }
-                                showsInspector = shown
-                            })
-                    ) {
-                        Group {
-                            if let trail = dock.visible {
-                                FieldInspectorColumn(trail: trail, dock: dock)
-                            } else {
+        mainLayout(plan: currentPlan)
+            .environment(\.hasRecordPageNoticeHost, true)
+            .onPreferenceChange(RecordPageNoticePreferenceKey.self) { notices in
+                if pageNotices != notices { pageNotices = notices }
+            }
+            .background(CubbyTokens.canvas)
+            #if os(macOS)
+                .inspector(
+                    isPresented: Binding(
+                        get: { (usesMacInspector && showsInspector) || dock.visible != nil },
+                        set: { shown in
+                            if !shown { dock.unpin() }
+                            showsInspector = shown
+                        })
+                ) {
+                    Group {
+                        if let trail = dock.visible {
+                            FieldInspectorColumn(trail: trail, dock: dock)
+                        } else {
+                            ScrollViewReader { inspectorProxy in
                                 ScrollView {
                                     factsRail(plan: currentPlan)
                                     .padding(CubbyTokens.Space.md)
                                 }
                                 .background(CubbyTokens.canvas)
                                 .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
-                            }
-                        }
-                        .inspectorColumnWidth(min: 280, ideal: 340, max: 460)
-                    }
-                    .toolbar {
-                        if usesMacInspector {
-                            ToolbarItem {
-                                Button {
-                                    if dock.visible != nil {
-                                        dock.unpin()
-                                        showsInspector = true
-                                    } else {
-                                        showsInspector.toggle()
+                                .onChange(of: scrollRevision) { _, _ in
+                                    guard let target = scrollTargetID else { return }
+                                    Task { @MainActor in
+                                        await Task.yield()
+                                        inspectorProxy.scrollTo(target, anchor: .top)
                                     }
-                                } label: {
-                                    Label("Details", icon: .inspector)
                                 }
-                                .help(showsInspector ? "Hide Details" : "Show Details")
-                                .accessibilityIdentifier("detail.properties.toggle")
                             }
                         }
                     }
-                #endif
-                .onChange(of: scrollRevision) { _, _ in
-                    guard let target = scrollTargetID else { return }
-                    Task { @MainActor in
-                        await Task.yield()
-                        proxy.scrollTo(target, anchor: .top)
+                    .inspectorColumnWidth(min: 280, ideal: 340, max: 460)
+                }
+                .toolbar {
+                    if usesMacInspector {
+                        ToolbarItem {
+                            Button {
+                                if dock.visible != nil {
+                                    dock.unpin()
+                                    showsInspector = true
+                                } else {
+                                    showsInspector.toggle()
+                                }
+                            } label: {
+                                Label("Details", icon: .inspector)
+                            }
+                            .help(showsInspector ? "Hide Details" : "Show Details")
+                            .accessibilityIdentifier("detail.properties.toggle")
+                        }
                     }
                 }
-        }
-        .environment(dock)
-        .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
-        .modifier(OptionalReportBatchStoreModifier(store: runReportBatches ?? loads.reportBatches))
-        .onChange(of: menu.choice) { _, choice in
-            guard let choice else { return }
-            menu.choice = nil
-            switch choice {
-            case .tab(let id): activeTab = id
-            case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
+            #endif
+            // Measured outside `.inspector`, so opening/closing the details column never narrows
+            // the measured width and flips `wide` back to false.
+            .onGeometryChange(for: Bool.self) {
+                $0.size.width >= Self.wideMinimumWidth
+            } action: {
+                wide = $0
             }
-        }
-        .onChange(of: currentPlan.more, initial: true) { _, items in
-            menu.items = items
-        }
-        .sheet(isPresented: $showingPhotosSheet) {
-            RecordPhotosSheet(descriptor: descriptor, row: row)
-        }
-        .sheet(item: $creating) { draft in
-            EntityEditorSheet(
-                key: draft.target,
-                mode: .create(prefill: draft.prefill),
-                createFields: draft.createFields
-            ) { _ in
-                if let relation = relationSections.first(where: { $0.id == draft.sectionID }) {
-                    Task {
-                        await relation.list.refresh()
-                        await relation.loadConnectionEvidence()
-                    }
-                } else {
-                    onChanged()
+            .onChange(of: seatsColumn, initial: true) { _, _ in seatInspector() }
+            .environment(dock)
+            .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
+            .modifier(OptionalReportBatchStoreModifier(store: runReportBatches ?? loads.reportBatches))
+            .onChange(of: menu.choice) { _, choice in
+                guard let choice else { return }
+                menu.choice = nil
+                switch choice {
+                case .tab(let id): activeTab = id
+                case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
                 }
             }
-            .environment(appModel)
-        }
-        .task(id: Self.loadKey(rowID: row.id, relationSections: relationSections)) {
-            async let secondary: Void = loads.loadSecondary(
-                client: appModel.client,
-                relationSections: relationSections,
-                replacing: true)
-            async let traceLoad: Void = loadTrace(replacing: true)
-            _ = await (secondary, traceLoad)
-        }
-        // The page's reports load once and poll while any is live, whether or not a section that
-        // draws one is on screen: figures and folded summaries read them too.
-        .task(id: row.id) {
-            loads.attach(client: appModel.client)
-            await loads.reportBatch?.hold()
-        }
-        .onChange(of: detailRefreshToken) { _, token in
-            guard token > 0 else { return }
-            Task {
+            .onChange(of: currentPlan.more, initial: true) { _, items in
+                menu.items = items
+            }
+            .sheet(isPresented: $showingPhotosSheet) {
+                RecordPhotosSheet(descriptor: descriptor, row: row)
+            }
+            .sheet(isPresented: $showingCategorySpendingSheet) {
+                CategorySpendingReviewSheet(row: row, onChanged: onChanged)
+            }
+            .sheet(item: $creating) { draft in
+                EntityEditorSheet(
+                    key: draft.target,
+                    mode: .create(prefill: draft.prefill),
+                    createFields: draft.createFields
+                ) { _ in
+                    if let relation = relationSections.first(where: { $0.id == draft.sectionID }) {
+                        Task {
+                            await relation.list.refresh()
+                            await relation.loadConnectionEvidence()
+                        }
+                    } else {
+                        onChanged()
+                    }
+                }
+                .environment(appModel)
+            }
+            .task(id: Self.loadKey(rowID: row.id, relationSections: relationSections)) {
                 async let secondary: Void = loads.loadSecondary(
                     client: appModel.client,
                     relationSections: relationSections,
-                    replacing: false)
-                async let traceLoad: Void = loadTrace(replacing: false)
+                    replacing: true)
+                async let traceLoad: Void = loadTrace(replacing: true)
                 _ = await (secondary, traceLoad)
             }
-        }
-        .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+            // The page's reports load once and poll while any is live, whether or not a section that
+            // draws one is on screen: figures and folded summaries read them too.
+            .task(id: row.id) {
+                loads.attach(client: appModel.client)
+                await loads.reportBatch?.hold()
+            }
+            .onChange(of: detailRefreshToken) { _, token in
+                guard token > 0 else { return }
+                Task {
+                    async let secondary: Void = loads.loadSecondary(
+                        client: appModel.client,
+                        relationSections: relationSections,
+                        replacing: false)
+                    async let traceLoad: Void = loadTrace(replacing: false)
+                    _ = await (secondary, traceLoad)
+                }
+            }
+            .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
     }
 
     /// Identifies one page load. The row can arrive before its relation sections, so a section that
@@ -314,61 +335,73 @@ struct RecordPageContent: View {
 
     // MARK: Layout (iPhone / Wide iPad / Mac)
 
-    @ViewBuilder
+    /// One stable container for the main column at every width so rotating an iPad, resizing a Mac
+    /// window across 700pt, or toggling the details column never tears down main-column view state
+    /// (recipe view/scale/checkoffs/timers, drafts, etc.).
     private func mainLayout(plan: DetailPagePlanner.Plan) -> some View {
-        if usesSideColumn {
-            // Wide iPad: main column on left (with notices above it), facts rail on right.
-            ScrollView {
-                HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
+        HStack(alignment: .top, spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
                         RecordPageNoticeStack(notices: pageNotices)
+                        if !usesSideColumn && !usesMacInspector {
+                            phoneFactsRegion(plan: plan)
+                        } else if usesMacInspector && !showsInspector {
+                            // Keep key figures and Needs you visible when the Mac Details column is hidden.
+                            figuresCards(plan: plan)
+                            needsCard
+                        }
                         tabBar(plan: plan)
                         mainColumnSections(plan: plan)
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(CubbyTokens.Space.md)
+                    .frame(maxWidth: usesSideColumn ? 860 : (usesMacInspector ? 920 : 780))
+                    .frame(maxWidth: .infinity, alignment: .top)
+                }
+                #if os(iOS)
+                    .contentMargins(.bottom, 88, for: .scrollContent)
+                #endif
+                .onChange(of: scrollRevision) { _, _ in
+                    guard let target = scrollTargetID else { return }
+                    Task { @MainActor in
+                        await Task.yield()
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    factsRail(plan: plan)
-                        .frame(width: 320, alignment: .topLeading)
+            if usesSideColumn {
+                Group {
+                    if let trail = dock.visible {
+                        FieldInspectorColumn(trail: trail, dock: dock)
+                            .background(CubbyTokens.surface)
+                    } else {
+                        ScrollViewReader { sideProxy in
+                            ScrollView {
+                                factsRail(plan: plan)
+                                    .padding(CubbyTokens.Space.md)
+                            }
+                            #if os(iOS)
+                                .contentMargins(.bottom, 88, for: .scrollContent)
+                            #endif
+                            .onChange(of: scrollRevision) { _, _ in
+                                guard let target = scrollTargetID else { return }
+                                Task { @MainActor in
+                                    await Task.yield()
+                                    sideProxy.scrollTo(target, anchor: .top)
+                                }
+                            }
+                        }
+                    }
                 }
-                .padding(CubbyTokens.Space.md)
-                .frame(maxWidth: 1200)
-                .frame(maxWidth: .infinity, alignment: .top)
-            }
-            #if os(iOS)
-                .contentMargins(.bottom, 88, for: .scrollContent)
-            #endif
-        } else if usesMacInspector {
-            // Mac wide: facts rail lives in `.inspector`; notices sit above the main column.
-            ScrollView {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                    headerBlock
-                    RecordPageNoticeStack(notices: pageNotices)
-                    tabBar(plan: plan)
-                    mainColumnSections(plan: plan)
+                .frame(width: 340)
+                .background(CubbyTokens.canvas)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
                 }
-                .padding(CubbyTokens.Space.md)
-                .frame(maxWidth: 920)
-                .frame(maxWidth: .infinity, alignment: .top)
             }
-        } else {
-            // iPhone & narrow windows: title, notices first (before figures and facts), figures,
-            // first 4 facts, All details fold, then main content.
-            ScrollView {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                    headerBlock
-                    RecordPageNoticeStack(notices: pageNotices)
-                    phoneFactsRegion(plan: plan)
-                    tabBar(plan: plan)
-                    mainColumnSections(plan: plan)
-                }
-                .padding(CubbyTokens.Space.md)
-                .frame(maxWidth: 780)
-                .frame(maxWidth: .infinity, alignment: .top)
-            }
-            #if os(iOS)
-                .contentMargins(.bottom, 88, for: .scrollContent)
-            #endif
         }
     }
 
@@ -557,25 +590,8 @@ struct RecordPageContent: View {
     }
 
     @ViewBuilder
-    private func phoneFactsRegion(plan: DetailPagePlanner.Plan) -> some View {
-        let figureSections = plan.side.filter {
-            if case .figures = $0.body { true } else { false }
-        }
-        let nonFigureSide = plan.side.filter {
-            if case .figures = $0.body { false } else { true }
-        }
-        let counts = nonFigureSide.map(recordedFactCount)
-        let allotted = DetailPagePlanner.allotPhoneFacts(counts)
-        let hasFoldedDetails =
-            zip(nonFigureSide, allotted).enumerated().contains { index, pair in
-                let (section, allowed) = pair
-                let total = counts[index]
-                if case .facts = section.body { return total > allowed }
-                if case .details = section.body { return total > allowed }
-                return allowed == 0
-            } || !unshownQualityGaps(in: plan).isEmpty || true
-
-        ForEach(figureSections) { figSection in
+    private func figuresCards(plan: DetailPagePlanner.Plan) -> some View {
+        ForEach(plan.side) { figSection in
             if case .figures(let items) = figSection.body {
                 RecordPageFiguresView(
                     descriptor: descriptor,
@@ -593,6 +609,17 @@ struct RecordPageContent: View {
                 .id(figSection.id)
             }
         }
+    }
+
+    @ViewBuilder
+    private func phoneFactsRegion(plan: DetailPagePlanner.Plan) -> some View {
+        let nonFigureSide = plan.side.filter {
+            if case .figures = $0.body { false } else { true }
+        }
+        let counts = nonFigureSide.map(recordedFactCount)
+        let allotted = DetailPagePlanner.allotPhoneFacts(counts)
+
+        figuresCards(plan: plan)
 
         needsCard
 
@@ -621,54 +648,52 @@ struct RecordPageContent: View {
             }
         }
 
-        if hasFoldedDetails {
-            Button {
-                detailsExpanded.toggle()
-            } label: {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(detailsExpanded ? .chevronDown : .chevronRight)
-                        .font(.caption.weight(.semibold))
-                    Text(detailsExpanded ? "Fewer details" : "All details")
-                        .font(.subheadline.weight(.medium))
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(CubbyTokens.interaction)
-                .padding(.horizontal, CubbyTokens.Space.md)
-                .frame(minHeight: CubbyTokens.hitTarget)
-                .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .fill(CubbyTokens.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                )
-                .contentShape(Rectangle())
+        Button {
+            detailsExpanded.toggle()
+        } label: {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Image(detailsExpanded ? .chevronDown : .chevronRight)
+                    .font(.caption.weight(.semibold))
+                Text(detailsExpanded ? "Fewer details" : "All details")
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(detailsExpanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("detail.allDetails")
+            .foregroundStyle(CubbyTokens.interaction)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .background(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                    .fill(CubbyTokens.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                    .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(detailsExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("detail.allDetails")
 
-            if detailsExpanded {
-                ForEach(Array(nonFigureSide.enumerated()), id: \.element.id) { index, section in
-                    let allowed = allotted[index]
-                    let total = counts[index]
-                    if allowed == 0 {
-                        sectionView(section, place: .side, plan: plan)
-                            .id(section.id)
-                    } else if allowed < total {
-                        sectionView(
-                            section,
-                            place: .side,
-                            plan: plan,
-                            factSlice: allowed..<total,
-                            showsUnrecordedSummary: true
-                        )
-                    }
+        if detailsExpanded {
+            ForEach(Array(nonFigureSide.enumerated()), id: \.element.id) { index, section in
+                let allowed = allotted[index]
+                let total = counts[index]
+                if allowed == 0 {
+                    sectionView(section, place: .side, plan: plan)
+                        .id(section.id)
+                } else if allowed < total {
+                    sectionView(
+                        section,
+                        place: .side,
+                        plan: plan,
+                        factSlice: allowed..<total,
+                        showsUnrecordedSummary: true
+                    )
                 }
-                gapsCard(plan: plan)
-                machineryFold
             }
+            gapsCard(plan: plan)
+            machineryFold
         }
     }
 
@@ -676,24 +701,7 @@ struct RecordPageContent: View {
 
     private func factsRail(plan: DetailPagePlanner.Plan) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            ForEach(plan.side) { section in
-                if case .figures(let items) = section.body {
-                    RecordPageFiguresView(
-                        descriptor: descriptor,
-                        row: row,
-                        title: section.title,
-                        retry: section.retry,
-                        figures: items,
-                        loads: loads,
-                        loadOf: load,
-                        relationSections: relationSections,
-                        connectedRecords: connectedRecords,
-                        reportBatch: reportBatch,
-                        onJump: { jump(to: $0, in: plan) }
-                    )
-                    .id(section.id)
-                }
-            }
+            figuresCards(plan: plan)
             needsCard
             ForEach(plan.side) { section in
                 if case .figures = section.body {
@@ -770,7 +778,8 @@ struct RecordPageContent: View {
                 scrollRevision += 1
             },
             onOpenPhotosSheet: { showingPhotosSheet = true },
-            onOpenConnections: onOpenConnections
+            onOpenConnections: onOpenConnections,
+            onOpenCategorySpending: { showingCategorySpendingSheet = true }
         )
         .environment(
             \.keepsFoldedContent,

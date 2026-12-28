@@ -554,6 +554,7 @@ struct RecordPageSectionView: View {
     let onOpenFullSection: (String) -> Void
     let onOpenPhotosSheet: () -> Void
     let onOpenConnections: () -> Void
+    var onOpenCategorySpending: () -> Void = {}
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailRefreshToken) private var detailRefreshToken
@@ -1001,10 +1002,10 @@ struct RecordPageSectionView: View {
             ) {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     headerExplain(explains)
-                    CategorySpendingHeaderAction(row: row, onChanged: onChanged)
+                    CategorySpendingHeaderAction(onOpen: onOpenCategorySpending)
                 }
             } content: {
-                CategorySpendingSection(row: row, onChanged: onChanged)
+                CategorySpendingSection(row: row)
             }
 
         case "run.work":

@@ -12,9 +12,6 @@ import SwiftUI
 /// matching web's `CategorySpending` + `Change…` reviewed preview-then-apply dialog.
 struct CategorySpendingSection: View {
     let row: EntityRow
-    let onChanged: () -> Void
-
-    @State private var showingChange = false
 
     private struct MappingView {
         let state: String?
@@ -57,25 +54,6 @@ struct CategorySpendingSection: View {
             provenanceLine(mapping)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(isPresented: $showingChange) {
-            CategorySpendingReviewSheet(row: row) {
-                onChanged()
-            }
-        }
-    }
-
-    /// The trailing header control (`Change…`) placed beside `Why` on the Spending section header.
-    var changeButton: some View {
-        Button("Change…") {
-            showingChange = true
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(CubbyTokens.interaction)
-        .buttonStyle(.plain)
-        .padding(.vertical, CubbyTokens.Space.xs)
-        .contentShape(Rectangle())
-        .accessibilityLabel("Change spending")
-        .accessibilityIdentifier("detail.productCategory.spending.change")
     }
 
     @ViewBuilder
@@ -111,34 +89,28 @@ struct CategorySpendingSection: View {
     }
 }
 
-/// Wrapper that pairs `CategorySpendingSection`'s body and `Change…` sheet state cleanly so
-/// `RecordPageSectionFrame` can mount the `Change…` button in the section header.
+/// Header button (`Change…`) for `productCategory.spending-classification`. The sheet itself is
+/// hosted by `RecordPageContent` so rotation, window resize, or toggling the details column keeps
+/// an open Spending sheet and its draft alive.
 struct CategorySpendingHeaderAction: View {
-    let row: EntityRow
-    let onChanged: () -> Void
-    @State private var showingChange = false
+    let onOpen: () -> Void
 
     var body: some View {
-        Button("Change…") {
-            showingChange = true
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(CubbyTokens.interaction)
-        .buttonStyle(.plain)
-        .padding(.vertical, CubbyTokens.Space.xs)
-        .contentShape(Rectangle())
-        .accessibilityLabel("Change spending")
-        .accessibilityIdentifier("detail.productCategory.spending.change")
-        .sheet(isPresented: $showingChange) {
-            CategorySpendingReviewSheet(row: row, onChanged: onChanged)
-        }
+        Button("Change…", action: onOpen)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(CubbyTokens.interaction)
+            .buttonStyle(.plain)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+            .accessibilityLabel("Change spending")
+            .accessibilityIdentifier("detail.productCategory.spending.change")
     }
 }
 
 /// Preview-then-apply spending classification review for a `ProductCategory`: preserves
 /// untouched vs cleared parent category, resets preview on edit, confirms discard on dirty close,
 /// and retains Undo after apply/reopen.
-private struct CategorySpendingReviewSheet: View {
+struct CategorySpendingReviewSheet: View {
     let row: EntityRow
     let onChanged: () -> Void
 
