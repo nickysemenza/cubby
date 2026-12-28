@@ -131,7 +131,7 @@ export const valuationLabel = (
 
 /** Known cost, then the calls with no price; a bare zero never stands for unpriced calls. */
 export const runCostLabel = (cost: number, unpricedCalls: number): string => {
-  if (unpricedCalls <= 0) return formatAiCost(cost);
+  if (unpricedCalls <= 0) return cost === 0 ? "$0" : formatAiCost(cost);
   const unpriced = `${unpricedCalls} unpriced ${unpricedCalls === 1 ? "call" : "calls"}`;
   return cost > 0 ? `${formatAiCost(cost)} + ${unpriced}` : unpriced;
 };
