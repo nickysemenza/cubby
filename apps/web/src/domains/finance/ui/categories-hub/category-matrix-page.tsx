@@ -28,6 +28,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -486,7 +487,7 @@ function CategoryMatrixWorkspace() {
       )}
 
       {workspace.isLoading && workspace.productRows.length === 0 ? (
-        <Description>Loading allocation matrix…</Description>
+        <LoadingLine label="Loading allocation matrix…" />
       ) : (
         <RelationalMatrix
           caption="Item category hierarchy crossed with booked Spending categories"

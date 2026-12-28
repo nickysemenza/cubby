@@ -33,6 +33,7 @@ import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -54,7 +55,7 @@ function BookingCategoryValue({
   return parsed.success ? (
     <EntityRefLink entity="spendingCategory" id={parsed.data} />
   ) : (
-    <>None</>
+    <NoneValue />
   );
 }
 
