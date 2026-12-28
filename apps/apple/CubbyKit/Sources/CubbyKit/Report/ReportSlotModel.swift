@@ -248,6 +248,9 @@ public final class ReportSlotModel: PolledReadOwner {
                 ownPresentation = laterPages.reduce(first) { $0.appending($1) }
                 noteStatus(first.status)
                 loadFailure = nil
+                if live {
+                    poll.startPolling(skipInitialRefresh: true)
+                }
             } catch {
                 guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error

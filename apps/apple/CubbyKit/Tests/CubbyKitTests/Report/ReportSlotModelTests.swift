@@ -1247,4 +1247,97 @@ struct ReportSlotModelTests {
         let noteBlock = ReportPresentation.Block.note("Summary", tone: nil, strong: false)
         #expect(!noteBlock.isCutTo(1))
     }
+
+    @Test("Failed slot carryover never keeps a finished batch live or poisons status/readAt")
+    func staleFailedSlotDoesNotKeepBatchLiveOrOverwriteStatus() async throws {
+        let service = FakeReports(
+            [
+                try report(live: true, status: "running", rows: [row("r1")]),
+                try report(live: false, status: "completed", rows: [row("r2")]),
+                try report(live: false, status: "completed", rows: [row("r3")]),
+                try report(live: false, status: "failed", rows: [row("r4")]),
+            ],
+            batchFailures: [
+                [:],
+                [.runResults: "Results timed out"],
+                [.runResults: "Still timed out"],
+                [:],
+            ])
+        let batch = ReportBatchModel(
+            id: "RUN-4K7M", slots: [.runSteps, .runResults], service: service)
+
+        // Initial read: both slots running/live.
+        await batch.refresh()
+        #expect(batch.live)
+        #expect(batch.status == "running")
+        #expect(rowIDs(batch.presentation(for: .runResults)) == ["r1"])
+
+        // Full refresh: runSteps finished, runResults failed and keeps its stale r1 on screen.
+        await batch.refresh()
+        #expect(rowIDs(batch.presentation(for: .runResults)) == ["r1"])
+        #expect(!batch.live)
+        #expect(batch.status == "completed")
+        let completedReadAt = try #require(batch.readAt)
+
+        // Subset retry where every retried slot fails leaves status and readAt untouched.
+        await batch.refresh(slots: [.runResults])
+        #expect(!batch.live)
+        #expect(batch.status == "completed")
+        #expect(batch.readAt == completedReadAt)
+
+        // Subset retry where the retried slot succeeds updates status and readAt from that report.
+        await batch.refresh(slots: [.runResults])
+        #expect(batch.status == "failed")
+        #expect(batch.readAt != completedReadAt)
+    }
+
+    @Test("Retry after a failed first read restarts one poll loop when the batch becomes live")
+    func retryAfterFailedFirstReadRestartsLivePollLoopOnce() async throws {
+        let polls = Gate()
+        let service = FakeReports(
+            [
+                try report(live: true, status: "running", rows: [row("retry-live")]),
+                try report(live: false, status: "completed", rows: [row("polled-done")]),
+            ],
+            readErrors: [URLError(.timedOut), nil, nil])
+        let batch = ReportBatchModel(
+            id: "RUN-4K7M", slots: [.runSteps], service: service,
+            waitForNextPoll: { try await polls.pass() })
+
+        // First read fails while watched: pollTask exits because live is false.
+        batch.retain()
+        await batch.pollTask?.waitUnlessCancelled()
+        #expect(batch.loadFailure != nil)
+        #expect(batch.pollTask == nil)
+        #expect(service.calls.withLock { $0.reads.count } == 1)
+
+        // Retry succeeds with live == true: poll loop restarts (skipInitialRefresh) without
+        // immediately issuing a duplicate read, then polls once on the next tick and stops.
+        await batch.refresh()
+        #expect(batch.live)
+        #expect(batch.pollTask != nil)
+        #expect(service.calls.withLock { $0.reads.count } == 2)
+        await polls.arrivals(1)
+        polls.open()
+        await batch.pollTask?.waitUnlessCancelled()
+        #expect(!batch.live)
+        #expect(rowIDs(batch.presentation(for: .runSteps)) == ["polled-done"])
+        #expect(service.calls.withLock { $0.reads.count } == 3)
+        batch.release()
+    }
+
+    @Test("Subset retry transport failure preserves the original error type for expectedOutcome")
+    func subsetRetryTransportFailurePreservesOriginalError() async throws {
+        let service = FakeReports(
+            [try report(live: false, status: "completed", rows: [row("ok")])],
+            readErrors: [nil, URLError(.notConnectedToInternet)])
+        let batch = ReportBatchModel(
+            id: "RUN-4K7M", slots: [.runSteps, .runResults], service: service)
+        await batch.refresh()
+        await batch.refresh(slots: [.runResults])
+
+        let err = try #require(batch.failure(for: .runResults))
+        #expect((err as? URLError)?.code == .notConnectedToInternet)
+        #expect(DiagnosticGrouping.isExpected(err))
+    }
 }

@@ -141,8 +141,9 @@ public final class ReportBatchModel: PolledReadOwner {
     public var isLoading: Bool { poll.isLoading }
     /// The last whole-batch read failure, kept whole so the app reports the cause, not its text.
     public private(set) var loadFailure: (any Error)?
-    /// Per-slot failures returned alongside succeeded reports in `entityReport.getMany`.
-    public private(set) var slotFailures: [ReportSlot: ReportSlotFailure] = [:]
+    /// Per-slot failures from `entityReport.getMany` (`ReportSlotFailure`) or targeted subset
+    /// retry transport errors (kept whole so `Diagnostics.expectedOutcome` still recognizes them).
+    public private(set) var slotFailures: [ReportSlot: any Error] = [:]
     public var loadError: String? { loadFailure?.userMessage }
     public private(set) var live = false
     /// The record's status as of the last read: a screen whose own header follows the record
@@ -241,14 +242,17 @@ public final class ReportBatchModel: PolledReadOwner {
             do {
                 var next: [ReportSlot: ReportPresentation] = [:]
                 var nextSettings: [ReportSlot: ReportSetting?] = [:]
-                var nextFailures: [ReportSlot: ReportSlotFailure] = [:]
+                var nextFailures: [ReportSlot: any Error] = [:]
+                var fresh: [ReportPresentation] = []
                 for chunk in RunReportBatch.chunked(slots) {
                     let output = try await service.reportsWithFailures(
                         slots: chunk, id: id, setting: requestSetting)
                     try Task.checkCancellation()
                     for (slot, report) in output.reports {
-                        next[slot] = ReportPresentation(report)
+                        let presentation = ReportPresentation(report)
+                        next[slot] = presentation
                         nextSettings[slot] = requestSetting
+                        fresh.append(presentation)
                     }
                     for failure in output.failures {
                         nextFailures[failure.slot] = failure
@@ -262,15 +266,22 @@ public final class ReportBatchModel: PolledReadOwner {
                 presentations = next
                 presentationSettings = nextSettings
                 slotFailures = nextFailures
-                live = next.values.contains { $0.live }
-                if let status = next.values.compactMap(\.status).first {
-                    self.status = status
-                    if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
+                // Derive liveness and status solely from reports returned in this response;
+                // a failed slot's carried-over presentation never keeps a finished run polling.
+                live = fresh.contains { $0.live }
+                if !fresh.isEmpty {
+                    if let status = fresh.compactMap(\.status).first {
+                        self.status = status
+                        if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
+                    }
+                    readAt = sentAt
                 }
                 loadFailure = nil
-                readAt = sentAt
                 isLoaded = true
                 revision += 1
+                if live {
+                    poll.startPolling(skipInitialRefresh: true)
+                }
             } catch {
                 guard !Task.isCancelled, !error.isCancellation else { return }
                 loadFailure = error
@@ -294,14 +305,17 @@ public final class ReportBatchModel: PolledReadOwner {
                 var next = presentations
                 var nextSettings = presentationSettings
                 var nextFailures = slotFailures
+                var fresh: [ReportPresentation] = []
                 for slot in wanted { nextFailures.removeValue(forKey: slot) }
                 for chunk in RunReportBatch.chunked(wanted) {
                     let output = try await service.reportsWithFailures(
                         slots: chunk, id: id, setting: requestSetting)
                     try Task.checkCancellation()
                     for (slot, report) in output.reports {
-                        next[slot] = ReportPresentation(report)
+                        let presentation = ReportPresentation(report)
+                        next[slot] = presentation
                         nextSettings[slot] = requestSetting
+                        fresh.append(presentation)
                     }
                     for failure in output.failures {
                         nextFailures[failure.slot] = failure
@@ -310,17 +324,22 @@ public final class ReportBatchModel: PolledReadOwner {
                 presentations = next
                 presentationSettings = nextSettings
                 slotFailures = nextFailures
-                live = next.values.contains { $0.live }
-                if let status = next.values.compactMap(\.status).first {
-                    self.status = status
-                    if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
+                live = next.contains { nextFailures[$0.key] == nil && $0.value.live }
+                if !fresh.isEmpty {
+                    if let status = fresh.compactMap(\.status).first {
+                        self.status = status
+                        if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
+                    }
+                    readAt = sentAt
                 }
-                readAt = sentAt
                 revision += 1
+                if live {
+                    poll.startPolling(skipInitialRefresh: true)
+                }
             } catch {
                 guard !Task.isCancelled, !error.isCancellation else { return }
                 for slot in wanted {
-                    slotFailures[slot] = ReportSlotFailure(slot: slot, message: error.userMessage)
+                    slotFailures[slot] = error
                 }
             }
         }
