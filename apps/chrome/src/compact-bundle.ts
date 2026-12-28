@@ -171,6 +171,8 @@ type BundleLimits = {
   imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
+  /** Domain whose hosts may hold the listings of a commanded order. */
+  listingScope?: string;
   sharedHistory?: string;
   text: number;
   recipeHtml: number;
@@ -1176,6 +1178,22 @@ export function compactPageBundle(
     }
     return false;
   };
+  // A title in an address is words and short numbers, however long, and may
+  // end in a barcode. A token mixes them, or changes case too often.
+  const isTitleSlug = (name: string) => {
+    const words = name.split(/[-_.]+/u).filter(Boolean);
+    return (
+      name.length <= 200 &&
+      words.filter((word) => /^\p{L}{3,}$/u.test(word)).length >= 2 &&
+      words.every(
+        (word, at) =>
+          /^\d{1,4}$/u.test(word) ||
+          (at === words.length - 1 && /^\d{1,14}$/u.test(word)) ||
+          /^(?:\p{L}{1,5}\d{1,4}|\d{1,4}\p{L}{1,5})$/u.test(word) ||
+          (word.length <= 18 && /^\p{Ll}*(?:\p{Lu}+\p{Ll}*){0,2}$/u.test(word)),
+      )
+    );
+  };
   // A store can pair a printed order number with an opaque detail key.
   const linkPath = (url: URL, anchor: HTMLAnchorElement) => {
     const detailKey =
@@ -1194,11 +1212,7 @@ export function compactPageBundle(
         name === undefined ||
         !/^[\p{L}\p{N}_.-]*$/u.test(name) ||
         (secretValue(name) &&
-          // A short count can appear anywhere in a readable slug. Still
-          // require three words and reject any other opaque component.
-          !/^[a-z]{1,18}(?:-[a-z]{1,18}){2,10}$/u.test(
-            name.replace(/^\d{1,3}-|-\d{1,3}(?=-|$)/u, ""),
-          ) &&
+          !isTitleSlug(name) &&
           !(
             i === segments.length - 1 &&
             (segment === detailKey || printedInRow(anchor, url, segment))
@@ -1303,15 +1317,10 @@ export function compactPageBundle(
     const links = new Map<string, BundleLink>();
     const { photoHrefs, labels } = linkedPhotoDestinations();
     const photos = new Map<string, BundleLink>();
-    const rememberPhotoLink = (
-      anchor: HTMLAnchorElement,
-      link: BundleLink,
-      parsed: URL,
-    ) => {
+    const rememberPhotoLink = (anchor: HTMLAnchorElement, link: BundleLink) => {
       const { text, href } = link;
       if (
         photoHrefs.has(anchor.href) &&
-        parsed.origin === location.origin &&
         !pairedDetails.has(href) &&
         !anchor.closest(AD_OR_CHROME_IMAGE)
       ) {
@@ -1327,6 +1336,34 @@ export function compactPageBundle(
       }
     };
     const here = safeUrl(location.href);
+    // On a list, only a paired link may leave the page's host. See `pairedDetails`.
+    const oneOrder = Boolean(limits.listingScope) && orderRows.length < 2;
+    const onOtherHost = (anchor: HTMLAnchorElement, url: URL) =>
+      oneOrder &&
+      !url.port &&
+      (url.hostname === limits.listingScope ||
+        url.hostname.endsWith("." + limits.listingScope)) &&
+      [...url.searchParams.keys()].every((key) =>
+        /^(?:variant|sku)$/u.test(key),
+      ) &&
+      !EVIDENCE_ACTION_SEGMENT.test(url.pathname) &&
+      !anchor.closest(SITE_CHROME);
+    // Links beside a price go first, so a long menu can't crowd out an item.
+    const items = new Map<string, BundleLink>();
+    const besidePrice = (anchor: HTMLAnchorElement) => {
+      if (!oneOrder || anchor.closest(SITE_CHROME)) return false;
+      let row = anchor.parentElement;
+      while (row && !row.matches("main,[role=main],body")) {
+        if (row.querySelector("h1")) return false;
+        if (HAS_MONEY.test(row.textContent))
+          return (
+            row.querySelectorAll("a[href]").length <= 12 &&
+            !insideRecommendationSection(anchor, "visible")
+          );
+        row = row.parentElement;
+      }
+      return false;
+    };
     const anchors = [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ];
@@ -1344,7 +1381,10 @@ export function compactPageBundle(
       if (!visible(anchor)) return null;
       if (
         inactiveLink(anchor) ||
-        anchor.closest("[onclick]") ||
+        // Cubby opens an item's address and never runs its row's handler.
+        (oneOrder
+          ? anchor.matches("[onclick]")
+          : anchor.closest("[onclick]")) ||
         LINK_ACTION.test(anchor.title)
       )
         return null;
@@ -1353,7 +1393,11 @@ export function compactPageBundle(
       if (!href || href.length > 2000) return null;
       const parsed = new URL(href);
       if (outsideHistory(parsed)) return null;
-      if (parsed.origin !== location.origin && !pairedDetails.has(href))
+      if (
+        parsed.origin !== location.origin &&
+        !pairedDetails.has(href) &&
+        !onOtherHost(anchor, parsed)
+      )
         return null;
       if (
         losslessUrl(rawHref) !== href &&
@@ -1406,7 +1450,8 @@ export function compactPageBundle(
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size <= 10);
-      if (atCapacity(anchor, Boolean(room), next)) continue;
+      const isItem = besidePrice(anchor);
+      if (!isItem && atCapacity(anchor, Boolean(room), next)) continue;
       const candidate = navigationCandidate(anchor);
       if (!candidate) continue;
       const { href, parsed, path, printed } = candidate;
@@ -1418,10 +1463,13 @@ export function compactPageBundle(
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
-      rememberPhotoLink(anchor, link, parsed);
+      rememberPhotoLink(anchor, link);
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
+      } else if (isItem && text && items.size < 40) {
+        if (product) link.product = true;
+        items.set(href, link);
       } else if (
         text &&
         (next || parsed.searchParams.has("page")) &&
@@ -1470,6 +1518,7 @@ export function compactPageBundle(
       const priority = new Set(menuLinks.slice(0, menus.size));
       if (continuation) priority.add(continuation);
       const ranked = [
+        ...items.values(),
         ...(details.size
           ? [
               ...priority,

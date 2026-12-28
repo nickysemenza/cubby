@@ -261,6 +261,11 @@ export function approvalScope(host: string): string | null {
   );
 }
 
+/** The site a Run may open for a page there: its whole store, as an order and
+ * its listings are often on different hosts, or else the host alone. */
+export const runSite = (host: string): string | null =>
+  approvalScope(host) ?? normalizeBrowserDomain(host);
+
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {
   const a = normalizeBrowserDomain(left);

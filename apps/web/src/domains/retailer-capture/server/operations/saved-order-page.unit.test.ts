@@ -81,6 +81,34 @@ const clip = (over: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
   ...over,
 });
 
+it("keeps listings on the store's other hosts, not another tenant's", async () => {
+  const linksOn = async (pageUrl: string, hrefs: string[]) =>
+    (
+      await savedOrderPage(
+        clip({
+          pageUrl,
+          evidenceDoc: {
+            blocks: evidenceDoc.blocks.map(({ id, text }) => ({ id, text })),
+            links: hrefs.map((href, at) => ({ id: `L${at}`, href })),
+            images: [],
+          },
+        }),
+      )
+    ).links.map((link) => link.href);
+  const listing = "https://shop.example.com/products/mug";
+  expect(
+    await linksOn("https://account.example.com/orders/1", [
+      listing,
+      "https://example.org/products/mug",
+    ]),
+  ).toEqual([listing]);
+  expect(
+    await linksOn("https://alpha.square.site/orders/1", [
+      "https://beta.square.site/products/mug",
+    ]),
+  ).toEqual([]);
+});
+
 const line = (cited: string[], link: string, image: string) => ({
   title: "Synthetic mug",
   quantity: 1,

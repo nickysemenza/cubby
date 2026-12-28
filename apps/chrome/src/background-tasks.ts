@@ -73,6 +73,7 @@ import {
   displayDomain,
   hostOf,
   isSharedCommercePage,
+  listingScope,
   safeOrderDetailUrl,
   siteOf,
   verificationDestination,
@@ -1331,8 +1332,9 @@ function canonicalAgentHref(
   rawHref: string,
   pageUrl: string,
   orderId?: string,
+  listings?: string,
 ) {
-  if (!safeOrderDetailUrl(rawHref, pageUrl, orderId)) return null;
+  if (!safeOrderDetailUrl(rawHref, pageUrl, orderId, listings)) return null;
   return verifiedPageUrl(rawHref);
 }
 
@@ -1351,6 +1353,7 @@ function agentLinksFromBundle(bundle: PageBundle) {
       bundle.orderRows.find(
         (row) => !row.conflictingDetail && row.detailUrl === link.href,
       )?.orderId,
+      bundle.orderRows.length < 2 ? listingScope(bundle.pageUrl) : undefined,
     );
     if (!cleanHref || seen.has(cleanHref)) continue;
     seen.add(cleanHref);

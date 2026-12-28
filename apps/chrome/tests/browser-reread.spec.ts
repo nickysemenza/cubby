@@ -15,6 +15,8 @@ import {
   type PageProbe,
   waitForStableDom,
 } from "../src/compact-bundle.ts";
+import { bundleLimits } from "../src/bundle-limits.ts";
+import { listingScope, safeOrderDetailUrl } from "../src/deny-list.ts";
 
 function queueRead(
   mock: MockCubby,
@@ -4380,4 +4382,109 @@ test("investigation lines follow rendered text while keeping title conflicts and
     <main><section><h1>Order</h1><p>Placed Oct 12, 2026</p><p>#SYN-1042</p><p>Order total: $32.00</p></section></main>`,
   );
   expect(split.lines).toContain("Order #SYN-1042");
+});
+
+const menuLinks = Array.from({ length: 60 }, (_, i) => {
+  const name = "abcdefghij"[i % 10]! + "klmnop"[Math.floor(i / 10)]!;
+  return `<div><a href="/c/topic-${name}">Topic ${name}</a></div>`;
+}).join("");
+const itemRow = (href: string, attributes = "") =>
+  `<div ${attributes}><div><a href="${href}">Sample Kettle</a></div><p>Qty 1</p><p>$10.00</p></div>`;
+
+for (const [name, host, href, row = itemRow(href)] of [
+  [
+    "on another host of the store",
+    "account",
+    "https://shop.example/products/sample-kettle?variant=42",
+  ],
+  [
+    "named with capitals and numbers",
+    "www",
+    "https://www.shop.example/p/Sample-Co-12-cup-Enamel-Stovetop-Kettle-00000000001234/100000001",
+  ],
+  [
+    "named with repeated hyphens",
+    "www",
+    "https://www.shop.example/p/sample---enamel-stovetop-kettle--blue-/-/A-10000001",
+  ],
+  [
+    "in a row with its own handler",
+    "www",
+    "https://www.shop.example/products/sample-kettle",
+    itemRow(
+      "https://www.shop.example/products/sample-kettle",
+      'onclick="open()"',
+    ),
+  ],
+] as const)
+  test(`one order keeps its listing ${name}, past a long menu`, async ({
+    page,
+  }) => {
+    const url = `https://${host}.shop.example/orders/100200`;
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<title>Order</title>${menuLinks}<main><h1>Order #100200</h1>${row}<p>Total $10.00</p></main>`,
+      }),
+    );
+    await page.goto(url);
+    const { links } = await page.evaluate(
+      compactPageBundle,
+      bundleLimits(
+        "investigation",
+        { fields: {}, aliases: {}, implied: {} },
+        url,
+      ),
+    );
+    expect(links[0]).toMatchObject({ href, text: "Sample Kettle" });
+    expect(safeOrderDetailUrl(href, url, undefined, listingScope(url))).toBe(
+      true,
+    );
+  });
+
+test("one order still refuses links that are not the store's listings", async ({
+  page,
+}) => {
+  const url = "https://account.shop.example/orders/100200";
+  const refused = [
+    "https://other.example/products/sample-kettle",
+    "https://shop.example.other.example/products/sample-kettle",
+    "https://shop.example:8443/products/sample-kettle",
+    "https://shop.example/orders/show?orderId=100201",
+    "https://shop.example/products/sample-kettle?token=secret",
+    "https://shop.example/share/AbCdEfGh1234567890AbCdEfGh",
+    "https://shop.example/share/AbCdEf-GhIjKl-MnOpQr-StUvWx",
+    "https://shop.example/share/550e8400-e29b-41d4-a716-446655440000",
+    "https://shop.example/cart/remove/sample-kettle",
+  ];
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<title>Order</title><main><h1>Order #100200</h1>${refused.map((href) => itemRow(href)).join("")}
+      <div><a href="/products/sample-kettle" onclick="buy()">Sample Kettle</a><p>$10.00</p></div></main>`,
+    }),
+  );
+  await page.goto(url);
+  const { links } = await page.evaluate(
+    compactPageBundle,
+    bundleLimits(
+      "investigation",
+      { fields: {}, aliases: {}, implied: {} },
+      url,
+    ),
+  );
+  expect(links.map((link) => link.href)).toEqual([]);
+});
+
+test("a shared platform's stores never share listings", () => {
+  expect(listingScope("https://account.shop.example/orders/1")).toBe(
+    "shop.example",
+  );
+  expect(listingScope("https://order.ebay.com/ord/1")).toBe("ebay.com");
+  expect(listingScope("https://alpha.square.site/orders/1")).toBe(
+    "alpha.square.site",
+  );
+  expect(listingScope("https://shopify.com/1/account/orders/2")).toBe(
+    undefined,
+  );
 });

@@ -9468,7 +9468,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
         {
           ref: "outside",
           label: "Other",
-          href: "https://other.example.com/receipt",
+          href: "https://other.example.org/receipt",
           kind: "other" as const,
         },
       ],
@@ -9723,7 +9723,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
           kind: GTIN_KIND,
           externalId: String(10000000000000 + n),
           isPrimary: n === 0,
-          url: "https://catalog" + n + ".example.com/item",
+          url: "https://catalog" + n + ".example/item",
         }),
       ),
     );
@@ -9731,9 +9731,9 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       ledgerPartyId: party.id,
       productId: target.id,
       vendorId: vendor.id,
-      url: "https://observed.example.com/item",
+      url: "https://observed.example/item",
     });
-    const wanted = "https://catalog3.example.com/item";
+    const wanted = "https://catalog3.example/item";
     const [matching, seen] = await repairProductSources(
       ctx.db,
       party.id,
@@ -9768,7 +9768,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       .from(run)
       .where(eq(run.id, parseEntityId("run", first.runId)));
     expect(started?.input).toMatchObject({
-      allowedOrigins: expect.arrayContaining(["observed.example.com"]),
+      allowedOrigins: expect.arrayContaining(["observed.example"]),
     });
     expect(first.created).toBe(true);
     const joined = await withCfEnv(bindings, () =>

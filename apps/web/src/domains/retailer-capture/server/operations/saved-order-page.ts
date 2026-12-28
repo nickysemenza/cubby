@@ -1,7 +1,6 @@
-import {
-  normalizeBrowserDomain,
-  type BrowserClipInput,
-  type BrowserEvidenceDocument,
+import type {
+  BrowserClipInput,
+  BrowserEvidenceDocument,
 } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import {
@@ -12,6 +11,7 @@ import {
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 
 import { pageConflictCues } from "../policy/ai-receipt-extraction";
+import { runSite } from "../policy/domain-scope";
 import { legacyItemText } from "../policy/printed-order";
 import {
   isOriginAllowedForRun,
@@ -112,7 +112,7 @@ export async function savedOrderPage(
   input: BrowserClipInput,
 ): Promise<BrowserCommandObservation> {
   const { hostname, origin } = new URL(input.pageUrl);
-  const store = normalizeBrowserDomain(hostname) ?? hostname;
+  const store = runSite(hostname) ?? hostname;
   const blocks = input.evidenceDoc?.blocks ?? [];
   const shown = wordsOf(input.compactText ?? "");
   const isShown = (block: { text: string }) =>

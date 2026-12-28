@@ -193,6 +193,7 @@ import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 
 import { isForbiddenBrowserHost, SEED_COMMAND } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
+import { runSite } from "../policy/domain-scope";
 import {
   observedParcelOrders,
   supportsOrderFinding,
@@ -903,10 +904,8 @@ export async function startPurchaseRepairRun(
     const set = new Set<string>();
     for (const candidate of candidates) {
       if (!candidate) continue;
-      const normalized = normalizeBrowserDomain(candidate);
-      if (normalized && !isForbiddenBrowserHost(normalized)) {
-        set.add(normalized);
-      }
+      const site = runSite(candidate);
+      if (site && !isForbiddenBrowserHost(site)) set.add(site);
     }
     return [...set].slice(0, 12);
   };
@@ -1259,7 +1258,7 @@ export async function startSavedPageRun(
         purchaseShortcode: parseShortcodeFor("purchase", shortcode),
       })),
       initialUrl: url.href,
-      allowedOrigins: [normalizeBrowserDomain(url.hostname) ?? url.hostname],
+      allowedOrigins: [runSite(url.hostname) ?? url.hostname],
       ...(saved.enrichOnly && { enrichOnly: true as const }),
       targetGrantId: grantId,
     } satisfies SavedPageRunInput);
