@@ -3,6 +3,7 @@ import type { ProductPurchased } from "@cubby/schemas/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyPopover } from "~/ui/primitives/popover";
 
 export function ProductPurchasedCell({
@@ -11,7 +12,7 @@ export function ProductPurchasedCell({
   purchased: ProductPurchased | undefined;
 }) {
   if (!purchased?.lines.length) {
-    return <span className="text-muted-foreground">—</span>;
+    return <NoneValue />;
   }
   const { knownUnitCount, orderCount, unknownQuantityCount, lines } = purchased;
   const units =

@@ -19,13 +19,13 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Popover,
   PopoverContent,
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { Spinner } from "~/ui/primitives/spinner";
 
 import { PersonChoices, usePeople } from "./person-choices";
 
@@ -85,11 +85,7 @@ function OwnerForm({
       <QueryError query={plan.isError ? plan : parties} title="the owners" />
     );
   if (!plan.data || !parties.data)
-    return (
-      <output className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Spinner className="size-3.5" /> Loading people…
-      </output>
-    );
+    return <LoadingLine label="Loading people…" />;
 
   const current = plan.data;
   const options: Owner[] = [...people, { id: HOUSEHOLD, name: "Household" }];
