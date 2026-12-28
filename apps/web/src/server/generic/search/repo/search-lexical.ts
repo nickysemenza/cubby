@@ -52,18 +52,84 @@ export const buildPrefixTsQuery = (query: string): string =>
     .map((term) => `${term.replace(/[':&|!()]/g, "")} :*`.replace(" ", ""))
     .join(" & ");
 
+/** Postgres owns the stopword list: English drops the term and simple keeps it. */
+const isStopwordSql = (term: string): SQL =>
+  sql`(length(to_tsvector('english', ${term}::text)) = 0 AND length(to_tsvector('simple', ${term}::text)) > 0)`;
+
+/**
+ * A stopword with a term after it can be part of a name ("the loom"), and
+ * English full text would drop it and match the rest alone. A trailing one
+ * ("kiehl's", a half-typed "blue an") binds nothing and changes nothing.
+ */
+function stopwordShape(terms: readonly string[]) {
+  const leading = terms.slice(0, -1);
+  const bound =
+    leading.length === 0
+      ? sql`false`
+      : sql`(${sql.join(leading.map(isStopwordSql), sql` OR `)})`;
+  const contentCount = sql.join(
+    terms.map((term) => sql`(NOT ${isStopwordSql(term)})::int`),
+    sql` + `,
+  );
+  return {
+    bound,
+    /** One content word plus its stopwords: that word alone is not the name. */
+    loneWord: sql`(${bound} AND (${contentCount}) < 2)`,
+  };
+}
+
+/**
+ * The `simple` prefix query, with every stopword adjacent to the term after it.
+ * Name fields (weights A and B) also accept the terms apart, so "down jacket"
+ * still finds "Down puffer jacket"; notes and captions do not.
+ */
+function boundPrefixTsQuerySql(terms: readonly string[]) {
+  const last = terms.length - 1;
+  const phrase = terms.map((term, index) =>
+    index === last
+      ? sql`${term}::text || ':*'`
+      : sql`CASE WHEN ${isStopwordSql(term)} THEN ${term}::text || ' <-> ' ELSE ${term}::text || ':* & ' END`,
+  );
+  const names = terms.map((term, index) =>
+    index === last
+      ? sql`${term}::text || ':*AB'`
+      : sql`CASE WHEN ${isStopwordSql(term)} THEN ${term}::text || ':AB & ' ELSE ${term}::text || ':*AB & ' END`,
+  );
+  return {
+    phrase: sql`to_tsquery('simple', ${sql.join(phrase, sql` || `)})`,
+    names: sql`to_tsquery('simple', ${sql.join(names, sql` || `)})`,
+  };
+}
+
+/**
+ * Full-text admission: every term as a prefix, or the English stems. With a
+ * bound stopword the prefix terms follow `boundPrefixTsQuerySql`, and the stems
+ * (which drop the stopword) count only when two content words remain.
+ * Everything is immutable over the parameters, so the planner folds it.
+ */
 export function buildLexicalTsQuerySql(query: string): SQL {
-  const prefix = sql`to_tsquery('simple', ${buildPrefixTsQuery(query)})`;
+  const terms = searchTerms(query);
+  if (terms.length === 0) return sql`''::tsquery`;
+  const { bound, loneWord } = stopwordShape(terms);
+  const { phrase, names } = boundPrefixTsQuerySql(terms);
   const english = sql`plainto_tsquery('english', ${normalizeSearchText(query)})`;
-  return sql`CASE WHEN numnode(${english}) = 0 THEN ${prefix} ELSE ${prefix} || ${english} END`;
+  return sql`(CASE WHEN ${bound} THEN ${phrase} || ${names} ELSE ${phrase} END
+    || CASE WHEN ${loneWord} THEN ''::tsquery ELSE ${english} END)`;
 }
 
 const SEARCH_VECTOR_PART_CHARS = 24_000;
+const TYPO_WORD_SIMILARITY = 0.4;
 
 export function dualSearchVector(value: SQL): SQL {
   const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
   return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
 }
+
+/** Title is weight A, other names B, body C and photo captions D. */
+export const weightedSearchVector = (
+  value: SQL,
+  weight: "A" | "B" | "C" | "D",
+): SQL => sql`setweight(${dualSearchVector(value)}, ${weight}::"char")`;
 
 const photoCaptionOnlySql = sql`(sd."imageText" <> ''
   AND ts_filter(sd."searchVector", '{D}') @@ q.query
@@ -111,9 +177,9 @@ export const lexicalTierSql = (normalized: string): SQL => sql`CASE
 export const matchClassificationSql = (normalized: string): SQL => {
   const aliases = sql`sd.aliases`;
   const keywords = sql`sd.keywords`;
-  const titleText = sql`${dualSearchVector(sql`sd.title`)} @@ q.query`;
-  const aliasText = sql`${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query`;
-  const keywordText = sql`${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query`;
+  const titleText = sql`${weightedSearchVector(sql`sd.title`, "A")} @@ q.query`;
+  const aliasText = sql`${weightedSearchVector(sql`array_to_string(sd.aliases, ' ')`, "B")} @@ q.query`;
+  const keywordText = sql`${weightedSearchVector(sql`array_to_string(sd.keywords, ' ')`, "B")} @@ q.query`;
   return sql`CASE
       WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
       WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
@@ -203,8 +269,34 @@ export function indexedSearchArrayMatch(
 export const typoMatch = (normalized: string): SQL =>
   Array.from(normalized).length >= 3 &&
   (normalized.includes(" ") || !/\p{N}/u.test(normalized))
-    ? sql`sd."normalizedText" % ${normalized}`
+    ? sql`(sd."normalizedText" % ${normalized} AND ${loneWordTypoGuard(searchTerms(normalized))})`
     : sql`false`;
+
+/**
+ * "the loom" is trigram-close to a title that is just "loom". For a lone content
+ * word the title must also hold the stopwords and something like that word.
+ */
+function loneWordTypoGuard(terms: readonly string[]): SQL {
+  if (terms.length < 2) return sql`true`;
+  const stopwords = sql.join(
+    terms.map(
+      (term) =>
+        sql`CASE WHEN ${isStopwordSql(term)} THEN to_tsquery('simple', ${term}::text) ELSE ''::tsquery END`,
+    ),
+    sql` && `,
+  );
+  const content = sql.join(
+    terms.map(
+      (term) =>
+        sql`CASE WHEN ${isStopwordSql(term)} THEN '' ELSE ${term}::text || ' ' END`,
+    ),
+    sql` || `,
+  );
+  return sql`CASE WHEN ${stopwordShape(terms).loneWord}
+    THEN to_tsvector('simple', sd."normalizedText") @@ (${stopwords})
+      AND ((${content}) = '' OR word_similarity(${content}, sd."normalizedText") >= ${TYPO_WORD_SIMILARITY})
+    ELSE true END`;
+}
 
 /**
  * The deliberately uncapped lexical eligibility used by an entity list.

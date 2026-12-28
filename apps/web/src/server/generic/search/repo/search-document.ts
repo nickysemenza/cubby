@@ -64,7 +64,7 @@ import {
   joinEmbeddingBody,
 } from "~/server/generic/embedding/repo/semantic/hash";
 import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
-import { dualSearchVector } from "~/server/generic/search/repo/search-lexical";
+import { weightedSearchVector } from "~/server/generic/search/repo/search-lexical";
 import type {
   SearchFactLoader,
   SearchHitRef,
@@ -855,10 +855,6 @@ async function markSearchDocumentsMissing(
       kind: "projection",
       categories: ["search", "relatedData", "problems"],
     });
-}
-
-function weightedSearchVector(value: SQL, weight: "A" | "B" | "C" | "D"): SQL {
-  return sql`setweight(${dualSearchVector(value)}, ${weight}::"char")`;
 }
 
 // The partial-index inference predicate stays unqualified to match PostgreSQL index syntax.
