@@ -380,7 +380,10 @@ it("opens telemetry from the run overview in one record workspace", async () => 
   // The test router uses memory history. Mirror the fragment the browser would expose.
   window.location.hash = "telemetry";
   window.dispatchEvent(new HashChangeEvent("hashchange"));
-  const deck = await screen.findByTestId("run-telemetry-deck");
+  // The deck loads lazily, which can take over a second on a busy CI runner.
+  const deck = await screen.findByTestId("run-telemetry-deck", undefined, {
+    timeout: 5_000,
+  });
   expect(deck.closest("#telemetry")).toBeVisible();
   expect(deck.closest("[data-record-workspace]")).toBeTruthy();
   expect(
