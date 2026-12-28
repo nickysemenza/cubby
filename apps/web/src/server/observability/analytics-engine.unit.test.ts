@@ -145,6 +145,33 @@ describe("Analytics Engine telemetry", () => {
               },
             ],
           });
+        if (sql.includes("index1='db_job'"))
+          return Response.json({
+            data: [
+              {
+                job: "scheduled_job:fixture",
+                runs: "2",
+                queries: 9,
+                totalQueryMs: 80.4,
+              },
+            ],
+          });
+        if (sql.includes("index1='expensive_query'"))
+          return Response.json({
+            data: [
+              {
+                queryId: "-1",
+                role: "fixture_role",
+                query: "select $1",
+                calls: 3,
+                pagesPerCall: 9000,
+                totalPages: 27000,
+                share: 0.125,
+                meanMs: 22.5,
+                lastFlaggedAt: "2026-11-01 18:00:00",
+              },
+            ],
+          });
         if (sql.includes("AS totalQueryMs"))
           return Response.json({
             data: [
@@ -198,7 +225,7 @@ describe("Analytics Engine telemetry", () => {
         }),
         () => readExecutionMetrics(new Date("2026-11-01T20:00:00Z")),
       );
-      expect(requests).toHaveBeenCalledTimes(9);
+      expect(requests).toHaveBeenCalledTimes(11);
       expect(rows.quietWakes).toEqual([
         {
           route: "queue:cubby-background",
@@ -213,6 +240,17 @@ describe("Analytics Engine telemetry", () => {
       ]);
       expect(rows.queueWorkloads).toMatchObject([
         { workload: "scheduled", queries: 12, totalQueryMs: 95 },
+      ]);
+      expect(rows.jobWorkloads).toEqual([
+        {
+          job: "scheduled_job:fixture",
+          runs: 2,
+          queries: 9,
+          totalQueryMs: 80,
+        },
+      ]);
+      expect(rows.expensiveQueries).toMatchObject([
+        { share: 0.125, lastFlaggedAt: "2026-11-01T18:00:00.000Z" },
       ]);
       const quietSql = requests.mock.calls
         .map(([, init]) => String(init?.body))

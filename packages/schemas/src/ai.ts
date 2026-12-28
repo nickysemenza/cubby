@@ -989,6 +989,33 @@ export const executionMetrics = z.object({
       }),
     )
     .default([]),
+  /** The last day's queue database load by background job: a breakdown of the queue rows in `queueWorkloads`. */
+  jobWorkloads: z
+    .array(
+      z.object({
+        job: z.string(),
+        runs: z.number(),
+        queries: z.number(),
+        totalQueryMs: z.number(),
+      }),
+    )
+    .default([]),
+  /** Each statement flagged in the last day, at its heaviest reading. Counters run since Postgres last restarted. */
+  expensiveQueries: z
+    .array(
+      z.object({
+        queryId: z.string(),
+        role: z.string(),
+        query: z.string(),
+        calls: z.number(),
+        pagesPerCall: z.number(),
+        totalPages: z.number(),
+        share: z.number(),
+        meanMs: z.number(),
+        lastFlaggedAt: z.iso.datetime(),
+      }),
+    )
+    .default([]),
   fundingPausedRuns: z.number().int().nonnegative(),
   derivedRecompute: derivedRecomputeStatus,
 });

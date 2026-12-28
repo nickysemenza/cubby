@@ -205,6 +205,8 @@ describe("System telemetry windows", () => {
       asks: [],
       quietWakes: [],
       queueWorkloads: [],
+      jobWorkloads: [],
+      expensiveQueries: [],
       fundingPausedRuns: 0,
       derivedRecompute: {
         health: "ok",
