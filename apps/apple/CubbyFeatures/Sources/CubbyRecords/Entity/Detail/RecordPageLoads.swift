@@ -324,6 +324,37 @@ final class RecordPageLoadStore {
         return nil
     }
 
+    /// Filters `preview.views` to views declared on the page's `connected` section (excluding
+    /// entities already owned by another section) and direct 1-hop links only; indirect links
+    /// stay in the Connections graph.
+    static func directConnectedViews(
+        descriptor: EntityDescriptor,
+        preview: ConnectedRecordsPreviewOutput
+    ) -> [(view: ConnectedRecordsPreviewOutputViewsItem, directItems: [ConnectedRecord])] {
+        let connectedDraws =
+            descriptor.presentation.page.sections
+            .first { if case .connected = $0.body { true } else { false } }?.draws ?? []
+        let allowedKeys = Set(
+            connectedDraws.compactMap { output -> String? in
+                guard output.hasPrefix("records:") else { return nil }
+                return String(output.dropFirst("records:".count))
+            })
+        return preview.views.compactMap { view in
+            if !allowedKeys.isEmpty {
+                let stripped =
+                    view.viewKey.hasPrefix("entity:")
+                    ? String(view.viewKey.dropFirst("entity:".count))
+                    : view.viewKey
+                guard allowedKeys.contains(view.viewKey) || allowedKeys.contains(stripped) else {
+                    return nil
+                }
+            }
+            let direct = view.items.filter { $0.shortestHops <= 1 }
+            guard !direct.isEmpty else { return nil }
+            return (view: view, directItems: direct)
+        }
+    }
+
     private func rawLoad(
         _ output: String,
         row: EntityRow,
@@ -338,7 +369,8 @@ final class RecordPageLoadStore {
                 .first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
         if connectedDraws.contains(output) {
             if let preview = connectedRecords?.preview {
-                let total = preview.views.reduce(0) { $0 + $1.totalCount }
+                let directViews = Self.directConnectedViews(descriptor: descriptor, preview: preview)
+                let total = directViews.reduce(0) { $0 + $1.directItems.count }
                 return total == 0 ? .empty : .ready(count: total)
             }
             if connectedRecords?.error != nil { return .error }

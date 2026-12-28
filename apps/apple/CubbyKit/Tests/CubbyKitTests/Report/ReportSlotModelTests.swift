@@ -893,4 +893,36 @@ struct ReportSlotModelTests {
         await model.refresh()
         #expect(rowIDs(model.presentation) == ["change-1", "change-2"])
     }
+
+    @Test("Screen-held report batch keeps polling after Work slot unmounts")
+    func runKeepsProgressingWhenWorkScrolledOff() async throws {
+        let polls = Gate()
+        let service = FakeReports([
+            try report(live: true, status: "running", rows: [row("step-1")]),
+            try report(live: false, status: "completed", rows: [row("step-2")]),
+        ])
+        let batch = ReportBatchModel(
+            id: "RUN-4K7M",
+            slots: [.runLiveProgress, .runResults],
+            service: service,
+            waitForNextPoll: { try await polls.pass() }
+        )
+        // Screen holds the batch; Work mounts and unmounts (scrolls off) while the run is live.
+        let screenHold = Task { await batch.hold() }
+        defer { screenHold.cancel() }
+
+        let workSlot = ReportSlotModel(
+            slot: .runLiveProgress, id: "RUN-4K7M", batch: batch, service: service)
+        workSlot.retain()
+        await polls.arrivals(1)
+        #expect(rowIDs(batch.presentation(for: .runLiveProgress)) == ["step-1"])
+
+        // Scrolling Work off releases the slot reader, but screenHold keeps the batch polling.
+        workSlot.release()
+        polls.release()
+        await batch.pollTask?.waitUnlessCancelled()
+        #expect(batch.status == "completed")
+        #expect(batch.revision >= 2)
+        #expect(rowIDs(batch.presentation(for: .runLiveProgress)) == ["step-2"])
+    }
 }

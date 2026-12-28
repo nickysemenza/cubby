@@ -427,8 +427,19 @@ enum DetailHeaderLine {
         if !showsPath { return when }
         let parts = [crumbs.isEmpty ? nil : crumbs.joined(separator: " › "), when].compactMap { $0 }
         if !parts.isEmpty { return parts.joined(separator: " · ") }
+        let renderedHeaderLines: Set<String> = Set(
+            descriptor.presentation.detailLines.compactMap { line -> String? in
+                guard let field = descriptor.field(line.field),
+                    let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
+                else { return nil }
+                return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+        )
         func addsContext(_ value: String) -> Bool {
-            !value.isEmpty && value.caseInsensitiveCompare(row.title) != .orderedSame
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty
+                && trimmed.caseInsensitiveCompare(row.title) != .orderedSame
+                && !renderedHeaderLines.contains(trimmed.lowercased())
         }
         return row.subtitle.flatMap { addsContext($0) ? $0 : nil }
             ?? descriptor.presentation.summaryFieldKeys.lazy.compactMap { key in
@@ -506,19 +517,33 @@ struct FieldsSectionView: View {
     var body: some View {
         let rows = displayedRows
         Group {
-            ForEach(rows, id: \.key) { field in
-                if isCompact(field) {
-                    // Each field needs its own Form cell: a shared cell routes adjacent
-                    // context menus through the first field's menu host.
-                    dossierField(field)
-                        .font(.subheadline)
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        .listRowInsets(
-                            EdgeInsets(
-                                top: 0, leading: CubbyTokens.Space.md,
-                                bottom: 0, trailing: CubbyTokens.Space.md))
-                } else {
-                    fieldRowWithResolutionActions(field)
+            if exactKeys {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.key) { index, field in
+                        if index > 0 {
+                            SheetCardDivider(inset: 0)
+                        }
+                        fieldRowWithResolutionActions(field)
+                            .font(.subheadline)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                }
+            } else {
+                ForEach(rows, id: \.key) { field in
+                    if isCompact(field) {
+                        // Each field needs its own Form cell: a shared cell routes adjacent
+                        // context menus through the first field's menu host.
+                        dossierField(field)
+                            .font(.subheadline)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                            .listRowInsets(
+                                EdgeInsets(
+                                    top: 0, leading: CubbyTokens.Space.md,
+                                    bottom: 0, trailing: CubbyTokens.Space.md))
+                    } else {
+                        fieldRowWithResolutionActions(field)
+                    }
                 }
             }
         }
@@ -835,6 +860,8 @@ struct FieldsSectionView: View {
                                 )
                                 .textSelection(.enabled)
                                 .multilineTextAlignment(.trailing)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1350,9 +1377,30 @@ struct EntityJournalEntryRow: View {
 }
 
 private struct DetailFieldContentStyle: LabeledContentStyle {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     func makeBody(configuration: Configuration) -> some View {
-        LabeledContent(configuration)
-            .labeledContentStyle(.automatic)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                configuration.label
+                configuration.content
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
+                configuration.label
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                configuration.content
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 

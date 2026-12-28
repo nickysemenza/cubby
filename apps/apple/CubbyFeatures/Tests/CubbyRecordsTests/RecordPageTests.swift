@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyKit
 import Foundation
 import Testing
@@ -157,5 +158,129 @@ struct RecordPageTests {
         #expect(catalog.rows == 12)
         #expect(catalog.viewAll != nil)
         #expect(fullPlan.side.contains { $0.id == "spending-classification" })
+    }
+
+    @Test("Run header line omits subtitle already shown in detail.lines")
+    func runHeaderLineDoesNotRepeatOutcome() throws {
+        let descriptor = EntityCatalog[.run]
+        let row = EntityRow(
+            id: "RUN-HDR1",
+            title: "Review photos",
+            subtitle: "Nothing changed yet",
+            imageURL: nil,
+            raw: [
+                "id": "RUN-HDR1",
+                "displayName": "Review photos",
+                "purpose": "photo_inventory",
+                "status": "running",
+                "outcomeLine": "Nothing changed yet",
+            ]
+        )
+        #expect(DetailHeaderLine.text(descriptor: descriptor, row: row) == nil)
+    }
+
+    @Test("Connected excludes entities owned by page sections and indirect multi-hop records")
+    func connectedFiltersToDirectUnownedLinks() throws {
+        let descriptor = EntityCatalog[.productCategory]
+        let previewData = Data(
+            """
+            {
+              "views": [
+                {
+                  "viewKey": "products",
+                  "title": "Products",
+                  "targetEntity": "product",
+                  "totalCount": 1,
+                  "evidence": false,
+                  "items": [{
+                    "target": {"entityKind": "product", "entityId": "PRD-2222", "label": "Shelf"},
+                    "paths": [],
+                    "shortestHops": 1
+                  }]
+                },
+                {
+                  "viewKey": "purchases",
+                  "title": "Purchases",
+                  "targetEntity": "purchase",
+                  "totalCount": 2,
+                  "evidence": false,
+                  "items": [
+                    {
+                      "target": {"entityKind": "purchase", "entityId": "PUR-2222", "label": "Indirect order"},
+                      "paths": [],
+                      "shortestHops": 2
+                    },
+                    {
+                      "target": {"entityKind": "purchase", "entityId": "PUR-3333", "label": "Direct order"},
+                      "paths": [],
+                      "shortestHops": 1
+                    }
+                  ]
+                }
+              ]
+            }
+            """.utf8)
+        let preview = try JSONDecoder().decode(ConnectedRecordsPreviewOutput.self, from: previewData)
+        let filtered = RecordPageLoadStore.directConnectedViews(descriptor: descriptor, preview: preview)
+        #expect(filtered.count == 1)
+        #expect(filtered.first?.view.viewKey == "purchases")
+        #expect(filtered.first?.directItems.map(\.target.entityId) == ["PUR-3333"])
+    }
+
+    @Test("Run poll tick does not refetch the whole record when status is unchanged")
+    func runPollDoesNotRefetchWholeRecord() async throws {
+        let descriptor = EntityCatalog[.run]
+        let state = RunScreenState(runID: "RUN-POLL1")
+        state.detail = descriptor.row(from: [
+            "id": "RUN-POLL1",
+            "purpose": "mail_import",
+            "status": "running",
+        ])
+        var rowRefreshes = 0
+        var photoRefreshes = 0
+
+        await state.handlePollTick(
+            refreshPhoto: { photoRefreshes += 1 },
+            refreshRowOnly: { rowRefreshes += 1 }
+        )
+        #expect(rowRefreshes == 0)
+        #expect(photoRefreshes == 0)
+    }
+
+    @Test("Switching runs drops the old run's session, batch store, opening order, and open confirmation")
+    func switchingRunsDropsOldSession() throws {
+        let descriptor = EntityCatalog[.run]
+        let state = RunScreenState(runID: "RUN-OLD2")
+        let oldSession = state.session
+        let oldBatches = state.reportBatches
+        state.detail = descriptor.row(from: [
+            "id": "RUN-OLD2",
+            "purpose": "photo_inventory",
+            "status": "running",
+        ])
+        state.opening = .live
+        state.commandError = "Previous error"
+        state.confirmingCommand = RunCommand(
+            id: "cancel",
+            label: "Stop run",
+            description: "Stop the active run",
+            tone: .destructive,
+            confirm: true,
+            revision: "rev-old"
+        )
+
+        state.switchRun(to: "RUN-NEW3")
+
+        #expect(state.activeRunID == "RUN-NEW3")
+        #expect(state.session !== oldSession)
+        #expect(state.reportBatches !== oldBatches)
+        #expect(state.batch == nil)
+        #expect(state.detail == nil)
+        #expect(state.opening == nil)
+        #expect(state.commandError == nil)
+        #expect(state.confirmingCommand == nil)
+        #expect(state.relationSections.isEmpty)
+        #expect(state.connectedRecords == nil)
+        #expect(state.quality == nil)
     }
 }

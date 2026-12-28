@@ -135,31 +135,177 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
 
 /// Key figures card at the top of the facts rail (and under the hero on iPhone): up to 3 values,
 /// with optional qualifiers ("including subcategories") and section jump targets.
+///
+/// Every figure kind (`fields`, `records`, `report`, `chart`) shares one layout. Three non-chart
+/// figures (such as Run's Records changed, Took, and AI cost) sit in one compact 3-column row at
+/// default text sizes and fall back to stacked rows for accessibility text sizes.
 struct RecordPageFiguresView: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     let title: String
     let figures: [RecordPageFigure]
     let loads: RecordPageLoadStore
+    var reportBatch: ReportBatchModel? = nil
     let onJump: (String) -> Void
 
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+
+    private var usesCompactRow: Bool {
+        figures.count == 3
+            && !dynamicTypeSize.isAccessibilitySize
+            && !figures.contains {
+                if case .chart = $0.kind { true } else { false }
+            }
+    }
 
     var body: some View {
         if !figures.isEmpty {
             SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
-                ForEach(Array(figures.enumerated()), id: \.element.outputKey) { index, figure in
-                    if index > 0 {
-                        SheetCardDivider(inset: 0)
-                            .padding(.vertical, CubbyTokens.Space.sm)
+                if usesCompactRow {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(figures.enumerated()), id: \.element.outputKey) {
+                            index, figure in
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(CubbyTokens.hairline)
+                                    .frame(width: CubbyTokens.hairlineWidth)
+                                    .padding(.horizontal, CubbyTokens.Space.sm)
+                            }
+                            compactFigureItem(figure)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    figureRow(figure)
+                } else {
+                    ForEach(Array(figures.enumerated()), id: \.element.outputKey) { index, figure in
+                        if index > 0 {
+                            SheetCardDivider(inset: 0)
+                                .padding(.vertical, CubbyTokens.Space.sm)
+                        }
+                        figureRow(figure)
+                    }
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("recordPage.figures")
+        }
+    }
+
+    private struct ResolvedFigureReading {
+        let value: String?
+        let context: String?
+        let isLoading: Bool
+        let isError: Bool
+    }
+
+    private func reading(for figure: RecordPageFigure) -> ResolvedFigureReading {
+        switch figure.kind {
+        case .fields(let keys):
+            let field = keys.first.flatMap(descriptor.field)
+            let valueText: String = {
+                guard let field else { return "—" }
+                if field.displayApplicabilityRefusal(in: row.raw) != nil { return "—" }
+                if let ref = EntityFieldValue.reference(in: row.raw, field: field) {
+                    return RecordReference(ref).label
+                }
+                return EntityFieldValue.text(in: row.raw, field: field, surface: "detail") ?? "—"
+            }()
+            return ResolvedFigureReading(
+                value: valueText, context: figure.qualifier, isLoading: false, isError: false)
+
+        case .records(let viewKey):
+            let state = loads.recordViewLoads[viewKey]
+            if let page = state?.page {
+                return ResolvedFigureReading(
+                    value: ValueFormat.count(page.totalCount), context: figure.qualifier,
+                    isLoading: false, isError: false)
+            }
+            if state?.error != nil {
+                return ResolvedFigureReading(
+                    value: "—", context: figure.qualifier, isLoading: false, isError: true)
+            }
+            return ResolvedFigureReading(
+                value: nil, context: figure.qualifier, isLoading: true, isError: false)
+
+        case .report(let rawSlot):
+            guard !rawSlot.isEmpty else {
+                return ResolvedFigureReading(
+                    value: "—", context: figure.qualifier, isLoading: false, isError: false)
+            }
+            let slot = ReportSlot(rawValue: rawSlot)
+            if let presentation = reportBatch?.presentation(for: slot) {
+                let figureValue = presentation.glance?.figure ?? "0"
+                let context = presentation.glance?.context ?? figure.qualifier
+                return ResolvedFigureReading(
+                    value: figureValue, context: context, isLoading: false, isError: false)
+            }
+            if reportBatch?.loadError != nil {
+                return ResolvedFigureReading(
+                    value: "—", context: figure.qualifier, isLoading: false, isError: true)
+            }
+            if reportBatch?.isLoaded == true {
+                return ResolvedFigureReading(
+                    value: "0", context: figure.qualifier, isLoading: false, isError: false)
+            }
+            return ResolvedFigureReading(
+                value: nil, context: figure.qualifier, isLoading: true, isError: false)
+
+        case .chart:
+            return ResolvedFigureReading(
+                value: nil, context: figure.qualifier, isLoading: false, isError: false)
+        }
+    }
+
+    @ViewBuilder
+    private func compactFigureItem(_ figure: RecordPageFigure) -> some View {
+        let reading = reading(for: figure)
+        let body = VStack(alignment: .leading, spacing: 2) {
+            Text(figure.title)
+                .font(.caption)
+                .foregroundStyle(
+                    figure.jump != nil ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary
+                )
+                .underline(figure.jump != nil, color: CubbyTokens.hairlineStrong)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if reading.isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(minHeight: 20, alignment: .leading)
+            } else {
+                Text(reading.value ?? "—")
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(
+                        reading.isError ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            if let context = reading.context, !context.isEmpty {
+                Text(context)
+                    .font(.caption2)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        if let jump = figure.jump {
+            Button {
+                onJump(jump)
+            } label: {
+                body
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Jumps to \(jump)")
+            .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
+        } else {
+            body
+                .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         }
     }
 
@@ -186,31 +332,11 @@ struct RecordPageFiguresView: View {
     @ViewBuilder
     private func figureContent(_ figure: RecordPageFigure) -> some View {
         switch figure.kind {
-        case .fields(let keys):
-            let field = keys.first.flatMap(descriptor.field)
-            let valueText: String = {
-                guard let field else { return "—" }
-                if field.displayApplicabilityRefusal(in: row.raw) != nil { return "—" }
-                if let ref = EntityFieldValue.reference(in: row.raw, field: field) {
-                    return RecordReference(ref).label
-                }
-                return EntityFieldValue.text(in: row.raw, field: field, surface: "detail") ?? "—"
-            }()
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                figureHeading(figure)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                Text(valueText)
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-
         case .chart(let viewKey):
             let chart = loads.chartLoads[viewKey]
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    figureHeading(figure)
+                    figureHeading(figure, subtext: figure.qualifier)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     if let points = chart?.points {
                         let total = points.reduce(0.0) { $0 + ($1.value ?? 0) }
@@ -228,12 +354,12 @@ struct RecordPageFiguresView: View {
                 if let points = chart?.points, !points.isEmpty {
                     HStack(alignment: .bottom, spacing: CubbyTokens.Space.md) {
                         SpendMiniSparkline(points: points)
-                            .frame(maxWidth: 160, minHeight: 24, maxHeight: 24)
-                        Spacer(minLength: CubbyTokens.Space.xs)
+                            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
                         if let avg = PeriodSeries.average(points) {
                             Text("\(ValueFormat.currency(avg)) a month")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(CubbyTokens.interaction)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                 } else if let error = chart?.error {
@@ -243,36 +369,28 @@ struct RecordPageFiguresView: View {
                 }
             }
 
-        case .records(let viewKey):
-            let state = loads.recordViewLoads[viewKey]
+        case .fields, .records, .report:
+            let reading = reading(for: figure)
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                figureHeading(figure)
+                figureHeading(figure, subtext: reading.context)
                 Spacer(minLength: CubbyTokens.Space.sm)
-                if let page = state?.page {
-                    Text(ValueFormat.count(page.totalCount))
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.foreground)
-                } else if state?.error != nil {
-                    Text("—").font(.headline).foregroundStyle(CubbyTokens.graphiteSecondary)
-                } else {
+                if reading.isLoading {
                     LoadingIndicator(label: "Loading \(figure.title)")
+                } else {
+                    Text(reading.value ?? "—")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(
+                            reading.isError ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
-
-        case .report(let rawSlot):
-            if !rawSlot.isEmpty {
-                ReportDetailSlot(
-                    slot: ReportSlot(rawValue: rawSlot),
-                    id: row.id,
-                    host: ReportHost(entity: descriptor.key, row: row),
-                    shownStatus: row.raw["status"]?.stringValue,
-                    glance: .init(cellID: figure.outputKey, label: figure.title)
-                )
-            }
+            .accessibilityElement(children: .combine)
         }
     }
 
-    private func figureHeading(_ figure: RecordPageFigure) -> some View {
+    private func figureHeading(_ figure: RecordPageFigure, subtext: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(figure.title)
                 .font(.subheadline)
@@ -280,8 +398,8 @@ struct RecordPageFiguresView: View {
                     figure.jump != nil ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary
                 )
                 .underline(figure.jump != nil, color: CubbyTokens.hairlineStrong)
-            if let qualifier = figure.qualifier, !qualifier.isEmpty {
-                Text(qualifier)
+            if let subtext, !subtext.isEmpty {
+                Text(subtext)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -1112,11 +1230,15 @@ struct RecordPageSectionView: View {
 
     @ViewBuilder
     private var connectedSection: some View {
-        let views = (connectedRecords?.preview?.views ?? []).filter { $0.totalCount > 0 }
-        let total = views.reduce(0) { $0 + $1.totalCount }
+        let filteredViews =
+            connectedRecords?.preview.map {
+                RecordPageLoadStore.directConnectedViews(descriptor: descriptor, preview: $0)
+            } ?? []
+        let total = filteredViews.reduce(0) { $0 + $1.directItems.count }
+        let graphTotal = (connectedRecords?.preview?.views ?? []).reduce(0) { $0 + $1.totalCount }
         let countSummary: String? =
             total > 0
-            ? "\(ValueFormat.count(total)) · \(ValueFormat.count(views.count)) \(views.count == 1 ? "type" : "types")"
+            ? "\(ValueFormat.count(total)) · \(ValueFormat.count(filteredViews.count)) \(filteredViews.count == 1 ? "type" : "types")"
             : nil
         RecordPageSectionFrame(
             section: section,
@@ -1131,47 +1253,41 @@ struct RecordPageSectionView: View {
         ) {
             EmptyView()
         } content: {
-            if let preview = connectedRecords?.preview {
-                let sampleItems = preview.views
-                    .filter { $0.totalCount > 0 }
-                    .flatMap { view in
-                        view.items.prefix(2).map { item in
-                            RecordReference(
-                                entity: item.target.entityKind,
-                                id: item.target.entityId,
-                                title: item.target.label,
-                                imageURL: item.target.imageURL,
-                                relationship: view.title
-                            )
+            let sampleItems = filteredViews.flatMap { entry in
+                entry.directItems.prefix(2).map { item in
+                    RecordReference(
+                        entity: item.target.entityKind,
+                        id: item.target.entityId,
+                        title: item.target.label,
+                        imageURL: item.target.imageURL,
+                        relationship: entry.view.title
+                    )
+                }
+            }
+            if sampleItems.isEmpty {
+                emptyLine("No direct connections outside existing sections.")
+            } else {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                        ForEach(Array(sampleItems.prefix(8)), id: \.self) { ref in
+                            RecordReferenceLink(ref: ref, style: .chip)
+                                .font(.caption)
                         }
                     }
-                if sampleItems.isEmpty {
-                    emptyLine("Nothing connected yet.")
-                } else {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                            ForEach(Array(sampleItems.prefix(8)), id: \.self) { ref in
-                                RecordReferenceLink(ref: ref, style: .chip)
-                                    .font(.caption)
-                            }
+                    if graphTotal > 0 {
+                        Button {
+                            onOpenConnections()
+                        } label: {
+                            Text("All \(ValueFormat.count(graphTotal)) in graph →")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CubbyTokens.interaction)
+                                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        if total > 0 {
-                            Button {
-                                onOpenConnections()
-                            } label: {
-                                Text("All \(ValueFormat.count(total)) →")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(CubbyTokens.interaction)
-                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("recordPage.connected.all")
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("recordPage.connected.all")
                     }
                 }
-            } else {
-                emptyLine("Nothing connected yet.")
             }
         }
     }

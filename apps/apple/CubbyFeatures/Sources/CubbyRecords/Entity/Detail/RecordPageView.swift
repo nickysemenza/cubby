@@ -329,6 +329,9 @@ struct RecordPageContent: View {
                 .frame(maxWidth: 1200)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
+            #if os(iOS)
+                .contentMargins(.bottom, 88, for: .scrollContent)
+            #endif
         } else if usesMacInspector {
             // Mac wide: facts rail lives in `.inspector`; main column fills the window cleanly.
             ScrollView {
@@ -355,6 +358,9 @@ struct RecordPageContent: View {
                 .frame(maxWidth: 780)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
+            #if os(iOS)
+                .contentMargins(.bottom, 88, for: .scrollContent)
+            #endif
         }
     }
 
@@ -539,6 +545,7 @@ struct RecordPageContent: View {
                     title: figSection.title,
                     figures: items,
                     loads: loads,
+                    reportBatch: reportBatch,
                     onJump: { jump(to: $0, in: plan) }
                 )
                 .id(figSection.id)
@@ -629,6 +636,7 @@ struct RecordPageContent: View {
                         title: section.title,
                         figures: items,
                         loads: loads,
+                        reportBatch: reportBatch,
                         onJump: { jump(to: $0, in: plan) }
                     )
                     .id(section.id)

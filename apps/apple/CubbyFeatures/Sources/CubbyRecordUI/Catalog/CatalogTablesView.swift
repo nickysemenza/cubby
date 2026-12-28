@@ -252,13 +252,13 @@ private struct CatalogTableSectionView: View {
 
     @ViewBuilder
     private func sectionHeader(processed: CatalogProcessedTable) -> some View {
-        let showHeader = !hideHeading || showsPhotoSizeToggle || usesStackedLayout
+        let showHeader = !hideHeading || showsPhotoSizeToggle || true
         if showHeader {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     sectionTitleAndCount(processed: processed)
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        if usesStackedLayout { sortMenu }
+                        sortMenu
                         if showsPhotoSizeToggle {
                             ChoiceStrip(
                                 "Photo size",
@@ -274,9 +274,7 @@ private struct CatalogTableSectionView: View {
                 HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
                     sectionTitleAndCount(processed: processed)
                     Spacer(minLength: CubbyTokens.Space.xs)
-                    if usesStackedLayout {
-                        sortMenu
-                    }
+                    sortMenu
                     if showsPhotoSizeToggle {
                         ChoiceStrip(
                             "Photo size",
@@ -902,7 +900,7 @@ private struct CatalogTableSectionView: View {
                 "Last price", key: .lastPrice, width: scaledColumnWidth(96), alignment: .trailing)
         }
         .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.sm)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .background(CubbyTokens.well.opacity(0.6))
     }
 
@@ -930,7 +928,7 @@ private struct CatalogTableSectionView: View {
                 if alignment == .leading { Spacer(minLength: 0) }
             }
             .frame(width: width, alignment: alignment)
-            .frame(minHeight: CubbyTokens.hitTarget)
+            .frame(minHeight: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
