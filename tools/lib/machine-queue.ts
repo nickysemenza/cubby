@@ -18,28 +18,33 @@ export function joinMachineQueue(queue: MachineQueue): void {
     return;
   const path = `/tmp/cubby-${queue}.lock`;
   const descriptor = openSync(path, "a");
-  // `lockf` locks the inherited open file, which stays locked after it exits.
+  // Perl's `flock` locks the inherited open file, which stays locked after it
+  // exits. macOS `lockf` can do this too, but uses a full core while it waits.
   // It gets no output pipe: a cancelled task leaves it waiting, and the task
   // runner would wait with it.
-  const lock = (...options: string[]) => {
+  const lock = (mode: "LOCK_EX" | "LOCK_EX | LOCK_NB") => {
     const { error, signal, status } = spawnSync(
-      "/usr/bin/lockf",
-      ["-s", ...options, "3"],
+      "/usr/bin/perl",
+      [
+        "-MFcntl=:flock",
+        "-e",
+        `open(my $file, ">>&=", 3) or die; exit(flock($file, ${mode}) ? 0 : $!{EWOULDBLOCK} ? 75 : 1)`,
+      ],
       { stdio: ["ignore", "ignore", "ignore", descriptor] },
     );
     if (error) throw error;
     if (signal) process.exit(signalStatus(signal));
     // EX_TEMPFAIL: another process holds the lock.
     if (status !== 0 && status !== 75)
-      throw new Error(`Could not lock ${path} (lockf exited ${status})`);
+      throw new Error(`Could not lock ${path} (flock exited ${status})`);
     return status === 0;
   };
-  if (!lock("-t", "0")) {
+  if (!lock("LOCK_EX | LOCK_NB")) {
     console.error(
       `[queue] Another job on this Mac holds the ${queue} queue; waiting (${path})`,
     );
     const started = performance.now();
-    lock();
+    lock("LOCK_EX");
     console.error(
       `[queue] Waited ${((performance.now() - started) / 1000).toFixed(1)}s for the ${queue} queue`,
     );
