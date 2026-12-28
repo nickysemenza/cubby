@@ -254,18 +254,22 @@ export function RecordPill({
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         className={cn(
-          // Entity pill: recessed tonal fill on chip radius without noisy outer
-          // chrome, led by the record's domain mark. Keep the mark inline beside
-          // the title so short labels never drop onto a second line under it.
+          // Entity pill: neutral grey pill fill with green link text when
+          // interactive, led by the record's domain mark. Green fill stays
+          // reserved for good status. Keep the mark inline beside the title so
+          // short labels never drop onto a second line under it.
           "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
           singleLine ? "overflow-hidden" : "py-0.5",
           state === "deleted" &&
             "border-dashed border-border bg-transparent text-muted-foreground",
-          state === "current" && "bg-fill-3 font-medium",
+          state === "current" && "bg-fill-3 font-medium text-foreground",
           state === "selected" &&
-            "border-primary/40 bg-action-create-surface font-medium text-primary",
-          // Only a pill inside a link or button answers hover; a static pill
-          // must not promise a click it cannot take.
+            "border-ink-edge-strong bg-fill-3 font-medium text-link",
+          // Only a pill inside a link or button answers hover or takes green
+          // link ink; a static pill must not promise a click it cannot take.
+          state !== "current" &&
+            state !== "deleted" &&
+            "in-[a,button]:text-link",
           state !== "current" &&
             state !== "selected" &&
             "in-[a,button]:hover:bg-fill-3",
@@ -348,7 +352,7 @@ export function RecordPill({
           </span>
         ) : null}
         {badge ? (
-          <span className="shrink-0 rounded-inner-chip bg-action-create-surface px-1 py-px font-mono text-2xs font-normal text-primary">
+          <span className="shrink-0 rounded-inner-chip bg-fill-3 px-1 py-px font-mono text-2xs font-normal text-foreground-secondary">
             {badge}
           </span>
         ) : null}
