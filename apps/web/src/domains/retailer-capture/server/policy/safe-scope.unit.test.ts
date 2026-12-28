@@ -43,6 +43,10 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/history/approve",
     "https://shop.example.test/history/%2563onfirm",
     "https://shop.example.test/history?id=submit",
+    "https://shop.example.test/orders/5550001?status=archived",
+    "https://shop.example.test/orders?id=5550001&status=archived",
+    "https://shop.example.test/orders?status=canceled%26id",
+    "https://shop.example.test/orders?year=2025&action=hide",
     "https://shop.example.test/signin",
     "https://shop.example.test/auth/callback?id=1",
   ])("refuses %s", (url) => {
@@ -57,6 +61,8 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/history/payments",
     "https://shop.example.test/orders/edition",
     "https://shop.example.test/history?page=22",
+    "https://shop.example.test/orders?year=2025&page=2",
+    "https://shop.example.test/orders?status=delivered",
     "https://shop.example.test/detail?orderId=SYN-123&purchaseOrderId=ABC-123",
   ])("keeps %s", (url) => {
     expect(verifiedPageUrl(url)).toBe(url);

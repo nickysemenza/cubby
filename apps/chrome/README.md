@@ -119,10 +119,7 @@ order, 40 image references and parsed tables. Menus come after the page's own
 links. Pi sees the text with each link and photo marked where it stands. The
 usual navigation checks still apply. Capture stages at most four image files per
 page. A reference alone doesn't establish a Product match.
-When a page is crowded, Pi can reread from an exact visible heading to
-bring later text and links into view. A missing or repeated heading keeps
-the original view. Pi
-chooses which visible link to follow from its label and destination. A
+Pi chooses which visible link to follow from its label and destination. A
 product-shaped path alone cannot establish a listing. Capture looks for
 an explicit Product URL in the page's structured markup. Pi can also
 read the destination to gather product evidence.

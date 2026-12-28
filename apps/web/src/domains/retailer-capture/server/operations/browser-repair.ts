@@ -440,7 +440,6 @@ export async function maybeInsertSeedObservationInTx(args: {
     kind: "read",
     url: seedUrl.toString(),
     expectedHost: seedUrl.hostname.toLowerCase(),
-    sectionHint: null,
     status: "completed",
     targetGrantId: args.targetGrantId ?? null,
     claimedByGrantId: args.targetGrantId ?? null,

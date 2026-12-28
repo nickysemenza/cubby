@@ -35,6 +35,11 @@ const read = (page: Page, mode: "investigation" | "evidence") =>
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
 
+const open = (page: Page, url = PAGE) =>
+  page.evaluate<ReturnType<typeof openPanels>>(
+    `(${openPanels.toString()})(${JSON.stringify(url)}, 40)`,
+  );
+
 /** Runs `script` when its button is pressed and records the press. */
 const button = (label: string, attributes = "", script = "") =>
   `<button type="button" ${attributes} onclick="pressed.push('${label}');${script}">${label}</button>`;
@@ -76,6 +81,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       ${button("View all orders")}
       ${button("Sort", 'aria-expanded="false"')}
       <div><div>${button("Order", 'aria-expanded="false"')}</div><p>$7.00</p></div>
+      <div><div>${button("Upgrade to express shipping", 'aria-expanded="false"')}</div><p>$7.00</p></div>
       <div><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}
       ${button("Show details", 'aria-expanded="false" disabled')}
@@ -87,7 +93,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       <nav>${button("Show 5 more")}</nav></main>
     <footer>${button("Show 6 more")}</footer>`,
   );
-  expect(await page.evaluate(openPanels, PAGE)).toEqual({
+  expect(await open(page)).toEqual({
     opened: [
       "Package 1",
       "Package 2",
@@ -113,7 +119,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
     "Oak Spoon",
   ])
     expect(compactText).toContain(shown);
-  expect(await page.evaluate(openPanels, PAGE + "0")).toEqual({
+  expect(await open(page, PAGE + "0")).toEqual({
     opened: [],
     waiting: false,
   });
@@ -130,7 +136,7 @@ test("a page inside one form keeps its submit buttons unpressed", async ({
       <button>Show 3 more</button>
       ${button("Show items", 'aria-expanded="false"')}</main></form>`,
   );
-  expect(await page.evaluate(openPanels, PAGE)).toMatchObject({
+  expect(await open(page)).toMatchObject({
     opened: ["Show items"],
   });
   expect(await page.evaluate("pressed")).toEqual(["Show items"]);
@@ -144,7 +150,7 @@ test("Pi reads what a page draws outside its plain text", async ({ page }) => {
       <div id="card"></div>
       <!-- Copper Kettle $99.00 --><p>Kettle <span>$24<sup>99</sup></span></p>
       <section class="in"><a href="/p/towel">Tea Towel</a></section>
-      <p style="opacity:0">Never shown</p></main></div>
+      <p style="opacity:0;transition:color 1s">Never shown</p></main></div>
     <div role="dialog" aria-modal="true">Join our list</div>
     <script>document.getElementById("card").attachShadow({mode:"open"}).innerHTML='<p>Oak Spoon</p><a href="/p/spoon">View item</a>'</script>`,
   );
@@ -179,7 +185,7 @@ test("tabs show their words together and a long list loads in parts", async ({
   );
   const rounds = [];
   for (let round = 0; round < 5; round++)
-    rounds.push((await page.evaluate(openPanels, PAGE)).opened);
+    rounds.push((await open(page)).opened);
   expect(rounds).toEqual([
     ["Items (1)", "Load older orders"],
     ["Load older orders"],
@@ -204,18 +210,25 @@ test("a same-site frame keeps its links, from its own address", async ({
       body: '<p><a href="../p/lamp">Desk Lamp</a> $40.00</p>',
     }),
   );
+  await page.route("https://fixture.test/frames/hidden", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<p><a href="/p/chair">Oak Chair</a> $90.00</p>',
+    }),
+  );
   await page.route(PAGE, (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe></main>',
+      body: '<main><h1>Order SYN-1</h1><iframe src="/frames/receipt" width="600" height="300"></iframe><div aria-hidden="true"><iframe src="/frames/hidden" width="600" height="300"></iframe></div></main>',
     }),
   );
   await page.goto(PAGE);
   await expect(
-    page.frameLocator("iframe").getByText("Desk Lamp"),
+    page.frameLocator("iframe >> nth=0").getByText("Desk Lamp"),
   ).toBeVisible();
   const seen = await read(page, "investigation");
   expect(seen.compactText).toContain("Desk Lamp $40.00");
+  expect(seen.compactText).not.toContain("Oak Chair");
   expect(seen.links).toEqual([
     { href: "https://fixture.test/p/lamp", text: "Desk Lamp" },
   ]);
@@ -256,7 +269,7 @@ test("a product's own address survives the query parts a store adds", async ({
     "/p/mug?color=blue",
     "/p/mug?color=green&size=m",
     "/p/cup?shade=blue",
-    "/p/plate?finish=matte&ref_=x",
+    "/p/plate?_finish=matte&ref_=x",
     "/p/bowl?token=abcdef",
     "/frames/natural-oak-poster-frame-18x24",
     "/lens/compact-8x32-roof-prism-binoculars",
@@ -386,6 +399,7 @@ for (const [how, leave] of [
         outcome: "completed",
         observation: {
           finalUrl: ORDER,
+          opened: ["See more"],
           text: expect.stringMatching(/^Order SYN-1\n/u),
         },
       });

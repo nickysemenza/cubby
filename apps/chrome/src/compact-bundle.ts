@@ -668,8 +668,9 @@ export function compactPageBundle(
       if (parseFloat(style.opacity) !== 0) continue;
       if (
         /absolute|fixed/u.test(style.position) ||
-        (/^[0s, ]*$/u.test(style.transitionDuration) &&
-          style.animationName === "none" &&
+        (!at.getAnimations().length &&
+          (/^[0s, ]*$/u.test(style.transitionDuration) ||
+            !/all|opacity/u.test(style.transitionProperty)) &&
           style.transform === "none" &&
           style.translate === "none")
       )
@@ -750,6 +751,13 @@ export function compactPageBundle(
         return assigned.length ? assigned : element.childNodes;
       }
       if (!(element instanceof HTMLIFrameElement)) return element.childNodes;
+      const holder = element.parentElement;
+      if (
+        element.matches("[hidden],[aria-hidden=true],[inert]") ||
+        !rendered(element) ||
+        (holder && unread(holder))
+      )
+        return [];
       const { body, location: at } = element.contentDocument ?? {};
       return body && at?.origin === location.origin ? [body] : [];
     };
@@ -1415,7 +1423,7 @@ export function compactPageBundle(
      * unfamiliar part can pick a variant, so its link is left out.
      */
     const ARRIVAL =
-      /^_|^(?:utm|cm|mc|sc|pf|pd|pr|hsa|ga|ref)_|^(?:ref|from|pos|position|via|th|fpw|srsltid|(?:alm)?brand_?id)$/iu;
+      /^_(?:pos|psq|ss|sid|fid|v|gl|ga|kx)$|^(?:utm|cm|mc|sc|pf|pd|pr|hsa|ga|ref)_|^(?:ref|from|pos|position|via|th|fpw|srsltid|(?:alm)?brand_?id)$/iu;
     const namesProduct = (raw: string, href: string) => {
       const loss = inspectQueryLoss(raw, href);
       return (

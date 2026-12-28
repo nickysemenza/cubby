@@ -1662,17 +1662,22 @@ async function executeClaimedAgentCommand(
       `${BROWSER_NAME} does not have host permission for ${displayDomain(command.url)}.`,
     );
 
-  const observe = (panels: boolean) =>
-    observeAgentPage(connection, command, initiatingGrantId, panels);
-  const outcome = await observe(true);
+  const observe = (pressed?: string[]) =>
+    observeAgentPage(connection, command, initiatingGrantId, pressed);
+  const outcome = await observe();
   // A button led to another page. Load this one again and press nothing.
-  return outcome === "left" ? (await observe(false)) === true : outcome;
+  return typeof outcome === "boolean"
+    ? outcome
+    : (await observe(outcome.pressed)) === true;
 }
+
+/** The most panels one read opens, and names in its record. */
+const MAX_OPENED = 40;
 
 /**
  * Opens the page's closed item panels, waits for what they show and names
- * them. Null when a button led to another page. Ends once the member has the
- * tab or presses Stop.
+ * them. `left` says that a button led to another page. Ends once the member
+ * has the tab or presses Stop.
  */
 async function showPanels(
   tabId: number,
@@ -1683,11 +1688,12 @@ async function showPanels(
   const opened: string[] = [];
   // A panel can hold another, and a long list can load in parts.
   for (let round = 0; round < 4 && (await stillOurs()); round++) {
+    const left = MAX_OPENED - opened.length;
     const [panels] = await chrome.scripting
       .executeScript({
         target: { tabId, documentIds: [documentId] },
         func: openPanels,
-        args: [url],
+        args: [url, left],
       })
       .catch(() => []);
     if (!panels?.result?.opened.length) break;
@@ -1703,7 +1709,7 @@ async function showPanels(
       true,
     );
   }
-  if (!opened.length) return opened;
+  if (!opened.length) return { opened, left: false };
   const [now] = await chrome.scripting
     .executeScript({
       target: { tabId, documentIds: [documentId] },
@@ -1711,7 +1717,7 @@ async function showPanels(
     })
     .catch(() => []);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  return now?.result === url && !tab?.pendingUrl ? opened.slice(0, 40) : null;
+  return { opened, left: now?.result !== url || !!tab?.pendingUrl };
 }
 
 // Resolve only declared image candidates in the worker under the same
@@ -1760,21 +1766,21 @@ async function permittedGallery(
 /**
  * Opens the panels and linked gallery photos of an inactive, leased document.
  * Never scrolls the member's page or broadens the budget. Names the panels it
- * opened. Null when one led to another page.
+ * opened, or takes those that an earlier try already `pressed`.
  */
 async function prepareHiddenPage(
   { tabId, settledTab }: Extract<GuardedTabOutcome, { ok: true }>,
   documentId: string,
   command: ClaimedAgentCommand,
-  panels: boolean,
+  pressed: string[] | undefined,
   stillOurs: () => Promise<boolean>,
 ) {
   const { url } = settledTab;
-  if (!url || settledTab.active) return [];
-  const opened = panels
-    ? await showPanels(tabId, documentId, url, stillOurs)
-    : [];
-  if (!opened) return null;
+  if (!url || settledTab.active) return undefined;
+  const panels = pressed
+    ? { opened: pressed, left: false }
+    : await showPanels(tabId, documentId, url, stillOurs);
+  if (panels.left) return panels;
   const permitted = await permittedGallery(
     tabId,
     documentId,
@@ -1789,14 +1795,14 @@ async function prepareHiddenPage(
         args: [url, permitted],
       })
       .catch(() => undefined);
-  return opened;
+  return panels;
 }
 
 async function observeAgentPage(
   connection: Connection,
   command: ClaimedAgentCommand,
   initiatingGrantId: string,
-  panels: boolean,
+  pressed?: string[],
 ) {
   const { claimToken } = command;
   const fail = async (
@@ -1859,22 +1865,24 @@ async function observeAgentPage(
         : (guarded.observed ?? (await currentDocument(guarded.tabId)));
     const readStart = performance.now();
     const documentId = guarded.documentId ?? observed?.documentId;
-    const opened =
+    const panels =
       documentId && !guarded.documentId
         ? await prepareHiddenPage(
             guarded,
             documentId,
             command,
-            panels,
+            pressed,
             async () =>
               (await stillBound(command.url)) &&
               !read.stopped &&
               agentTab === guarded.tabId,
           )
-        : [];
-    if (!opened && agentTab === guarded.tabId) {
+        : undefined;
+    if (panels?.left && agentTab === guarded.tabId) {
       await read.end();
-      return read.stopped ? await fail("tab_closed") : "left";
+      return read.stopped
+        ? await fail("tab_closed")
+        : { pressed: panels.opened };
     }
     const bundle = await readReadyBundle(
       guarded.tabId,
@@ -1976,9 +1984,8 @@ async function observeAgentPage(
           ...page,
           images,
           ...(incomplete ? { incomplete } : {}),
-          ...(opened?.length && { opened }),
+          ...(panels?.opened.length && { opened: panels.opened }),
           challenge: { detected: false },
-          truncated: page.truncated,
           observedAt: new Date().toISOString(),
         },
       },

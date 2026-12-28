@@ -9,10 +9,9 @@
  * `opened` names each one for the Run's record. `waiting` says that a pressed
  * button has shown nothing yet.
  */
-export function openPanels(expectedUrl: string) {
+export function openPanels(expectedUrl: string, limit: number) {
   const outcome = { opened: [] as string[], waiting: false };
   if (location.href !== expectedUrl) return outcome;
-  const LIMIT = 40;
   const OUTSIDE =
     "header:not(:is(main,article) *),nav,footer,aside,form:not(:has(h1,main)),dialog,[role=banner],[role=navigation],[role=contentinfo],[role=search],[role=menu],[role=menubar],[role=listbox],[role=dialog],[role=alertdialog],[role=tooltip],[aria-modal=true],:is([aria-hidden=true],[inert]):not(:has(h1,main)),[contenteditable]";
   const ACTION =
@@ -38,14 +37,18 @@ export function openPanels(expectedUrl: string) {
     }
     return true;
   };
-  /** A line's full name can be the button that opens its details. */
+  /** The full name of a bought line can be the button that opens its details. */
   const namesLine = (button: Element, label: string) => {
     if (label.length < 20 || label.split(" ").length < 3) return false;
     let around = button.parentElement;
     for (let up = 0; around && up < 3; up++, around = around.parentElement) {
       if (around.matches("main,body,article,h1")) return false;
-      const text = around.textContent;
-      if (/[$€£¥]\s?\d|\d[.,]\d{2}\b/u.test(text)) return text.length <= 600;
+      const text = around.innerText;
+      if (/[$€£¥]\s?\d|\d[.,]\d{2}\b/u.test(text))
+        return (
+          text.length <= 600 &&
+          /\b(?:qty|quantity)\b|[×x]\s?\d|\d\s?×/iu.test(text)
+        );
     }
     return false;
   };
@@ -58,7 +61,7 @@ export function openPanels(expectedUrl: string) {
 
   // The browser opens these itself. No press, so no script decides what runs.
   for (const details of find<HTMLDetailsElement>("details:not([open])")) {
-    if (outcome.opened.length >= LIMIT) break;
+    if (outcome.opened.length >= limit) break;
     if (!seen(details) || !inside(details)) continue;
     // Members of one group close each other.
     details.removeAttribute("name");
@@ -67,7 +70,7 @@ export function openPanels(expectedUrl: string) {
   }
   // A tab hides what another one shows. Uncover its words without a press.
   for (const tab of find("[role=tab]:not([aria-selected=true])")) {
-    if (outcome.opened.length >= LIMIT) break;
+    if (outcome.opened.length >= limit) break;
     const name = words((tab as HTMLElement).innerText);
     const root = tab.getRootNode() as Document | ShadowRoot;
     const panel =
@@ -140,7 +143,7 @@ export function openPanels(expectedUrl: string) {
     return rest || (closed && shows) ? label || name : null;
   };
   for (const button of find<HTMLElement>("button,[role=button]")) {
-    if (outcome.opened.length >= LIMIT) break;
+    if (outcome.opened.length >= limit) break;
     const name = showsMore(button);
     if (!name) continue;
     const before = size();
