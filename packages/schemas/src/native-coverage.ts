@@ -435,8 +435,6 @@ export const nativeCoverage = {
       "cookbook.import-progress",
       // One generic report view draws these from the server-composed
       // `entityReport.get` blocks (stats, chart, table, note).
-      "project.budget",
-      "project.contribution",
       "expense.attribution-summary",
       "location.contents-valuation",
       "vendor.mail-search",
@@ -470,13 +468,17 @@ export const nativeCoverage = {
       "run.changes",
       "run.telemetry",
     ]),
+    "project.report": handoff(
+      { section: "report", label: "Open project report on web" },
+      "The full project report with phases, cost statement and photos opens on web.",
+    ),
     "project.schedule": handoff(
       { section: "schedule", label: "Open schedule on web" },
       "Project schedules are reviewed on web.",
     ),
     "project.analytics": handoff(
       { section: "analytics", label: "Open analytics on web" },
-      "Project analytics are explored on web; budget summaries stay native.",
+      "Project financials, contribution and expense analytics are explored on web.",
     ),
     // Native draws the work section's reports. The agent conversation streams from the import-run
     // agent route, which CubbyKit has no client for, and photo groups, repair answers, undo and

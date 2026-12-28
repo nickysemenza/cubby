@@ -1,15 +1,10 @@
 import type { ProjectShortcode } from "@cubby/schemas/identifiers";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 
 import { SpendingCategoryBreakdown } from "~/domains/expense/ui/charts/spending-category-breakdown";
 import { ExpenseSummaryStrip } from "~/domains/expense/ui/expense-summary-strip";
 import { ExpenseTimeline } from "~/domains/expense/ui/expense-timeline";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { Skeleton } from "~/ui/primitives/skeleton";
 
 export function ProjectFinance({
   data,
@@ -56,27 +51,3 @@ export function ProjectFinance({
     </div>
   );
 }
-export const ResidenceFinance: DetailSlotComponent<"project"> = ({
-  record,
-}) => {
-  const hydrated = useHydrated();
-  const query = useQuery({
-    ...expense.analytics.queryOptions({
-      projectId: record.id,
-      includeSubProjects: true,
-    }),
-    enabled: hydrated,
-  });
-  if (!hydrated || query.isPending) return <Skeleton className="h-64" />;
-  if (query.isError)
-    return (
-      <button
-        type="button"
-        className="text-link"
-        onClick={() => void query.refetch()}
-      >
-        Retry project financials
-      </button>
-    );
-  return <ProjectFinance data={query.data} id={record.id} linked residence />;
-};
