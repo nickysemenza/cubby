@@ -52,32 +52,72 @@ function stripJsonc(source: string): string {
       out += ch;
     }
   }
-  return out.replaceAll(/,(\s*[}\]])/gu, "$1");
+  // Strip trailing commas outside string literals.
+  let cleaned = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i]!;
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < out.length && /\s/u.test(out[j]!)) j++;
+      if (out[j] === "}" || out[j] === "]") continue;
+    }
+    cleaned += ch;
+  }
+  return cleaned;
 }
+
+const NON_PROJECT_FLAGS = new Set([
+  "-b",
+  "--build",
+  "-v",
+  "--version",
+  "-h",
+  "--help",
+  "--all",
+  "--init",
+  "--showconfig",
+]);
 
 /** Reject `-p <solution>` (or implicit cwd solution) runs that would check zero files. */
 function assertNotSolutionConfig(args: readonly string[]): void {
-  if (
-    args.some((arg) => {
-      const lower = arg.toLowerCase();
-      return lower === "-b" || lower === "--build";
-    })
-  ) {
-    return;
-  }
+  if (args.some((arg) => NON_PROJECT_FLAGS.has(arg.toLowerCase()))) return;
   let projectArg: string | undefined;
+  let hasPositionalFile = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const lower = arg.toLowerCase();
     if (lower === "-p" || lower === "--project") {
       projectArg = args[i + 1];
-      break;
+      i++;
+      continue;
     }
     if (lower.startsWith("--project=")) {
       projectArg = arg.slice("--project=".length);
-      break;
+      continue;
+    }
+    if (!arg.startsWith("-") && /\.[cm]?tsx?$/iu.test(arg)) {
+      hasPositionalFile = true;
     }
   }
+  if (!projectArg && hasPositionalFile) return;
   const target = projectArg ?? ".";
   const configPath = target.toLowerCase().endsWith(".json")
     ? resolve(target)

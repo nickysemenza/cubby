@@ -19,7 +19,7 @@ Run affected journeys for cross-screen changes, writes, permissions, persistence
 
 ## Type-check loop
 
-In a fresh checkout, run `node tools/ensure.ts web`. Check web edits with `pnpm --dir apps/web typecheck` (or `tsconfig.{browser,server}.json`). Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints only files changed from `origin/main` (`node tools/lint.ts web --full` for all). A `[queue]` line means another worktree is busy; wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
+In a fresh checkout, run `node tools/ensure.ts web`. Check web edits with `pnpm --dir apps/web typecheck` (or `tsconfig.{browser,server,tooling}.json`). Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints only files changed from `origin/main` (`node tools/lint.ts web --full` for all). A `[queue]` line means another worktree is busy; wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
 
 ## Launch
 

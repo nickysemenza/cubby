@@ -94,7 +94,7 @@ describe("EChartClient linked highlight dispatchAction lifecycle", () => {
     );
 
     expect(initCalls).toHaveLength(1);
-    const chart = instances[0];
+    const chart = instances[0]!;
     expect(chart.setOption).toHaveBeenCalledTimes(1);
 
     // Apply single highlight target: zero setOption, zero reinit.
@@ -286,7 +286,7 @@ describe("PlotCanvas highlight prop", () => {
       'li[data-highlighted="true"]',
     );
     expect(highlightedRows).toHaveLength(1);
-    expect(highlightedRows[0].textContent).toContain("Food");
+    expect(highlightedRows[0]!.textContent).toContain("Food");
 
     // Clearing highlight removes status summary and row emphasis.
     view.rerender(
@@ -358,8 +358,8 @@ describe("PlotCanvas highlight prop", () => {
       '[data-highlighted="true"]',
     );
     expect(highlightedPanels).toHaveLength(1);
-    expect(highlightedPanels[0].textContent).toContain("Carrier A");
-    expect(highlightedPanels[0].textContent).not.toContain("Carrier B");
+    expect(highlightedPanels[0]!.textContent).toContain("Carrier A");
+    expect(highlightedPanels[0]!.textContent).not.toContain("Carrier B");
     // Accessible summary reflects carrier match without misleadingly claiming the activity date matched.
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("Highlighted: Carrier A");

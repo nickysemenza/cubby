@@ -55,52 +55,33 @@ const ALLOWED_BROWSER_SERVER_FILES = new Set([
   "src/start.ts",
 ]);
 
-// Shrink-only baseline of pre-existing `.tsx` tests shadowed by same-basename
-// `.ts` siblings in the same tsconfig (`src/domains/plot/ui`).
-const SHADOWED_SIBLING_TSX = new Set([
-  "src/domains/plot/ui/plot-facets.unit.test.tsx",
-  "src/domains/plot/ui/plot-highlight.unit.test.tsx",
-  "src/domains/plot/ui/plot-ledger.unit.test.tsx",
-  "src/domains/plot/ui/plot-relationship.unit.test.tsx",
-]);
-
-test("split browser and server tsconfigs cover every apps/web source file and stay decoupled", () => {
+test("split browser, server, and tooling tsconfigs cover every apps/web source file and stay decoupled", () => {
   const browserFiles = listProgramFiles("tsconfig.browser.json");
   const serverFiles = listProgramFiles("tsconfig.server.json");
+  const toolingFiles = listProgramFiles("tsconfig.tooling.json");
 
   const browserRel = toWebRelative(browserFiles);
   const serverRel = toWebRelative(serverFiles);
+  const toolingRel = toWebRelative(toolingFiles);
 
-  // 1. Complete coverage of every .ts/.tsx file under apps/web.
+  // 1. Complete coverage of every .ts/.tsx file under apps/web with zero exemptions.
   const allWebSources = globSync(["**/*.ts", "**/*.tsx"], {
     cwd: webRoot,
     exclude: ["node_modules/**", "dist/**", "artifacts/**", ".cloudflare/**"],
   })
     .map((file) => file.replaceAll("\\", "/"))
     .sort();
-  const allWebSourceSet = new Set(allWebSources);
-  const staleShadowed = [...SHADOWED_SIBLING_TSX].filter(
-    (file) =>
-      !allWebSourceSet.has(file) || browserRel.has(file) || serverRel.has(file),
-  );
-  assert.deepEqual(
-    staleShadowed,
-    [],
-    `Remove obsolete entries from SHADOWED_SIBLING_TSX:\n${staleShadowed.join("\n")}`,
-  );
   const uncovered = allWebSources.filter(
     (file) =>
-      !browserRel.has(file) &&
-      !serverRel.has(file) &&
-      !SHADOWED_SIBLING_TSX.has(file),
+      !browserRel.has(file) && !serverRel.has(file) && !toolingRel.has(file),
   );
   assert.deepEqual(
     uncovered,
     [],
-    `Files in apps/web not covered by tsconfig.browser.json or tsconfig.server.json:\n${uncovered.join("\n")}`,
+    `Files in apps/web not covered by browser, server, or tooling tsconfigs:\n${uncovered.join("\n")}`,
   );
 
-  // 2. Browser program must not reach Drizzle, Workers types, or server implementations.
+  // 2. Browser program must not reach Drizzle, MCP, wrangler/miniflare, or server implementations.
   const leakedBrowserServer = [...browserRel]
     .filter(
       (file) =>
@@ -128,27 +109,45 @@ test("split browser and server tsconfigs cover every apps/web source file and st
     `Server-only packages leaked into tsconfig.browser.json:\n${leakedBrowserPackages.slice(0, 10).join("\n")}`,
   );
 
-  // 3. Server program must not reach routeTree.gen.ts, router.tsx, routes, or the UI feature registry.
-  const leakedServerRoutes = [...serverRel]
+  // 3. Server program must not reach routeTree.gen.ts, router.tsx, routes, UI registry, generator, or build-only packages.
+  const leakedServerFiles = [...serverRel]
     .filter((file) =>
-      /^src\/(?:routes\/|routeTree\.gen\.ts$|router\.tsx$|domains\/registry\.tsx$)/u.test(
+      /^(?:src\/(?:routes\/|routeTree\.gen\.ts$|router\.tsx$|domains\/registry\.tsx$)|generator\/)/u.test(
         file,
       ),
     )
     .sort();
   assert.deepEqual(
-    leakedServerRoutes,
+    leakedServerFiles,
     [],
-    `Browser route/UI registry files leaked into tsconfig.server.json:\n${leakedServerRoutes.join("\n")}`,
+    `Browser route/UI registry or generator files leaked into tsconfig.server.json:\n${leakedServerFiles.join("\n")}`,
+  );
+
+  const leakedServerPackages = serverFiles.filter(
+    (file) =>
+      file.includes("/drizzle-kit/") ||
+      file.includes("/@cloudflare/vite-plugin/") ||
+      file.includes("/@playwright/test/"),
+  );
+  assert.deepEqual(
+    leakedServerPackages,
+    [],
+    `Tooling-only packages leaked into tsconfig.server.json:\n${leakedServerPackages.slice(0, 10).join("\n")}`,
   );
 });
 
-test("tools/tsc.ts refuses -p on the solution tsconfig without -b", () => {
-  const result = spawnSync(
+test("tools/tsc.ts refuses -p on the solution tsconfig without -b while allowing --version", () => {
+  const refused = spawnSync(
     process.execPath,
     [typeChecker, "--noEmit", "-p", resolve(webRoot, "tsconfig.json")],
     { encoding: "utf8" },
   );
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /solution tsconfig/u);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /solution tsconfig/u);
+
+  const version = spawnSync(process.execPath, [typeChecker, "--version"], {
+    cwd: webRoot,
+    encoding: "utf8",
+  });
+  assert.equal(version.status, 0);
 });

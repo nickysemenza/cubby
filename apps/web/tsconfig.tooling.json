@@ -1,0 +1,41 @@
+{
+  // Generator, dev/build/test tooling, Playwright E2E specs, and root build/test
+  // configs. Keeping these out of `tsconfig.server.json` removes Playwright,
+  // Drizzle Kit, Vite+, and generator-only graphs from server typechecking.
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "drizzle.config.ts",
+    "playwright.config.ts",
+    "playwright.dev.config.ts",
+    "vite.config.ts",
+    "vitest.config.ts",
+    "worker-environment.d.ts",
+    "src/globals.d.ts",
+    "src/types/**/*.d.ts",
+    "generator/**/*.ts",
+    "generator/**/*.tsx",
+    "tooling/**/*.ts",
+    "tooling/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "src/**/*.live-eval.test.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "artifacts",
+    ".cloudflare",
+    "tooling/dev/preview/**",
+    "tooling/test/ui-test-setup.ts",
+    "tooling/test/ui-browser-apis.ts",
+    "tooling/test/preview-test-setup.ts",
+    "tooling/test/preview-start-storage.fixtures.ts",
+    "tooling/test/vitest-browser-plugins.ts",
+    "tooling/vite/docs-prerender.unit.test.ts",
+    "tests/editor-metadata.fixtures.ts",
+    "tests/entity-metadata.ts"
+  ],
+  "compilerOptions": {
+    "types": ["vite/client", "@cloudflare/vitest-plugin/types"]
+  }
+}
