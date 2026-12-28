@@ -167,8 +167,8 @@ const RECORD_CODE = /^[A-Z]{2,5}-[A-Z0-9]{2,}$/u;
 
 /**
  * The title with its declared kind tag and second line. Dense rows put the
- * tag after the title, which truncates first so the tag stays. Comfortable
- * rows draw the Sunroom two-line identity: the title over a subline of
+ * tag after the title, which truncates first so the tag stays; a column too
+ * narrow for both, as on a phone, keeps the title. Comfortable rows draw the Sunroom two-line identity: the title over a subline of
  * the tag and the second line's values, joined by " · ", or the record's own
  * mono key when the entity declares no second line.
  */
@@ -238,10 +238,14 @@ function IdentityLines({
   }
   if (!kindTag) return children;
   return (
-    <Row align="center" gap="xs" className="min-w-0">
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      <span className="shrink-0">{kindTag}</span>
-    </Row>
+    <span className="@container/identity block min-w-0">
+      <Row align="center" gap="xs" className="min-w-0">
+        <span className="min-w-0 flex-1 truncate">{children}</span>
+        <span className="hidden shrink-0 @min-[12rem]/identity:block">
+          {kindTag}
+        </span>
+      </Row>
+    </span>
   );
 }
 

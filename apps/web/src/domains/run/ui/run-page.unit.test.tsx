@@ -306,13 +306,16 @@ describe("Child runs on the Run page", () => {
     expect(lists[0]).toMatchObject({
       sort: [{ orderBy: "startedAt", direction: "desc" }],
     });
-    fireEvent.click(
-      within(section).getByRole("button", { name: "Sort by Purpose" }),
-    );
+    // Newest first is the opening sort, so one press clears it and the next
+    // asks for oldest first.
+    const heading = () =>
+      within(section).getByRole("button", { name: "Sort by Started" });
+    fireEvent.click(heading());
+    fireEvent.click(heading());
     await waitFor(() => expect(lists).toHaveLength(2));
     expect(lists[1]).toMatchObject({
       filters: { parentRunId: [parent] },
-      sort: [{ orderBy: "purpose", direction: "asc" }],
+      sort: [{ orderBy: "startedAt", direction: "asc" }],
     });
   });
 

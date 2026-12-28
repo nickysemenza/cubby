@@ -385,7 +385,13 @@ export function useActiveSection(body: RefObject<HTMLElement | null>) {
       const top = targets[0]
         ? parseFloat(getComputedStyle(targets[0]).scrollMarginTop) || 88
         : 88;
+      // Only a page scrolled to its end is at its last section; one that fits
+      // the window is still at its first.
+      const scrolled =
+        targets[0] !== undefined &&
+        targets[0].getBoundingClientRect().top < top - 1;
       const current =
+        scrolled &&
         region.getBoundingClientRect().bottom <= window.innerHeight + 1
           ? targets.at(-1)
           : (currentAtLine(targets, top + 1) ?? targets[0]);

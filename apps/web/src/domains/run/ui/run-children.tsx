@@ -27,7 +27,13 @@ type ChildRunFilters = { parentRunId?: string[] };
 /** One page of the full view; the overview's own limit is in the declaration. */
 const FULL_PAGE_SIZE = 25;
 
-const CHILD_COLUMNS = ["purpose", "displayStatus", "outcomeLine", "startedAt"];
+/** The purpose is the kind tag beside each name. */
+const CHILD_COLUMNS = [
+  "displayStatus",
+  "outcomeLine",
+  "startedAt",
+  "chargedCost",
+];
 
 const helper = createCubbyColumnHelper<RunRow>();
 const listRuns = entityListFor("run").listQueryPlan;
@@ -87,10 +93,9 @@ function ChildRuns({
     columns,
     tableStateOptions,
     hiddenFilterColumns: ["parentRunId"],
-    // Room for the name beside its kind tag. On a phone the shared table
-    // caps its pinned name column below this.
+    // Room for the name beside its kind tag.
     nameClassName: "min-w-72",
-    initialColumnVisibility: { dataQuality: false },
+    initialColumnVisibility: { dataQuality: false, machineryStage: false },
     preview: { responsiveInspector: true, mobileBehavior: "sheet" },
   });
   const { table, error, isLoading, infiniteScroll, refreshControls } =
