@@ -193,6 +193,12 @@ export function renderFormattedScalar(
       ) : (
         renderScalarValue(value, surface)
       );
+    case "identifier":
+      return value.kind === "number" ? (
+        <span className="font-mono tabular-nums">{String(value.raw)}</span>
+      ) : (
+        renderScalarValue(value, surface)
+      );
     case "arrayCount": {
       const items = listItems(value);
       return items ? (
