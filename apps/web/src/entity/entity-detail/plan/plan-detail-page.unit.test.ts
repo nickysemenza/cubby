@@ -1,0 +1,266 @@
+import type {
+  OutputKey,
+  PageSurface,
+  ResolvedRecordPage,
+} from "@cubby/schemas/record-page";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  productTable,
+  syntheticPage,
+} from "../../../../generator/entities/record-page.fixture";
+import { planDetailPage, type ReadLoad } from "./plan-detail-page";
+import { recordSectionLink } from "./record-section-link";
+
+const plan = (
+  page: ResolvedRecordPage,
+  loads: Partial<Record<OutputKey, ReadLoad>>,
+  {
+    surface = "page",
+    can = [],
+    ...rest
+  }: {
+    surface?: PageSurface;
+    can?: readonly string[];
+    reveal?: string;
+    opening?: "live" | "finished";
+  } = {},
+) =>
+  planDetailPage({
+    page,
+    surface,
+    loadOf: (output) =>
+      loads[output] ??
+      (output.startsWith("field:") ? { state: "ready" } : { state: "empty" }),
+    can: (action) => can.includes(action),
+    ...rest,
+  });
+const ids = (sections: readonly { id: string }[]) =>
+  sections.map(({ id }) => id);
+
+describe("planDetailPage", () => {
+  const page = syntheticPage([productTable]);
+
+  it.each<[ReadLoad, string[], "main" | "hidden"]>([
+    [{ state: "pending" }, ["products"], "main"],
+    [{ state: "error" }, ["products"], "main"],
+    [{ state: "ready", count: 2 }, ["products"], "main"],
+    [{ state: "empty" }, [], "hidden"],
+    [{ state: "ready", count: 0 }, [], "hidden"],
+  ])("places a table by its read: %o", (load, main, place) => {
+    const planned = plan(page, { "relation:products": load });
+    expect(ids(planned.main)).toEqual(main);
+    expect(planned.linkTargets.products?.place).toBe(place);
+    expect(planned.main[0]?.retry ?? []).toEqual(
+      load.state === "error" ? ["relation:products"] : [],
+    );
+  });
+
+  it("keeps retry beside content that loaded", () => {
+    const { side } = plan(page, {
+      "relation:children": { state: "error" },
+      "relation:products": { state: "ready", count: 1 },
+    });
+    const connected = side.find(({ id }) => id === "connected");
+    expect(connected).toMatchObject({
+      state: "error",
+      retry: ["relation:children"],
+    });
+  });
+
+  it("limits the overview and sends the rest to a tab, or to the page from an inspector", () => {
+    const loads = {
+      "relation:products": { state: "ready", count: 40 },
+    } as const;
+    const onPage = plan(page, loads);
+    expect(onPage.main[0]).toMatchObject({ rows: 6, viewAll: "tab" });
+    expect(onPage.tabs[0]).toMatchObject({ id: "products", rows: null });
+    const inspector = plan(page, loads, { surface: "inspector" });
+    expect(inspector.main[0]).toMatchObject({ rows: 6, viewAll: "record" });
+    expect(inspector.tabs).toEqual([]);
+  });
+
+  it("draws a section only on its own surfaces", () => {
+    const webOnly = syntheticPage([
+      { ...productTable, surfaces: ["page", "inspector"] },
+    ]);
+    const loads = {
+      "relation:products": { state: "ready", count: 1 },
+    } as const;
+    expect(ids(plan(webOnly, loads).main)).toEqual(["products"]);
+    const native = plan(webOnly, loads, { surface: "native" });
+    expect(native.main).toEqual([]);
+    // Nothing owns it there, so Connected lists it.
+    expect(native.side.find(({ id }) => id === "connected")?.body).toEqual({
+      kind: "connected",
+      relations: ["children", "products"],
+    });
+  });
+
+  it("shows a subtree count beside the direct table", () => {
+    const counted = syntheticPage([
+      {
+        kind: "figures",
+        id: "figures",
+        title: "Figures",
+        figures: [
+          {
+            title: "Products",
+            show: "field:computedTotal",
+            including: "children",
+            jump: "products",
+          },
+        ],
+      },
+      productTable,
+    ]);
+    const planned = plan(counted, {
+      "field:computedTotal": { state: "ready" },
+      "relation:products": { state: "empty" },
+    });
+    // The tree has products while this record has none of its own.
+    expect(planned.side[0]?.body).toEqual({
+      kind: "figures",
+      figures: [
+        {
+          title: "Products",
+          output: "field:computedTotal",
+          qualifier: "including subcategories",
+          jump: "products",
+        },
+      ],
+    });
+    expect(planned.linkTargets.products?.place).toBe("hidden");
+  });
+
+  it("draws two relations to one record type separately", () => {
+    const sellers = syntheticPage([productTable], {
+      detailFields: ["name"],
+      relations: [
+        ...["seller", "brand"].map((key) => ({
+          key,
+          label: key,
+          target: "vendor",
+          cardinality: "one" as const,
+          connectable: true,
+          field: null,
+        })),
+        {
+          key: "products",
+          label: "Products",
+          target: "product",
+          cardinality: "many",
+          connectable: true,
+          field: null,
+        },
+      ],
+    });
+    const { side } = plan(sellers, {
+      "relation:seller": { state: "ready", count: 1 },
+      "relation:brand": { state: "ready", count: 1 },
+    });
+    expect(side.find(({ id }) => id === "connected")?.body).toEqual({
+      kind: "connected",
+      relations: ["seller", "brand"],
+    });
+  });
+
+  it("offers the first record at zero, to a member who may create it", () => {
+    const empty = { "relation:products": { state: "empty" } } as const;
+    const can = ["create:product"];
+    expect(plan(page, empty, { can }).more).toContainEqual({
+      kind: "add",
+      id: "products",
+      title: "Products",
+      actions: ["create:product"],
+    });
+    expect(plan(page, empty).more).toEqual([{ kind: "all" }]);
+    expect(ids(plan(page, empty, { can, reveal: "products" }).main)).toEqual([
+      "products",
+    ]);
+
+    const kept = syntheticPage([
+      { ...productTable, whenEmpty: "create:product" },
+    ]);
+    expect(plan(kept, empty, { can }).main[0]).toMatchObject({
+      id: "products",
+      state: "empty",
+      emptyActions: ["create:product"],
+    });
+    expect(plan(kept, empty).main).toEqual([]);
+  });
+
+  it("orders by weight, not by a workflow's opening", () => {
+    const run = syntheticPage([
+      {
+        kind: "custom",
+        id: "trace",
+        title: "Trace",
+        weight: "evidence",
+        draws: ["view:trace"],
+      },
+      productTable,
+      {
+        kind: "custom",
+        id: "workflow",
+        title: "Work",
+        weight: "answer",
+        workflow: true,
+        draws: ["view:workflow"],
+      },
+    ]);
+    const loads = {
+      "view:trace": { state: "ready" },
+      "relation:products": { state: "ready", count: 1 },
+    } as const;
+    for (const opening of ["live", "finished"] as const) {
+      const { main } = plan(run, loads, { opening });
+      expect(ids(main)).toEqual(["workflow", "products", "trace"]);
+      expect(main.map((section) => section.opening)).toEqual([
+        opening,
+        null,
+        null,
+      ]);
+      expect(main[2]?.folded).toBe(true);
+    }
+  });
+
+  it("puts tabs past the limit in More", () => {
+    const many = syntheticPage(
+      ["a", "b", "c", "d", "e"].map((id) => ({
+        kind: "custom" as const,
+        id,
+        title: id,
+        tab: "always" as const,
+        draws: [`view:${id}` as const],
+      })),
+    );
+    const planned = plan(
+      many,
+      Object.fromEntries(
+        ["a", "b", "c", "d", "e"].map((id) => [
+          `view:${id}`,
+          { state: "ready" },
+        ]),
+      ),
+    );
+    expect(ids(planned.tabs)).toEqual(["a", "b", "c", "d"]);
+    expect(planned.more[0]).toEqual({ kind: "section", id: "e", title: "e" });
+    expect(planned.linkTargets.e?.place).toBe("tab");
+  });
+});
+
+it("links only to sections the entity has", () => {
+  expect(recordSectionLink("vendor", "VEN-TEST", "activity")).toMatchObject({
+    params: { shortcode: "VEN-TEST" },
+    hash: "activity",
+  });
+  // @ts-expect-error -- a vendor has no such section
+  recordSectionLink("vendor", "VEN-TEST", "no-such-section");
+  const either = (entity: "vendor" | "recipe") => {
+    recordSectionLink(entity, "VEN-TEST", "activity");
+    // @ts-expect-error -- only a recipe has a workflow section
+    recordSectionLink(entity, "VEN-TEST", "workflow");
+  };
+  expect(either).toBeTypeOf("function");
+});

@@ -1,0 +1,238 @@
+import {
+  PAGE_HEADER,
+  PAGE_LIMITS,
+  sectionShows,
+  sectionsOn,
+  type OutputKey,
+  type PageSurface,
+  type ResolvedRecordPage,
+  type ResolvedSection,
+  type SectionBody,
+} from "@cubby/schemas/record-page";
+
+/**
+ * Lays out one record page. Pure and synchronous: the caller says how far each
+ * read has got and which actions the member may take, and draws what comes
+ * back. No renderer decides on its own whether a section shows.
+ */
+
+/** How far one read has got. Only `empty`, or a count of 0, can hide a section. */
+export type ReadLoad =
+  | { state: "pending" | "error" | "empty" }
+  | { state: "ready"; count?: number };
+
+export interface DetailPageInput {
+  page: ResolvedRecordPage;
+  surface: PageSurface;
+  /** `undefined` counts as pending. A `view:` output its component loads itself can stay so. */
+  loadOf: (output: OutputKey) => ReadLoad | undefined;
+  /**
+   * What this member may do to this record now: record verbs, section actions,
+   * `create:<entity>` and `include-descendants`.
+   */
+  can: (action: string) => boolean;
+  /** The opening order a workflow section uses. Fixed by the caller for the visit. */
+  opening?: "live" | "finished";
+  /** An empty section to show anyway: a link named it, or More's Add opened it. */
+  reveal?: string;
+}
+
+/** Details and Connected arrive with what is left for them on this surface. */
+export type PlannedBody =
+  | Exclude<SectionBody, { kind: "details" | "connected" }>
+  | { kind: "details"; fields: readonly string[] }
+  | { kind: "connected"; relations: readonly string[] };
+
+export interface PlannedSection {
+  id: string;
+  title: string;
+  state: ReadLoad["state"];
+  body: PlannedBody;
+  /** Failed reads to offer a retry for, even beside content that loaded. */
+  retry: readonly OutputKey[];
+  count: number | null;
+  /** Rows, tiles or lines to draw here; null draws everything. */
+  rows: number | null;
+  /** Where the rest is: this section's tab, or the full page from an inspector. */
+  viewAll: "tab" | "record" | null;
+  folded: boolean;
+  /** Allowed actions to offer while the section is empty. */
+  emptyActions: readonly string[];
+  /** Set on a workflow section only. */
+  opening: "live" | "finished" | null;
+}
+
+export type MoreItem =
+  /** A tab past the limit, or a tab-only section named in an inspector. */
+  | { kind: "section"; id: string; title: string }
+  /** An empty section with an action; choosing it reveals the section. */
+  | { kind: "add"; id: string; title: string; actions: readonly string[] }
+  /** Every section on one page, for the browser's own search. */
+  | { kind: "all" };
+
+export interface LinkTarget {
+  /** `record`: only the full page has it. `hidden`: pass its id as `reveal`. */
+  place: "header" | "main" | "side" | "tab" | "record" | "hidden";
+  /** Unfold it before focusing. */
+  folded: boolean;
+}
+
+export interface DetailPagePlan {
+  header: { draws: readonly OutputKey[]; actions: readonly string[] };
+  main: readonly PlannedSection[];
+  side: readonly PlannedSection[];
+  /** After Overview, which is always first and not listed. */
+  tabs: readonly PlannedSection[];
+  /** Tabs past the limit: the same full view, reached from More. */
+  moreTabs: readonly PlannedSection[];
+  more: readonly MoreItem[];
+  /** Every section on this surface, plus `header`. */
+  linkTargets: Readonly<Record<string, LinkTarget>>;
+}
+
+const MAIN_ORDER = ["answer", "content", "evidence"] as const;
+
+const settle = (load: ReadLoad | undefined): ReadLoad => {
+  if (load === undefined) return { state: "pending" };
+  return load.state === "ready" && load.count === 0 ? { state: "empty" } : load;
+};
+
+/** Ready beats error beats pending: only a section with nothing left to come is empty. */
+const combine = (loads: readonly ReadLoad[]): ReadLoad["state"] =>
+  (["ready", "error", "pending"] as const).find((state) =>
+    loads.some((load) => load.state === state),
+  ) ?? "empty";
+
+export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
+  const { page, surface, can } = input;
+  const sections = sectionsOn(page, surface);
+  const onSurface = new Set(sections.map(({ id }) => id));
+  const load = (output: OutputKey) => settle(input.loadOf(output));
+
+  const bodyOf = ({ body }: ResolvedSection): PlannedBody => {
+    switch (body.kind) {
+      case "details":
+        return { kind: "details", fields: page.remainder[surface].fields };
+      case "connected":
+        return {
+          kind: "connected",
+          relations: page.remainder[surface].relations,
+        };
+      case "figures":
+        return {
+          kind: "figures",
+          figures: body.figures
+            .filter(({ output }) => load(output).state !== "empty")
+            .map((figure) => ({
+              ...figure,
+              jump:
+                figure.jump !== null && onSurface.has(figure.jump)
+                  ? figure.jump
+                  : null,
+            })),
+        };
+      default:
+        return body;
+    }
+  };
+
+  const planned = (section: ResolvedSection): PlannedSection => {
+    const shows = sectionShows(page, section, surface);
+    // A table's own output comes first; the facts drawn above it follow.
+    const [rowsOf] = section.body.kind === "figures" ? [] : section.draws;
+    const rows = rowsOf === undefined ? null : load(rowsOf);
+    const count = rows?.state === "ready" ? (rows.count ?? null) : null;
+    const { keep, offer } = section.empty;
+    const overflows =
+      section.limit !== null && count !== null && count > section.limit;
+    return {
+      id: section.id,
+      title: section.title,
+      state: combine(shows.map(load)),
+      body: bodyOf(section),
+      retry: [...shows, ...section.reads].filter(
+        (output) => load(output).state === "error",
+      ),
+      count,
+      rows: section.limit,
+      viewAll: overflows ? (surface === "inspector" ? "record" : "tab") : null,
+      folded: section.folded,
+      emptyActions: [
+        ...new Set([...(keep === null ? [] : [keep]), ...offer]),
+      ].filter(can),
+      opening:
+        section.body.kind === "custom" && section.body.workflow
+          ? (input.opening ?? null)
+          : null,
+    };
+  };
+
+  const main = new Map<string, PlannedSection[]>(
+    MAIN_ORDER.map((weight) => [weight, []]),
+  );
+  const side: PlannedSection[] = [];
+  const tabs: PlannedSection[] = [];
+  const more: MoreItem[] = [];
+  const linkTargets: Record<string, LinkTarget> = {
+    [PAGE_HEADER]: { place: "header", folded: false },
+  };
+
+  for (const section of sections) {
+    const plan = planned(section);
+    const { id, title } = plan;
+    const place = (where: LinkTarget["place"]) => {
+      linkTargets[id] = {
+        place: where,
+        folded: where !== "tab" && plan.folded,
+      };
+    };
+    const { body, empty } = section;
+    const stays =
+      plan.state !== "empty" ||
+      // A workflow owner stays mounted, so its drafts survive a quiet moment.
+      (body.kind === "custom" && body.workflow) ||
+      input.reveal === id ||
+      (empty.keep !== null && can(empty.keep));
+    if (!stays) {
+      place("hidden");
+      if (plan.emptyActions.length > 0)
+        more.push({ kind: "add", id, title, actions: plan.emptyActions });
+      continue;
+    }
+    if (section.tab && surface === "inspector") {
+      place("record");
+      more.push({ kind: "section", id, title });
+      continue;
+    }
+    if (section.tab || plan.viewAll === "tab")
+      tabs.push({ ...plan, rows: null, viewAll: null, folded: false });
+    if (section.tab) {
+      place("tab");
+    } else if (section.weight === "reference") {
+      place("side");
+      side.push(plan);
+    } else {
+      place("main");
+      main.get(section.weight)?.push(plan);
+    }
+  }
+
+  const moreTabs = tabs.splice(PAGE_LIMITS.tabs - 1);
+  return {
+    header: { draws: page.header.draws, actions: page.actions.filter(can) },
+    main: MAIN_ORDER.flatMap((weight) => main.get(weight) ?? []),
+    side,
+    tabs,
+    moreTabs,
+    more: [
+      ...moreTabs.map(({ id, title }) => ({
+        kind: "section" as const,
+        id,
+        title,
+      })),
+      ...more,
+      ...(surface === "inspector" ? [] : [{ kind: "all" as const }]),
+    ],
+    linkTargets,
+  };
+};
