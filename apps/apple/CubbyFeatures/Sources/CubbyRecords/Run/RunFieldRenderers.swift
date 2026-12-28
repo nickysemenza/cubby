@@ -109,18 +109,26 @@ enum RunFieldPresentation {
             return nil
         }
         let stalled = raw.recordValue("stalled")?.boolValue == true
+        let waitingReason = raw.recordValue("waitingOn")?["reason"]?.stringValue
         let waitingLabel: String? =
             raw.recordValue("waitingOn")?["label"]?.stringValue
             ?? raw.recordValue("waitingOn")?.stringValue
+        // `in_progress` ("Working") means the run is actively executing, not waiting or held.
+        let isActiveWorking =
+            waitingReason == "in_progress"
+            || (waitingReason == nil
+                && waitingLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    == "working")
+        let actionableWaitingLabel = isActiveWorking ? nil : waitingLabel
         let stateReason = raw.recordValue("stateReason")?.stringValue
-        guard stalled || (waitingLabel?.isEmpty == false) else { return nil }
+        guard stalled || (actionableWaitingLabel?.isEmpty == false) else { return nil }
 
         let purpose = raw.recordValue("purpose")?.stringValue ?? ""
         let reason: String
         if let stateReason, !stateReason.isEmpty {
             reason = stateReason
-        } else if let waitingLabel, !waitingLabel.isEmpty {
-            reason = waitingLabel
+        } else if let actionableWaitingLabel, !actionableWaitingLabel.isEmpty {
+            reason = actionableWaitingLabel
         } else if purpose == "photo_inventory" {
             reason = "No photo processing progress has been recorded for more than 15 minutes."
         } else {

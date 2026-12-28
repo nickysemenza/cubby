@@ -491,6 +491,29 @@ struct RecordPageTests {
         #expect(RunTelemetryPresentation.humanizeSource("mac") == "Mac log")
     }
 
+    @Test("Active in_progress run does not show a Waiting warning notice")
+    func activeWorkingRunSuppressesStallNotice() throws {
+        let activeWorking: JSONValue = [
+            "id": "RUN-LIVE1",
+            "status": "running",
+            "purpose": "photo_inventory",
+            "stalled": false,
+            "waitingOn": ["reason": "in_progress", "label": "Working"],
+        ]
+        #expect(RunFieldPresentation.stallNotice(in: activeWorking) == nil)
+
+        let fundingWait: JSONValue = [
+            "id": "RUN-WAIT1",
+            "status": "running",
+            "purpose": "photo_inventory",
+            "stalled": false,
+            "waitingOn": ["reason": "funding", "label": "Waiting for AI funding"],
+        ]
+        let waitNotice = try #require(RunFieldPresentation.stallNotice(in: fundingWait))
+        #expect(waitNotice.title == "Waiting")
+        #expect(waitNotice.reason == "Waiting for AI funding")
+    }
+
     @Test("Run poll tick does not refetch the whole record when status is unchanged")
     func runPollDoesNotRefetchWholeRecord() async throws {
         let descriptor = EntityCatalog[.run]
