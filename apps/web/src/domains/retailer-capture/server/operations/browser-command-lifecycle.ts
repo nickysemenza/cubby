@@ -1074,17 +1074,20 @@ async function commandOfTask(
 async function pageBefore(
   tx: Database,
   after: string | null | undefined,
+  hold = false,
 ): Promise<"open" | "read" | "unread"> {
   if (!after) return "read";
-  const [page] = await repositoryQueries(tx)
+  const page = repositoryQueries(tx)
     .select({
       status: browserAgentCommand.status,
       stopped: sql<boolean>`coalesce(${browserAgentCommand.observation}->'challenge'->>'detected' = 'true', false)`,
     })
     .from(browserAgentCommand)
     .where(eq(browserAgentCommand.id, after));
-  if (page?.status === "pending" || page?.status === "claimed") return "open";
-  return page?.status === "completed" && !page.stopped ? "read" : "unread";
+  // Held, it cannot end between this answer and what the caller writes on it.
+  const [found] = await (hold ? page.for("share") : page);
+  if (found?.status === "pending" || found?.status === "claimed") return "open";
+  return found?.status === "completed" && !found.stopped ? "read" : "unread";
 }
 
 /** Removes the pages that never opened, as `after` ended without being read. */
@@ -1256,7 +1259,8 @@ export async function enqueueBrowserCommand(
       ));
     if (
       input.after &&
-      (!afterCommandId || (await pageBefore(own, afterCommandId)) === "unread")
+      (!afterCommandId ||
+        (await pageBefore(own, afterCommandId, true)) === "unread")
     )
       return {
         status: "refused" as const,
@@ -1291,7 +1295,7 @@ export async function enqueueBrowserCommand(
           desc(browserAgentCommand.id),
         )
         .limit(1);
-      const before = await pageBefore(own, latest?.afterCommandId);
+      const before = await pageBefore(own, latest?.afterCommandId, true);
       // One request that waits for no other page is reason enough to open it.
       const released = before === "open" && !input.after;
       if (
@@ -1632,7 +1636,8 @@ export async function readBrowserCommand(
     if (latest) row = latest;
   }
   // Also when a claim or an earlier delivery of this wake ended it.
-  if (row.status === "expired") await dropFollowers(db, row.id);
+  if ((await pageBefore(db, row.id)) === "unread")
+    await dropFollowers(db, row.id);
   const observation =
     row.status === "completed"
       ? await deliverableObservation(db, row, undefined, forMember)
@@ -1777,13 +1782,11 @@ export async function claimNextBrowserCommand(
 
     const valid: typeof candidates = [];
     const staleIds: string[] = [];
-    const unread: string[] = [];
     let waiting = 0;
     for (const item of candidates) {
       const before = await pageBefore(tx, item.command.afterCommandId);
       if (before === "open") waiting += 1;
-      // It never opened, so it counts for nothing.
-      if (before === "unread") unread.push(item.command.id);
+      // Pi removes one that will never open once it reads how the other ended.
       if (before !== "read") continue;
       const run = { id: item.command.runId, trigger: item.runTrigger };
       if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
@@ -1811,10 +1814,6 @@ export async function claimNextBrowserCommand(
         valid.push(item);
       else staleIds.push(item.command.id);
     }
-    if (unread.length > 0)
-      await q
-        .delete(browserAgentCommand)
-        .where(inArray(browserAgentCommand.id, unread));
     if (staleIds.length > 0) {
       await q
         .update(browserAgentCommand)

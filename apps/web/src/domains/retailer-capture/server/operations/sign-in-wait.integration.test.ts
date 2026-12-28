@@ -238,11 +238,12 @@ describe("a member's Run that ends at a sign-in", () => {
     it.each(["login_required", "tab_closed"] as const)(
       "opens no more once one ended with %s, also when queued later",
       async (reason) => {
-        const { queue, next, fail, left } = await group();
+        const { own, ids, queue, next, fail, left } = await group();
         await queue(0);
         await queue(1);
         await fail((await next()).command!, reason);
         expect((await next()).command).toBeNull();
+        await readBrowserCommand(ctx.db, own.id, { commandId: ids[0]! });
         expect(await left()).toBe(1);
         expect(await queue(1)).toMatchObject({ status: "refused" });
         // Nor one that follows a page that is gone.
