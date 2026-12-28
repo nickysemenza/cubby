@@ -21,11 +21,14 @@ import { resolveOccurrenceAccountForManualAcceptance } from "~/domains/transacti
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  entityLink,
   purchase as purchaseTable,
   sourceTransactionRecord,
   transactionImport,
   transactionImportRecord,
 } from "~/server/db/schema";
+import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { buildEntityReport, buildEntityReports } from ".";
 
@@ -34,9 +37,20 @@ const records = (blocks: ReportBlock[]) =>
     (block): block is Extract<ReportBlock, { kind: "records" }> =>
       block.kind === "records",
   );
+/** The sentence a finance section opens with. */
+const verdict = (blocks: ReportBlock[]) =>
+  blocks.find(
+    (block): block is Extract<ReportBlock, { kind: "note" }> =>
+      block.kind === "note",
+  )?.text;
 /** "$1,234.50" or "$48.50 of $91.00" as the cents of its first figure. */
 const centsOf = (text: string) =>
   Math.round(Number.parseFloat(text.replace(/[$,]/g, "")) * 100);
+const paidFrom = (blocks: ReportBlock[]) =>
+  blocks.find(
+    (block): block is Extract<ReportBlock, { kind: "records" }> =>
+      block.kind === "records" && block.key === "paid-from",
+  );
 const stats = (blocks: ReportBlock[]) =>
   blocks.find(
     (block): block is Extract<ReportBlock, { kind: "stats" }> =>
@@ -259,16 +273,19 @@ describe("finance entity reports", () => {
     expect(
       blocks.find(
         (block) =>
-          block.kind === "stats" &&
-          block.title === "Accepted-owner transaction booking",
+          block.kind === "stats" && block.title === "Matched transactions",
       ),
     ).toMatchObject({
       figures: expect.arrayContaining([
         { label: "Unbooked", icon: "account", value: 1, format: "count" },
-        { label: "Partly booked", icon: "account", value: 0, format: "count" },
         { label: "Booked", icon: "account", value: 1, format: "count" },
-        { label: "Not required", icon: "account", value: 1, format: "count" },
-        { label: "Unclassified", icon: "account", value: 1, format: "count" },
+        {
+          label: "No expense needed",
+          icon: "account",
+          value: 1,
+          format: "count",
+        },
+        { label: "Not sorted yet", icon: "account", value: 1, format: "count" },
       ]),
     });
     expect(blocks.filter((block) => block.kind === "stats").at(1)).toEqual(
@@ -317,23 +334,15 @@ describe("finance entity reports", () => {
     expect(items.find((item) => item.title === "Unassigned")?.id).toBeNull();
   });
 
-  it("states the paperwork against the lines with the shared verdict", async () => {
+  it("says once how far the expenses are from the paperwork", async () => {
     const purchase = await makePurchase("reconciliation", 100);
     await addLine(purchase.id, "Half of it", 50);
 
     const blocks = await report("purchase.reconciliation", purchase.shortcode);
 
-    expect(stats(blocks)?.figures).toEqual([
-      { label: "Stated", value: 100, format: "money" },
-      { label: "Expenses", value: 50, format: "money" },
-      {
-        label: "Verdict",
-        value: null,
-        format: "text",
-        text: "Needs review −$50",
-        tone: "warning",
-      },
-    ]);
+    expect(verdict(blocks)).toBe(
+      "The expenses come to $50 less than the stated total. Check the expenses, the stated total and any refunds.",
+    );
     expect(records(blocks)?.verbs?.map((verb) => verb.id)).toEqual([
       "assignLinePerson",
       "linkExpenses",
@@ -381,9 +390,8 @@ describe("finance entity reports", () => {
       });
     await transaction("pending");
     expect(
-      stats(await report("purchase.reconciliation", purchase.shortcode))
-        ?.figures[2]?.text,
-    ).toBe("Needs review −$120");
+      verdict(await report("purchase.reconciliation", purchase.shortcode)),
+    ).toContain("$120 less than the stated total");
     // Posted evidence, not merely a pending refund, explains the vendor gap.
     await transaction("posted");
     const slots = [
@@ -403,31 +411,28 @@ describe("finance entity reports", () => {
     for (const { slot, report: result } of repeated.reports)
       expect(result.blocks).toEqual(await report(slot, purchase.shortcode));
     expect(
-      stats(await report("purchase.reconciliation", purchase.shortcode))
-        ?.figures,
-    ).toMatchObject([
-      { value: 100 },
-      { value: -20 },
-      { text: "Refund-adjusted −$120" },
-    ]);
+      verdict(await report("purchase.reconciliation", purchase.shortcode)),
+    ).toBe(
+      "The expenses come to $120 less than the stated total. Posted refunds explain the difference.",
+    );
     expect(
       stats(await report("purchase.project-allocation", purchase.shortcode))
         ?.figures[0]?.value,
     ).toBe(-20);
-    expect(
-      stats(await report("purchase.financial-settlement", purchase.shortcode))
-        ?.figures,
-    ).toMatchObject([
-      { label: "Status", text: "Mismatch · 2" },
-      { value: -20 },
-      { value: -40 },
-      { value: -20 },
+    const settlement = await report(
+      "purchase.financial-settlement",
+      purchase.shortcode,
+    );
+    // The sentence gives the verdict and the amount; the figures are only the working.
+    expect(verdict(settlement)).toContain("$20 less than the expenses");
+    expect(stats(settlement)?.figures).toMatchObject([
+      { label: "Posted", value: -20 },
+      { label: "Including pending", value: -40 },
     ]);
     await addLine(purchase.id, "New vendor expense", 20);
     expect(
-      stats(await report("purchase.reconciliation", purchase.shortcode))
-        ?.figures[2]?.text,
-    ).toBe("Reconciles");
+      verdict(await report("purchase.reconciliation", purchase.shortcode)),
+    ).toBe("The expenses add up to the stated total.");
     await insertWithShortcode(ctx.db, "expense", {
       purchaseId: purchase.id,
       name: "Incurred unpriced",
@@ -439,10 +444,10 @@ describe("finance entity reports", () => {
       future: false,
     });
     expect(
-      stats(
+      verdict(
         await report("purchase.financial-settlement", purchase.shortcode),
-      )?.figures.some(({ label }) => label === "Delta"),
-    ).toBe(false);
+      ),
+    ).not.toContain("than the expenses");
   });
 
   it("rejects missing and deleted purchase identities for every finance slot", async () => {
@@ -490,6 +495,66 @@ describe("finance entity reports", () => {
     const items = records(blocks)?.rows ?? [];
     expect(items).toHaveLength(1);
     expect(items[0]?.trailing).toBe("$48.50 of $91");
-    expect(stats(blocks)?.figures[0]).toMatchObject({ label: "Status" });
+    // The account is already on the transaction, so it is not listed again.
+    expect(paidFrom(blocks)).toBeUndefined();
+  });
+
+  it("names the paying account of an order with no transactions yet", async () => {
+    const purchase = await makePurchase("paid from", 30);
+    await addLine(purchase.id, "Only line", 30);
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic paying card",
+    });
+    expect(
+      paidFrom(
+        await report("purchase.financial-settlement", purchase.shortcode),
+      ),
+    ).toBeUndefined();
+    await getDb(ctx.db)
+      .insert(entityLink)
+      .values(
+        linkValues(
+          "purchasePaymentAccount",
+          purchase.id,
+          await resolveOrThrow(ctx.db, "financialAccount", account.output.id),
+        ),
+      );
+    expect(
+      paidFrom(
+        await report("purchase.financial-settlement", purchase.shortcode),
+      )?.rows,
+    ).toMatchObject([
+      {
+        entity: "financialAccount",
+        id: account.output.id,
+        title: "Synthetic paying card",
+      },
+    ]);
+  });
+
+  it("says one gap once when the bank agrees with the paperwork", async () => {
+    const purchase = await makePurchase("bank agrees", 100);
+    await addLine(purchase.id, "Known line", 90);
+    const account = await createRepoEntity(ctx, "financialAccount");
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-02",
+      transactionDate: "2026-09-01",
+      merchant: "Report Hardware",
+      amount: 100,
+      allocations: [{ purchaseId: purchase.shortcode, amount: 100 }],
+    });
+    expect(
+      verdict(await report("purchase.reconciliation", purchase.shortcode)),
+    ).toBe(
+      "The expenses come to $10 less than the stated total. The linked bank transactions match the stated total, so check the expenses.",
+    );
+    expect(
+      (await report("purchase.financial-settlement", purchase.shortcode)).some(
+        (block) => block.kind === "note" && block.tone === "warning",
+      ),
+    ).toBe(false);
   });
 });
