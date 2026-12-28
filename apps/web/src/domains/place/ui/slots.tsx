@@ -134,11 +134,6 @@ export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
           {data.outings.map((item) => (
             <RecordRow
               key={item.id}
-              leading={
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {formatOutingDates(item.startDate, item.endDate)}
-                </span>
-              }
               primary={
                 <Row align="center" wrap gap="xs">
                   <EntityRefLink
@@ -152,6 +147,11 @@ export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
                     </Badge>
                   )}
                 </Row>
+              }
+              secondary={
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                  {formatOutingDates(item.startDate, item.endDate)}
+                </span>
               }
               trailing={
                 <Badge variant="secondary" size="xs">

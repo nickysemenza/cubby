@@ -110,11 +110,6 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
             {activity.sets.map((set) => (
               <RecordRow
                 key={set.setId}
-                leading={
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {formatPlainDate(set.date)}
-                  </span>
-                }
                 primary={
                   <Row align="center" wrap gap="xs">
                     <EntityRefLink
@@ -133,6 +128,11 @@ export const ArtistActivitySlot: DetailSlotComponent<"artist"> = ({
                       </Badge>
                     )}
                   </Row>
+                }
+                secondary={
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {formatPlainDate(set.date)}
+                  </span>
                 }
                 trailing={
                   <Row align="center" gap="xs">

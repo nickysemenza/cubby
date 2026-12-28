@@ -115,13 +115,6 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
             {expenseData.expenses.map((exp) => (
               <RecordRow
                 key={exp.id}
-                leading={
-                  exp.date ? (
-                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                      {formatPlainDate(exp.date)}
-                    </span>
-                  ) : undefined
-                }
                 primary={
                   <Row align="center" wrap gap="xs">
                     <EntityRefLink
@@ -143,6 +136,13 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
                       />
                     )}
                   </Row>
+                }
+                secondary={
+                  exp.date ? (
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatPlainDate(exp.date)}
+                    </span>
+                  ) : undefined
                 }
                 trailing={
                   exp.costCents != null ? (
