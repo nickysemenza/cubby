@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { joinMachineQueue } from "cubby/tooling/machine-queue";
 import { signalStatus, spawnToExit } from "cubby/tooling/run";
 import { startTemporaryPostgres } from "./postgres.ts";
 
@@ -14,6 +15,8 @@ async function runWithTestServices(
       "Usage: node tooling/dev-services/test-services.ts -- <command> [arguments]",
     );
 
+  // Live model evaluations run for a long time and mostly wait on providers.
+  if (!args.includes("live-eval")) joinMachineQueue("tests");
   const run = randomBytes(12).toString("hex");
   const directory = await mkdtemp(join(tmpdir(), "cubby-test-"));
   const detached = process.platform !== "win32";

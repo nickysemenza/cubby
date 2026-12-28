@@ -187,7 +187,7 @@ See [evidence intake](docs/guide/import-journey.md#evidence-intake), [Needs you 
 ```sh
 pnpm install     # install dependencies and Git hooks
 pnpm dev        # local workerd + PostgreSQL with synthetic data
-pnpm check      # generate, types, lint, format, knip
+pnpm check      # generate, types, lint (changed files), format, knip
 pnpm test       # fast web and Chrome tests
 pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 ```
@@ -200,6 +200,9 @@ provides the native binaries on macOS and Linux (arm64 and x64). On first
 start Cubby applies migrations and seeds synthetic data. Later starts reuse
 the files under `.cubby-dev/`. No Docker, Homebrew service or database setup
 is required.
+
+`pnpm dev preview` serves the built Worker instead. It uses less than half the
+memory but has no hot reload.
 
 Use `pnpm dev doctor` to check readiness. Ctrl-C or `pnpm dev down` stops
 both processes. `pnpm dev reset` discards this instance's database and

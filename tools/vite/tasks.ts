@@ -69,10 +69,9 @@ const worker = [
   "apps/web/.cloudflare/sourcemaps",
 ];
 const web = ["contracts", "modules"];
-// Keep oxfmt and oxlint bounded to 2 threads so concurrent local worktrees and
-// CI runners do not oversubscribe CPU cores or preempt oxlint's Node JS runner.
+// Keep oxfmt bounded to 2 threads so concurrent local worktrees and CI runners
+// do not oversubscribe CPU cores.
 const checkThreads = 2;
-const lintThreads = 2;
 const checkCache = {
   input: [
     ...source,
@@ -285,12 +284,12 @@ export const run: NonNullable<UserConfig["run"]> = {
       cache: checkCache,
     },
     "lint-web": {
-      command: `CUBBY_TASK=1 ./node_modules/.bin/vp lint --threads=${lintThreads} apps/web`,
+      command: "CUBBY_TASK=1 node tools/lint.ts web",
       dependsOn: web,
       cache: checkCache,
     },
     "lint-other": {
-      command: `CUBBY_TASK=1 ./node_modules/.bin/vp lint --threads=${lintThreads} --ignore-pattern="apps/web/**" .`,
+      command: "CUBBY_TASK=1 node tools/lint.ts other",
       dependsOn: web,
       cache: lintOtherCache,
     },

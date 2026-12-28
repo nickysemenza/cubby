@@ -373,6 +373,14 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
               ...devProcessEnvironment(profile),
               CUBBY_DEV_SUPERVISOR_PID: String(process.pid),
               CUBBY_VITE_ENSURED: "1",
+              // Uncapped, Vite's heap grows past 2.4 GB. About 1.4 GB still
+              // serves the main pages, and 768 MB crashes.
+              ...(preview
+                ? {}
+                : {
+                    NODE_OPTIONS:
+                      `${process.env.NODE_OPTIONS ?? ""} --max-old-space-size=1800 --max-semi-space-size=8`.trim(),
+                  }),
             },
             stdio: ["ignore", "pipe", "pipe"],
             onSpawn: (child) => {

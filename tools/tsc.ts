@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { joinMachineQueue } from "./lib/machine-queue.ts";
 
 const vitePlusRequire = createRequire(
   import.meta.resolve("vite-plus/package.json"),
@@ -25,6 +26,8 @@ if (process.argv[1] === typeChecker) {
   // One native checker avoids duplicating the large generic type graph across
   // parallel worktrees and CI runners (measured -23% CPU, -538 MB RSS).
   const checkers = 1;
+  // Listing files checks nothing.
+  if (!args.includes("--listFilesOnly")) joinMachineQueue("checks");
   const result = spawnSync(
     process.execPath,
     // Build mode must remain the first argument.

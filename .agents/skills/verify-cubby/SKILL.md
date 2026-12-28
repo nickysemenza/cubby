@@ -19,7 +19,7 @@ Run affected journeys for cross-screen changes, writes, permissions, persistence
 
 ## Type-check loop
 
-In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and cached WASM). Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
+In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and cached WASM). Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. `pnpm check` lints only files changed from `origin/main`; CI lints everything, and `node tools/lint.ts web --full` does locally. Lint, type-check and Worker builds from all worktrees share one queue, and `test-services.ts` runs share another. A `[queue]` line means another job holds it, so wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
 
 ## Launch
 
@@ -32,14 +32,14 @@ Run `pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g "
 From the repo root isolate the Worker, database and port with a unique slug (1–24 lowercase letters, digits or underscores).
 
 ```sh
-CUBBY_DEV_INSTANCE=verify pnpm dev
+CUBBY_DEV_INSTANCE=verify pnpm dev preview
 ```
 
-`pnpm dev` starts a private PostgreSQL 17 database `cubby_dev_<hash>`, prepares generated inputs, migrates, seeds synthetic fixtures and USDA release `2000-01`, and serves Vite with workerd on port 3000 or the next free port.
+`pnpm dev preview` starts a private PostgreSQL 17 database `cubby_dev_<hash>`, builds the Worker, migrates, seeds synthetic fixtures and USDA release `2000-01`, and serves the build with workerd on port 3000 or the next free port. After an edit, run `pnpm dev down` and start it again. It stops after 5 idle minutes; the same command brings it back with its data.
+
+Use `pnpm dev` (Vite HMR) only for a long run of UI edits, or for `integrations`, which preview does not support. It uses more than twice the memory. One instance runs one mode at a time.
 
 Wait until stdout prints `[dev] Startup phases (ms):` and the session file `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`. Read the chosen `origin` URL from that manifest.
-
-For a built Cloudflare Worker check instead of Vite HMR, run `CUBBY_DEV_INSTANCE=verify pnpm --dir apps/web run preview:cf`.
 
 Sign in locally through `GET <origin>/__dev/login?next=/`, which authenticates the synthetic dev user (`dev@cubby.localhost`) and sets a real session cookie. Native clients and CLI requests can call `GET <origin>/__dev/login?native=true` to receive a signed `set-auth-token` header.
 
@@ -109,7 +109,7 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 - Full merge gate: `pnpm test:e2e`. It starts isolated Postgres and builds the Worker once a spec is selected.
 - Changed specs only: `pnpm test:e2e:affected`. With no changed spec it builds nothing.
 - Targeted spec: `pnpm --dir apps/web run test:e2e tests/e2e/<spec>.spec.ts`.
-- Warm local HMR suite against running `pnpm dev`: `pnpm --dir apps/web run test:e2e:hmr`.
+- Warm local HMR suite against running `pnpm dev` (not preview): `pnpm --dir apps/web run test:e2e:hmr`.
 - Seeded household screenshot lane: `pnpm test:e2e:household`.
 
 ### Native iOS and macOS
