@@ -538,6 +538,25 @@ describe("resolveRecordPage", () => {
     expect(sectionShows(kept, connected, "page")).toEqual(["records:vendors"]);
   });
 
+  it("keeps in Connected the records a figure only counts", () => {
+    const page = syntheticPage(
+      [
+        {
+          kind: "figures",
+          id: "counts",
+          title: "Counts",
+          figures: [
+            { title: "Vendors", show: "records:vendors" },
+            { title: "Products", show: "relation:products" },
+          ],
+        },
+      ],
+      { indirectViews: ["vendors"] },
+    );
+    expect(page.remainder.page.indirect).toEqual(["records:vendors"]);
+    expect(page.remainder.page.relations).toContain("products");
+  });
+
   it("keeps an indirect view in Connected on surfaces without a dedicated owner", () => {
     const relations = ["seller", "parent", "brand", "children", "products"];
     const page = syntheticPage(
