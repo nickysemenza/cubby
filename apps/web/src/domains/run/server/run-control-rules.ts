@@ -129,9 +129,10 @@ export function runControlRefusal(
   const coordinated = agentImportRunPurpose.safeParse(row.purpose).success;
   switch (verb) {
     case "pause":
-      return row.status === "running"
-        ? null
-        : `Purchase import run is fenced in ${row.status}`;
+      if (row.status !== "running")
+        return `Purchase import run is fenced in ${row.status}`;
+      // Only these can resume, so pausing any other Run would strand it.
+      return coordinated ? null : "Only agent import runs can be paused";
     case "resume":
       if (!AGENT_RESUMABLE.has(row.status) && !isFundingStoppedForReview(row))
         return `Purchase import run is fenced in ${row.status}`;
