@@ -48,6 +48,7 @@ import { pendingFundingResumeAt } from "~/domains/run/server/repo/execution-cont
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { withRunPage } from "~/domains/run/server/repo/run-page";
 import {
+  reopenFailedRunSteps,
   runStepStarted,
   sameRunInput,
   scheduledSweepAhead,
@@ -738,6 +739,7 @@ async function executeStepLedgerStep(
   row: RunRow,
   purpose: "maintenance" | "sweep",
   generation: number,
+  stepReason?: string,
 ): Promise<ExecuteRunStepJobResult> {
   if (purpose === "sweep" && (await scheduledSweepAhead(db, row.id))) {
     await requeueRunStep(row.id, purpose, {
@@ -752,6 +754,9 @@ async function executeStepLedgerStep(
   }
 
   try {
+    if (stepReason === "retry_failed_slice") {
+      await reopenFailedRunSteps(db, row);
+    }
     const { advanceHostedStepRun } =
       // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only step Runs need the step driver registry in the queue isolate (#5075).
       await import("~/server/workflows/runs/hosted-step-run");
@@ -2463,7 +2468,7 @@ function executePurposeStep(
       );
     case "maintenance":
     case "sweep":
-      return executeStepLedgerStep(db, row, purpose, generation);
+      return executeStepLedgerStep(db, row, purpose, generation, stepReason);
     case "mail_discovery":
       return executeMailDiscoveryStep(db, row, generation, memberRequested);
     case "mail_reclassify":

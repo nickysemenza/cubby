@@ -10,27 +10,28 @@ import {
 } from "@cubby/schemas/run-commands";
 import {
   isExecutedRunPurpose,
+  isStepRunPurpose,
   mailResearchRunInput,
-  runInputsErased,
   runPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { eq, inArray, sql } from "drizzle-orm";
-import { groupBy } from "es-toolkit";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { historicalMailDiscoverySql } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
+import { readMailRunTargetsForRuns } from "~/domains/purchase-import/server/repo/mail-run-lifecycle";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import {
-  email as emailTable,
   image as imageTable,
   ledgerParty,
   photoRunImage,
+  runControlEvent,
+  runStep,
   run as runTable,
 } from "~/server/db/schema";
 import { hostedRunStepPurposeSchema } from "~/server/worker/background-jobs";
@@ -46,7 +47,7 @@ import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
 import { runPurposePolicy } from "./purpose-policy-rules";
 import { runWaitSql } from "./run-health";
 import { runStalledSql } from "./run-rollup";
-import { listRunTargetOutcomes } from "./run-target";
+import { isRetryableFailedStep, plannedStepKeysForRun } from "./run-step";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
@@ -93,79 +94,91 @@ async function photoTargets(client: Client, ids: readonly RunId[]) {
 }
 
 /**
- * `mailRunTargets` for a page of Runs, counted rather than projected: a source
- * moves only while this Run still owns its Email, and its newest applicable
- * outcome decides whether it is unresolved.
+ * Shared Mail target reading (`readMailRunTargetsForRuns`) projected into
+ * eligibility counts and revision signatures: ownership, transfer receipts and
+ * outcome receipts come from the same reader that execution uses.
  */
 async function mailTargets(
   client: Client,
-  runs: readonly {
-    id: RunId;
-    mailInput: unknown;
-    retirementReason: string | null;
-  }[],
+  ids: readonly RunId[],
 ): Promise<Map<RunId, TargetFacts>> {
   const facts = new Map<RunId, TargetFacts>();
-  if (!runs.length) return facts;
-  const ids = runs.map(({ id }) => id);
-  const [receipts, emails] = await Promise.all([
-    listRunTargetOutcomes(client, ids),
-    client
-      .select({
-        runId: emailTable.runId,
-        orderMailId: emailTable.orderMailId,
-        status: emailTable.status,
-      })
-      .from(emailTable)
-      .where(inArray(emailTable.runId, ids)),
-  ]);
-  const receiptsOf = groupBy(receipts, ({ runId }) => runId ?? "");
-  const emailsOf = groupBy(emails, ({ runId }) => runId ?? "");
-  for (const run of runs) {
-    const input = mailResearchRunInput.safeParse(run.mailInput).data;
-    if (!input || runInputsErased(run.retirementReason)) continue;
-    const statusOf = new Map(
-      (emailsOf[run.id] ?? []).map((row) => [row.orderMailId, row.status]),
-    );
-    const owned = input.sources.flatMap((source) => {
-      const status = statusOf.get(source.orderMailId);
-      if (status === undefined) return [];
-      const outcome = (receiptsOf[run.id] ?? [])
-        .filter(
-          (item) =>
-            item.workKey === source.orderMailId &&
-            (item.targetFingerprint === source.checksum ||
-              // Migrated hashes include a retired research version.
-              (item.operationId.startsWith("migrated-target:") &&
-                item.entityKind === "run" &&
-                item.entityId === run.id &&
-                item.sourceKind === "mail_message" &&
-                item.sourceExternalKey === source.orderMailId)),
-        )
-        .sort((a, b) =>
-          (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
-        )[0];
-      const state =
-        outcome?.state ??
-        (status === "completed"
-          ? "completed"
-          : status === "researching"
-            ? "pending"
-            : "unresolved");
-      return [{ key: source.orderMailId, state }];
-    });
-    facts.set(run.id, {
+  if (!ids.length) return facts;
+  const targetsByRun = await readMailRunTargetsForRuns(client, ids, {
+    omitMissing: true,
+  });
+  for (const [runId, targets] of targetsByRun) {
+    const owned = targets.filter((target) => target.transferable !== false);
+    facts.set(runId, {
       owned: owned.length,
       unresolved: owned.filter(({ state }) =>
         UNRESOLVED_TARGET_STATES.has(state),
       ).length,
       blocked: 0,
       blockedUnresolved: 0,
-      roster: owned.map(({ key }) => key).join(),
-      states: owned.map(({ key, state }) => key + state).join(),
+      roster: owned.map(({ workKey }) => workKey).join(),
+      states: owned.map(({ workKey, state }) => workKey + state).join(),
     });
   }
   return facts;
+}
+
+type FailedStepSignature = {
+  key: string;
+  state: string;
+  failed: number;
+  retriedFailures: number;
+};
+
+async function retryableFailedStepsByRun(
+  client: Client,
+  runs: readonly { id: RunId; purpose: string; stepInput: unknown }[],
+): Promise<Map<RunId, FailedStepSignature[]>> {
+  const result = new Map<RunId, FailedStepSignature[]>();
+  if (!runs.length) return result;
+  const rows = await client
+    .select({
+      runId: runStep.runId,
+      key: runStep.key,
+      state: runStep.state,
+      failed: runStep.failed,
+      meta: runStep.meta,
+    })
+    .from(runStep)
+    .where(
+      and(
+        inArray(
+          runStep.runId,
+          runs.map((row) => row.id),
+        ),
+        inArray(runStep.state, [
+          runStepState.enum.done,
+          runStepState.enum.failed,
+        ]),
+        sql`(${runStep.failed} > 0 OR ${runStep.state} = ${runStepState.enum.failed})`,
+      ),
+    )
+    .orderBy(asc(runStep.position));
+  const plannedByRun = new Map(
+    runs.map((row) => [
+      row.id,
+      plannedStepKeysForRun(row.purpose, row.stepInput),
+    ]),
+  );
+  for (const step of rows) {
+    const planned = plannedByRun.get(step.runId);
+    if (!planned || !isRetryableFailedStep(step, planned)) continue;
+    const entry: FailedStepSignature = {
+      key: step.key,
+      state: step.state,
+      failed: step.failed,
+      retriedFailures: Number(step.meta?.retriedFailures ?? 0),
+    };
+    const existing = result.get(step.runId);
+    if (existing) existing.push(entry);
+    else result.set(step.runId, [entry]);
+  }
+  return result;
 }
 
 const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
@@ -185,6 +198,7 @@ const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
       attempt: runTable.attempt,
       progressAttempt: sql<string | null>`${runTable.progress}->>'attempt'`,
       mailInput: sql<unknown>`CASE WHEN ${runTable.purpose} = ${runPurpose.enum.mail_import} THEN ${runTable.input} END`,
+      stepInput: sql<unknown>`CASE WHEN ${runTable.purpose} IN (${runPurpose.enum.maintenance}, ${runPurpose.enum.sweep}) THEN ${runTable.input} END`,
       inputErased: sql<boolean>`${runTable.purpose} = ${runPurpose.enum.mail_discovery} AND ${runTable.input} IS NULL`,
       historyOff: sql<boolean>`coalesce(${runTable.purpose} = ${runPurpose.enum.mail_discovery}
         AND ${historicalMailDiscoverySql()} AND NOT ${historicalMailImportEnabledSql()}, false)`,
@@ -192,13 +206,20 @@ const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
       successorId: sql<string | null>`(
         SELECT s.id FROM "Run" s WHERE s."predecessorRunId" = ${outer(runTable.id)}
         ORDER BY s."startedAt" DESC LIMIT 1)`,
+      // Only an undeleted successor can be opened as a page.
+      liveSuccessorId: sql<string | null>`(
+        SELECT s.id FROM "Run" s WHERE s."predecessorRunId" = ${outer(runTable.id)}
+          AND ${notDeleted("s")}
+        ORDER BY s."startedAt" DESC LIMIT 1)`,
       waitCause: sql<string | null>`(
         SELECT w.cause FROM (${runWaitSql(sql`${outer(runTable.id)}`)}) w)`,
+      waitUntil: sql<string | null>`(
+        SELECT w.until FROM (${runWaitSql(sql`${outer(runTable.id)}`)}) w)`,
+      lastWakeEventId: sql<string | null>`(
+        SELECT e.id FROM ${runControlEvent} e
+        WHERE e."runId" = ${outer(runTable.id)} AND e.action = ${"wake_now"}
+        ORDER BY e."createdAt" DESC, e.id DESC LIMIT 1)`,
       stalled: runStalledSql(),
-      failedSteps: sql<number>`(
-        SELECT count(*)::int FROM "RunStep" step
-        WHERE step."runId" = ${outer(runTable.id)}
-          AND (step.failed > 0 OR step.state = ${runStepState.enum.failed}))`,
       controlled: workflowRunControlledBy(
         runTable.actorUserId,
         ledgerParty.userId,
@@ -236,7 +257,7 @@ export async function loadRunCommandStates(
       )
       .limit(1),
   ]);
-  const [photos, mail] = await Promise.all([
+  const [photos, mail, failedStepsByRun] = await Promise.all([
     photoTargets(
       client,
       rows.flatMap((row) =>
@@ -245,7 +266,13 @@ export async function loadRunCommandStates(
     ),
     mailTargets(
       client,
-      rows.filter((row) => row.purpose === runPurpose.enum.mail_import),
+      rows.flatMap((row) =>
+        row.purpose === runPurpose.enum.mail_import ? [row.id] : [],
+      ),
+    ),
+    retryableFailedStepsByRun(
+      client,
+      rows.filter((row) => isStepRunPurpose(row.purpose)),
     ),
   ]);
   const photosOf = new Map(photos.map((row) => [row.runId, row]));
@@ -253,6 +280,7 @@ export async function loadRunCommandStates(
   return new Map(
     rows.map((row) => {
       const targets = photosOf.get(row.id) ?? mail.get(row.id) ?? NO_TARGETS;
+      const failedSteps = failedStepsByRun.get(row.id) ?? [];
       const purpose = runPurpose.parse(row.purpose);
       const ownParty = !!party && row.ledgerPartyId === party.id;
       const facts: RunCommandFacts = {
@@ -260,6 +288,7 @@ export async function loadRunCommandStates(
         status: row.status,
         failureCode: row.failureCode,
         hasSuccessor: row.successorId !== null,
+        hasLiveSuccessor: row.liveSuccessorId !== null,
         unresolvedTargets: targets.unresolved,
         hasOwnedInputs: targets.owned > 0,
         receiptRepair: Boolean(
@@ -273,7 +302,7 @@ export async function loadRunCommandStates(
         waiting:
           row.stalled ||
           (row.waitCause !== null && row.waitCause !== SHOP_RATE_LIMIT_WAIT),
-        failedSteps: row.failedSteps,
+        failedSteps: failedSteps.length,
         blockedTargets: {
           retry: targets.blockedUnresolved,
           restart: targets.blocked,
@@ -301,13 +330,16 @@ export async function loadRunCommandStates(
         row.dispatchEventId,
         row.coordinatorStartedAt?.toISOString(),
         row.successorId,
+        row.liveSuccessorId,
       ];
       return [
         row.id,
         {
           facts,
-          // Only retry and restart carry targets by state. A live Run settles
-          // its targets one by one, and that must not void an open Stop.
+          // Command-specific targets: retry/restart watch target states,
+          // retry_failed_slice watches failed step identities/counts, wake_now
+          // watches waiting state and prior wake events. A live Run settling
+          // targets one by one must not void an open Stop.
           revision: async (id) =>
             (
               await sha256Hex(
@@ -315,7 +347,21 @@ export async function loadRunCommandStates(
                   ...base,
                   id === "retry" || id === "restart"
                     ? [targets.states, targets.blocked]
-                    : targets.roster,
+                    : id === "retry_failed_slice"
+                      ? failedSteps.map((step) => [
+                          step.key,
+                          step.state,
+                          step.failed,
+                          step.retriedFailures,
+                        ])
+                      : id === "wake_now"
+                        ? [
+                            row.stalled,
+                            row.waitCause,
+                            row.waitUntil,
+                            row.lastWakeEventId,
+                          ]
+                        : targets.roster,
                 ]),
               )
             ).slice(0, 24),
