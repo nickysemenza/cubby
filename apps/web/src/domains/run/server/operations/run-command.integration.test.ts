@@ -1,0 +1,591 @@
+import { entityActionStates } from "@cubby/schemas/action-availability";
+import type { ActorContext } from "@cubby/schemas/context";
+import { runShortcode, userId, type RunId } from "@cubby/schemas/identifiers";
+import {
+  agentImportRunPurpose,
+  coordinatorModelFor,
+} from "@cubby/schemas/import-run-agent";
+import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
+import {
+  runCommandId,
+  type RunCommandId,
+  type runCommand,
+} from "@cubby/schemas/run-commands";
+import {
+  mailResearchRunInput,
+  runPurpose,
+  runStatus,
+} from "@cubby/schemas/run-fields";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+import { z } from "zod";
+
+import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
+import {
+  loadRunCommandStates,
+  readRunCommands,
+} from "~/domains/run/server/repo/run-commands";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { user } from "~/server/db/auth.schema";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  photoRunImage,
+  runControlEvent,
+  run as runTable,
+} from "~/server/db/schema";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+import { runCommandOperation } from "./run-command";
+
+type Offered = z.infer<typeof runCommand>;
+class Rollback extends Error {}
+
+// Failure modes: a command is offered that the write refuses, or refused by the
+// read and accepted by the write; an outdated command acts on a Run that moved;
+// a double submit starts two Runs; aborting an agent reaches a foreign Run.
+describe("run.command", () => {
+  const ctx = withTestDb();
+  const agentFetch = vi.fn(async (_request: Request) => new Response("{}"));
+
+  beforeEach(() => {
+    agentFetch.mockClear();
+    setCfEnv(
+      fromPartial<Env>({
+        PURCHASE_IMPORT_RUN: { getByName: () => ({ fetch: agentFetch }) },
+      }),
+    );
+  });
+  afterEach(() => setCfEnv(undefined));
+
+  const contextOn = (db: Database, actor: Partial<ActorContext> = {}) => {
+    const context = requireActor(
+      createTestRequestContext(db, { auth: { userId: ctx.actor.userId } }),
+    );
+    return { ...context, actorContext: { ...context.actorContext, ...actor } };
+  };
+  const command = (
+    db: Database,
+    runId: string,
+    id: RunCommandId,
+    revision: string,
+    actor?: Partial<ActorContext>,
+  ) =>
+    runCommandOperation(contextOn(db, actor), {
+      runId: runShortcode.parse(runId),
+      command: id,
+      revision,
+    });
+  const offered = async (id: RunId, actor: ActorContext = ctx.actor) =>
+    (await readRunCommands(ctx.db, [id], actor)).get(id)!.availableCommands;
+  const offer = async (id: RunId, wanted: RunCommandId): Promise<Offered> => {
+    const found = (await offered(id)).find((item) => item.id === wanted);
+    if (!found) throw new Error(`Synthetic Run does not offer ${wanted}`);
+    return found;
+  };
+  const rowOf = async (id: RunId) =>
+    (
+      await getDb(ctx.db).select().from(runTable).where(eq(runTable.id, id))
+    )[0]!;
+  const successorsOf = (id: RunId) =>
+    getDb(ctx.db)
+      .select({ id: runTable.id, shortcode: runTable.shortcode })
+      .from(runTable)
+      .where(eq(runTable.predecessorRunId, id));
+  const set = (id: RunId, values: Partial<typeof runTable.$inferInsert>) =>
+    getDb(ctx.db).update(runTable).set(values).where(eq(runTable.id, id));
+
+  const members = async () => {
+    const self = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const otherUserId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic other member",
+      email: "other@example.test",
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+      userId: otherUserId,
+    });
+    return { self, other, otherUserId };
+  };
+  type Members = Awaited<ReturnType<typeof members>>;
+
+  const mailRun = async ({ self }: Members) => {
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: self.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: `synthetic-${crypto.randomUUID()}`,
+      sender: "orders@example.test",
+      subject: "Synthetic order",
+      receivedAt: new Date("2026-09-01T18:00:00Z"),
+      checksum: await sha256Hex(crypto.randomUUID()),
+      content: { snippet: null, bodyText: "Synthetic order", bodyHtml: null },
+    });
+    const [admission] = await admitMailImport(ctx.db, {
+      ledgerPartyId: self.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id],
+    });
+    if (!admission) throw new Error("Synthetic Mail import was not admitted");
+    return admission.row.id;
+  };
+  const photoRun = async ({ self }: Members) => {
+    const { id } = await startPhotoInventoryRun(ctx.db, {
+      ledgerPartyId: self.id,
+      actorUserId: ctx.actor.userId,
+    });
+    const image = await insertWithShortcode(ctx.db, "image", {
+      key: `test-photos/${crypto.randomUUID()}.jpg`,
+      filename: "synthetic.jpg",
+      contentType: "image/jpeg",
+      size: 100,
+      width: 10,
+      height: 10,
+      status: "UPLOADED",
+      sha256: await sha256Hex(crypto.randomUUID()),
+    });
+    await getDb(ctx.db).insert(photoRunImage).values({
+      runId: id,
+      imageId: image.id,
+      state: "unresolved",
+      targetFingerprint: "synthetic-fingerprint",
+    });
+    return id;
+  };
+  const plainRun = async (
+    { self }: Members,
+    purpose: z.infer<typeof runPurpose>,
+  ) => {
+    const row = await insertWithShortcode(ctx.db, "run", {
+      purpose,
+      status: "completed",
+      trigger: "manual",
+      ledgerPartyId: self.id,
+      actorUserId: ctx.actor.userId,
+      actorName: self.name,
+      actorEmail: "member@example.test",
+      actorLedgerPartyShortcode: self.shortcode,
+      actorLedgerPartyName: self.name,
+      actorLedgerPartyKind: self.kind,
+      ...(purpose === "purchase_repair" && {
+        coordinatorModel: coordinatorModelFor(purpose),
+        agentSessionId: `synthetic-${crypto.randomUUID()}`,
+      }),
+      ...(purpose === "mail_discovery" && {
+        input: mailboxDiscoveryInput.parse({
+          mailboxId: `synthetic-${crypto.randomUUID()}`,
+          scopedQueries: [],
+        }),
+        progress: { attempt: 1, phase: "failed" },
+      }),
+    });
+    return row.id;
+  };
+
+  const runOf = (people: Members, purpose: z.infer<typeof runPurpose>) =>
+    purpose === "mail_import"
+      ? mailRun(people)
+      : purpose === "photo_inventory"
+        ? photoRun(people)
+        : plainRun(people, purpose);
+
+  const kinds = [
+    ...runPurpose.options.map((purpose) => ({ name: purpose, purpose })),
+    { name: "receipt mail_import", purpose: "mail_import" as const },
+  ];
+  it.each(kinds)(
+    "offers for $name exactly what the write accepts",
+    async ({ name, purpose }) => {
+      const people = await members();
+      const mismatches: string[] = [];
+      const check = async (
+        owner: string,
+        ownership: Partial<typeof runTable.$inferInsert>,
+      ) => {
+        const id = await runOf(people, purpose);
+        if (name === "receipt mail_import")
+          await set(id, {
+            input: {
+              ...mailResearchRunInput.parse((await rowOf(id)).input),
+              receiptRepair: {
+                generation: crypto.randomUUID(),
+                grantId: "synthetic-grant",
+                candidate: `mail_${"a".repeat(32)}`,
+              },
+            },
+          });
+        for (const status of runStatus.options)
+          for (const coordinatorStartedAt of agentImportRunPurpose.safeParse(
+            purpose,
+          ).success
+            ? [null, new Date()]
+            : [null]) {
+            await set(id, { ...ownership, status, coordinatorStartedAt });
+            const state = (
+              await loadRunCommandStates(ctx.db, [id], ctx.actor)
+            ).get(id)!;
+            const shown = new Set((await offered(id)).map((item) => item.id));
+            const { shortcode } = await rowOf(id);
+            for (const wanted of runCommandId.options) {
+              const revision = await state.revision(wanted);
+              const refusal = await withTransactionDatabase(
+                ctx.db,
+                async (tx) => {
+                  await command(tx, shortcode, wanted, revision);
+                  throw new Rollback();
+                },
+              ).catch((error: Error) =>
+                error instanceof Rollback ? null : error.message,
+              );
+              if (shown.has(wanted) !== (refusal === null))
+                mismatches.push(
+                  `${owner} ${status}${coordinatorStartedAt ? " started" : ""} ${wanted}: ${shown.has(wanted) ? `offered, refused with ${refusal}` : "hidden, accepted"}`,
+                );
+            }
+          }
+      };
+      const owners = [
+        () => check("own", {}),
+        () =>
+          check("other", {
+            ledgerPartyId: people.other.id,
+            actorUserId: people.otherUserId,
+          }),
+        () =>
+          check("own for the other member", { ledgerPartyId: people.other.id }),
+      ];
+      // One maintenance Run may be active at a time.
+      if (purpose === "maintenance") for (const owner of owners) await owner();
+      else await Promise.all(owners.map((owner) => owner()));
+      expect(mismatches).toEqual([]);
+    },
+    60_000,
+  );
+
+  it("does not offer to regroup photos nothing can process", async () => {
+    const id = await photoRun(await members());
+    await set(id, { status: "failed" });
+    expect((await offered(id)).map((item) => item.id)).toEqual([
+      "retry",
+      "restart",
+    ]);
+    const image = await insertWithShortcode(ctx.db, "image", {
+      key: `test-photos/${crypto.randomUUID()}.jpg`,
+      filename: "unfinished.jpg",
+      contentType: "image/jpeg",
+      size: 100,
+      width: 10,
+      height: 10,
+      status: "PENDING",
+    });
+    await getDb(ctx.db).insert(photoRunImage).values({
+      runId: id,
+      imageId: image.id,
+      state: "unresolved",
+      targetFingerprint: "synthetic-unfinished",
+    });
+    expect(await offered(id)).toEqual([]);
+  });
+
+  it("answers a retry with its existing successor and starts a fresh Run on each restart", async () => {
+    const people = await members();
+    const id = await mailRun(people);
+    const { shortcode } = await rowOf(id);
+    await set(id, { status: "failed" });
+    const first = await offer(id, "retry");
+    const started = await command(ctx.db, shortcode, "retry", first.revision);
+    expect(started.successor).toMatchObject({ created: true });
+
+    // A replay of the submitted command starts nothing.
+    await expect(
+      command(ctx.db, shortcode, "retry", first.revision),
+    ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+    const again = await offer(id, "retry");
+    expect(again.label).toBe("Open the retry");
+    expect(
+      (await command(ctx.db, shortcode, "retry", again.revision)).successor,
+    ).toMatchObject({
+      publicId: started.successor!.publicId,
+      created: false,
+    });
+    expect(await successorsOf(id)).toHaveLength(1);
+
+    // Its targets moved, so the predecessor has nothing left to restart.
+    expect((await offered(id)).map((item) => item.id)).toEqual(["retry"]);
+
+    const photos = await photoRun(people);
+    await set(photos, { status: "completed" });
+    const { shortcode: photosCode } = await rowOf(photos);
+    const restart = await offer(photos, "restart");
+    const fresh = await command(
+      ctx.db,
+      photosCode,
+      "restart",
+      restart.revision,
+    );
+    await expect(
+      command(ctx.db, photosCode, "restart", restart.revision),
+    ).rejects.toThrow("changed since you opened this command");
+    const another = await command(
+      ctx.db,
+      photosCode,
+      "restart",
+      (await offer(photos, "restart")).revision,
+    );
+    expect(another.successor!.publicId).not.toBe(fresh.successor!.publicId);
+    expect(await successorsOf(photos)).toHaveLength(2);
+  });
+
+  // A workflow retry runs the same Run again, so it has no successor.
+  it.each([
+    ["retry", "mail_import", 1, "failed"],
+    ["restart", "photo_inventory", 1, "failed"],
+    ["retry", "mail_reclassify", 0, "running"],
+  ] as const)(
+    "starts one Run when %s on a %s Run is submitted twice at once",
+    async (id, purpose, successors, status) => {
+      const runId = await runOf(await members(), purpose);
+      const { shortcode } = await rowOf(runId);
+      await set(runId, { status: "failed" });
+      const { revision } = await offer(runId, id);
+      const results = await Promise.allSettled([
+        command(ctx.db, shortcode, id, revision),
+        command(ctx.db, shortcode, id, revision),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      expect(await successorsOf(runId)).toHaveLength(successors);
+      expect((await rowOf(runId)).status).toBe(status);
+    },
+  );
+
+  it("refuses a command read before the Run changed and leaves the Run alone", async () => {
+    const id = await mailRun(await members());
+    const { shortcode } = await rowOf(id);
+    const stale = await offer(id, "pause");
+    const changes: Partial<typeof runTable.$inferInsert>[] = [
+      { status: "paused" },
+      { status: "running", attempt: 7 },
+      { status: "running", dispatchEventId: crypto.randomUUID() },
+      { status: "running", coordinatorStartedAt: new Date() },
+    ];
+    const original = await rowOf(id);
+    for (const change of changes) {
+      await set(id, { ...original, ...change });
+      const before = await rowOf(id);
+      await expect(
+        command(ctx.db, shortcode, "pause", stale.revision),
+      ).rejects.toMatchObject({
+        reason: "RUN_CONTROL_REFUSED",
+        message: `This Run changed since you opened this command (now ${change.status}). Check it and try again.`,
+      });
+      expect(await rowOf(id)).toEqual(before);
+    }
+  });
+
+  it("resumes a Run stopped for funding until its work moved to a successor", async () => {
+    const id = await mailRun(await members());
+    await set(id, { status: "needs_review", failureCode: "execution_limit" });
+    const resume = await offer(id, "resume");
+    expect(resume.description).toContain("AI funding");
+    const { shortcode } = await rowOf(id);
+    await command(ctx.db, shortcode, "resume", resume.revision);
+    expect((await rowOf(id)).status).toBe("running");
+    await set(id, { status: "needs_review", failureCode: "execution_limit" });
+    await command(
+      ctx.db,
+      shortcode,
+      "retry",
+      (await offer(id, "retry")).revision,
+    );
+    expect((await offered(id)).map((item) => item.id)).not.toContain("resume");
+  });
+
+  it("lets a Pi cancel its own Run and nothing else", async () => {
+    const people = await members();
+    const own = await photoRun(people);
+    const other = await photoRun(people);
+    const pi: ActorContext = {
+      ...ctx.actor,
+      agentId: "pi:synthetic",
+      runId: own,
+    };
+    expect((await offered(own, pi)).map((item) => item.id)).toEqual(["cancel"]);
+    expect(await offered(other, pi)).toEqual([]);
+    const run = await rowOf(own);
+    await expect(
+      command(
+        ctx.db,
+        run.shortcode,
+        "pause",
+        (await offer(own, "pause")).revision,
+        pi,
+      ),
+    ).rejects.toThrow("requires the member's own session");
+    await expect(
+      command(
+        ctx.db,
+        (await rowOf(other)).shortcode,
+        "cancel",
+        (await offer(other, "cancel")).revision,
+        pi,
+      ),
+    ).rejects.toThrow("The Pi can cancel only its own Run.");
+    expect((await rowOf(other)).status).toBe("running");
+    const [cancel] = await offered(own, pi);
+    await command(ctx.db, run.shortcode, "cancel", cancel!.revision, pi);
+    expect((await rowOf(own)).status).toBe("cancelled");
+  });
+
+  it("ends the Run before telling its agent, and never reaches a foreign agent", async () => {
+    const people = await members();
+    const id = await mailRun(people);
+    const { shortcode } = await rowOf(id);
+    const { revision } = await offer(id, "abort_agent");
+    await set(id, { actorUserId: people.otherUserId });
+    await expect(
+      command(ctx.db, shortcode, "abort_agent", revision),
+    ).rejects.toThrow("does not belong to this member");
+    expect(agentFetch).not.toHaveBeenCalled();
+    expect((await rowOf(id)).status).toBe("running");
+
+    await set(id, { actorUserId: ctx.actor.userId });
+    let seen: string | undefined;
+    agentFetch.mockImplementationOnce(async (request) => {
+      expect([request.method, new URL(request.url).pathname]).toEqual([
+        "POST",
+        "/abort",
+      ]);
+      seen = (await rowOf(id)).status;
+      return new Response("{}");
+    });
+    const result = await command(ctx.db, shortcode, "abort_agent", revision);
+    expect(result).toMatchObject({
+      run: { status: "cancelled" },
+      successor: null,
+    });
+    expect(seen).toBe("cancelled");
+    const events = await getDb(ctx.db)
+      .select({ action: runControlEvent.action })
+      .from(runControlEvent)
+      .where(eq(runControlEvent.runId, id));
+    expect(events.map(({ action }) => action).sort()).toEqual([
+      "abort",
+      "cancel",
+    ]);
+
+    // An agent that does not answer leaves the Run stopped, and says so.
+    const silent = await mailRun(people);
+    agentFetch.mockResolvedValueOnce(
+      new Response("synthetic outage", { status: 503 }),
+    );
+    await expect(
+      command(
+        ctx.db,
+        (await rowOf(silent)).shortcode,
+        "abort_agent",
+        (await offer(silent, "abort_agent")).revision,
+      ),
+    ).rejects.toThrow("The Run was stopped, but its agent did not answer");
+    expect((await rowOf(silent)).status).toBe("cancelled");
+  });
+
+  // Bulk selection takes these verdicts: one refused row disables the verb for
+  // the whole selection with that row's reason, so each reason must be its own.
+  it("gives every row of a narrow list its own verdict on each verb", async () => {
+    const people = await members();
+    const running = await mailRun(people);
+    const finished = await plainRun(people, "mail_reclassify");
+    const foreign = await mailRun(people);
+    await set(foreign, {
+      ledgerPartyId: people.other.id,
+      actorUserId: people.otherUserId,
+    });
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(contextOn(ctx.db), {
+          channel: "cli",
+          credential: "api-key",
+        }),
+    });
+    const response = await handleOperationRequest(
+      new Request("https://cubby.example/api/operations/entity.list", {
+        method: "POST",
+        body: JSON.stringify({
+          operation: "entity.list",
+          input: {
+            entity: "run",
+            fields: ["status"],
+            filters: {},
+            sort: [{ orderBy: "startedAt", direction: "desc" }],
+            pagination: { pageIndex: 0, pageSize: 10 },
+            includeTotals: false,
+          },
+        }),
+        headers: {
+          "content-type": "application/json",
+          origin: "https://cubby.example",
+        },
+      }),
+    );
+    const body: unknown = await response.json();
+    expect(body).toMatchObject({ data: { items: expect.any(Array) } });
+    const { items } = z
+      .object({
+        data: z.object({
+          items: z.array(
+            z.object({ id: z.string(), actions: entityActionStates }),
+          ),
+        }),
+      })
+      .parse(body).data;
+    const verdict = async (id: RunId, verb: string) => {
+      const { shortcode } = await rowOf(id);
+      return items
+        .find((item) => item.id === shortcode)
+        ?.actions.find((action) => action.id === verb);
+    };
+    expect(await verdict(running, "pause")).toEqual({
+      id: "pause",
+      enabled: true,
+      reason: null,
+    });
+    expect(await verdict(finished, "pause")).toEqual({
+      id: "pause",
+      enabled: false,
+      reason: "Only running member-requested AI work can be paused",
+    });
+    expect(await verdict(foreign, "pause")).toEqual({
+      id: "pause",
+      enabled: false,
+      reason: "Only the member this Run belongs to can control it",
+    });
+    for (const id of [running, finished, foreign])
+      for (const verb of ["resume", "retry", "restart"])
+        expect(await verdict(id, verb)).toMatchObject({ enabled: false });
+  });
+});
