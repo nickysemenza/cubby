@@ -221,10 +221,15 @@ export function RepairOrderReview({
                             type="button"
                             key={action.id}
                             className="block text-left text-link hover:underline"
-                            onClick={() => {
-                              const row = document.getElementById(
-                                `${prefix}repair-change-${action.id}`,
+                            onClick={(event) => {
+                              const id = `${prefix}repair-change-${action.id}`;
+                              const scope = event.currentTarget.closest(
+                                "[data-repair-run-view]",
                               );
+                              const row =
+                                scope?.querySelector<HTMLElement>(
+                                  `[id="${CSS.escape(id)}"]`,
+                                ) ?? document.getElementById(id);
                               row?.focus({ preventScroll: true });
                               row?.scrollIntoView({ block: "center" });
                             }}

@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { cn } from "cn";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -33,7 +33,7 @@ import {
   AgentTokenAccounting,
 } from "./agent-context-breakdown";
 import { AgentTranscript, type TraceFilter } from "./agent-transcript";
-import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import { BrowserRepairJumpCard } from "./browser-repair-run-detail";
 import { MemberSessionPanel } from "./member-session-panel";
 import { ResearchPickupControls } from "./research-pickup-controls";
 import { RunActivity } from "./run-activity";
@@ -60,7 +60,6 @@ const TRACE_FILTER_OPTIONS: ReadonlyArray<{
 function RunOutcomesRail({
   run,
   browserState,
-  onRefresh,
   highlightedEntityIds,
   onHoverEntityIds,
   onOpenFullRecord,
@@ -71,7 +70,6 @@ function RunOutcomesRail({
         ReturnType<typeof useRunConsoleData>["conversation"]
       >["browserState"]
     | undefined;
-  onRefresh: () => void;
   highlightedEntityIds: ReadonlySet<string>;
   onHoverEntityIds: (ids: ReadonlySet<string>) => void;
   onOpenFullRecord: (sectionId?: string) => void;
@@ -94,12 +92,15 @@ function RunOutcomesRail({
       className="grid min-w-0 scroll-mt-40 grid-cols-1 gap-3 wrap-anywhere"
     >
       {isBrowserRepair ? (
-        <BrowserRepairRunView
+        <BrowserRepairJumpCard
           run={run}
           browserState={browserState}
-          onRefresh={onRefresh}
-          highlightedEntityIds={highlightedEntityIds}
-          onHoverEntityIds={onHoverEntityIds}
+          onOpenRepair={() => {
+            onOpenFullRecord("browser-repair");
+            const section = document.getElementById("browser-repair");
+            section?.focus({ preventScroll: true });
+            section?.scrollIntoView({ block: "start" });
+          }}
         />
       ) : null}
 
@@ -436,14 +437,19 @@ function RunNavigation({
   active,
   hasAgent,
   openMachinery,
+  onJumpSection,
 }: {
   repair: boolean;
   active: boolean;
   hasAgent: boolean;
   openMachinery: () => void;
+  onJumpSection: (id: string) => void;
 }) {
   const sections: (readonly [string, string])[] = [
-    ["run-outcomes", repair ? "Investigation" : "Outcomes"],
+    [
+      repair ? "browser-repair" : "run-outcomes",
+      repair ? "Investigation" : "Outcomes",
+    ],
     [
       hasAgent ? "run-trace" : "run-work",
       hasAgent ? "Agent trace" : "Run activity",
@@ -465,6 +471,7 @@ function RunNavigation({
           className="hover:underline"
           onClick={() => {
             if (id === "run-machinery") openMachinery();
+            if (id === "browser-repair") onJumpSection(id);
             const target = document.getElementById(id);
             target?.focus({ preventScroll: true });
             target?.scrollIntoView({ block: "start" });
@@ -485,6 +492,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
   record,
   onOpenFullRecord,
 }) => {
+  const composerId = useId();
   const data = useRunConsoleData(record);
   const [prompt, setPrompt] = useState("");
   const [traceFilter, setTraceFilter] = useState<TraceFilter>("all");
@@ -573,6 +581,7 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
         active={data.active}
         hasAgent={data.hasAgent}
         openMachinery={() => setMachineryOpen(true)}
+        onJumpSection={(id) => onOpenFullRecord(id)}
       />
       <RunReadingOrder
         key={run.publicId}
@@ -694,11 +703,11 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
                       });
                     }}
                   >
-                    <label className="sr-only" htmlFor="run-console-composer">
+                    <label className="sr-only" htmlFor={composerId}>
                       Steer live agent
                     </label>
                     <input
-                      id="run-console-composer"
+                      id={composerId}
                       className="h-9 min-w-0 flex-1 rounded-control border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground"
                       value={prompt}
                       onChange={(event) => setPrompt(event.target.value)}
@@ -763,7 +772,6 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
           <RunOutcomesRail
             run={run}
             browserState={conversation?.browserState}
-            onRefresh={data.refreshConversation}
             highlightedEntityIds={highlightedEntityIds}
             onHoverEntityIds={setHighlightedEntityIds}
             onOpenFullRecord={onOpenFullRecord}
@@ -804,7 +812,10 @@ const RunConsole: EntitySummaryComponent<"run"> = ({
                 />
               </>
             ) : null}
-            <RunDebugDrawer health={run.health} id={RUN_DEBUG_ID} />
+            <RunDebugDrawer
+              health={run.health}
+              id={`${RUN_DEBUG_ID}-console`}
+            />
             {run.restartInputs ? (
               <Disclosure trace summary="Restart inputs JSON">
                 <pre className="mt-1 max-h-80 overflow-auto rounded-well bg-well p-2 font-mono text-xs">

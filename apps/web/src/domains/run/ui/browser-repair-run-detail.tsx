@@ -6,7 +6,7 @@ import type {
 import { repairWritesLabel } from "@cubby/schemas/browser-repair";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -31,12 +31,13 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { RepairOrderReview } from "./repair-order-review";
-import { useRunAnchorPrefix } from "./run-anchor";
+import { RunAnchorPrefix, useRunAnchorPrefix } from "./run-anchor";
 
 const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   link_expense_product: "Link Product",
@@ -1040,6 +1041,85 @@ function deriveBrowserRepairModel(
   };
 }
 
+export function BrowserRepairJumpCard({
+  run,
+  browserState,
+  onOpenRepair,
+}: {
+  run: RunDetail;
+  browserState: BrowserLiveState | undefined;
+  onOpenRepair: () => void;
+}) {
+  if (!browserState) {
+    return (
+      <div
+        data-testid="repair-jump-card"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+      >
+        <span className="inline-flex items-center gap-2">
+          <Spinner aria-hidden="true" />
+          <span>Starting investigation…</span>
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={onOpenRepair}
+        >
+          Open repair section
+        </Button>
+      </div>
+    );
+  }
+
+  const model = deriveBrowserRepairModel(run, browserState, new Map());
+  const intervention = browserState.pendingIntervention ?? null;
+  const counts = [
+    model.actions.length > 0
+      ? `${model.actions.length} change${model.actions.length === 1 ? "" : "s"}`
+      : null,
+    model.findings.length > 0
+      ? `${model.findings.length} finding${model.findings.length === 1 ? "" : "s"}`
+      : null,
+  ].filter((part): part is string => part !== null);
+
+  return (
+    <div
+      data-testid="repair-jump-card"
+      className="grid min-w-0 gap-2 rounded-md border border-border bg-card px-3 py-2.5 text-xs wrap-anywhere"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Row gap="xs" align="center" wrap>
+          {model.badge.working ? <Spinner aria-hidden="true" /> : null}
+          <Badge variant={model.badge.variant}>{model.badge.label}</Badge>
+          {counts.length > 0 ? (
+            <span className="text-muted-foreground tabular-nums">
+              {counts.join(" · ")}
+            </span>
+          ) : null}
+        </Row>
+        <Button
+          type="button"
+          size="sm"
+          variant={intervention ? "default" : "outline"}
+          onClick={onOpenRepair}
+        >
+          {intervention ? "Answer in repair section" : "Open repair section"}
+        </Button>
+      </div>
+      {intervention ? (
+        <p className="rounded-control bg-warning-surface px-2 py-1.5 text-warning-ink">
+          Action needed: {intervention.prompt}
+        </p>
+      ) : model.summaryText ? (
+        <div className="text-foreground">
+          <ShortcodeProse>{model.summaryText}</ShortcodeProse>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function BrowserRepairRunView({
   run,
   browserState,
@@ -1053,11 +1133,17 @@ export function BrowserRepairRunView({
   highlightedEntityIds?: ReadonlySet<string>;
   onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
 }) {
-  const prefix = useRunAnchorPrefix();
+  const inheritedPrefix = useRunAnchorPrefix();
+  const inspector = useInspectorLevel();
+  const instanceId = useId();
+  const prefix =
+    inheritedPrefix || (inspector ? `inspector-${instanceId}-` : "");
+  const rootRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const { status: chromeStatus } = useChromeBridgeStatus();
   const [submitting, setSubmitting] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState<boolean>();
+  const [pendingFindingId, setPendingFindingId] = useState<string | null>(null);
   const [undoingKey, setUndoingKey] = useState<string | null>(null);
   const [importingFindingId, setImportingFindingId] = useState<string | null>(
     null,
@@ -1084,6 +1170,18 @@ export function BrowserRepairRunView({
   useEffect(() => {
     setLocalOutcomesOverride(new Map());
   }, [proposal?.proposalId]);
+
+  useEffect(() => {
+    if (!pendingFindingId || evidenceOpen !== true) return;
+    const id = `${prefix}repair-finding-${pendingFindingId}`;
+    const target =
+      rootRef.current?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) ??
+      document.getElementById(id);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+    setPendingFindingId(null);
+  }, [pendingFindingId, evidenceOpen, prefix]);
 
   // Consecutive reads can arrive between two updates of the same stage.
   const pendingPage = browserState?.browserCommands?.find(
@@ -1217,135 +1315,142 @@ export function BrowserRepairRunView({
   );
 
   return (
-    <Stack gap="sm">
-      {/* Compact single-surface header + summary + changes */}
-      <div className="min-w-0 border-y border-border bg-card wrap-anywhere">
-        <RunHeaderSummary
-          badge={model.badge}
-          browserState={browserState}
-          wallMs={model.wallMs}
-          stage={stage}
-          chromeConnected={Boolean(chromeStatus?.connected)}
-          reversibleCount={model.reversibleActionIds.length}
-          undoingKey={undoingKey}
-          summaryText={model.summaryText}
-          stagedCount={model.stagedEntries.length}
-          findingsCount={model.findings.length}
-          readbackVerified={model.readbackVerified}
-          onUndoAll={() => void handleUndo()}
-        />
+    <RunAnchorPrefix value={prefix}>
+      <div ref={rootRef} data-repair-run-view="">
+        <Stack gap="sm">
+          {/* Compact single-surface header + summary + changes */}
+          <div className="min-w-0 border-y border-border bg-card wrap-anywhere">
+            <RunHeaderSummary
+              badge={model.badge}
+              browserState={browserState}
+              wallMs={model.wallMs}
+              stage={stage}
+              chromeConnected={Boolean(chromeStatus?.connected)}
+              reversibleCount={model.reversibleActionIds.length}
+              undoingKey={undoingKey}
+              summaryText={model.summaryText}
+              stagedCount={model.stagedEntries.length}
+              findingsCount={model.findings.length}
+              readbackVerified={model.readbackVerified}
+              onUndoAll={() => void handleUndo()}
+            />
 
-        <SavedAndAsked state={browserState} />
+            <SavedAndAsked state={browserState} />
 
-        {intervention ? (
-          <InterventionBanner
-            key={replyKey}
-            draft={
-              reply?.key === replyKey ? reply.draft : { url: "", note: "" }
-            }
-            onDraftChange={(draft) => {
-              if (draft) setReply({ key: replyKey, draft });
-              // Only clear the submitted revision. The next question can
-              // arrive before the previous response reaches the browser.
-              else setReply((current) => (current === reply ? null : current));
-            }}
-            intervention={intervention}
-            runId={run.publicId}
-            chromeConnected={Boolean(chromeStatus?.connected)}
-            submitting={submitting}
-            setSubmitting={setSubmitting}
-            onOpenInChrome={(url) => void handleOpenInChrome(url)}
-            onRefresh={onRefresh}
-          />
-        ) : null}
+            {intervention ? (
+              <InterventionBanner
+                key={replyKey}
+                draft={
+                  reply?.key === replyKey ? reply.draft : { url: "", note: "" }
+                }
+                onDraftChange={(draft) => {
+                  if (draft) setReply({ key: replyKey, draft });
+                  // Only clear the submitted revision. The next question can
+                  // arrive before the previous response reaches the browser.
+                  else
+                    setReply((current) =>
+                      current?.key === replyKey ? null : current,
+                    );
+                }}
+                intervention={intervention}
+                runId={run.publicId}
+                chromeConnected={Boolean(chromeStatus?.connected)}
+                submitting={submitting}
+                setSubmitting={setSubmitting}
+                onOpenInChrome={(url) => void handleOpenInChrome(url)}
+                onRefresh={onRefresh}
+              />
+            ) : null}
 
-        {proposal?.status === "findings_only" && model.actions.length > 0 ? (
-          <p className="px-3 py-2 text-sm text-muted-foreground">
-            {browserState.repairWrites?.length
-              ? "The changes above were made on their own."
-              : "This investigation made no changes."}{" "}
-            The suggestions below need a fresh check before they can be applied.
-          </p>
-        ) : null}
-        <RepairOrderReview
-          state={browserState}
-          showFinding={(id) => {
-            setEvidenceOpen(true);
-            requestAnimationFrame(() => {
-              const target = document.getElementById(
-                `${prefix}repair-finding-${id}`,
-              );
-              target?.focus({ preventScroll: true });
-              target?.scrollIntoView({ block: "center" });
-            });
-          }}
-          actionStatus={(action) => {
-            const status =
-              localOutcomesOverride.get(action.id) ??
-              model.outcomeByActionId.get(action.id)?.status;
-            return [
-              ACTION_KIND_LABELS[action.kind],
-              status ?? "Suggested",
-            ].join(" · ");
-          }}
-        />
-        {model.actions.length > 0 ? (
-          <div className="divide-y divide-border">
-            {model.actions.map((action) => {
-              const outcome = model.outcomeByActionId.get(action.id);
-              const effectiveStatus =
-                localOutcomesOverride.get(action.id) ?? outcome?.status ?? null;
-              const canUndo =
-                effectiveStatus === "applied" &&
-                Boolean(outcome?.undo?.reversible && !outcome.undo.undoneAt);
+            {proposal?.status === "findings_only" &&
+            model.actions.length > 0 ? (
+              <p className="px-3 py-2 text-sm text-muted-foreground">
+                {browserState.repairWrites?.length
+                  ? "The changes above were made on their own."
+                  : "This investigation made no changes."}{" "}
+                The suggestions below need a fresh check before they can be
+                applied.
+              </p>
+            ) : null}
+            <RepairOrderReview
+              state={browserState}
+              showFinding={(id) => {
+                setEvidenceOpen(true);
+                setPendingFindingId(id);
+              }}
+              actionStatus={(action) => {
+                const status =
+                  localOutcomesOverride.get(action.id) ??
+                  model.outcomeByActionId.get(action.id)?.status;
+                return [
+                  ACTION_KIND_LABELS[action.kind],
+                  status ?? "Suggested",
+                ].join(" · ");
+              }}
+            />
+            {model.actions.length > 0 ? (
+              <div className="divide-y divide-border">
+                {model.actions.map((action) => {
+                  const outcome = model.outcomeByActionId.get(action.id);
+                  const effectiveStatus =
+                    localOutcomesOverride.get(action.id) ??
+                    outcome?.status ??
+                    null;
+                  const canUndo =
+                    effectiveStatus === "applied" &&
+                    Boolean(
+                      outcome?.undo?.reversible && !outcome.undo.undoneAt,
+                    );
 
-              const rowIds = actionEntityIds(action, outcome);
-              const rowHighlighted =
-                Boolean(highlightedEntityIds?.size) &&
-                [...rowIds].some((id) => highlightedEntityIds?.has(id));
+                  const rowIds = actionEntityIds(action, outcome);
+                  const rowHighlighted =
+                    Boolean(highlightedEntityIds?.size) &&
+                    [...rowIds].some((id) => highlightedEntityIds?.has(id));
 
-              return (
-                <ChangeRowItem
-                  key={action.id}
-                  runPublicId={run.publicId}
-                  action={action}
-                  outcome={outcome}
-                  effectiveStatus={effectiveStatus}
-                  canUndo={canUndo}
-                  undoingKey={undoingKey}
-                  stagedImages={browserState.stagedImages}
-                  highlighted={rowHighlighted}
-                  onHoverEntityIds={onHoverEntityIds}
-                  onUndo={(ids) => void handleUndo(ids)}
-                />
-              );
-            })}
+                  return (
+                    <ChangeRowItem
+                      key={action.id}
+                      runPublicId={run.publicId}
+                      action={action}
+                      outcome={outcome}
+                      effectiveStatus={effectiveStatus}
+                      canUndo={canUndo}
+                      undoingKey={undoingKey}
+                      stagedImages={browserState.stagedImages}
+                      highlighted={rowHighlighted}
+                      onHoverEntityIds={onHoverEntityIds}
+                      onUndo={(ids) => void handleUndo(ids)}
+                    />
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {model.isAutoApplied && model.reversibleActionIds.length > 0 ? (
+              <div className="border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
+                Auto-applied (exact match · no money edits) · reversible anytime
+              </div>
+            ) : null}
           </div>
-        ) : null}
 
-        {model.isAutoApplied && model.reversibleActionIds.length > 0 ? (
-          <div className="border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
-            Auto-applied (exact match · no money edits) · reversible anytime
-          </div>
-        ) : null}
+          {/* Collapsed Evidence drawer: visited pages, staged photos, findings */}
+          {model.hasEvidence ? (
+            <EvidenceDrawer
+              runPublicId={run.publicId}
+              browserState={browserState}
+              stagedEntries={model.stagedEntries}
+              findings={model.findings}
+              open={evidenceOpen ?? model.defaultOpenEvidence}
+              onOpenChange={setEvidenceOpen}
+              canImportBoundOrder={canImportBoundOrder}
+              importingFindingId={importingFindingId}
+              onImportMissingOrder={(id, url, orderId) =>
+                void handleImportMissingOrder(id, url, orderId)
+              }
+            />
+          ) : null}
+        </Stack>
       </div>
-
-      {/* Collapsed Evidence drawer: visited pages, staged photos, findings */}
-      {model.hasEvidence ? (
-        <EvidenceDrawer
-          runPublicId={run.publicId}
-          browserState={browserState}
-          stagedEntries={model.stagedEntries}
-          findings={model.findings}
-          open={evidenceOpen ?? model.defaultOpenEvidence}
-          onOpenChange={setEvidenceOpen}
-          canImportBoundOrder={canImportBoundOrder}
-          importingFindingId={importingFindingId}
-          onImportMissingOrder={(id, url, orderId) =>
-            void handleImportMissingOrder(id, url, orderId)
-          }
-        />
-      ) : null}
-    </Stack>
+    </RunAnchorPrefix>
   );
 }

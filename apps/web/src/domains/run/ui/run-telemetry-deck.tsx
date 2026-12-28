@@ -5,6 +5,7 @@ import type {
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
@@ -55,7 +56,7 @@ import {
   type ToolPart,
   type TraceFilter,
 } from "./agent-transcript";
-import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import { BrowserRepairJumpCard } from "./browser-repair-run-detail";
 import { RunAnchorPrefix } from "./run-anchor";
 import type { AnnunciatorTileId } from "./run-annunciator";
 import {
@@ -287,7 +288,7 @@ function DeckInspector({
   conversation,
   aiUsage,
   usageSettled,
-  onRefresh,
+  onOpenRepair,
 }: {
   selection: DeckSelection;
   tab: InspectorTab;
@@ -297,7 +298,7 @@ function DeckInspector({
   conversation: ReturnType<typeof useRunConsoleData>["conversation"];
   aiUsage: ReturnType<typeof useRunConsoleData>["aiUsage"];
   usageSettled: boolean;
-  onRefresh: () => void;
+  onOpenRepair: () => void;
 }) {
   const tool = selection?.kind === "tool" ? traceTool(selection.part) : null;
   const renderedTool = tool?.renderer?.render?.(tool.call);
@@ -333,10 +334,10 @@ function DeckInspector({
         {tab === "outcomes" ? (
           <Stack gap="sm">
             {run.purpose === "purchase_repair" ? (
-              <BrowserRepairRunView
+              <BrowserRepairJumpCard
                 run={run}
                 browserState={conversation?.browserState}
-                onRefresh={onRefresh}
+                onOpenRepair={onOpenRepair}
               />
             ) : null}
             {run.affectedPurchases.length > 0 ? (
@@ -721,7 +722,18 @@ export function RunTelemetryDeck(props: RunTelemetryDeckProps) {
 }
 
 function TelemetryContent({ record, onOpenSummary }: RunTelemetryDeckProps) {
+  const navigate = useNavigate();
   const [streamPaused, setStreamPaused] = useState(false);
+  const openRepair = () => {
+    void navigate({ to: ".", search: true, hash: "browser-repair" });
+    if (window.location.hash !== "#browser-repair") {
+      window.location.hash = "browser-repair";
+    } else {
+      const section = document.getElementById("browser-repair");
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+    }
+  };
   const data = useRunConsoleData(record, {
     includeTimeline: true,
     paused: streamPaused,
@@ -1205,7 +1217,7 @@ function TelemetryContent({ record, onOpenSummary }: RunTelemetryDeckProps) {
           conversation={conversation}
           aiUsage={data.aiUsage}
           usageSettled={data.usageSettled}
-          onRefresh={data.refreshConversation}
+          onOpenRepair={openRepair}
         />
       </div>
 

@@ -13,6 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   useEffect,
+  useId,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -66,6 +67,7 @@ import {
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -82,6 +84,7 @@ import {
   type AgentWorkItem,
 } from "./agent-work-summary";
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import { RunAnchorPrefix, useRunAnchorPrefix } from "./run-anchor";
 
 // Step timing glyph outside the eager core and entity sets.
 registerAttributeIcons({
@@ -630,6 +633,7 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
   const awaitingReview =
     run.status === "needs_review" ||
     Boolean(run.latestProgress?.awaitingApproval);
+  const promptInputId = useId();
   const [prompt, setPrompt] = useState("");
   const queryClient = useQueryClient();
   // Shared with the photo review, which refreshes from the same stream.
@@ -737,11 +741,11 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
           if (value) promptMutation.mutate(value);
         }}
       >
-        <label className="sr-only" htmlFor="import-agent-prompt">
+        <label className="sr-only" htmlFor={promptInputId}>
           Agent prompt
         </label>
         <input
-          id="import-agent-prompt"
+          id={promptInputId}
           className="h-11 rounded-md border border-input bg-background px-3 text-sm"
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
@@ -892,14 +896,22 @@ export function RunImportAgentStopped({ record }: { record: RunOut }) {
  * at the top, followed by the live trace and optional diagnostics.
  */
 export function RunBrowserRepair({ record }: { record: RunOut }) {
+  const inspector = useInspectorLevel();
+  const instanceId = useId();
+  const inheritedPrefix = useRunAnchorPrefix();
+  const prefix =
+    inheritedPrefix || (inspector ? `inspector-${instanceId}-` : "");
   return (
-    <RunGate record={record}>
-      {(run) => <BrowserRepairRunWorkspace run={run} />}
-    </RunGate>
+    <RunAnchorPrefix value={prefix}>
+      <RunGate record={record}>
+        {(run) => <BrowserRepairRunWorkspace run={run} />}
+      </RunGate>
+    </RunAnchorPrefix>
   );
 }
 
 function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
+  const prefix = useRunAnchorPrefix();
   const active = isActiveRun(run);
   const observing = Boolean(runPollInterval(run, 2_500)) && runHasAgent(run);
   const observation = useAgentObservation(run.publicId, observing);
@@ -939,15 +951,17 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
         onRefresh={refresh}
       />
       {messages.length || settlements.length ? (
-        <AgentTranscript
-          tracing={conversation?.tracing}
-          runId={run.publicId}
-          messages={messages}
-          settlements={settlements}
-          live={active && conversation?.status === "running"}
-          retry={conversation?.retry}
-          generating={Boolean(conversation?.generating)}
-        />
+        <RunAnchorPrefix value={`${prefix}repair-trace-`}>
+          <AgentTranscript
+            tracing={conversation?.tracing}
+            runId={run.publicId}
+            messages={messages}
+            settlements={settlements}
+            live={active && conversation?.status === "running"}
+            retry={conversation?.retry}
+            generating={Boolean(conversation?.generating)}
+          />
+        </RunAnchorPrefix>
       ) : history.isError || liveSnapshot.error ? (
         <StatusText>Pi activity could not load.</StatusText>
       ) : active ? (
