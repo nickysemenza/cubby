@@ -168,6 +168,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == "0" || -z "$prev_commit" ]]; then
             check_chrome="true"
           elif git cat-file -e "${prev_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_commit" "$GITHUB_SHA" -- \
+            .github/workflows/deploy.yaml \
             apps/chrome/manifest.json \
             apps/chrome/package.json \
             apps/chrome/scripts/ \
@@ -358,6 +359,7 @@ jobs:
           changed="true"
           if [[ "${{ github.event_name }}" != "workflow_dispatch" && -n "$prev_commit" ]] && git cat-file -e "${prev_commit}^{commit}" 2>/dev/null; then
             if git diff --quiet "$prev_commit" "$GITHUB_SHA" -- \
+              .github/workflows/deploy.yaml \
               apps/chrome/manifest.json \
               apps/chrome/package.json \
               apps/chrome/scripts/ \
@@ -392,7 +394,9 @@ jobs:
             if (!m) process.exit(1);
             process.stdout.write(m[1]);
           ')"
-          next_build=$((prev_build + 1))
+          # A restored chrome-latest can be older than the release already on disk.
+          # Use the Deploy sequence as a floor and keep reruns increasing.
+          next_build=$((prev_build >= GITHUB_RUN_NUMBER ? prev_build + 1 : GITHUB_RUN_NUMBER))
           next_ver="${base_ver}.${next_build}"
           echo "publish=true" >> "$GITHUB_OUTPUT"
           echo "version=${next_ver}" >> "$GITHUB_OUTPUT"
