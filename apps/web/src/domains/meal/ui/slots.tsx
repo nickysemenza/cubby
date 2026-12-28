@@ -66,6 +66,10 @@ const VIEWS = [
   { value: "shopping", label: "Shopping" },
 ] as const;
 type CompositionView = (typeof VIEWS)[number]["value"];
+const WITHOUT_SHOPPING = [
+  VIEWS[0],
+  { value: "ingredients", label: "Recipes" },
+] as const;
 
 const SCALE_STEP = 0.5;
 
@@ -244,7 +248,8 @@ const noDishesText = (kind: string | null) =>
  * The meal's dishes, three ways, one at a time: each batch with its yield and
  * portions; each recipe down to its ingredients, with scale and choices; and
  * what is left to buy. A meal still to cook opens on Shopping. A meal that
- * buys nothing, such as leftovers, has only its dishes.
+ * buys nothing, such as leftovers, has no Shopping, but its recipes can still
+ * be scaled, changed and removed.
  */
 export const MealComposition: DetailSlotComponent<"meal"> = ({
   record: meal,
@@ -254,15 +259,18 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
   const invalidate = useInvalidateMeals();
   const [preference, setPreference] = useUnitSystemPreference();
   const [chosen, setChosen] = useState<CompositionView | null>(null);
-  const canShop =
-    meal.recipes.length > 0 && contributesToShoppingList(kind ?? "cooked");
+  const hasRecipes = meal.recipes.length > 0;
+  const canShop = hasRecipes && contributesToShoppingList(kind ?? "cooked");
+  const views = canShop ? VIEWS : WITHOUT_SHOPPING;
   const toCook =
     today != null &&
     meal.date >= today &&
     !hasMealPhotos(fieldValueOf(meal.fields.displayImages));
-  const view = canShop
-    ? (chosen ?? (toCook ? "shopping" : "dishes"))
-    : "dishes";
+  const wanted = chosen ?? (toCook ? "shopping" : "dishes");
+  const view =
+    hasRecipes && views.some(({ value }) => value === wanted)
+      ? wanted
+      : "dishes";
 
   const edits = useMealRecipeEdits(meal);
   const { query, others, matrix, have, setHave } = useMealShopping(
@@ -323,7 +331,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
           rows={treeRows}
           preference={preference}
           defaultExpanded="roots"
-          isShoppingLoading={query.isPending}
+          isShoppingLoading={canShop && query.isPending}
           isPending={edits.pending}
           onUpdateScale={edits.setScale}
           onUpdateDecisions={(mealRecipeId, decisions) => {
@@ -422,11 +430,11 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
 
   return (
     <Stack gap="sm" className="min-w-0">
-      {canShop ? (
+      {hasRecipes ? (
         <Picker
           mode="segmented"
           label="Dishes view"
-          options={VIEWS}
+          options={views}
           value={view}
           onValueChange={(next) => {
             const picked = VIEWS.find(({ value }) => value === next);
