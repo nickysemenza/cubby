@@ -995,6 +995,7 @@ export const renderFieldEnvelopeArtifacts = (
         );
       } else if (options.media === "detail") {
         usesEntityDetailMediaFields = true;
+        arrayKeys.push("attachments");
         bodyLines.push(
           '  displayCover?: EntityDetailMediaFields["displayCover"];',
           '  displayFallbacks?: EntityDetailMediaFields["displayFallbacks"];',
@@ -1112,9 +1113,10 @@ export const renderFieldEnvelopeArtifacts = (
 
     const detailRaw = rawTypeNameFor("detail", "Detail");
     const detailRecursive = recursiveEdgesByProjection.detail;
+    let detailNodeArrayKeys: string[] = [];
     let detailArrayKeys: string[];
     if (detailRecursive) {
-      detailArrayKeys = renderEnvelopedInterface(
+      detailNodeArrayKeys = renderEnvelopedInterface(
         readSchemaFor("detail"),
         detailRaw,
         `${pascal}Detail`,
@@ -1127,6 +1129,7 @@ export const renderFieldEnvelopeArtifacts = (
           exportInterface: true,
         },
       );
+      detailArrayKeys = [...detailNodeArrayKeys, "attachments"];
       usesEntityDetailMediaFields = true;
       typeDecls.push(
         `export type ${pascal}DetailEnvelope = ${pascal}DetailNode & EntityDetailMediaFields;`,
@@ -1192,19 +1195,22 @@ export const renderFieldEnvelopeArtifacts = (
       mcpDetailType = `${pascal}McpDetailEnvelope`;
       const mcpDetailRecursive = recursiveEdgesByProjection.mcpDetail;
       if (mcpDetailRecursive) {
-        mcpDetailArrayKeys = renderEnvelopedInterface(
-          readSchemaFor("mcpDetail"),
-          mcpDetailRaw,
-          `${pascal}McpDetail`,
-          meta,
-          {
-            interfaceName: `${pascal}McpDetailNode`,
-            media: null,
-            embeddedBindings: embeddedSpecByProjection.mcpDetail,
-            recursiveEdges: mcpDetailRecursive,
-            exportInterface: false,
-          },
-        );
+        mcpDetailArrayKeys = [
+          ...renderEnvelopedInterface(
+            readSchemaFor("mcpDetail"),
+            mcpDetailRaw,
+            `${pascal}McpDetail`,
+            meta,
+            {
+              interfaceName: `${pascal}McpDetailNode`,
+              media: null,
+              embeddedBindings: embeddedSpecByProjection.mcpDetail,
+              recursiveEdges: mcpDetailRecursive,
+              exportInterface: false,
+            },
+          ),
+          "attachments",
+        ];
         usesEntityDetailMediaFields = true;
         typeDecls.push(
           `export type ${mcpDetailType} = ${pascal}McpDetailNode & EntityDetailMediaFields;`,
@@ -1268,7 +1274,7 @@ export const renderFieldEnvelopeArtifacts = (
     }
 
     const detailNodeExport = detailRecursive
-      ? `\nconst { detailNode: compiledDetailNode, ...compiledProjections } = compiled;\nexport const ${name}DetailNode: ${envelopeSchemaType(`${pascal}DetailNode`, detailArrayKeys)} =\n  // SAFETY: compileFieldEnvelopeSchemas builds the recursive ZodObject matching ${pascal}DetailNode.\n  compiledDetailNode as unknown as ${envelopeSchemaType(`${pascal}DetailNode`, detailArrayKeys)};\n`
+      ? `\nconst { detailNode: compiledDetailNode, ...compiledProjections } = compiled;\nexport const ${name}DetailNode: ${envelopeSchemaType(`${pascal}DetailNode`, detailNodeArrayKeys)} =\n  // SAFETY: compileFieldEnvelopeSchemas builds the recursive ZodObject matching ${pascal}DetailNode.\n  compiledDetailNode as unknown as ${envelopeSchemaType(`${pascal}DetailNode`, detailNodeArrayKeys)};\n`
       : "";
 
     const mediaTypeImports = [
