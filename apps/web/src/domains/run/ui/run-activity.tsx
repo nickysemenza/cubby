@@ -97,16 +97,17 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
   const retry = () => void changes.refetch();
   useReportSectionLoad(
     place,
-    changes.isError
-      ? { state: "error", error: changes.error, retry }
-      : changes.isPending
-        ? { state: "pending" }
-        : entries.length === 0
-          ? { state: "empty", count: 0 }
-          : { state: "ready", hasMore: changes.hasNextPage },
+    entries.length > 0
+      ? // The list keeps what it loaded and shows a failed refresh itself.
+        { state: "ready", hasMore: changes.hasNextPage }
+      : changes.isError
+        ? { state: "error", error: changes.error, retry }
+        : changes.isPending
+          ? { state: "pending" }
+          : { state: "empty", count: 0 },
   );
-  // The section's frame shows the failure and its Retry.
-  if (changes.isError) return null;
+  // With nothing loaded, the section's frame shows the failure and its Retry.
+  if (changes.isError && entries.length === 0) return null;
   return <AuditLogList runId={record.id} limit={CHANGES_PAGE_SIZE} />;
 };
 

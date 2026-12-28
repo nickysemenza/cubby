@@ -24,6 +24,7 @@ import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -252,6 +253,7 @@ export function AuditLogList({
     fetchNextPage,
     hasNextPage,
     isError,
+    isFetchNextPageError,
     isFetchingNextPage,
     isLoading,
     refetch,
@@ -329,7 +331,7 @@ export function AuditLogList({
     );
   }
 
-  if (isError) {
+  if (isError && entries.length === 0) {
     return (
       <EmptyState
         size="page"
@@ -376,7 +378,17 @@ export function AuditLogList({
     );
   }
 
-  const loadMore = hasNextPage ? (
+  // A page or refresh that fails leaves what already loaded, with its Retry.
+  const loadMore = isError ? (
+    <InlineLoadFailure
+      error={error}
+      onRetry={() =>
+        void (isFetchNextPageError
+          ? fetchNextPage({ cancelRefetch: false })
+          : refetch())
+      }
+    />
+  ) : hasNextPage ? (
     <Row justify="center" className="pt-2">
       <Button
         variant="outline"

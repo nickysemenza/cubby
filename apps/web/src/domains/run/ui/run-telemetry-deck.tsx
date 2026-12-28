@@ -33,7 +33,7 @@ import {
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -524,6 +524,17 @@ function RunImageJobsFold({ runId }: { runId: RunOut["id"] }) {
       pagination: { pageIndex: 0, pageSize: 25 },
     }),
   );
+  if (query.isError && !query.data)
+    return (
+      <Disclosure trace summary="Image jobs" meta="Error">
+        <div className="pt-2">
+          <InlineLoadFailure
+            error={query.error}
+            onRetry={() => void query.refetch()}
+          />
+        </div>
+      </Disclosure>
+    );
   const total = query.data?.meta.totalCount ?? 0;
   if (!query.data || total === 0) return null;
   const items = query.data.items

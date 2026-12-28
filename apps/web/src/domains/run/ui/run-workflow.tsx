@@ -690,14 +690,10 @@ function RunOutcomeAndChanges({
   highlightedEntityIds: ReadonlySet<string>;
   onHoverEntityIds: (ids: ReadonlySet<string>) => void;
 }) {
-  const hasFailure = Boolean(run.failureCode || run.dispatch.error);
-  const hasExplicitOutcome =
-    isRepair ||
-    isStepRun ||
-    isMemberSession ||
-    isOwnedAiWork ||
-    run.targets.length > 0 ||
-    run.affectedPurchases.length > 0;
+  // These kinds of run draw their own outcome. Targets and purchases are only
+  // part of what a run changed, so they never replace the full list.
+  const hasOwnOutcome =
+    isRepair || isStepRun || isMemberSession || isOwnedAiWork;
 
   return (
     <Stack gap="md" className="empty:hidden">
@@ -793,13 +789,8 @@ function RunOutcomeAndChanges({
         </Disclosure>
       ) : null}
 
-      {!hasExplicitOutcome ? (
-        <PlainRunResults
-          record={record}
-          run={run}
-          hasFailure={hasFailure}
-          hideCounts={isImportRun}
-        />
+      {!hasOwnOutcome ? (
+        <PlainRunResults record={record} run={run} hideCounts={isImportRun} />
       ) : null}
     </Stack>
   );
@@ -1042,12 +1033,10 @@ function RunWorkflowBody({
 function PlainRunResults({
   record,
   run,
-  hasFailure,
   hideCounts = false,
 }: {
   record: RunOut;
   run: RunDetail;
-  hasFailure: boolean;
   hideCounts?: boolean;
 }) {
   const counts =
@@ -1072,11 +1061,6 @@ function PlainRunResults({
         status={record.status}
         nested
       />
-      {!counts && !hasFailure && run.status === "completed" ? (
-        <p className="text-sm text-muted-foreground">
-          Completed with no recorded changes.
-        </p>
-      ) : null}
     </Stack>
   );
 }
