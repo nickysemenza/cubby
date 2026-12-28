@@ -75,7 +75,7 @@ import {
 import { DiaryTransferDialog } from "./diary-transfer-dialog";
 import { DiaryWeekStrip } from "./diary-week-strip";
 import { FastLogSheet, type FastLogMode } from "./fast-log-sheet";
-import { NutritionSummary } from "./meal-nutrition-summary";
+import { DayNutrition } from "./meal-nutrition-summary";
 import { mealTypeIcon } from "./meal-options";
 import { RepeatDiaryDialog } from "./repeat-diary-dialog";
 import {
@@ -726,7 +726,7 @@ export function TodayNutrition({ initialDate }: { initialDate: string }) {
         </Link>
       }
     >
-      <NutritionSummary input={{ date: today }} compact />
+      <DayNutrition date={today} />
     </Section>
   );
 }

@@ -142,82 +142,53 @@ const { definition, readSchemas } = defineEntityModel(
           "Plan recipes onto your calendar to see costs add up and build a shopping list.",
         actionLabel: "Plan a Meal",
       },
+      sections: [
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            // The known kilocalories; Who ate what holds the full breakdown.
+            { title: "Calories", show: "field:calories" },
+            { title: "Estimated cost", show: "field:cost" },
+            { title: "People", show: "relation:eaters", jump: "nutrition" },
+          ],
+        },
+        {
+          kind: "custom",
+          id: "composition",
+          title: "Dishes",
+          weight: "answer",
+          draws: ["view:composition", "relation:recipes"],
+          reads: ["field:mealKind"],
+          explains: "recipes",
+        },
+        {
+          kind: "custom",
+          id: "nutrition",
+          title: "Who ate what",
+          draws: [
+            "view:nutrition",
+            "relation:eaters",
+            "relation:food-products",
+            "relation:food-ingredients",
+          ],
+          explains: "totals",
+        },
+        {
+          kind: "facts",
+          id: "about",
+          title: "Meal",
+          fields: ["mealType", "mealKind"],
+        },
+      ],
+      sameOutput: [["relation:recipes", "report:meal.composition"]],
       detail: {
         quickFields: ["mealType"],
-        summary: [
-          {
-            kind: "records",
-            id: "recipes",
-            title: "Recipes",
-            viewKey: "relation:recipes",
-          },
-          {
-            kind: "records",
-            id: "direct-products",
-            title: "Products",
-            viewKey: "relation:food-products",
-          },
-          {
-            kind: "records",
-            id: "people",
-            title: "People",
-            viewKey: "relation:eaters",
-          },
-          {
-            // The known kilocalories, like a recipe's glance; the Nutrition
-            // section owns the full structured totals.
-            kind: "fields",
-            id: "nutrition",
-            title: "Calories",
-            fields: ["calories"],
-          },
-          {
-            kind: "fields",
-            id: "estimated-cost",
-            title: "Estimated cost",
-            fields: ["cost"],
-          },
-          {
-            kind: "fields",
-            id: "date",
-            title: "Date",
-            fields: ["date"],
-          },
-        ],
-
         activityRelations: [{ relation: "images", dateField: "capturedAt" }],
-        omitRelations: {
-          eaters: "The composition slot renders each eater's portions.",
-          "food-ingredients":
-            "The composition slot renders food entries with their amounts.",
-          "food-products":
-            "The composition slot renders food entries with their amounts.",
-          recipes:
-            "The composition slot renders served recipes with their portions.",
-        },
         hero: {
           when: { field: "date", label: "Eaten", futureLabel: "Planned" },
         },
-        sections: [
-          {
-            kind: "slot",
-            id: "composition",
-            group: "standalone",
-            explanationField: "recipes",
-          },
-          {
-            kind: "slot",
-            id: "nutrition",
-            title: "Portions & nutrition",
-            explanationField: "totals",
-          },
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Meal details",
-            fields: ["date", "mealType", "mealKind", "createdAt", "updatedAt"],
-          },
-        ],
       },
       list: {
         rail: [{ field: "costTotal" }],
@@ -901,7 +872,7 @@ Rules:
           {
             id: "meal_food_nutrition_conflict",
             satisfiedLabel: "Food amounts and nutrients agree",
-            placement: { section: "composition" },
+            placement: { section: "nutrition" },
             facet: "integrity",
             kind: "defect",
             scoring: "unscored",
@@ -912,7 +883,7 @@ Rules:
           {
             id: "meal_food_calories_missing",
             satisfiedLabel: "Manual foods include calories",
-            placement: { section: "composition" },
+            placement: { section: "nutrition" },
             facet: "content",
             tier: "polish",
             label: "Missing calories",

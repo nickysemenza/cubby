@@ -505,17 +505,6 @@ export function MealMacroInline({
 
 const FIGURE_MEASURES = ["kcal", "protein", "carbs", "fat", "cost"] as const;
 
-const FIGURE_SIZES = {
-  compact: {
-    grid: "grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))]",
-    value: "text-sm",
-  },
-  prominent: {
-    grid: "grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]",
-    value: "text-lg/6 font-semibold text-foreground-strong",
-  },
-} as const;
-
 /**
  * One group of totals as figures that each open what they are made of. The
  * tiles wrap to their own width, so a narrow column never overlaps, and the
@@ -527,7 +516,6 @@ export function MeasureFigures({
   foods,
   rough = false,
   measures = FIGURE_MEASURES,
-  size = "compact",
 }: {
   /** Names whose figures these are for assistive technology. */
   label: string;
@@ -536,7 +524,6 @@ export function MeasureFigures({
   foods: readonly MealNutritionFood[];
   rough?: boolean;
   measures?: readonly MealMeasure[];
-  size?: keyof typeof FIGURE_SIZES;
 }) {
   const panelId = useId();
   const [open, setOpen] = useState<MealMeasure | null>(null);
@@ -546,14 +533,11 @@ export function MeasureFigures({
   const selected = foods.length > 0 ? open : null;
   return (
     <div className="min-w-0">
-      <dl className={cn("m-0 grid gap-x-4 gap-y-1", FIGURE_SIZES[size].grid)}>
+      <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-x-4 gap-y-1">
         {rows.map(({ measure, estimate }) => {
           const text = mealMeasureText(estimate, measure);
           const name = MEAL_MEASURES[measure].label;
-          const className = cn(
-            "break-words tabular-nums",
-            FIGURE_SIZES[size].value,
-          );
+          const className = "text-sm break-words tabular-nums";
           return (
             <div key={measure} className="min-w-0">
               <dt className="text-2xs text-muted-foreground">{name}</dt>
