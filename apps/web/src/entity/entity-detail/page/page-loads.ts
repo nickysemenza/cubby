@@ -422,7 +422,9 @@ export function usePageLoads<E extends GenericDetailEntity>({
         return (
           query &&
           resolveQueryLoad(query, (months) => ({
-            state: months.length > 0 ? "ready" : "empty",
+            state: months.some((month) => month.cents !== 0)
+              ? "ready"
+              : "empty",
           }))
         );
       }
