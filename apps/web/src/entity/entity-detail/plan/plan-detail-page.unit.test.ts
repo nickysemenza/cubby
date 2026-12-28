@@ -269,6 +269,24 @@ describe("planDetailPage", () => {
     }
   });
 
+  it("sends Add for an empty tab-only section from an inspector to the page that draws it", () => {
+    const tabbed = syntheticPage([{ ...productTable, tab: "always" }]);
+    const loads = { "relation:products": { state: "empty" } } as const;
+    const can = ["create:product"];
+    const inspector = plan(tabbed, loads, { surface: "inspector", can });
+    expect(inspector.more).toEqual([
+      { kind: "section", id: "products", title: "Products" },
+    ]);
+    expect(plan(tabbed, loads, { can }).more).toContainEqual({
+      kind: "add",
+      id: "products",
+      title: "Products",
+      actions: can,
+    });
+    // A member who cannot add is not sent to look at nothing.
+    expect(plan(tabbed, loads, { surface: "inspector" }).more).toEqual([]);
+  });
+
   it("keeps the full view of a list whose next read failed", () => {
     const failed = plan(page, {
       "relation:products": { state: "error", hasMore: true },

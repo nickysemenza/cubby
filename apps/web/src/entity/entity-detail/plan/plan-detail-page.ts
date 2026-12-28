@@ -98,7 +98,7 @@ export interface PlannedSection {
 }
 
 export type MoreItem =
-  /** A tab past the limit, or a tab-only section named in an inspector. */
+  /** A tab past the limit, or a tab-only section named in an inspector, empty or not. */
   | { kind: "section"; id: string; title: string }
   /** An empty section with an action; choosing it reveals the section. */
   | { kind: "add"; id: string; title: string; actions: readonly string[] }
@@ -246,14 +246,17 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       (body.kind === "custom" && body.workflow) ||
       input.reveal === id ||
       (empty.keep !== null && can(empty.keep));
+    // An inspector never draws a tab-only section, so its Add has nowhere to open here.
+    const elsewhere = section.tab && surface === "inspector";
     if (!stays) {
       place("hidden");
       hidden.push(plan);
-      if (plan.emptyActions.length > 0)
-        more.push({ kind: "add", id, title, actions: plan.emptyActions });
+      if (plan.emptyActions.length === 0) continue;
+      if (elsewhere) more.push({ kind: "section", id, title });
+      else more.push({ kind: "add", id, title, actions: plan.emptyActions });
       continue;
     }
-    if (section.tab && surface === "inspector") {
+    if (elsewhere) {
       place("record");
       more.push({ kind: "section", id, title });
       continue;
