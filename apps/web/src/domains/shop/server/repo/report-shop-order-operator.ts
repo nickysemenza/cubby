@@ -42,6 +42,7 @@ const SHOP_UNDELIVERED = new Set([
   "in_transit",
   "out_for_delivery",
   "label_created",
+  "pending",
   "confirmed",
 ]);
 
@@ -359,7 +360,7 @@ export async function shopOrderOperatorReport(
       ? [
           {
             kind: "note" as const,
-            text: `Shop's snapshot says ${order.deliveryStatus}; Cubby's linked Shipments say ${derived?.replaceAll("_", " ")}. Cubby's projection wins on the Purchase; the raw Shop value stays as reported.`,
+            text: `Shop's snapshot says ${order.deliveryStatus}; Cubby's linked Shipments say ${derived?.replaceAll("_", " ")}. Cubby's projection wins on the Purchase; Shop's reported status stays separate.`,
             tone: "muted" as const,
           },
         ]

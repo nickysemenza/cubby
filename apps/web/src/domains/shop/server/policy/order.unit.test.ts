@@ -1,4 +1,9 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  normalizeShopDeliveryStatus,
+  shopDeliveryStatusLabel,
+  shopDeliveryStatusTone,
+} from "@cubby/schemas/shop-fields";
 import { expect, it } from "vite-plus/test";
 
 import { shopLineExpenses, shopFulfillmentLinks } from "../../variant";
@@ -284,7 +289,7 @@ it("reads a standalone shipment's status as its delivery status", async () => {
     status: "CONFIRMED",
     delivery_status: null,
   });
-  expect(row).toMatchObject({ status: "confirmed", deliveryStatus: null });
+  expect(row).toMatchObject({ status: "pending", deliveryStatus: null });
 });
 
 it.each([
@@ -526,4 +531,31 @@ it("strips NUL bytes from scrubbed Shop text, records, and raw record identity",
     recordId: "(missing id)",
     sellerName: null,
   });
+});
+
+it("normalizes Shop delivery status aliases to canonical options and preserves distinct order/pickup states", () => {
+  for (const [raw, canonical, label, tone] of [
+    ["CONFIRMED", "pending", "Pending", "secondary"],
+    ["partially_fulfilled", "partially_fulfilled", "Partially shipped", "info"],
+    ["fulfilled", "fulfilled", "Shipped", "info"],
+    ["picked_up", "picked_up", "Picked up", "info"],
+    ["label-printed", "label_created", "Label created", "secondary"],
+    ["carrier_picked_up", "in_transit", "In transit", "info"],
+    [
+      "partially_delivered",
+      "delivered_partially",
+      "Partially delivered",
+      "info",
+    ],
+    ["delivery_attempt", "attempted_delivery", "Delivery attempted", "warning"],
+    ["on_hold", "delayed", "Delayed", "warning"],
+    ["not_delivered", "exception", "Exception", "destructive"],
+    ["canceled", "cancelled", "Cancelled", "destructive"],
+    ["custom-status", "custom_status", "Custom status", "secondary"],
+  ] as const) {
+    expect(normalizeShopDeliveryStatus(raw)).toBe(canonical);
+    expect(shopDeliveryStatusLabel(raw)).toBe(label);
+    expect(shopDeliveryStatusTone(raw)).toBe(tone);
+  }
+  expect(normalizeShopDeliveryStatus("   ")).toBeNull();
 });

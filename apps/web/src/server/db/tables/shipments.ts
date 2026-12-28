@@ -24,7 +24,6 @@ import {
   type PgTableExtraConfigValue,
   boolean,
   check,
-  date,
   foreignKey,
   index,
   integer,
@@ -507,18 +506,13 @@ export const shipmentTrackingRegistration = pgTable(
  * Trigger-maintained reverse index from normalized tracking key to live Shipment.
  * Lets `shipment_identity_candidates()` narrow candidate Shipment IDs by btree
  * index before evaluating canonical `shipment_tracking_refs()` and
- * `shipment_identity_window()`. `carrierKey`, `firstDay`, and `lastDay` are
- * deprecated nullable columns retained for zero-downtime compatibility and are
- * never read.
+ * `shipment_identity_window()`.
  */
 export const shipmentTrackingKey = pgTable(
   "ShipmentTrackingKey",
   {
     shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
     trackingKey: text("trackingKey").notNull(),
-    carrierKey: text("carrierKey"),
-    firstDay: date("firstDay", { mode: "string" }),
-    lastDay: date("lastDay", { mode: "string" }),
   },
   (table): PgTableExtraConfigValue[] => [
     primaryKey({ columns: [table.shipmentId, table.trackingKey] }),

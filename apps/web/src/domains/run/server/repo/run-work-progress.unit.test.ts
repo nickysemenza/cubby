@@ -24,7 +24,7 @@ const sample: RunWorkSample = {
 };
 const now = new Date("2026-04-01T09:00:00.000Z");
 describe("active-work ETA", () => {
-  it.each(["quiet_hours", "rate_limited", "funding", "gate_contention"])(
+  it.each(["quiet_hours", "rate_limit", "funding", "provider_capacity"])(
     "keeps the active estimate across a stale %s hold",
     (cause) => {
       const until = cause === "funding" ? null : "2026-04-01T14:00:00.000Z";

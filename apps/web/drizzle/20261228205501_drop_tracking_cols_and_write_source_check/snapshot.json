@@ -1,0 +1,108 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "555901fd-76a4-4ab2-b395-9249ad91feeb",
+  "prevIds": [
+    "daf27153-2a17-49ec-8ccc-80ee8f09a025"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentTrackingKey",
+        "carrierKey"
+      ],
+      "writes": [
+        "s|col|public.ShipmentTrackingKey.carrierKey",
+        "n|col|public.ShipmentTrackingKey.carrierKey",
+        "e|col|public.ShipmentTrackingKey.carrierKey"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentTrackingKey",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentTrackingKey",
+        "firstDay"
+      ],
+      "writes": [
+        "s|col|public.ShipmentTrackingKey.firstDay",
+        "n|col|public.ShipmentTrackingKey.firstDay",
+        "e|col|public.ShipmentTrackingKey.firstDay"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentTrackingKey",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ShipmentTrackingKey",
+        "lastDay"
+      ],
+      "writes": [
+        "s|col|public.ShipmentTrackingKey.lastDay",
+        "n|col|public.ShipmentTrackingKey.lastDay",
+        "e|col|public.ShipmentTrackingKey.lastDay"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentTrackingKey",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "AuditLog"
+      ],
+      "writes": [
+        "s|ck|public.AuditLog.AuditLog_writeSource_check",
+        "n|ck|public.AuditLog.AuditLog_writeSource_check",
+        "e|ck|public.AuditLog.AuditLog_writeSource_check",
+        "n|con|public.AuditLog.AuditLog_writeSource_check"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public",
+        "n|col|public.AuditLog.writeSource"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "AuditLog_writeSource_check",
+        "value": "\"writeSource\" IS NULL OR \"writeSource\" IN ('capture', 'pi_repair', 'repair_undo', 'bank_booking')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentTrackingKey\",\"carrierKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentTrackingKey\",\"firstDay\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentTrackingKey\",\"lastDay\"]"
+    }
+  ]
+}

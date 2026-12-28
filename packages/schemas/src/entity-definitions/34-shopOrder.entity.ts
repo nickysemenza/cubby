@@ -357,7 +357,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       // Cubby's cross-source projection from linked Shipments; `deliveryStatus`
-      // above stays Shop's raw upstream snapshot.
+      // above stays Shop's normalized upstream status (raw JSON stays in `rawPayload`).
       readField(
         "effectiveDeliveryStatus",
         "text",

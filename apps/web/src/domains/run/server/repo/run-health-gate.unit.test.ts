@@ -22,7 +22,7 @@ describe("buildRunHealth externalGate enrichment", () => {
             claimToken: null,
             claimDeadline: null,
             availableAt: null,
-            waitCause: "rate_limited",
+            waitCause: "rate_limit",
             attempts: 1,
             maxAttempts: 5,
             durationHistory: [],
@@ -30,7 +30,7 @@ describe("buildRunHealth externalGate enrichment", () => {
           },
         ],
         waitingOn: {
-          cause: "rate_limited",
+          cause: "rate_limit",
           until: null,
           detail: "run.execute",
         },
@@ -65,7 +65,7 @@ describe("buildRunHealth externalGate enrichment", () => {
 
     expect(health.verdict).toBe("waiting");
     expect(health.waitingOn).toEqual({
-      cause: "rate_limited",
+      cause: "rate_limit",
       until: blockedUntil,
       detail: "Shop account rate-limited search_orders (HTTP 429).",
     });
