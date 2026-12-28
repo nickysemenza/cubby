@@ -1052,4 +1052,63 @@ struct RecordPageTests {
         let placeOutings = try #require(placePlan.main.first { $0.id == "place-outings" })
         #expect(placeOutings.emptyActions.contains("create:outing"))
     }
+
+    @Test("Group 2 home and garden pages plan empty-keep relations, array seeds, and inventory actions")
+    func groupTwoHomeAndGardenPlanning() throws {
+        let client = CubbyClient(
+            baseURL: try #require(URL(string: "https://example.invalid")),
+            credentials: CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore()))
+
+        // Empty Location keeps inventory and children when server grants create verdicts, hides
+        // them when absent.
+        let locDescriptor = EntityCatalog[.location]
+        let emptyLoc = try #require(
+            locDescriptor.row(from: [
+                "id": "LOC-1001",
+                "name": "Synthetic Shelf",
+                "actions": [
+                    ["id": "create:inventory", "enabled": true],
+                    ["id": "create:location", "enabled": true],
+                ],
+            ]))
+        let locStore = RecordPageLoadStore(descriptor: locDescriptor, recordID: emptyLoc.id)
+        locStore.setCustomLoad("relation:inventory", .empty)
+        locStore.setCustomLoad("relation:children", .empty)
+        let locPlan = DetailPagePlanner.plan(
+            page: locDescriptor.presentation.page,
+            actions: locDescriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: {
+                locStore.loadOf(
+                    $0, row: emptyLoc, relationSections: [], connectedRecords: nil,
+                    quality: nil, reportBatch: nil)
+            },
+            can: { RecordPageAdd.allows($0, row: emptyLoc, canEdit: true) })
+        let locMainIDs = locPlan.main.map(\.id)
+        #expect(locMainIDs.contains("inventory"))
+        #expect(locMainIDs.contains("children"))
+
+        // Planting garden-history seeds plantingIds as an array.
+        let plantingDescriptor = EntityCatalog[.planting]
+        let plantingRelations = RelationSectionModel.pageSections(
+            of: plantingDescriptor, recordID: "PLT-2001", client: client)
+        let gardenHistory = try #require(
+            plantingDescriptor.presentation.page.sections.first { $0.id == "garden-history" })
+        let draft = RecordPageAdd.resolve(
+            actions: ["create:gardenEntry"],
+            section: gardenHistory,
+            recordID: "PLT-2001",
+            relationSections: plantingRelations)
+        if case .create(let create) = draft {
+            #expect(create.target == .gardenEntry)
+            #expect(create.prefill["plantingIds"] == .array([.string("PLT-2001")]))
+        } else {
+            Issue.record("Expected prefilled gardenEntry draft from planting.garden-history")
+        }
+
+        // Inventory retains Move and Adjust hero actions alongside declared photos section.
+        let invDescriptor = EntityCatalog[.inventory]
+        #expect(invDescriptor.presentation.heroActions.contains(.moveTo))
+        #expect(invDescriptor.presentation.heroActions.contains(.adjustAmount))
+        #expect(invDescriptor.presentation.page.sections.contains { $0.id == "photos" })
+    }
 }

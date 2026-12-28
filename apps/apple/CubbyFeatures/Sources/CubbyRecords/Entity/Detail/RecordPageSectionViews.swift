@@ -890,24 +890,34 @@ struct RecordPageSectionView: View {
                     if index > 0 {
                         SheetCardDivider(inset: 0)
                     }
-                    let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
-                    HStack(spacing: 0) {
-                        RelationRowCommand(entity: model.target.key, row: item) {
-                            Task { await list.refresh() }
-                        }
-                        NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
-                            EntityRowView(
-                                key: model.target.key,
-                                row: item,
-                                columns: model.spec.columns,
-                                contextFields: contextFields,
-                                showsFallbackImage: !hasCommand
-                            )
-                        }
-                        .buttonStyle(.plain)
+                    if descriptor.key == .planting && model.target.key == .gardenEntry {
+                        EntityJournalEntryRow(
+                            descriptor: model.target,
+                            row: item,
+                            columns: model.spec.columns,
+                            contextFields: contextFields
+                        )
                         .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                    } else {
+                        let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
+                        HStack(spacing: 0) {
+                            RelationRowCommand(entity: model.target.key, row: item) {
+                                Task { await list.refresh() }
+                            }
+                            NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
+                                EntityRowView(
+                                    key: model.target.key,
+                                    row: item,
+                                    columns: model.spec.columns,
+                                    contextFields: contextFields,
+                                    showsFallbackImage: !hasCommand
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                        }
+                        .padding(.vertical, CubbyTokens.Space.xs)
                     }
-                    .padding(.vertical, CubbyTokens.Space.xs)
                 }
             }
         }

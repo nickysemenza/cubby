@@ -1470,6 +1470,7 @@ struct EntityJournalEntryRow: View {
                     contextFields: contextFields,
                     showsLeadingImage: photos.isEmpty)
             }
+            .buttonStyle(.plain)
             .navigationLinkIndicatorVisibility(.hidden)
 
             if let note = row.raw["notes"]?.stringValue, !note.isEmpty {
