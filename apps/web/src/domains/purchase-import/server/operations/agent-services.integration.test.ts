@@ -9584,11 +9584,10 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       .update(browserAgentCommand)
       .set({ observation })
       .where(eq(browserAgentCommand.id, seed.id));
-    const read = (kind: "read" | "reread" = "read", sectionHint?: string) =>
+    const read = (kind: "read" | "reread" = "read") =>
       enqueueBrowserCommand(ctx.db, runId, {
         kind,
         url,
-        sectionHint,
         generation: seed.generation,
         commandId: crypto.randomUUID(),
         piTaskId: crypto.randomUUID(),
@@ -9666,9 +9665,7 @@ ending with 4242`.replaceAll("\n", "\r\n"),
         .where(eq(browserAgentCommand.id, retry.commandId));
     }
     await complete({});
-    expect(await read("read", "Specifications")).toMatchObject({
-      status: "queued",
-    });
+    expect(await read("reread")).toMatchObject({ status: "queued" });
     // A newer pending command blocks reuse of the earlier full-page read.
     const pending = await read();
     expect(pending).toMatchObject({ status: "queued" });

@@ -1,24 +1,49 @@
 import { normalizeBrowserDomain } from "./browser-domains";
 
-/**
- * The only query parameters a stored or reopened page may carry: read-only
- * identifiers of an order, listing or variant. Any other parameter (a token,
- * signature, email, tracking tag, redirect target, or an action such as
- * `action=cancel`) refuses the URL.
- */
-const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+/** Parts of a long order list. Read-only only on the list's own address. */
+const LIST_PARAMS = [
+  "year",
+  "month",
+  "period",
+  "range",
+  "timefilter",
+  "status",
+  "filter",
+  "tab",
+  "view",
+  "offset",
+  "startindex",
+] as const;
+/** Which part of a page an address shows. Pi's reader follows these too. */
+export const PAGE_VIEW_PARAMS = [
+  ...LIST_PARAMS,
   "page",
   "id",
   "orderid",
-  "purchaseorderid",
   "order_id",
   "ordernumber",
   "order_number",
   "sku",
   "v",
   "variant",
+  "color",
+  "colour",
+  "size",
+  "style",
+] as const;
+/**
+ * The only query parameters a stored or reopened page may carry: read-only
+ * identifiers of an order, listing or variant, or a part of a list. Any other
+ * parameter (a token, signature, email, tracking tag, redirect target, or an
+ * action such as `action=cancel`) refuses the URL.
+ */
+const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+  ...PAGE_VIEW_PARAMS,
+  "purchaseorderid",
   "region_country",
 ]);
+const ORDER_LIST_PATH =
+  /^(?!.*(?:order|purchase|histor|transaction|receipt|invoice).*\d).*(?:orders|purchases|history|transactions|receipts|invoices)\/*$/iu;
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
 // Share forbidden operations between decoded path segments and query values.
 // Match route boundaries so that e.g. payment history remains readable.
@@ -129,7 +154,12 @@ export function verifiedPageUrl(value: string): string | null {
       const key = rawName.toLowerCase();
       if (
         seen.has(key) ||
-        (key === "page" && !/^[1-9][0-9]{0,5}$/u.test(rawParam))
+        (key === "page" && !/^[1-9][0-9]{0,5}$/u.test(rawParam)) ||
+        // An address that names an ID is one order's, not the list.
+        (LIST_PARAMS.some((name) => name === key) &&
+          (!/^[\w-]{1,24}$/u.test(rawParam) ||
+            !paths.every((path) => ORDER_LIST_PATH.test(path)) ||
+            /(?:^|&)(?:order_?)?(?:id|number)=/iu.test(rawQuery)))
       )
         return null;
       seen.add(key);

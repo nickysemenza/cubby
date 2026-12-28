@@ -327,7 +327,6 @@ export const enqueueBrowserCommandInput = z.object({
   kind: browserCommandKind,
   preferStart: z.literal(true).optional(),
   url: z.string().url().max(2_048),
-  sectionHint: z.string().max(200).optional(),
 });
 
 export const enqueueBrowserCommandResult = z.discriminatedUnion("status", [

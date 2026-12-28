@@ -90,13 +90,6 @@ const browserCommandLinkKind = z.enum(["receipt", "order", "product", "other"]);
 const browserCommandLink = z.object({
   ref: z.string().min(1).max(32),
   label: z.string().max(240),
-  /** UTF-16 position of the printed label in observation.text. Presentation only. */
-  textOffset: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(BROWSER_COMMAND_MAX_TEXT_CHARS)
-    .optional(),
   href: z.string().url().max(2_048),
   kind: browserCommandLinkKind,
 });
@@ -175,8 +168,10 @@ export const browserCommandObservation = z.object({
         ref: z.string().min(1).max(32),
       }),
     )
-    .max(200)
+    .max(600)
     .optional(),
+  /** What Capture opened or pressed on the page before it read it. */
+  opened: z.array(z.string().max(80)).max(40).optional(),
   /** Paired `{ orderId, linkRef }` entries extracted on order-history pages. */
   visibleOrders: z.array(browserCommandVisibleOrder).max(60).optional(),
   /** Present when an SPA shell did not finish hydrating within the readiness budget. */
@@ -304,7 +299,6 @@ export const memberBrowserCommand = z.discriminatedUnion("kind", [
     ...browserRequest,
     kind: z.literal("reread"),
     pageRef: browserPageRef,
-    sectionHint: z.string().trim().min(1).max(200).optional(),
   }),
 ]);
 export const memberBrowserReceipt = z.object({
@@ -337,7 +331,8 @@ const browserAgentCommandClaim = z.object({
   /** The Run's approved site here. One order may link to listings on any host
    * of it. Unlike `storeDomain` it never lets the page itself move. */
   listingDomain: z.string().min(1).max(255).optional(),
-  sectionHint: z.string().max(200).nullable(),
+  /** Always null. A Capture from before 2027 refuses a command without it. */
+  sectionHint: z.null(),
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */
   skipImages: z.literal(true).optional(),

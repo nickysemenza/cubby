@@ -205,13 +205,11 @@ it.runIf(subscription && preload).each([
       label: "View details",
       ref: "l" + (index + 1),
       kind: "other",
-      ...(located && {
-        textOffset:
-          (index === 0) !== reverse
-            ? text.indexOf("View details")
-            : text.lastIndexOf("View details"),
-      }),
     }));
+    const positions = [
+      { ref: reverse ? "l2" : "l1", offset: text.indexOf("View details") },
+      { ref: reverse ? "l1" : "l2", offset: text.lastIndexOf("View details") },
+    ];
     const snapshot = purchaseRepairContextMcpResult.parse({
       targetKind: "vendor_account",
       mode: "investigate",
@@ -243,6 +241,7 @@ it.runIf(subscription && preload).each([
           identifiers: {},
           links,
           images: [],
+          ...(located && { positions }),
           challenge: { detected: false },
           truncated: false,
           observedAt: "2026-01-02T00:00:00Z",

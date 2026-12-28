@@ -157,7 +157,6 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
 export async function readBundle(
   tabId: number,
   mode: BundleReadMode = "evidence",
-  sectionHint?: string | null,
   documentId?: string,
   requestedPage?: string,
   listingDomain?: string,
@@ -171,15 +170,7 @@ export async function readBundle(
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
-    args: [
-      bundleLimits(
-        mode,
-        jsonLdSchema,
-        requestedPage,
-        sectionHint,
-        listingDomain,
-      ),
-    ],
+    args: [bundleLimits(mode, jsonLdSchema, requestedPage, listingDomain)],
   });
   if (documentId && injected?.documentId !== documentId) return null;
   const bundle = injected?.result ?? null;

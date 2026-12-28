@@ -31,6 +31,7 @@ import { describeMcpActions } from "~/server/mcp/tools/progressive-disclosure";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { compiledMcpTools } from "~/server/mcp/tools/tool-registration";
 
+import { summarizeObservationForModel } from "./browser-preview";
 import { BrowserCommandSignal, browserRepairExtension } from "./browser-tools";
 import {
   loadPurchaseRepairMcpContext,
@@ -1788,25 +1789,55 @@ it("replays a cached browser read from its authorized receipt without a second v
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });
 
-async function readHistoryPreview(
-  observation: { url: string } & Record<string, unknown>,
-  viewOrderUrl?: string,
-  compact: boolean | "auto" = true,
-) {
-  const { url } = observation;
-  const readCommandId = crypto.randomUUID();
-  const followCommandId = crypto.randomUUID();
+it("follows an order by the reference printed in its history", async () => {
+  const url = "https://shop.example/orders";
+  const orderUrl = url + "/syn-1001";
+  const text = "Order SYN-1001 View order\nOrder SYN-1002 Details";
+  const observation = {
+    url,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    title: "Order history",
+    kind: "order_list" as const,
+    headings: [],
+    text,
+    images: [],
+    links: [
+      {
+        ref: "l1",
+        kind: "other" as const,
+        label: "View order",
+        href: orderUrl,
+      },
+      {
+        ref: "l2",
+        kind: "order" as const,
+        label: "Details",
+        href: url + "/syn-1002",
+      },
+    ],
+    positions: [
+      { ref: "l1", offset: text.indexOf("View order") },
+      { ref: "l2", offset: text.indexOf("Details") },
+    ],
+    visibleOrders: [{ orderId: "SYN-1001", linkRef: "l1" }],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    truncated: false,
+    observedAt: new Date().toISOString(),
+  };
   const enqueueBrowserCommand = vi
     .fn()
     .mockResolvedValueOnce({
       status: "already_completed",
-      commandId: readCommandId,
+      commandId: crypto.randomUUID(),
       observation,
     })
     .mockResolvedValueOnce({
       status: "queued",
-      commandId: followCommandId,
-      url: viewOrderUrl,
+      commandId: crypto.randomUUID(),
+      url: orderUrl,
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
     });
   const tools = browserRepairExtension({
@@ -1835,482 +1866,36 @@ async function readHistoryPreview(
       now: () => Date.now(),
     });
   };
-
   const readResult = await browserRead.execute(
-    {
-      url,
-      ...(compact !== "auto" && { compact }),
-      reason: "Inspect order history",
-    },
+    { url, reason: "Inspect order history" },
     makeApi("read-orders"),
     BACKGROUND_CONTEXT,
   );
-  if (!("output" in readResult)) throw Error("Expected completed browser_read");
-  const block = readResult.output?.[0];
+  const block = "output" in readResult ? readResult.output?.[0] : undefined;
   if (block?.type !== "text") throw Error("Expected text preview");
-  if (
-    compact === true &&
-    new TextEncoder().encode(block.text).byteLength > 8000
-  )
-    throw Error("Compact history exceeded its byte budget");
-  const preview = JSON.parse(block.text) as {
-    visibleOrders?: Array<{ orderId: string; linkRef: string }>;
-    omittedLinks?: number;
-    pageRef: string;
-    truncated: boolean;
-    images: Array<{ ref: string; stagedMediaKey?: string | null }>;
-    links: Array<{ ref: string; label: string; precedingText?: string }>;
-    positions?: Array<{ ref: string; offset: number }>;
-    flow?: Array<string | string[]>;
-  };
-  return { preview, browserFollow, enqueueBrowserCommand, makeApi };
-}
-
-function historyFixture(extra: number) {
-  const url = "https://shop.example/orders";
-  const viewOrderUrl = "https://shop.example/orders/syn-1001";
-  const firstDetailsUrl = "https://shop.example/orders/syn-1002";
-  const secondDetailsUrl = "https://shop.example/orders/syn-1003";
-  const prefix = "Order SYN-1001 ";
-  const viewOrderOffset = prefix.length;
-  const beforeFirstDetails = `${prefix}View order\n---\nOrder SYN-1002 `;
-  const firstDetailsOffset = beforeFirstDetails.length;
-  const beforeSecondDetails = `${beforeFirstDetails}Details\n---\nOrder SYN-1003 `;
-  const secondDetailsOffset = beforeSecondDetails.length;
-  const text = `${beforeSecondDetails}Details\n${"Synthetic order row filler. ".repeat(320)}`;
-  const alt = extra
-    ? "Synthetic kettle ".repeat(17).trim()
-    : "Synthetic kettle";
-  const galleryLinks = Array.from({ length: extra ? 37 : 0 }, (_, i) => ({
-    ref: "l" + (i + 4),
-    kind: "product" as const,
-    label: "x".repeat(121),
-    href: url + "/" + i,
-  }));
-  const observation = {
-    url,
-    finalUrl: url,
-    origin: new URL(url).origin,
-    title: "Order history",
-    kind: "order_list" as const,
-    headings: ["Recent orders"],
-    text,
-    images: [
-      {
-        ref: "i1",
-        src: "https://shop.example/images/syn-kettle.jpg",
-        alt,
-        width: 600,
-        height: 600,
-        stagedMediaKey: "IMG-AAAA",
-      },
-      {
-        ref: "i2",
-        src: "https://shop.example/images/syn-cup.jpg",
-        alt: "Synthetic cup",
-        width: 320,
-        height: 240,
-      },
-      ...Array.from({ length: extra }, (_, i) => ({
-        ref: "i" + (i + 3),
-        src: "https://shop.example/gallery/" + i,
-        alt: "x".repeat(300),
-        width: 320,
-        height: 240,
-      })),
-    ],
-    links: [
-      {
-        ref: "l1",
-        kind: "other" as const,
-        label: "View order",
-        textOffset: viewOrderOffset,
-        href: viewOrderUrl,
-      },
-      {
-        ref: "l2",
-        kind: "order" as const,
-        label: "Details",
-        textOffset: firstDetailsOffset,
-        href: firstDetailsUrl,
-      },
-      {
-        ref: "l3",
-        kind: "order" as const,
-        label: "Details",
-        textOffset: secondDetailsOffset,
-        href: secondDetailsUrl,
-      },
-      ...galleryLinks,
-    ],
-    visibleOrders: [
-      { orderId: "SYN-1001", linkRef: "l1" },
-      { orderId: "SYN-1003", linkRef: "l3" },
-    ],
-    tables: [],
-    identifiers: {},
-    challenge: { detected: false },
-    truncated: true,
-    observedAt: new Date().toISOString(),
-  };
-  return { observation, viewOrderUrl, alt, galleryLinks };
-}
-
-it("keeps table rows and photo references when only the link URLs overflow", async () => {
-  const { observation } = historyFixture(0);
-  const tables = [
-    {
-      rows: [["SYN-1001", "Kettle"]],
-      rowAssets: [{ row: 0, linkRefs: ["l1"], imageRef: "i1" }],
-    },
-  ];
-  const { preview } = await readHistoryPreview({
-    ...observation,
-    tables,
-    links: [
-      ...observation.links,
-      { ref: "l4", label: "Catalog", href: observation.url, kind: "other" },
-    ].map((link) => ({
-      ...link,
-      href: link.href + "/" + "a".repeat(1950),
-    })),
-  });
-  expect(preview).toMatchObject({ tables });
-  expect(preview.links[0]).toMatchObject({ ref: "l1" });
-  expect(preview.links[0]).not.toHaveProperty("href");
-  expect(preview.images[0]?.ref).toBe("i1");
-});
-
-it.each([0, 38])("keeps links and staged labels (+%i)", async (extra) => {
-  const { observation, viewOrderUrl, alt, galleryLinks } =
-    historyFixture(extra);
-  expect(
-    new TextEncoder().encode(JSON.stringify(observation)).byteLength,
-  ).toBeGreaterThan(8000);
-
-  const { preview, browserFollow, enqueueBrowserCommand, makeApi } =
-    await readHistoryPreview(observation, viewOrderUrl);
-  expect(preview.images).toHaveLength(extra ? 1 : 2);
-  expect(preview.images[0]).toHaveProperty("alt", alt);
-  expect(preview.links.slice(3).map((l) => l.ref)).toEqual(
-    galleryLinks.map((l) => l.ref),
-  );
-  expect(preview.visibleOrders).toEqual([
-    { orderId: "SYN-1001", linkRef: "l1" },
-    { orderId: "SYN-1003", linkRef: "l3" },
-  ]);
-  expect({ ...preview, links: preview.links.slice(0, 3) }).toMatchObject({
+  expect(JSON.parse(block.text)).toMatchObject({
     pageRef: "p1",
-    truncated: true,
-    images: [
-      { ref: "i1", stagedMediaKey: "IMG-AAAA", alt },
-      ...(extra
-        ? []
-        : [{ ref: "i2", alt: "Synthetic cup", width: 320, height: 240 }]),
-    ],
-    links: [
-      expect.objectContaining({ ref: "l1", label: "View order" }),
-      expect.objectContaining({
-        ref: "l2",
-        label: "Details",
-        precedingText: "Order SYN-1002",
-      }),
-      expect.objectContaining({
-        ref: "l3",
-        label: "Details",
-        precedingText: "Order SYN-1003",
-      }),
-    ],
+    text: "Order SYN-1001 [l1] View order\nOrder SYN-1002 [l2] Details",
+    visibleOrders: [{ orderId: "SYN-1001", linkRef: "l1" }],
   });
-  for (const image of preview.images) expect(image).not.toHaveProperty("src");
-  expect(preview.links[0]).not.toHaveProperty("precedingText");
-
-  const viewOrderLink = preview.links.find(
-    (link) => link.label === "View order",
-  );
-  if (!viewOrderLink) throw Error("Expected View order link in preview");
-  const followResult = await browserFollow.execute(
-    {
-      pageRef: preview.pageRef,
-      linkRef: viewOrderLink.ref,
-      reason: "Open order page",
-    },
-    makeApi("follow-order"),
-    BACKGROUND_CONTEXT,
-  );
-  expect(followResult).toMatchObject({ kind: "sleep" });
-  expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      kind: "follow",
-      url: viewOrderUrl,
-      generation: "synthetic-generation",
-    }),
-  );
-});
-
-it("keeps verified order links and unstaged photos ahead of gallery links", async () => {
-  const url = "https://shop.example/orders";
-  const visibleOrders = Array.from({ length: 8 }, (_, i) => ({
-    orderId: "SYN-" + (2001 + i),
-    linkRef: "l" + i,
-  }));
-  const links = visibleOrders.flatMap(({ linkRef, orderId }) => [
-    ...Array.from({ length: 6 }, (_, i) => ({
-      ref: linkRef + "g" + i,
-      label:
-        linkRef === "l4" && i === 0 ? "View invoice" : "Gallery 🧶".repeat(14),
-      kind: "product" as const,
-      href:
-        linkRef === "l4" && i === 0
-          ? url + "/invoice"
-          : url + "/gallery/" + linkRef + i,
-    })),
-    {
-      ref: linkRef,
-      kind: "order" as const,
-      label: "View order",
-      href: url + "/" + orderId,
-    },
-  ]);
-  const images = Array.from({ length: 16 }, (_, i) => ({
-    ref: "i" + i,
-    alt: "Photo i" + i,
-    width: 320,
-    height: 240,
-    src: url + "/i" + i + ".jpg",
-  }));
-  const observation = {
-    url,
-    finalUrl: url,
-    origin: new URL(url).origin,
-    title: "History",
-    kind: "order_list" as const,
-    headings: [],
-    tables: [],
-    identifiers: {},
-    challenge: { detected: false },
-    text: "Synthetic introduction. ".repeat(60),
-    truncated: false,
-    links,
-    images,
-    visibleOrders,
-    observedAt: new Date().toISOString(),
-  };
-  const { preview } = await readHistoryPreview(observation);
-  expect(preview.visibleOrders).toEqual(visibleOrders);
-  expect(preview.images).toEqual(
-    images.map(({ src: _src, ...image }) => image),
-  );
-  expect(preview.omittedLinks).toBeGreaterThan(0);
-  expect(preview.omittedLinks).toBe(links.length - preview.links.length);
-  expect(preview.links.slice(0, visibleOrders.length)).toEqual(
-    visibleOrders.map(({ linkRef }) => ({
-      ref: linkRef,
-      kind: "order",
-      label: "View order",
-    })),
-  );
-  expect(preview.links).toContainEqual(
-    expect.objectContaining({ ref: "l4g0", label: "View invoice" }),
-  );
-  for (const link of preview.links) expect(link).not.toHaveProperty("href");
-});
-
-it.each(["too many links", "clipped order number"])(
-  "falls back to whole links when page order would lose evidence (%s)",
-  async (mode) => {
-    const { observation } = historyFixture(0);
-    const many = mode === "too many links";
-    const visibleOrders = Array.from({ length: many ? 60 : 2 }, (_, i) => ({
-      orderId: "SYN-" + (3000 + i),
-      linkRef: "l" + i,
-    }));
-    const positions: Array<{ offset: number; ref: string }> = [];
-    let text = "";
-    const links = visibleOrders.map(({ orderId, linkRef }, i) => {
-      const filler = "Note filler text. ".repeat(260);
-      text += many
-        ? ""
-        : i
-          ? filler + "\nOrder " + orderId + "\n" + filler + "\n"
-          : "Order " + orderId + " ";
-      const label = many
-        ? orderId + " " + "cloth ".repeat(35).trim()
-        : "View order";
-      const textOffset = text.length;
-      positions.push({ ref: linkRef, offset: textOffset });
-      text += label;
-      if (i === 0 || i === visibleOrders.length - 1)
-        positions.push({ ref: "i1", offset: text.length });
-      text += "\n";
-      return {
-        ref: linkRef,
-        label,
-        textOffset,
-        kind: "order" as const,
-        href: observation.url + "/" + orderId,
-      };
-    });
-    const page = {
-      ...observation,
-      text,
-      images: observation.images.slice(0, 1),
-      links,
-      positions,
-      visibleOrders,
-    };
-    const { preview } = await readHistoryPreview(page);
-    expect(preview.flow).toBeUndefined();
-    expect(preview.positions).toBeUndefined();
-    expect(preview.images).toMatchObject([
-      { ref: "i1", stagedMediaKey: "IMG-AAAA" },
-    ]);
-    expect(preview.visibleOrders).toEqual(
-      visibleOrders.slice(0, preview.links.length),
-    );
-    expect(preview.links.length).toBeGreaterThan(0);
-    expect(preview.links.length < links.length).toBe(many);
-    expect(preview.omittedLinks ?? 0).toBe(links.length - preview.links.length);
-    expect(preview.links[0]?.precedingText).toBe(
-      many ? undefined : "Order SYN-3000",
-    );
-    const { preview: automatic } = await readHistoryPreview(
-      page,
-      undefined,
-      "auto",
-    );
-    expect(automatic.flow).toBeUndefined();
-    expect(automatic.positions).toEqual(positions);
-    expect(automatic.visibleOrders).toEqual(visibleOrders);
-    expect(automatic.omittedLinks).toBeUndefined();
-  },
-);
-
-it("preserves interleaved flow order and staged keys without URLs", async () => {
-  const { observation, viewOrderUrl: order1Url } = historyFixture(0);
-  const [first, second, third] = observation.links.map((link) =>
-    "textOffset" in link ? link.textOffset : 0,
-  );
-  const positions = [
-    { offset: first!, ref: "l1" },
-    { offset: first! + 10, ref: "i2" },
-    { offset: first! + 10, ref: "i1" },
-    { offset: second!, ref: "l2" },
-    { offset: third!, ref: "l3" },
-    { offset: third! + 7, ref: "i1" },
-  ];
-  const { preview, browserFollow, enqueueBrowserCommand, makeApi } =
-    await readHistoryPreview({ ...observation, positions }, order1Url);
-  const read = (compact: false | "auto") =>
-    readHistoryPreview({ ...observation, positions }, order1Url, compact);
-  expect((await read("auto")).preview).toEqual(preview);
-  const full = (await read(false)).preview;
-  expect(full.flow).toBeUndefined();
-  expect(full.positions).toEqual(positions);
-  expect(full.links[0]).toHaveProperty("href", order1Url);
-  expect(
-    (await readHistoryPreview(observation, order1Url, "auto")).preview,
-  ).toEqual({ ...full, positions: undefined });
-  expect(preview.images).toEqual([{ ref: "i1", stagedMediaKey: "IMG-AAAA" }]);
-  expect(preview.flow?.filter(Array.isArray)).toEqual([
-    ["l1", "View order"],
-    ["i2", "Synthetic cup"],
-    ["i1", "Synthetic kettle"],
-    ["l2", "Details"],
-    ["l3", "l2"],
-    ["i1", "i1"],
-  ]);
-  // A history can have rendered positions without any recognized order cards.
-  const unpaired = { ...observation, positions, visibleOrders: undefined };
-  for (const compact of [true, "auto"] as const) {
-    const { preview: large } = await readHistoryPreview(
-      unpaired,
-      order1Url,
-      compact,
-    );
-    expect(large.flow).toEqual(preview.flow);
-    const { preview: short } = await readHistoryPreview(
-      {
-        ...unpaired,
-        truncated: false,
-        text: observation.text.slice(0, third! + 7),
-      },
-      order1Url,
-      compact,
-    );
-    expect(short.flow?.filter(Array.isArray)).toEqual(
-      preview.flow?.filter(Array.isArray),
-    );
-    expect(short.truncated).toBe(false);
-    expect(short.visibleOrders).toBeUndefined();
-    expect(short.links[0]).toHaveProperty("href", order1Url);
-    const { preview: partial } = await readHistoryPreview(
-      {
-        ...unpaired,
-        visibleOrders: observation.visibleOrders.slice(0, 1),
-        text: observation.text.slice(0, third! + 7),
-      },
-      order1Url,
-      compact,
-    );
-    expect(partial.flow).toEqual(short.flow);
-  }
-  expect(JSON.stringify(preview.flow)).not.toContain("https://");
-  expect(
-    await browserFollow.execute(
-      {
-        pageRef: preview.pageRef,
-        linkRef: ["l1", "unknown"],
-        reason: "Inspect both",
-      },
-      makeApi("bad-group"),
+  const follow = (linkRef: string | string[], taskId: string) =>
+    browserFollow.execute(
+      { pageRef: "p1", linkRef, reason: "Open order page" },
+      makeApi(taskId),
       BACKGROUND_CONTEXT,
-    ),
-  ).toMatchObject({ isError: true });
+    );
+  expect(await follow(["l1", "unknown"], "bad-group")).toMatchObject({
+    isError: true,
+  });
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
-  const followResult = await browserFollow.execute(
-    { pageRef: preview.pageRef, linkRef: "l1", reason: "Open order page" },
-    makeApi("follow-order-flow"),
-    BACKGROUND_CONTEXT,
-  );
-  expect(followResult).toMatchObject({ kind: "sleep" });
+  expect(await follow("l1", "follow-order")).toMatchObject({ kind: "sleep" });
   expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
     expect.objectContaining({
       kind: "follow",
-      url: order1Url,
+      url: orderUrl,
       generation: "synthetic-generation",
     }),
   );
-
-  for (const patch of [
-    { positions: [{ offset: -1, ref: "l1" }, ...positions.slice(1)] },
-    {
-      positions: [
-        ...positions,
-        { offset: observation.text.length + 1, ref: "i1" },
-      ],
-    },
-    { positions: [...positions].reverse() },
-    {
-      positions: [
-        ...positions,
-        { offset: observation.text.length, ref: "l99" },
-      ],
-    },
-    { positions: positions.slice(1) },
-    { challenge: { detected: true } },
-    { incomplete: true },
-  ]) {
-    for (const mode of [true, "auto", false] as const) {
-      const { preview: fallback } = await readHistoryPreview(
-        { ...observation, positions, ...patch },
-        order1Url,
-        mode,
-      );
-      expect(fallback.flow).toBeUndefined();
-      expect(fallback.positions).toBeUndefined();
-    }
-  }
 });
 
 it("advances across a target Product's listings, never to those of a Purchase", async () => {
@@ -2715,29 +2300,19 @@ it.runIf(
     expect(denied.links.length).toBe(0);
     expect(denied.positions?.length ?? 0).toBe(0);
     const scoped = scopeObservationLinks(observation, [domain]);
-    const { preview } = await readHistoryPreview(scoped);
-    const { preview: automatic } = await readHistoryPreview(
-      scoped,
-      undefined,
-      "auto",
+    const preview = JSON.stringify(
+      summarizeObservationForModel("p1", scoped, true),
     );
-    expect(
-      JSON.stringify(automatic.flow) === JSON.stringify(preview.flow),
-    ).toBe(true);
-    const refs = new Set(
-      preview.flow?.filter(Array.isArray).map((token) => token[0]) ?? [],
-    );
-    for (const link of preview.links ?? []) refs.add(link.ref);
+    const isShown = (ref: string) =>
+      preview.includes(`[${ref}]`) || preview.includes(`[${ref} `);
     const urls = new Set(
-      scoped.links.filter((l) => refs.has(l.ref)).map((l) => l.href),
+      scoped.links.filter((l) => isShown(l.ref)).map((l) => l.href),
     );
-    const keys = new Map(preview.images.map((i) => [i.ref, i.stagedMediaKey]));
     const missing = targets.filter((url) => !urls.has(url)).length;
     const missingPhotos =
-      expected.photoRefs?.filter((ref) => !refs.has(ref) && !keys.has(ref))
-        .length ?? 0;
+      expected.photoRefs?.filter((ref) => !isShown(ref)).length ?? 0;
     const missingKeys = scoped.images.filter(
-      (i) => i.stagedMediaKey && keys.get(i.ref) !== i.stagedMediaKey,
+      (i) => i.stagedMediaKey && !preview.includes(i.stagedMediaKey),
     ).length;
     expect({ missing, missingPhotos, missingKeys }).toEqual({
       missing: 0,
