@@ -3816,6 +3816,206 @@ test("investigation keeps repeated photo positions without recognized order card
       links[1]?.ref,
       images[0]?.ref,
     ]);
+    expect(positions?.every((p) => p.end === undefined)).toBe(true);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("investigation order detail carries exact leaf listitem end boundaries without bleed", async () => {
+  const harness = await launch("consented");
+  try {
+    const { mock } = harness;
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const detailUrl = "https://store.example/orders/SYN-9301";
+    const listUrl = "https://store.example/orders";
+    const { PNG } = await import("./mock-cubby.ts");
+    await harness.context.route("https://cdn.shop.example/assets/**", (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        body: PNG,
+        headers: { "Access-Control-Allow-Origin": "*" },
+      }),
+    );
+    await harness.serve(
+      detailUrl,
+      `<!doctype html><html><head><meta charset="utf-8"><title>Order #SYN-9301</title></head><body><main>
+        <h1>Order #SYN-9301</h1>
+        <ul>
+          <li>
+            <img width="64" height="64" alt="Glass Kettle" src="https://cdn.shop.example/assets/kettle.png">
+            <span>Glass Kettle</span>
+            <span>$32.00</span>
+          </li>
+          <li>
+            <span>Gift Wrap — $4.00</span>
+          </li>
+          <li>
+            <img width="64" height="64" alt="Steel Infuser" src="https://cdn.shop.example/assets/infuser.png">
+            <span>Steel Infuser $18.00</span></li><li><img width="64" height="64" alt="Flushless Lid" src="https://cdn.shop.example/assets/flushless.png"><span>Flushless Lid $6.00</span>
+          </li>
+          <li>
+            <span>Label First</span>
+            <img width="64" height="64" alt="Mid Photo" src="https://cdn.shop.example/assets/mid.png">
+            <span>Mid Item — $12.00</span>
+          </li>
+          <li>
+            <img width="64" height="64" alt="Outer Bundle" src="https://cdn.shop.example/assets/outer.png">
+            <span>Outer Bundle — $50.00</span>
+            <ul>
+              <li>
+                <img width="64" height="64" alt="Inner Part" src="https://cdn.shop.example/assets/inner.png">
+                <span>Inner Part</span>
+              </li>
+            </ul>
+          </li>
+          <li>
+            <img width="64" height="64" alt="Duo A" src="https://cdn.shop.example/assets/duo-a.png">
+            <img width="64" height="64" alt="Duo B" src="https://cdn.shop.example/assets/duo-b.png">
+            <span>Duo Pack — $20.00</span>
+          </li>
+          <li>
+            <img width="64" height="64" alt="Sectioned Item" src="https://cdn.shop.example/assets/sectioned.png">
+            <span>Sectioned Item</span>
+            <section><span>Separate Section Note</span></section>
+          </li>
+          <li hidden>
+            <img width="64" height="64" alt="Hidden Row" src="https://cdn.shop.example/assets/hidden-row.png">
+            <span>Hidden Row — $9.00</span>
+          </li>
+          <li>
+            <img style="display:none" width="64" height="64" alt="Hidden Photo" src="https://cdn.shop.example/assets/hidden.png">
+            <span>Plain Unimaged Line</span>
+          </li>
+        </ul>
+        <div role="list">
+          <div role="listitem">
+            <a href="/catalog/mug-1"><img width="64" height="64" alt="Ceramic Mug" src="https://cdn.shop.example/assets/mug.png"></a>
+            <div><a href="/catalog/mug-1">Ceramic Mug</a></div>
+            <div>$14.00</div>
+          </div>
+          <div role="listitem">
+            <div>Next Unimaged Note</div>
+          </div>
+        </div>
+        <div class="loose">
+          <img width="64" height="64" alt="Loose Tray" src="https://cdn.shop.example/assets/loose.png">
+          <span>Loose Tray — $11.00</span>
+        </div>
+        <table>
+          <tr>
+            <td><ul><li><img width="64" height="64" alt="Table Item" src="https://cdn.shop.example/assets/table-item.png"><span>Table Item $8.00</span></li></ul></td>
+          </tr>
+        </table>
+        <p>Order total $175.00</p>
+      </main></body></html>`,
+    );
+    await harness.serve(
+      listUrl,
+      `<!doctype html><html><head><meta charset="utf-8"><title>Order history</title></head><body><main>
+        <h1>Order history</h1>
+        <ul>
+          <li>
+            <img width="64" height="64" alt="Kettle History" src="https://cdn.shop.example/assets/kettle.png">
+            <a href="/orders/SYN-9301">Order #SYN-9301</a>
+            <span>Total $32.00</span>
+          </li>
+          <li>
+            <img width="64" height="64" alt="Mug History" src="https://cdn.shop.example/assets/mug.png">
+            <a href="/orders/SYN-9302">Order #SYN-9302</a>
+            <span>Total $14.00</span>
+          </li>
+        </ul>
+      </main></body></html>`,
+    );
+
+    queueRead(mock, listUrl, "store.example");
+    queueRead(mock, detailUrl, "store.example");
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(2);
+
+    // Order-list pages never carry end even on leaf <li> items.
+    const list = mock.results[0];
+    if (list?.outcome !== "completed") throw Error("Missing order list");
+    expect(list.observation.kind).toBe("order_list");
+    expect(list.observation.positions?.length).toBeGreaterThan(0);
+    expect(
+      list.observation.positions?.every((point) => point.end === undefined),
+    ).toBe(true);
+
+    const detail = mock.results[1];
+    if (detail?.outcome !== "completed") throw Error("Missing detail");
+    const obs = detail.observation;
+    expect(obs.kind).toBe("order");
+    const positions = obs.positions ?? [];
+    const posForImage = (file: string) => {
+      const ref = obs.images.find((img) => img.src.endsWith(`/${file}`))?.ref;
+      return ref ? positions.find((p) => p.ref === ref) : undefined;
+    };
+
+    // Valid leaf <li> and role="listitem" preserve exact slices with no bleed.
+    const kettle = posForImage("kettle.png")!;
+    expect(kettle.end).toBeGreaterThan(kettle.offset);
+    expect(obs.text.slice(kettle.offset, kettle.end)).toBe(
+      "Glass Kettle $32.00",
+    );
+
+    const infuser = posForImage("infuser.png")!;
+    expect(infuser.end).toBeGreaterThan(infuser.offset);
+    expect(obs.text.slice(infuser.offset, infuser.end)).toBe(
+      "Steel Infuser $18.00",
+    );
+
+    const mug = posForImage("mug.png")!;
+    expect(mug.end).toBeGreaterThan(mug.offset);
+    expect(obs.text.slice(mug.offset, mug.end)).toBe("Ceramic Mug\n$14.00");
+
+    // Links never carry end.
+    for (const link of obs.links) {
+      for (const p of positions.filter((item) => item.ref === link.ref)) {
+        expect(p.end).toBeUndefined();
+      }
+    }
+
+    // Offset not at exact start, text-before-photo, nested, loose, table,
+    // ambiguous multi-photo, and section-crossing items all omit end.
+    for (const file of [
+      "flushless.png",
+      "mid.png",
+      "outer.png",
+      "inner.png",
+      "duo-a.png",
+      "duo-b.png",
+      "sectioned.png",
+      "loose.png",
+      "table-item.png",
+    ]) {
+      const point = posForImage(file);
+      expect(point, file).toBeDefined();
+      expect(point?.end, file).toBeUndefined();
+    }
+    const flushless = posForImage("flushless.png")!;
+    expect(obs.text.charAt(flushless.offset)).toBe("\n");
+
+    // Hidden images and hidden list items stay excluded with no end.
+    expect(posForImage("hidden.png")).toBeUndefined();
+    expect(posForImage("hidden-row.png")).toBeUndefined();
+
+    // Truncated bundle reads omit end.
+    const tab = harness.context.pages().find((p) => p.url() === detailUrl)!;
+    const truncatedBundle = await tab.evaluate(compactPageBundle, {
+      text: 60,
+      recipeHtml: 0,
+      imageLimit: 40,
+      mode: "investigation" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(truncatedBundle.textCut).toBe(true);
+    expect(
+      (truncatedBundle.positions ?? []).every((point) => !("end" in point)),
+    ).toBe(true);
   } finally {
     await harness.cleanup();
   }

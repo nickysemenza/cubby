@@ -7,6 +7,7 @@ import {
   type ItemizedOrderClaim,
   type ReceiptAnswers,
 } from "@cubby/schemas/purchase-itemization";
+import { readOrderMarkup } from "@cubby/schemas/values/browser-order";
 import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
@@ -23,6 +24,7 @@ import {
   conservationRefusal,
   includedDiscount,
   jsonLdOrderIds,
+  type LineLinks,
   type MarkupOrder,
   orderFromJsonLd,
   pageConflictCues,
@@ -159,6 +161,7 @@ const TOTAL_LABEL = new RegExp(
   `\\b${LABELED_TOTAL}\\b(?! (?:before|sav|refund))|^total(?:$| usd$| incl)`,
   "u",
 );
+const ORDER_FOOTER = new RegExp(`^${LABELED_TOTAL}(?: usd)?$`, "u");
 const WHOLE_TOTAL_LABEL = new RegExp(
   `^(?:${LABELED_TOTAL}|total)(?: usd)?$`,
   "u",
@@ -178,7 +181,27 @@ const totalRowsIn = (lines: readonly string[], label = TOTAL_LABEL) =>
 const totalsIn = (lines: readonly string[], label?: RegExp) =>
   totalRowsIn(lines, label).map(({ amount }) => amount);
 
-/** Locate broadly labeled totals by their label row in the supplied lines. */
+/** A bare Total may price the last item. Keep that amount, never the
+ * payment below it. An explicit order total is outside the item. */
+function orderFooter(lines: readonly string[]) {
+  const row = totalRowsIn(lines.map(words), WHOLE_TOTAL_LABEL)[0];
+  if (!row) return undefined;
+  const label = words(lines[row.index]!);
+  if (ORDER_FOOTER.test(tokens(label.replace(MONEY, " ")))) return row.index;
+  let end = row.index;
+  while (end < lines.length && !printedAmounts(lines[end]!).size) end++;
+  return end + 1;
+}
+
+export function legacyItemText(lines: readonly string[]) {
+  const payment = lines.findIndex(
+    (line) =>
+      PAYMENT_LABEL.test(tokens(line)) || cardEndingsIn(words(line)).length > 0,
+  );
+  const item = payment < 0 ? lines : lines.slice(0, payment);
+  return item.slice(0, orderFooter(item)).join("\n");
+}
+
 export const printedOrderTotalRows = (lines: readonly string[]) =>
   totalRowsIn(lines.map(words));
 
@@ -509,23 +532,6 @@ const ORDER_DAY = /\b(?:order(?:ed)?|placed|purchased|confirmed)\b/u;
 const OTHER_DAY =
   /\b(?:charged\b|deliver|ship|dispatch|arriv|return|refund|estimat|expect|due\b|expir|pick(?:ed)?[ -]?up|collect|appointment)/u;
 
-/** The page's order markup, empty when it has none. */
-function documents(summary: string | undefined): unknown[] {
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(summary || "[]");
-  } catch {
-    // SILENT: The capture limit can cut JSON mid-token. The claim is refused.
-  }
-  if (
-    typeof parsed !== "object" ||
-    !parsed ||
-    "orderEvidenceIncomplete" in parsed
-  )
-    refuse("page_unusable", "The page's order markup was cut short.");
-  return Array.isArray(parsed) ? parsed : [parsed];
-}
-
 /** What the page's text alone settles, for the checks that follow. */
 export type PageFacts = {
   cardEndings: string[];
@@ -549,9 +555,10 @@ export const printedLines = (page: BrowserCommandObservation) =>
     .filter(Boolean);
 
 /** Every amount in the text, in cents. */
-const amountsIn = (text: string, signed = false) =>
-  [...text.matchAll(MONEY)].map((match) => {
-    const [literal, whole, cents, plain, plainCents] = match;
+const amountsIn = (text: string, signed = false, pattern = MONEY) =>
+  [...text.matchAll(pattern)].map((match) => {
+    const literal = match[0];
+    const amount = Number(literal.replace(/USD|[$,\s]/giu, ""));
     const before = text.slice(0, match.index).trimEnd().at(-1);
     const negative =
       before === "-" ||
@@ -561,17 +568,32 @@ const amountsIn = (text: string, signed = false) =>
           .slice(match.index + literal.length)
           .trimStart()
           .startsWith(")"));
-    return (
-      (signed && negative ? -1 : 1) *
-      toCents(
-        Number(
-          `${(whole ?? plain)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
-        ),
-      )
-    );
+    return (signed && negative ? -1 : 1) * toCents(amount);
   });
 export const printedAmounts = (text: string, options?: { signed?: boolean }) =>
   new Set(amountsIn(text, options?.signed));
+
+// Match each price once in the original text so its sign and parentheses
+// stay attached even when both a dollar sign and USD are printed.
+// Keep bare whole dollars and grouped prices. An ungrouped single decimal
+// beside USD can be a size or weight. MONEY handles ordinary cents and $.
+const USD_NUMBER = String.raw`(?:\d+(?:,\d{3})+(?:\.\d{1,2})?|\d+)`;
+const USD_SUFFIX = String.raw`\s+USD\b(?!\s+\d)`;
+const ROW_PRICE = new RegExp(
+  String.raw`(?:(?:\bUSD\s+)?${MONEY.source}(?:${USD_SUFFIX})?|(?<![\p{L}\p{N}.,-])${USD_NUMBER}${USD_SUFFIX}|\bUSD\s+${USD_NUMBER}(?![\p{L}\p{N}]|[.,]\d))(?!\s*%)`,
+  "giu",
+);
+
+// A range identifies neither a single unit price nor a selected size.
+const priceRange =
+  /(?:\$|\bUSD\b)\s*\d[\d,.]*\s*-\s*(?:USD|\$)?\s*\d|\d\s*-\s*\d[\d,.]*\s+USD\b/iu;
+
+/** Between two bare numbers USD alone does not identify the price. */
+export function rowPrices(text: string, signed = false) {
+  if (priceRange.test(plain(text))) return null;
+  if (/\d\s+USD\s+\d[\d,]*(?![\d,.])/iu.test(text)) return null;
+  return amountsIn(text, signed, ROW_PRICE);
+}
 
 const AMOUNT_CELL = new RegExp(
   `(?:^|[\\s:|])(?:usd\\s+)?(?:[-−]?\\s*${MONEY.source}|\\(\\s*${MONEY.source}\\s*\\))(?:\\s+usd)?$`,
@@ -604,7 +626,9 @@ const UNDONE_TITLE =
 /** Refuse an order that a page's own markup calls cancelled, returned, one of
  * several or paid in parts. What a page's words mean, both readers answer. */
 function refuseMarkup({ jsonLdSummary }: BrowserCommandObservation) {
-  const jsonLd = documents(jsonLdSummary);
+  const jsonLd = readOrderMarkup(jsonLdSummary);
+  if (!jsonLd)
+    refuse("page_unusable", "The page's order markup was cut short.");
   if (pageConflictCues({ jsonLd }).length)
     refuse(
       "order_unclear",
@@ -1387,6 +1411,50 @@ export function checkSameMoney(
         left.kind === right.kind && sameCents(left.amount, right.amount),
     ),
   );
+}
+
+/**
+ * The color and size that both readings of one item quote exactly as its own
+ * text prints them. One that a reading leaves out or the text does not print is
+ * left out. Two different ones that the text prints are refused. A bare number
+ * may be a price or the count. A price is no option, and neither is a number
+ * that equals the count or that no count was read beside: a page can print its
+ * count any number of times, so printing it again proves nothing.
+ */
+export function agreedOptions(claimed: Line, read: Line, text: string) {
+  const agreed: Pick<LineLinks, "color" | "size"> = {};
+  const original = plain(text);
+  const hasRange = priceRange.test(original);
+  // Keep a boundary so a size before a discount cannot join the next USD label.
+  const printed = original
+    .replace(/\d[\d,.]*\s*%/gu, " | ")
+    .replace(ROW_PRICE, " ");
+  const isPrinted = (value: string) => {
+    if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
+    const counts = [claimed.quantity, read.quantity];
+    const mayBeCount =
+      counts.every((count) => count == null) || counts.includes(Number(value));
+    return (
+      !hasRange &&
+      !mayBeCount &&
+      prints(original, value) &&
+      prints(printed, value)
+    );
+  };
+  for (const option of ["color", "size"] as const) {
+    const own = plain(claimed[option] ?? "");
+    const other = plain(read[option] ?? "");
+    if (!isPrinted(own) || !isPrinted(other)) continue;
+    if (own === other) agreed[option] = claimed[option]!;
+    // "Navy" and "Navy blue" do not contradict each other.
+    else
+      agree(
+        "lines",
+        prints(own, other) || prints(other, own),
+        () => `the ${option} of an item`,
+      );
+  }
+  return agreed;
 }
 
 /**

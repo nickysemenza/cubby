@@ -122,7 +122,10 @@ export type PageBundle = {
   links: BundleLink[];
   candidateImageUrls: string[];
   /** Indices into the selected links or candidateImageUrls, before worker filtering. */
-  positions?: ({ offset: number } & ({ link: number } | { image: number }))[];
+  positions?: ({ offset: number; end?: number } & (
+    | { link: number }
+    | { image: number }
+  ))[];
   /** Same order as candidateImageUrls. Join before stripping variant queries. */
   candidateImageMetadata?: {
     alt?: string;
@@ -805,6 +808,24 @@ export function compactPageBundle(
   const selectedAnchors = new Map<Element, BundleLink>();
   const gallery = new WeakMap<Element, string>();
   const positions: NonNullable<PageBundle["positions"]> = [];
+  /** The flat list item this photo opens, when it is the item's only photo. */
+  const photoItem = (image: Element) => {
+    const lists = ":is(ul,ol,dl,menu,[role='list'])";
+    const cells =
+      ":is(li,[role='listitem'],table,[role='table'],[role='grid'],[role='row'])";
+    const item = image.closest("li:not([role]),[role='listitem']");
+    if (
+      !item ||
+      item.matches(`${cells} *,${lists} ${lists} *`) ||
+      item.querySelector(`${lists},${cells}`) ||
+      item.querySelectorAll("img").length > 1
+    )
+      return undefined;
+    const before = document.createRange();
+    before.setStart(item, 0);
+    before.setEndBefore(image);
+    return before.toString().trim() ? undefined : item;
+  };
   let textCut = false;
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
@@ -824,6 +845,9 @@ export function compactPageBundle(
     let lastAnchor: Element | null = null;
     let lastSection: Element | null | undefined = undefined;
     let current = "";
+    let listed:
+      | { item: Element; point: (typeof positions)[number] }
+      | undefined;
     const flush = () => {
       const line = clean(current);
       const bounded = line.slice(0, Math.max(0, limits.text - length));
@@ -838,6 +862,8 @@ export function compactPageBundle(
     const enterSection = (element: Element) => {
       const section = element.closest("main, section, article, aside");
       if (section === lastSection) return;
+      if (listed) delete listed.point.end;
+      listed = undefined;
       flush();
       if (
         lastSection !== undefined &&
@@ -853,6 +879,7 @@ export function compactPageBundle(
     };
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (textCut) break;
+      if (listed && !listed.item.contains(node)) listed = undefined;
       if (node instanceof Element) {
         if (positions.length > 200) continue;
         const anchor = selectedAnchors.get(node);
@@ -861,8 +888,12 @@ export function compactPageBundle(
           enterSection(node);
           const offset = length + clean(current).length;
           if (anchor) positions.push({ offset, link: links.indexOf(anchor) });
-          if (photo)
-            positions.push({ offset, image: imageResult.urls.indexOf(photo) });
+          if (photo) {
+            const point = { offset, image: imageResult.urls.indexOf(photo) };
+            positions.push(point);
+            const item = clean(current) ? undefined : photoItem(node);
+            if (item) listed = { item, point };
+          }
         }
         continue;
       }
@@ -912,9 +943,13 @@ export function compactPageBundle(
         }
       }
       current += chunk;
+      if (listed && chunk.trim())
+        listed.point.end = length + clean(current).length;
     }
     flush();
     if (positions.length > 200) positions.length = 0;
+    if (textCut || limits.sectionHint)
+      for (const point of positions) delete point.end;
     return lines.join("\n");
   };
 

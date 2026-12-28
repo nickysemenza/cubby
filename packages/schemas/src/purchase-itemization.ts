@@ -38,6 +38,19 @@ export const CUT_NAME_RULE =
 export const SUBSCRIPTION_TITLE_RULE =
   "When a subscription, app or membership prints its name and its plan or term on separate lines above one price, the title is the first printed line of the name, then the plan: 'Acorn - Day Planner', 'Acorn', 'Plus (Yearly)' is 'Acorn - Day Planner Plus (Yearly)'. Never give only the plan or term. Every other title is the item's own name line: never add a color, size, seller or heading line to it.";
 
+/** Said to both readers of an order page of an item's `color` and `size`. */
+export const ITEM_OPTION_RULE =
+  "Only for a page, never a mail: the selection printed beside this item, without its label. Keep a size label when the size equals the count. Null when absent. Leave the title unchanged.";
+
+/** Leaves the key out when nothing is printed, so that null, an omission and a
+ * claim from before this field all have one digest. */
+const itemOption = (max: number) =>
+  printedText
+    .max(max)
+    .nullish()
+    .overwrite((value) => value?.replace(/\s+/gu, " "))
+    .describe(ITEM_OPTION_RULE);
+
 const receiptAnswer = z.enum(["yes", "no", "unsure"]);
 /** Asked of both readers of a page or a mail. Unless both say yes to all three,
  * nothing is booked. */
@@ -81,6 +94,8 @@ const itemizedOrderClaim = z.strictObject({
     .array(
       z.strictObject({
         title: printedText.min(3).describe("The item title as printed."),
+        color: itemOption(200),
+        size: itemOption(100),
         quantity: z
           .number()
           .positive()

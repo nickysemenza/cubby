@@ -4,7 +4,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { itemizationBooked } from "~/domains/purchase-money/server/repo/purchase-itemization";
-import { browserExtractedOrderSchema } from "~/server/ai/policy/prompts/browser-clip";
+import { storedOrderReadingSchema } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -19,7 +19,7 @@ import { withWholePayment } from "../policy/ai-receipt-extraction";
 
 /** What the second reader of an order page answered, kept with its Run. */
 export const ORDER_READING = "browser.order_reading";
-const orderReading = z.object({ order: browserExtractedOrderSchema });
+const orderReading = z.object({ order: storedOrderReadingSchema });
 
 /**
  * How many of each item its order printed, for lines without a Product that a

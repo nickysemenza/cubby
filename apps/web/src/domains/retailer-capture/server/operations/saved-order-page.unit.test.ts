@@ -2,7 +2,10 @@ import type {
   BrowserClipInput,
   BrowserEvidenceDocument,
 } from "@cubby/schemas/browser-companion";
-import { browserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  browserCommandObservation,
+  type BrowserCommandObservation,
+} from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "@cubby/schemas/values/browser-capture";
 import { describe, expect, it } from "vite-plus/test";
@@ -107,6 +110,86 @@ const order: BrowserExtractedOrder = {
 };
 
 describe("an order clip as a stored page", () => {
+  it("keeps the item totals of neighboring legacy rows", async () => {
+    const first = "Crew tee Navy SKU-1\nTotal $10.00";
+    const second = "Crew tee Red SKU-2\nTotal $20.00";
+    const doc = savedOrderEvidence({
+      ...(await savedOrderPage(clip())),
+      text: [first, second].join("\n"),
+      positions: [
+        { ref: "L1.g1", offset: 0 },
+        { ref: "L2.g2", offset: first.length + 1 },
+      ],
+    });
+    expect(doc?.blocks.slice(0, 2).map((b) => b.text)).toEqual([first, second]);
+  });
+
+  it.each(["Total $10.00", "Total\n$10.00", "Grand total $10.00"])(
+    "never reads the card after %s as a legacy SKU",
+    async (total) => {
+      const doc = savedOrderEvidence({
+        ...(await savedOrderPage(clip())),
+        text: ["Synthetic mug $10.00", total, "Card 4242 Navy"].join("\n"),
+        positions: [{ ref: "L1.g1", offset: 0 }],
+      });
+      const { boundLines, rowTexts } = resolveEvidenceBindings(
+        { ...order, lines: [{ ...line(["b1"], "L1", "I1"), sku: "4242" }] },
+        doc,
+        HOST,
+      );
+      expect(boundLines[0]?.sku).toBeUndefined();
+      expect(rowTexts.get(0)).toContain("Synthetic mug");
+      expect(rowTexts.get(0)).not.toContain("Navy");
+    },
+  );
+
+  it.each([
+    "Payment method\nVisa ending in 4242",
+    "Visa ending in 4242",
+    "•••• 4242",
+  ])("ends the legacy item before %s above the total", async (payment) => {
+    const text = [
+      "Pine mug $10.00",
+      "Crew tee $10.00",
+      payment,
+      "Grand total $20.00",
+      "Help",
+    ].join("\n");
+    const doc = savedOrderEvidence({
+      ...(await savedOrderPage(clip())),
+      text,
+      positions: [
+        { ref: "L1.g1", offset: 0 },
+        { ref: "L2.g2", offset: text.indexOf("Crew tee") },
+        { ref: "L3.g3", offset: text.indexOf("Help") },
+      ],
+    });
+    expect(doc?.blocks[1]?.text).toBe("Crew tee $10.00");
+  });
+
+  it("stops before payment even with a later Help link", async () => {
+    const text = "Synthetic mug $10.00\nGrand total $10.00\nVisa 4242\nHelp";
+    const doc = savedOrderEvidence({
+      ...(await savedOrderPage(clip())),
+      text,
+      positions: [
+        { ref: "L1.g1", offset: 0 },
+        { ref: "L2.g2", offset: text.indexOf("Help") },
+      ],
+    });
+    expect(doc?.blocks[0]?.text).toBe("Synthetic mug $10.00");
+  });
+
+  it("ends a legacy row before the grand total and payment", async () => {
+    const page = await savedOrderPage(clip());
+    const doc = savedOrderEvidence({
+      ...page,
+      text: "Pine mug $10.00\nGrand total $20.00\nCard 1234 Navy",
+      positions: [{ ref: "L1.g1", offset: 0 }],
+    });
+    expect(doc?.blocks[0]?.text).toBe("Pine mug $10.00");
+  });
+
   it("fits the page a Run stores and keeps each row's link, photo and place", async () => {
     const page = await savedOrderPage(clip());
     expect(browserCommandObservation.parse(page)).toEqual(page);
@@ -232,6 +315,177 @@ describe("an order clip as a stored page", () => {
     ).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "checks every price with a photo present: %s",
+    async (photo) => {
+      const href = `https://${HOST}/mug`;
+      const bind = async (totals: string) => {
+        const tables = [
+          {
+            rows: [
+              ["Synthetic mug (-$4.00)", "MUG-101", "$6.00 $4.00", "2", totals],
+            ],
+            rowAssets: [
+              { row: 0, linkRefs: ["l1"], ...(photo && { imageRef: "i1" }) },
+            ],
+          },
+        ];
+        const doc = savedOrderEvidence(
+          {
+            ...(await savedOrderPage(clip())),
+            tables,
+            links: [
+              { ref: "l1", label: "Synthetic mug", href, kind: "product" },
+            ],
+            images: photo
+              ? [
+                  {
+                    ref: "i1",
+                    src: `https://${HOST}/mug.jpg`,
+                    alt: "Mug",
+                    width: 200,
+                    height: 200,
+                  },
+                ]
+              : [],
+          },
+          true,
+        );
+        const item = {
+          ...line(["b1"], "l1", photo ? "i1" : ""),
+          quantity: 2,
+          amount: 8,
+          sku: "MUG-101",
+        };
+        return resolveEvidenceBindings(
+          { ...order, lines: [item] },
+          doc,
+          HOST,
+          tables,
+        ).lineLinks.get(0);
+      };
+      expect(await bind("$12.00 $8.00")).toMatchObject({
+        productUrl: href,
+        sku: "MUG-101",
+      });
+      expect(await bind("$12.00 $8.00 Final: USD 99")).toBeUndefined();
+      expect(await bind("$12.00 $8.00 Final: 99 USD")).toBeUndefined();
+    },
+  );
+
+  it.each([
+    [1, "$10.00", "$2.00", "$8.00", 8, true],
+    [2, "$20.00", "$20.00", "$0.00", 0, true],
+    [1, "$10.00", "$2.00", "$8.00", 10, false],
+    [1, "$10.00", "$1.00", "$8.00", 8, false],
+  ] as const)(
+    "checks a signed table discount against the line amount %s %s %s %s %s",
+    async (quantity, before, reduction, after, amount, keep) => {
+      const href = `https://${HOST}/mug`;
+      const tables = [
+        {
+          rows: [
+            [
+              `Synthetic mug (-${reduction})`,
+              "MUG-101",
+              quantity === 2 ? "$10.00 $0.00" : `${before} ${after}`,
+              String(quantity),
+              `${before} ${after}`,
+            ],
+          ],
+          rowAssets: [{ row: 0, linkRefs: ["l1"] }],
+        },
+      ];
+      const doc = savedOrderEvidence(
+        {
+          ...(await savedOrderPage(clip())),
+          tables,
+          links: [{ ref: "l1", label: "Synthetic mug", href, kind: "product" }],
+          images: [],
+        },
+        true,
+      );
+      const item = {
+        ...line(["b1"], "l1", ""),
+        quantity,
+        amount,
+        sku: "MUG-101",
+      };
+      const { lineLinks } = resolveEvidenceBindings(
+        { ...order, lines: [item] },
+        doc,
+        HOST,
+        tables,
+      );
+      expect(lineLinks.get(0)).toEqual(
+        keep ? { productUrl: href, sku: "MUG-101" } : undefined,
+      );
+    },
+  );
+
+  it.each([
+    {
+      label: "Replacement lid",
+      suffix: " Replacement lid",
+      reduction: "$8.00",
+      totals: "$16.00 $8.00",
+      units: "$8.00 $4.00",
+    },
+    { units: "$4.00 $5.00" },
+    { count: "1", units: "$10.00 $8.00" },
+    { suffix: " (-$2.00)" },
+    { totals: "$10.00 $8.00 $8.00" },
+    { units: "$5.00 $4.00 $4.00" },
+  ])("rejects a conflicting discount citation %j", async (patch) => {
+    const { label, suffix, units, count, totals, reduction } = {
+      reduction: "$2.00",
+      label: "Synthetic mug",
+      suffix: "",
+      units: "$5.00 $4.00",
+      count: "2",
+      totals: "$10.00 $8.00",
+      ...patch,
+    };
+    const tables = [
+      {
+        rows: [
+          [
+            `Synthetic mug (-${reduction})${suffix}`,
+            "MUG-101",
+            units,
+            count,
+            totals,
+          ],
+        ],
+        rowAssets: [{ row: 0, linkRefs: ["l1"] }],
+      },
+    ];
+    const doc = savedOrderEvidence(
+      {
+        ...(await savedOrderPage(clip())),
+        tables,
+        links: [
+          { ref: "l1", label, href: `https://${HOST}/item`, kind: "product" },
+        ],
+        images: [],
+      },
+      true,
+    );
+    const item = {
+      ...line(["b1"], "l1", ""),
+      quantity: 2,
+      amount: 8,
+      sku: "MUG-101",
+    };
+    const { lineLinks } = resolveEvidenceBindings(
+      { ...order, lines: [item] },
+      doc,
+      HOST,
+      tables,
+    );
+    expect(lineLinks.size).toBe(0);
+  });
+
   it("keeps a bundle's sole named link off the included item", async () => {
     const page = await savedOrderPage(clip());
     const href = `https://${HOST}/box`;
@@ -256,6 +510,214 @@ describe("an order clip as a stored page", () => {
     );
     expect(lineLinks.get(0)).toEqual({ productUrl: href, sku: "BOX-101" });
     expect(lineLinks.has(1)).toBe(false);
+  });
+
+  describe("photos with an exact item end on an explicit repair", () => {
+    const text = "Order\nRed mug\n$10.00\nBlue mug\n$10.00\n---\nTotal $20.00";
+    const blue = text.indexOf("Blue mug");
+    const end = text.indexOf("\n---");
+    const RED_ROW = { ref: "i1", offset: 6, end: blue - 1 };
+    const BLUE_ROW = { ref: "i2", offset: blue, end };
+    const photo = (ref: string) => ({
+      ref,
+      src: `https://cdn.example.test/${ref}.jpg`,
+      alt: "Red mug",
+      width: 200,
+      height: 200,
+    });
+    const pageOf = async (over: Partial<BrowserCommandObservation> = {}) =>
+      browserCommandObservation.parse({
+        ...(await savedOrderPage(clip())),
+        text,
+        tables: [],
+        links: [
+          { ref: "l1", label: "Red mug", href: `${PAGE}&red`, kind: "product" },
+        ],
+        images: [photo("i1"), photo("i2")],
+        collapsedItems: undefined,
+        collapsedRefs: undefined,
+        positions: [{ ref: "l1", offset: 6 }, RED_ROW, BLUE_ROW],
+        ...over,
+      });
+
+    it("binds a photo to its own item alone, and no link beside it", async () => {
+      const doc = savedOrderEvidence(await pageOf(), true)!;
+      expect(doc.blocks).toEqual([
+        { id: "b1", text: "Red mug\n$10.00", linkIds: [], imageIds: ["i1"] },
+        { id: "b2", text: "Blue mug\n$10.00", linkIds: [], imageIds: ["i2"] },
+      ]);
+      const bind = (title: string, block: string, image: string) =>
+        resolveEvidenceBindings(
+          {
+            ...order,
+            // Every line of the order is read, so a row can name another's.
+            lines: [title, title === "Red mug" ? "Blue mug" : "Red mug"].map(
+              (name, index) => ({
+                ...line(index ? [] : [block], "l1", image),
+                title: name,
+              }),
+            ),
+          },
+          doc,
+          HOST,
+        ).lineLinks.get(0);
+      expect(bind("Red mug", "b1", "i1")).toEqual({
+        imageUrl: "https://cdn.example.test/i1.jpg",
+      });
+      // Another item's photo, and another item's row with its photo.
+      expect(bind("Red mug", "b1", "i2")).toBeUndefined();
+      expect(bind("Red mug", "b2", "i2")).toBeUndefined();
+    });
+
+    it("binds no address that two photos share, but keeps their items", async () => {
+      const { src } = photo("i1");
+      const doc = savedOrderEvidence(
+        await pageOf({ images: [photo("i1"), { ...photo("i2"), src }] }),
+        true,
+      );
+      expect(doc?.blocks).toMatchObject([
+        { text: "Red mug\n$10.00", imageIds: [] },
+        { text: "Blue mug\n$10.00", imageIds: [] },
+      ]);
+    });
+
+    it.each([
+      [
+        "another item",
+        { ...BLUE_ROW, ref: "i1" },
+        ["Red mug\n$10.00", "Blue mug\n$10.00"],
+      ],
+      ["a place with no end", { ref: "i1", offset: blue }, ["Red mug\n$10.00"]],
+    ])(
+      "binds no photo shown again at %s, but keeps each exact item",
+      async (_, again, items) => {
+        const doc = savedOrderEvidence(
+          await pageOf({ images: [photo("i1")], positions: [RED_ROW, again] }),
+          true,
+        )!;
+        expect(
+          doc.blocks.map(({ text, imageIds }) => [text, imageIds]),
+        ).toEqual(items.map((item) => [item, []]));
+        const { lineLinks, rowTexts } = resolveEvidenceBindings(
+          {
+            ...order,
+            lines: [{ ...line(["b1"], "l1", "i1"), title: "Red mug" }],
+          },
+          doc,
+          HOST,
+        );
+        expect(rowTexts.get(0)).toBe("Red mug\n$10.00");
+        expect(lineLinks.get(0)).toBeUndefined();
+      },
+    );
+
+    it("keeps only the bought tee's color evidence when a cheaper tee repeats its photo", async () => {
+      const black = "Crew tee\nBlack\n$20.00";
+      const navy = "Crew tee\nNavy\n$10.00";
+      const text = [black, navy].join("\n");
+      const doc = savedOrderEvidence(
+        await pageOf({
+          text,
+          images: [photo("i1")],
+          positions: [
+            { ref: "i1", offset: 0, end: black.length },
+            { ref: "i1", offset: black.length + 1, end: text.length },
+          ],
+        }),
+        true,
+      );
+      const row = (block: string) =>
+        resolveEvidenceBindings(
+          {
+            ...order,
+            lines: [
+              { ...line([block], "", "i1"), title: "Crew tee", amount: 20 },
+            ],
+          },
+          doc,
+          HOST,
+        ).rowTexts.get(0);
+      expect(row("b1")).toBe(black);
+      expect(row("b2")).toBeUndefined();
+    });
+
+    it("takes a start on the line break before the item", async () => {
+      const page = await pageOf({
+        positions: [RED_ROW, { ...BLUE_ROW, offset: blue - 1 }],
+      });
+      expect(
+        savedOrderEvidence(page, true)?.blocks.map((block) => block.text),
+      ).toEqual(["Red mug\n$10.00", "Blue mug\n$10.00"]);
+    });
+
+    const long = "x".repeat(601);
+    it.each<[string, Partial<BrowserCommandObservation>]>([
+      ["has no end", { positions: [{ ref: "i1", offset: 6 }] }],
+      ["ends before it starts", { positions: [{ ...RED_ROW, end: 5 }] }],
+      ["ends past the text", { positions: [{ ...RED_ROW, end: 900 }] }],
+      ["starts inside a line", { positions: [{ ...RED_ROW, offset: 8 }] }],
+      ["ends inside a line", { positions: [{ ...RED_ROW, end: blue - 3 }] }],
+      [
+        "holds no words",
+        {
+          text: "Order\n\nTotal",
+          positions: [{ ref: "i1", offset: 5, end: 6 }],
+        },
+      ],
+      ["crosses a section", { positions: [{ ...BLUE_ROW, end: text.length }] }],
+      [
+        "is too long",
+        { text: long, positions: [{ ref: "i1", offset: 0, end: 601 }] },
+      ],
+      ["overlaps another", { positions: [{ ...RED_ROW, end }, BLUE_ROW] }],
+      [
+        "holds a second photo with no end",
+        { positions: [RED_ROW, { ref: "i2", offset: 14 }] },
+      ],
+      ["is not on the page", { positions: [{ ...RED_ROW, ref: "i9" }] }],
+      ["shares its reference", { images: [photo("i1"), photo("i1")] }],
+      ["is on an order list", { kind: "order_list" }],
+      [
+        "is on an incomplete page",
+        {
+          incomplete: {
+            reason: "Loading",
+            textChars: 0,
+            linkCount: 0,
+            retryable: true,
+          },
+        },
+      ],
+      ["is on a cut page", { truncated: true }],
+      ["is on a sign-in page", { challenge: { detected: true } }],
+    ])("binds nothing where a photo %s", async (_, over) => {
+      expect(savedOrderEvidence(await pageOf(over), true)).toBeUndefined();
+    });
+
+    it("rejects a fractional end", async () => {
+      const page = await pageOf();
+      expect(
+        savedOrderEvidence(
+          { ...page, positions: [{ ...RED_ROW, end: blue - 0.5 }] },
+          true,
+        ),
+      ).toBeUndefined();
+    });
+
+    it.each<[string, string[], string | undefined]>([
+      ["its photo", ["Red mug", "1", "$10.00"], "i1"],
+      ["its text", ["Red mug", "$10.00"], undefined],
+    ])("leaves an item to the table that has %s", async (_, row, imageRef) => {
+      const page = await pageOf({
+        positions: [RED_ROW],
+        tables: [
+          { rows: [row], rowAssets: [{ row: 0, linkRefs: ["l1"], imageRef }] },
+        ],
+      });
+      expect(savedOrderEvidence(page, true)?.blocks).toMatchObject([
+        { linkIds: ["l1"], imageIds: imageRef ? [imageRef] : [] },
+      ]);
+    });
   });
 
   it("gives a reader rows whose citations bind to their own link and photo", async () => {

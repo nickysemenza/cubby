@@ -1939,6 +1939,202 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
   const PAID_12 = { total: 12, payments: [{ ...visa, amount: 12 }] };
   const ONE_MUG = { lines: [item("Pine mug", 20)] };
 
+  const storedLines = async () =>
+    (await q().select().from(sourceOrderObservation)).flatMap(
+      ({ extraction }) => extraction.candidate?.lines ?? [],
+    );
+
+  it("keeps a color and size beside the plain title, which a later import matches", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const options = { color: "Navy", size: "M" };
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt("Crew tee\nNavy / M\n$20.00") },
+      reading: { lines: [{ ...read("Crew tee", 20), ...options }] },
+    });
+    const order = {
+      ...claim,
+      lines: [{ ...item("Crew tee", 20), ...options }],
+    };
+    applied(await itemize({ order }));
+    expect(await storedLines()).toMatchObject([
+      { title: "Crew tee", ...options },
+    ]);
+
+    const [before, items] = [await booked(), await lines(target.id)];
+    expect(items).toMatchObject([{ name: "Crew tee", cost: 2000n }]);
+    await importOrder(home, { lines: [read("Crew tee", 20)] });
+    expect(await booked()).toEqual(before);
+    expect(await lines(target.id)).toEqual(items);
+  });
+
+  it("gives no item the color of another at the same price", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const link = (ref: string, label: string) => ({
+      ref,
+      label,
+      href: `https://${HOST}/products/${ref}`,
+      kind: "product" as const,
+    });
+    const { itemize } = await repairRun(home, target, {
+      page: {
+        text: receipt("Pine mug\nBlue\n$10.00\nOak tray\nRed\n$10.00"),
+        tables: [
+          {
+            rows: [
+              ["Pine mug", "Blue", "$10.00"],
+              ["Oak tray", "Red", "$10.00"],
+            ],
+            rowAssets: [
+              { row: 0, linkRefs: ["l1"] },
+              { row: 1, linkRefs: ["l2"] },
+            ],
+          },
+        ],
+        links: [link("l1", "Pine mug"), link("l2", "Oak tray")],
+      },
+      reading: {
+        lines: [
+          { ...read("Pine mug", 10), color: "Blue", sourceBlockIds: ["b1"] },
+          { ...read("Oak tray", 10), color: "Red", sourceBlockIds: ["b2"] },
+        ],
+      },
+    });
+    const claimed = [
+      { ...item("Pine mug", 10), color: "Blue" },
+      { ...item("Oak tray", 10), color: "Blue" },
+    ];
+    applied(await itemize({ order: { ...claim, lines: claimed } }));
+    const stored = await storedLines();
+    expect(stored.map(({ title, color }) => [title, color])).toEqual([
+      ["Pine mug", "Blue"],
+      ["Oak tray", undefined],
+    ]);
+  });
+
+  it("keeps the payment card out of the size on a page without rows", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt("Crew tee\nQty 1 $20.00") },
+      reading: { lines: [{ ...read("Crew tee", 20, 1), size: "4242" }] },
+    });
+    const claimed = { ...item("Crew tee", 20, 1), size: "4242" };
+    applied(await itemize({ order: { ...claim, lines: [claimed] } }));
+    const [stored] = await storedLines();
+    expect(stored).not.toHaveProperty("size");
+  });
+
+  it("refuses two printed colors for one item", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt("Crew tee\nNavy\nBlack\n$20.00") },
+      reading: { lines: [{ ...read("Crew tee", 20), color: "Black" }] },
+    });
+    const claimed = { ...item("Crew tee", 20), color: "Navy" };
+    expect(
+      await refusal(() => itemize({ order: { ...claim, lines: [claimed] } })),
+    ).toBe("readings_disagree");
+  });
+
+  it.each([
+    ["in another section", "Crew tee\n$20.00\n---\nNavy"],
+    ["five lines below", "Crew tee\nCotton\nSoft\nWarm\n$20.00\nNavy"],
+    ["at one of two titles", "Crew tee\nNavy\n$20.00\n---\nCrew tee"],
+    ["at a line that says more", "Crew tee - $20.00\nNavy"],
+  ])("saves no color printed %s", async (_, printed) => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const { itemize } = await repairRun(home, target, {
+      page: { text: receipt(printed) },
+      reading: { lines: [{ ...read("Crew tee", 20), color: "Navy" }] },
+    });
+    const claimed = { ...item("Crew tee", 20), color: "Navy" };
+    applied(await itemize({ order: { ...claim, lines: [claimed] } }));
+    const [stored] = await storedLines();
+    expect(stored).toMatchObject({ title: "Crew tee" });
+    expect(stored).not.toHaveProperty("color");
+  });
+
+  it.each([
+    ["an uncited item", "", expect.stringContaining("[b1] [i1] Crew tee")],
+    [
+      "an item whose photo is shown again",
+      "Navy",
+      expect.stringContaining("[b1] Crew tee"),
+    ],
+    ["an item with overlapping photos", "$20.00", undefined],
+  ])("saves no color from below the exact end of %s", async (_, again, b1) => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const row = "Crew tee\n$20.00";
+    const text = receipt(`${row}\nNavy`);
+    const offset = text.indexOf(row);
+    const src = "https://cdn.example.test/tee.jpg";
+    const { itemize, reads } = await repairRun(home, target, {
+      page: {
+        text,
+        images: [{ ref: "i1", src, alt: "", width: 200, height: 200 }],
+        positions: [
+          { ref: "i1", offset, end: offset + row.length },
+          ...(again
+            ? [{ ref: "i1", offset: text.indexOf(again, offset) }]
+            : []),
+        ],
+      },
+      reading: { lines: [{ ...read("Crew tee", 20), color: "Navy" }] },
+    });
+    const claimed = { ...item("Crew tee", 20), color: "Navy" };
+    applied(await itemize({ order: { ...claim, lines: [claimed] } }));
+    expect(reads[0]?.evidence).toEqual(b1);
+    const [stored] = await storedLines();
+    expect(stored).toMatchObject({ title: "Crew tee" });
+    expect(stored).not.toHaveProperty("color");
+  });
+
+  /** The readings agree on one item, but its titles are too loose for a link. */
+  const looselyTitled = async (color: string) => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const cells = ["Acorn crew tee", "Navy / Black", "$20.00"];
+    const href = `https://${HOST}/products/l1`;
+    const { itemize } = await repairRun(home, target, {
+      page: {
+        text: receipt(cells.join("\n")),
+        tables: [{ rows: [cells], rowAssets: [{ row: 0, linkRefs: ["l1"] }] }],
+        links: [{ ref: "l1", label: cells[0]!, href, kind: "product" }],
+      },
+      reading: {
+        lines: [
+          {
+            ...read("Crew tee", 20),
+            color,
+            sourceBlockIds: ["b1"],
+            productLinkId: "l1",
+          },
+        ],
+      },
+    });
+    const claimed = { ...item("Acorn crew tee", 20), color: "Navy" };
+    return () => itemize({ order: { ...claim, lines: [claimed] } });
+  };
+
+  it("refuses two printed colors for one item under two titles", async () => {
+    expect(await refusal(await looselyTitled("Black"))).toBe(
+      "readings_disagree",
+    );
+  });
+
+  it("saves the color of one item under two titles, but no link", async () => {
+    const book = await looselyTitled("Navy");
+    applied(await book());
+    const [stored] = await storedLines();
+    expect(stored).toMatchObject({ title: "Acorn crew tee", color: "Navy" });
+    expect(stored).not.toHaveProperty("productUrl");
+  });
+
   /** `honest`: the claim that says what the page says, and books. */
   type Misreading = {
     page: string;

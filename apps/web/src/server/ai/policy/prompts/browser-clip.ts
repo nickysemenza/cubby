@@ -1,5 +1,6 @@
 import {
   CUT_NAME_RULE,
+  ITEM_OPTION_RULE,
   MAIL_DATE_RULE,
   receiptAnswers,
   type ReceiptAnswers,
@@ -38,6 +39,8 @@ export const browserExtractedOrderSchema = z.object({
   lines: z.array(
     z.object({
       title: z.string(),
+      color: z.string().nullable().describe(ITEM_OPTION_RULE),
+      size: z.string().nullable().describe(ITEM_OPTION_RULE),
       /** Count, or the printed weight for a weighed item (e.g. 1.37). */
       quantity: z.number().nullable(),
       /** The printed unit for a weighed or measured item (lb, kg, oz), else null. */
@@ -109,7 +112,16 @@ export const browserExtractedOrderSchema = z.object({
   warnings: z.array(z.string()),
   confidence: z.enum(["high", "medium", "low"]),
 });
-export type BrowserExtractedOrder = z.infer<typeof browserExtractedOrderSchema>;
+/** Old Run readings predate item options. Both live schemas require every key. */
+export const storedOrderReadingSchema = browserExtractedOrderSchema.extend({
+  lines: z.array(
+    browserExtractedOrderSchema.shape.lines.element.partial({
+      color: true,
+      size: true,
+    }),
+  ),
+});
+export type BrowserExtractedOrder = z.infer<typeof storedOrderReadingSchema>;
 
 /** What the second reader of a page or a receipt mail also answers. */
 export const linkedReceiptSchema = browserExtractedOrderSchema.extend({

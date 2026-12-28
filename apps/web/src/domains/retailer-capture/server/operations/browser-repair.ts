@@ -2433,18 +2433,18 @@ export async function loadPurchaseRepairContext(
           ...(unlinked && { unlinked }),
         });
   }
-  if (
+  const receiptStartUrl =
     !context.initialUrl &&
     !context.purchase?.orderUrl &&
     input.receiptStart &&
     (await orderBinding(db, loaded, input.receiptStart.url)) === true
-  )
-    return {
-      ...context,
-      initialUrl: input.receiptStart.url,
-      investigation: investigationContext,
-    };
-  return { ...context, investigation: investigationContext };
+      ? input.receiptStart.url
+      : undefined;
+  return {
+    ...context,
+    ...(receiptStartUrl ? { initialUrl: receiptStartUrl } : {}),
+    ...(investigationContext ? { investigation: investigationContext } : {}),
+  };
 }
 
 export async function loadSavedOrderContext(

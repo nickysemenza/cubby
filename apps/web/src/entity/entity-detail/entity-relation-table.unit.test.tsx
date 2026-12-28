@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/purchase";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
-  act,
   fireEvent,
   render,
   screen,
@@ -178,26 +177,15 @@ describe("EntityRelationTable", () => {
         };
       },
     );
-    const relation = (
+    render(
       <EntityRelationTable
         plan={planFor("vendor", "purchased-products")}
         recordId={vendorId}
         title="Purchased products"
         operations={{ list, connectedRecords }}
-      />
+      />,
+      { wrapper: harness.wrapper },
     );
-    const initial = await act(async () =>
-      render(relation, { wrapper: harness.wrapper }),
-    );
-    await waitFor(() => {
-      const lists = harness.queryClient
-        .getQueryCache()
-        .getAll()
-        .filter((query) => query.queryKey[1] === "entity.list");
-      expect(lists.some(({ state }) => state.status === "success")).toBe(true);
-    });
-    initial.unmount();
-    render(relation, { wrapper: harness.wrapper });
     const first = (
       await screen.findByRole("link", { name: "Synthetic vendor product 1" })
     ).closest("tr");

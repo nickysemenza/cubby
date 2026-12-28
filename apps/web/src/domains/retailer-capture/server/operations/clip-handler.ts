@@ -7,6 +7,7 @@ import {
   type BrowserEvidenceDocument,
   type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import type {
   ImageShortcode,
   PurchaseShortcode,
@@ -47,6 +48,7 @@ import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
 import { heldSentence } from "../policy/held-sentence";
 import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
+import { rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -504,17 +506,71 @@ export function titlesMatch(left: string, right: string): boolean {
   return short.length >= 16 && long.startsWith(short);
 }
 
-const AMOUNT = /\d[\d,]*(?:\.\d+)?/gu;
+/** A link can name only the bundle at the start of a longer description.
+ * A photo belongs to the complete row. */
+export function tableRowText(cells: string[], label?: string) {
+  return (
+    label && cells[0]?.startsWith(label + " ")
+      ? [label, ...cells.slice(1)]
+      : cells
+  )
+    .join(" ")
+    .trim();
+}
 
-/**
- * Whether a printed row is this line's and no other's, so that a reader can
- * not give one item the row of another. It names this item alone. Lines that
- * share a title but not a price also need their own price printed there.
- */
+/** The linked item carries one signed reduction. It must reconcile both
+ * printed totals, including the unit prices when several were bought. */
+function discountedRow(
+  tables: BrowserCommandObservation["tables"],
+  line: BrowserExtractedOrder["lines"][number],
+  text: string,
+) {
+  const { productLinkId, quantity, amount, sku } = line;
+  if (!productLinkId || !quantity || amount === null || !sku) return false;
+  const [match, ...others] = tables.flatMap(({ rows, rowAssets }) =>
+    (rowAssets ?? [])
+      .filter(({ linkRefs }) => linkRefs.includes(productLinkId))
+      .map(({ row, imageRef }) => ({ cells: rows[row], imageRef })),
+  );
+  if (!match?.cells || others.length || match.cells.length !== 5) return false;
+  const { cells, imageRef } = match;
+  const [description, code, units, count, totals] = cells;
+  if (
+    !description?.startsWith(line.title + " ") ||
+    code !== sku ||
+    count !== String(quantity) ||
+    !units ||
+    !totals ||
+    text !== tableRowText(cells, imageRef ? undefined : line.title)
+  )
+    return false;
+  const [delta, ...more] = rowPrices(description, true) ?? [];
+  const [old, net, ...extra] = rowPrices(totals, true) ?? [];
+  const [each, paid, ...rest] = rowPrices(units, true) ?? [];
+  return (
+    delta !== undefined &&
+    delta < 0 &&
+    !more.length &&
+    old !== undefined &&
+    net === Math.round(amount * 100) &&
+    !extra.length &&
+    old + delta === net &&
+    each !== undefined &&
+    paid !== undefined &&
+    !rest.length &&
+    each * quantity === old &&
+    paid * quantity === net &&
+    (line.unitPrice === null || paid === Math.round(line.unitPrice * 100))
+  );
+}
+
+/** A price can rule out a namesake even if only one was bought. When two
+ * order lines share a title, the row must distinguish them by line amount. */
 function isRowOf(
   text: string,
   line: BrowserExtractedOrder["lines"][number],
   lines: BrowserExtractedOrder["lines"],
+  tables: BrowserCommandObservation["tables"],
 ) {
   const title = foldTitle(line.title);
   const named = itemsNamed(
@@ -525,13 +581,20 @@ function isRowOf(
   const rivals = lines.filter(
     (one) => one.amount !== line.amount && foldTitle(one.title) === title,
   );
-  if (!rivals.length) return true;
-  const printed = new Set(
-    (text.match(AMOUNT) ?? []).map((one) => Number(one.replaceAll(",", ""))),
+  // A row can show the old price beside the sale price. Neither alone
+  // identifies the item, even when only one namesake was bought.
+  const amounts = rowPrices(text);
+  if (!amounts) return false;
+  const cents = (price: number) => Math.round(price * 100);
+  const expected = [line.amount, line.unitPrice].flatMap((price) =>
+    price === null ? [] : [cents(price)],
   );
-  const prints = ({ amount }: { amount: number | null }) =>
-    amount !== null && printed.has(amount);
-  return prints(line) && !rivals.some(prints);
+  if (amounts.some((amount) => !expected.includes(amount)))
+    return !rivals.length && discountedRow(tables, line, text);
+  if (!rivals.length) return true;
+  const prints = (price: number | null) =>
+    price !== null && amounts.includes(cents(price));
+  return prints(line.amount) && !rivals.some((other) => prints(other.amount));
 }
 
 /**
@@ -562,9 +625,12 @@ export function resolveEvidenceBindings(
   order: BrowserExtractedOrder,
   evidenceDoc: BrowserEvidenceDocument | undefined,
   pageHost: string,
+  tables: BrowserCommandObservation["tables"] = [],
 ): {
   lineLinks: Map<number, LineLinks>;
   boundLines: BrowserLineEvidence[];
+  /** What the verified row of each line prints. */
+  rowTexts: Map<number, string>;
 } {
   const blocksById = new Map(
     (evidenceDoc?.blocks ?? []).map((block) => [block.id, block] as const),
@@ -578,6 +644,7 @@ export function resolveEvidenceBindings(
 
   const lineLinks = new Map<number, LineLinks>();
   const boundLines: BrowserLineEvidence[] = [];
+  const rowTexts = new Map<number, string>();
   const usedStagedKeys = new Set<string>();
 
   order.lines.forEach((line, lineIndex) => {
@@ -611,7 +678,17 @@ export function resolveEvidenceBindings(
       return;
     }
     const isRow = (blocks: BrowserEvidenceDocument["blocks"]) =>
-      isRowOf(blocks.map(({ text }) => text).join("\n"), line, order.lines);
+      isRowOf(
+        blocks.map(({ text }) => text).join("\n"),
+        line,
+        order.lines,
+        blocks.length === 1 &&
+          blocks[0]?.linkIds?.length === 1 &&
+          blocks[0].linkIds[0] === line.productLinkId &&
+          linksById.get(blocks[0].linkIds[0])?.text === line.title
+          ? tables
+          : [],
+      );
     const [citedGroup] = citedGroups;
     // A group that prints several items is no row, so it vouches for nothing.
     const rowGroup =
@@ -624,6 +701,8 @@ export function resolveEvidenceBindings(
         (rowGroup !== undefined && block.groupId === rowGroup) ||
         isRow([block]),
     );
+    if (rowBlocks.length)
+      rowTexts.set(lineIndex, rowBlocks.map(({ text }) => text).join("\n"));
     const directLinkIds = new Set(
       rowBlocks.flatMap((one) => one.linkIds ?? []),
     );
@@ -709,7 +788,7 @@ export function resolveEvidenceBindings(
     });
   });
 
-  return { lineLinks, boundLines };
+  return { lineLinks, boundLines, rowTexts };
 }
 
 /** A verified product link on the store's own origin. */

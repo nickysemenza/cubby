@@ -308,6 +308,22 @@ currency that Pi reads.
 
 **Proof gap.** One run per model. Real Emails need a rerun after deployment.
 
+### Order photos and selected options · J1, J3, G1
+
+Local synthetic checks cover a tee sold in two colors. Citing the cheaper
+row for the more expensive tee gives it no color, link, photo or SKU.
+In `Size: 10 USD 20.00`, the price is 20. Two bare numbers around `USD`
+leave the row ambiguous. A repeated photo cannot identify either item.
+Text below an item's recorded end cannot supply its color.
+
+Both readers must agree on a selection. Saving a separate option keeps
+the original title for reimport. A second Run that omits an unknown brand
+leaves the open question unchanged. A known printed brand survives the answer.
+
+**Open.** Verify exact option and photo coverage in installed Capture,
+including old pages without item boundaries. Check a second delivery and
+undo against the stored purchase. Measure unattended Runs separately.
+
 ### Folded receipt rows · J1, J3
 
 A synthetic receipt kept purchased items inside closed disclosures. Chrome sent

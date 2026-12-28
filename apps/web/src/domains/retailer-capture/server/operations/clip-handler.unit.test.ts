@@ -1170,21 +1170,145 @@ describe("round 2 containment", () => {
         ).toEqual([none, none]);
       });
 
-      it("tells two lines of one title by their prices", () => {
+      it.each([
+        ["$10.00", "$1,012.00"],
+        ["USD 10", "USD 1,012"],
+        ["10 USD", "1,012 USD"],
+      ])(
+        "distinguishes namesakes priced %s and %s even when only one was bought",
+        (cheap, dear) => {
+          const blocks = [
+            row(1, `Synthetic mug Red ${cheap} SKU-1`),
+            row(2, `Synthetic mug Blue ${dear} SKU-2`),
+          ];
+          const mug = (at: number, amount: number) =>
+            item("Synthetic mug", at, amount);
+          expect(boundRows(blocks, [mug(1, 10), mug(2, 1012)])).toEqual([
+            all("1"),
+            all("2"),
+          ]);
+          expect(boundRows(blocks, [mug(2, 10), mug(1, 1012)])).toEqual([
+            none,
+            none,
+          ]);
+          expect(boundRows(blocks, [mug(2, 1012)])).toEqual([all("2")]);
+          expect(bind(blocks, [mug(1, 1012)]).rowTexts.size).toBe(0);
+          expect(boundRows(blocks, [mug(1, 1012)])).toEqual([none]);
+        },
+      );
+
+      it.each([
+        ["USD 1,299.", 1299],
+        ["USD 1,234.5", 1234.5],
+      ] as const)("keeps %s off the one-dollar namesake", (price, amount) => {
+        const blocks = [row(1, `Crew tee Navy ${price} SKU-1`)];
+        expect(
+          boundRows(blocks, [
+            item("Crew tee", 1, 1),
+            item("Crew tee", 1, amount),
+          ]),
+        ).toEqual([none, all("1")]);
+      });
+
+      it("keeps a currency label separate from adjacent measurements", () => {
         const blocks = [
-          row(1, "Synthetic mug Red $10.00 SKU-1"),
-          row(2, "Synthetic mug Blue $1,012.00 SKU-2"),
+          row(1, "Trail mix Currency: USD\n1.5 lb SKU-1"),
+          row(2, "Running shoe Size: 9.5\nUSD $20.00 SKU-2"),
         ];
-        const mug = (at: number, amount: number) =>
-          item("Synthetic mug", at, amount);
-        expect(boundRows(blocks, [mug(1, 10), mug(2, 1012)])).toEqual([
+        expect(
+          boundRows(blocks, [
+            item("Trail mix", 1, 1.5),
+            item("Trail mix", 1, 4),
+            item("Running shoe", 2, 20),
+            item("Running shoe", 2, 40),
+          ]),
+        ).toEqual([none, none, all("2"), none]);
+      });
+
+      it("keeps the total beside a dollar-marked unit price when checking namesakes", () => {
+        const lines = [
+          { ...item("Crew tee", 1, 20), quantity: 2, unitPrice: 10 },
+          item("Crew tee", 1, 10),
+        ];
+        for (const total of ["20 USD", "20.00 USD", "USD 20", "$20 USD"])
+          for (const each of ["$10", "$10.00"])
+            for (const gap of [" ", "\n"]) {
+              const blocks = [
+                row(
+                  1,
+                  `Crew tee Navy Line total ${total}${gap}${each} each SKU-1`,
+                ),
+              ];
+              expect(boundRows(blocks, lines)).toEqual([none, none]);
+            }
+      });
+
+      it("never chooses a namesake by its percentage off", () => {
+        const blocks = [row(1, "Crew tee Navy Currency: USD\n20% off SKU-1")];
+        expect(
+          boundRows(blocks, [item("Crew tee", 1, 20), item("Crew tee", 1, 40)]),
+        ).toEqual([none, none]);
+      });
+
+      it.each([
+        ["Was $20.00 Now $10.00", 20],
+        ["Size: 10.00 USD 20.00", 10],
+        ["Size: 10.00 USD 20", 10],
+        ["USD 10–20", 10],
+        ["10 – 20 USD", 20],
+        ["Was USD 20 Now USD 10", 20],
+        ["Was $20.00 Now USD 10", 20],
+      ] as const)("withholds the entire ambiguous row %s", (prices, amount) => {
+        const blocks = [
+          row(1, `Crew tee Navy ${prices} SKU-1`),
+          row(2, `Crew tee Red $${amount}.00 SKU-2`),
+        ];
+        const lines = [item("Crew tee", 1, amount)];
+        expect(bind(blocks, lines).rowTexts.size).toBe(0);
+        expect(boundRows(blocks, lines)).toEqual([none]);
+      });
+
+      it("does not turn the size before a USD price into another price", () => {
+        const blocks = [
+          row(1, "Crew tee Navy Size: 10 USD 20.00 SKU-1"),
+          row(2, "Crew tee Red USD 10.00 SKU-2"),
+        ];
+        const tee = (at: number, amount: number) =>
+          item("Crew tee", at, amount);
+        expect(boundRows(blocks, [tee(1, 10)])).toEqual([none]);
+        expect(boundRows(blocks, [tee(1, 20), tee(2, 10)])).toEqual([
           all("1"),
           all("2"),
         ]);
-        expect(boundRows(blocks, [mug(2, 10), mug(1, 1012)])).toEqual([
-          none,
-          none,
-        ]);
+      });
+
+      it("never mistakes a count or SKU for a row price", () => {
+        const tee = (at: number) => [item("Crew tee", at, 20)];
+        expect(
+          boundRows([row(1, "Crew tee Black Qty: 2 204518 SKU-1")], tee(1)),
+        ).toEqual([all("1")]);
+        const cheaper = [
+          row(3, "Crew tee Size 20 USD 10 SKU-3"),
+          row(1, "Crew tee Navy USD 10 Qty: 20 SKU 20 SKU-1"),
+          row(2, "Crew tee Navy $10.00 USD 20 SKU-2"),
+        ];
+        expect(boundRows(cheaper, tee(1))).toEqual([none]);
+        expect(boundRows(cheaper, tee(2))).toEqual([none]);
+        expect(boundRows(cheaper, tee(3))).toEqual([none]);
+        // No column or currency tells a count or a code from a price.
+        for (const [left, right] of [
+          ["Qty: 10", "SKU 20"],
+          ["1 10", "1 20"],
+        ])
+          expect(
+            boundRows(
+              [
+                row(1, "Synthetic mug Red " + left),
+                row(2, "Synthetic mug Blue " + right),
+              ],
+              [item("Synthetic mug", 1, 10), item("Synthetic mug", 2, 20)],
+            ),
+          ).toEqual([none, none]);
       });
     });
 

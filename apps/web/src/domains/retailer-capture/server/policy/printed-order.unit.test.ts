@@ -12,6 +12,7 @@ import { YES } from "../operations/itemize-purchase.fixtures";
 import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
+  agreedOptions,
   checkSameItems,
   checkReadingsAgree,
   checkStoredPage,
@@ -20,8 +21,42 @@ import {
   printedPaymentConflict,
   provenCard,
   readingsGiveCard,
+  rowPrices,
   statesTotal,
 } from "./printed-order";
+
+it.each([
+  ["$10.00 Net: -$8 USD", [1000, -800]],
+  ["Synthetic mug (-$2 USD)", [-200]],
+  ["USD\n20", [2000]],
+  ["20\nUSD", [2000]],
+  ["Currency: USD 1.5 lb", []],
+  ["Blue,USD 99 MUG-101", [9900]],
+  ["USD 10, $8.00, 8 USD", [1000, 800, 800]],
+  ["(USD 2.00)", [-200]],
+] as const)(
+  "reads each price once with its original sign in %s",
+  (text, amounts) => {
+    expect(rowPrices(text, true)).toEqual(amounts);
+  },
+);
+
+it("reads complete USD amounts and excludes percentages at numeric boundaries", () => {
+  for (const whole of ["1", "1299", "1,299", "1,234,567"])
+    for (const fraction of ["", ".5", ".50"]) {
+      const value = whole + fraction;
+      const cents = Number(value.replaceAll(",", "")) * 100;
+      const expected = fraction === ".5" && !whole.includes(",") ? [] : [cents];
+      for (const end of ["", ".", ",", ";", " / item"]) {
+        expect(rowPrices(`USD ${value}${end}`)).toEqual(expected);
+        expect(rowPrices(`${value} USD${end}`)).toEqual(expected);
+      }
+      for (const percent of ["%", " %"]) {
+        expect(rowPrices(`Currency: USD\n${value}${percent} off`)).toEqual([]);
+        expect(rowPrices(`$${value}${percent} off`)).toEqual([]);
+      }
+    }
+});
 
 const page = (
   payment: string,
@@ -36,6 +71,86 @@ const page = (
     tables: [],
   });
 const VISA = "Payment method\nVisa ending in 4242";
+
+it.each([
+  ["both quote", "Navy", "Navy", "Navy"],
+  ["one leaves out", "Navy", null, undefined],
+  ["one words otherwise", "Navy", "Navy blue", undefined],
+  ["the row does not print", "Red", "Red", undefined],
+  ["only the claim takes from elsewhere", "Red", "Navy", undefined],
+  ["is part of a printed word", "Nav", "Nav", undefined],
+])("keeps only an item's own color: %s", (_, own, other, color) => {
+  const line = { title: "Crew tee", amount: 20 };
+  const options = agreedOptions(
+    fromPartial({ ...line, color: own }),
+    fromPartial({ ...line, color: other }),
+    "Crew tee\nNavy blue / Black\nM",
+  );
+  expect(options.color).toBe(color);
+});
+
+it.each(["$20.00 - 2 pack", "USD 10 – 20"])(
+  "still refuses conflicting colors beside %s",
+  (price) => {
+    const item = { title: "Crew tee", amount: 20 };
+    expect(() =>
+      agreedOptions(
+        fromPartial({ ...item, color: "Navy" }),
+        fromPartial({ ...item, color: "Black" }),
+        ["Crew tee", "Navy", "Black", price].join("\n"),
+      ),
+    ).toThrow(/color/u);
+  },
+);
+
+it.each([
+  ["only as the count", "2", "Qty: 2\n$20.00", undefined],
+  ["only as the count, twice", "2", "Qty: 2\n$20.00\nQty: 2", undefined],
+  ["as the count and its sum", "2", "Qty: 2\n2 × $10.00\n$20.00", undefined],
+  // Nothing but a label's wording tells these from a count printed twice.
+  ["beside the count", "2", "Size 2\nQty: 2\n$20.00", undefined],
+  ["beside the count in one row", "2", "2 2 $20.00", undefined],
+  ["with its label", "Size 2", "Size 2\nQty: 2\n$20.00", "Size 2"],
+  ["in a spaced currency range", "20", "USD 10 – 20", undefined],
+  ["in a currency range", "20", "USD 10–20", undefined],
+  ["before a decimal price", "10", "Size: 10 USD 20.00", "10"],
+  ["in the line total", "20", "Line total 20 USD\n$10.00 each", undefined],
+  ["before a discount", "10", "Size: 10\n20%\nUSD $20.00 SKU-1", "10"],
+  ["from the discount", "20", "Size: 10\n20%\nUSD $20.00 SKU-1", undefined],
+  ["after a discount", "10", "USD $20.00\n20%\nSize: 10", "10"],
+  ["in a percentage", "20", "Currency: USD\n20% off", undefined],
+  ["above a marked price", "9.5", "Size: 9.5\nUSD $20.00", "9.5"],
+  ["after a decimal size", "20", "Size: 10.00 USD 20", undefined],
+  ["as a USD price", "20", "USD 20", undefined],
+  ["as a price before USD", "20", "20 USD", undefined],
+  ["as a quoted price", "USD 20", "USD 20", undefined],
+  ["beside a USD price", "20", "Size 20 / USD 20", "20"],
+  ["only as the price", "20", "$20", undefined],
+  ["as the price with its sign", "$20.00", "$20.00", undefined],
+  ["beside the price", "20", "Size 20\n$20", "20"],
+  ["as neither", "9.5", "9.5\nQty: 2\n$20.00", "9.5"],
+  ["with its unit", "2 oz", "2 oz\nQty: 2\n$20.00", "2 oz"],
+])("keeps a size printed %s only if it is one", (_, size, row, kept) => {
+  const line = fromPartial<Parameters<typeof agreedOptions>[0]>({
+    title: "Crew tee",
+    quantity: 2,
+    amount: 20,
+    size,
+  });
+  expect(agreedOptions(line, line, `Crew tee\n${row}`).size).toBe(kept);
+});
+
+it.each([
+  ["once", "Qty: 2\n$12.00"],
+  ["twice", "Qty: 2\n2 × $6.00\n$12.00"],
+])("takes no count printed %s for a size without a quantity", (_, row) => {
+  const line = fromPartial<Parameters<typeof agreedOptions>[0]>({
+    title: "Pine mug",
+    quantity: null,
+    size: "2",
+  });
+  expect(agreedOptions(line, line, `Pine mug\n${row}`).size).toBeUndefined();
+});
 
 it("recognizes a denied authorization as a payment conflict", () => {
   expect(printedPaymentConflict("Authorization was denied")).toBe(true);

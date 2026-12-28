@@ -401,6 +401,46 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await linkOf(tray)).toBeNull();
       });
 
+      it.each([
+        ["Unheard Kiln", { create: {} }],
+        ["Synthetic ceramics", { create: { brand: "Synthetic ceramics" } }],
+      ])(
+        "asks about a new Product of %s with only a brand it would get",
+        async (brand, kept) => {
+          const name = `${brand} pine mug`;
+          const page = orderPage(name);
+          const item = await itemized([name], { page });
+          const { home, target, code } = item;
+          const ask = (
+            { link }: Pick<Item, "link">,
+            choice: typeof kept | typeof newMug,
+          ) => link([{ expenseShortcode: code, choices: [choice] }]);
+          const stored = () => q().select().from(needsYouQuestion);
+          expect(reasons(await ask(item, { create: { brand } }))).toEqual([
+            "needs_choice",
+          ]);
+          const before = await stored();
+          expect(before).toMatchObject([
+            { metadata: { repairAsks: [{ item: { choices: [kept] } }] } },
+          ]);
+          await over(item);
+
+          const later = await repairRun(home, target, { page });
+          expect(reasons(await ask(later, kept))).toEqual(["needs_choice"]);
+          expect(await stored()).toEqual(before);
+
+          const [question] = await questions(home);
+          await answer(home, question!.id, [
+            choiceOf(question, name, "Add it as a new Product"),
+          ]);
+          const [made] = await q()
+            .select({ brandId: product.brandId })
+            .from(product)
+            .where(eq(product.name, name));
+          expect(made!.brandId !== null).toBe("brand" in kept.create);
+        },
+      );
+
       it("refreshes the question when the purchase leaves the first account", async () => {
         const item = await unsure(true);
         const { home, target, asked, tray, namesake } = item;

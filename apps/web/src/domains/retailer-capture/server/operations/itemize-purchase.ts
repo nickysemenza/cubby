@@ -103,6 +103,8 @@ import {
 import { ClipRefusal } from "../policy/clip-refusal";
 import { pairMutuallyUnique } from "../policy/pair-lines";
 import {
+  agreedOptions,
+  legacyItemText,
   checkAnswers,
   checkPrintedOrder,
   checkReceiptMail,
@@ -245,19 +247,38 @@ type StoreBinding = Pick<
 > &
   Partial<Pick<CaptureBinding, "vendorAccountShortcode">>;
 
+/** The one line that is exactly an item's title, with up to four lines below it
+ * in its section of the page. Nothing when no line or several are. */
+function textAtTitle(text: string, titles: readonly string[]) {
+  const spaced = (value: string) => value.replace(/\s+/gu, " ").trim();
+  const own = new Set(titles.map(spaced));
+  const rows = text.split("\n").map(spaced);
+  const [at, ...others] = rows.flatMap((row, index) =>
+    own.has(row) ? [index] : [],
+  );
+  if (at === undefined || others.length) return "";
+  const near = rows.slice(at, at + 5);
+  const end = near.indexOf("---");
+  return legacyItemText(near.slice(0, end < 0 ? undefined : end));
+}
+
 /** The link, photo and SKU the page has for each line of the claim. Only the
  * second reader cites them, so a line gets those of the one line it can be
- * there. */
+ * there, and the color and size that both read in its row. An order's one item
+ * is the same in both readings under any title they agreed on, but a looser
+ * title earns it no link. Only on a page without rows to cite can its text at
+ * its title print a color or size. */
 function citedLinks(
   { lines }: ReturnType<typeof claimAsExtraction>,
   read: BrowserExtractedOrder,
   page: Parameters<typeof savedOrderEvidence>[0],
   evidence: ReturnType<typeof savedOrderEvidence>,
 ): Map<number, LineLinks> {
-  const { lineLinks } = resolveEvidenceBindings(
+  const { lineLinks, rowTexts } = resolveEvidenceBindings(
     read,
     evidence,
     normalizeBrowserDomain(page.finalUrl) ?? "",
+    page.tables,
   );
   const { pairs } = pairMutuallyUnique(
     lines,
@@ -265,10 +286,22 @@ function citedLinks(
     (own, other) =>
       own.amount === other.amount && titlesMatch(own.title, other.title),
   );
+  const isOnly = lines.length === 1 && read.lines.length === 1;
   return new Map(
-    [...pairs].flatMap(([own, other]) => {
-      const links = lineLinks.get(other);
-      return links ? [[own, links] as const] : [];
+    [...(isOnly ? [[0, 0] as const] : pairs)].map(([own, other]) => {
+      const [line, reading] = [lines[own]!, read.lines[other]!];
+      const text =
+        rowTexts.get(other) ??
+        (isOnly &&
+        !evidence &&
+        !page.positions?.some(({ end }) => end !== undefined)
+          ? textAtTitle(page.text, [line.title, reading.title])
+          : "");
+      const links = pairs.has(own) ? lineLinks.get(other) : undefined;
+      return [
+        own,
+        { ...links, ...agreedOptions(line, reading, text) },
+      ] as const;
     }),
   );
 }
@@ -1869,9 +1902,9 @@ async function writeItemization(
     digestOtherPurchases(tx, target.id),
     splitShares(tx, before),
   ]);
-  const lineLinks: ReadonlyMap<number, LineLinks> = checked.evidence
-    ? citedLinks(order, read, page, checked.evidence)
-    : new Map();
+  const lineLinks: ReadonlyMap<number, LineLinks> = mail
+    ? new Map()
+    : citedLinks(order, read, page, checked.evidence);
   const capture = () =>
     recordCapture(tx, actor, member.ledgerPartyId, binding, order, {
       externalKey,

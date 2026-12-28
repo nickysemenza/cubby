@@ -12,9 +12,11 @@ import { asc, eq, ne } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { cubbyToolResult } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
+import { repairContextPage } from "~/domains/run/server/operations/repair-context-page";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   browserAgentCommand,
@@ -25,7 +27,9 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
+  image,
   orderMailEvent,
+  product,
   purchase,
   run,
   sourceOrderObservation,
@@ -75,6 +79,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const home = await household();
     const target = await bankPurchase(home);
     const href = `https://${HOST}/products/mug`;
+    const activeCodes = () =>
+      q()
+        .select({ code: entityExternalId.externalId })
+        .from(entityExternalId)
+        .where(notDeleted(entityExternalId))
+        .orderBy(asc(entityExternalId.id));
+    const original = await activeCodes();
     const { itemize, reads } = await repairRun(home, target, {
       page: {
         links: [{ ref: "l1", label: "Pine mug", kind: "product", href }],
@@ -114,10 +125,136 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     expect(stored?.extraction).not.toHaveProperty(
       "candidate.lines.1.productUrl",
     );
+    expect(await activeCodes()).toContainEqual({ code: "PINE-102" });
+    await undoWrite(home, target.id, result.receiptRef);
+    expect(await activeCodes()).toEqual(original);
+    expect((await stateOf(target.id)).purchases).toMatchObject([
+      { orderId: null },
+    ]);
+  });
+
+  it("keeps the cited photo of an exact list item on an explicit repair, and undoes it", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const before = await stateOf(target.id);
+    const media = async () => ({
+      images: await q().$count(image),
+      products: await q().$count(product),
+    });
+    const mediaBefore = await media();
+    const src = "https://cdn.example.test/mug.jpg";
+    const text = pageText();
+    const { itemize, reads } = await repairRun(home, target, {
+      page: {
+        images: [{ ref: "i1", src, alt: "", width: 200, height: 200 }],
+        positions: [
+          {
+            ref: "i1",
+            offset: text.indexOf("Pine mug"),
+            end: text.indexOf("\nOak tray"),
+          },
+        ],
+      },
+      // The reader gives both items the one photo. Only one prints it.
+      reading: {
+        lines: readingOf().order.lines.map((line) => ({
+          ...line,
+          sourceBlockIds: ["b1"],
+          imageId: "i1",
+        })),
+      },
+    });
+    const result = applied(await itemize());
+    expect(reads[0]?.evidence).toContain("[b1] [i1] Pine mug");
+    const [kept] = await q()
+      .select({ extraction: sourceOrderObservation.extraction })
+      .from(sourceOrderObservation);
+    expect(kept?.extraction).toMatchObject({
+      candidate: {
+        lines: [{ title: "Pine mug", imageUrl: src }, { title: "Oak tray" }],
+      },
+    });
+    expect(kept?.extraction).not.toHaveProperty("candidate.lines.1.imageUrl");
+    expect(await media()).toEqual(mediaBefore);
     await undoWrite(home, target.id, result.receiptRef);
     expect((await stateOf(target.id)).purchases).toMatchObject([
       { orderId: null },
     ]);
+    expect((await stateOf(target.id)).expenses).toHaveLength(
+      before.expenses.length,
+    );
+    expect(await media()).toEqual(mediaBefore);
+  });
+
+  it("omits an absent investigation on purchase context reloads so structured reads accept it", async () => {
+    const home = await household();
+    const target = await bankPurchase(home);
+    const purchaseShortcode = parseShortcodeFor("purchase", target.shortcode);
+    const { run: active } = await repairRun(home, target);
+
+    const readStructured = async () => {
+      const context = await loadPurchaseRepairContext(ctx.db, active.id);
+      const page = await repairContextPage(context);
+      const tool = cubbyToolResult(
+        { content: [], structuredContent: page },
+        true,
+      );
+      expect(tool.isError).toBe(false);
+      return tool.structuredOutput;
+    };
+
+    const ordinary = await readStructured();
+    expect(ordinary).toMatchObject({
+      targetKind: "purchase",
+      purchase: { shortcode: purchaseShortcode },
+    });
+    expect(ordinary).not.toHaveProperty("investigation");
+
+    const receiptUrl = `https://${HOST}/orders/receipt-1001`;
+    await q()
+      .update(run)
+      .set({
+        input: purchaseRepairRunInput.parse({
+          ...active.input,
+          initialUrl: null,
+          receiptStart: { url: receiptUrl, proof: "a".repeat(64) },
+        }),
+      })
+      .where(eq(run.id, active.id));
+    {
+      using receipt = vi
+        .spyOn(await import("../repo/repair-receipt"), "currentReceiptStart")
+        .mockResolvedValueOnce(true);
+      const fromReceipt = await readStructured();
+      expect(receipt).toHaveBeenCalledTimes(1);
+      expect(fromReceipt).toMatchObject({
+        initialUrl: receiptUrl,
+        purchase: { shortcode: purchaseShortcode },
+      });
+      expect(fromReceipt).not.toHaveProperty("investigation");
+    }
+
+    await q()
+      .update(run)
+      .set({
+        input: purchaseRepairRunInput.parse({
+          ...active.input,
+          investigation: {
+            target: { entity: "purchase", id: purchaseShortcode },
+            intent: "find_receipt",
+          },
+        }),
+      })
+      .where(eq(run.id, active.id));
+    const investigated = await readStructured();
+    expect(investigated).toMatchObject({
+      purchase: { shortcode: purchaseShortcode },
+      investigation: {
+        target: { entity: "purchase", id: purchaseShortcode },
+        intent: "find_receipt",
+        purchases: [purchaseShortcode],
+      },
+    });
   });
 
   describe("saving the order page", () => {

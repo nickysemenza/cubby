@@ -12,11 +12,17 @@ import {
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 
 import { pageConflictCues } from "../policy/ai-receipt-extraction";
+import { legacyItemText } from "../policy/printed-order";
 import {
   isOriginAllowedForRun,
   parseVerifiedBrowserUrl,
 } from "./browser-command-lifecycle";
-import { orderPageKey, replayAliases, safeImageUrl } from "./clip-handler";
+import {
+  orderPageKey,
+  replayAliases,
+  safeImageUrl,
+  tableRowText,
+} from "./clip-handler";
 
 const MAX_TABLES = 12;
 const MAX_ROWS = 60;
@@ -220,13 +226,84 @@ export async function savedOrderPage(
 }
 
 /**
+ * The item text of each photo that Chrome gave an exact end. An offset alone
+ * does not say where its item stops, so a place without an end, or one that is
+ * cut, overlaps another photo's or is printed in a table as well, names no item.
+ */
+function photoRows({
+  kind,
+  incomplete,
+  text,
+  images,
+  tables,
+  positions = [],
+  challenge,
+  truncated,
+}: BrowserCommandObservation) {
+  if (
+    kind !== "order" ||
+    incomplete ||
+    truncated ||
+    challenge.detected ||
+    !positions.some(({ end }) => end !== undefined)
+  )
+    return [];
+  const imageRefs = new Set(images.map(({ ref }) => ref));
+  const inTables = new Set(
+    tables.flatMap(({ rowAssets = [] }) =>
+      rowAssets.flatMap(({ imageRef }) => imageRef ?? []),
+    ),
+  );
+  const tableRows = new Set(
+    tables.flatMap(({ rows }) =>
+      rows.map((cells) => wordsOf(cells.join("\n"))),
+    ),
+  );
+  const photos = positions.filter(({ ref }) => imageRefs.has(ref));
+  return photos.flatMap((photo) => {
+    const { ref, offset, end } = photo;
+    if (
+      end === undefined ||
+      !Number.isInteger(offset) ||
+      !Number.isInteger(end) ||
+      offset < 0 ||
+      end <= offset ||
+      end > text.length ||
+      inTables.has(ref)
+    )
+      return [];
+    // A photo ahead of its item's first word can sit on the break before it.
+    const startsLine =
+      offset === 0 || text[offset - 1] === "\n" || text[offset] === "\n";
+    const endsLine = end === text.length || text[end] === "\n";
+    const isOverlapped = photos.some(
+      (other) =>
+        other !== photo &&
+        other.offset < end &&
+        Math.max(other.end ?? 0, other.offset + 1) > offset,
+    );
+    if (!startsLine || !endsLine || isOverlapped) return [];
+    const words = text.slice(offset, end).trim();
+    return !words ||
+      words.length > 600 ||
+      words.split("\n").some((line) => line.trim() === BREAK) ||
+      tableRows.has(wordsOf(words))
+      ? []
+      : [{ ref, words }];
+  });
+}
+
+/**
  * The stored page's rows with their links and photos, as a reader cites them:
  * the inverse of {@link savedOrderPage}, for the second reading and for binding
  * what it cites. Older observations give only the start of each row. Never
  * extend a block into the next row or beyond its own printed text.
  */
 export function savedOrderEvidence(
-  {
+  page: BrowserCommandObservation,
+  exactRowsOnly = false,
+): BrowserEvidenceDocument | undefined {
+  const {
     text,
     links,
     images,
@@ -234,9 +311,7 @@ export function savedOrderEvidence(
     positions = [],
     collapsedItems = [],
     collapsedRefs = [],
-  }: BrowserCommandObservation,
-  tablesOnly = false,
-): BrowserEvidenceDocument | undefined {
+  } = page;
   const parse = (ref: string) => {
     const [id = ref, groupId] = ref.split(".");
     return { id, ...(groupId && { groupId }) };
@@ -258,9 +333,9 @@ export function savedOrderEvidence(
       imageIds: ids(false),
     });
   };
-  // An investigation gives exact table rows. Its loose text offsets do
-  // not establish where an item ends, so never use those to bind assets.
-  if (tablesOnly || (!positions.length && !collapsedRefs.length)) {
+  // An investigation gives exact table rows and photo items. Its loose text
+  // offsets do not establish where an item ends, so never bind assets by those.
+  if (exactRowsOnly || (!positions.length && !collapsedRefs.length)) {
     // Investigation refs are page-local and ungrouped. Reject collisions
     // before the shared resolver indexes them by ID.
     const imageRefs = new Set(images.map(({ ref }) => ref));
@@ -281,19 +356,27 @@ export function savedOrderEvidence(
         // see the complete table, including the description after the link.
         const label =
           refs.length === 1 && !imageRef ? labels.get(refs[0]!) : undefined;
-        const words = (
-          label && cells[0]!.startsWith(label + " ")
-            ? [label, ...cells.slice(1)]
-            : cells
-        )
-          .join(" ")
-          .trim();
+        const words = tableRowText(cells, label);
         if (!words || words.length > 600 || blocks.length >= 160) continue;
         const assets = refs.filter((ref) => linkRefs.has(ref));
         if (imageRef && imageRefs.has(imageRef)) assets.push(imageRef);
         add(assets, words);
       }
     }
+    if (exactRowsOnly)
+      for (const { ref, words } of photoRows(page)) {
+        if (blocks.length >= 160) break;
+        add([ref], words);
+        // Chrome strips queries, so photos of two variants can share an address,
+        // under two references or one reference in two places. It then shows
+        // neither, but the row still says where its item ends.
+        const src = images.find((image) => image.ref === ref)?.src;
+        if (
+          positions.filter((place) => place.ref === ref).length > 1 ||
+          images.some((image) => image.ref !== ref && image.src === src)
+        )
+          blocks.at(-1)!.imageIds = [];
+      }
     if (!blocks.length) return undefined;
   } else {
     starts.forEach((start, index) => {
@@ -302,9 +385,12 @@ export function savedOrderEvidence(
         starts[index + 1] ?? text.length,
         ...row.map((p) => p.end ?? text.length),
       );
+      const section = text.slice(start, end).split(`\n${BREAK}`)[0]!.trim();
       add(
         row.map((p) => p.ref),
-        text.slice(start, end).split(`\n${BREAK}`)[0]!.trim(),
+        row.every((place) => place.end === undefined)
+          ? legacyItemText(section.split("\n"))
+          : section,
       );
     });
     collapsedItems.forEach((words, index) =>
