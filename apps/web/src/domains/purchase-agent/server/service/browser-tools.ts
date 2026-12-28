@@ -37,6 +37,7 @@ import {
   defineSignal,
   defineTool,
   type Extension,
+  type TaskId,
   type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolPark,
@@ -633,6 +634,7 @@ async function executeParkedBrowserCommand(args: {
     return present(saved.observation, receipt);
   }
 
+  const after = FOLLOWING_CALL.exec(api.callId)?.[1];
   const enqueued = await args.services().enqueueBrowserCommand({
     commandId,
     generation,
@@ -641,6 +643,7 @@ async function executeParkedBrowserCommand(args: {
     ...(memo.kind === "follow" && args.kind === "read"
       ? { preferStart: true as const }
       : {}),
+    ...(after && { after }),
     url: args.url,
   });
 
@@ -731,7 +734,10 @@ const readSchema = z.toJSONSchema(readInput);
 
 // One Chrome tab per investigation. Each child retains the single-page command,
 // grant checks and timeout. Rejoining by key after each wake needs no second
-// copy of the evidence and cannot issue an extra visit.
+// copy of the evidence and cannot issue an extra visit. One page is queued ahead,
+// so Chrome goes on while Pi saves the last. Its key then names the task it
+// follows, and Cubby holds it until that task's page was read.
+const FOLLOWING_CALL = /\/listing-\d+-after-(\d+)$/u;
 async function readApprovedPages(
   targets: string[],
   reason: string,
@@ -741,8 +747,8 @@ async function readApprovedPages(
 ): Promise<ToolExecutionResult | ToolPark> {
   const pages: JsonValue[] = [];
   const unique = [...new Set(targets)];
-  for (const [index, target] of unique.entries()) {
-    const child = await api.executeTool(
+  const open = (target: string, index: number, before?: TaskId) =>
+    api.executeTool(
       pageRef ? "browser_follow" : "browser_read",
       {
         ...(pageRef ? { pageRef, linkRef: target } : { url: target }),
@@ -750,11 +756,36 @@ async function readApprovedPages(
         compact: true,
       },
       context,
-      { key: "listing-" + index, wait: false },
+      {
+        key: `listing-${index}` + (before ? `-after-${before}` : ""),
+        wait: false,
+      },
     );
-    if (
-      (await api.getTask(child.taskId, context))?.state.status !== "terminal"
+  let before: TaskId | undefined;
+  for (const [index, target] of unique.entries()) {
+    const child = await open(target, index, before);
+    const status = async () =>
+      (await api.getTask(child.taskId, context))?.state.status;
+    // It sleeps once its page is queued. Only then can another wait for it.
+    let state = await status();
+    for (
+      let i = 0;
+      i < 40 && (state === "pending" || state === "running");
+      i++
     ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      state = await status();
+    }
+    // Kept, as the next page has to have the same key after each wake.
+    const queued = await api.memo<boolean>(
+      `listing-${index}-queued`,
+      state === "sleeping",
+      context,
+    );
+    before = queued ? child.taskId : undefined;
+    if (state !== "terminal") {
+      const next = unique[index + 1];
+      if (next && queued) await open(next, index + 1, before);
       await api.details(
         {
           stage: "waiting_for_chrome",

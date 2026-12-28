@@ -1,0 +1,1 @@
+ALTER TABLE "BrowserAgentCommand" ADD COLUMN "afterCommandId" uuid;

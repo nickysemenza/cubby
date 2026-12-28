@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f7e6727d-2783-4b69-bf92-eb857f192e3b",
+  "prevIds": [
+    "f32f803d-75b1-4edd-b608-af81b32b717c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserAgentCommand",
+        "afterCommandId"
+      ],
+      "writes": [
+        "s|col|public.BrowserAgentCommand.afterCommandId",
+        "n|col|public.BrowserAgentCommand.afterCommandId",
+        "e|col|public.BrowserAgentCommand.afterCommandId"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserAgentCommand",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "BrowserAgentCommand",
+        "name": "afterCommandId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

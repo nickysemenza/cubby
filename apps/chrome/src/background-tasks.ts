@@ -169,7 +169,7 @@ export function waitForLoad(
   url: string,
   timeout = LOAD_TIMEOUT,
   probe = true,
-  sourceDocument?: string,
+  source?: Pick<RunPage, "documentId" | "url">,
 ) {
   return new Promise<chrome.tabs.Tab | null>((resolve) => {
     let settled = false;
@@ -188,7 +188,9 @@ export function waitForLoad(
         change.status === "complete" &&
         tab.url !== "about:blank"
       )
-        finish(tab);
+        // The page that was open may finish loading as well.
+        if (source) void probeReady();
+        else finish(tab);
     };
     const onRemoved = (id: number) => {
       if (id === tabId) finish(null);
@@ -203,14 +205,13 @@ export function waitForLoad(
         !tab.url.startsWith("https://")
       )
         return;
-      if (sourceDocument) {
+      if (source) {
         const current = await currentDocument(tabId);
-        if (
-          !current ||
-          current.documentId === sourceDocument ||
-          current.url !== tab.url
-        )
-          return;
+        // A PDF has no document to ask, so its address has to have changed.
+        const left = current
+          ? current.documentId !== source.documentId && current.url === tab.url
+          : tab.status === "complete" && tab.url !== source.url;
+        if (!left) return;
       }
       if (tab.status === "complete") {
         finish(tab);
@@ -253,7 +254,7 @@ export function waitForLoad(
       .get(tabId)
       .then((tab) => {
         if (
-          !sourceDocument &&
+          !source &&
           tab.status === "complete" &&
           !tab.pendingUrl &&
           tab.url === url
@@ -368,15 +369,15 @@ async function takeRunPage(command?: ClaimedAgentCommand, grantId?: string) {
     !tab.pendingUrl &&
     tab.url === page.url
   ) {
-    const targetHash = command ? await sha256Hex(command.url) : "";
+    // A Run stays in one tab while it stays on one site. Only a reread may
+    // keep the loaded page.
     const same =
       command &&
       command.runShortcode === page.run &&
       grantId === page.grantId &&
-      ((command.kind === "reread" && targetHash === page.reportedHash) ||
-        (command.kind === "follow" &&
-          page.linkHashes.includes(targetHash) &&
-          new URL(command.url).origin === new URL(page.url).origin));
+      new URL(command.url).origin === new URL(page.url).origin &&
+      (command.kind === "reread") ===
+        ((await sha256Hex(command.url)) === page.reportedHash);
     if (await stillOwnDocument(page.tabId, page.documentId)) {
       if (same) return page;
       await closeTab(page.tabId);
@@ -453,7 +454,6 @@ async function keepAgentTab(
   command: ClaimedAgentCommand,
   grantId: string,
   reportedUrl: string,
-  links: { href: string }[],
 ) {
   if (
     !observed?.url ||
@@ -466,7 +466,6 @@ async function keepAgentTab(
     documentId: observed.documentId,
     locationHash: await sha256Hex(observed.url),
     reportedHash: await sha256Hex(reportedUrl),
-    linkHashes: await Promise.all(links.map((link) => sha256Hex(link.href))),
   };
   if (agentTab !== guarded.tabId) return;
   const startedAt = Date.now();
@@ -570,7 +569,7 @@ async function openTab(
       return null;
     if ((await sha256Hex(url)) === previous.reportedHash)
       return { tabId, loaded: Promise.resolve(tab) };
-    const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, documentId);
+    const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, previous);
     // Bind the navigation to the observed document, even across same-URL reloads.
     const [sent] = await chrome.scripting
       .executeScript({
@@ -2065,7 +2064,6 @@ async function observeAgentPage(
         command,
         initiatingGrantId,
         bundle.pageUrl,
-        page.links,
       );
     return ok;
   } catch (error) {
@@ -2783,8 +2781,7 @@ export async function runAgentCommands(
   return reported;
 }
 
-// Pi queues a grouped read's next child only after accepting the previous
-// report. Try once without shifting regular polls or extending interactive
+// Pi may queue its next page just after a claim reported nothing more. Try once without shifting regular polls or extending interactive
 // access. The continuation path checks quiet hours and skips discovery.
 let followUpTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleFollowUp() {

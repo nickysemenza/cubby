@@ -445,7 +445,6 @@ export type IdleObservation = {
   documentId: string;
   locationHash: string;
   reportedHash: string;
-  linkHashes: string[];
 };
 
 /** The one background tab the runner may have open. */

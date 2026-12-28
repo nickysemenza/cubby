@@ -59,6 +59,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
     const nextVisit = () =>
       Promise.withResolvers<{ commandId: string; piTaskId: string }>();
     let firstVisit = nextVisit();
+    let askedMeanwhile = 1;
     const readBrowserCommand = vi.fn();
     const enqueueBrowserCommand = vi.fn(
       async ({
@@ -69,10 +70,24 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         url: string;
         commandId: string;
         piTaskId: string;
+        after?: string;
       }) => {
+        // Until a slow answer is there, the next page is not asked for.
+        if (mode === "full" && url === first) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          askedMeanwhile = enqueueBrowserCommand.mock.calls.length;
+        }
         visited.push(url);
         if (mode === "refusal" && url === third)
           return { status: "refused", reason: "Grant ended" };
+        // Cubby holds it back until the second page was read, which it is not.
+        if (mode === "challenge" && url === third)
+          return {
+            status: "queued",
+            url,
+            commandId,
+            expiresAt: new Date(Date.now() + 30000).toISOString(),
+          };
         const cached = {
           status: "already_completed",
           commandId,
@@ -143,6 +158,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       }),
     );
     let transcript = "";
+    const anyRef: unknown = expect.stringMatching(/^p[1-8]$/u);
     faux.setResponses([
       () =>
         fauxAssistantMessage(
@@ -178,7 +194,11 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       for (const [index, url] of parked.entries()) {
         const { commandId, piTaskId } = await firstVisit.promise;
         firstVisit = nextVisit();
-        expect(visited).toEqual(parked.slice(0, index + 1));
+        // Exactly one page is queued behind the open one.
+        const ahead = Math.min(index + 2, mode === "full" ? 8 : 3);
+        await vi.waitFor(() =>
+          expect(visited).toEqual(approved.slice(0, ahead)),
+        );
         await pi.commit(
           (tx) =>
             tx.signal(
@@ -196,7 +216,17 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
           ? approved
           : approved.slice(0, mode === "challenge" ? 2 : 3);
       const stopped = !complete && mode !== "full";
-      expect(visited).toEqual(expected);
+      const asked = enqueueBrowserCommand.mock.calls.map(([c]) => c);
+      expect(asked.map((c) => c.url)).toEqual(
+        mode === "full" ? approved : approved.slice(0, 3),
+      );
+      expect(askedMeanwhile).toBe(1);
+      // One queued ahead names the task before it, which is what holds it back.
+      expect(asked.map((c) => c.after)).toEqual(
+        asked.map((_, i) =>
+          i > 0 && i <= parked.length ? asked[i - 1]!.piTaskId : undefined,
+        ),
+      );
       expect(readBrowserCommand.mock.calls.map(([c]) => c.commandId)).toEqual(
         enqueueBrowserCommand.mock.calls
           .slice(0, parked.length)
@@ -210,7 +240,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
           mode === "refusal" && url === third
             ? { ok: false, refused: "Grant ended" }
             : {
-                pageRef: "p" + (i + 1),
+                pageRef: anyRef,
                 url,
                 title: "Listing " + (i + 1),
                 challenge: { detected: mode === "challenge" && url === second },

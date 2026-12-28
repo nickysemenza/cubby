@@ -1035,6 +1035,72 @@ function repeatedCommand(
   };
 }
 
+/** The page a Pi task queued or joined. */
+async function commandOfTask(
+  tx: Database,
+  run: { runId: RunId; generation: string },
+  taskId: string,
+) {
+  const [own] = await repositoryQueries(tx)
+    .select({ id: browserAgentCommand.id })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, run.runId),
+        eq(browserAgentCommand.generation, run.generation),
+        eq(browserAgentCommand.piTaskId, taskId),
+      ),
+    );
+  if (own) return own.id;
+  const [joined] = await repositoryQueries(tx)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, run.runId),
+        eq(runOperation.kind, visitJoin),
+        sql`${runOperation.result}->>'taskId' = ${taskId}`,
+      ),
+    )
+    .orderBy(desc(runOperation.createdAt))
+    .limit(1);
+  return joined && joinResult.parse(joined.result).commandId;
+}
+
+/**
+ * Whether the page a queued one follows was read. Pi asked for the queued one
+ * before it knew, so anything else than a page of the store ends it there.
+ */
+async function pageBefore(
+  tx: Database,
+  after: string | null | undefined,
+  hold = false,
+): Promise<"open" | "read" | "unread"> {
+  if (!after) return "read";
+  const page = repositoryQueries(tx)
+    .select({
+      status: browserAgentCommand.status,
+      stopped: sql<boolean>`coalesce(${browserAgentCommand.observation}->'challenge'->>'detected' = 'true', false)`,
+    })
+    .from(browserAgentCommand)
+    .where(eq(browserAgentCommand.id, after));
+  // Held, it cannot end between this answer and what the caller writes on it.
+  const [found] = await (hold ? page.for("share") : page);
+  if (found?.status === "pending" || found?.status === "claimed") return "open";
+  return found?.status === "completed" && !found.stopped ? "read" : "unread";
+}
+
+/** Removes the pages that never opened, as `after` ended without being read. */
+const dropFollowers = (db: Database, after: string) =>
+  repositoryQueries(db)
+    .delete(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.afterCommandId, after),
+        inArray(browserAgentCommand.status, ["pending", "expired"]),
+      ),
+    );
+
 export async function enqueueBrowserCommand(
   db: Database,
   runId: RunId,
@@ -1183,6 +1249,24 @@ export async function enqueueBrowserCommand(
         loaded.input.allowedOrigins,
       );
 
+    const own = databaseForTransaction(tx);
+    const afterCommandId =
+      input.after &&
+      (await commandOfTask(
+        own,
+        { runId, generation: input.generation },
+        input.after,
+      ));
+    if (
+      input.after &&
+      (!afterCommandId ||
+        (await pageBefore(own, afterCommandId, true)) === "unread")
+    )
+      return {
+        status: "refused" as const,
+        reason: "Not opened: the page before it in this group was not read.",
+      };
+
     const targetGrantId =
       loaded.input.targetGrantId ??
       (await boundBrowserGrant(
@@ -1211,16 +1295,33 @@ export async function enqueueBrowserCommand(
           desc(browserAgentCommand.id),
         )
         .limit(1);
+      const before = await pageBefore(own, latest?.afterCommandId, true);
+      // One request that waits for no other page is reason enough to open it.
+      const released = before === "open" && !input.after;
       if (
         latest &&
         (latest.status === "pending" || latest.status === "claimed") &&
         latest.expiresAt.getTime() > Date.now() &&
         latest.url === parsedUrl.href &&
+        (before === "read" || released) &&
         latest.kind === input.kind &&
         latest.targetGrantId === targetGrantId &&
         latest.userId === loaded.member.userId &&
         latest.ledgerPartyId === loaded.member.ledgerPartyId
       ) {
+        if (released) {
+          await tx
+            .update(browserAgentCommand)
+            .set({ afterCommandId: null })
+            .where(eq(browserAgentCommand.id, latest.id));
+          await runAfterCommit(tx, () =>
+            notifyCaptureCommands(
+              loaded.member.userId,
+              latest.id,
+              latest.createdAt.getTime(),
+            ),
+          );
+        }
         if (!memberRequest)
           await insertOperation(tx, {
             runId,
@@ -1286,7 +1387,6 @@ export async function enqueueBrowserCommand(
     const now = new Date();
     if (inQuietHours(loaded.run, now)) return refused;
     // A Run that saved nothing yet may need this page, so it waits again.
-    const own = databaseForTransaction(tx);
     if (
       !memberRequest &&
       (await browserStillAway(own, runId, input.generation)) &&
@@ -1322,6 +1422,7 @@ export async function enqueueBrowserCommand(
       piTaskId: input.piTaskId,
       kind: input.kind,
       url: parsedUrl.toString(),
+      afterCommandId,
       expectedHost: parsedUrl.hostname.toLowerCase(),
       status: "pending",
       targetGrantId,
@@ -1498,7 +1599,7 @@ export async function readBrowserCommand(
     (row.status === "pending" || row.status === "claimed")
   ) {
     const now = new Date();
-    const updated = await repositoryQueries(db)
+    let [latest] = await repositoryQueries(db)
       .update(browserAgentCommand)
       .set({
         status: "expired",
@@ -1520,30 +1621,23 @@ export async function readBrowserCommand(
         ),
       )
       .returning();
-    const [settled] = updated;
-    if (settled) {
-      return {
-        commandId: row.id,
-        status: "expired" as const,
-        url: row.url,
-        observation: null,
-        errorCode: settled.errorCode,
-        errorMessage: settled.errorMessage,
-      };
-    }
     // Concurrent settlement won the race; re-read and return the winner.
-    const [latest] = await repositoryQueries(db)
-      .select()
-      .from(browserAgentCommand)
-      .where(
-        and(
-          eq(browserAgentCommand.id, row.id),
-          eq(browserAgentCommand.runId, runId),
-        ),
-      )
-      .limit(1);
+    if (!latest)
+      [latest] = await repositoryQueries(db)
+        .select()
+        .from(browserAgentCommand)
+        .where(
+          and(
+            eq(browserAgentCommand.id, row.id),
+            eq(browserAgentCommand.runId, runId),
+          ),
+        )
+        .limit(1);
     if (latest) row = latest;
   }
+  // Also when a claim or an earlier delivery of this wake ended it.
+  if ((await pageBefore(db, row.id)) === "unread")
+    await dropFollowers(db, row.id);
   const observation =
     row.status === "completed"
       ? await deliverableObservation(db, row, undefined, forMember)
@@ -1688,7 +1782,12 @@ export async function claimNextBrowserCommand(
 
     const valid: typeof candidates = [];
     const staleIds: string[] = [];
+    let waiting = 0;
     for (const item of candidates) {
+      const before = await pageBefore(tx, item.command.afterCommandId);
+      if (before === "open") waiting += 1;
+      // Pi removes one that will never open once it reads how the other ended.
+      if (before !== "read") continue;
       const run = { id: item.command.runId, trigger: item.runTrigger };
       if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
         continue;
@@ -1803,7 +1902,7 @@ export async function claimNextBrowserCommand(
           }),
         target: await claimTarget(tx, runInput),
       },
-      pendingCount: Math.max(0, valid.length - 1),
+      pendingCount: Math.max(0, valid.length - 1 + waiting),
     };
   });
   if (result.command) {

@@ -691,10 +691,12 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     await waitForIdleRunner(harness);
 
     // Immediately after the fallback poll refreshed lastCommandPoll, idle tick skips again.
-    const pollsAfterFallback = mock.callsTo("commands/next").length;
+    // The page read above still has Capture ask for commands alone every 2.5 s, so
+    // count full polls.
+    const fullPolls = evidenceClaims;
     await fireAlarm(harness, "cubby-tasks");
     await quiet(700);
-    expect(mock.callsTo("commands/next").length).toBe(pollsAfterFallback);
+    expect(evidenceClaims).toBe(fullPolls);
 
     // 3. Disconnected doorbell: cubby-tasks polls commands/next immediately without waiting 15m.
     mock.doorbell.setRejectStatus(400);
