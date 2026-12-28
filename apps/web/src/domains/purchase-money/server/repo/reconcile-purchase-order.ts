@@ -20487,7 +20487,7 @@ export async function planOrderParts(
 ) {
   const { target, amounts, cardLastFour } = input;
   const unproved = (
-    refused: "total_differs" | "several_matches" | "needs_member",
+    refused: "unclear_evidence" | "needs_member",
     detail: string,
   ) => ({ refused, detail });
   const other = unproved(
@@ -20537,7 +20537,7 @@ export async function planOrderParts(
     });
   const several = (codes: (string | undefined)[]) =>
     unproved(
-      "several_matches",
+      "unclear_evidence",
       `More than one set of bank charges could have paid this order: ${codes.join(", ")}.`,
     );
   if (plan.kind === "ambiguous")
@@ -20550,7 +20550,7 @@ export async function planOrderParts(
     return plan.reason === "missing_matching_charges" ||
       plan.reason === "unposted_or_non_purchase_charge"
       ? unproved(
-          "total_differs",
+          "unclear_evidence",
           "The page prints a tip. Its charge or the one for the rest has not settled at the bank, or belongs to another purchase.",
         )
       : other;
@@ -20595,7 +20595,7 @@ export async function planOrderParts(
     )
   )
     return unproved(
-      "several_matches",
+      "unclear_evidence",
       "Another order Cubby knows at this store could have made one of these charges, so a member must say which order it paid.",
     );
   const parts = purchaseIds.filter((id) => id !== target.id);

@@ -54,8 +54,9 @@ const REPAIR_RULES = `## Rules
   \`undone: true\` means a member took it back: report it, never save it again.
 - A refusal is final. Never work around it with another source, target, photo,
   tool or wording. Retry only as Items or the tool itself allows.
-- \`needs_choice\` means Cubby has asked the member: that item is done. \`held\`
-  means nobody was asked: report its \`detail\`.
+- If \`needs_member\` says Cubby has asked the member, that item is done.
+  Otherwise report its \`detail\`. \`held\` means nobody was asked: report
+  its \`detail\`.
 
 Finish with one \`propose_purchase_repair\`. Its findings are what is open and you
 could not save, with source shortcodes, and each refusal's reason and \`field\`.
@@ -74,9 +75,8 @@ const REPAIR_ITEMS = `## Items
   the recorded \`orderId\`, give it, also when called a transaction number.
 - A cut-off name on an order page or a value you had to choose lowers
   \`confidence\`. A missing day, total or quantity does not.
-- Retry \`reader_unavailable\` once, unchanged. After \`does_not_add_up\` or
-  \`not_printed\`, correct a misreading once, from the same source under a new
-  \`requestKey\`.`;
+- Retry \`unavailable\` once, unchanged. After \`claim_mismatch\`, correct a
+  misreading once, from the same source under a new \`requestKey\`.`;
 
 /** What a Run that is not limited to one saved page may also read and save. */
 const REPAIR_SAVES = `## Evidence and saves
@@ -99,7 +99,7 @@ page. The \`repair_\` reads are actions of \`mcp__cubby__${PURCHASE_REPAIR_READ_
   the items were refused or the page cannot prove this is the purchase.
 - Include items you just saved. Look up all unlinked items together with
   \`${PURCHASE_REPAIR_PRODUCTS_ACTION}\`, then \`link_products\`. For a linked item missing
-  a \`listing\`, offer only its Product. Ignore \`already_linked\`.
+  a \`listing\`, offer only its Product. Ignore \`already_done\` from \`link_products\`.
 - Give each Product without a cover, also a new one, a \`save_product_cover\`.
 - Never override a recorded decision to close a gap. A null gap list means it
   could not be evaluated. Report conflicting package sizes and change neither.

@@ -481,7 +481,7 @@ on a row that neither the order nor the discount explains.
 A Run makes one claim about a purchase. When the claim's own amounts disagree,
 or its page does not print one of its amounts, titles, charges or its day, the
 Run may send one corrected claim for the same page or mail. Cubby counts the
-claims, and refuses any other as `already_answered`. It gives this second try
+claims, and refuses any other as `already_done`. It gives this second try
 only before the second reader is asked, so no refusal shows what that reader
 said.
 
@@ -549,7 +549,7 @@ The Run can also save an order page it already read as the page of its
 Purchase, with `run.save_order_page`. The link is the page's own address. A
 missing order number is added only when a link saved earlier for this
 Purchase already has that number, and only when no retained mail carries it.
-Without that link the result is `needs_choice` and nothing is saved. No Run
+Without that link the result is `needs_member` and nothing is saved. No Run
 replaces an existing number or link by itself. The page must be on the Purchase's
 store and the member's one account there, as for itemizing. An account Run
 may do this for any Purchase of its account inside its dates.
@@ -558,7 +558,7 @@ The Run links items of the Purchase to Products with `run.link_products`. The re
 and one choice for each item: an existing Product, or a new one named by the
 item's title. The proof is one listing at the Purchase's store that the page
 links from the item's exact title. If the pages the Run read link that title
-to several places, the result is `needs_choice`.
+to several places, the result is `needs_member`.
 
 If the page links no listing at the store for an item, the names decide and nobody is asked. One
 Product is linked when its name is the same words, numbers and sizes as the title, in any order.
@@ -598,14 +598,14 @@ keeps its cut name, because the order's next mail has to find it by that name.
 - An item that already has its Product can be sent with that Product. If the
   Product has no page at the store, its name shares a word with the item's
   title, and nothing on the page speaks against it, Cubby saves the listing on
-  it. Otherwise the result is `already_linked`, and
+  it. Otherwise the result is `already_done`, and
   nobody is asked. Undo takes back only the listing, and no Run adds it again.
 - A new Product must be the first with that listing and with that name. It
   gets the brand only when the title or row prints one Cubby knows, and it
   never gets a store code.
 - Codes and sizes can only stop a link. Cubby takes everything the pages the
   Run read print with the item, also from before a restart. It gives
-  `needs_choice` for two codes of one kind, for a code, size or variant that is
+  `needs_member` for two codes of one kind, for a code, size or variant that is
   not the chosen Product's, and for another Product's code. A size or variant in
   the item's title stands, whatever is printed around it. The lines around it
   count only for what the title leaves out and the Product has. A code
@@ -620,7 +620,7 @@ keeps its cut name, because the order's next mail has to find it by that name.
   bought it, and it has no brand, code or listing. If it is a commodity, or its
   name has the first word of the item's title, mostly the brand, Cubby asks.
 
-Two unlinked items with one title also give `needs_choice`. An item a member
+Two unlinked items with one title also give `needs_member`. An item a member
 left without a Product stays that way. Each item is written or refused by
 itself and has its own receipt. No amount or share changes.
 
@@ -638,8 +638,8 @@ lock. A refusal attaches nothing and keeps the photo for another try. It never
 asks the member. Undo removes the cover unless it changed since, and a cover
 that was undone is not added again.
 
-A `needs_choice` result also asks the Purchase's owner, in Needs you on Work
-and Today. Only the owner sees the question and can answer it. A Purchase has
+When saving an order page or linking a Product, `needs_member` also asks the
+Purchase's owner in Needs you on Work and Today. Only the owner sees the question and can answer it. A Purchase has
 one open question at most, with one part for each item and one for the order
 page. A later Run updates the part it asks about again. The Run does not wait
 for the answer. A part closes by itself once the item has a Product, the page

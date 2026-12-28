@@ -699,7 +699,7 @@ describe("one Pi receipt investigation", () => {
         (await link("refuse-shipping-product", shipping!.shortcode))
           .structuredOutput,
       ).toMatchObject({
-        lines: [{ status: "refused", reason: "not_expected" }],
+        lines: [{ status: "refused", reason: "wrong_target" }],
       });
       expect(await liveItems()).toEqual(before);
     };
@@ -734,7 +734,7 @@ describe("one Pi receipt investigation", () => {
       lines: [{ replayed: true }],
     });
     expect((await link("product-second")).structuredOutput).toMatchObject({
-      lines: [{ status: "refused", reason: "already_linked" }],
+      lines: [{ status: "refused", reason: "already_done" }],
     });
     const [published, ...otherItems] = await liveItems();
     expect(otherItems).toEqual(before.slice(1));

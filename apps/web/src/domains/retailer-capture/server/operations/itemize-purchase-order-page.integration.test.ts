@@ -369,12 +369,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     };
     const REFUSALS: [string, string, Case][] = [
       [
-        "different_purchase",
+        "wrong_target",
         "a purchase with another number",
         { orderId: "TEST-2002" },
       ],
       [
-        "different_purchase",
+        "wrong_target",
         "a page saved for another purchase",
         {
           prepare: async (home) =>
@@ -385,13 +385,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       [
-        "number_missing",
+        "unclear_evidence",
         "a purchase without a number and none given",
         { request: { orderId: undefined } },
       ],
-      ["page_unusable", "a cut-off page", { page: { truncated: true } }],
+      ["source_unusable", "a cut-off page", { page: { truncated: true } }],
       [
-        "page_unusable",
+        "source_unusable",
         "an incomplete page",
         {
           page: {
@@ -405,17 +405,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       [
-        "page_unusable",
+        "source_unusable",
         "a page of another order",
         { page: { text: pageText().replace(ORDER, "TEST-3003") } },
       ],
       [
-        "needs_choice",
+        "needs_member",
         "a number nothing ties to the purchase",
         { prepare: async () => undefined },
       ],
       [
-        "needs_choice",
+        "needs_member",
         "a saved number without a verified link",
         {
           prepare: (home, target) =>
@@ -426,7 +426,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       [
-        "needs_choice",
+        "needs_member",
         "another link saved for the numbered purchase",
         {
           orderId: ORDER,
@@ -435,7 +435,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       ],
       [
-        "touches_mail",
+        "wrong_target",
         "a number that retained mail carries",
         {
           prepare: async (home, target) => {
@@ -556,7 +556,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const before = await everything();
       expect(await savePage()).toMatchObject({
         status: "refused",
-        reason: "page_unusable",
+        reason: "source_unusable",
       });
       expect(await everything()).toEqual(before);
     });
@@ -570,7 +570,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const before = await everything();
       expect(await savePage({ orderId: ORDER })).toMatchObject({
         status: "refused",
-        reason: "page_unusable",
+        reason: "source_unusable",
       });
       expect(await everything()).toEqual(before);
     });
@@ -658,7 +658,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           const before = await everything();
           expect(await again({ requestKey: "fresh" })).toMatchObject({
             status: "refused",
-            reason: "needs_choice",
+            reason: "needs_member",
           });
           expect(await everything()).toEqual(before);
         };
@@ -1103,7 +1103,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           });
         expect(await savePage()).toMatchObject({
           status: "refused",
-          reason: "touches_mail",
+          reason: "wrong_target",
         });
         expect(touches).toHaveBeenCalledTimes(2);
       }

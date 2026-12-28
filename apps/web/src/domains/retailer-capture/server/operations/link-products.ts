@@ -194,7 +194,7 @@ export async function linkLines(
         return {
           status: "refused",
           expenseShortcode,
-          reason: "failed",
+          reason: "unavailable",
           detail: "The accepted receipt is no longer available.",
         };
       return applied(earlier.receipt, true, earlier.undone);
@@ -229,7 +229,7 @@ export async function linkLines(
       return {
         status: "refused",
         expenseShortcode,
-        reason: "failed",
+        reason: "unavailable",
         detail: error.message,
       };
     }
@@ -284,7 +284,7 @@ async function linkAcceptedReceiptLine(
     acceptedReceipt: true,
   });
   if (item.linked)
-    return refuse("already_linked", "This item already has a Product.");
+    return refuse("already_done", "This item already has a Product.");
   if (item.doubt) return refuse("held", item.doubt);
   const accepted = await acceptedReceiptLine(tx, scope, item.id);
   if (!accepted || !scope.target.vendorId)
@@ -330,7 +330,7 @@ async function citedPage(
 ): Promise<Cited> {
   const { orderId } = scope.target;
   if (!orderId)
-    return refuse("number_missing", "This purchase has no order number yet.");
+    return refuse("unclear_evidence", "This purchase has no order number yet.");
   const cited = await readOrderPage(tx, scope, pageRef, orderId);
   // Such a Run keeps an item's link only once the item is recorded. Without
   // it every Product would lack a listing the page does have.
@@ -344,7 +344,7 @@ async function citedPage(
     (reads.length < 2 || reads.some(({ links }) => links.length))
   )
     refuse(
-      "page_unusable",
+      "source_unusable",
       "This page was read before its items were saved. Read it again with browser_reread and cite that page.",
     );
   return cited;
@@ -442,7 +442,7 @@ async function linkLine(
     item.linked &&
     (!listing || doubts.length || !(await found.lacksPage(item.linked)))
   )
-    refuse("already_linked", "This item already has a Product.");
+    refuse("already_done", "This item already has a Product.");
   if (mustAsk(scope, doubts.join(" "))) {
     const proposed: Line["choices"] = [];
     for (const one of line.choices)
@@ -714,16 +714,15 @@ export async function openLine(
       ),
     )
     .for("update", { of: expense });
-  if (!row)
-    return refuse("not_on_purchase", "This item is not on the purchase.");
+  if (!row) return refuse("wrong_target", "This item is not on the purchase.");
   if (row.productId && line.choices.map(nameOf).join() !== row.linked)
-    refuse("already_linked", "This item already has a Product.");
+    refuse("already_done", "This item already has a Product.");
   if (row.productId && row.takenBack)
     refuse("held", "A member undid what a Run saved for this item.");
   if (!row.productId && row.cleared)
     refuse("held", "A member left this item without a Product.");
   if (!row.productId && !row.eligible)
-    refuse("not_expected", "This item does not call for a Product.");
+    refuse("wrong_target", "This item does not call for a Product.");
   // Two lines of one title can be two variants, and a Product made for the
   // first would then match the second by name alone.
   const others = await q

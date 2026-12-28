@@ -215,7 +215,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const asked = [
           { expenseShortcode: item.code, choices: [{ existing }] },
         ];
-        expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+        expect(reasons(await item.link(asked))).toEqual(["needs_member"]);
       },
     );
 
@@ -234,30 +234,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       ["applied", "Acme Farm Oat Rings 8.8oz", "Oat Rings Acme Farm 8.8 Oz"],
       ["applied", "Acme Farm Oat Rings", "Acme Farm Oat Rings Cereal"],
-      ["needs_choice", "Oat Rings", "Oat Rings Honey Crunch"],
+      ["needs_member", "Oat Rings", "Oat Rings Honey Crunch"],
       [
-        "needs_choice",
+        "needs_member",
         "Acme Farm Mint Oat Rings",
         "Acme Farm Cinnamon Oat Rings",
       ],
       [
-        "needs_choice",
+        "needs_member",
         "Acme Farm Oak Bread Board",
         "Acme Farm Pine Bread Board",
       ],
-      ["needs_choice", "Oat Rings (Pack of 12)", "Oat Rings, 6 Pack"],
-      ["needs_choice", "Oat Rings 8 oz", "Oat Rings 16 oz"],
-      ["needs_choice", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 3"],
-      ["needs_choice", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 2+"],
-      ["needs_choice", "Acme Studio Ear Pods 2+", "Acme Studio Ear Pods 2"],
-      ["needs_choice", "Acme Farm Blue Pine Mug", "Acme Farm Red Pine Mug"],
-      ["needs_choice", "Acme Farm Pine Shirt L", "Acme Farm Pine Shirt XL"],
+      ["needs_member", "Oat Rings (Pack of 12)", "Oat Rings, 6 Pack"],
+      ["needs_member", "Oat Rings 8 oz", "Oat Rings 16 oz"],
+      ["needs_member", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 3"],
+      ["needs_member", "Acme Studio Ear Pods 2", "Acme Studio Ear Pods 2+"],
+      ["needs_member", "Acme Studio Ear Pods 2+", "Acme Studio Ear Pods 2"],
+      ["needs_member", "Acme Farm Blue Pine Mug", "Acme Farm Red Pine Mug"],
+      ["needs_member", "Acme Farm Pine Shirt L", "Acme Farm Pine Shirt XL"],
       [
-        "needs_choice",
+        "needs_member",
         "Acme Farm Pine Shirt Large",
         "Acme Farm Pine Shirt Small",
       ],
-      ["needs_choice", "Red clay bowl", "Pine mug"],
+      ["needs_member", "Red clay bowl", "Pine mug"],
       [
         "applied",
         "Acme Farm Tonic, 12 Fluid Ounces",
@@ -265,12 +265,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       ["applied", "Acme Pine Tray, 8x12 Inches", "Acme Pine Tray 8 x 12 in"],
       [
-        "needs_choice",
+        "needs_member",
         "Acme Farm Tonic 12 oz (6 Bottles)",
         "Acme Farm Tonic 12 Pack",
       ],
-      ["needs_choice", "Acme Pine Tray 8 x 12 in", "Acme Pine Tray 8 x 12 cm"],
-      ["needs_choice", "Acme Lamp 60 Volts", "Acme Lamp 60 Watts"],
+      ["needs_member", "Acme Pine Tray 8 x 12 in", "Acme Pine Tray 8 x 12 cm"],
+      ["needs_member", "Acme Lamp 60 Volts", "Acme Lamp 60 Watts"],
     ])(
       "is %s for “%s” with the code of “%s”",
       async (expected, name, known) => {
@@ -288,28 +288,28 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     );
 
     it.each([
-      ["a variant", "/items/MUG-1?variant=11", "", "", "needs_choice"],
-      ["another code", "/items/MUG-1?sku=MUG-2", "", "", "needs_choice"],
+      ["a variant", "/items/MUG-1?variant=11", "", "", "needs_member"],
+      ["another code", "/items/MUG-1?sku=MUG-2", "", "", "needs_member"],
       [
         "a region only another Product has",
         "/items/MUG-1?region_country=US",
         "?region_country=US",
         "",
-        "needs_choice",
+        "needs_member",
       ],
       [
         "another region",
         "/items/MUG-1?region_country=US",
         "?region_country=CA",
         "",
-        "needs_choice",
+        "needs_member",
       ],
       [
         "no code, which the page prints",
         "/items/pine-mug",
         "",
         "SKU MUG-1",
-        "needs_choice",
+        "needs_member",
       ],
     ])(
       "settles a repeat purchase whose address has %s",
@@ -575,14 +575,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const choices = [{ existing }];
         expect(
           reasons(await link([{ expenseShortcode: code, choices }])),
-        ).toEqual([denial === "nothing" ? "applied" : "needs_choice"]);
+        ).toEqual([denial === "nothing" ? "applied" : "needs_member"]);
       },
     );
 
     it.each([
-      [["S / Blue", "1", "$5.00"], "needs_choice"],
-      [["S", "2"], "needs_choice"],
-      [["Size", "S"], "needs_choice"],
+      [["S / Blue", "1", "$5.00"], "needs_member"],
+      [["S", "2"], "needs_member"],
+      [["Size", "S"], "needs_member"],
       [["L / Blue", "1", "$5.00"], "applied"],
       [["L", "2"], "applied"],
     ])("reads the cells %j beside a title as %s", async (cells, expected) => {
@@ -628,13 +628,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 `${choices.length}`,
               ),
             ),
-          ).toEqual(["needs_choice"]);
+          ).toEqual(["needs_member"]);
       },
     );
 
     it.each([
       ["Pinecraft Supply", "applied"],
-      ["Oakworks", "needs_choice"],
+      ["Oakworks", "needs_member"],
     ])(
       "reads a title that starts with Pinecraft, for a Product of %s, as %s",
       async (brand, expected) => {
@@ -682,7 +682,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     it.each([
       ["?ref_=od_1&utm_source=mail", "applied"],
-      ["?ref_=od_1&pid=2", "needs_choice"],
+      ["?ref_=od_1&pid=2", "needs_member"],
     ])("compares a page saved with %s: %s", async (query, expected) => {
       const { home, code, link } = await itemized();
       const existing = await stocked(home, "Pine mug", {
@@ -695,7 +695,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     });
 
     it.each([
-      ["another item's color above, and none of its own", "", "needs_choice"],
+      ["another item's color above, and none of its own", "", "needs_member"],
       ["its own color below", "\nColor: Red", "applied"],
     ])(
       "settles a repeat purchase with %s as %s",
@@ -727,7 +727,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const choices = [{ existing }];
       expect(
         reasons(await link([{ expenseShortcode: code, choices }])),
-      ).toEqual(["needs_choice"]);
+      ).toEqual(["needs_member"]);
     });
 
     // What the title says stands. A neighbour's size says nothing about it.
@@ -775,7 +775,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           : [newMug];
         const result = await link([{ expenseShortcode: code, choices }]);
         expect(reasons(result)).toEqual([
-          expected === null ? "needs_choice" : "applied",
+          expected === null ? "needs_member" : "applied",
         ]);
         expect(result.lines).toMatchObject([
           expected === null || !known.length
@@ -804,7 +804,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         reasons(
           await link([{ expenseShortcode: code, choices: [{ existing }] }]),
         ),
-      ).toEqual(["needs_choice"]);
+      ).toEqual(["needs_member"]);
     });
 
     it("creates nothing when two reads differ after a code's first word", async () => {
@@ -815,7 +815,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await readAgain(run, mugRow("SKU MUG BLUE").page);
       expect(
         reasons(await link([{ expenseShortcode: code, choices: [newMug] }])),
-      ).toEqual(["needs_choice"]);
+      ).toEqual(["needs_member"]);
     });
 
     it.each([
@@ -858,7 +858,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
       expect(results.flatMap(reasons).toSorted()).toEqual([
         "applied",
-        "needs_choice",
+        "needs_member",
       ]);
       expect(await q().$count(product)).toBe(1);
     });

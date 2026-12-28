@@ -18,7 +18,7 @@ import { browserRepairExtension } from "./browser-tools";
 
 const context = BACKGROUND_CONTEXT;
 const applied = { status: "applied", replayed: false, undone: false };
-const refused = { status: "refused", reason: "readings_disagree", detail: "x" };
+const refused = { status: "refused", reason: "unclear_evidence", detail: "x" };
 const page = { pageRef: "p1", challenge: { detected: false } };
 
 type Call = [name: string, action?: string];
@@ -153,7 +153,7 @@ it.each<[string, Call, unknown]>([
   [
     "a link that was not saved",
     write("link_products"),
-    { lines: [applied, { status: "refused", reason: "needs_choice" }] },
+    { lines: [applied, { status: "refused", reason: "needs_member" }] },
   ],
   [
     "a page that did not load",
@@ -186,7 +186,7 @@ it("goes on after a link that was already there", async () => {
     [write("link_products"), read("repair_shop")],
     {
       link_products: {
-        lines: [applied, { status: "refused", reason: "already_linked" }],
+        lines: [applied, { status: "refused", reason: "already_done" }],
       },
     },
   );

@@ -30,7 +30,7 @@ const savedWrite = z.union([
         saved,
         z.object({
           status: z.literal("refused"),
-          reason: z.literal("already_linked"),
+          reason: z.literal("already_done"),
         }),
       ]),
     ),

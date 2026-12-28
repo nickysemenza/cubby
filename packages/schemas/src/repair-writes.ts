@@ -6,6 +6,7 @@ import {
   repairRequestKey,
   repairWriteRef,
 } from "./browser-repair";
+import { captureRefusal } from "./capture-refusal";
 import {
   expenseShortcode,
   imageShortcode,
@@ -67,35 +68,6 @@ export const fillFromBillingInput = fillFromBillingRequest.extend({
   runId: runShortcode.optional(),
 });
 
-/** Why nothing was written. A refusal leaves the Purchase, or the one line it
- * names, as it was. */
-const repairRefusal = z.enum([
-  "stopped",
-  "page_unusable",
-  "wrong_store",
-  "account_conflict",
-  "number_missing",
-  "different_purchase",
-  "touches_mail",
-  "needs_choice",
-  "already_saved",
-  "conflict",
-  // One line of a Product link.
-  "not_on_purchase",
-  "already_linked",
-  "held",
-  "not_expected",
-  "failed",
-  // A Product's cover.
-  "wrong_listing",
-  "has_cover",
-  "photo_unusable",
-  // A row of a billing history.
-  "not_one_charge",
-  "row_unclear",
-]);
-export type RepairRefusal = z.infer<typeof repairRefusal>;
-
 export const saveOrderPageResult = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("applied"),
@@ -110,7 +82,7 @@ export const saveOrderPageResult = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("refused"),
-    reason: repairRefusal,
+    reason: captureRefusal,
     detail: z.string(),
   }),
 ]);
@@ -131,7 +103,7 @@ export const fillFromBillingResult = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("refused"),
-    reason: repairRefusal,
+    reason: captureRefusal,
     detail: z.string(),
   }),
 ]);
@@ -200,7 +172,7 @@ export const linkProductsResult = z.object({
       z.object({
         status: z.literal("refused"),
         expenseShortcode,
-        reason: repairRefusal,
+        reason: captureRefusal,
         detail: z.string(),
       }),
     ]),
@@ -241,7 +213,7 @@ export const saveProductCoverResult = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("refused"),
-    reason: repairRefusal,
+    reason: captureRefusal,
     detail: z.string(),
   }),
 ]);

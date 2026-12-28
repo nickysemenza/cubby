@@ -713,7 +713,7 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     await decide(mail, other, "linked");
     expect(await itemize(active, target, mail.cite)).toMatchObject({
       status: "refused",
-      reason: "several_matches",
+      reason: "unclear_evidence",
     });
   });
 
