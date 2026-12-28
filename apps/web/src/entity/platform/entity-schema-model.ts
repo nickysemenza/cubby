@@ -67,10 +67,13 @@ export type SchemaEntity = {
   repository: EntityKernelFacts["repositoryPort"];
   detail: {
     variant: EntitySummary["detail"]["variant"];
-    sections: Pick<
-      EntitySummary["detail"]["sections"][number],
-      "id" | "kind" | "title" | "group"
-    >[];
+    /** `group` is a migrated section's weight, or an old section's group. */
+    sections: {
+      id: string;
+      kind: string;
+      title: string | null;
+      group: string;
+    }[];
   };
   filters: Pick<
     EntityKernelFacts["filterDescriptors"][number],
