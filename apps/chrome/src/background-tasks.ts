@@ -73,9 +73,9 @@ import {
   displayDomain,
   hostOf,
   isSharedCommercePage,
-  listingScope,
   safeOrderDetailUrl,
   siteOf,
+  storeSite,
   verificationDestination,
 } from "./deny-list.ts";
 import {
@@ -1058,6 +1058,7 @@ async function readReadyBundle(
   sectionHint: string | null,
   documentId: string | undefined,
   requestedPage?: string,
+  listingDomain?: string,
 ): Promise<PageBundle | null> {
   const read = () =>
     readBundle(
@@ -1066,6 +1067,7 @@ async function readReadyBundle(
       sectionHint,
       documentId,
       requestedPage,
+      listingDomain,
     ).catch(() => null);
   const deadline = performance.now() + remainingMs;
   let bundle = await read();
@@ -1332,13 +1334,14 @@ function canonicalAgentHref(
   rawHref: string,
   pageUrl: string,
   orderId?: string,
-  listings?: string,
+  listingDomain?: string,
 ) {
-  if (!safeOrderDetailUrl(rawHref, pageUrl, orderId, listings)) return null;
+  if (!safeOrderDetailUrl(rawHref, pageUrl, orderId, listingDomain))
+    return null;
   return verifiedPageUrl(rawHref);
 }
 
-function agentLinksFromBundle(bundle: PageBundle, isList: boolean) {
+function agentLinksFromBundle(bundle: PageBundle, listingDomain?: string) {
   const seen = new Set<string>();
   // Document citations may include collapsed content. Only the visible
   // navigation reader checks interactivity and can grant a follow reference.
@@ -1353,7 +1356,7 @@ function agentLinksFromBundle(bundle: PageBundle, isList: boolean) {
       bundle.orderRows.find(
         (row) => !row.conflictingDetail && row.detailUrl === link.href,
       )?.orderId,
-      isList ? undefined : listingScope(bundle.pageUrl),
+      listingDomain,
     );
     if (!cleanHref || seen.has(cleanHref)) continue;
     seen.add(cleanHref);
@@ -1422,6 +1425,7 @@ function observationContent(
   postState: Awaited<ReturnType<typeof readState>>,
   safeUrl: string,
   rawImages: readonly string[],
+  listingDomain?: string,
 ) {
   const kind = reviewKind(inspection);
   const text = (bundle.compactText ?? "").slice(
@@ -1431,7 +1435,7 @@ function observationContent(
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
   const { links, linkRefs } = agentLinksFromBundle(
     bundle,
-    kind === "order_list",
+    kind === "order_list" ? undefined : listingDomain,
   );
   const visibleOrders = pairVisibleOrderLinks(
     inspection,
@@ -1795,6 +1799,7 @@ async function observeAgentPage(
       command.kind === "reread" ? command.sectionHint : null,
       documentId,
       command.url,
+      command.listingDomain,
     );
     const readMs = Math.round(performance.now() - readStart);
     if (agentTab !== guarded.tabId) return await fail("tab_closed");
@@ -1858,6 +1863,7 @@ async function observeAgentPage(
       postState,
       bundle.pageUrl,
       rawImages,
+      command.listingDomain,
     );
     const incomplete =
       bundle.readiness && !bundle.readiness.ready
@@ -1962,12 +1968,15 @@ export async function buildSeedObservationForTab(
   const history = isSharedCommercePage(tab.url)
     ? expectedUrl || tab.url
     : undefined;
+  // No Run has started, so Cubby has not named the store's site yet.
+  const listingDomain = storeSite(hostOf(tab.url) ?? "") ?? undefined;
   const bundle = await readBundle(
     tabId,
     "investigation",
     null,
     undefined,
     history,
+    listingDomain,
   ).catch(() => null);
   if (!bundle || bundle.challenge) return null;
   if (bundle.readiness && !bundle.readiness.ready) return null;
@@ -2003,7 +2012,14 @@ export async function buildSeedObservationForTab(
     finalUrl: safeUrl,
     origin: new URL(safeUrl).origin,
     title: (bundle.title || tab.title || "").slice(0, 400),
-    ...observationContent(inspection, bundle, postState, safeUrl, rawImages),
+    ...observationContent(
+      inspection,
+      bundle,
+      postState,
+      safeUrl,
+      rawImages,
+      listingDomain,
+    ),
     images,
     challenge: { detected: false },
     observedAt: new Date().toISOString(),

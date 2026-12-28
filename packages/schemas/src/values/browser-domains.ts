@@ -41,6 +41,29 @@ export const SHARED_COMMERCE_PLATFORM_DOMAINS = [
   "wordpress.com",
 ] as const;
 
+/** Hosts that give each customer a subdomain. Unlike the commerce platforms,
+ * the bare domain can be a Vendor itself. */
+export const TENANT_HOST_DOMAINS = [
+  "appspot.com",
+  "azurewebsites.net",
+  "firebaseapp.com",
+  "fly.dev",
+  "gitlab.io",
+  "herokuapp.com",
+  "medium.com",
+  "mybigcommerce.com",
+  "netlify.app",
+  "notion.site",
+  "onrender.com",
+  "r2.dev",
+  "railway.app",
+  "substack.com",
+  "tumblr.com",
+  "vercel.app",
+  "web.app",
+  "workers.dev",
+] as const;
+
 /** Marketplaces where the merchant of record may be the platform itself. */
 export const MARKETPLACE_DOMAINS = [
   "ebay.com",

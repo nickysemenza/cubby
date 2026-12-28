@@ -102,11 +102,12 @@ it("keeps listings on the store's other hosts, not another tenant's", async () =
       "https://example.org/products/mug",
     ]),
   ).toEqual([listing]);
-  expect(
-    await linksOn("https://alpha.square.site/orders/1", [
-      "https://beta.square.site/products/mug",
-    ]),
-  ).toEqual([]);
+  for (const platform of ["square.site", "substack.com"])
+    expect(
+      await linksOn(`https://alpha.${platform}/orders/1`, [
+        `https://beta.${platform}/products/mug`,
+      ]),
+    ).toEqual([]);
 });
 
 const line = (cited: string[], link: string, image: string) => ({

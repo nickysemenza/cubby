@@ -171,8 +171,8 @@ type BundleLimits = {
   imageLimit?: number;
   /** Normalized host of a leased read. Absent for passive captures. */
   orderLinkDomain?: string;
-  /** Domain whose hosts may hold the listings of a commanded order. */
-  listingScope?: string;
+  /** Site that may hold the listings of one order. Absent for passive captures. */
+  listingDomain?: string;
   sharedHistory?: string;
   text: number;
   recipeHtml: number;
@@ -1178,19 +1178,32 @@ export function compactPageBundle(
     }
     return false;
   };
-  // A title in an address is words and short numbers, however long, and may
-  // end in a barcode. A token mixes them, or changes case too often.
+  // A title in an address is mostly plain words, however long, with short
+  // numbers and perhaps a barcode at the end. Other parts are few and short:
+  // a token is mostly those.
   const isTitleSlug = (name: string) => {
-    const words = name.split(/[-_.]+/u).filter(Boolean);
+    if (name.length > 200 || /^[\da-f]{8}(?:-[\da-f]{4}){3}-/iu.test(name))
+      return false;
+    const parts = name
+      .replace(/\.html?$/iu, "")
+      .split(/-+/u)
+      .filter(Boolean);
+    if (/^\d{5,14}$/u.test(parts.at(-1) ?? "")) parts.pop();
+    const words = parts.filter((part) =>
+      /^(?=.{1,18}$)(?:\p{Lu}?\p{Ll}+|\p{Lu}{1,5})$/u.test(part),
+    );
+    const others = parts.filter(
+      (part) => !words.includes(part) && !/^\d{1,4}(?:\.\d{1,2})?$/u.test(part),
+    );
     return (
-      name.length <= 200 &&
-      words.filter((word) => /^\p{L}{3,}$/u.test(word)).length >= 2 &&
-      words.every(
-        (word, at) =>
-          /^\d{1,4}$/u.test(word) ||
-          (at === words.length - 1 && /^\d{1,14}$/u.test(word)) ||
-          /^(?:\p{L}{1,5}\d{1,4}|\d{1,4}\p{L}{1,5})$/u.test(word) ||
-          (word.length <= 18 && /^\p{Ll}*(?:\p{Lu}+\p{Ll}*){0,2}$/u.test(word)),
+      words.length >= 3 &&
+      words.filter((word) => word.length >= 3).length >= 2 &&
+      words.length * 2 >= parts.length &&
+      others.length <= 3 &&
+      others.every((part) =>
+        /^(?:\p{L}{1,5}\d{1,4}|\d{1,4}\p{L}{1,5}|(?=.{1,18}$)\p{Lu}?\p{Ll}+\p{Lu}\p{Ll}+)$/u.test(
+          part,
+        ),
       )
     );
   };
@@ -1336,27 +1349,25 @@ export function compactPageBundle(
       }
     };
     const here = safeUrl(location.href);
-    // On a list, only a paired link may leave the page's host. See `pairedDetails`.
-    const oneOrder = Boolean(limits.listingScope) && orderRows.length < 2;
-    const onOtherHost = (anchor: HTMLAnchorElement, url: URL) =>
-      oneOrder &&
-      !url.port &&
-      (url.hostname === limits.listingScope ||
-        url.hostname.endsWith("." + limits.listingScope)) &&
-      [...url.searchParams.keys()].every((key) =>
-        /^(?:variant|sku)$/u.test(key),
-      ) &&
-      !EVIDENCE_ACTION_SEGMENT.test(url.pathname) &&
-      !anchor.closest(SITE_CHROME);
-    // Links beside a price precede other content, so a long menu can't crowd
-    // out an item.
+    // Only a page that prints one order number has items. Its links beside a
+    // price precede other content, so a long menu can't crowd them out.
     const items = new Map<string, BundleLink>();
+    const oneOrder =
+      Boolean(limits.listingDomain) &&
+      orderRows.length < 2 &&
+      labeledOrderIds(lines.join("\n")).length === 1;
     const besidePrice = (anchor: HTMLAnchorElement) => {
-      if (!oneOrder || anchor.closest(SITE_CHROME)) return false;
+      if (
+        !oneOrder ||
+        items.size >= 40 ||
+        !visible(anchor) ||
+        anchor.closest(`${SITE_CHROME},header,[role='banner'],${CART_SIDEBAR}`)
+      )
+        return false;
       let row = anchor.parentElement;
       while (row && !row.matches("main,[role=main],body")) {
         if (row.querySelector("h1")) return false;
-        if (HAS_MONEY.test(row.textContent))
+        if (HAS_MONEY.test(visibleRowText(row)))
           return (
             row.querySelectorAll("a[href]").length <= 12 &&
             !insideRecommendationSection(anchor, "visible")
@@ -1365,6 +1376,18 @@ export function compactPageBundle(
       }
       return false;
     };
+    // Any other link that leaves the page's host must be in `pairedDetails`.
+    const listing = (url: URL) =>
+      !url.port &&
+      (url.hostname === limits.listingDomain ||
+        url.hostname.endsWith("." + limits.listingDomain)) &&
+      [...url.searchParams.keys()].every((key) =>
+        /^(?:variant|sku)$/u.test(key),
+      ) &&
+      !/\/(?:account|orders?|purchases?)(?:\/|$)/iu.test(url.pathname) &&
+      !EVIDENCE_ACTION_SEGMENT.test(
+        `/${url.hostname.split(".")[0]}${url.pathname}`,
+      );
     const anchors = [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ];
@@ -1378,14 +1401,15 @@ export function compactPageBundle(
       !room &&
       (pages.size >= 10 || (!next && !anchor.search)) &&
       !pairedDetails.has(detailHref(anchor).split("#", 1)[0]!);
-    const navigationCandidate = (anchor: HTMLAnchorElement) => {
+    const navigationCandidate = (
+      anchor: HTMLAnchorElement,
+      isItem: boolean,
+    ) => {
       if (!visible(anchor)) return null;
       if (
         inactiveLink(anchor) ||
         // Cubby opens an item's address and never runs its row's handler.
-        (oneOrder
-          ? anchor.matches("[onclick]")
-          : anchor.closest("[onclick]")) ||
+        (isItem ? anchor.matches("[onclick]") : anchor.closest("[onclick]")) ||
         LINK_ACTION.test(anchor.title)
       )
         return null;
@@ -1397,7 +1421,7 @@ export function compactPageBundle(
       if (
         parsed.origin !== location.origin &&
         !pairedDetails.has(href) &&
-        !onOtherHost(anchor, parsed)
+        !(isItem && listing(parsed))
       )
         return null;
       if (
@@ -1453,7 +1477,7 @@ export function compactPageBundle(
       const room = menu && (group ? group.length < 10 : menus.size <= 10);
       const isItem = besidePrice(anchor);
       if (!isItem && atCapacity(anchor, Boolean(room), next)) continue;
-      const candidate = navigationCandidate(anchor);
+      const candidate = navigationCandidate(anchor, isItem);
       if (!candidate) continue;
       const { href, parsed, path, printed } = candidate;
       const product = productAnchor(anchor);
@@ -1468,7 +1492,7 @@ export function compactPageBundle(
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
-      } else if (isItem && text && items.size < 40) {
+      } else if (isItem && text) {
         if (product) link.product = true;
         items.set(href, link);
       } else if (

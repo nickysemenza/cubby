@@ -2,6 +2,7 @@ import {
   browserHostMatchesDomain,
   MARKETPLACE_DOMAINS,
   SHARED_COMMERCE_PLATFORM_DOMAINS,
+  TENANT_HOST_DOMAINS,
 } from "@cubby/schemas/values/browser-domains";
 import {
   decodedForms,
@@ -112,23 +113,7 @@ const COUNTRY_SECOND_LEVEL =
 const MULTI_MERCHANT: ReadonlySet<string> = new Set([
   ...SHARED_COMMERCE_PLATFORM_DOMAINS,
   ...MARKETPLACE_DOMAINS,
-  "appspot.com",
-  "azurewebsites.net",
-  "firebaseapp.com",
-  "fly.dev",
-  "gitlab.io",
-  "herokuapp.com",
-  "medium.com",
-  "netlify.app",
-  "notion.site",
-  "onrender.com",
-  "r2.dev",
-  "railway.app",
-  "substack.com",
-  "tumblr.com",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
+  ...TENANT_HOST_DOMAINS,
 ]);
 
 /**
@@ -180,20 +165,6 @@ export function orderLinkDomain(page: string): string | undefined {
     : undefined;
 }
 
-/** The domain that may hold the listings an order at `page` links to, as Cubby's
- * `approvalScope` draws it: `shop.example` for `account.shop.example`. */
-export function listingScope(page: string): string | undefined {
-  if (isSharedCommercePage(page)) return undefined;
-  const domain = displayDomain(page);
-  return (
-    MARKETPLACE_DOMAINS.find((host) =>
-      browserHostMatchesDomain(domain, host),
-    ) ??
-    storeSite(domain) ??
-    undefined
-  );
-}
-
 /** Query keys that carry a session, signature or contact detail. */
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
@@ -211,8 +182,8 @@ export function safeOrderDetailUrl(
   rawUrl: string,
   listUrl: string,
   printedOrderId?: string,
-  /** {@link listingScope}, only where the page is one order and not a list. */
-  listings?: string,
+  /** The store's site, only where the page is one order and not a list. */
+  listingDomain?: string,
 ): boolean {
   if (!URL.canParse(rawUrl) || !URL.canParse(listUrl)) return false;
   const url = new URL(rawUrl);
@@ -235,7 +206,9 @@ export function safeOrderDetailUrl(
     // for unattended checks.
     (url.origin !== list.origin &&
       !pairedDetail &&
-      !(listings && browserHostMatchesDomain(url.hostname, listings))) ||
+      !(
+        listingDomain && browserHostMatchesDomain(url.hostname, listingDomain)
+      )) ||
     (storeSite(url.hostname) === null &&
       !MULTI_MERCHANT.has(normalizedDomain(url.hostname)))
   )

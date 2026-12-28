@@ -17,7 +17,7 @@ import {
   waitForStableDom,
 } from "../src/compact-bundle.ts";
 import { bundleLimits } from "../src/bundle-limits.ts";
-import { listingScope, safeOrderDetailUrl } from "../src/deny-list.ts";
+import { safeOrderDetailUrl } from "../src/deny-list.ts";
 
 function queueRead(
   mock: MockCubby,
@@ -4389,6 +4389,19 @@ const menuLinks = Array.from({ length: 60 }, (_, i) => {
   const name = "abcdefghij"[i % 10]! + "klmnop"[Math.floor(i / 10)]!;
   return `<div><a href="/c/topic-${name}">Topic ${name}</a></div>`;
 }).join("");
+const commandedLinks = async (page: Page, url: string) => {
+  const { links } = await page.evaluate(
+    compactPageBundle,
+    bundleLimits(
+      "investigation",
+      { fields: {}, aliases: {}, implied: {} },
+      url,
+      null,
+      "shop.example",
+    ),
+  );
+  return links;
+};
 const itemRow = (href: string, attributes = "") =>
   `<div ${attributes}><div><a href="${href}">Sample Kettle</a></div><p>Qty 1</p><p>$10.00</p></div>`;
 
@@ -4429,20 +4442,11 @@ for (const [name, host, href, row = itemRow(href)] of [
       }),
     );
     await page.goto(url);
-    const { links } = await page.evaluate(
-      compactPageBundle,
-      bundleLimits(
-        "investigation",
-        { fields: {}, aliases: {}, implied: {} },
-        url,
-      ),
-    );
+    const links = await commandedLinks(page, url);
     expect(links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS)).toContainEqual(
       expect.objectContaining({ href, text: "Sample Kettle" }),
     );
-    expect(safeOrderDetailUrl(href, url, undefined, listingScope(url))).toBe(
-      true,
-    );
+    expect(safeOrderDetailUrl(href, url, undefined, "shop.example")).toBe(true);
   });
 
 test("a long order keeps its way back to the order history", async ({
@@ -4462,14 +4466,7 @@ test("a long order keeps its way back to the order history", async ({
     }),
   );
   await page.goto(url);
-  const { links } = await page.evaluate(
-    compactPageBundle,
-    bundleLimits(
-      "investigation",
-      { fields: {}, aliases: {}, implied: {} },
-      url,
-    ),
-  );
+  const links = await commandedLinks(page, url);
   const sent = links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS);
   expect(sent.map((link) => link.text)).toContain("Order history");
   expect(sent.filter((link) => link.text === "Sample Kettle").length).toBe(39);
@@ -4488,6 +4485,12 @@ test("one order still refuses links that are not the store's listings", async ({
     "https://shop.example/share/AbCdEfGh1234567890AbCdEfGh",
     "https://shop.example/share/AbCdEf-GhIjKl-MnOpQr-StUvWx",
     "https://shop.example/share/550e8400-e29b-41d4-a716-446655440000",
+    "https://shop.example/share/deadbeef-cafe-4123-89ab-123456789012",
+    "https://shop.example/share/AbCdef-GhIjkl-MnOpqr-StUvwx-YzAbcd",
+    "https://shop.example/share/XKCDQWERTYUI-ASDFGHJKLZXC",
+    "https://shop.example/share/receipt_a1b2_c3d4_e5f6_g7h8.html",
+    "https://shop.example/orders/100201",
+    "https://logout.shop.example/done",
     "https://shop.example/cart/remove/sample-kettle",
   ];
   await page.route("**/*", (route) =>
@@ -4498,26 +4501,60 @@ test("one order still refuses links that are not the store's listings", async ({
     }),
   );
   await page.goto(url);
-  const { links } = await page.evaluate(
-    compactPageBundle,
-    bundleLimits(
-      "investigation",
-      { fields: {}, aliases: {}, implied: {} },
-      url,
-    ),
-  );
+  const links = await commandedLinks(page, url);
   expect(links.map((link) => link.href)).toEqual([]);
 });
 
-test("a shared platform's stores never share listings", () => {
-  expect(listingScope("https://account.shop.example/orders/1")).toBe(
-    "shop.example",
-  );
-  expect(listingScope("https://order.ebay.com/ord/1")).toBe("ebay.com");
-  expect(listingScope("https://alpha.square.site/orders/1")).toBe(
-    "alpha.square.site",
-  );
-  expect(listingScope("https://shopify.com/1/account/orders/2")).toBe(
-    undefined,
-  );
+for (const [name, printed] of [
+  ["several orders", "<h2>Order #100200</h2><h2>Order #100201</h2>"],
+  ["no order", "<h2>Featured</h2>"],
+] as const)
+  test(`a page that prints ${name} never links to another host`, async ({
+    page,
+  }) => {
+    const url = "https://account.shop.example/orders";
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<title>Orders</title><main>${printed}${itemRow("https://shop.example/products/sample-kettle")}</main>`,
+      }),
+    );
+    await page.goto(url);
+    expect(await commandedLinks(page, url)).toEqual([]);
+  });
+
+test("Cubby names the site an order's listings may be on", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const listing = "https://shop.example/products/sample-kettle";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await connect(harness);
+    for (const [index, listingDomain] of [
+      "shop.example",
+      "account.shop.example",
+    ].entries()) {
+      const url = `https://account.shop.example/orders/10020${index}`;
+      await harness.serve(
+        url,
+        `<title>Order</title><main><h1>Order #10020${index}</h1><p>Placed Oct 12, 2026</p>${itemRow(listing)}<p>Order total $10.00</p></main>`,
+      );
+      queueRead(mock, url, "account.shop.example", { listingDomain });
+      if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
+      await expect
+        .poll(() => mock.results.length, { timeout: 20_000 })
+        .toBe(index + 1);
+    }
+    expect(
+      mock.results.map(
+        (result) =>
+          result.outcome === "completed" &&
+          result.observation.links.map((link) => link.href),
+      ),
+    ).toEqual([[listing], []]);
+  } finally {
+    await harness.cleanup();
+  }
 });

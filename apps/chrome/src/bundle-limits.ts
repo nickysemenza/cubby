@@ -8,11 +8,7 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 
 import type { BundleReadMode, compactPageBundle } from "./compact-bundle.ts";
-import {
-  isSharedCommercePage,
-  listingScope,
-  orderLinkDomain,
-} from "./deny-list.ts";
+import { isSharedCommercePage, orderLinkDomain } from "./deny-list.ts";
 
 type Limits = Parameters<typeof compactPageBundle>[0];
 export const RECIPE_HTML_LIMIT = 60_000;
@@ -27,6 +23,7 @@ export function bundleLimits(
   jsonLdSchema: Limits["jsonLdSchema"],
   requestedPage?: string,
   sectionHint?: string | null,
+  listingDomain?: string,
 ): Limits {
   const base = { jsonLdSchema, sharedPlatformHosts };
   if (mode === "context" || mode === "probe")
@@ -37,7 +34,6 @@ export function bundleLimits(
       recipeHtml: 0,
     };
   const domain = requestedPage && orderLinkDomain(requestedPage);
-  const listings = requestedPage && listingScope(requestedPage);
   const extended = mode === "investigation";
   return {
     ...base,
@@ -47,7 +43,7 @@ export function bundleLimits(
     recipeHtml: RECIPE_HTML_LIMIT,
     ...(sectionHint && { sectionHint }),
     ...(domain && { orderLinkDomain: domain }),
-    ...(listings && { listingScope: listings }),
+    ...(listingDomain && { listingDomain }),
     // A shared host identifies no store. Bind links to the requested history across redirects.
     ...(requestedPage &&
       !domain &&

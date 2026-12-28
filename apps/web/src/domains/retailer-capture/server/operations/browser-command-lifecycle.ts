@@ -1787,6 +1787,11 @@ export async function claimNextBrowserCommand(
     pickupMs = Math.max(0, now.getTime() - chosen.command.createdAt.getTime());
     const run = { trigger: chosen.runTrigger };
     const runInput = purchaseRepairRunInput.parse(chosen.runInput);
+    const listingDomain = runInput.allowedOrigins
+      .filter((domain) =>
+        browserHostMatchesDomain(chosen.command.expectedHost, domain),
+      )
+      .toSorted((a, b) => a.length - b.length)[0];
     return {
       command: {
         id: chosen.command.id,
@@ -1795,13 +1800,8 @@ export async function claimNextBrowserCommand(
         kind: chosen.command.kind,
         url: chosen.command.url,
         expectedHost: chosen.command.expectedHost,
-        storeDomain: isUnattended(run)
-          ? undefined
-          : runInput.allowedOrigins
-              .filter((domain) =>
-                browserHostMatchesDomain(chosen.command.expectedHost, domain),
-              )
-              .toSorted((a, b) => a.length - b.length)[0],
+        storeDomain: isUnattended(run) ? undefined : listingDomain,
+        listingDomain,
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
         ...(isUnattended(run) &&
