@@ -1425,8 +1425,9 @@ export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
   const original = plain(text);
   const hasRange = priceRange.test(original);
+  // Keep a boundary so a size before a discount cannot join the next USD label.
   const printed = original
-    .replace(/\d[\d,.]*\s*%/gu, " ")
+    .replace(/\d[\d,.]*\s*%/gu, " | ")
     .replace(ROW_PRICE, " ");
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
