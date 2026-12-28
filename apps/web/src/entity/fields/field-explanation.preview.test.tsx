@@ -1511,3 +1511,174 @@ for (const [width, theme] of [
     }
   });
 }
+
+for (const { width, theme } of [
+  { width: 375, theme: "dark" as const },
+  { width: 1366, theme: "light" as const },
+]) {
+  it(`renders and toggles the inline vendor account owner default without overflow at ${width}px (${theme})`, async () => {
+    await page.viewport(width, 900);
+    const root = document.documentElement;
+    const original = root.getAttribute("data-theme");
+    root.setAttribute("data-theme", theme);
+    try {
+      const accountId = testShortcode("vendorAccount", "VACCT-SYN4");
+      const partyId = testShortcode("ledgerParty", "LPY-SYN4");
+      const ownerExplanation = fieldExplanationOutput.parse({
+        subject: { entityKind: "product", entityId: productId },
+        field: "owners",
+        label: "Owner",
+        envelope: {
+          current: {
+            assignment: null,
+            controls: { kind: "readonly", reason: "computed" },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: {
+                kind: "value",
+                value: [
+                  {
+                    label: "Synthetic Member · from purchase",
+                    ref: { entityKind: "ledgerParty", entityId: partyId },
+                    inherited: true,
+                  },
+                ],
+              },
+              provenance: {
+                kind: "inherited",
+                source: {
+                  entityKind: "vendorAccount",
+                  entityId: accountId,
+                  name: "Synthetic Supply · Member",
+                },
+              },
+            },
+          },
+        },
+        evaluatedAt: "2026-12-28T05:00:00Z",
+        rule: {
+          id: "product.effective-owners",
+          revision: 1,
+          description: "Product effective owners",
+        },
+        sources: [],
+        actions: [],
+        resolutionEvidence: {
+          outcome: "resolved",
+          fallbackSource: {
+            entityKind: "vendorAccount",
+            entityId: accountId,
+            name: "Synthetic Supply · Member",
+          },
+          chain: {
+            kind: "records",
+            presentation: "timeline",
+            title: "Acquisition owner context",
+            rows: [
+              {
+                entity: "vendorAccount",
+                id: accountId,
+                title: "Synthetic Supply · Member",
+                trailing: "Synthetic Member",
+                lines: [
+                  {
+                    text: "This store account defaults inventory ownership to its live member or guest.",
+                  },
+                ],
+              },
+            ],
+            empty: "No owner",
+          },
+          steps: [
+            {
+              source: "inherited_vendor_account",
+              reason: "vendor_enabled",
+              effect: "used",
+              rowIndex: 0,
+              observed: [
+                {
+                  label: "Vendor account policy",
+                  entity: { entityKind: "vendorAccount", entityId: accountId },
+                  value: {
+                    name: "Synthetic Supply · Member",
+                    inventoryOwnerDefaultEnabled: true,
+                    party: {
+                      id: partyId,
+                      name: "Synthetic Member",
+                      kind: "member",
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        truncated: false,
+      });
+
+      harness = createBrowserTestHarness();
+      const mutations: unknown[] = [];
+      restoreTransport = overrideOperationDispatch(async (operation, input) => {
+        if (operation === "fieldExplanation.explain")
+          return { ok: true, data: ownerExplanation };
+        if (operation === "inventory.setVendorAccountOwnerDefault") {
+          mutations.push(input);
+          return {
+            ok: true,
+            data: {
+              message:
+                "Stopped defaulting owner from Synthetic Supply · Member",
+              undo: {
+                vendorAccountId: accountId,
+                enabled: true,
+                expectedEnabled: false,
+                expectedLedgerPartyId: partyId,
+                expectedUpdatedAt: "2026-12-28T05:00:00.000Z",
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected operation ${operation}`);
+      });
+
+      render(
+        <WhyValue
+          entity="product"
+          id={productId}
+          field="owners"
+          label="Owner"
+          trigger={<span>Synthetic Member · from purchase</span>}
+        />,
+        { wrapper: harness.wrapper },
+      );
+
+      await userEvent.click(
+        screen.getByRole("button", { name: "How owner is determined" }),
+      );
+      const toggle = await screen.findByRole("button", {
+        name: "Stop defaulting owner from this store",
+      });
+      await waitFor(() => expect(toggle).toBeVisible());
+
+      const popover = await screen.findByRole(
+        width < 768 ? "dialog" : "complementary",
+      );
+      expect(popover.scrollWidth).toBeLessThanOrEqual(popover.clientWidth);
+      expect(root.scrollWidth).toBeLessThanOrEqual(width);
+
+      await userEvent.click(toggle);
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      expect(mutations[0]).toEqual({
+        vendorAccountId: accountId,
+        enabled: false,
+        expectedEnabled: true,
+        expectedLedgerPartyId: partyId,
+      });
+    } finally {
+      if (original === null) root.removeAttribute("data-theme");
+      else root.setAttribute("data-theme", original);
+    }
+  });
+}

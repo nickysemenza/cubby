@@ -11,6 +11,10 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import type {
+  SetVendorAccountOwnerDefaultInput,
+  VendorAccountOwnerDefaultUndo,
+} from "@cubby/schemas/inventory-ownership";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { and, count, eq, inArray, max, sql } from "drizzle-orm";
@@ -44,6 +48,7 @@ import {
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { finalizeMerge } from "~/server/generic/merge/repo/core";
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
@@ -144,7 +149,7 @@ export async function foldVendorAccountsInto(
       liveOnly: false,
     });
     const inventoryOwnerDefaultEnabled =
-      survivor.inventoryOwnerDefaultEnabled ||
+      survivor.inventoryOwnerDefaultEnabled &&
       account.inventoryOwnerDefaultEnabled;
     const standingMailPurchaser =
       survivor.standingMailPurchaser || account.standingMailPurchaser;
@@ -429,6 +434,93 @@ export const updateVendorAccount = defineMutationWriter({
     return readOutput({ entityId: id });
   },
 });
+
+export async function setVendorAccountOwnerDefault(
+  db: Database,
+  input: SetVendorAccountOwnerDefaultInput,
+  actor: ActorContext,
+): Promise<{ message: string; undo: VendorAccountOwnerDefaultUndo | null }> {
+  const id = await resolveOrThrow(db, "vendorAccount", input.vendorAccountId);
+  return await withTransaction(db, async (tx) => {
+    const [current] = await tx
+      .select({
+        id: vendorAccount.id,
+        enabled: vendorAccount.inventoryOwnerDefaultEnabled,
+        partyShortcode: ledgerParty.shortcode,
+        updatedAt: vendorAccount.updatedAt,
+        displayName: vendorAccountLabelSql,
+      })
+      .from(vendorAccount)
+      .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
+      .where(and(eq(vendorAccount.id, id), notDeleted(vendorAccount)))
+      .for("update", { of: vendorAccount })
+      .limit(1);
+    if (!current) {
+      throw createAppError(
+        "VENDOR_ACCOUNT_NOT_FOUND",
+        `Vendor account not found: ${input.vendorAccountId}`,
+      );
+    }
+    const label = current.displayName?.trim() || input.vendorAccountId;
+    if (
+      current.enabled !== input.expectedEnabled ||
+      current.partyShortcode !== input.expectedLedgerPartyId ||
+      (input.expectedUpdatedAt !== undefined &&
+        current.updatedAt.toISOString() !== input.expectedUpdatedAt)
+    ) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        input.expectedUpdatedAt !== undefined
+          ? `${label} changed since then, so undo was skipped.`
+          : `${label} changed since you looked. Refresh and try again.`,
+      );
+    }
+    if (current.enabled === input.enabled) {
+      return {
+        message: input.enabled
+          ? `Already defaulting owner from ${label}`
+          : `Already stopped defaulting owner from ${label}`,
+        undo: null,
+      };
+    }
+    await patchEntityRows(
+      tx,
+      actor,
+      {
+        entity: "vendorAccount",
+        table: vendorAccount,
+        fields: entityFieldModels.vendorAccount.audit,
+      },
+      [id],
+      { inventoryOwnerDefaultEnabled: input.enabled },
+    );
+    const [after] = await tx
+      .select({ updatedAt: vendorAccount.updatedAt })
+      .from(vendorAccount)
+      .where(eq(vendorAccount.id, id))
+      .limit(1);
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["vendorAccount", "inventory", "product"],
+    });
+    const isUndo = input.expectedUpdatedAt !== undefined;
+    return {
+      message: input.enabled
+        ? `Now defaulting owner from ${label}`
+        : `Stopped defaulting owner from ${label}`,
+      undo:
+        !isUndo && after
+          ? {
+              vendorAccountId: input.vendorAccountId,
+              enabled: !input.enabled,
+              expectedEnabled: input.enabled,
+              expectedLedgerPartyId: input.expectedLedgerPartyId,
+              expectedUpdatedAt: after.updatedAt.toISOString(),
+            }
+          : null,
+    };
+  });
+}
 
 export const vendorAccountRepository = defineRepository("vendorAccount", {
   schemas: vendorAccountSchemaBindings,

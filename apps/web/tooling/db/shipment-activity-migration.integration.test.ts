@@ -1,5 +1,6 @@
 import {
   refreshNegativeAdjustmentShares,
+  refreshOwnershipSnapshots,
   refreshPlannedLineTotals,
   refreshSearchedSpend,
   refreshShipmentActivity,
@@ -288,4 +289,77 @@ it("shows incurred totals in search after a line edit and after a deploy", async
     sql`SELECT "entityId" FROM "DerivedDirtyTarget" WHERE "entityId" IN (${order.id}, ${vendor.id})`,
   );
   expect(again.rows).toEqual([]);
+});
+
+it("enqueues ownership sweeps after deploy for pre-v3 snapshots and becomes a no-op once swept", async () => {
+  const db = getDb(ctx.db);
+  const product = await insertFieldsFixture(ctx.db, "product", {
+    name: "Ownership sweep fixture item",
+  });
+  const loc = await insertFieldsFixture(ctx.db, "location", {
+    name: "Ownership sweep shelf",
+    type: "shelf",
+  });
+  const entry = await insertFieldsFixture(ctx.db, "inventory", {
+    productId: product.id,
+    locationId: loc.id,
+    amountValue: 1,
+    amountUnit: "count",
+  });
+  await drainStoredDerived(ctx.db);
+
+  // Simulate pre-deploy snapshots lacking ruleVersion and carrying legacy payment_disabled.
+  await db.execute(
+    sql`UPDATE "ProductReadSnapshot" SET ownership = '{"owners":[],"ownerFilters":[]}'::jsonb WHERE "entityId" = ${product.id}`,
+  );
+  await db.execute(
+    sql`UPDATE "InventoryReadSnapshot" SET ownership = jsonb_set(ownership - 'ruleVersion', '{steps}', '[{"source":"inherited_payment_account","reason":"payment_disabled","effect":"blocked","observed":[],"owner":null,"decides":true,"ref":null}]'::jsonb) WHERE "entityId" = ${entry.id}`,
+  );
+  await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+  await refreshOwnershipSnapshots(db);
+  const queued = await db.execute<{
+    compute: string;
+    op: string;
+    version: string;
+    dirtyAt: string;
+  }>(
+    sql`SELECT compute, op, version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership') ORDER BY compute`,
+  );
+  expect(queued.rows.map(({ compute, op }) => ({ compute, op }))).toEqual([
+    { compute: "sweep:inventory.ownership", op: "sweep" },
+    { compute: "sweep:product.ownership", op: "sweep" },
+  ]);
+
+  // Repeated after-deploy calls before completion preserve pending sweep versions and dirtyAt.
+  await refreshOwnershipSnapshots(db);
+  const repeated = await db.execute<{
+    compute: string;
+    op: string;
+    version: string;
+    dirtyAt: string;
+  }>(
+    sql`SELECT compute, op, version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership') ORDER BY compute`,
+  );
+  expect(repeated.rows).toEqual(queued.rows);
+
+  await sweepDerivedTargetPage(
+    ctx.db,
+    derivedComputes,
+    "product.ownership",
+    null,
+  );
+  await sweepDerivedTargetPage(
+    ctx.db,
+    derivedComputes,
+    "inventory.ownership",
+    null,
+  );
+  await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+  await refreshOwnershipSnapshots(db);
+  const after = await db.execute<{ compute: string }>(
+    sql`SELECT compute FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership')`,
+  );
+  expect(after.rows).toEqual([]);
 });

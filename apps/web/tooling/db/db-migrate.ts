@@ -951,6 +951,45 @@ export async function refreshSearchedSpend(
       "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
 }
 
+// Ownership inheritance retired FinancialAccount.inventoryOwnerDefaultEnabled
+// and flipped VendorAccount.inventoryOwnerDefaultEnabled to opt-out. Request
+// whole-table ownership sweeps only after the new Worker serves, preserving
+// any already-pending sweep, and stop once every live snapshot carries
+// ruleVersion >= 3.
+export async function refreshOwnershipSnapshots(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  const targets = [
+    {
+      compute: "product.ownership",
+      table: sql.raw('"Product"'),
+      snapshot: sql.raw('"ProductReadSnapshot"'),
+    },
+    {
+      compute: "inventory.ownership",
+      table: sql.raw('"InventoryEntry"'),
+      snapshot: sql.raw('"InventoryReadSnapshot"'),
+    },
+  ] as const;
+  for (const target of targets) {
+    await db.execute(sql`
+      WITH locked AS (
+        SELECT pg_advisory_xact_lock(hashtext(${`cubby:derived-sweep:${target.compute}`}))
+      )
+      INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+      SELECT ${`sweep:${target.compute}`}, '00000000-0000-0000-0000-000000000000'::uuid,
+        ${derivedWriteOpSchema.enum.sweep}, clock_timestamp() - interval '15 minutes'
+      FROM locked
+      WHERE EXISTS (
+        SELECT 1 FROM ${target.table} r
+        LEFT JOIN ${target.snapshot} s ON s."entityId" = r.id
+        WHERE r."deletedAt" IS NULL
+          AND COALESCE((s.ownership->>'ruleVersion')::int, 0) < 3
+      )
+      ON CONFLICT (compute, "entityId") DO NOTHING`);
+  }
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -978,6 +1017,7 @@ async function main(): Promise<void> {
       await refreshSuggestedCategoryShares(db);
       await refreshPlannedLineTotals(db);
       await refreshSearchedSpend(db);
+      await refreshOwnershipSnapshots(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {

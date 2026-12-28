@@ -1,8 +1,4 @@
-import {
-  booleanOptions,
-  presenceOptions,
-  relatedFilterTriplet,
-} from "./filter-helpers";
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
   defaultVal,
@@ -107,15 +103,6 @@ const { definition, readSchemas } = defineEntityModel({
   identifiers: { brand: "FinancialAccountId", shortcode: "FAC-" },
   presentation: {
     searchFacts: ["providerVendorName", "network"],
-    edit: {
-      sections: [
-        {
-          id: "details",
-          title: "Details",
-          fields: ["inventoryOwnerDefaultEnabled"],
-        },
-      ],
-    },
     list: {
       rail: [{ field: "transactionCount" }],
     },
@@ -194,12 +181,6 @@ const { definition, readSchemas } = defineEntityModel({
             "ledgerPartyId",
             "notes",
           ],
-        },
-        {
-          kind: "fields",
-          id: "details",
-          title: "Details",
-          fields: ["inventoryOwnerDefaultEnabled"],
         },
         {
           kind: "fields",
@@ -402,7 +383,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         description:
-          "The member who alone makes purchases outside authorized-user periods. Independent of funding and inventory ownership.",
+          "The member who alone makes purchases outside authorized-user periods. Independent of funding; a conflicting primary cardholder also blocks payment-account inventory ownership.",
         resolution: {
           reset: {
             primaryCardholderId: null,
@@ -512,16 +493,6 @@ const { definition, readSchemas } = defineEntityModel({
         validation: defaultVal(ledgerPartyShortcode.nullable(), null),
       },
       {
-        key: "inventoryOwnerDefaultEnabled",
-        column: {
-          defaultValue: false,
-        },
-        kind: "boolean",
-        control: { kind: "checkbox" },
-        display: { list: false },
-        validation: defaultVal(z.boolean(), false),
-      },
-      {
         key: "notes",
         column: true,
         kind: "text",
@@ -618,7 +589,6 @@ const { definition, readSchemas } = defineEntityModel({
           "cardNumbers",
           "providerVendorId",
           "sourceAliases",
-          "inventoryOwnerDefaultEnabled",
           "notes",
         ],
         identity: ["name", "sourceAliases", "notes"],
@@ -648,13 +618,6 @@ const { definition, readSchemas } = defineEntityModel({
       export: "financialAccountFilterFields",
     },
     descriptors: [
-      {
-        columnId: "inventoryOwnerDefaultEnabled",
-        kind: "boolean",
-        deriveSchema: true,
-        placeholder: "Filter by inventory owner default...",
-        options: booleanOptions("Owner default on", "Owner default off"),
-      },
       {
         columnId: "primaryCardholderId",
         placeholder: "Filter by primary cardholder...",

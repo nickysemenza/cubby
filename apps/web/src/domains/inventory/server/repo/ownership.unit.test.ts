@@ -118,24 +118,30 @@ describe("inventory ownership evidence", () => {
     });
     expect(
       resolvePaymentEvidence({
-        rows: [{ enabled: true, ledgerPartyId: null }],
+        rows: [{ soleAccess: true, ledgerPartyId: null }],
         isIndividual,
       }),
     ).toMatchObject({ ownerId: null, reason: "payment_unresolved" });
     expect(
       resolvePaymentEvidence({
-        rows: [{ enabled: true, ledgerPartyId: "shared-party" }],
+        rows: [{ soleAccess: false, ledgerPartyId: "shared-party" }],
         isIndividual,
       }),
     ).toMatchObject({ ownerId: null, reason: "payment_not_individual" });
+    expect(
+      resolvePaymentEvidence({
+        rows: [{ soleAccess: false, ledgerPartyId: "person-a" }],
+        isIndividual,
+      }),
+    ).toMatchObject({ ownerId: null, reason: "payment_shared_access" });
   });
 
   it("uses payment ownership only when every qualifying payment agrees", () => {
     expect(
       resolvePaymentEvidence({
         rows: [
-          { enabled: true, ledgerPartyId: "person-a" },
-          { enabled: true, ledgerPartyId: "person-a" },
+          { soleAccess: true, ledgerPartyId: "person-a" },
+          { soleAccess: true, ledgerPartyId: "person-a" },
         ],
         isIndividual,
       }),
@@ -144,18 +150,18 @@ describe("inventory ownership evidence", () => {
     expect(
       resolvePaymentEvidence({
         rows: [
-          { enabled: true, ledgerPartyId: "person-a" },
-          { enabled: false, ledgerPartyId: "person-b" },
+          { soleAccess: true, ledgerPartyId: "person-a" },
+          { soleAccess: false, ledgerPartyId: "person-a" },
         ],
         isIndividual,
       }),
-    ).toMatchObject({ ownerId: null, reason: "payment_disabled" });
+    ).toMatchObject({ ownerId: null, reason: "payment_shared_access" });
 
     expect(
       resolvePaymentEvidence({
         rows: [
-          { enabled: true, ledgerPartyId: "person-a" },
-          { enabled: true, ledgerPartyId: "person-b" },
+          { soleAccess: true, ledgerPartyId: "person-a" },
+          { soleAccess: true, ledgerPartyId: "person-b" },
         ],
         isIndividual,
       }),

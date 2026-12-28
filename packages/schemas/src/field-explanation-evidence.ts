@@ -37,9 +37,11 @@ const fieldDecisionReason = z
     "vendor_unusable",
     "vendor_enabled",
     "payment_absent",
+    // Retained so pre-sweep stored snapshots remain readable during rollout.
     "payment_disabled",
     "payment_unresolved",
     "payment_not_individual",
+    "payment_shared_access",
     "payment_conflict",
     "payment_agreement",
   ])
