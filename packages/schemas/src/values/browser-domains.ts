@@ -46,6 +46,7 @@ export const SHARED_COMMERCE_PLATFORM_DOMAINS = [
 export const TENANT_HOST_DOMAINS = [
   "appspot.com",
   "azurewebsites.net",
+  "beehiiv.com",
   "firebaseapp.com",
   "fly.dev",
   "gitlab.io",

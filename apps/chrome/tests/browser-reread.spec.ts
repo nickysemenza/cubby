@@ -4461,14 +4461,16 @@ test("a long order keeps its way back to the order history", async ({
   await page.route("**/*", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<title>Order</title><main><h1>Order #100200</h1>${rows}<div><p>Total $450.00</p><a href="/account/orders">Order history</a></div></main>`,
+      body: `<title>Order</title><main><h1>Order #100200</h1>${rows}<div><p>Total $450.00</p><a href="/account/orders">Order history</a><a href="/orders/100200?page=2">Page 2</a></div></main>`,
     }),
   );
   await page.goto(url);
   const links = await commandedLinks(page, url);
   const sent = links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS);
-  expect(sent.map((link) => link.text)).toContain("Order history");
-  expect(sent.filter((link) => link.text === "Sample Kettle").length).toBe(39);
+  expect(sent.map((link) => link.text)).toEqual(
+    expect.arrayContaining(["Order history", "Page 2"]),
+  );
+  expect(sent.filter((link) => link.text === "Sample Kettle").length).toBe(38);
 });
 
 test("one order still refuses links that are not the store's listings", async ({
@@ -4493,6 +4495,9 @@ test("one order still refuses links that are not the store's listings", async ({
     "https://shop.example/order-details/100201",
     "https://orders.shop.example/100201",
     "https://m.logout.shop.example/done",
+    "https://returns-portal.shop.example/100200",
+    "https://shop.example/my-account/view-order/100201",
+    "https://shop.example/order_details/100201",
     "https://shop.example/cart/remove/sample-kettle",
   ];
   await page.route("**/*", (route) =>

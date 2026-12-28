@@ -1389,7 +1389,6 @@ export function compactPageBundle(
     // Any other link that leaves the page's host must be in `pairedDetails`.
     const listing = (url: URL) => {
       const path = decodeStrict(url.pathname)?.at(-1);
-      const address = `/${url.hostname.replaceAll(".", "/")}${path}`;
       return (
         Boolean(limits.listingDomain && path) &&
         !url.port &&
@@ -1398,10 +1397,8 @@ export function compactPageBundle(
         [...url.searchParams.keys()].every((key) =>
           /^(?:variant|sku)$/u.test(key),
         ) &&
-        !/\/(?:accounts?|(?:order|purchase|receipt|invoice)s?(?:-[^/]*)?)(?:\/|$)/iu.test(
-          address,
-        ) &&
-        !EVIDENCE_ACTION_SEGMENT.test(address)
+        PRODUCT_HREF_PATH.test(url.pathname) &&
+        !EVIDENCE_ACTION_SEGMENT.test(path!)
       );
     };
     const anchors = [
@@ -1508,15 +1505,15 @@ export function compactPageBundle(
       if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
         if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
-      } else if (isItem && text) {
-        if (product) link.product = true;
-        items.set(href, link);
       } else if (
         text &&
         (next || parsed.searchParams.has("page")) &&
         pages.size < 10
       ) {
         pages.set(href, link);
+      } else if (isItem && text) {
+        if (product) link.product = true;
+        items.set(href, link);
       } else if (menu && room && text && !product && path === "index") {
         const entries = group ?? [];
         entries.push(link);
