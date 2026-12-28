@@ -52,7 +52,7 @@ function makeCheck(
           ? "Core"
           : tier === "polish"
             ? "Polish"
-            : "Defect",
+            : "Problem",
     ...(scoreAfterExemption !== undefined ? { scoreAfterExemption } : {}),
     description: `${label} description`,
     exceptionReasons: withReason

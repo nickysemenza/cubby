@@ -26,6 +26,7 @@ import type { RunDetail } from "~/domains/run/run.contract";
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { PageNotice } from "~/entity/entity-detail/page/page-notice";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -478,6 +479,9 @@ function RunNeedsYou({
       : run.dispatch.eventId
         ? "No progress has been recorded from the agent for more than 15 minutes."
         : "This run has not reported progress for more than 15 minutes.");
+  // The header drops its copy of a reason the notice under it gives in full.
+  const saysStateReason = (text: string | null | undefined) =>
+    text != null && text === recordStateReason ? "" : undefined;
   const stallCommandIds = new Set([
     "wake_now",
     "retry_failed_slice",
@@ -511,111 +515,121 @@ function RunNeedsYou({
 
   return (
     <Stack gap="sm" className="empty:hidden">
-      {data.runQuery.isError ? (
-        <ActionFailureNotice
-          title="Couldn't refresh run status"
-          error={data.runQuery.error}
-          onRetry={() => void data.runQuery.refetch()}
-        />
-      ) : null}
+      <PageNotice>
+        {data.runQuery.isError ? (
+          <ActionFailureNotice
+            title="Couldn't refresh run status"
+            error={data.runQuery.error}
+            onRetry={() => void data.runQuery.refetch()}
+          />
+        ) : null}
 
-      {hasFailure ? (
-        <Alert variant="destructive" data-testid="run-failure-alert">
-          <ErrorIcon aria-hidden="true" />
-          <AlertTitle>{failureCodeTitle(run.failureCode)}</AlertTitle>
-          {run.dispatch.error ? (
-            <AlertDescription className="wrap-anywhere">
-              {run.dispatch.error}
+        {hasFailure ? (
+          <Alert
+            variant="destructive"
+            data-testid="run-failure-alert"
+            data-says-state-reason={saysStateReason(run.dispatch.error)}
+          >
+            <ErrorIcon aria-hidden="true" />
+            <AlertTitle>{failureCodeTitle(run.failureCode)}</AlertTitle>
+            {run.dispatch.error ? (
+              <AlertDescription className="wrap-anywhere">
+                {run.dispatch.error}
+              </AlertDescription>
+            ) : null}
+          </Alert>
+        ) : null}
+
+        {hasHoldOrStall ? (
+          <Alert
+            variant="warning"
+            data-testid="run-wait-alert"
+            data-says-state-reason={saysStateReason(stallWaitReason)}
+          >
+            <WarningIcon aria-hidden="true" />
+            <AlertTitle>{isStalled ? "Run is stuck" : "Waiting"}</AlertTitle>
+            <AlertDescription className="space-y-1.5">
+              {stallWaitReason ? (
+                <p className="text-foreground">{stallWaitReason}</p>
+              ) : null}
+              {stallCommands.length > 0 ? (
+                <RunCommands runId={record.id} commands={stallCommands} />
+              ) : null}
+              {stallNextStep ? (
+                <p className="text-xs text-muted-foreground">{stallNextStep}</p>
+              ) : null}
+              {closedGate ? (
+                <p className="text-xs text-muted-foreground">
+                  External gate: {closedGate.label} ·{" "}
+                  {GATE_STATUS_LABEL[closedGate.status]}
+                  {closedGate.upstream429Count > 0
+                    ? ` · ${formatCount(closedGate.upstream429Count)}× 429`
+                    : ""}
+                </p>
+              ) : null}
+              <Row gap="sm" wrap align="center">
+                {health.waitingOn?.cause === "funding" ? (
+                  <Link
+                    to="/system/infra"
+                    search={{ view: "usage" }}
+                    hash="ai-funding"
+                    className="text-xs font-medium text-link hover:underline"
+                  >
+                    Review AI funding
+                  </Link>
+                ) : null}
+                <RunAuthorizeAgentLink run={run} />
+                {health.lastWatchdogNudgeAt ? (
+                  <span className="text-xs text-muted-foreground">
+                    Nudged {clockTime(health.lastWatchdogNudgeAt)}
+                  </span>
+                ) : null}
+              </Row>
             </AlertDescription>
-          ) : null}
-        </Alert>
-      ) : null}
+          </Alert>
+        ) : null}
 
-      {hasHoldOrStall ? (
-        <Alert variant="warning" data-testid="run-wait-alert">
-          <WarningIcon aria-hidden="true" />
-          <AlertTitle>{isStalled ? "Run is stuck" : "Waiting"}</AlertTitle>
-          <AlertDescription className="space-y-1.5">
-            {stallWaitReason ? (
-              <p className="text-foreground">{stallWaitReason}</p>
-            ) : null}
-            {stallCommands.length > 0 ? (
-              <RunCommands runId={record.id} commands={stallCommands} />
-            ) : null}
-            {stallNextStep ? (
-              <p className="text-xs text-muted-foreground">{stallNextStep}</p>
-            ) : null}
-            {closedGate ? (
-              <p className="text-xs text-muted-foreground">
-                External gate: {closedGate.label} ·{" "}
-                {GATE_STATUS_LABEL[closedGate.status]}
-                {closedGate.upstream429Count > 0
-                  ? ` · ${formatCount(closedGate.upstream429Count)}× 429`
-                  : ""}
+        {isRepair && repair.unconfirmedDelivery ? (
+          <Alert variant="warning" data-testid="repair-send-unconfirmed">
+            <WarningIcon aria-hidden="true" />
+            <AlertTitle className="text-xs">
+              Response delivery wasn't confirmed
+            </AlertTitle>
+            <AlertDescription className="mt-1 space-y-2 text-xs">
+              <p className="text-foreground">
+                Check the run status before answering again. Your draft is kept
+                if the question is still open.
               </p>
-            ) : null}
-            <Row gap="sm" wrap align="center">
-              {health.waitingOn?.cause === "funding" ? (
-                <Link
-                  to="/system/infra"
-                  search={{ view: "usage" }}
-                  hash="ai-funding"
-                  className="text-xs font-medium text-link hover:underline"
-                >
-                  Review AI funding
-                </Link>
-              ) : null}
-              <RunAuthorizeAgentLink run={run} />
-              {health.lastWatchdogNudgeAt ? (
-                <span className="text-xs text-muted-foreground">
-                  Nudged {clockTime(health.lastWatchdogNudgeAt)}
-                </span>
-              ) : null}
-            </Row>
-          </AlertDescription>
-        </Alert>
-      ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => data.refreshConversation()}
+              >
+                Check run status
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
-      {isRepair && repair.unconfirmedDelivery ? (
-        <Alert variant="warning" data-testid="repair-send-unconfirmed">
-          <WarningIcon aria-hidden="true" />
-          <AlertTitle className="text-xs">
-            Response delivery wasn't confirmed
-          </AlertTitle>
-          <AlertDescription className="mt-1 space-y-2 text-xs">
-            <p className="text-foreground">
-              Check the run status before answering again. Your draft is kept if
-              the question is still open.
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => data.refreshConversation()}
-            >
-              Check run status
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {isRepair && repair.intervention && repair.replyKey ? (
-        <RepairInterventionAlert
-          key={repair.replyKey}
-          runId={run.publicId}
-          intervention={repair.intervention}
-          replyKey={repair.replyKey}
-          draft={repair.draft}
-          onDraftChange={repair.setDraft}
-          onSubmitted={repair.clearSubmittedDraft}
-          onSendResult={repair.recordSendResult}
-          chromeConnected={repair.chromeConnected}
-          submitting={repair.submitting}
-          setSubmitting={repair.setSubmitting}
-          onOpenInChrome={(url) => void repair.handleOpenInChrome(url)}
-          onRefresh={data.refreshConversation}
-        />
-      ) : null}
+        {isRepair && repair.intervention && repair.replyKey ? (
+          <RepairInterventionAlert
+            key={repair.replyKey}
+            runId={run.publicId}
+            intervention={repair.intervention}
+            replyKey={repair.replyKey}
+            draft={repair.draft}
+            onDraftChange={repair.setDraft}
+            onSubmitted={repair.clearSubmittedDraft}
+            onSendResult={repair.recordSendResult}
+            chromeConnected={repair.chromeConnected}
+            submitting={repair.submitting}
+            setSubmitting={repair.setSubmitting}
+            onOpenInChrome={(url) => void repair.handleOpenInChrome(url)}
+            onRefresh={data.refreshConversation}
+          />
+        ) : null}
+      </PageNotice>
 
       {isImportRun && !isPhotoRun && run.preparedOrders.length > 0 ? (
         <section aria-label="Prepared orders" className="grid min-w-0 gap-2">

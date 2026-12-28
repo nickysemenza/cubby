@@ -23,12 +23,14 @@ import {
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
-import { formatCount } from "~/lib/number-format";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { formatCount, formatUnits } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { FilterChipGroup } from "~/ui/domain/chip-cluster";
+import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { Picker } from "~/ui/forms/picker";
 import { ClearIcon } from "~/ui/icons/clear.gen";
 import { Button } from "~/ui/primitives/button";
@@ -89,6 +91,47 @@ function rowCountText(matching: number, total: number, filtered: boolean) {
   return `${formatCount(total)} ${noun}`;
 }
 
+/** A catalog entry at phone width: what it is, whose, how many, last price. */
+function catalogPhoneRow(entry: CatalogDisplayEntry): PhoneRow {
+  if (entry.kind === "group")
+    return {
+      kind: "group",
+      id: `group:${entry.id}`,
+      label: entry.title,
+      count: entry.rowCount,
+    };
+  const { row } = entry;
+  const detail = [
+    { id: "brand", node: row.brand?.trim() },
+    { id: "size", node: row.size?.trim() },
+    {
+      id: "onHand",
+      node:
+        row.onHandUnits === null
+          ? null
+          : `${formatUnits(row.onHandUnits)} on hand`,
+    },
+  ].filter(({ node }) => Boolean(node));
+  return {
+    kind: "row",
+    id: `row:${row.id}`,
+    media: (
+      <CatalogPhoto
+        src={row.photoUrl}
+        alt={row.name}
+        size="small"
+        subtitle={row.brand}
+      />
+    ),
+    title: <EntityRefLink entity="product" id={row.id} name={row.name} bare />,
+    detail,
+    trailing:
+      row.lastPrice === null ? undefined : (
+        <LastPaidCell price={row.lastPrice} position={row.lastPricePosition} />
+      ),
+  };
+}
+
 function CatalogTableBlock({
   table,
   photoSize,
@@ -113,6 +156,8 @@ function CatalogTableBlock({
 }) {
   const [filters, setFilters] = useState<CatalogFilterState>({});
   const [sort, setSort] = useState<CatalogSortState | null>(null);
+  const mobile = useIsMobile();
+  const [asTable, setAsTable] = useState(false);
 
   const { showSizeColumn, specColumns, filterColumns } = table;
   const activeFilterCount = countActiveFilters(filters);
@@ -512,6 +557,12 @@ function CatalogTableBlock({
           >
             No products match the active filters.
           </EmptyState>
+        ) : mobile && !asTable ? (
+          <PhoneRows
+            label={hideHeading ? "Catalog" : table.title}
+            rows={entries.map(catalogPhoneRow)}
+            onShowTable={() => setAsTable(true)}
+          />
         ) : (
           <StaticTable
             aria-label={hideHeading ? "Catalog" : table.title}

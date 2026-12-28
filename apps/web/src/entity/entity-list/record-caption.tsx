@@ -42,6 +42,8 @@ interface RecordCardFact {
   label: string;
   node: ReactNode;
   isFigure: boolean;
+  /** A bare number or yes: it says nothing without its label. */
+  needsLabel: boolean;
   isNote?: boolean;
 }
 
@@ -214,6 +216,8 @@ export function recordCardMetadata(
       label,
       node,
       isFigure,
+      needsLabel:
+        !isFigure && (field.kind === "number" || field.kind === "boolean"),
       isNote: field.key === "note",
     };
     if (isFigure) figure = fact;

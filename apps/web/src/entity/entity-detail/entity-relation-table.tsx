@@ -22,6 +22,7 @@ import {
 } from "react";
 
 import { entityRowActionReadFields } from "~/entity/actions/entity-actions";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { createEntityDisplayColumns } from "~/entity/display/entity-display";
 import {
   EntityEditDialog,
@@ -39,6 +40,7 @@ import {
   listReadVisibility,
   type ListReadProjection,
 } from "~/entity/entity-list/list-read-demand";
+import { recordCardMetadata } from "~/entity/entity-list/record-caption";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { buildFiltersFromManifest } from "~/entity/filters";
@@ -51,6 +53,7 @@ import {
 } from "~/entity/model/list-contracts";
 import { useEntityWebPlugin } from "~/entity/plugin-registry";
 import type { PurchasedRelationCell } from "~/entity/plugin-types";
+import { readPathValue } from "~/entity/read-path";
 import {
   connectionRefs,
   connectionRoute,
@@ -58,6 +61,7 @@ import {
 } from "~/entity/relationships/connection-paths";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
 import { additiveForRecord } from "~/ui/data-ink/table/bulk/table-money";
 import {
@@ -72,6 +76,8 @@ import {
   createCubbyColumnCollection,
   type CubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { groupSections } from "~/ui/data-ink/table/use-grouped-list";
+import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
@@ -1036,6 +1042,7 @@ function LiveEntityRelationTable({
               }}
             >
               <RelationWorkbench
+                plan={plan}
                 list={list}
                 title={title}
                 inspectRows={inspectRows}
@@ -1076,7 +1083,103 @@ function LiveEntityRelationTable({
   );
 }
 
+/** Columns the relation adds itself, which no field of the row states. */
+const RELATION_COLUMNS = ["purchased", "movementEvidence", "connection"];
+
+/** An overview's rows at phone width, from the same read as its table. */
+function RelationPhoneRows({
+  plan,
+  list,
+  title,
+  onShowTable,
+}: {
+  plan: EntityRelationTableProps["plan"];
+  list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
+  title: string;
+  onShowTable: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const { target } = plan;
+  const loaded = list.workbench.table.getRowModel().rows;
+  const phoneRow = (
+    row: (typeof loaded)[number],
+    id: string = row.id,
+  ): PhoneRow => {
+    const { original } = row;
+    const name = readPathValue(original, entityRoster[target].titleField);
+    const label =
+      typeof name === "string" && name.length > 0 ? name : original.id;
+    const { figure, facts } = recordCardMetadata(
+      queryClient,
+      target,
+      original,
+      4,
+    );
+    const drawn = (column: string) => {
+      const cell = row
+        .getVisibleCells()
+        .find((candidate) => candidate.column.id === column);
+      return cell
+        ? flexRender(cell.column.columnDef.cell, cell.getContext())
+        : null;
+    };
+    return {
+      kind: "row",
+      id,
+      media: drawn("image"),
+      title: isBrowserRoutedEntity(target) ? (
+        <EntityRefLink entity={target} id={original.id} name={label} bare />
+      ) : (
+        label
+      ),
+      detail: [
+        ...facts
+          .filter(({ key }) => key !== plan.backReferenceColumn)
+          .slice(0, 2)
+          .map(({ key, label: fact, node, needsLabel }) => ({
+            id: key,
+            node: needsLabel ? (
+              <>
+                {fact} {node}
+              </>
+            ) : (
+              node
+            ),
+          })),
+        ...RELATION_COLUMNS.flatMap((column) => {
+          const node = drawn(column);
+          return node === null ? [] : [{ id: column, node }];
+        }),
+      ],
+      trailing: figure?.node,
+    };
+  };
+  const { groupConfig } = list.workbench;
+  const rows = groupConfig
+    ? groupSections(
+        loaded,
+        // Rows have nowhere to fold to here.
+        { ...groupConfig, collapsed: undefined },
+        (row) => row.original.id,
+        (row) => row.depth > 0,
+      ).flatMap((section): PhoneRow[] => [
+        {
+          kind: "group",
+          id: section.key,
+          label: section.labelContent ?? section.label,
+          count: section.count,
+        },
+        ...section.items.map((row) =>
+          // A record in two groups is two rows.
+          phoneRow(row, `${section.key}:${row.id}`),
+        ),
+      ])
+    : loaded.map((row) => phoneRow(row));
+  return <PhoneRows label={title} rows={rows} onShowTable={onShowTable} />;
+}
+
 function RelationWorkbench({
+  plan,
   list,
   title,
   inspectRows,
@@ -1085,6 +1188,7 @@ function RelationWorkbench({
   emptyLabel,
   descendants,
 }: {
+  plan: EntityRelationTableProps["plan"];
   list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
   title: string;
   inspectRows: boolean;
@@ -1102,6 +1206,9 @@ function RelationWorkbench({
     onRowHoverEnd,
   } = list.inspection;
   const actions = useBand()?.toolbarActions;
+  const onPage = usePageSectionReporter() !== null;
+  const mobile = useIsMobile();
+  const [asTable, setAsTable] = useState(false);
   const filtered = list.workbench.table.state.columnFilters.length > 0;
   // On Overview, keep the slice capped at overviewLimit; full views page through everything.
   const model =
@@ -1114,6 +1221,16 @@ function RelationWorkbench({
           },
         }
       : list.workbench;
+  // A tab of its own and "Show as table" keep the sortable table.
+  if (onPage && mobile && !fillViewport && !asTable)
+    return (
+      <RelationPhoneRows
+        plan={plan}
+        list={list}
+        title={title}
+        onShowTable={() => setAsTable(true)}
+      />
+    );
   return (
     <ListWorkbench<RelationRow>
       model={model}
