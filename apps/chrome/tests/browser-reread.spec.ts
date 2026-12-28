@@ -292,7 +292,10 @@ test("a next page that never shows is not answered with the open one", async () 
   const { mock, context } = harness;
   const list = "https://shop.example.com/orders";
   const empty = "https://shop.example.com/orders/1";
-  const asked = Promise.withResolvers<void>();
+  let ask = () => {};
+  const asked = new Promise<void>((resolve) => {
+    ask = resolve;
+  });
   try {
     mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
@@ -301,11 +304,11 @@ test("a next page that never shows is not answered with the open one", async () 
       const url = route.request().url();
       // The open page finishes loading only after the next one was asked for.
       if (url.endsWith("/slow.png")) {
-        await asked.promise;
+        await asked;
         await new Promise((resolve) => setTimeout(resolve, 1_000));
         return route.abort();
       }
-      if (url === empty) asked.resolve();
+      if (url === empty) ask();
       return url === empty
         ? route.fulfill({ status: 204 })
         : route.fulfill({
