@@ -154,7 +154,7 @@ function useMealShopping(meal: MealDetail, enabled: boolean) {
   const matrix = useMemo(() => {
     if (!data) return null;
     const items = mealShoppingItems(data.items, meal.id);
-    const { buyRows, coveredRows } = partitionShoppingRows(
+    const { buyRows, coveredRows, onHandRows } = partitionShoppingRows(
       buildShoppingRows(items, have),
     );
     const { columns, groups } = buildShoppingColumns(
@@ -164,12 +164,13 @@ function useMealShopping(meal: MealDetail, enabled: boolean) {
     if (items.length === 0 || columns.length === 0) return null;
     const toBuy = buyRows.filter((row) => !row.isChecked);
     return {
-      rows: [...buyRows, ...coveredRows],
+      rows: [...buyRows, ...coveredRows, ...onHandRows],
       columns,
       groups,
       unexpanded: data.unexpanded.filter(({ mealId }) => mealId === meal.id),
       toBuy: toBuy.length,
       onHand: buyRows.length - toBuy.length,
+      staples: onHandRows.length,
       cost: computeDualCost(shoppingCostInputs(toBuy)),
     };
   }, [data, meal.id, others, have]);
@@ -353,6 +354,9 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
                 <span className="font-medium tabular-nums">
                   {formatCount(matrix.toBuy)} to buy ·{" "}
                   {formatCount(matrix.onHand)} have
+                  {matrix.staples > 0
+                    ? ` · ${formatCount(matrix.staples)} usually on hand`
+                    : null}
                 </span>
                 {matrix.cost.pricedCount > 0 ? (
                   <DualCostSummaryInline summary={matrix.cost} />

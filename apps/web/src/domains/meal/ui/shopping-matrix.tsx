@@ -185,8 +185,10 @@ export function ShoppingMatrix({
   }, [unexpanded]);
 
   // An unknown shortfall isn't evidence you need to buy anything, so it isn't
-  // counted here either.
-  const shortCount = rows.filter((r) => (r.shortfall ?? 0) > 0).length;
+  // counted here either. Nor is a staple, whose Buy cell reads "Assumed".
+  const shortCount = rows.filter(
+    (r) => r.item.membership === "buy" && (r.shortfall ?? 0) > 0,
+  ).length;
 
   const trailingColumns: RelationalMatrixTrailingColumn<ShoppingRow>[] = [
     {
