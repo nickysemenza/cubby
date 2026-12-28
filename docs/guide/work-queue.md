@@ -815,9 +815,11 @@ no other Purchase, and one final charge must have paid the whole order and
 nothing else, with a card that no other member alone uses. The Run saves items only. Their
 Products stay open.
 
-Cubby starts at most three Runs that open a page a day and forty in total. No Run starts close to or in quiet
-hours, and Cubby tries a Purchase again only when its evidence changes or no browser
-took its page. A Purchase whose items a member took back is never tried again.
+Cubby starts Runs that open a page one after another, and none for a member while another of theirs
+is running. When two in a row stop before they finish, or get only wrong or slow pages, Cubby starts
+the next one the day after, or once one of them finishes. No Run starts close to or in quiet hours,
+and the same browser tries a Purchase again only when its evidence changes or no browser took its
+page. A Purchase whose items a member took back is never tried again.
 
 A repair whose page no browser took ends with "Chrome was away" as its reason,
 in the popup, on its Run page and in Work. If it read no page, saved nothing and
@@ -825,7 +827,7 @@ asked nothing, Cubby starts another at the browser's next idle poll and one more
 on a later day. That also holds for a repair the member started, but not for one
 that only investigates, was stopped or came after another the member started.
 A repair started in one browser is tried again only by that browser. All the
-rules above still apply, and each new try counts toward the three and the ten.
+rules above still apply.
 Work says when Cubby tries again, or that it will not and what to choose instead.
 
 Two cases are left out. A search of an order history that no browser took waits
