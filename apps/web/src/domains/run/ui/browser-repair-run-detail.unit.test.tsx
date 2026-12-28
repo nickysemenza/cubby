@@ -439,6 +439,18 @@ it("keeps the draft on refusal, skips without the URL and resets for a new reque
         note: "First page",
       },
     });
+    // Text typed while a reply is on its way was not part of it, so it stays.
+    const accepted = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => accepted.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.change(note(), { target: { value: "Typed while sending" } });
+    accepted.resolve(Response.json({ accepted: true }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Continue" }),
+      ).not.toBeDisabled(),
+    );
+    expect(note()).toHaveValue("Typed while sending");
     const response = Promise.withResolvers<Response>();
     vi.stubGlobal("fetch", () => response.promise);
     fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));

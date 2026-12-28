@@ -1348,10 +1348,9 @@ export function BrowserRepairRunView({
                   if (draft) setReply({ key: replyKey, draft });
                   // Only clear the submitted revision. The next question can
                   // arrive before the previous response reaches the browser.
+                  // Text typed while the reply was sending stays too.
                   else
-                    setReply((current) =>
-                      current?.key === replyKey ? null : current,
-                    );
+                    setReply((current) => (current === reply ? null : current));
                 }}
                 intervention={intervention}
                 runId={run.publicId}
