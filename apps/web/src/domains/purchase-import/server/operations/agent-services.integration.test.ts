@@ -3124,7 +3124,7 @@ describe("non-agent host service authority", () => {
           entityKind: "expense",
           entityId: line!.id,
           check: "expense_product_resolution",
-          reason: "insufficient_detail",
+          reason: "unavailable",
           note: "The receipt has no model number.",
         });
       }
@@ -4226,7 +4226,7 @@ describe("non-agent host service authority", () => {
           entityKind: "expense",
           entityId: row.id,
           check: "expense_product_resolution",
-          reason: "insufficient_detail",
+          reason: "unavailable",
           note: "No model.",
         });
       if (name === "Declined")

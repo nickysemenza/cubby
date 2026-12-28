@@ -54,6 +54,13 @@ export type BankTxMatchInput = {
   provedPaymentId?: string | null;
   /** Purchases whose payment evidence independently anchored this charge within `POSTING_WINDOW_DAYS` of a proved `chargedAt` or shipment invoice date. */
   provedAnchorPurchaseIds?: ReadonlySet<string>;
+  /**
+   * Purchases at a more-specific sibling retailer (e.g. Whole Foods Market)
+   * that carry an accepted `SourceOrderObservation` originating on `vendorId`
+   * (Amazon), so a subsequent Amazon bank charge settles onto the promoted
+   * order instead of booking a duplicate standalone Purchase.
+   */
+  promotedSiblingOriginPurchaseIds?: ReadonlySet<string>;
   id: string;
   vendorId: string;
   kind: FinancialTransactionKind;
@@ -228,7 +235,11 @@ export function matchBankTransactionToPurchases(
 
   for (const candidate of candidates) {
     if (txInput.distinctPurchaseIds.has(candidate.id)) continue;
-    if (candidate.vendorId !== txInput.vendorId) continue;
+    if (
+      candidate.vendorId !== txInput.vendorId &&
+      !txInput.promotedSiblingOriginPurchaseIds?.has(candidate.id)
+    )
+      continue;
     if (candidate.lifecycleDisposition === "cancelled") continue;
     if (!candidate.date) continue;
     const withinOrderWindow =

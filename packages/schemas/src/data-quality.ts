@@ -101,8 +101,7 @@ export const clearDataExceptionInput = z.object({
 export type ClearDataExceptionInput = z.infer<typeof clearDataExceptionInput>;
 
 export const researchWaitReasons = [
-  "research_no_public_source",
-  "research_not_identifiable",
+  "research_unresolvable",
 ] as const satisfies readonly DataExceptionReason[];
 
 export const isResearchWaitReason = (reason: string) =>
@@ -115,8 +114,6 @@ export const waitingQualityReasons = [
   ...researchWaitReasons,
   researchDuplicateReason,
   "unavailable",
-  "history_expired",
-  "insufficient_detail",
 ] as const satisfies readonly DataExceptionReason[];
 export const isWaitingQualityReason = (reason: string, check: string) =>
   check !== "email_original_missing" &&

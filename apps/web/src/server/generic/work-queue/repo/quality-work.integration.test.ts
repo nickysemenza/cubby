@@ -79,13 +79,13 @@ describe("Work quality coverage", () => {
       amountUnit: "each",
     });
     expect(exceptionReasonsFor("product_image")).not.toContain(
-      "research_no_public_source",
+      "research_unresolvable",
     );
     await getDb(ctx.db).insert(dataExceptionRecord).values({
       entityId: product.id,
       entityKind: "product",
       check: "product_image",
-      reason: "research_no_public_source",
+      reason: "research_unresolvable",
       note: "Synthetic image search.",
     });
     await publishQualityFixtures(ctx.db, "product");

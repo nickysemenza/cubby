@@ -1,4 +1,5 @@
 import { dataCheck } from "@cubby/schemas/data-quality";
+import { dataExceptionReason } from "@cubby/schemas/data-quality-shape";
 import { costTypeSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { eq, sql, type SQL } from "drizzle-orm";
@@ -469,7 +470,7 @@ describe("retained-product-reconsideration-runner DecisionCurrentState scoping",
     ]);
     await q.execute(sql`
       INSERT INTO "DataException" ("entityKind", "entityId", "check", reason, note)
-      VALUES (${"expense"}, ${cWaived.exp.id}::uuid, ${dataCheck.enum.expense_product_resolution}, ${"Synthetic waiver"}, ${"Synthetic note"})
+      VALUES (${"expense"}, ${cWaived.exp.id}::uuid, ${dataCheck.enum.expense_product_resolution}, ${dataExceptionReason.enum.not_applicable}, ${"Synthetic note"})
     `);
 
     const [legacyRes, currentRes] = await Promise.all([

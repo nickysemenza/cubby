@@ -17,6 +17,7 @@ import {
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
+import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { deviceAlertDelivery, run, user } from "~/server/db/schema";
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import {
@@ -258,7 +259,7 @@ describe("a member's Run that ends at a sign-in", () => {
         credentials: await syntheticApnsCredentials(),
         transport: async ({ body }) => {
           const { aps, entityId } = JSON.parse(body);
-          sent.push({ title: aps.alert.title, entityId });
+          sent.push({ ...aps.alert, entityId });
           return { status: 200, reason: null };
         },
       });
@@ -266,12 +267,23 @@ describe("a member's Run that ends at a sign-in", () => {
     }
 
     it.each([
-      [undefined, "Sign in to Synthetic store"],
-      ["captcha" as const, "Synthetic store asks if you are human"],
-    ])("asks once, a minute after a %s stop", async (reason, title) => {
-      const { order } = await ended(reason);
+      [undefined, "Sign in to Synthetic store", "Use"],
+      [
+        "captcha" as const,
+        "Synthetic store asks if you are human",
+        "Complete the check in",
+      ],
+    ])("asks once, a minute after a %s stop", async (reason, title, act) => {
+      const { order, grant } = await ended(reason);
+      await q()
+        .update(browserCompanionGrant)
+        .set({ deviceLabel: "Synthetic phone Safari" })
+        .where(eq(browserCompanionGrant.id, grant.grantId));
+      const body = `${act} Synthetic phone Safari, and Cubby will continue.`;
       expect(await send(true)).toEqual([]);
-      expect(await send()).toEqual([{ title, entityId: order.shortcode }]);
+      expect(await send()).toEqual([
+        { title, body, entityId: order.shortcode },
+      ]);
       expect(await send()).toEqual([]);
     });
 

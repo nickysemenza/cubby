@@ -62,35 +62,25 @@ export const dataQualityScoreBandFloor = {
 } as const;
 
 export const dataExceptionReason = z.enum([
-  "not_issued",
   "unavailable",
-  "history_expired",
+  "not_issued",
   "not_applicable",
-  "insufficient_detail",
-  "research_no_public_source",
-  "research_not_identifiable",
+  "confirmed",
+  "research_unresolvable",
   "research_duplicate_pending",
   "research_duplicate_distinct",
-  "expected_mismatch",
-  "confirmed_shared_use",
-  "confirmed_tender",
 ]);
 export type DataExceptionReason = z.infer<typeof dataExceptionReason>;
 
 /** The one label vocabulary for the "Accept as…" action on every client. */
 export const dataExceptionReasonLabel = {
-  not_issued: "Never issued",
   unavailable: "Unavailable",
-  history_expired: "History expired",
+  not_issued: "Never issued",
   not_applicable: "Not applicable",
-  insufficient_detail: "Insufficient detail",
-  research_no_public_source: "Research found no public source",
-  research_not_identifiable: "Research could not identify the record",
+  confirmed: "Confirmed as-is",
+  research_unresolvable: "Research could not resolve",
   research_duplicate_pending: "Possible duplicate awaiting review",
   research_duplicate_distinct: "Member kept the Products separate",
-  expected_mismatch: "Expected mismatch",
-  confirmed_shared_use: "Confirmed shared use",
-  confirmed_tender: "Confirmed payment method",
 } as const satisfies Record<DataExceptionReason, string>;
 
 const dataQualityGapKind = dataQualityCheckKind;

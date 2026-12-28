@@ -150,6 +150,10 @@ import {
   readOrderSettlement,
   type OrderCommitDecision,
 } from "~/domains/purchase-money/server/repo/order-purchase-settlement";
+import {
+  isSiblingPlatformMailSender,
+  mailProofVendor,
+} from "~/domains/purchase-money/server/repo/sender-vendors";
 import { lockPartySettlement } from "~/domains/purchase-money/server/repo/settlement-lock";
 import { recordRetainedImportAcceptance } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
@@ -532,11 +536,29 @@ async function preparedOrderVendor(
   const vendorCandidates = vendorCandidateRows.map(
     ({ candidate }) => candidate,
   );
+  const isSiblingPlatformSender =
+    !order.vendorId && seller && mail
+      ? await isSiblingPlatformMailSender(db, mail.sender)
+      : false;
+  const mailVendorProof =
+    isSiblingPlatformSender && mail
+      ? await mailProofVendor(db, mail, {
+          orderId: order.extraction.candidate?.orderId ?? null,
+        })
+      : null;
+  if (isSiblingPlatformSender && !mailVendorProof) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This shared marketplace Email did not authenticate its seller; confirm the Vendor by vendorId before importing.",
+    );
+  }
   const vendorId = order.vendorId
     ? await resolveOrThrow(db, "vendor", order.vendorId)
-    : seller
-      ? await resolveImportVendor(db, seller, actor, vendorCandidateRows)
-      : scope.vendorId;
+    : mailVendorProof
+      ? mailVendorProof.vendor.id
+      : seller
+        ? await resolveImportVendor(db, seller, actor, vendorCandidateRows)
+        : scope.vendorId;
   if (!vendorId)
     throw new Error("Name each order's Vendor (vendorId or vendor.name).");
   // Resolution and this fence share the preparation transaction: a refused

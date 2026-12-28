@@ -46,8 +46,7 @@ Use a shared Run for follow-up reads. If the installed client cannot reach an au
    - **Browser host unavailable:** Distinguish a signed-out retailer from
      missing browser access. When Capture, computer use and CDP are all unavailable in the current session, report that execution limitation
      explicitly and leave the gap open instead of guessing from public previews
-     or recording `research_no_public_source`, `research_not_identifiable`, or
-     `unavailable`.
+     or recording `research_unresolvable` or `unavailable`.
 
 ## Evidence order
 

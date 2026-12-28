@@ -77,7 +77,7 @@ $5 reward means $196.57 owed. Purchased store credit or gift cards are payment
 tender, never another discount: emit each as a payment line with `tender:
 "stored_value"`, never as a card line without digits. Check whether printed line amounts already
 include the discount before adding it; never subtract it twice. Preserve the
-literal stated grand total as evidence. Correct a prior expected-mismatch
+literal stated grand total as evidence. Correct a prior `confirmed` mismatch
 exception only when receipt evidence establishes the correction; ambiguous
 reward-versus-tender or total evidence stays unresolved.
 
