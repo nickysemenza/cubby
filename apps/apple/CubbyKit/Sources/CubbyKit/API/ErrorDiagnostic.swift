@@ -166,6 +166,7 @@ extension ErrorDiagnostic {
         context: String?, clientEvent: String?, timestamp: Date, id: UUID
     ) {
         let api = error as? CubbyAPIError
+        let slotFailure = error as? ReportSlotFailure
         let nsError = error.map { $0 as NSError }
         let diagnostics = detail?.diagnostics
         let savedNetworkError = message?.firstMatch(
@@ -246,6 +247,7 @@ extension ErrorDiagnostic {
         requestId = Self.clean(api?.resolvedRequestId ?? detail?.requestId)
         serverSentryEventId =
             Self.clean(diagnostics?.sentryEventId)
+            ?? Self.clean(slotFailure?.sentryEventId)
             ?? (detail?.message ?? message).flatMap(CubbyObservability.extractedSentryEventId(from:))
         serverSentryURL =
             CubbyObservability.validatedSentryURL(diagnostics?.sentryUrl)

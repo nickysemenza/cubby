@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
@@ -46,17 +47,28 @@ export function CellBar({
     value === null || maximum <= 0
       ? null
       : Math.max(0, Math.min(1, value / maximum));
+  const hasContent = children != null;
   return (
-    <span className="relative block w-full" title={label}>
-      {/* A thin bar along the cell's foot; a full-cell block read as a selection. */}
+    <span
+      className={cn(
+        "relative block w-full",
+        hasContent && fraction !== null && "pb-1",
+      )}
+      title={label}
+    >
+      {hasContent && <span className="relative block">{children}</span>}
+      {/* A thin bar along the cell's foot; reserve room inside the box so dense rows never clip it. */}
       {fraction !== null && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-[calc((var(--table-cell-leading)_-_var(--table-row-height))/2_+_1px)] h-[3px] origin-left rounded-sm bg-chart-1/45 motion-safe:transition-transform motion-safe:duration-150 rtl:origin-right"
+          data-cell-bar=""
+          className={cn(
+            "pointer-events-none block h-[3px] w-full origin-left rounded-sm bg-chart-1/45 motion-safe:transition-transform motion-safe:duration-150 rtl:origin-right",
+            hasContent && "absolute inset-x-0 bottom-0",
+          )}
           style={{ transform: `scaleX(${fraction})` }}
         />
       )}
-      <span className="relative block">{children}</span>
       <span className="sr-only">. {label}</span>
     </span>
   );

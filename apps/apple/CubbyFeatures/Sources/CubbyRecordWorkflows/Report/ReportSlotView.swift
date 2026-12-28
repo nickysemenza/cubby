@@ -29,18 +29,14 @@ package struct ReportDetailSlot: View {
     package var host: ReportHost?
     /// The record's status as the screen shows it; a report that read another reloads the record.
     package var shownStatus: String?
-    /// Set when the slot draws as one cell of the record's glance grid.
-    package var glance: Glance?
-
-    package struct Glance {
-        package let cellID: String
-        package let label: String
-
-        package init(cellID: String, label: String) {
-            self.cellID = cellID
-            self.label = label
-        }
-    }
+    /// Optional pure presentation transform (e.g. Run Work filtering or Telemetry wording).
+    package var transform: ((ReportPresentation) -> ReportPresentation)?
+    /// When true, renders nothing instead of an "Empty / No items" placeholder when no blocks remain.
+    package var hidesWhenEmpty: Bool
+    /// False where the page around the slot draws the shared batch's failure once, with its Retry.
+    package var showsFailure: Bool
+    /// Overview row cap for plain `records` blocks (`nil` draws every row).
+    package var rowLimit: Int?
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.reportBatchStore) private var batchStore
@@ -52,24 +48,30 @@ package struct ReportDetailSlot: View {
         id: String,
         host: ReportHost? = nil,
         shownStatus: String? = nil,
-        glance: Glance? = nil
+        hidesWhenEmpty: Bool = false,
+        showsFailure: Bool = true,
+        rowLimit: Int? = nil,
+        transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) {
         self.slot = slot
         self.id = id
         self.host = host
         self.shownStatus = shownStatus
-        self.glance = glance
+        self.hidesWhenEmpty = hidesWhenEmpty
+        self.showsFailure = showsFailure
+        self.rowLimit = rowLimit
+        self.transform = transform
     }
 
     package var body: some View {
         Group {
             if let model {
-                ReportSlotContent(model: model, host: host, glance: glance)
-                    .id("\(slot.rawValue)|\(id)")
-            } else if let glance {
-                GlanceCell(label: glance.label, icon: .breakdown) {
-                    LoadingIndicator(label: "Loading \(glance.label)")
-                }
+                ReportSlotContent(
+                    model: model, host: host,
+                    hidesWhenEmpty: hidesWhenEmpty, showsFailure: showsFailure,
+                    rowLimit: rowLimit, transform: transform
+                )
+                .id("\(slot.rawValue)|\(id)")
             } else {
                 LoadingIndicator(label: "Loading")
             }
@@ -79,10 +81,10 @@ package struct ReportDetailSlot: View {
             // model then would orphan it: `ReportSlotContent` keeps its identity, never fires
             // `onAppear` for the new model, and the slot stays on "Loading" forever.
             if let model, model.slot == slot, model.id == id { return }
-            // A run's batched slots share one polled read through the screen's store.
-            let batch =
-                RunReportBatch.contains(slot)
-                ? batchStore?.batch(service: appModel.client, id: id, shownStatus: shownStatus) : nil
+            // Each report tier (`eager`, `closedEvidence`, or `loadOnOpen`) shares its own batch
+            // through the page's store.
+            let batch = batchStore?.batch(
+                for: slot, service: appModel.client, id: id, shownStatus: shownStatus)
             let next = ReportSlotModel(
                 slot: slot, id: id, shownStatus: shownStatus, batch: batch, service: appModel.client)
             next.onRecordStale = { [appModel] in appModel.recordEntityMutation(keys: [.run]) }
@@ -102,7 +104,7 @@ package struct ReportDetailSlot: View {
             let revision = appModel.entityMutationRevision
             defer { seenRevision = revision }
             guard let seen = seenRevision, revision > seen else { return }
-            await model?.refresh()
+            await model?.refresh(forMutationRevision: revision)
         }
     }
 }
@@ -110,60 +112,21 @@ package struct ReportDetailSlot: View {
 private struct ReportSlotContent: View {
     let model: ReportSlotModel
     let host: ReportHost?
-    var glance: ReportDetailSlot.Glance?
+    var hidesWhenEmpty = false
+    var showsFailure = true
+    var rowLimit: Int? = nil
+    var transform: ((ReportPresentation) -> ReportPresentation)?
     @Environment(AppModel.self) private var appModel
 
-    /// A report the server gave no figure for keeps its informational blocks and a full row.
-    private var glanceNeedsWidth: Bool {
-        guard glance != nil, let presentation = model.presentation else { return false }
-        return presentation.glance == nil && !presentation.summaryIsEmpty
-    }
-
     var body: some View {
-        if let glance {
-            GlanceCell(label: glance.label, icon: model.presentation?.glance?.icon ?? .breakdown) { content }
-                .preference(key: GlanceCellWide.self, value: glanceNeedsWidth ? [glance.cellID] : [])
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
         Group {
             if let presentation = model.presentation {
-                if glance != nil {
-                    if let figure = presentation.glance {
-                        let linked =
-                            host?.entity == .product
-                            && (glance?.cellID == "stock" || glance?.cellID == "bought-from")
-                        GlanceFigure(figure: figure.figure, context: linked ? nil : figure.context)
-                        if linked {
-                            ForEach(Array(presentation.blocks.enumerated()), id: \.offset) { _, block in
-                                if case .records(let records) = block {
-                                    ForEach(records.rows) { row in
-                                        if let entity = row.entity, let id = row.recordID {
-                                            RecordReferenceLink(
-                                                ref: RecordReference(
-                                                    entity: entity, id: id, title: row.title,
-                                                    imageURL: row.imageURL),
-                                                style: .chip)
-                                            if entity == .location, let path = row.lines.first?.text {
-                                                Text("in \(path)").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if presentation.summaryIsEmpty {
-                        GlanceFigure(figure: "None", muted: true)
-                    } else {
-                        CompactReportBlocksView(report: presentation)
-                    }
-                } else {
-                    ReportBlocksView(report: presentation, host: host, model: model)
+                let displayReport = transform?(presentation) ?? presentation
+                if !hidesWhenEmpty || !displayReport.blocks.isEmpty {
+                    ReportBlocksView(
+                        report: displayReport, host: host, model: model, rowLimit: rowLimit)
                 }
-                if let failure = model.failure {
+                if showsFailure, let failure = model.failure {
                     InlineLoadFailure(message: failure) { await model.refresh() }
                 }
                 if model.canLoadMore {
@@ -186,8 +149,10 @@ private struct ReportSlotContent: View {
                     }
                 }
             } else if let message = model.failure {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    InlineLoadFailure(message: message) { await model.refresh() }
+                if showsFailure {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        InlineLoadFailure(message: message) { await model.refresh() }
+                    }
                 }
             } else {
                 LoadingIndicator(label: "Loading")
@@ -212,123 +177,19 @@ private struct ReportSlotContent: View {
     ]
 }
 
-/// Only informational projections belong in a summary. Commands and forms stay in full sections.
-private struct CompactReportBlocksView: View {
-    let report: ReportPresentation
-    @State private var expanded = false
-
-    // A summary leads with one useful block; caveats remain beside its figures.
-    // The disclosure retains the complete informational report without its workflow controls.
-    private var collapsedIndices: [Int] {
-        var primary: Int?
-        var notes: [Int] = []
-        for (index, block) in report.blocks.enumerated() {
-            switch block {
-            case .note, .unsupported:
-                notes.append(index)
-            case .stats(_, let figures):
-                if primary == nil, !figures.isEmpty { primary = index }
-            case .records(let records):
-                if primary == nil, !records.rows.isEmpty || (records.totalCount ?? 0) > 0 { primary = index }
-            case .table(let table):
-                if primary == nil, !table.rows.isEmpty { primary = index }
-            case .chart(let chart):
-                if primary == nil, !chart.bars.isEmpty { primary = index }
-            case .progress:
-                if primary == nil { primary = index }
-            }
+private enum ReportBlockKey {
+    static func stableKey(_ block: ReportPresentation.Block) -> String {
+        switch block {
+        case .progress(let progress): "progress:\(progress.label)"
+        case .stats(let title, let figures):
+            "stats:\(title ?? ""):\(figures.map(\.label).joined(separator: ","))"
+        case .chart(let chart): "chart:\(chart.title ?? "")"
+        case .table(let table): "table:\(table.title ?? ""):\(table.columns.joined(separator: ","))"
+        case .records(let records):
+            "records:\(records.title ?? ""):\(records.rows.first?.key ?? "")"
+        case .note(let text, _, _): "note:\(text)"
+        case .unsupported(let raw): "unsupported:\(raw)"
         }
-        return ((primary.map { [$0] } ?? []) + notes).sorted()
-    }
-
-    private var hasMore: Bool {
-        collapsedIndices.count < report.blocks.count
-            || report.blocks.contains { block in
-                switch block {
-                case .stats(_, let figures): figures.count > 4
-                case .records(let records): records.rows.count > 3
-                case .table(let table): table.rows.count > 3
-                default: false
-                }
-            }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            ForEach(expanded ? Array(report.blocks.indices) : collapsedIndices, id: \.self) { index in
-                let block = report.blocks[index]
-                switch block {
-                case .stats(let title, let figures):
-                    ReportStatsView(title: title, figures: expanded ? figures : Array(figures.prefix(4)))
-                case .records(let records):
-                    if let title = records.title { Text(title).font(.caption.weight(.medium)) }
-                    if let count = records.totalCount {
-                        let shown = expanded ? records.rows.count : min(3, records.rows.count)
-                        Text(shown < count ? "\(shown) of \(count) records" : "\(count) total")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(
-                        Array(records.rows.prefix(expanded ? records.rows.count : 3).enumerated()),
-                        id: \.offset
-                    ) { _, row in
-                        RecordRowView(row: row, informational: true)
-                    }
-                    if let source = records.connectionSource, let key = records.connectionViewKey {
-                        NavigationLink("Open all", value: Route.connectedRecords(source, viewKey: key))
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                    if let link = records.listLink {
-                        NavigationLink(
-                            "View records", value: Route.entityList(link.entity, filters: link.filterState)
-                        )
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                    }
-                    if let footer = records.footer { Text(footer).font(.caption).foregroundStyle(.secondary) }
-                case .chart(let chart):
-                    ReportChartView(chart: chart)
-                case .table(let table):
-                    if let title = table.title { Text(title).font(.caption).foregroundStyle(.secondary) }
-                    ForEach(
-                        Array(table.rows.prefix(expanded ? table.rows.count : 3).enumerated()), id: \.offset
-                    ) { _, row in
-                        if let route = routeTarget(row.ref) {
-                            NavigationLink(value: route) { tableRow(row, columns: table.columns) }
-                        } else {
-                            tableRow(row, columns: table.columns)
-                        }
-                    }
-                    if table.truncated {
-                        Text("Server returned a truncated table").font(.caption).foregroundStyle(.secondary)
-                    }
-                case .progress(let progress):
-                    Text(progress.label).font(.subheadline)
-                    Text(progress.summary).font(.caption).monospacedDigit()
-                    Text(progress.detail).font(.caption).foregroundStyle(.secondary)
-                case .note(let text, let tone, let strong):
-                    Text(text).font(strong ? .subheadline : .caption)
-                        .foregroundStyle(tone?.color ?? .secondary)
-                case .unsupported(let raw):
-                    Text(
-                        UnsupportedNativeResponse(context: "summary report block", raw: raw)
-                            .localizedDescription
-                    )
-                    .font(.caption).textSelection(.enabled)
-                }
-            }
-            if hasMore {
-                Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                    .frame(minHeight: CubbyTokens.touchTarget)
-            }
-        }
-    }
-
-    private func tableRow(_ row: ReportPresentation.Table.Row, columns: [String]) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            ForEach(Array(row.cells.enumerated()), id: \.offset) { index, value in
-                LabeledContent(index < columns.count ? columns[index] : "Value", value: value)
-            }
-        }
-        .font(.caption)
     }
 }
 
@@ -337,21 +198,27 @@ package struct ReportBlocksView: View {
     package var host: ReportHost?
     /// Runs the commands of a records block; nil where the slot has none.
     package var model: ReportSlotModel?
+    /// Overview row cap for plain `records` blocks (`nil` draws every row).
+    package var rowLimit: Int?
 
-    package init(report: ReportPresentation, host: ReportHost? = nil, model: ReportSlotModel? = nil) {
+    package init(
+        report: ReportPresentation, host: ReportHost? = nil, model: ReportSlotModel? = nil,
+        rowLimit: Int? = nil
+    ) {
         self.report = report
         self.host = host
         self.model = model
+        self.rowLimit = rowLimit
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             if report.blocks.isEmpty {
-                Text("Empty").font(.caption).foregroundStyle(.secondary)
-                Text("No items").foregroundStyle(.secondary)
+                CubbyEmptyState("No items", style: .inline)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
-            ForEach(Array(report.blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(report.blocks.stableKeyed(by: ReportBlockKey.stableKey)) { entry in
+                let block = entry.value
                 switch block {
                 case .progress(let progress):
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -362,9 +229,7 @@ package struct ReportBlocksView: View {
                                 .accessibilityLabel(progress.label)
                                 .accessibilityValue(progress.summary)
                         } else {
-                            ProgressView().progressViewStyle(.linear)
-                                .accessibilityLabel(progress.label)
-                                .accessibilityValue(progress.summary)
+                            LoadingIndicator.linear(label: progress.label, value: progress.summary)
                         }
                         Text(progress.detail).font(.footnote).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -372,7 +237,9 @@ package struct ReportBlocksView: View {
                 case .stats(let title, let figures): ReportStatsView(title: title, figures: figures)
                 case .chart(let chart): ReportChartView(chart: chart)
                 case .table(let table): ReportTableView(table: table)
-                case .records(let records): RecordsBlockView(records: records, host: host, model: model)
+                case .records(let records):
+                    RecordsBlockView(
+                        records: records, host: host, model: model, rowLimit: rowLimit)
                 case .unsupported(let raw):
                     Text(UnsupportedNativeResponse(context: "report block", raw: raw).localizedDescription)
                         .font(.footnote).textSelection(.enabled)

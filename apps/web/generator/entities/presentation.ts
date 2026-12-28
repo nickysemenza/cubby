@@ -1,4 +1,3 @@
-import { DETAIL_BAND_ANCHORS } from "@cubby/schemas/entity-detail-summary";
 import { displayItems } from "@cubby/schemas/entity-definitions/label-field";
 import { z } from "zod";
 import {
@@ -12,12 +11,12 @@ import type {
 import { relationshipProvenanceSchema } from "./list-fields.ts";
 import { curatedConnectionViews } from "@cubby/schemas/compiler/connected-view-definitions";
 import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
+import type { DeclaredSection } from "@cubby/schemas/entity-definitions/sections";
+import type { OutputKey } from "@cubby/schemas/record-page";
 import { relationSectionPlanSchema } from "@cubby/schemas/entity-definitions/relation-plan";
 import type {
   CompiledEditSection,
   CompiledRecordGlyph,
-  DetailLens,
-  DetailSummaryLayout,
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { EntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
@@ -30,21 +29,6 @@ import type {
   EntityFieldModel,
 } from "./declaration-types.ts";
 
-/**
- * Section ids the renderers derive, never declared: capability sections and
- * the record page's band anchors (`#evidence`, `#relations`, `#activity`).
- */
-const RESERVED_SECTION_IDS = new Set<string>([
-  "history",
-  "relationships",
-  "images",
-  "documents",
-  "record-facts",
-  "record-notes",
-  "similar",
-  ...DETAIL_BAND_ANCHORS,
-]);
-
 type PresentationFacts = Readonly<{
   entityKey: string;
   fieldModel: EntityFieldModel;
@@ -54,55 +38,6 @@ type PresentationFacts = Readonly<{
   hasUpdate: boolean;
   readSchemas: RawReadSchemas;
 }>;
-
-/** Human-facing household entities open in the curated Summary lens by default;
- * operational, forensic, and evidence entities open in Full Record by default. */
-const SUMMARY_DEFAULT_ENTITIES = new Set<string>([
-  "recipe",
-  "meal",
-  "project",
-  "product",
-  "purchase",
-  "cookbook",
-  "plant",
-  "planting",
-  "location",
-  "vendor",
-  "inventory",
-  "task",
-  "expense",
-  "financialAccount",
-  "ledgerParty",
-]);
-
-const DEFAULT_SUMMARY_LAYOUT_BY_ENTITY: Readonly<
-  Record<string, DetailSummaryLayout>
-> = {
-  recipe: "recipe",
-  project: "project",
-  meal: "meal",
-  product: "passport",
-  inventory: "passport",
-  purchase: "receipt",
-  expense: "receipt",
-  shipment: "receipt",
-  shopOrder: "receipt",
-  cookbook: "shelf",
-  planting: "fieldNote",
-  plant: "fieldNote",
-  gardenEntry: "fieldNote",
-  location: "atlas",
-  vendor: "editorial",
-  task: "editorial",
-};
-
-const defaultLensForEntity = (entityKey: string): DetailLens =>
-  SUMMARY_DEFAULT_ENTITIES.has(entityKey) ? "summary" : "record";
-
-const defaultSummaryLayoutForEntity = (
-  entityKey: string,
-): DetailSummaryLayout =>
-  DEFAULT_SUMMARY_LAYOUT_BY_ENTITY[entityKey] ?? "dossierBrief";
 
 type Surface = "list" | "detail";
 const PATH =
@@ -669,116 +604,94 @@ const checkHero = (
   }
 };
 
-/** Returns whether a timeline section is declared. */
-const checkSections = (
-  sections: EntityPresentation["detail"]["sections"],
-  summary: EntityPresentation["detail"]["summary"],
-  headerFields: ReadonlySet<string>,
-  fieldModel: EntityFieldModel,
-  relations: EntityDeclarationMetadata["relations"],
-  lookup: FieldLookup,
-): boolean => {
-  const { context } = lookup;
-  const detailFieldKeys = new Set(
-    fieldModel.fields
-      .filter((field) => field.display.detail)
-      .map((field) => field.key),
-  );
-  const sectionIds = new Set<string>();
-  const namedDetailFields = new Map<string, string>();
-  const manyRelations = new Set(
-    relations
-      .filter((relation) => relation.cardinality === "many")
-      .map((relation) => relation.key),
-  );
-  let timelineSection = false;
-  for (const section of sections) {
-    const where = `detail.sections[${section.id}]`;
-    if (RESERVED_SECTION_IDS.has(section.id))
-      throw new EntityDeclarationError(
-        `${context}.${where} uses a reserved id (${[...RESERVED_SECTION_IDS].join(", ")} are derived).`,
-      );
-    if (sectionIds.has(section.id))
-      throw new EntityDeclarationError(
-        `${context}.detail.sections repeats the id ${section.id}.`,
-      );
-    sectionIds.add(section.id);
-    switch (section.kind) {
-      case "fields":
-        for (const key of section.fields) {
-          lookup.read(key, where);
-          if (!detailFieldKeys.has(key))
-            throw new EntityDeclarationError(
-              `${context}.${where} names ${key}, which is not a display.detail field.`,
-            );
-          const owner = namedDetailFields.get(key);
-          if (owner !== undefined)
-            throw new EntityDeclarationError(
-              `${context}.${where} names ${key}, already placed in ${owner}.`,
-            );
-          namedDetailFields.set(key, section.id);
-        }
-        break;
-      case "relation":
-        for (const key of section.contextFields) {
-          lookup.read(key, where);
-          if (!detailFieldKeys.has(key) || namedDetailFields.has(key))
-            throw new EntityDeclarationError(
-              `${context}.${where} context field ${key} must be a unique display.detail field.`,
-            );
-          namedDetailFields.set(key, section.id);
-        }
-        if (!manyRelations.has(section.relation))
-          throw new EntityDeclarationError(
-            `${context}.${where} relation ${section.relation} is not a many-cardinality relation.`,
-          );
-        break;
-      case "timeline":
-        timelineSection = true;
-        break;
-      case "slot":
-        if (section.explanationField !== null) {
-          const field = lookup.read(section.explanationField, where);
-          if (field.explanation === null)
-            throw new EntityDeclarationError(
-              `${context}.${where} explanationField ${section.explanationField} has no declared explanation.`,
-            );
-        }
-        break;
-    }
-  }
-  // A summary slot is a placement too: both clients omit its fields from
-  // later field sections. So are the header lines, AI summary and side-column
-  // needs. A listHidden field may stay off the page.
-  const summarized = new Set(
-    summary.flatMap((slot) => (slot.kind === "fields" ? slot.fields : [])),
-  );
-  const orphans = fieldModel.fields
-    .filter(
-      (field) =>
-        field.display.detail &&
-        !field.display.listHidden &&
-        !namedDetailFields.has(field.key) &&
-        !summarized.has(field.key) &&
-        !headerFields.has(field.key),
-    )
-    .map((field) => field.key);
-  if (orphans.length > 0)
-    throw new EntityDeclarationError(
-      `${context}.detail.sections leave display.detail fields unplaced: ${orphans.join(", ")}.`,
-    );
-  return timelineSection;
+/**
+ * What the page header shows, so no section repeats it: identity, state,
+ * breadcrumb, date, lines and AI summary. A logo or cover is the header image.
+ */
+const headerDraws = (
+  presentation: EntityPresentation,
+  images: PresentationFacts["capabilities"]["images"],
+): OutputKey[] => {
+  const { detail, state, progress, kind } = presentation;
+  const fields = [
+    presentation.titleField,
+    presentation.recordEmojiField,
+    detail.hero.chip,
+    detail.hero.breadcrumb,
+    detail.hero.when?.field,
+    kind?.field,
+    state?.field,
+    state?.reason,
+    state?.wait,
+    state?.stalled,
+    progress?.field,
+    progress?.note,
+    ...detail.lines.map((line) => line.field),
+    detail.aiSummary,
+  ];
+  return [
+    ...new Set(fields.flatMap((key) => (key ? [`field:${key}` as const] : []))),
+    ...(images.storage === "logo" || images.storage === "cover"
+      ? (["photos"] as const)
+      : []),
+  ];
 };
 
-/**
- * The detail header: `lines` and `aiSummary` name readable fields once each
- * and `side.needs` reads. Returns the fields the header and side column
- * place.
- */
+/** What one entity can check about its sections; ownership waits for the graph. */
+const checkPageSections = (
+  sections: readonly DeclaredSection[],
+  relations: EntityDeclarationMetadata["relations"],
+  lookup: FieldLookup,
+) => {
+  const refuse = (id: string, message: string): never => {
+    throw new EntityDeclarationError(
+      `${lookup.context}.sections[${id}] ${message}`,
+    );
+  };
+  for (const section of sections) {
+    const fields =
+      section.kind === "relation"
+        ? section.contextFields
+        : section.kind === "facts" && section.fields !== "stored-updates"
+          ? section.fields
+          : [];
+    for (const key of fields) {
+      const field = lookup.read(key, `sections[${section.id}]`);
+      if (!field.display.detail)
+        refuse(
+          section.id,
+          `names ${key}, which is not a display.detail field.`,
+        );
+    }
+    if (section.kind === "relation" && section.derived)
+      refuse(section.id, "sets derived, which only the generator may set.");
+    if (
+      section.kind === "relation" &&
+      relations.find(({ key }) => key === section.relation)?.cardinality !==
+        "many"
+    )
+      refuse(
+        section.id,
+        `relation ${section.relation} is not a many-cardinality relation.`,
+      );
+    if (
+      (section.kind === "report" || section.kind === "custom") &&
+      section.explains !== null &&
+      lookup.read(section.explains, `sections[${section.id}].explains`)
+        .explanation === null
+    )
+      refuse(
+        section.id,
+        `explains ${section.explains}, which has no explanation.`,
+      );
+  }
+};
+
+/** The header's `lines` and `aiSummary` name readable fields, once each. */
 const checkDetailLayout = (
   detail: EntityPresentation["detail"],
   lookup: FieldLookup,
-): Set<string> => {
+): void => {
   const { context } = lookup;
   const placed = new Set<string>();
   const place = (key: string, where: string) => {
@@ -791,9 +704,6 @@ const checkDetailLayout = (
   };
   for (const line of detail.lines) place(line.field, "detail.lines");
   if (detail.aiSummary !== null) place(detail.aiSummary, "detail.aiSummary");
-  if (detail.side?.needs !== undefined)
-    place(detail.side.needs, "detail.side.needs");
-  return placed;
 };
 
 /** A field's option roster: its select options, else its display options. */
@@ -1100,28 +1010,12 @@ function compileRecordGlyph(
   return { field: declared.field, glyphs };
 }
 
-function checkPrimarySection(
-  detail: EntityPresentation["detail"],
-  context: string,
-) {
-  if (
-    detail.primarySection &&
-    !detail.sections.some(
-      (section) =>
-        section.kind === "relation" && section.id === detail.primarySection,
-    )
-  )
-    throw new EntityDeclarationError(
-      `${context}.detail.primarySection must name a declared relation section.`,
-    );
-}
-
 export const compilePresentation = (
   presentation: EntityPresentation,
   facts: PresentationFacts,
   context: string,
 ): CompiledPresentation => {
-  const { fieldModel, relations, capabilities, ports } = facts;
+  const { fieldModel, capabilities, ports } = facts;
   const lookup = fieldLookup(fieldModel, context, facts.readSchemas.detail);
   const listLookup = fieldLookup(
     fieldModel,
@@ -1130,7 +1024,6 @@ export const compilePresentation = (
     "list",
   );
   const { detail, list } = presentation;
-  const emojiField = presentation.recordEmojiField;
   checkRecordEmoji(presentation, facts, context);
   if (presentation.recordIconEntityField) {
     const field = lookup.read(
@@ -1160,25 +1053,6 @@ export const compilePresentation = (
       lookup,
     ),
   };
-  const declaredSections = detail.sections;
-  checkPrimarySection(detail, context);
-  const sections =
-    emojiField &&
-    !declaredSections.some(
-      (section) =>
-        section.kind === "fields" && section.fields.includes(emojiField),
-    )
-      ? [
-          ...declaredSections,
-          {
-            kind: "fields" as const,
-            id: "record-identity",
-            title: "Identity",
-            group: "card" as const,
-            fields: [emojiField],
-          },
-        ]
-      : declaredSections;
   checkHero(detail.hero, lookup, {
     detail: detail.quickActions,
     list: list.quickActions,
@@ -1231,16 +1105,6 @@ export const compilePresentation = (
         `${lookup.context}.list action ${verb} is not in list.extraActions.`,
       );
   }
-  const summaryIds = new Set<string>();
-  for (const slot of detail.summary) {
-    if (summaryIds.has(slot.id))
-      throw new EntityDeclarationError(
-        `${lookup.context}.detail.summary repeats ${slot.id}`,
-      );
-    summaryIds.add(slot.id);
-    if (slot.kind === "fields")
-      for (const key of slot.fields) lookup.read(key, "detail.summary.fields");
-  }
   const readable = readableFields(
     fieldModel,
     facts.readSchemas.detail,
@@ -1282,15 +1146,15 @@ export const compilePresentation = (
       );
   }
   checkRecordState(presentation, [listLookup, lookup]);
-  const headerFields = checkDetailLayout(detail, lookup);
-  const timelineSection = checkSections(
-    sections,
-    detail.summary,
-    headerFields,
-    fieldModel,
-    relations,
-    lookup,
-  );
+  checkDetailLayout(detail, lookup);
+  const {
+    sections: pageSections,
+    sameOutput,
+    leftOut,
+    ...shared
+  } = presentation;
+  checkPageSections(pageSections, facts.relations, lookup);
+  const timelineSection = pageSections.some(({ kind }) => kind === "timeline");
   checkList(
     list,
     capabilities,
@@ -1315,18 +1179,33 @@ export const compilePresentation = (
     )
     .map((field) => field.key);
   const shelfSubtitle = list.shelf?.subtitle ?? mobileSubtitle;
+  const shown = fieldModel.fields.filter(
+    (field) => field.display.detail && readable.has(field.key),
+  );
   return {
-    ...presentation,
+    ...shared,
+    page: null,
+    pageSections,
+    pageFacts: {
+      sameOutput,
+      leftOut,
+      headerDraws: headerDraws(presentation, capabilities.images),
+      detailFields: shown
+        .filter((field) => !field.display.listHidden)
+        .map((field) => field.key),
+      readableFields: new Set(readable.keys()),
+      storedUpdates: shown
+        .filter(
+          (field) =>
+            field.validation.update !== null &&
+            fieldModel.storage.some(({ key }) => key === field.key),
+        )
+        .map((field) => field.key),
+    },
     icons: { emoji: entityEmoji(facts.entityKey) },
     recordGlyph: compileRecordGlyph(presentation, lookup, context),
     edit,
     detail: {
-      summary: detail.summary,
-      variant: detail.variant,
-      primarySection: detail.primarySection,
-      defaultLens: detail.defaultLens ?? defaultLensForEntity(facts.entityKey),
-      summaryLayout:
-        detail.summaryLayout ?? defaultSummaryLayoutForEntity(facts.entityKey),
       hero: {
         ...detail.hero,
         images: capabilities.images.storage === "gallery",
@@ -1345,11 +1224,9 @@ export const compilePresentation = (
       quickActions: detail.quickActions,
       quickFields: detail.quickFields,
       heroMedia: detail.heroMedia,
-      sections,
       activityRelations: detail.activityRelations,
       lines: detail.lines,
       aiSummary: detail.aiSummary,
-      side: detail.side,
       preview,
       omitRelations: detail.omitRelations,
       relationFilterOverrides: detail.relationFilterOverrides,
@@ -1407,7 +1284,7 @@ export const compilePresentation = (
 };
 
 type RelationSection = Extract<
-  CompiledEntity["inspector"]["detail"]["sections"][number],
+  CompiledEntity["inspector"]["pageSections"][number],
   { kind: "relation" }
 >;
 
@@ -1509,6 +1386,38 @@ const validateRelationPresentation = (
     );
 };
 
+/** The entity's curated views that pass through another record on every route. */
+export const indirectConnectionViews = (entity: string): readonly string[] =>
+  (
+    Object.entries(curatedConnectionViews).find(
+      ([key]) => key === entity,
+    )?.[1] ?? []
+  ).flatMap((view) =>
+    view.routes.every((route) => route.length > 1) ? [view.key] : [],
+  );
+
+type ConnectionOutput = {
+  id: string;
+  kind: "chart" | "records";
+  viewKey: string;
+};
+/** Counts and charts over a connection view, wherever the page shows them. */
+const connectionOutputs = (entity: CompiledEntity) =>
+  entity.inspector.pageSections.flatMap((section): ConnectionOutput[] => {
+    if (section.kind === "chart")
+      return [{ id: section.id, kind: "chart", viewKey: section.view }];
+    if (section.kind !== "figures") return [];
+    return section.figures.flatMap(({ show }): ConnectionOutput[] => {
+      if (show.startsWith("chart:"))
+        return [{ id: section.id, kind: "chart", viewKey: show.slice(6) }];
+      if (show.startsWith("records:"))
+        return [{ id: section.id, kind: "records", viewKey: show.slice(8) }];
+      return show.startsWith("relation:")
+        ? [{ id: section.id, kind: "records", viewKey: show }]
+        : [];
+    });
+  });
+
 /**
  * A relation section renders the target's list filtered against this record,
  * so the named descriptor must be an id filter on the target that points
@@ -1519,8 +1428,7 @@ export const validateRelationSections = (
 ) => {
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
   for (const entity of entities) {
-    for (const chart of entity.inspector.detail.summary) {
-      if (chart.kind !== "chart" && chart.kind !== "records") continue;
+    for (const chart of connectionOutputs(entity)) {
       const routes = chart.viewKey.startsWith("relation:")
         ? [[chart.viewKey.slice(9)]]
         : Object.entries(curatedConnectionViews)
@@ -1528,7 +1436,7 @@ export const validateRelationSections = (
             .find((view) => view.key === chart.viewKey)?.routes;
       if (!routes?.length)
         throw new EntityDeclarationError(
-          `${entity.key}.detail.summary names an unknown connection view ${chart.viewKey}`,
+          `${entity.key}.presentation.sections[${chart.id}] names an unknown connection view ${chart.viewKey}`,
         );
       for (const route of routes) {
         let target: CompiledEntity | undefined = entity;
@@ -1548,7 +1456,7 @@ export const validateRelationSections = (
         }
         if (!target || (chart.kind === "chart" && target.key !== "expense"))
           throw new EntityDeclarationError(
-            `${entity.key}.detail.summary ${chart.id} must traverse local relations${chart.kind === "chart" ? " to Expense" : ""}`,
+            `${entity.key}.presentation.sections[${chart.id}] must traverse local relations${chart.kind === "chart" ? " to Expense" : ""}`,
           );
       }
     }
@@ -1576,9 +1484,9 @@ export const validateRelationSections = (
         );
       }
     }
-    for (const section of entity.inspector.detail.sections) {
+    for (const section of entity.inspector.pageSections) {
       if (section.kind !== "relation") continue;
-      const context = `${entity.key}.presentation.detail.sections[${section.id}]`;
+      const context = `${entity.key}.presentation.sections[${section.id}]`;
       const relation = entity.relations.find(
         (candidate) => candidate.key === section.relation,
       );
@@ -1607,112 +1515,109 @@ export function resolveRelationSectionPlans(
     ...entity,
     inspector: {
       ...entity.inspector,
-      detail: {
-        ...entity.inspector.detail,
-        sections: entity.inspector.detail.sections.map((section) => {
-          if (section.kind !== "relation") return section;
-          const context = `${entity.key}.detail.sections.${section.id}`;
-          const relation = entity.relations.find(
-            (candidate) => candidate.key === section.relation,
+      pageSections: entity.inspector.pageSections.map((section) => {
+        if (section.kind !== "relation") return section;
+        const context = `${entity.key}.presentation.sections[${section.id}]`;
+        const relation = entity.relations.find(
+          (candidate) => candidate.key === section.relation,
+        );
+        const target = relation && byKey.get(relation.target);
+        if (!target || !relation)
+          throw new EntityDeclarationError(
+            `${context}: missing relation target.`,
           );
-          const target = relation && byKey.get(relation.target);
-          if (!target || !relation)
-            throw new EntityDeclarationError(
-              `${context}: missing relation target.`,
-            );
-          const descriptor = target.filterDescriptors.find(
-            (candidate) => candidate.columnId === section.filter.descriptor,
+        const descriptor = target.filterDescriptors.find(
+          (candidate) => candidate.columnId === section.filter.descriptor,
+        );
+        if (!descriptor || descriptor.wire.kind !== "param")
+          throw new EntityDeclarationError(
+            `${context}: relation requires a scalar filter binding.`,
           );
-          if (!descriptor || descriptor.wire.kind !== "param")
-            throw new EntityDeclarationError(
-              `${context}: relation requires a scalar filter binding.`,
-            );
-          const intents = target.fieldModel.intents;
-          const compatible = (field: EntityField) =>
-            intents?.create.filter((intent) =>
-              intents.fields[intent]?.includes(field.key),
-            ) ?? [];
-          // Aliases are compared with actual declared fields; naming conventions stay out of clients.
-          const direct = target.fieldModel.fields.find(
+        const intents = target.fieldModel.intents;
+        const compatible = (field: EntityField) =>
+          intents?.create.filter((intent) =>
+            intents.fields[intent]?.includes(field.key),
+          ) ?? [];
+        // Aliases are compared with actual declared fields; naming conventions stay out of clients.
+        const direct = target.fieldModel.fields.find(
+          (field) =>
+            field.key === descriptor.field ||
+            field.key === descriptor.columnId ||
+            `${field.key}Filter` === descriptor.field,
+        );
+        let seedField = section.prefill
+          ? target.fieldModel.fields.find(
+              (field) => field.key === section.prefill?.field,
+            )
+          : direct && compatible(direct).length > 0
+            ? direct
+            : undefined;
+        if (!seedField && !section.prefill) {
+          const candidates = target.fieldModel.fields.filter(
             (field) =>
-              field.key === descriptor.field ||
-              field.key === descriptor.columnId ||
-              `${field.key}Filter` === descriptor.field,
+              descriptor.brandRef !== null &&
+              field.reference?.entity === descriptor.brandRef.entity &&
+              compatible(field).length > 0,
           );
-          let seedField = section.prefill
-            ? target.fieldModel.fields.find(
-                (field) => field.key === section.prefill?.field,
-              )
-            : direct && compatible(direct).length > 0
-              ? direct
-              : undefined;
-          if (!seedField && !section.prefill) {
-            const candidates = target.fieldModel.fields.filter(
-              (field) =>
-                descriptor.brandRef !== null &&
-                field.reference?.entity === descriptor.brandRef.entity &&
-                compatible(field).length > 0,
-            );
-            if (candidates.length > 1)
-              throw new EntityDeclarationError(
-                `${context}: ambiguous create reference; declare prefill.field.`,
-              );
-            seedField = candidates[0];
-          }
-          const choices = seedField ? compatible(seedField) : [];
-          const explicitIntent = section.prefill?.intent;
-          const defaultIntent = intents?.create[0];
-          const intent =
-            explicitIntent ??
-            (defaultIntent && choices.includes(defaultIntent)
-              ? defaultIntent
-              : choices.length === 1
-                ? choices[0]
-                : undefined);
-          if (explicitIntent && !choices.includes(explicitIntent))
+          if (candidates.length > 1)
             throw new EntityDeclarationError(
-              `${context}: prefill.intent does not create prefill.field.`,
+              `${context}: ambiguous create reference; declare prefill.field.`,
             );
-          if (!intent && choices.length > 1)
-            throw new EntityDeclarationError(
-              `${context}: ambiguous create intent; declare prefill.intent.`,
-            );
-          if (section.prefill && (!seedField || !intent))
-            throw new EntityDeclarationError(
-              `${context}: prefill has no compatible create intent.`,
-            );
-          const backReference =
-            direct?.reference?.entity === entity.key ? direct : undefined;
-          return {
-            ...section,
-            plan: relationSectionPlanSchema.parse({
-              target: target.key,
-              descriptorId: descriptor.columnId,
-              filterKey: descriptor.wire.name,
-              urlKey: descriptor.urlKey,
-              subtree: descriptor.subtree,
-              seed:
-                seedField && intent
-                  ? {
-                      field: seedField.key,
-                      intent,
-                      fields: [...(intents?.fields[intent] ?? [])],
-                    }
-                  : null,
-              seedMultiple: seedField?.reference?.multiple === true,
-              columns: section.columns,
-              sort: section.sort ?? relationDefaultSort(target, context),
-              limit: section.limit,
-              pageSize: section.limit ?? 50,
-              groupBy: section.groupBy,
-              backReferenceColumn: backReference
-                ? (backReference.display.columnId ?? backReference.key)
+          seedField = candidates[0];
+        }
+        const choices = seedField ? compatible(seedField) : [];
+        const explicitIntent = section.prefill?.intent;
+        const defaultIntent = intents?.create[0];
+        const intent =
+          explicitIntent ??
+          (defaultIntent && choices.includes(defaultIntent)
+            ? defaultIntent
+            : choices.length === 1
+              ? choices[0]
+              : undefined);
+        if (explicitIntent && !choices.includes(explicitIntent))
+          throw new EntityDeclarationError(
+            `${context}: prefill.intent does not create prefill.field.`,
+          );
+        if (!intent && choices.length > 1)
+          throw new EntityDeclarationError(
+            `${context}: ambiguous create intent; declare prefill.intent.`,
+          );
+        if (section.prefill && (!seedField || !intent))
+          throw new EntityDeclarationError(
+            `${context}: prefill has no compatible create intent.`,
+          );
+        const backReference =
+          direct?.reference?.entity === entity.key ? direct : undefined;
+        return {
+          ...section,
+          plan: relationSectionPlanSchema.parse({
+            target: target.key,
+            descriptorId: descriptor.columnId,
+            filterKey: descriptor.wire.name,
+            urlKey: descriptor.urlKey,
+            subtree: descriptor.subtree,
+            seed:
+              seedField && intent
+                ? {
+                    field: seedField.key,
+                    intent,
+                    fields: [...(intents?.fields[intent] ?? [])],
+                  }
                 : null,
-              derived: relation.provenance.kind === "derived",
-            }),
-          };
-        }),
-      },
+            seedMultiple: seedField?.reference?.multiple === true,
+            columns: section.columns,
+            sort: section.sort ?? relationDefaultSort(target, context),
+            limit: section.limit,
+            pageSize: section.limit ?? 50,
+            groupBy: section.groupBy,
+            backReferenceColumn: backReference
+              ? (backReference.display.columnId ?? backReference.key)
+              : null,
+            derived: relation.provenance.kind === "derived",
+          }),
+        };
+      }),
     },
   }));
 }

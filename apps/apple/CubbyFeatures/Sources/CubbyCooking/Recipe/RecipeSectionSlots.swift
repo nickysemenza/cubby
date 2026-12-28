@@ -51,6 +51,9 @@ package struct IngredientNutritionProductSlot: View {
 package struct CookbookContentsSlot: View {
     let cookbookID: String
     let extraction: FieldEnvelope?
+    var rowLimit: Int? = nil
+    var onOpenAll: (() -> Void)? = nil
+    var showsExtractionReport = true
     private var hasReadableExtraction: Bool? {
         extraction?.effectiveValue?.boolValue.map { !$0 }
     }
@@ -58,36 +61,51 @@ package struct CookbookContentsSlot: View {
     @State private var usage: IngredientUsage?
     @State private var error: String?
 
-    package init(cookbookID: String, extraction: FieldEnvelope?) {
+    package init(
+        cookbookID: String,
+        extraction: FieldEnvelope?,
+        rowLimit: Int? = nil,
+        onOpenAll: (() -> Void)? = nil,
+        showsExtractionReport: Bool = true
+    ) {
         self.cookbookID = cookbookID
         self.extraction = extraction
+        self.rowLimit = rowLimit
+        self.onOpenAll = onOpenAll
+        self.showsExtractionReport = showsExtractionReport
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let usage {
-                CookbookContentsList(usage: usage)
+                CookbookContentsList(usage: usage, rowLimit: rowLimit, onOpenAll: onOpenAll)
             } else if let error {
                 InlineLoadFailure(message: error) { await load() }
             } else {
                 LoadingIndicator(label: "Loading contents")
             }
-            if hasReadableExtraction == true {
-                OpenDetailGroup(title: "Extraction report") {
-                    ReportDetailSlot(slot: .cookbookExtractionReport, id: cookbookID)
-                        .transformPreference(DetailSectionEmpty.self) { $0 = false }
-                }
-                .accessibilityIdentifier("cookbook.extractionReport")
-            } else if hasReadableExtraction == false {
-                OpenDetailGroup(title: "Extraction report") {
-                    Text("Empty").font(.caption).foregroundStyle(.secondary)
-                    Text("No readable extraction report").foregroundStyle(.secondary)
-                }
-            } else {
-                OpenDetailGroup(title: "Extraction report") {
-                    if let field = EntityCatalog[.cookbook].field("needsReextract") {
-                        Text(FieldEnvelopePresentation.emptyLabel(extraction, field: field))
-                            .font(.caption).foregroundStyle(.secondary)
+            if showsExtractionReport {
+                if hasReadableExtraction == true {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        CubbySectionHeader("Extraction report", style: .group)
+                        ReportDetailSlot(slot: .cookbookExtractionReport, id: cookbookID)
+                            .transformPreference(DetailSectionEmpty.self) { $0 = false }
+                    }
+                    .accessibilityIdentifier("cookbook.extractionReport")
+                } else if hasReadableExtraction == false {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        CubbySectionHeader("Extraction report", style: .group)
+                        CubbyEmptyState("No readable extraction report", style: .inline)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        CubbySectionHeader("Extraction report", style: .group)
+                        if let field = EntityCatalog[.cookbook].field("needsReextract") {
+                            CubbyEmptyState(
+                                FieldEnvelopePresentation.emptyLabel(extraction, field: field),
+                                style: .inline
+                            )
+                        }
                     }
                 }
             }
@@ -112,6 +130,8 @@ package struct CookbookContentsSlot: View {
 
 struct CookbookContentsList: View {
     let usage: IngredientUsage
+    var rowLimit: Int? = nil
+    var onOpenAll: (() -> Void)? = nil
     @State private var visibleCount = 25
 
     var body: some View {
@@ -119,17 +139,27 @@ struct CookbookContentsList: View {
             Text("No ingredient usage to show. Add recipes with ingredients to see usage counts.")
                 .foregroundStyle(.secondary)
         } else {
+            let cap = rowLimit ?? visibleCount
             Text("\(usage.rows.count) ingredients across \(ValueFormat.number(usage.totalRecipes)) recipes")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(usage.rows.prefix(visibleCount), id: \.ingredientId) { row in
+            ForEach(usage.rows.prefix(cap), id: \.ingredientId) { row in
                 NavigationLink(value: Route.entityDetail(.ingredient, id: row.ingredientId)) {
                     LabeledContent(row.name, value: usageLabel(row))
                         .frame(minHeight: CubbyTokens.touchTarget)
                 }
+                .buttonStyle(.plain)
             }
-            if usage.rows.count > visibleCount {
-                Button("Show \(min(25, usage.rows.count - visibleCount)) more ingredients") {
-                    visibleCount += 25
+            if usage.rows.count > cap {
+                if let onOpenAll, rowLimit != nil {
+                    Button("View all \(usage.rows.count) ingredients") { onOpenAll() }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                } else {
+                    Button("Show \(min(25, usage.rows.count - visibleCount)) more ingredients") {
+                        visibleCount += 25
+                    }
                 }
             }
         }

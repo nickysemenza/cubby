@@ -14,6 +14,7 @@ import { z } from "zod";
 import { dateTime } from "../codec";
 import {
   ledgerPartyShortcode,
+  purchaseShortcode,
   runShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -29,6 +30,7 @@ import {
   runStatus,
   runTrigger,
 } from "../run-fields.js";
+import { runCommand, runCommandRefusals } from "../run-commands.js";
 import { runWorkProgress } from "../run-work-progress.js";
 import { progressValueSchema } from "../progress.js";
 import { runWaitingOn } from "../run-waiting-on.js";
@@ -888,6 +890,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("trigger", "enum", runTrigger, {
+        label: "How it started",
         column: { specialized: "enum:trigger" },
         control: {
           kind: "select",
@@ -986,11 +989,26 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
+      {
+        key: "purchaseId",
+        kind: "identifier",
+        nullable: true,
+        reference: { entity: "purchase" },
+        display: {
+          list: false,
+          labelPath: "purchaseName",
+          renderer: { detail: "run-purchase" },
+        },
+        validation: readOnly(purchaseShortcode.nullable().default(null)),
+      },
+      labelField("purchaseName", "Run target purchase"),
       readField("actorName", "text", z.string(), {
+        label: "Started by",
         column: true,
-        display: { list: false },
+        display: { list: false, renderer: { detail: "run-started-by" } },
       }),
       readField("startedAt", "timestamp", dateTime, {
+        label: "Started",
         column: { defaultOverride: "now" },
         display: {
           columnGroup: "Execution",
@@ -999,6 +1017,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       }),
       readField("endedAt", "timestamp", dateTime.nullable(), {
+        label: "Ended",
         column: true,
         nullable: true,
         display: {
@@ -1041,7 +1060,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "wallTime",
         kind: "text",
-        display: { list: false },
+        display: { list: false, renderer: { detail: "run-wall-time" } },
         provenance: {
           kind: "derived",
           sources: [{ label: "Run start and end times" }],
@@ -1176,14 +1195,18 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(runShortcode.nullable().default(null)),
       },
       {
-        // The action-state port: why `run.control` would refuse each row verb, null when it
-        // would run. The control rechecks ownership and the work it carries.
-        key: "actionReasons",
+        // What `run.command` accepts from this reader now.
+        key: "availableCommands",
         kind: "json",
         display: { detail: false, list: false },
-        validation: readOnly(
-          z.record(z.string(), z.string().nullable()).nullable().default(null),
-        ),
+        validation: readOnly(z.array(runCommand).default([])),
+      },
+      {
+        // Why a list verb is missing from `availableCommands`.
+        key: "commandRefusals",
+        kind: "json",
+        display: { detail: false, list: false },
+        validation: readOnly(runCommandRefusals.nullable().default(null)),
       },
       {
         key: "parentRunId",
@@ -1586,7 +1609,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "run_timeline",
           satisfiedLabel: "Timeline recorded",
-          placement: { section: "import-timeline" },
+          placement: { section: "trace" },
           facet: "integrity",
           kind: "defect",
           label: "Run timeline",
@@ -1596,7 +1619,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "run_target_outcomes",
           satisfiedLabel: "Target outcomes recorded",
-          placement: { section: "import-targets" },
+          placement: { section: "work" },
           facet: "integrity",
           kind: "defect",
           label: "Target outcomes",

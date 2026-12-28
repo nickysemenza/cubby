@@ -6,7 +6,12 @@ import type {
   EntityFieldKind,
   EntityStorageDefaultKind,
 } from "@cubby/schemas/entity-definitions/definition-constants";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
+import type {
+  CompiledEntityPresentation,
+  CompiledSection,
+} from "@cubby/schemas/entity-definitions/presentation-types";
+import type { ResolvedRecordPage } from "@cubby/schemas/record-page";
+import type { RecordPageFacts } from "./record-page.ts";
 import type {
   EntityDeclarationMetadata,
   EntityFieldModelMetadata,
@@ -374,7 +379,34 @@ export type CompiledEntityTable = Readonly<{
   uniqueKeys: readonly { name: string; columns: readonly string[] }[];
   relations: readonly EntityTableRelation[];
 }>;
-export type CompiledPresentation = CompiledEntityPresentation;
+export type CompiledPresentation = Omit<CompiledEntityPresentation, "page"> & {
+  /** Null until `compileEntityDeclarations` has the whole relation graph. */
+  page: ResolvedRecordPage | null;
+  /** Declared sections, then derived relation tables. Generator only. */
+  pageSections: readonly CompiledSection[];
+  /** What this entity alone knows about its page. Generator only. */
+  pageFacts: Pick<
+    RecordPageFacts,
+    | "sameOutput"
+    | "leftOut"
+    | "headerDraws"
+    | "detailFields"
+    | "readableFields"
+    | "storedUpdates"
+  >;
+};
+/** The resolved page; only a lone `compileEntity` has none. */
+export const recordPageOf = (entity: CompiledEntity): ResolvedRecordPage => {
+  const { page } = entity.inspector;
+  if (page === null)
+    throw new EntityDeclarationError(`${entity.key} has no resolved page.`);
+  return page;
+};
+/** The record graph holds an entity with a table and shortcodes. */
+export const inEntityGraph = ({
+  descriptor,
+}: Pick<CompiledEntity, "descriptor">): boolean =>
+  descriptor.dbTable !== null && "shortcodePrefix" in descriptor;
 export type CompiledEntity = Readonly<{
   key: string;
   overrides: readonly Readonly<{ path: string; value: string }>[];

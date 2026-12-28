@@ -1,7 +1,10 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { entityPreviewFieldKeys } from "@cubby/schemas/entity-preview";
+import {
+  entityPreviewFieldKeys,
+  recordFactGroups,
+} from "@cubby/schemas/entity-preview";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
@@ -46,17 +49,13 @@ const ISO_TIMESTAMP_PREFIX = /^(\d{4}-\d{2}-\d{2})T/u;
 
 function cardFieldKeys(entity: Entity): readonly string[] {
   const { detail, titleField } = entitySummary[entity];
-  const sectionFields = detail.sections.flatMap((section) =>
-    section.kind === "fields" ? section.fields : [],
-  );
+  const { figures, groups } = recordFactGroups(entity);
   return [
     ...new Set([
       ...entityPreviewFieldKeys(entity),
       ...(detail.hero.chip ? [detail.hero.chip] : []),
-      ...detail.summary.flatMap((slot) =>
-        slot.kind === "fields" ? slot.fields : [],
-      ),
-      ...sectionFields,
+      ...figures,
+      ...groups.flat(),
     ]),
   ].filter(
     (key) =>

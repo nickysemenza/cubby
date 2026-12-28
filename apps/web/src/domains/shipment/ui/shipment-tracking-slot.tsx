@@ -1,15 +1,17 @@
-import type {
-  ReportBlock,
-  ReportRecordRow,
-} from "@cubby/schemas/entity-report";
+import type { ReportRecordRow } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 
 import { ReceiveArrival } from "~/domains/home/ui/arriving";
 import { useHouseholdPulse } from "~/domains/home/ui/household-pulse";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import {
+  type CustomSectionPlace,
+  useReportSectionLoad,
+} from "~/entity/entity-detail/detail-slots";
+import { PageNotice } from "~/entity/entity-detail/page/page-notice";
+import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import {
   RecordsBlockView,
   type RecordsBlock,
@@ -22,18 +24,16 @@ import {
 } from "~/entity/entity-detail/records-ledger";
 import { useReportCommands } from "~/entity/entity-detail/report-commands";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
-import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { relativeDay } from "~/lib/date-span";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import type { RecordDotEmphasis } from "~/ui/domain/record-list";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
-import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 type DeliveryStatus =
@@ -187,10 +187,14 @@ function ShipmentReceive({ shipment }: { shipment: string }) {
   if (!arrival?.convergence.delivered || arrival.receivable.length === 0)
     return null;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-well bg-positive-surface px-2.5 py-2 text-xs font-medium text-positive">
-      <span>Delivered — put it away</span>
-      <ReceiveArrival receivable={arrival.receivable} />
-    </div>
+    <PageNotice>
+      <Alert variant="success">
+        <AlertTitle>Delivered, not put away yet</AlertTitle>
+        <AlertDescription>
+          <ReceiveArrival receivable={arrival.receivable} />
+        </AlertDescription>
+      </Alert>
+    </PageNotice>
   );
 }
 
@@ -200,18 +204,18 @@ function ConflictStrip({ row }: { row: ReportRecordRow }) {
     (line) => !line.text.startsWith("Last seen "),
   );
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
-      <span className="min-w-0">
-        <span className="font-medium">Conflicting ETA:</span> {row.title}
-      </span>
-      {sourceRef && sourceLine ? (
-        <span className="shrink-0">
-          <ReportRefLink reference={sourceRef} text={sourceLine.text} />
-        </span>
-      ) : sourceLine ? (
-        <span className="shrink-0 text-warning-ink/80">{sourceLine.text}</span>
+    <Alert variant="warning">
+      <AlertTitle>Another estimate says {row.title}</AlertTitle>
+      {sourceLine ? (
+        <AlertDescription>
+          {sourceRef ? (
+            <ReportRefLink reference={sourceRef} text={sourceLine.text} />
+          ) : (
+            sourceLine.text
+          )}
+        </AlertDescription>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 
@@ -310,7 +314,9 @@ function ShipmentStatusHeader({
             <span className="text-xs text-muted-foreground">{distance}</span>
           ) : null}
         </div>
-        {meta ? <Badge variant={meta.variant}>{label}</Badge> : null}
+        {meta && label && !headline.startsWith(label) ? (
+          <Badge variant={meta.variant}>{label}</Badge>
+        ) : null}
       </div>
 
       {status ? <TransitProgressBar status={status} /> : null}
@@ -334,45 +340,20 @@ function ShipmentStatusHeader({
   );
 }
 
-/** Merge paged report blocks using the same convention as `EntityReportSlot`. */
-function mergeShipmentReportPages(
-  pages: ReadonlyArray<{ blocks: readonly ReportBlock[] }>,
-): ReportBlock[] {
-  const merged: ReportBlock[] = (pages[0]?.blocks ?? []).map((block) =>
-    block.kind === "records" ? { ...block } : block,
-  );
-  for (const page of pages.slice(1)) {
-    for (const block of page.blocks) {
-      if (block.kind !== "records") continue;
-      const earlier = merged.find(
-        (candidate): candidate is RecordsBlock =>
-          candidate.kind === "records" && candidate.title === block.title,
-      );
-      if (earlier) earlier.rows = [...earlier.rows, ...block.rows];
-      else merged.push({ ...block });
-    }
-  }
-  return merged;
-}
-
 /**
  * The Shipment's Transit Spine tracking workspace: arrival & progress band,
  * newest-first day-grouped scan timeline, and collapsed mail digests / raw observations.
  */
 export function ShipmentTrackingSlot({
   record,
+  place,
 }: {
   record: DetailRecordOf<"shipment">;
+  place: CustomSectionPlace;
 }) {
   const commands = useReportCommands();
-  const query = useInfiniteQuery(
-    cursorQueryOptions(entityReport.get, {
-      slot: "shipment.tracking",
-      scope: { kind: "record", id: record.id },
-    }),
-  );
-
-  const blocks = mergeShipmentReportPages(query.data?.pages ?? []);
+  const report = useRecordReport("shipment.tracking", record.id);
+  const { blocks } = report;
   const estimatesBlock = blocks.find(
     (block): block is RecordsBlock =>
       block.kind === "records" && block.title === "Delivery estimates",
@@ -383,21 +364,23 @@ export function ShipmentTrackingSlot({
   );
   const disclosureBlocks = blocks.filter(
     (block): block is RecordsBlock =>
-      block.kind === "records" && Boolean(block.disclosureLabel),
+      block.kind === "records" &&
+      Boolean(block.disclosureLabel) &&
+      block.rows.length > 0,
   );
   const extraBlocks = blocks.filter(
     (block) =>
       block !== estimatesBlock &&
       block !== timelineBlock &&
-      !disclosureBlocks.includes(block as RecordsBlock),
+      !(block.kind === "records" && block.disclosureLabel),
   );
 
   const deliveryStatus = fieldValueOf(record.fields.deliveryStatus) ?? null;
   const expectedDeliveryWindow =
     fieldValueOf(record.fields.expectedDeliveryWindow) ?? null;
   const isEmpty =
-    query.isSuccess &&
-    !query.isError &&
+    report.loaded &&
+    !report.error &&
     !deliveryStatus &&
     !expectedDeliveryWindow &&
     !record.trackingNumber &&
@@ -406,20 +389,26 @@ export function ShipmentTrackingSlot({
         (block.kind === "records" || block.kind === "table") &&
         block.rows.length === 0,
     );
-  useSectionEmpty(isEmpty);
+  useReportSectionLoad(
+    place,
+    report.isPending
+      ? { state: "pending" }
+      : !report.loaded
+        ? { state: "error", error: report.error, retry: report.refetch }
+        : {
+            state: isEmpty ? "empty" : "ready",
+            error: report.error ?? undefined,
+            retry: report.error ? report.refetch : undefined,
+          },
+  );
 
   const status = parseDeliveryStatus(deliveryStatus);
 
-  if (query.isPending) {
-    return (
-      <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
-        Loading…
-      </output>
-    );
+  if (report.isPending) {
+    return <LoadingLine label="Loading tracking…" />;
   }
-  if (query.isError) {
-    return <QueryError query={query} title="tracking evidence" />;
-  }
+  // The section's frame shows the failure and its Retry.
+  if (!report.loaded) return null;
 
   return (
     <Stack gap="sm" className="min-w-0">

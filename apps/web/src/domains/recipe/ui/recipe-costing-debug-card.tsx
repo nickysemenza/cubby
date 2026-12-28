@@ -11,6 +11,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { Badge } from "~/ui/primitives/badge";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
@@ -174,16 +175,18 @@ const DIAGNOSTIC_COLUMNS: StaticTableColumn<RowDiagnosticOut>[] = [
 export const RecipeCostingDebugCard: React.FC<{
   recipeId: RecipeShortcode;
 }> = ({ recipeId }) => {
-  const { data, error } = useQuery(
+  const { data, error, refetch } = useQuery(
     recipe.explainCosting.queryOptions({ id: recipeId }),
   );
 
   if (error) {
     return (
       <Section headingAs="h2" title="Costing debug">
-        <div className="text-sm text-destructive">
-          explain failed: {error.message}
-        </div>
+        <InlineLoadFailure
+          title="Couldn't explain the costing"
+          error={error}
+          onRetry={() => void refetch()}
+        />
       </Section>
     );
   }

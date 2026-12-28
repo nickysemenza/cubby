@@ -42,16 +42,20 @@ test("location relation sections create a planting and list both plantings", asy
   page,
 }) => {
   const { crop, cropName, growingBed } = await seedGarden(page);
-  // Section ids are stable manifest ids (`04-location.entity.ts`); the
-  // band's gutter gains a live row count once data loads, so the id is the precise handle for "is this section
-  // showing at all" rather than its content.
+  // Section ids are stable manifest ids (`04-location.entity.ts`), so an id is
+  // the precise handle for "is this section showing at all".
   const plantingsSection = page.locator("#plantings");
   const gardenEntriesSection = page.locator("#garden-entries");
 
   await gotoAuthenticatedPage(page, `/locations/${growingBed.id}#plantings`);
   await expect(plantingsSection).toBeVisible();
-  // A relation known to be empty is a ghost cell that keeps its anchor.
-  await expect(gardenEntriesSection).toHaveAttribute("data-band", "ghost");
+  // A relation known to be empty leaves the page; More offers its Add.
+  await expect(gardenEntriesSection).toBeHidden();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Add garden log", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
 
   // Create a second planting through the section's own generic create
   // dialog — seeded with this location via the direct `locationId` create
@@ -59,7 +63,7 @@ test("location relation sections create a planting and list both plantings", asy
   await (
     await showDetailSection(page, "plantings")
   )
-    .getByRole("button", { name: "New planting", exact: true })
+    .getByRole("button", { name: "Add plantings", exact: true })
     .click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("New Planting")).toBeVisible();
@@ -92,14 +96,13 @@ test("a planting journal entry persists and appears in its location relation", a
 }) => {
   const { growingBedName, growingBed, existingPlanting } =
     await seedGarden(page);
-  // The Journal section's anchor selects its tab and unfolds it while empty;
-  // its create button opens the generic garden entry dialog seeded with this
+  // The Journal section stays in place while empty; its Add opens the generic garden entry dialog seeded with this
   // planting's id.
   await gotoAuthenticatedPage(
     page,
     `/garden/plantings/${existingPlanting.id}#garden-history`,
   );
-  await page.getByRole("button", { name: "Log entry...", exact: true }).click();
+  await page.getByRole("button", { name: "Log entry", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("New Log entry")).toBeVisible();
   await selectComboboxItem(

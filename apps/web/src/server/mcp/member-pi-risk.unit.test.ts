@@ -111,7 +111,7 @@ describe("member Pi risk", () => {
       risk: "approve",
       reason: "money",
     });
-    expect(classifyMemberPiCall(call("run.lifecycle"), leased)).toMatchObject({
+    expect(classifyMemberPiCall(call("run.command"), leased)).toMatchObject({
       risk: "approve",
       reason: "run_control",
     });

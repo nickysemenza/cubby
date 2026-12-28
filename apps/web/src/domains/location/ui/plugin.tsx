@@ -1,6 +1,5 @@
 import {
   collectionAction,
-  detailSlot,
   listSlotsFrom,
   named,
 } from "~/domains/plugin-helpers";
@@ -49,14 +48,6 @@ export const locationEntityActions = [
 ] as const;
 
 export const plugin = defineEntityWebPlugin("location")({
-  detailSlots: {
-    "contents-valuation": detailSlot(() =>
-      named(import("./slots"), "LocationContentsValuation"),
-    ),
-    "ai-description": detailSlot(() =>
-      named(import("./slots"), "LocationAiDescription"),
-    ),
-  },
   listSlots: {
     gallery: locationList("gallery"),
     visualizations: locationList("visualizations"),

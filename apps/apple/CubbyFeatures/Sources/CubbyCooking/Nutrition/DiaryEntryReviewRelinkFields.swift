@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 import SwiftUI
@@ -78,8 +79,7 @@ struct DiaryEntryReviewRelinkFields: View {
             } else {
                 TextField("Search products or ingredients", text: $query)
                 if isSearching {
-                    ProgressView()
-                        .accessibilityLabel("Searching catalog")
+                    LoadingIndicator(label: "Searching catalog")
                 }
                 if let searchMessage {
                     Text(searchMessage)
@@ -124,8 +124,7 @@ struct DiaryEntryReviewRelinkFields: View {
                     }
                 }
                 if isLoadingHistory {
-                    ProgressView()
-                        .accessibilityLabel("Searching diary history")
+                    LoadingIndicator(label: "Searching diary history")
                 } else if !draft.searchedHistory || draft.nextCursor != nil {
                     Button(draft.searchedHistory ? "Load next page" : "Search history") {
                         Task { await loadHistory() }
@@ -168,7 +167,7 @@ struct DiaryEntryReviewRelinkFields: View {
                 }
             )
         ) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(row.name)
                 Text(
                     DiaryEntryReviewFormat.context(
@@ -193,7 +192,7 @@ struct DiaryEntryReviewRelinkFields: View {
     }
 
     private func targetLabel(_ hit: NutritionDiaryModel.FoodSearchHit) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(hit.title)
                 .foregroundStyle(.primary)
             Text(DiaryEntryReviewFormat.context(hit.badge, hit.subtitle))

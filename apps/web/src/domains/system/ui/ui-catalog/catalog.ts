@@ -218,6 +218,7 @@ const SPECIMEN_SPECS = {
   surfaces: [
     "panel",
     "section",
+    "section-frame",
     ["disclosure", undefined, { compact: true }],
     ["stack", undefined, { compact: true }],
     ["row", undefined, { compact: true }],
@@ -319,11 +320,6 @@ const SPECIMEN_SPECS = {
       "indexed-sections",
       undefined,
       { files: ["ui/data-ink/table/indexed-sections.tsx"] },
-    ],
-    [
-      "record-workspace",
-      undefined,
-      { files: ["ui/data-ink/table/record-workspace.tsx"] },
     ],
     ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
@@ -456,11 +452,11 @@ const SPECIMEN_SPECS = {
   domain: [
     "record-pill",
     ["state-badge", "StateBadge, StageGlyph and StateMark"],
+    "phone-rows",
     "record-list",
     "ledger",
     "facts",
     "key-numbers",
-    "summary-blocks",
     ["chip-cluster", "ChipCluster and FilterChipGroup", { compact: true }],
     ["option-glyph", "OptionGlyph and KindTag", { compact: true }],
     ["attribute-icon", undefined, { compact: true }],
@@ -673,11 +669,6 @@ export const NON_VISUAL_UI_FILES = [
     file: "ui/primitives/browser-only-lazy.tsx",
     reason:
       "Lazy-loader factory; it draws whatever component it wraps (the dependency graph uses it).",
-  },
-  {
-    file: "ui/data-ink/table/detail-section-state.tsx",
-    reason:
-      "React contexts for section counts, totals and band state; no markup.",
   },
   {
     file: "ui/data-ink/table/row-activity.tsx",

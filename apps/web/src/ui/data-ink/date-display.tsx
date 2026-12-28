@@ -33,8 +33,19 @@ type DateDisplayProps = {
    */
   due?: boolean;
 } & (
-  | { timestamp: string | Date | number; start?: never; end?: never }
-  | { start: string | null; end?: string | null; timestamp?: never }
+  | {
+      timestamp: string | Date | number;
+      start?: never;
+      end?: never;
+      prefix?: never;
+    }
+  | {
+      start: string | null;
+      end?: string | null;
+      /** Leading word attached to the start date (e.g. "From ", "Through "). */
+      prefix?: string | null;
+      timestamp?: never;
+    }
 );
 
 /** "yesterday" / "5d ago" as a deadline's distance: "1d overdue" / "5d overdue". */
@@ -116,29 +127,35 @@ export function DateDisplay(props: DateDisplayProps) {
   const compactFact = useCompactFacts();
 
   if (props.timestamp === undefined) {
+    const prefix = props.prefix ?? "";
     const full = dateSpanParts(props.start, props.end ?? null, today);
     const span = stacked
       ? stackedDateSpan(props.start, props.end ?? null, today)
       : { primary: full.label, secondary: full.relative };
+    const prefixedSpan = prefix
+      ? { ...span, primary: `${prefix}${span.primary}` }
+      : span;
     const last = props.end ?? props.start;
     const overdue = props.due === true && last !== null && last < today;
     // A compact fact keeps the day on one line; its distance stays in the
     // title unless the date is overdue.
     const parts = overdue
       ? {
-          ...span,
-          secondary: span.secondary && overdueDistance(span.secondary),
+          ...prefixedSpan,
+          secondary:
+            prefixedSpan.secondary && overdueDistance(prefixedSpan.secondary),
         }
       : compactFact && !stacked
-        ? { ...span, secondary: null }
-        : span;
+        ? { ...prefixedSpan, secondary: null }
+        : prefixedSpan;
     const relative =
       overdue && full.relative ? overdueDistance(full.relative) : full.relative;
+    const fullLabel = `${prefix}${full.label}`;
     return (
       <span
         className={cn(overdue && "text-urgency", props.className)}
         data-overdue={overdue ? "" : undefined}
-        title={relative ? `${full.label} · ${relative}` : full.label}
+        title={relative ? `${fullLabel} · ${relative}` : fullLabel}
       >
         <DateContents {...parts} stacked={stacked} overdue={overdue} />
       </span>

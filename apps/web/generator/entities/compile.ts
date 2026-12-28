@@ -8,6 +8,7 @@ import {
 import type { RawReadSchemas } from "@cubby/schemas/entity-definitions/definition";
 import {
   compiledFieldDisplay,
+  indirectConnectionViews,
   resolveFieldDisplay,
   schemaAtReadPath,
   resolveRelationSectionPlans,
@@ -63,6 +64,14 @@ import { compileEntityTable } from "./table-storage.ts";
 import { compileListFields } from "./list-fields.ts";
 import { validateClassificationPolicies } from "./classification-policies.ts";
 import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
+import { isCountedRelation } from "@cubby/schemas/record-page";
+import { resolveRecordPage } from "./record-page.ts";
+import { inEntityGraph } from "./declaration-types.ts";
+import {
+  isCollectionReport,
+  isOperatorSlot,
+  reportSlot,
+} from "@cubby/schemas/entity-report-slots";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -3635,6 +3644,80 @@ const validateImagePolicies = (entities: readonly CompiledEntity[]): void => {
   }
 };
 
+/** `Product.brandVendorId` out of a one-step outgoing path, else null. */
+const referenceField = (
+  relation: CompiledEntity["relations"][number],
+): string | null => {
+  if (
+    relation.cardinality !== "one" ||
+    relation.provenance.kind !== "local-path"
+  )
+    return null;
+  const [step, ...further] = relation.provenance.steps;
+  return step?.direction === "outgoing" && further.length === 0
+    ? (step.edge.split(".")[1] ?? null)
+    : null;
+};
+
+/** The one resolved catalog every renderer, metadata slice and check reads. */
+const resolveRecordPages = (
+  entities: readonly CompiledEntity[],
+): CompiledEntity[] => {
+  const keys = new Set(entities.map(({ key }) => key));
+  return entities.map((entity) => {
+    const { pageSections, pageFacts, detail } = entity.inspector;
+    for (const { id, whenEmpty } of pageSections)
+      if (whenEmpty?.startsWith("create:") && !keys.has(whenEmpty.slice(7)))
+        throw new EntityDeclarationError(
+          `${entity.key}.presentation.sections[${id}] whenEmpty names ${whenEmpty}, which is not an entity.`,
+        );
+    const { storage, displaySources } = entity.imagePolicy;
+    const page = resolveRecordPage({
+      ...pageFacts,
+      entity: entity.key,
+      sections: pageSections,
+      actions: detail.hero.actions,
+      relations: entity.relations.map((relation) => {
+        const provenance = [
+          relation.provenance,
+          ...(relation.sources ?? []).map((source) => source.provenance),
+        ].map(({ kind }) => kind);
+        return {
+          key: relation.key,
+          label: relation.label,
+          target: relation.target,
+          cardinality: relation.cardinality,
+          connectable: provenance.some(
+            (kind) => kind === "local-path" || kind === "query",
+          ),
+          counted: isCountedRelation({
+            graph: inEntityGraph(entity),
+            filtered: relation.key in detail.relationFilterOverrides,
+            provenance,
+          }),
+          field: referenceField(relation),
+        };
+      }),
+      indirectViews: indirectConnectionViews(entity.key),
+      reports: reportSlot.options.filter(
+        (slot) =>
+          slot.startsWith(`${entity.key}.`) &&
+          !isOperatorSlot(slot) &&
+          !isCollectionReport(slot),
+      ),
+      photos:
+        storage === "gallery"
+          ? "gallery"
+          : displaySources.length > 0
+            ? "strip"
+            : null,
+      timeline: entity.timeline !== null,
+      checks: entity.dataQuality?.checks ?? [],
+    });
+    return { ...entity, inspector: { ...entity.inspector, page } };
+  });
+};
+
 export const compileEntityDeclarations = (
   declarations: readonly unknown[],
 ): CompiledEntity[] => {
@@ -3647,11 +3730,13 @@ export const compileEntityDeclarations = (
     (declaration, index) =>
       compileParsedEntity(raw[index]!, declaration, index),
   );
-  const entities = resolveRelationSectionPlans(
+  const planned = resolveRelationSectionPlans(
     compileListFields(
       validateDataQualityDeclarations(deriveRelationSections(compiled)),
     ),
   );
+  validateRelationSections(planned);
+  const entities = resolveRecordPages(planned);
   const routes = new Set<string>();
   for (const entity of entities) {
     if (entity.descriptor.browserRoutes === false) continue;
@@ -3738,7 +3823,6 @@ export const compileEntityDeclarations = (
   validateReferenceScopes(entities);
   validatePhotoCategoryLabels(photoCategories);
   validateImagePolicies(entities);
-  validateRelationSections(entities);
   validateClassificationPolicies(entities);
   return entities;
 };

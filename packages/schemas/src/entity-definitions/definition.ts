@@ -106,7 +106,7 @@ const buildMetadataSchemas = () => {
       extensions: entityExtensionsMetadataSchema,
     })
     .transform(({ extensions, ...declaration }, ctx) => {
-      const { model, identifiers, table, presentation } = declaration;
+      const { model, identifiers, table } = declaration;
       if (model && table) {
         const brand = identifiers.storageBrandOverride ?? identifiers.brand;
         if (!brand) {
@@ -126,28 +126,6 @@ const buildMetadataSchemas = () => {
           storageColumn("deletedAt"),
         ];
       }
-      const sections = presentation.detail.sections.map((section, index) => {
-        if (section.kind !== "fields") return section;
-        const fields =
-          section.fields === "stored-updates"
-            ? (model?.fields
-                .filter(
-                  (field) =>
-                    field.column &&
-                    field.output &&
-                    field.validation.update !== null &&
-                    field.display.detail !== false,
-                )
-                .map((field) => field.key) ?? [])
-            : section.fields;
-        if (!fields.length)
-          ctx.addIssue({
-            code: "custom",
-            path: ["presentation", "detail", "sections", index, "fields"],
-            message: "needs at least one stored update field visible in detail",
-          });
-        return { ...section, fields };
-      });
       const { repository, reports, ...ports } = extensions.ports;
       if (
         repository === "stored" &&
@@ -165,10 +143,6 @@ const buildMetadataSchemas = () => {
       }
       return {
         ...declaration,
-        presentation: {
-          ...presentation,
-          detail: { ...presentation.detail, sections },
-        },
         extensions: {
           ...extensions,
           ports: {

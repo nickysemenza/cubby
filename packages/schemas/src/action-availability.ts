@@ -22,10 +22,10 @@ type ActionAvailabilityRule = {
    * an empty string and an empty array are missing.
    */
   readonly requires?: { readonly path: string; readonly reason: string };
-  /** The verb writes this value, so a record already holding it has nothing to do. */
+  /** The verb writes this value, or cannot run on a record holding it. */
   readonly unlessValue?: {
     readonly path: string;
-    readonly value: string;
+    readonly value: string | boolean;
     readonly reason: string;
   };
 };
@@ -61,6 +61,27 @@ export const actionAvailabilityRules = {
     },
   },
 } as const satisfies Readonly<Record<string, ActionAvailabilityRule>>;
+
+/** When a record cannot take a new related record, by record type then action. */
+const createAvailabilityRules: Readonly<
+  Record<string, Readonly<Record<string, ActionAvailabilityRule>>>
+> = {
+  productCategory: {
+    "create:product": {
+      unlessValue: {
+        path: "groupOnly",
+        value: true,
+        reason: "This category only groups others. Add it to a subcategory.",
+      },
+    },
+  },
+};
+
+export const createAvailabilityRuleFor = (
+  entity: string,
+  action: string,
+): ActionAvailabilityRule | undefined =>
+  createAvailabilityRules[entity]?.[action];
 
 export const actionAvailabilityRuleFor = (
   verb: string,

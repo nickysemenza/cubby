@@ -44,8 +44,14 @@ const uploadedImageRenderer: ListRenderer<"image"> = (helper, queryClient) =>
 
 export const plugin = defineEntityWebPlugin("image")({
   detailSlots: {
-    associations: detailSlot(() =>
-      named(import("./slots"), "ImageAssociations"),
+    media: implemented({
+      component: lazy(() => named(import("./slots"), "ImageMediaSection")),
+      untitled: true,
+    }),
+    suggestions: detailSlot<"image">(
+      () => named(import("./slots"), "ImageSuggestionsSection"),
+      (image) => image.suggestionSnapshot != null,
+      () => named(import("./slots"), "ImageSuggestionsSummary"),
     ),
   },
   headerAction: headerAction<"image">(() =>

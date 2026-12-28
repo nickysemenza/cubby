@@ -165,7 +165,7 @@ struct DiaryBudgetHeaderView: View {
                 figure.lineLimit(1)
                 caption.lineLimit(1)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 figure.fixedSize(horizontal: false, vertical: true)
                 caption.fixedSize(horizontal: false, vertical: true)
             }
@@ -196,7 +196,7 @@ struct DiaryBudgetHeaderView: View {
         ].compactMap { $0 }
         return WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             ForEach(items, id: \.label) { item in
-                HStack(spacing: 4) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Text(item.label)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -336,7 +336,7 @@ private struct DiaryMacroTiles: View {
     private func tile(_ nutrient: DiaryNutrient) -> some View {
         let goal = nutrient.goal(in: progress.target)
         let target = goal.map { MeasuredAmount(known: $0.target) }
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 NutritionMetricIcon(icon: nutrient.icon)
                 Text(nutrient.label)
@@ -417,14 +417,14 @@ struct DiaryMacroBarRow: View {
         let style = nutrient.style
         let value = MeasuredText.value(shown, style: style, target: goal.target, estimated: estimated)
         let target = MeasuredText.label(MeasuredAmount(known: goal.target), style: style)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                     label
                     Spacer(minLength: 4)
                     figure("\(value) / \(target)").lineLimit(1)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     label
                     figure("\(value) / \(target)").fixedSize(horizontal: false, vertical: true)
                 }

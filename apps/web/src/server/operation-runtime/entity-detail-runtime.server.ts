@@ -6,7 +6,7 @@ import { loadEntityDetailSchemas } from "~/entity/model/read-schemas/loaders";
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import { defineEntityGet } from "~/server/entity-kernel/detail-read";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
-import { entityActionStates } from "~/server/generic/actions/entity-action-states";
+import { recordPageActionStates } from "~/server/generic/actions/entity-action-states";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 type DetailRead = ReturnType<
@@ -47,7 +47,7 @@ export const entityDetailHandlers = implementOperationDomain(
           ? null
           : ({
               ...result.item,
-              actions: entityActionStates(input.entity, result.item),
+              actions: recordPageActionStates(input.entity, result.item),
             } as z.output<typeof schemas.detailOutput>);
       },
     },

@@ -42,6 +42,7 @@ import {
 } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
+  type ComponentProps,
   createContext,
   useCallback,
   useContext,
@@ -499,17 +500,66 @@ function PhotoCategoryPicker({
   );
 }
 
-const emptyReviewCopy = (runStatus: string, hasAgent: boolean) => {
+const hasPendingDescriptions = (images: readonly PhotoRunImage[]) =>
+  images.some(
+    (image) =>
+      image.targetState === "pending" &&
+      (image.describe === "pending" ||
+        image.describe === "leased" ||
+        image.describe === "waiting_for_device"),
+  );
+
+const shouldShowPhotoTable = (
+  images: readonly PhotoRunImage[],
+  review: PhotoRunReview["review"],
+) =>
+  images.length > 0 &&
+  !(
+    review.proposals.length === 0 &&
+    review.unassignedImageIds.length === images.length
+  );
+
+function PhotoInventoryFooter({
+  images,
+  review,
+  groupByImage,
+}: {
+  images: readonly PhotoRunImage[];
+  review: PhotoRunReview["review"];
+  groupByImage: ReadonlyMap<string, string>;
+}) {
+  if (images.length === 0) {
+    return (
+      <StatusText tone="muted">
+        No photos have been uploaded for this batch.
+      </StatusText>
+    );
+  }
+  if (!shouldShowPhotoTable(images, review)) return null;
+  return <PhotoTable images={images} groupByImage={groupByImage} />;
+}
+
+const emptyReviewCopy = (
+  runStatus: string,
+  hasAgent: boolean,
+  analyzing: boolean,
+) => {
   if (runStatus === "needs_review")
     return {
       title: "The agent stopped before proposing groups.",
       detail: "Use a photo’s menu below to start a group for review.",
     };
   if (!hasAgent)
-    return {
-      title: "Grouping has not started.",
-      detail: "Select Start grouping once photo descriptions are ready.",
-    };
+    return analyzing
+      ? {
+          title: "Waiting for photo descriptions.",
+          detail:
+            "Photos are still being described. You can also use a photo’s menu below to start a group yourself.",
+        }
+      : {
+          title: "Grouping has not started.",
+          detail: "Select Start grouping below to propose item groups.",
+        };
   return {
     title: "Waiting for an agent to propose groups.",
     detail:
@@ -3816,6 +3866,7 @@ function SettledGroup({
       </Row>
       {committed && proposal.review?.fieldSuggestions?.length ? (
         <Disclosure
+          keepFolded
           summary={`Applied field reviews · ${proposal.review.fieldSuggestions.length}`}
         >
           <RecordList aria-label="Applied field reviews">
@@ -3832,7 +3883,11 @@ function SettledGroup({
                 }
                 secondary="Applied with this item approval · saved changes are in Product activity"
                 trailing={
-                  <Disclosure summary="Review provenance">
+                  <Disclosure
+                    trace
+                    summary="Review provenance"
+                    meta="Suggestion ID"
+                  >
                     <code className="text-2xs break-all">{suggestion.id}</code>
                   </Disclosure>
                 }
@@ -3968,7 +4023,9 @@ function photoDecisionStatus(
   action: ReturnType<typeof useReviewAction>,
   layout: PhotoLayout,
   activeKey: string | null,
+  hasGroups: boolean,
 ): string {
+  if (!hasGroups) return "";
   if (action.variables?.action === "approve" || action.data?.saveConflicts)
     return "";
   const saving = action.variables?.action === "save";
@@ -4215,16 +4272,19 @@ function PhotoReviewLayoutControl({
 }
 
 function PhotoReviewListControls({
+  hasGroups,
   scope,
   layout,
   active,
   layoutControl,
 }: {
+  hasGroups: boolean;
   scope: ReturnType<typeof usePhotoReviewScope>;
   layout: PhotoLayout;
   active: boolean;
   layoutControl: ReactNode;
 }) {
+  if (!hasGroups) return null;
   const displayHere =
     scope.admitted.length > 0 &&
     !active &&
@@ -4346,6 +4406,27 @@ function PhotoReviewSurface({
       )}
     </>
   );
+}
+
+/** Only counts that say something; a fresh batch has no groups to tally. */
+function photoReviewCaption(
+  photos: number,
+  counts: Readonly<Record<string, number>>,
+) {
+  return [
+    countLabel(photos, "photo"),
+    ...Object.entries(counts).flatMap(([label, count]) =>
+      count > 0 ? [`${count} ${label}`] : [],
+    ),
+  ].join(" · ");
+}
+
+/** The review surface, or nothing for a batch that never received a photo. */
+function PhotoReviewSurfaceIfAny({
+  shown,
+  ...surface
+}: { shown: boolean } & ComponentProps<typeof PhotoReviewSurface>) {
+  return shown ? <PhotoReviewSurface {...surface} /> : null;
 }
 
 export function PhotoGroupReview({
@@ -4722,7 +4803,11 @@ export function PhotoGroupReview({
               detail:
                 "Grouping waits for uploads and required descriptions. Proposed items will appear here for your approval.",
             }
-          : emptyReviewCopy(review.runStatus, hasAgent);
+          : emptyReviewCopy(
+              review.runStatus,
+              hasAgent,
+              hasPendingDescriptions(images),
+            );
 
   const proposed = review.proposals.filter(
     (proposal) => proposal.state === "proposed",
@@ -4768,9 +4853,17 @@ export function PhotoGroupReview({
   const layoutControl = (
     <PhotoReviewLayoutControl layout={layout} onLayoutChange={setLayout} />
   );
-  const reviewCaption = `${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`;
+  const reviewCaption = photoReviewCaption(images.length, {
+    "to review": proposed.length,
+    "need attention": reviewView.attentionCount,
+    ready: reviewView.ready.length,
+    settled: settled.length,
+    "not in a group": review.unassignedImageIds.length,
+  });
+  const hasGroups = review.proposals.length > 0;
   const listControls = (
     <PhotoReviewListControls
+      hasGroups={hasGroups}
       scope={reviewView}
       layout={layout}
       active={activeKey !== null}
@@ -4798,7 +4891,7 @@ export function PhotoGroupReview({
   const reviewStatus = (
     <>
       <output className="text-xs text-muted-foreground">
-        {photoDecisionStatus(action, layout, activeKey)}
+        {photoDecisionStatus(action, layout, activeKey, hasGroups)}
       </output>
       {!showApprovalBar && approvalStatus}
       {staleConflict ? (
@@ -4949,7 +5042,8 @@ export function PhotoGroupReview({
                 </RecordList>
               </Section>
             ) : null}
-            <PhotoReviewSurface
+            <PhotoReviewSurfaceIfAny
+              shown={hasGroups || images.length > 0}
               caption={reviewCaption}
               layout={layout}
               active={activeKey !== null}
@@ -5094,13 +5188,11 @@ export function PhotoGroupReview({
               </Section>
             ) : null}
 
-            {images.length ? (
-              <PhotoTable images={images} groupByImage={groupByImage} />
-            ) : (
-              <StatusText tone="muted">
-                No photos have been uploaded for this batch.
-              </StatusText>
-            )}
+            <PhotoInventoryFooter
+              images={images}
+              review={review}
+              groupByImage={groupByImage}
+            />
           </Stack>
           <PhotoRegroupDialog
             action={regroup.action}

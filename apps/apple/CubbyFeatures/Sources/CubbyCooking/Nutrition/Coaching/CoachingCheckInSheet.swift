@@ -309,7 +309,7 @@ package struct CoachingCheckInSheet: View {
                     .buttonStyle(.plain)
                     .disabled(isBusy)
                 }
-                .padding(.top, 2)
+                .padding(.top, CubbyTokens.Space.xs)
 
                 if noteOpen {
                     TextField(
@@ -384,7 +384,7 @@ package struct CoachingCheckInSheet: View {
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     // MARK: - Step 2: Proposal & Inputs
@@ -474,7 +474,7 @@ package struct CoachingCheckInSheet: View {
             }
 
             LabeledContent {
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                     Text(CoachingFormat.kcal(proposal.expenditureKcal)).font(.cubbyData)
                     if let margin = proposal.expenditureUncertaintyKcal {
                         Text(CoachingFormat.modelMargin(margin))
@@ -524,7 +524,7 @@ package struct CoachingCheckInSheet: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             } else {
                 ForEach(proposal.explanationSteps, id: \.key) { step in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(step.title)
                                 .font(.subheadline.weight(.medium))
@@ -546,7 +546,7 @@ package struct CoachingCheckInSheet: View {
                             .foregroundStyle(CubbyTokens.foregroundSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     .accessibilityElement(children: .combine)
                 }
             }

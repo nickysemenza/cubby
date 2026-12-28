@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
@@ -173,7 +174,17 @@ beforeEach(() => {
         kind: "records",
         disclosureLabel: "Retained observations (4)",
         empty: "No source evidence recorded.",
-        rows: [],
+        rows: [
+          {
+            entity: null,
+            id: null,
+            key: "observation-1",
+            title: "Retained page",
+            trailing: null,
+            time: { kind: "date", value: "2026-12-15" },
+            lines: [],
+          },
+        ],
       },
     ],
   };
@@ -198,7 +209,7 @@ describe("ShipmentTrackingSlot", () => {
   it("renders the Transit Spine header, conflict strip, day-grouped local times, and folded disclosures", async () => {
     render(
       <Unfolded>
-        <ShipmentTrackingSlot record={makeRecord()} />
+        <ShipmentTrackingSlot record={makeRecord()} place={sectionPlace()} />
       </Unfolded>,
       {
         wrapper: harness.wrapper,
@@ -214,7 +225,7 @@ describe("ShipmentTrackingSlot", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("EX849201442AU")).toBeInTheDocument();
     expect(screen.getByText("Checked 36 minutes ago")).toBeInTheDocument();
-    expect(screen.getByText(/Conflicting ETA:/)).toBeInTheDocument();
+    expect(screen.getByText(/Another estimate says/)).toBeInTheDocument();
     expect(screen.getByText("Shop order")).toBeInTheDocument();
 
     // Day-grouped newest-first timeline with formatted local wall-clock times (never raw ISO).

@@ -584,7 +584,7 @@ private struct PhotoStorageRows: View {
     var body: some View {
         if let summary, let url = summary.url {
             LabeledContent("Database") {
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                     Text(url.lastPathComponent)
                     Text(url.path(percentEncoded: false))
                         .font(.cubbyCode)

@@ -10,12 +10,14 @@ struct ActivitySpecimenFrame<Lock: View, Expanded: View, Mark: View, Trailing: V
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            lock().padding(.horizontal, 14).padding(.vertical, 10)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            lock().padding(.horizontal, CubbyTokens.Space.md).padding(.vertical, CubbyTokens.Space.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // token-ok: matches system Live Activity container corner radius
                 .background(.black, in: RoundedRectangle(cornerRadius: 24))
                 .accessibilityHint("Lock Screen")
-            expanded().padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            expanded().padding(CubbyTokens.Space.md).frame(maxWidth: .infinity, alignment: .leading)
+                // token-ok: matches system Live Activity container corner radius
                 .background(.black, in: RoundedRectangle(cornerRadius: 24))
                 .accessibilityHint("Expanded Dynamic Island")
             HStack {
@@ -23,7 +25,7 @@ struct ActivitySpecimenFrame<Lock: View, Expanded: View, Mark: View, Trailing: V
                     mark()
                     Spacer().frame(width: 78)
                     trailing()
-                }.padding(8).background(.black, in: Capsule())
+                }.padding(CubbyTokens.Space.sm).background(.black, in: Capsule())
                 mark().frame(width: 36, height: 36).background(.black, in: Circle())
             }
         }
@@ -41,7 +43,7 @@ enum DeviceWorkSpecimens {
             summary: "Lock Screen and Dynamic Island during import, review, and recovery."
         ) { _ in
             let run = PhotoRunActivityAttributes(runId: "example")
-            VStack(spacing: 16) {
+            VStack(spacing: CubbyTokens.Space.lg) {
                 frame(
                     run.presentation(
                         for: .init(
@@ -86,7 +88,7 @@ enum DeviceWorkSpecimens {
             summary: "Active and completed Camera Count on the Lock Screen and Dynamic Island."
         ) { _ in
             let count = CountActivityAttributes(scopeName: "Pantry", destination: "")
-            VStack(spacing: 16) {
+            VStack(spacing: CubbyTokens.Space.lg) {
                 frame(
                     count.presentation(for: .init(counted: 2, total: 5, binName: "Spices", isComplete: false))
                 )

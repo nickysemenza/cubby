@@ -6,6 +6,8 @@ import type {
 } from "@cubby/schemas/browser-repair";
 import { repairWritesLabel } from "@cubby/schemas/browser-repair";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -22,22 +24,29 @@ import {
 } from "~/domains/browser-companion/ui/chrome-bridge";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { MarkdownText } from "~/entity/prose/markdown";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
+import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+import { WebIcon } from "~/ui/icons/web.gen";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { latestObservationRequest } from "./agent-observation";
 import { RepairOrderReview } from "./repair-order-review";
 import { useRunAnchorPrefix } from "./run-anchor";
+
+const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
 const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   link_expense_product: "Link Product",
@@ -48,6 +57,32 @@ const ACTION_KIND_LABELS: Record<BrowserRepairAction["kind"], string> = {
   note_financial_discrepancy: "Discrepancy note",
 };
 
+const FINDING_SEVERITY_LABEL: Record<
+  string,
+  { label: string; variant: "warning" | "info" }
+> = {
+  gap: { label: "Missing", variant: "warning" },
+  warning: { label: "Check", variant: "warning" },
+  info: { label: "Note", variant: "info" },
+};
+
+const INTERVENTION_KIND_LABEL: Record<string, string> = {
+  clarification: "Question",
+  sign_in: "Sign in",
+  login: "Sign in",
+  captcha: "Verification",
+  two_factor: "Two-factor code",
+  missing_url: "Page URL needed",
+  missing_page: "Page needed",
+};
+
+function interventionLabel(kind: string): string {
+  const mapped = INTERVENTION_KIND_LABEL[kind];
+  if (mapped) return mapped;
+  const words = kind.replaceAll("_", " ");
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : words;
+}
+
 function compareSemver(a: string, b: string): number {
   const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
   const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
@@ -56,6 +91,17 @@ function compareSemver(a: string, b: string): number {
     if (diff !== 0) return diff;
   }
   return 0;
+}
+
+function formatLinkLabel(url: string, title?: string | null): string {
+  const cleanTitle = title?.trim();
+  if (cleanTitle) return cleanTitle;
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.replace(/^www\./u, "");
+  } catch {
+    return url;
+  }
 }
 
 function derivedRunBadge(
@@ -122,15 +168,13 @@ function derivedRunBadge(
       return {
         label: [done, "Pi stopped before it finished"]
           .filter(Boolean)
-          .join(" \u00B7 "),
+          .join(" · "),
         variant: "warning",
         working: false,
       };
     if (!done)
       return { label: "Completed", variant: "positive", working: false };
-    // A Run that a receipt finished needs no summary.
-    const missing =
-      browserState.stage === "completed" ? "" : " \u00B7 No summary";
+    const missing = browserState.stage === "completed" ? "" : " · No summary";
     return { label: done + missing, variant, working: false };
   }
   if (browserState.stage === "waiting_for_chrome") {
@@ -245,666 +289,6 @@ function actionEntityIds(
   return ids;
 }
 
-function ChangeRowItem({
-  runPublicId,
-  action,
-  outcome,
-  effectiveStatus,
-  canUndo,
-  undoingKey,
-  stagedImages,
-  highlighted,
-  onHoverEntityIds,
-  onUndo,
-}: {
-  runPublicId: string;
-  action: BrowserRepairAction;
-  outcome: BrowserRepairActionOutcome | undefined;
-  effectiveStatus: BrowserRepairActionOutcome["status"] | null;
-  canUndo: boolean;
-  undoingKey: string | null;
-  stagedImages: BrowserLiveState["stagedImages"];
-  highlighted?: boolean;
-  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
-  onUndo: (ids: string[]) => void;
-}) {
-  const prefix = useRunAnchorPrefix();
-  const mediaKey = stagedMediaKeyOf(action);
-  const change = proposedChange(action);
-  const entityIds = actionEntityIds(action, outcome);
-  const statusGlyph =
-    effectiveStatus === "applied"
-      ? "✓"
-      : effectiveStatus === "undone"
-        ? "↺"
-        : effectiveStatus === "failed"
-          ? "!"
-          : "·";
-  const statusCls =
-    effectiveStatus === "applied"
-      ? "inline-grid size-4 shrink-0 place-items-center rounded bg-positive text-2xs font-bold text-primary-foreground"
-      : effectiveStatus === "failed"
-        ? "inline-grid size-4 shrink-0 place-items-center rounded bg-warning text-2xs font-bold text-primary-foreground"
-        : "inline-grid size-4 shrink-0 place-items-center rounded bg-muted text-2xs font-semibold text-muted-foreground";
-
-  return (
-    <div
-      id={`${prefix}repair-change-${action.id}`}
-      tabIndex={-1}
-      data-highlighted={highlighted ? "true" : undefined}
-      onMouseEnter={
-        onHoverEntityIds && entityIds.size > 0
-          ? () => onHoverEntityIds(entityIds)
-          : undefined
-      }
-      onMouseLeave={
-        onHoverEntityIds && entityIds.size > 0
-          ? () => onHoverEntityIds(new Set())
-          : undefined
-      }
-      className={`flex items-center gap-2.5 px-3 py-2 text-xs transition-colors ${highlighted ? "bg-row-selected/60" : ""}`}
-    >
-      <span aria-hidden="true" className={statusCls}>
-        {statusGlyph}
-      </span>
-
-      {mediaKey && stagedImages?.[mediaKey] ? (
-        <RunMediaThumb
-          src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
-          alt={stagedImages[mediaKey]?.alt || "Staged cover"}
-          className="size-9 shrink-0 rounded border border-border bg-muted/30 object-contain"
-        />
-      ) : null}
-
-      <div className="min-w-0 flex-1">
-        <Row gap="xs" align="center" wrap>
-          <span className="font-medium text-foreground">{action.label}</span>
-          <Badge variant="secondary">{ACTION_KIND_LABELS[action.kind]}</Badge>
-          {outcome?.landedCostAttribution ? (
-            <Badge variant="info">Landed-cost</Badge>
-          ) : null}
-          {outcome?.decisionSource === "auto" &&
-          effectiveStatus === "applied" ? (
-            <Badge variant="positive">Auto</Badge>
-          ) : null}
-          {effectiveStatus === "undone" ? (
-            <Badge variant="secondary">Undone</Badge>
-          ) : null}
-          {effectiveStatus === "failed" ? (
-            <Badge variant="warning">Failed</Badge>
-          ) : null}
-          {action.purchaseShortcode ? (
-            <EntityRefLink entity="purchase" id={action.purchaseShortcode} />
-          ) : null}
-          {action.kind === "link_expense_product" ? (
-            <EntityRefLink entity="expense" id={action.expenseShortcode} />
-          ) : null}
-          {outcome?.entityShortcode &&
-          action.kind === "link_expense_product" ? (
-            <EntityRefLink entity="product" id={outcome.entityShortcode} />
-          ) : action.kind === "link_expense_product" &&
-            action.existingProductShortcode ? (
-            <EntityRefLink
-              entity="product"
-              id={action.existingProductShortcode}
-            />
-          ) : null}
-          {action.kind === "attach_product_cover" ||
-          action.kind === "update_product_metadata" ? (
-            <EntityRefLink entity="product" id={action.productShortcode} />
-          ) : null}
-        </Row>
-        {action.kind === "record_browser_evidence" &&
-          action.productEvidence?.map((entry) => (
-            <div key={JSON.stringify(entry)} className="mt-0.5 wrap-anywhere">
-              <EntityRefLink entity="product" id={entry.productShortcode} />
-              {entry.sku && <span> SKU: {entry.sku}</span>} {entry.url}
-            </div>
-          ))}
-        {change && change !== action.rationale ? (
-          <p className="mt-0.5 wrap-anywhere whitespace-pre-wrap">{change}</p>
-        ) : null}
-        <div className="mt-0.5 wrap-anywhere text-muted-foreground">
-          <ShortcodeProse>{action.rationale}</ShortcodeProse>
-        </div>
-        {(effectiveStatus === "failed" || effectiveStatus === "undone") &&
-        outcome?.status === effectiveStatus &&
-        outcome.detail ? (
-          <p className="mt-0.5 text-2xs wrap-anywhere text-muted-foreground">
-            {outcome.detail}
-          </p>
-        ) : null}
-      </div>
-
-      {canUndo ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={undoingKey !== null}
-          onClick={() => onUndo([action.id])}
-        >
-          {undoingKey === action.id ? (
-            <Spinner className="mr-1" aria-hidden="true" />
-          ) : null}
-          Undo
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-function EvidenceDrawer({
-  runPublicId,
-  browserState,
-  stagedEntries,
-  findings,
-  open,
-  onOpenChange,
-  canImportBoundOrder,
-  importingFindingId,
-  onImportMissingOrder,
-}: {
-  runPublicId: string;
-  browserState: BrowserLiveState;
-  stagedEntries: [
-    string,
-    NonNullable<BrowserLiveState["stagedImages"]>[string],
-  ][];
-  findings: NonNullable<
-    BrowserLiveState["latestProposal"]
-  >["proposal"]["findings"];
-  open: boolean;
-  onOpenChange: (value: boolean) => void;
-  canImportBoundOrder: boolean;
-  importingFindingId: string | null;
-  onImportMissingOrder: (
-    findingId: string,
-    url: string,
-    orderId: string,
-  ) => void;
-}) {
-  const prefix = useRunAnchorPrefix();
-  return (
-    <Panel tone="default">
-      <Disclosure
-        summary={`Evidence · ${browserState.visitedPages.length} page${browserState.visitedPages.length === 1 ? "" : "s"} · ${stagedEntries.length} photo${stagedEntries.length === 1 ? "" : "s"} · ${findings.length} finding${findings.length === 1 ? "" : "s"}`}
-        open={open}
-        onOpenChange={onOpenChange}
-      >
-        <Stack gap="sm" className="pt-2">
-          {browserState.browserCommands?.map((command) => (
-            <div
-              key={command.pageRef}
-              className="text-xs text-muted-foreground"
-            >
-              <div>
-                {command.source} · {command.kind} · {command.host} ·{" "}
-                {command.status}
-                {command.deviceLabel ? " · " + command.deviceLabel : ""}
-                {command.elapsedMs !== undefined &&
-                  (command.pickupMs === undefined
-                    ? " · " + formatDuration(command.elapsedMs) + " total"
-                    : " · " +
-                      formatDuration(command.pickupMs) +
-                      " to claim · " +
-                      formatDuration(command.elapsedMs - command.pickupMs) +
-                      " to report")}
-              </div>
-              {command.captureMs ? (
-                <CaptureTimings
-                  captureMs={command.captureMs}
-                  className="mt-0.5"
-                />
-              ) : null}
-              <Disclosure trace summary="Capture exchange">
-                <RunCaptureExchange
-                  runId={runPublicId}
-                  pageRef={command.pageRef}
-                  status={command.status}
-                  showTimings={!command.captureMs}
-                />
-              </Disclosure>
-            </div>
-          ))}
-          {browserState.visitedPages.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5 text-xs">
-              {browserState.visitedPages.map((page) => (
-                <a
-                  key={page.pageRef}
-                  href={page.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded border border-border bg-muted/30 px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  {page.pageRef}: {page.title || page.url}
-                </a>
-              ))}
-            </div>
-          ) : null}
-
-          {stagedEntries.length > 0 ? (
-            <Row gap="xs" wrap align="center">
-              {stagedEntries.map(([key, meta]) => (
-                <div
-                  key={key}
-                  className="flex items-center gap-1.5 rounded border border-border bg-muted/20 p-1 text-xs"
-                >
-                  <RunMediaThumb
-                    src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(key)}`}
-                    alt={meta.alt || "Staged photo"}
-                    className="size-10 rounded object-contain"
-                  />
-                  <EntityRefLink entity="image" id={key} />
-                </div>
-              ))}
-            </Row>
-          ) : null}
-
-          {findings.length > 0 ? (
-            <div className="divide-y divide-border rounded-md border border-border">
-              {findings.map((finding) => (
-                <div
-                  key={finding.id}
-                  id={`${prefix}repair-finding-${finding.id}`}
-                  tabIndex={-1}
-                  className="px-2.5 py-2 text-xs wrap-anywhere"
-                >
-                  <Row gap="xs" align="center" wrap>
-                    <Badge
-                      variant={
-                        finding.severity === "gap" ||
-                        finding.severity === "warning"
-                          ? "warning"
-                          : "info"
-                      }
-                    >
-                      {finding.severity}
-                    </Badge>
-                    <span className="font-medium text-foreground">
-                      <ShortcodeProse>{finding.title}</ShortcodeProse>
-                    </span>
-                  </Row>
-                  <div className="mt-0.5 wrap-anywhere text-muted-foreground">
-                    <ShortcodeProse>{finding.detail}</ShortcodeProse>
-                  </div>
-                  {finding.sourceUrl ? (
-                    <a
-                      href={finding.sourceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-link hover:underline"
-                    >
-                      {finding.sourceUrl}
-                    </a>
-                  ) : null}
-                  {finding.evidenceQuote ? (
-                    <div className="mt-1 border-l-2 border-border pl-2 text-2xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
-                      {finding.evidenceQuote}
-                    </div>
-                  ) : null}
-                  {browserState.visitedPages
-                    .filter((page) => page.url === finding.sourceUrl)
-                    .map((page) => (
-                      <a
-                        key={page.pageRef}
-                        href={page.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mr-2 text-2xs text-muted-foreground underline hover:text-foreground"
-                      >
-                        {page.inspectedDetail ? "Source" : "Visit"}{" "}
-                        {page.pageRef} · {page.title || page.url}
-                      </a>
-                    ))}
-                  {finding.missingOrder ? (
-                    <Row gap="xs" align="center" wrap className="mt-1.5">
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        Order #{finding.missingOrder.orderId}
-                        {finding.missingOrder.orderDate
-                          ? ` · ${finding.missingOrder.orderDate}`
-                          : ""}
-                        {finding.missingOrder.total
-                          ? ` · ${finding.missingOrder.total}`
-                          : ""}
-                      </span>
-                      {finding.sourceUrl && canImportBoundOrder ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={importingFindingId === finding.id}
-                          onClick={() =>
-                            onImportMissingOrder(
-                              finding.id,
-                              finding.sourceUrl!,
-                              finding.missingOrder!.orderId,
-                            )
-                          }
-                        >
-                          {importingFindingId === finding.id ? (
-                            <Spinner className="mr-1" aria-hidden="true" />
-                          ) : null}
-                          {importingFindingId === finding.id
-                            ? "Importing…"
-                            : "Import order in Chrome"}
-                        </Button>
-                      ) : null}
-                    </Row>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </Stack>
-      </Disclosure>
-    </Panel>
-  );
-}
-
-/** Each change the Run saved itself and each thing it asked, however the Run
- * ended and whatever became of them. */
-function SavedAndAsked({ state }: { state: BrowserLiveState }) {
-  const { repairWrites = [], repairAsked = [] } = state;
-  if (repairWrites.length + repairAsked.length === 0) return null;
-  return (
-    <ul
-      aria-label="Saved and asked"
-      className="space-y-1 border-b border-border px-3 py-2 text-sm"
-    >
-      {repairWrites.map((write) => (
-        <li key={`${write.receiptRef}:${write.kind}`}>
-          <Row gap="xs" align="center" wrap>
-            {"pageOnly" in write ? (
-              "Added a store page to"
-            ) : write.kind === "link_products" ? (
-              <>
-                Linked
-                <EntityRefLink entity="expense" id={write.expenseShortcode} />
-                to
-              </>
-            ) : write.kind === "save_product_cover" ? (
-              "Added a cover photo to"
-            ) : write.kind === "save_order_page" ? (
-              "Saved the order page of"
-            ) : (
-              `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`
-            )}
-            {"productShortcode" in write ? (
-              <EntityRefLink entity="product" id={write.productShortcode} />
-            ) : (
-              <EntityRefLink entity="purchase" id={write.purchaseShortcode} />
-            )}
-            {write.undone ? <Badge variant="secondary">Undone</Badge> : null}
-          </Row>
-        </li>
-      ))}
-      {repairAsked.map(({ slot, purchaseShortcode, title }) => (
-        <li key={`${purchaseShortcode}:${slot}`}>
-          <Row gap="xs" align="center" wrap>
-            Asked about “{title}” on
-            <EntityRefLink entity="purchase" id={purchaseShortcode} />
-          </Row>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function RunHeaderSummary({
-  badge,
-  browserState,
-  wallMs,
-  stage,
-  chromeConnected,
-  reversibleCount,
-  undoingKey,
-  summaryText,
-  stagedCount,
-  findingsCount,
-  readbackVerified,
-  onUndoAll,
-}: {
-  badge: ReturnType<typeof derivedRunBadge>;
-  browserState: BrowserLiveState;
-  wallMs: number;
-  stage: BrowserLiveState["stage"];
-  chromeConnected: boolean;
-  reversibleCount: number;
-  undoingKey: string | null;
-  summaryText: string;
-  stagedCount: number;
-  findingsCount: number;
-  readbackVerified: boolean;
-  onUndoAll: () => void;
-}) {
-  const savedOrders = browserState.savedOrders;
-  const storeDetails =
-    savedOrders?.storeDetails && savedOrders.storeDetails.total > 0
-      ? savedOrders.storeDetails
-      : null;
-  const headerStats = [
-    savedOrders
-      ? `${savedOrders.loaded}/${savedOrders.total} saved orders loaded`
-      : null,
-    storeDetails
-      ? `${storeDetails.opened}/${storeDetails.total} store order ${storeDetails.total === 1 ? "detail" : "details"} opened`
-      : null,
-    `${browserState.observationsUsed}/${browserState.maxObservations} pages`,
-    stagedCount > 0
-      ? `${stagedCount} photo${stagedCount === 1 ? "" : "s"}`
-      : null,
-    findingsCount > 0
-      ? `${findingsCount} finding${findingsCount === 1 ? "" : "s"}`
-      : null,
-    readbackVerified ? "Totals verified" : null,
-  ].filter((stat): stat is string => stat !== null);
-
-  return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <Row gap="xs" align="center" wrap>
-          {badge.working ? <Spinner aria-hidden="true" /> : null}
-          <Badge variant={badge.variant}>{badge.label}</Badge>
-          {browserState.purchaseShortcode ? (
-            <EntityRefLink
-              entity="purchase"
-              id={browserState.purchaseShortcode}
-            />
-          ) : null}
-          {browserState.vendorAccountShortcode ? (
-            <EntityRefLink
-              entity="vendorAccount"
-              id={browserState.vendorAccountShortcode}
-            />
-          ) : null}
-          {browserState.productShortcode ? (
-            <EntityRefLink
-              entity="product"
-              id={browserState.productShortcode}
-            />
-          ) : null}
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatDuration(wallMs)}
-          </span>
-        </Row>
-        <Row gap="xs" align="center">
-          {reversibleCount > 0 ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={undoingKey !== null}
-              onClick={onUndoAll}
-            >
-              {undoingKey === "__all__" ? (
-                <Spinner className="mr-1" aria-hidden="true" />
-              ) : null}
-              Undo all ({reversibleCount})
-            </Button>
-          ) : null}
-          {stage === "waiting_for_chrome" && chromeConnected ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void wakeChromeAgentCommands()}
-            >
-              Nudge Chrome
-            </Button>
-          ) : null}
-        </Row>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
-        <div className="min-w-0 wrap-anywhere text-foreground">
-          <ShortcodeProse>{summaryText}</ShortcodeProse>
-        </div>
-        <span className="max-w-full tabular-nums">
-          {headerStats.join(" · ")}
-        </span>
-      </div>
-    </>
-  );
-}
-
-type InterventionDraft = { url: string; note: string };
-function InterventionBanner({
-  draft,
-  onDraftChange,
-  intervention,
-  runId,
-  chromeConnected,
-  submitting,
-  setSubmitting,
-  onOpenInChrome,
-  onRefresh,
-}: {
-  draft: InterventionDraft;
-  onDraftChange: (draft: InterventionDraft | null) => void;
-  intervention: NonNullable<BrowserLiveState["pendingIntervention"]>;
-  runId: RunDetail["publicId"];
-  chromeConnected: boolean;
-  submitting: boolean;
-  setSubmitting: (busy: boolean) => void;
-  onOpenInChrome: (url: string) => void;
-  onRefresh?: () => void;
-}) {
-  const { url: interventionUrl, note: interventionNote } = draft;
-  const handleIntervention = async (action: "continue" | "cancel") => {
-    setSubmitting(true);
-    try {
-      const response = await fetch(
-        `/api/import/runs/${encodeURIComponent(runId)}/browser-decision`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            kind: "intervention",
-            taskId: intervention.taskId,
-            payload: {
-              interventionId: intervention.interventionId,
-              action,
-              ...(action === "continue" &&
-              intervention.kind === "missing_url" &&
-              interventionUrl.trim()
-                ? { url: interventionUrl.trim() }
-                : {}),
-              ...(interventionNote.trim()
-                ? { note: interventionNote.trim() }
-                : {}),
-            },
-          }),
-        },
-      );
-      if (!response.ok) {
-        const err = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        toast.error(err?.error ?? "Could not submit response.");
-        return;
-      }
-      onDraftChange(null);
-      toast.success(
-        action === "continue"
-          ? "Resuming investigation…"
-          : "Cancelled wait — continuing.",
-      );
-      onRefresh?.();
-    } catch (error) {
-      showErrorToast(
-        error,
-        "Could not confirm delivery. Check the Run before trying again.",
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div className="border-b border-warning/30 bg-warning-surface px-3 py-2.5">
-      <Stack gap="xs">
-        <Row justify="between" align="center" wrap gap="xs">
-          <strong className="text-xs">Action needed in Chrome</strong>
-          <Badge variant="warning">
-            {intervention.kind.replaceAll("_", " ")}
-          </Badge>
-        </Row>
-        <p className="text-xs text-foreground">{intervention.prompt}</p>
-        <Row gap="xs" wrap>
-          {intervention.kind === "missing_url" ? (
-            <Input
-              type="url"
-              placeholder="https://store.example.com/orders/..."
-              value={interventionUrl}
-              onChange={(e) => onDraftChange({ ...draft, url: e.target.value })}
-              className="h-8 max-w-sm text-xs"
-            />
-          ) : null}
-          <Input
-            type="text"
-            placeholder="Optional note…"
-            value={interventionNote}
-            onChange={(e) => onDraftChange({ ...draft, note: e.target.value })}
-            className="h-8 max-w-xs text-xs"
-          />
-        </Row>
-        <Row gap="xs" wrap>
-          {intervention.openUrl && chromeConnected ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onOpenInChrome(intervention.openUrl!)}
-            >
-              Open in Chrome
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            disabled={submitting}
-            onClick={() => void handleIntervention("continue")}
-          >
-            {submitting ? <Spinner className="mr-1" /> : null}
-            Continue
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={submitting}
-            onClick={() => void handleIntervention("cancel")}
-          >
-            Skip wait
-          </Button>
-        </Row>
-      </Stack>
-    </div>
-  );
-}
-
-// The bridge also returns success for opening a tab and for holding a receipt.
 const orderCaptureReply = z.union([
   z.object({
     ok: z.literal(true),
@@ -969,6 +353,8 @@ async function importBoundOrderViaChrome(
   return true;
 }
 
+export type InterventionDraft = { url: string; note: string };
+
 function deriveBrowserRepairModel(
   run: RunDetail,
   browserState: BrowserLiveState,
@@ -988,87 +374,53 @@ function deriveBrowserRepairModel(
         !o.undo.undoneAt,
     )
     .map((o) => o.actionId);
-  const wallMs = Math.max(
-    0,
-    (run.endedAt ? Date.parse(run.endedAt) : Date.now()) -
-      Date.parse(run.startedAt),
-  );
   const stagedEntries = Object.entries(browserState.stagedImages ?? {});
-  const findings = proposal?.proposal.findings ?? [];
+  const rawFindings = proposal?.proposal.findings ?? [];
+  // Gaps and warnings first, notes after.
+  const findings = [...rawFindings].sort((a, b) => {
+    const rank = (severity: string) =>
+      severity === "gap" ? 0 : severity === "warning" ? 1 : 2;
+    return rank(a.severity) - rank(b.severity);
+  });
   const actions = proposal?.proposal.actions ?? [];
   const isAutoApplied =
     proposal?.applyResult?.decisionSource === "auto" ||
     proposal?.applyResult?.decisionSource === "mixed";
-  const hasEvidence =
-    Boolean(browserState.browserCommands?.length) ||
-    browserState.visitedPages.length > 0 ||
-    stagedEntries.length > 0 ||
-    findings.length > 0;
-  const defaultOpenEvidence =
-    findings.some((f) => Boolean(f.missingOrder)) ||
-    (proposal?.status === "findings_only" && findings.length > 0);
   return {
     badge: derivedRunBadge(run, browserState),
-    wallMs,
     outcomeByActionId,
     reversibleActionIds,
     stagedEntries,
     findings,
     actions,
     isAutoApplied,
-    hasEvidence,
-    defaultOpenEvidence,
     summaryText: proposal?.proposal.summary ?? browserState.stageLabel ?? "",
     readbackVerified: Boolean(proposal?.applyResult?.readbackVerified),
   };
 }
 
-export function BrowserRepairRunView({
-  run,
-  browserState,
-  onRefresh,
-  highlightedEntityIds,
-  onHoverEntityIds,
-}: {
-  run: RunDetail;
-  browserState: BrowserLiveState | undefined;
-  onRefresh?: () => void;
-  highlightedEntityIds?: ReadonlySet<string>;
-  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
-}) {
-  const prefix = useRunAnchorPrefix();
-  const queryClient = useQueryClient();
-  const { status: chromeStatus } = useChromeBridgeStatus();
-  const [submitting, setSubmitting] = useState(false);
-  const [evidenceOpen, setEvidenceOpen] = useState<boolean>();
-  const [undoingKey, setUndoingKey] = useState<string | null>(null);
-  const [importingFindingId, setImportingFindingId] = useState<string | null>(
-    null,
-  );
-  const [localOutcomesOverride, setLocalOutcomesOverride] = useState<
-    Map<string, BrowserRepairActionOutcome["status"]>
-  >(() => new Map());
+/** One-line summary for the folded Evidence section heading. */
+export function summarizeRepairEvidence(
+  browserState: BrowserLiveState | undefined,
+): string | null {
+  if (!browserState) return null;
+  const pages = browserState.visitedPages.length;
+  const photos = Object.keys(browserState.stagedImages ?? {}).length;
+  const parts = [
+    pages > 0 ? countLabel(pages, "store page") : null,
+    photos > 0 ? countLabel(photos, "photo") : null,
+  ].filter((part): part is string => part !== null);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
-  const proposal = browserState?.latestProposal ?? null;
-  const intervention = browserState?.pendingIntervention ?? null;
-  // A transient status read can omit a pending question. Keep one draft
-  // in the Run view and only restore it for the same task and question.
-  const [reply, setReply] = useState<{
-    key: string;
-    draft: InterventionDraft;
-  } | null>(null);
-  const replyKey = JSON.stringify([
-    run.publicId,
-    intervention?.taskId,
-    intervention?.interventionId,
-  ]);
+function resolveChromeWakeTarget(
+  run: RunDetail | undefined,
+  effectiveRunId: string,
+  browserState: BrowserLiveState | undefined,
+  chromeConnected: boolean,
+): string | undefined {
+  if (run?.status !== "running" || !chromeConnected) return undefined;
   const stage = browserState?.stage;
-
-  useEffect(() => {
-    setLocalOutcomesOverride(new Map());
-  }, [proposal?.proposalId]);
-
-  // Consecutive reads can arrive between two updates of the same stage.
   const pendingPage = browserState?.browserCommands?.find(
     (command) => command.status === "pending",
   )?.pageRef;
@@ -1079,10 +431,135 @@ export function BrowserRepairRunView({
       )) ||
     (pendingPage &&
       (stage === "analyzing" || stage === "inspecting_cubby" || !stage));
-  const wakeTarget =
-    waitingForCommand && run.status === "running" && chromeStatus?.connected
-      ? (pendingPage ?? run.publicId)
-      : undefined;
+  return waitingForCommand ? (pendingPage ?? effectiveRunId) : undefined;
+}
+
+interface SendState {
+  key: string;
+  /** The agent reads already requested when the send settled. */
+  requests: number;
+  kind: "sent" | "unconfirmed";
+}
+
+function resolveInterventionViewState({
+  effectiveRunId,
+  runIsActive,
+  observationFresh,
+  rawIntervention,
+  sendState,
+}: {
+  effectiveRunId: string;
+  runIsActive: boolean;
+  observationFresh: boolean;
+  rawIntervention: BrowserLiveState["pendingIntervention"] | null;
+  sendState: SendState | null;
+}) {
+  const liveIntervention =
+    runIsActive && observationFresh ? rawIntervention : null;
+  const rawReplyKey = liveIntervention
+    ? JSON.stringify([
+        effectiveRunId,
+        liveIntervention.taskId,
+        liveIntervention.interventionId,
+      ])
+    : null;
+  const sendLocked = Boolean(
+    rawReplyKey !== null && sendState !== null && sendState.key === rawReplyKey,
+  );
+  const unconfirmedDelivery = Boolean(
+    sendState !== null &&
+    sendState.kind === "unconfirmed" &&
+    runIsActive &&
+    (rawReplyKey === null || sendState.key === rawReplyKey),
+  );
+  return {
+    intervention: sendLocked ? null : liveIntervention,
+    replyKey: sendLocked ? null : rawReplyKey,
+    unconfirmedDelivery,
+  };
+}
+
+/**
+ * Shared interactive controller for a purchase repair run: owns Chrome wake,
+ * undo (with partial-undo `undoneActionIds`), bound-order import, and the
+ * intervention reply draft keyed by `[runId, taskId, interventionId]`.
+ */
+export function useBrowserRepairController({
+  run,
+  runId,
+  browserState,
+  authoritativeIntervention,
+  observationFresh = true,
+  observedAsOf = 0,
+  onRefresh,
+}: {
+  run: RunDetail | undefined;
+  runId?: string;
+  browserState: BrowserLiveState | undefined;
+  /** Authoritative question from a fresh observation (undefined falls back to `browserState`). */
+  authoritativeIntervention?: BrowserLiveState["pendingIntervention"] | null;
+  /** False after a stream or refresh failure: withdraws approval controls while keeping the draft. */
+  observationFresh?: boolean;
+  /** When the observation was requested; clears a sent or unconfirmed lock once it is later than the send. */
+  observedAsOf?: number;
+  onRefresh?: () => void;
+}) {
+  const effectiveRunId = run?.publicId ?? runId ?? "";
+  const queryClient = useQueryClient();
+  const { status: chromeStatus } = useChromeBridgeStatus();
+  const [submitting, setSubmitting] = useState(false);
+  const [undoingKey, setUndoingKey] = useState<string | null>(null);
+  const [importingFindingId, setImportingFindingId] = useState<string | null>(
+    null,
+  );
+  const [localOutcomesOverride, setLocalOutcomesOverride] = useState<
+    Map<string, BrowserRepairActionOutcome["status"]>
+  >(() => new Map());
+  const [sendState, setSendState] = useState<SendState | null>(null);
+
+  // Only a response requested after the send settled knows about the answer;
+  // one already on its way may still show the question.
+  if (
+    observationFresh &&
+    sendState !== null &&
+    observedAsOf > sendState.requests
+  ) {
+    setSendState(null);
+  }
+
+  const proposal = browserState?.latestProposal ?? null;
+  const runIsActive = Boolean(run && ACTIVE_STATUSES.has(run.status));
+  const rawIntervention =
+    authoritativeIntervention !== undefined
+      ? authoritativeIntervention
+      : (browserState?.pendingIntervention ?? null);
+
+  // Key drafts by run + task + intervention so transient missing snapshots,
+  // observation errors, or unconfirmed sends keep the reply, text typed during
+  // a send survives, and a replaced question never inherits the previous reply.
+  const [reply, setReply] = useState<{
+    key: string;
+    draft: InterventionDraft;
+  } | null>(null);
+  const { intervention, replyKey, unconfirmedDelivery } =
+    resolveInterventionViewState({
+      effectiveRunId,
+      runIsActive,
+      observationFresh,
+      rawIntervention,
+      sendState,
+    });
+
+  useEffect(() => {
+    setLocalOutcomesOverride(new Map());
+  }, [proposal?.proposalId]);
+
+  const wakeTarget = resolveChromeWakeTarget(
+    run,
+    effectiveRunId,
+    browserState,
+    Boolean(chromeStatus?.connected),
+  );
   useEffect(() => {
     if (wakeTarget) void wakeChromeAgentCommands();
   }, [wakeTarget]);
@@ -1126,12 +603,12 @@ export function BrowserRepairRunView({
   };
 
   const handleUndo = async (actionIds?: string[]) => {
-    if (!proposal) return;
+    if (!proposal || !effectiveRunId) return;
     const key = actionIds?.length ? actionIds.join(",") : "__all__";
     setUndoingKey(key);
     try {
       const response = await fetch(
-        `/api/import/runs/${encodeURIComponent(run.publicId)}/browser-decision`,
+        `/api/import/runs/${encodeURIComponent(effectiveRunId)}/browser-decision`,
         {
           method: "POST",
           credentials: "same-origin",
@@ -1184,151 +661,969 @@ export function BrowserRepairRunView({
     }
   };
 
-  if (!browserState) {
-    return (
-      <div className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-        <Spinner aria-hidden="true" />
-        <span>Starting investigation…</span>
-      </div>
-    );
-  }
+  const draft: InterventionDraft =
+    replyKey !== null && reply?.key === replyKey
+      ? reply.draft
+      : { url: "", note: "" };
 
-  const model = deriveBrowserRepairModel(
-    run,
-    browserState,
+  const setDraft = (next: InterventionDraft) => {
+    if (replyKey === null) return;
+    setReply({ key: replyKey, draft: next });
+  };
+
+  const clearSubmittedDraft = (key: string, submitted: InterventionDraft) => {
+    setReply((current) =>
+      current &&
+      current.key === key &&
+      current.draft.url === submitted.url &&
+      current.draft.note === submitted.note
+        ? null
+        : current,
+    );
+  };
+
+  const recordSendResult = (key: string, kind: "sent" | "unconfirmed") => {
+    setSendState({ key, requests: latestObservationRequest(), kind });
+  };
+
+  const model =
+    run && browserState
+      ? deriveBrowserRepairModel(run, browserState, localOutcomesOverride)
+      : null;
+
+  return {
+    model,
+    proposal,
+    intervention,
+    replyKey,
+    unconfirmedDelivery,
+    recordSendResult,
+    draft,
+    setDraft,
+    clearSubmittedDraft,
+    submitting,
+    setSubmitting,
+    undoingKey,
+    importingFindingId,
     localOutcomesOverride,
-  );
+    chromeConnected: Boolean(chromeStatus?.connected),
+    canImportBoundOrder,
+    handleOpenInChrome,
+    handleImportMissingOrder,
+    handleUndo,
+  };
+}
+
+export type BrowserRepairController = ReturnType<
+  typeof useBrowserRepairController
+>;
+
+/** Needs-you Chrome prompt, built on `Alert` with draft survival across polls and sends. */
+export function RepairInterventionAlert({
+  runId,
+  intervention,
+  replyKey,
+  draft,
+  onDraftChange,
+  onSubmitted,
+  onSendResult,
+  chromeConnected,
+  submitting,
+  setSubmitting,
+  onOpenInChrome,
+  onRefresh,
+}: {
+  runId: RunDetail["publicId"];
+  intervention: NonNullable<BrowserLiveState["pendingIntervention"]>;
+  replyKey: string;
+  draft: InterventionDraft;
+  onDraftChange: (draft: InterventionDraft) => void;
+  onSubmitted: (key: string, submitted: InterventionDraft) => void;
+  onSendResult?: (key: string, kind: "sent" | "unconfirmed") => void;
+  chromeConnected: boolean;
+  submitting: boolean;
+  setSubmitting: (busy: boolean) => void;
+  onOpenInChrome: (url: string) => void;
+  onRefresh?: () => void;
+}) {
+  const handleIntervention = async (action: "continue" | "cancel") => {
+    const submitted = { ...draft };
+    setSubmitting(true);
+    try {
+      const response = await fetch(
+        `/api/import/runs/${encodeURIComponent(runId)}/browser-decision`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            kind: "intervention",
+            taskId: intervention.taskId,
+            payload: {
+              interventionId: intervention.interventionId,
+              action,
+              ...(action === "continue" &&
+              intervention.kind === "missing_url" &&
+              submitted.url.trim()
+                ? { url: submitted.url.trim() }
+                : {}),
+              ...(submitted.note.trim() ? { note: submitted.note.trim() } : {}),
+            },
+          }),
+        },
+      );
+      if (!response.ok) {
+        const err = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        if (response.status >= 500) {
+          onSendResult?.(replyKey, "unconfirmed");
+        }
+        toast.error(err?.error ?? "Could not submit response.");
+        return;
+      }
+      onSubmitted(replyKey, submitted);
+      onSendResult?.(replyKey, "sent");
+      toast.success(
+        action === "continue"
+          ? "Resuming investigation…"
+          : "Cancelled wait — continuing.",
+      );
+      onRefresh?.();
+    } catch (error) {
+      onSendResult?.(replyKey, "unconfirmed");
+      showErrorToast(
+        error,
+        "Could not confirm delivery. Check the Run before trying again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
-    <Stack gap="sm">
-      {/* Compact single-surface header + summary + changes */}
-      <div className="min-w-0 border-y border-border bg-card wrap-anywhere">
-        <RunHeaderSummary
-          badge={model.badge}
-          browserState={browserState}
-          wallMs={model.wallMs}
-          stage={stage}
-          chromeConnected={Boolean(chromeStatus?.connected)}
-          reversibleCount={model.reversibleActionIds.length}
-          undoingKey={undoingKey}
-          summaryText={model.summaryText}
-          stagedCount={model.stagedEntries.length}
-          findingsCount={model.findings.length}
-          readbackVerified={model.readbackVerified}
-          onUndoAll={() => void handleUndo()}
-        />
-
-        <SavedAndAsked state={browserState} />
-
-        {intervention ? (
-          <InterventionBanner
-            key={replyKey}
-            draft={
-              reply?.key === replyKey ? reply.draft : { url: "", note: "" }
+    <Alert variant="warning" data-testid="repair-intervention">
+      <WarningIcon aria-hidden="true" />
+      <AlertTitle className="flex flex-wrap items-center gap-2 text-xs">
+        <span>Action needed in Chrome</span>
+        <Badge variant="warning" size="xs">
+          {interventionLabel(intervention.kind)}
+        </Badge>
+      </AlertTitle>
+      <AlertDescription className="mt-1.5 space-y-2.5 text-xs">
+        <p className="text-foreground">{intervention.prompt}</p>
+        <Row gap="xs" wrap>
+          {intervention.kind === "missing_url" ? (
+            <Input
+              type="url"
+              aria-label="Order page URL"
+              placeholder="https://store.example.com/orders/..."
+              value={draft.url}
+              onChange={(event) =>
+                onDraftChange({ ...draft, url: event.target.value })
+              }
+              className="h-8 max-w-sm text-xs"
+            />
+          ) : null}
+          <Input
+            type="text"
+            aria-label="Note for agent"
+            placeholder="Optional note…"
+            value={draft.note}
+            onChange={(event) =>
+              onDraftChange({ ...draft, note: event.target.value })
             }
-            onDraftChange={(draft) => {
-              if (draft) setReply({ key: replyKey, draft });
-              // Only clear the submitted revision. The next question can
-              // arrive before the previous response reaches the browser.
-              else setReply((current) => (current === reply ? null : current));
-            }}
-            intervention={intervention}
-            runId={run.publicId}
-            chromeConnected={Boolean(chromeStatus?.connected)}
-            submitting={submitting}
-            setSubmitting={setSubmitting}
-            onOpenInChrome={(url) => void handleOpenInChrome(url)}
-            onRefresh={onRefresh}
+            className="h-8 max-w-xs text-xs"
           />
-        ) : null}
+        </Row>
+        <Row gap="xs" wrap>
+          {intervention.openUrl && chromeConnected ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onOpenInChrome(intervention.openUrl!)}
+            >
+              Open in Chrome
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            disabled={submitting}
+            onClick={() => void handleIntervention("continue")}
+          >
+            {submitting ? <Spinner className="mr-1" /> : null}
+            Continue
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={submitting}
+            onClick={() => void handleIntervention("cancel")}
+          >
+            Skip wait
+          </Button>
+        </Row>
+      </AlertDescription>
+    </Alert>
+  );
+}
 
-        {proposal?.status === "findings_only" && model.actions.length > 0 ? (
-          <p className="px-3 py-2 text-sm text-muted-foreground">
-            {browserState.repairWrites?.length
-              ? "The changes above were made on their own."
-              : "This investigation made no changes."}{" "}
-            The suggestions below need a fresh check before they can be applied.
-          </p>
-        ) : null}
-        <RepairOrderReview
-          state={browserState}
-          showFinding={(id) => {
-            setEvidenceOpen(true);
-            requestAnimationFrame(() => {
-              const target = document.getElementById(
-                `${prefix}repair-finding-${id}`,
-              );
-              target?.focus({ preventScroll: true });
-              target?.scrollIntoView({ block: "center" });
-            });
-          }}
-          actionStatus={(action) => {
-            const status =
-              localOutcomesOverride.get(action.id) ??
-              model.outcomeByActionId.get(action.id)?.status;
-            return [
-              ACTION_KIND_LABELS[action.kind],
-              status ?? "Suggested",
-            ].join(" · ");
-          }}
-        />
-        {model.actions.length > 0 ? (
-          <div className="divide-y divide-border">
-            {model.actions.map((action) => {
-              const outcome = model.outcomeByActionId.get(action.id);
-              const effectiveStatus =
-                localOutcomesOverride.get(action.id) ?? outcome?.status ?? null;
-              const canUndo =
-                effectiveStatus === "applied" &&
-                Boolean(outcome?.undo?.reversible && !outcome.undo.undoneAt);
+/** One unified findings list, gaps and warnings first, built on `RecordList` + `RecordRow`. */
+function RepairFindingsList({
+  findings,
+  visitedPages,
+  canImportBoundOrder,
+  importingFindingId,
+  onImportMissingOrder,
+}: {
+  findings: NonNullable<
+    BrowserLiveState["latestProposal"]
+  >["proposal"]["findings"];
+  visitedPages: BrowserLiveState["visitedPages"];
+  canImportBoundOrder: boolean;
+  importingFindingId: string | null;
+  onImportMissingOrder: (
+    findingId: string,
+    url: string,
+    orderId: string,
+  ) => void;
+}) {
+  const prefix = useRunAnchorPrefix();
+  if (findings.length === 0) return null;
+  return (
+    <section aria-label="Findings" className="grid min-w-0 gap-2">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-sm font-semibold text-foreground-strong">
+          Findings
+        </h3>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {findings.length}
+        </span>
+      </div>
+      <RecordList aria-label="Repair findings">
+        {findings.map((finding) => {
+          const severity = FINDING_SEVERITY_LABEL[finding.severity] ?? {
+            label: "Note",
+            variant: "info" as const,
+          };
+          const matchedPage = finding.sourceUrl
+            ? (visitedPages.find(
+                (page) =>
+                  page.url === finding.sourceUrl && page.inspectedDetail,
+              ) ?? visitedPages.find((page) => page.url === finding.sourceUrl))
+            : undefined;
+          const linkUrl = finding.sourceUrl ?? matchedPage?.url ?? null;
+          const linkText = linkUrl
+            ? formatLinkLabel(linkUrl, matchedPage?.title)
+            : null;
 
-              const rowIds = actionEntityIds(action, outcome);
-              const rowHighlighted =
-                Boolean(highlightedEntityIds?.size) &&
-                [...rowIds].some((id) => highlightedEntityIds?.has(id));
+          const hasDetail = Boolean(
+            finding.detail ||
+            finding.evidenceQuote ||
+            (linkUrl && linkText) ||
+            finding.missingOrder,
+          );
+          const dotState =
+            finding.severity === "gap"
+              ? "failed"
+              : finding.severity === "warning"
+                ? "warning"
+                : "done";
 
-              return (
-                <ChangeRowItem
-                  key={action.id}
-                  runPublicId={run.publicId}
-                  action={action}
-                  outcome={outcome}
-                  effectiveStatus={effectiveStatus}
-                  canUndo={canUndo}
-                  undoingKey={undoingKey}
-                  stagedImages={browserState.stagedImages}
-                  highlighted={rowHighlighted}
-                  onHoverEntityIds={onHoverEntityIds}
-                  onUndo={(ids) => void handleUndo(ids)}
+          return (
+            <RecordRow
+              key={finding.id}
+              leading={
+                <RecordDot
+                  state={dotState}
+                  label={severity.label}
+                  spoken={false}
                 />
-              );
-            })}
-          </div>
-        ) : null}
+              }
+              primary={
+                <Row
+                  id={`${prefix}repair-finding-${finding.id}`}
+                  tabIndex={-1}
+                  gap="xs"
+                  align="center"
+                  wrap
+                  className="outline-none"
+                >
+                  <Badge variant={severity.variant} size="xs">
+                    {severity.label}
+                  </Badge>
+                  <span className="text-sm font-medium text-foreground">
+                    <ShortcodeProse>{finding.title}</ShortcodeProse>
+                  </span>
+                </Row>
+              }
+              detail={
+                hasDetail ? (
+                  <div className="space-y-1.5 text-xs text-muted-foreground">
+                    {finding.detail ? (
+                      <MarkdownText className="text-xs text-muted-foreground">
+                        {finding.detail}
+                      </MarkdownText>
+                    ) : null}
+                    {finding.evidenceQuote ? (
+                      <blockquote className="border-l-2 border-border pl-2 text-2xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
+                        {finding.evidenceQuote}
+                      </blockquote>
+                    ) : null}
+                    {linkUrl && linkText ? (
+                      <div>
+                        <a
+                          href={linkUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-link hover:underline"
+                        >
+                          <WebIcon className="size-3" aria-hidden="true" />
+                          <span>{linkText}</span>
+                        </a>
+                      </div>
+                    ) : null}
+                    {finding.missingOrder ? (
+                      <Row gap="xs" align="center" wrap className="pt-0.5">
+                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                          Order #{finding.missingOrder.orderId}
+                          {finding.missingOrder.orderDate
+                            ? ` · ${finding.missingOrder.orderDate}`
+                            : ""}
+                          {finding.missingOrder.total
+                            ? ` · ${finding.missingOrder.total}`
+                            : ""}
+                        </span>
+                        {finding.sourceUrl && canImportBoundOrder ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={importingFindingId === finding.id}
+                            onClick={() =>
+                              onImportMissingOrder(
+                                finding.id,
+                                finding.sourceUrl!,
+                                finding.missingOrder!.orderId,
+                              )
+                            }
+                          >
+                            {importingFindingId === finding.id ? (
+                              <Spinner className="mr-1" aria-hidden="true" />
+                            ) : null}
+                            {importingFindingId === finding.id
+                              ? "Importing…"
+                              : "Import order in Chrome"}
+                          </Button>
+                        ) : null}
+                      </Row>
+                    ) : null}
+                  </div>
+                ) : null
+              }
+            />
+          );
+        })}
+      </RecordList>
+    </section>
+  );
+}
 
-        {model.isAutoApplied && model.reversibleActionIds.length > 0 ? (
-          <div className="border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
-            Auto-applied (exact match · no money edits) · reversible anytime
-          </div>
+/** Repair outcome headline, context refs, summary prose, findings and order comparison. */
+export function RepairOutcomeSection({
+  browserState,
+  controller,
+}: {
+  browserState: BrowserLiveState;
+  controller: BrowserRepairController;
+}) {
+  const { model, chromeConnected } = controller;
+  if (!model) return null;
+  const savedOrders = browserState.savedOrders;
+  const storeDetails =
+    savedOrders?.storeDetails && savedOrders.storeDetails.total > 0
+      ? savedOrders.storeDetails
+      : null;
+  const stats = [
+    savedOrders
+      ? `${savedOrders.loaded}/${savedOrders.total} saved orders loaded`
+      : null,
+    storeDetails
+      ? `${storeDetails.opened}/${storeDetails.total} store order ${storeDetails.total === 1 ? "detail" : "details"} opened`
+      : null,
+    `${browserState.observationsUsed}/${browserState.maxObservations} pages`,
+    model.readbackVerified ? "Totals verified" : null,
+  ].filter((stat): stat is string => stat !== null);
+
+  return (
+    <Stack gap="md">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Row gap="xs" align="center" wrap>
+          {model.badge.working ? <Spinner aria-hidden="true" /> : null}
+          <Badge variant={model.badge.variant}>{model.badge.label}</Badge>
+          {browserState.purchaseShortcode ? (
+            <EntityRefLink
+              entity="purchase"
+              id={browserState.purchaseShortcode}
+            />
+          ) : null}
+          {browserState.vendorAccountShortcode ? (
+            <EntityRefLink
+              entity="vendorAccount"
+              id={browserState.vendorAccountShortcode}
+            />
+          ) : null}
+          {browserState.productShortcode ? (
+            <EntityRefLink
+              entity="product"
+              id={browserState.productShortcode}
+            />
+          ) : null}
+        </Row>
+        <Row gap="xs" align="center">
+          {stats.length > 0 ? (
+            <span className="max-w-full text-xs text-muted-foreground tabular-nums">
+              {stats.join(" · ")}
+            </span>
+          ) : null}
+          {browserState.stage === "waiting_for_chrome" && chromeConnected ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void wakeChromeAgentCommands()}
+            >
+              Nudge Chrome
+            </Button>
+          ) : null}
+        </Row>
+      </div>
+
+      {model.summaryText ? (
+        <MarkdownText className="max-w-[75ch] text-sm text-foreground">
+          {model.summaryText}
+        </MarkdownText>
+      ) : null}
+
+      <RepairFindingsList
+        findings={model.findings}
+        visitedPages={browserState.visitedPages}
+        canImportBoundOrder={controller.canImportBoundOrder}
+        importingFindingId={controller.importingFindingId}
+        onImportMissingOrder={(id, url, orderId) =>
+          void controller.handleImportMissingOrder(id, url, orderId)
+        }
+      />
+
+      <RepairOrderReview
+        state={browserState}
+        actionStatus={(action) => {
+          const status =
+            controller.localOutcomesOverride.get(action.id) ??
+            model.outcomeByActionId.get(action.id)?.status;
+          return [ACTION_KIND_LABELS[action.kind], status ?? "Suggested"].join(
+            " · ",
+          );
+        }}
+      />
+    </Stack>
+  );
+}
+
+function RepairActionEntityRefs({
+  action,
+  outcome,
+}: {
+  action: BrowserRepairAction;
+  outcome: BrowserRepairActionOutcome | undefined;
+}) {
+  return (
+    <>
+      {action.purchaseShortcode ? (
+        <EntityRefLink entity="purchase" id={action.purchaseShortcode} />
+      ) : null}
+      {action.kind === "link_expense_product" ? (
+        <EntityRefLink entity="expense" id={action.expenseShortcode} />
+      ) : null}
+      {outcome?.entityShortcode && action.kind === "link_expense_product" ? (
+        <EntityRefLink entity="product" id={outcome.entityShortcode} />
+      ) : action.kind === "link_expense_product" &&
+        action.existingProductShortcode ? (
+        <EntityRefLink entity="product" id={action.existingProductShortcode} />
+      ) : null}
+      {action.kind === "attach_product_cover" ||
+      action.kind === "update_product_metadata" ? (
+        <EntityRefLink entity="product" id={action.productShortcode} />
+      ) : null}
+    </>
+  );
+}
+
+function RepairActionDetail({
+  action,
+  change,
+  effectiveStatus,
+  outcome,
+}: {
+  action: BrowserRepairAction;
+  change: string | null;
+  effectiveStatus: BrowserRepairActionOutcome["status"] | null;
+  outcome: BrowserRepairActionOutcome | undefined;
+}) {
+  const outcomeDetail =
+    (effectiveStatus === "failed" || effectiveStatus === "undone") &&
+    outcome?.status === effectiveStatus
+      ? outcome.detail
+      : null;
+  const evidence =
+    action.kind === "record_browser_evidence"
+      ? (action.productEvidence ?? [])
+      : [];
+  const showChange = Boolean(change && change !== action.rationale);
+  if (!evidence.length && !showChange && !action.rationale && !outcomeDetail) {
+    return null;
+  }
+  return (
+    <div className="space-y-1 text-xs text-muted-foreground">
+      {evidence.map((entry) => (
+        <div key={JSON.stringify(entry)} className="wrap-anywhere">
+          <EntityRefLink entity="product" id={entry.productShortcode} />
+          {entry.sku ? <span> SKU: {entry.sku}</span> : null}{" "}
+          <a
+            href={entry.url}
+            target="_blank"
+            rel="noreferrer"
+            className="text-link hover:underline"
+          >
+            {formatLinkLabel(entry.url)}
+          </a>
+        </div>
+      ))}
+      {showChange ? (
+        <p className="wrap-anywhere whitespace-pre-wrap text-foreground">
+          {change}
+        </p>
+      ) : null}
+      {action.rationale ? (
+        <MarkdownText className="text-xs text-muted-foreground">
+          {action.rationale}
+        </MarkdownText>
+      ) : null}
+      {outcomeDetail ? (
+        <p className="text-2xs wrap-anywhere text-muted-foreground">
+          {outcomeDetail}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function RepairActionRow({
+  run,
+  browserState,
+  action,
+  outcome,
+  effectiveStatus,
+  prefix,
+  undoingKey,
+  onUndo,
+  highlightedEntityIds,
+  onHoverEntityIds,
+}: {
+  run: RunDetail;
+  browserState: BrowserLiveState;
+  action: BrowserRepairAction;
+  outcome: BrowserRepairActionOutcome | undefined;
+  effectiveStatus: BrowserRepairActionOutcome["status"] | null;
+  prefix: string;
+  undoingKey: string | null;
+  onUndo: (actionIds: string[]) => void;
+  highlightedEntityIds?: ReadonlySet<string>;
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
+}) {
+  const canUndo =
+    effectiveStatus === "applied" &&
+    Boolean(outcome?.undo?.reversible && !outcome.undo.undoneAt);
+  const mediaKey = stagedMediaKeyOf(action);
+  const change = proposedChange(action);
+  const entityIds = actionEntityIds(action, outcome);
+  const rowHighlighted =
+    Boolean(highlightedEntityIds?.size) &&
+    [...entityIds].some((id) => highlightedEntityIds?.has(id));
+  const dotState =
+    effectiveStatus === "applied"
+      ? "done"
+      : effectiveStatus === "failed"
+        ? "failed"
+        : effectiveStatus === "undone"
+          ? "skipped"
+          : "not_reached";
+  const detailNode = RepairActionDetail({
+    action,
+    change,
+    effectiveStatus,
+    outcome,
+  });
+
+  return (
+    <RecordRow
+      className={rowHighlighted ? "bg-row-selected/60" : undefined}
+      clip={false}
+      data-highlighted={rowHighlighted ? "true" : undefined}
+      onMouseEnter={
+        onHoverEntityIds && entityIds.size > 0
+          ? () => onHoverEntityIds(entityIds)
+          : undefined
+      }
+      onMouseLeave={
+        onHoverEntityIds && entityIds.size > 0
+          ? () => onHoverEntityIds(new Set())
+          : undefined
+      }
+      leading={
+        <RecordDot state={dotState} label={effectiveStatus ?? "Suggested"} />
+      }
+      primary={
+        <Row
+          id={`${prefix}repair-change-${action.id}`}
+          tabIndex={-1}
+          gap="xs"
+          align="center"
+          wrap
+          className="outline-none"
+        >
+          {mediaKey && browserState.stagedImages?.[mediaKey] ? (
+            <RunMediaThumb
+              src={`/api/import/runs/${encodeURIComponent(run.publicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
+              alt={browserState.stagedImages[mediaKey]?.alt || "Staged cover"}
+              className="size-8 shrink-0 rounded border border-border bg-muted/30 object-contain"
+            />
+          ) : null}
+          <span className="font-medium text-foreground">{action.label}</span>
+          <Badge variant="secondary" size="xs">
+            {ACTION_KIND_LABELS[action.kind]}
+          </Badge>
+          {outcome?.landedCostAttribution ? (
+            <Badge variant="info" size="xs">
+              Landed-cost
+            </Badge>
+          ) : null}
+          {outcome?.decisionSource === "auto" &&
+          effectiveStatus === "applied" ? (
+            <Badge variant="positive" size="xs">
+              Auto
+            </Badge>
+          ) : null}
+          {effectiveStatus === "undone" ? (
+            <Badge variant="secondary" size="xs">
+              Undone
+            </Badge>
+          ) : null}
+          {effectiveStatus === "failed" ? (
+            <Badge variant="warning" size="xs">
+              Failed
+            </Badge>
+          ) : null}
+        </Row>
+      }
+      secondary={
+        entityIds.size > 0 ? (
+          <Row gap="xs" align="center" wrap>
+            <RepairActionEntityRefs action={action} outcome={outcome} />
+          </Row>
+        ) : undefined
+      }
+      detail={detailNode}
+      actions={
+        canUndo ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={undoingKey !== null}
+            onClick={() => onUndo([action.id])}
+          >
+            {undoingKey === action.id ? (
+              <Spinner className="mr-1" aria-hidden="true" />
+            ) : null}
+            Undo
+          </Button>
+        ) : null
+      }
+    />
+  );
+}
+
+/** What changed during a repair: direct writes, questions asked, and proposal actions with Undo. */
+export function RepairChangesSection({
+  run,
+  browserState,
+  controller,
+  highlightedEntityIds,
+  onHoverEntityIds,
+}: {
+  run: RunDetail;
+  browserState: BrowserLiveState;
+  controller: BrowserRepairController;
+  highlightedEntityIds?: ReadonlySet<string>;
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
+}) {
+  const prefix = useRunAnchorPrefix();
+  const { model, proposal, localOutcomesOverride, undoingKey, handleUndo } =
+    controller;
+  if (!model) return null;
+  const writes = browserState.repairWrites ?? [];
+  const asked = browserState.repairAsked ?? [];
+  const hasAnything =
+    writes.length > 0 || asked.length > 0 || model.actions.length > 0;
+  if (!hasAnything) return null;
+
+  return (
+    <section aria-label="What changed" className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-sm font-semibold text-foreground-strong">
+            What changed
+          </h3>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {writes.length + asked.length + model.actions.length}
+          </span>
+        </div>
+        {model.reversibleActionIds.length > 0 ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={undoingKey !== null}
+            onClick={() => void handleUndo()}
+          >
+            {undoingKey === "__all__" ? (
+              <Spinner className="mr-1" aria-hidden="true" />
+            ) : null}
+            Undo all ({model.reversibleActionIds.length})
+          </Button>
         ) : null}
       </div>
 
-      {/* Collapsed Evidence drawer: visited pages, staged photos, findings */}
-      {model.hasEvidence ? (
-        <EvidenceDrawer
-          runPublicId={run.publicId}
-          browserState={browserState}
-          stagedEntries={model.stagedEntries}
-          findings={model.findings}
-          open={evidenceOpen ?? model.defaultOpenEvidence}
-          onOpenChange={setEvidenceOpen}
-          canImportBoundOrder={canImportBoundOrder}
-          importingFindingId={importingFindingId}
-          onImportMissingOrder={(id, url, orderId) =>
-            void handleImportMissingOrder(id, url, orderId)
-          }
-        />
+      {proposal?.status === "findings_only" && model.actions.length > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {writes.length
+            ? "The changes below were saved on their own."
+            : "This investigation made no changes."}{" "}
+          Suggested edits need a fresh check before they can be applied.
+        </p>
       ) : null}
+
+      <RecordList
+        aria-label={
+          writes.length + asked.length > 0 && model.actions.length === 0
+            ? "Saved and asked"
+            : "Repair changes"
+        }
+      >
+        {writes.map((write) => (
+          <RecordRow
+            key={`write:${write.receiptRef}:${write.kind}`}
+            leading={
+              <RecordDot
+                state={write.undone ? "skipped" : "done"}
+                label={write.undone ? "Undone" : "Saved"}
+              />
+            }
+            primary={
+              <Row gap="xs" align="center" wrap>
+                <span>
+                  {"pageOnly" in write
+                    ? "Added a store page to"
+                    : write.kind === "link_products"
+                      ? "Linked"
+                      : write.kind === "save_product_cover"
+                        ? "Added a cover photo to"
+                        : write.kind === "save_order_page"
+                          ? "Saved the order page of"
+                          : `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`}
+                </span>
+                {!("pageOnly" in write) && write.kind === "link_products" ? (
+                  <>
+                    <EntityRefLink
+                      entity="expense"
+                      id={write.expenseShortcode}
+                    />
+                    <span>to</span>
+                  </>
+                ) : null}
+                {"productShortcode" in write ? (
+                  <EntityRefLink entity="product" id={write.productShortcode} />
+                ) : (
+                  <EntityRefLink
+                    entity="purchase"
+                    id={write.purchaseShortcode}
+                  />
+                )}
+                {write.undone ? (
+                  <Badge variant="secondary" size="xs">
+                    Undone
+                  </Badge>
+                ) : null}
+              </Row>
+            }
+          />
+        ))}
+
+        {asked.map(({ slot, purchaseShortcode, title }) => (
+          <RecordRow
+            key={`asked:${purchaseShortcode}:${slot}`}
+            leading={<RecordDot state="warning" label="Asked" />}
+            primary={
+              <Row gap="xs" align="center" wrap>
+                <span>Asked about “{title}” on</span>
+                <EntityRefLink entity="purchase" id={purchaseShortcode} />
+              </Row>
+            }
+          />
+        ))}
+
+        {model.actions.map((action) => {
+          const outcome = model.outcomeByActionId.get(action.id);
+          const effectiveStatus =
+            localOutcomesOverride.get(action.id) ?? outcome?.status ?? null;
+          return (
+            <RepairActionRow
+              key={action.id}
+              run={run}
+              browserState={browserState}
+              action={action}
+              outcome={outcome}
+              effectiveStatus={effectiveStatus}
+              prefix={prefix}
+              undoingKey={undoingKey}
+              onUndo={(ids) => void handleUndo(ids)}
+              highlightedEntityIds={highlightedEntityIds}
+              onHoverEntityIds={onHoverEntityIds}
+            />
+          );
+        })}
+      </RecordList>
+
+      {model.isAutoApplied && model.reversibleActionIds.length > 0 ? (
+        <p className="text-2xs text-muted-foreground">
+          Auto-applied (exact match · no money edits) · reversible anytime
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** Captured store pages and staged photos for the folded Evidence section. */
+export function RepairEvidenceBody({
+  runPublicId,
+  browserState,
+}: {
+  runPublicId: string;
+  browserState: BrowserLiveState;
+}) {
+  const stagedEntries = Object.entries(browserState.stagedImages ?? {});
+  const pages = browserState.visitedPages;
+  if (pages.length === 0 && stagedEntries.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        No store pages or photos were captured for this repair.
+      </p>
+    );
+  }
+  return (
+    <Stack gap="sm">
+      {pages.length > 0 ? (
+        <RecordList aria-label="Visited store pages">
+          {pages.map((page) => (
+            <RecordRow
+              key={page.pageRef}
+              leading={
+                <span className="font-mono text-2xs text-muted-foreground">
+                  {page.pageRef}
+                </span>
+              }
+              primary={
+                <a
+                  href={page.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-sm text-link hover:underline"
+                >
+                  <WebIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 wrap-anywhere">
+                    {formatLinkLabel(page.url, page.title)}
+                  </span>
+                </a>
+              }
+              secondary={
+                page.inspectedDetail ? "Order detail inspected" : undefined
+              }
+            />
+          ))}
+        </RecordList>
+      ) : null}
+
+      {stagedEntries.length > 0 ? (
+        <Row gap="sm" wrap align="center">
+          {stagedEntries.map(([key, meta]) => (
+            <div
+              key={key}
+              className="flex items-center gap-2 rounded-well border border-border bg-well/40 p-1.5 text-xs"
+            >
+              <RunMediaThumb
+                src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(key)}`}
+                alt={meta.alt || "Staged photo"}
+                className="size-10 rounded object-contain"
+              />
+              <EntityRefLink entity="image" id={key} />
+            </div>
+          ))}
+        </Row>
+      ) : null}
+    </Stack>
+  );
+}
+
+/** Browser command timings and capture exchanges (Telemetry tab only per audit E7). */
+export function RepairBrowserCommands({
+  runPublicId,
+  browserState,
+}: {
+  runPublicId: string;
+  browserState: BrowserLiveState | undefined;
+}) {
+  const commands = browserState?.browserCommands ?? [];
+  if (commands.length === 0) return null;
+  return (
+    <Stack gap="sm">
+      {commands.map((command) => (
+        <div key={command.pageRef} className="text-xs text-muted-foreground">
+          <div className="font-mono text-2xs tabular-nums">
+            {command.source} · {command.kind} · {command.host} ·{" "}
+            {command.status}
+            {command.deviceLabel ? ` · ${command.deviceLabel}` : ""}
+            {command.elapsedMs !== undefined &&
+              (command.pickupMs === undefined
+                ? ` · ${formatDuration(command.elapsedMs)} total`
+                : ` · ${formatDuration(command.pickupMs)} to claim · ${formatDuration(command.elapsedMs - command.pickupMs)} to report`)}
+          </div>
+          {command.captureMs ? (
+            <CaptureTimings captureMs={command.captureMs} className="mt-0.5" />
+          ) : null}
+          <Disclosure trace summary="Capture exchange">
+            <RunCaptureExchange
+              runId={runPublicId}
+              pageRef={command.pageRef}
+              status={command.status}
+              showTimings={!command.captureMs}
+            />
+          </Disclosure>
+        </div>
+      ))}
     </Stack>
   );
 }

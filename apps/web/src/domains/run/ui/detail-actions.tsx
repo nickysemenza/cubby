@@ -1,19 +1,51 @@
-import { RunAgentActions } from "~/domains/run/ui/purchase-import-run-detail";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import {
-  ReportDetailActions,
-  RunSentryAction,
-} from "~/entity/entity-detail/report-slot";
+import { RUN_ROW_COMMANDS } from "@cubby/schemas/run-commands";
 
-/** The Run header: live-progress commands, the import agent's controls and its Sentry link. */
-export const RunDetailActions: DetailSlotComponent<"run"> = ({ record }) => (
-  <>
-    <ReportDetailActions
-      slot="run.live-progress"
-      id={record.id}
-      status={record.status}
-    />
-    <RunAgentActions record={record} />
-    <RunSentryAction error={record.dispatchError} />
-  </>
-);
+import type { DetailHeaderAction } from "~/entity/entity-detail/detail-slots";
+import { RunSentryAction } from "~/entity/entity-detail/report-slot";
+import { copyTextWithToast } from "~/lib/clipboard";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { Button } from "~/ui/primitives/button";
+
+import { PhotoRunGroupingAction } from "./photo-run-detail";
+import { readAvailableCommands, RunCommands } from "./run-commands";
+import { formatRunErrorReport } from "./run-console-shared";
+import { useRun } from "./run-lineage";
+
+/**
+ * The Run header's More menu actions: every server command not already shown
+ * as a quick header verb, photo grouping when eligible, error copy, and the
+ * Sentry link.
+ */
+export const RunDetailActions: DetailHeaderAction<"run"> = ({ record }) => {
+  const runQuery = useRun(record.id);
+  const run = runQuery.data;
+  const commands = run?.availableCommands ?? readAvailableCommands(record);
+  const errorReport = run ? formatRunErrorReport(run) : null;
+
+  return (
+    <>
+      <RunCommands
+        runId={record.id}
+        commands={commands}
+        exclude={RUN_ROW_COMMANDS}
+      />
+      {run?.purpose === "photo_inventory" ? (
+        <PhotoRunGroupingAction run={run} />
+      ) : null}
+      {errorReport ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            void copyTextWithToast(errorReport, "Copied Run error")
+          }
+        >
+          <CopyIcon className="size-3.5" aria-hidden="true" />
+          Copy error
+        </Button>
+      ) : null}
+      <RunSentryAction error={record.dispatchError} />
+    </>
+  );
+};

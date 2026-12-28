@@ -666,7 +666,7 @@ struct EntityBulkEditSheet: View {
     }
 
     private func previewRow(_ item: EntityBulkEditPreview.Item) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(item.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(item.effect == .unchanged ? Color.secondary : CubbyTokens.foreground)

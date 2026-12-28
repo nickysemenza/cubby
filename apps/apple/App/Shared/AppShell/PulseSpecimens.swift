@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
 import CubbyKit
 import SwiftUI
@@ -61,7 +62,7 @@ private struct HouseholdPulseSpecimen: View {
         needsAttention.needsYouCount = 3
         needsAttention.caughtUpSentence = "3 items need you · 2 packages arriving"
 
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
             sample("Loaded", loaded)
             sample("Empty", nil)
             sample("Quiet", quiet)
@@ -78,14 +79,15 @@ private struct HouseholdPulseSpecimen: View {
     }
 
     private func sample(_ title: String, _ snapshot: HouseholdPulseSnapshot?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(title).font(.caption.bold())
             HouseholdPulseContent(
                 size: size, date: date, snapshot: snapshot, thumbnails: [:], linksEnabled: false
             )
-            .padding(16)
+            .padding(CubbyTokens.Space.lg)
             .frame(maxWidth: size == .small ? 158 : 338)
             .frame(height: 158)
+            // token-ok: matches system Widget container corner radius
             .background(background, in: RoundedRectangle(cornerRadius: 22))
         }
     }

@@ -1,4 +1,5 @@
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -8,9 +9,9 @@ import { formatDateSpan } from "~/lib/date-span";
 import { formatCount } from "~/lib/number-format";
 import { formatYieldContainersLabel } from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
-import { Badge } from "~/ui/primitives/badge";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
-import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -34,7 +35,7 @@ const formatLiters = (ml: number): string =>
   ml >= 1000 ? `${formatCount(ml / 1000, 1)} L` : `${Math.round(ml)} mL`;
 
 /**
- * Quiet pre-cook strip on Recipe Summary:
+ * Quiet pre-cook strip above the recipe's views:
  * - "Last time" card showing the most recent genuine cook (scale, yield, note)
  *   plus a disclosure of older cooks.
  * - Quiet capacity tip shown ONLY when the scaled volume exceeds a smaller
@@ -104,39 +105,28 @@ export function RecipeLastTimeStrip({
   return (
     <Stack gap="sm" className="print:hidden">
       {potTip ? (
-        <div className="rounded-sheet border border-hairline-strong bg-sheet px-4 py-3">
-          <Row align="center" justify="between" gap="sm" wrap>
-            <Stack gap="xs">
-              <Row align="center" gap="xs" wrap>
-                <Badge variant="warning" size="sm">
-                  {potTip.fitting ? "Try the larger pot" : "Check pot capacity"}
-                </Badge>
-                <span className="text-xs text-muted-foreground">
-                  About {formatLiters(potTip.volMl)} at {formatCount(factor, 2)}
-                  × — larger than your {potTip.tooSmall.name} (
-                  {formatLiters(potTip.tooSmall.usableCapacityMl)}).
-                </span>
-              </Row>
-              {potTip.fitting ? (
-                <span className="text-xs text-muted-foreground">
-                  {potTip.fitting.name} holds{" "}
-                  {formatLiters(potTip.fitting.usableCapacityMl)} usable.
-                </span>
-              ) : null}
-            </Stack>
-            <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              ~{formatLiters(potTip.volMl)}
-            </span>
-          </Row>
-        </div>
+        <Alert variant="warning">
+          <AlertTitle>
+            {potTip.fitting ? "Try the larger pot" : "Check pot capacity"}
+          </AlertTitle>
+          <AlertDescription>
+            About {formatLiters(potTip.volMl)} at {formatCount(factor, 2)}×.{" "}
+            {potTip.tooSmall.name} holds{" "}
+            {formatLiters(potTip.tooSmall.usableCapacityMl)}
+            {potTip.fitting
+              ? `; ${potTip.fitting.name} holds ${formatLiters(potTip.fitting.usableCapacityMl)}`
+              : ""}
+            .
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       {latest ? (
-        <div className="rounded-sheet border border-border bg-sheet px-4 py-3">
-          <Stack gap="xs">
-            <Row align="center" justify="between" gap="sm" wrap>
-              <Eyebrow>Last time · {formatDateSpan(latest.date, null)}</Eyebrow>
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+        <Stack gap="xs">
+          <Row align="center" gap="sm" wrap className="text-sm">
+            <span className="text-muted-foreground">
+              Last time {formatDateSpan(latest.date, null)} ·{" "}
+              <span className="font-mono text-foreground tabular-nums">
                 {[
                   `${formatCount(latest.scale, 2)}×`,
                   latestYield,
@@ -145,63 +135,48 @@ export function RecipeLastTimeStrip({
                   .filter(Boolean)
                   .join(" · ")}
               </span>
-            </Row>
-            {latest.cookNote ? (
-              <p className="m-0 font-editorial text-sm text-foreground">
-                “{latest.cookNote}”
-              </p>
+            </span>
+            {scaleDiffers ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => onFactorChange(latest.scale)}
+              >
+                Use {formatCount(latest.scale, 2)}×
+              </Button>
             ) : null}
-            {scaleDiffers || older.length > 0 ? (
-              <Row align="center" gap="sm" wrap className="pt-1">
-                {scaleDiffers ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onFactorChange(latest.scale)}
-                  >
-                    Use {formatCount(latest.scale, 2)}× scale
-                  </Button>
-                ) : null}
-                {older.length > 0 ? (
-                  <Disclosure
-                    summary={`Previous cooks (${cooks.length})`}
-                    className="flex-1 text-xs"
-                  >
-                    <Stack gap="xs" className="border-t border-border pt-2">
-                      {cooks.map((cook) => {
-                        const grams =
-                          cook.actualYieldGrams ?? cook.estimatedYieldGrams;
-                        return (
-                          <Row
-                            key={cook.mealRecipeId}
-                            align="center"
-                            justify="between"
-                            gap="sm"
-                            wrap
-                          >
-                            <span className="text-xs text-muted-foreground">
-                              <strong className="font-medium text-foreground">
-                                {formatDateSpan(cook.date, null)}
-                              </strong>{" "}
-                              · {formatCount(cook.scale, 2)}×
-                              {cook.cookNote ? ` · “${cook.cookNote}”` : ""}
-                            </span>
-                            {grams != null ? (
-                              <span className="font-mono text-xs text-foreground tabular-nums">
-                                {formatCount(grams, 0)} g
-                              </span>
-                            ) : null}
-                          </Row>
-                        );
-                      })}
-                    </Stack>
-                  </Disclosure>
-                ) : null}
-              </Row>
-            ) : null}
-          </Stack>
-        </div>
+          </Row>
+          {latest.cookNote ? (
+            <p className="m-0 font-editorial text-sm text-foreground">
+              “{latest.cookNote}”
+            </p>
+          ) : null}
+          {older.length > 0 ? (
+            <Disclosure
+              keepFolded
+              summary={countLabel(older.length, "earlier cook")}
+              className="text-sm"
+            >
+              <RecordList aria-label="Earlier cooks">
+                {older.map((cook) => {
+                  const grams =
+                    cook.actualYieldGrams ?? cook.estimatedYieldGrams;
+                  return (
+                    <RecordRow
+                      key={cook.mealRecipeId}
+                      primary={`${formatDateSpan(cook.date, null)} · ${formatCount(cook.scale, 2)}×`}
+                      secondary={cook.cookNote ? `“${cook.cookNote}”` : null}
+                      trailing={
+                        grams != null ? `${formatCount(grams, 0)} g` : null
+                      }
+                    />
+                  );
+                })}
+              </RecordList>
+            </Disclosure>
+          ) : null}
+        </Stack>
       ) : null}
     </Stack>
   );

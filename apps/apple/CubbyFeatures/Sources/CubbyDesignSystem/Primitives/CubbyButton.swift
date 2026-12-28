@@ -17,6 +17,10 @@ package struct CubbyButtonStyle: ButtonStyle {
     }
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     package func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -49,8 +53,8 @@ package struct CubbyButtonStyle: ButtonStyle {
                 .contentShape(shape)
             #endif
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.snappy(duration: 0.12), value: configuration.isPressed)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
     }
 
     #if os(iOS)

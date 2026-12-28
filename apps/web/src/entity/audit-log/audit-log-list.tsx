@@ -14,7 +14,6 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   RecordDot,
   RecordHeading,
@@ -25,6 +24,7 @@ import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -56,7 +56,7 @@ const productionOperations: AuditLogListOperations = {
 };
 
 /** A dated row from another source, merged into the timeline by time. */
-export interface ActivityExtraRow {
+interface ActivityExtraRow {
   id: string;
   at: Date;
   node: ReactNode;
@@ -253,6 +253,7 @@ export function AuditLogList({
     fetchNextPage,
     hasNextPage,
     isError,
+    isFetchNextPageError,
     isFetchingNextPage,
     isLoading,
     refetch,
@@ -318,16 +319,6 @@ export function AuditLogList({
       ? result.map((day) => ({ ...day, items: foldCubbyRuns(day.items) }))
       : result;
   }, [entries, extraRows, hasNextPage, peopleShown, cubbyFolded]);
-  useSectionEmpty(
-    data !== undefined &&
-      !isError &&
-      !isLoading &&
-      !session.isPending &&
-      entries.length === 0 &&
-      !extraPending &&
-      !extraRows?.length &&
-      !filtered,
-  );
 
   // Pre-hydration renders the empty state on both sides; isPending only
   // matters after hydration, where it avoids flashing "No activity yet"
@@ -340,7 +331,7 @@ export function AuditLogList({
     );
   }
 
-  if (isError) {
+  if (isError && entries.length === 0) {
     return (
       <EmptyState
         size="page"
@@ -387,7 +378,17 @@ export function AuditLogList({
     );
   }
 
-  const loadMore = hasNextPage ? (
+  // A page or refresh that fails leaves what already loaded, with its Retry.
+  const loadMore = isError ? (
+    <InlineLoadFailure
+      error={error}
+      onRetry={() =>
+        void (isFetchNextPageError
+          ? fetchNextPage({ cancelRefetch: false })
+          : refetch())
+      }
+    />
+  ) : hasNextPage ? (
     <Row justify="center" className="pt-2">
       <Button
         variant="outline"

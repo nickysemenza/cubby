@@ -12,7 +12,7 @@ export const compileRelatedViews = (entities: readonly CompiledEntity[]) => {
       if (view === undefined) return [];
       // The detail relation table already resolved the target filter that
       // scopes this relation to one source record.
-      const section = entity.inspector.detail.sections.find(
+      const section = entity.inspector.pageSections.find(
         (candidate) =>
           candidate.kind === "relation" && candidate.relation === relation.key,
       );

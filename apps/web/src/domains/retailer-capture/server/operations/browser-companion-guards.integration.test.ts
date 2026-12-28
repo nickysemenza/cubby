@@ -1401,8 +1401,11 @@ describe("Browser Companion guards", () => {
           async () => fromPartial({ id: partyId }),
           t.actor,
         );
-        const [first] = blocks;
-        return first?.kind === "note" ? first.text : null;
+        // The verdict is always a note; the hold's reason sits above it.
+        const [first, second] = blocks;
+        return first?.kind === "note" && second?.kind === "note"
+          ? first.text
+          : null;
       };
       const [hold] = await t.holds();
       const because = (change: (hold: Hold) => object) =>

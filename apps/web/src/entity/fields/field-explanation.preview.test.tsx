@@ -399,12 +399,12 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
   // The card fades in from zero opacity.
   await waitFor(() =>
     expect(
-      ui.getByText(/Defect gates · 0 pts · 1 gate · all clean/),
+      ui.getByText(/Problem checks · 0 pts · 1 gate · all clean/),
     ).toBeVisible(),
   );
 
   const diagnostic = ui.getByRole("button", {
-    name: /Defect gates · 0 pts · 1 gate · all clean/,
+    name: /Problem checks · 0 pts · 1 gate · all clean/,
   });
   expect(diagnostic).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(diagnostic);
@@ -881,7 +881,10 @@ for (const width of [1366, 375] as const) {
     );
     const ui = within(panel);
 
-    expect(ui.getByText("Synthetic independent classifier")).toBeVisible();
+    // The panel fades in, so its text is found before it is visible.
+    await waitFor(() =>
+      expect(ui.getByText("Synthetic independent classifier")).toBeVisible(),
+    );
     expect(ui.getByText("93% confidence")).toBeVisible();
     expect(ui.queryByText(/saves on its own/)).not.toBeInTheDocument();
     // Every declared priority (>10 rows) renders immediately in order with no collapse.

@@ -263,7 +263,7 @@ struct ScanChipRow: View {
                 // Motion is a secondary cue only: the label and chip already spell the outcome out.
                 .symbolEffect(.pulse, isActive: !reduceMotion && isPending)
                 .symbolEffect(.bounce, options: .nonRepeating, isActive: !reduceMotion && isSettled)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(chip.label)
                     .font(.cubbyBody)
                     .foregroundStyle(CubbyTokens.foreground)

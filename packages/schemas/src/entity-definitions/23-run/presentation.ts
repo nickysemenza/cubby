@@ -22,253 +22,182 @@ export const runPresentation = defineEntityPresentation({
     recentDays: 7,
   },
   progress: { field: "progressMeter", note: "outcomeLine" },
+  // "Started by" draws the member pill when present or actorName otherwise,
+  // so ledgerPartyId and the ledger-party relation are owned by About too.
+  sameOutput: [
+    ["field:actorName", "field:ledgerPartyId", "relation:ledger-party"],
+    // Web reads the audit log itself, for full differences and its filters;
+    // the report states the same entries for clients without that list.
+    ["view:run-audit-log", "report:run.changes"],
+  ],
+  sections: [
+    {
+      kind: "figures",
+      id: "totals",
+      title: "Totals",
+      figures: [
+        { title: "Records changed", show: "report:run.results", jump: "work" },
+        { title: "Took", show: "field:wallTime" },
+        { title: "AI cost", show: "field:chargedCost" },
+      ],
+    },
+    {
+      // Everything a person does with a run, for every kind of run: what needs
+      // them, the current work, the outcome and what changed.
+      kind: "custom",
+      id: "work",
+      title: "Work",
+      weight: "answer",
+      workflow: true,
+      draws: [
+        "report:run.open-work",
+        "report:run.live-progress",
+        "report:run.import-progress-live",
+        "report:run.import-progress-stopped",
+        "report:run.steps",
+        "report:run.results",
+        "report:run.import-stats",
+        "report:run.import-purchases",
+        "report:run.import-prepared-orders",
+        "report:run.import-targets",
+        "relation:source-images",
+        "relation:purchases",
+        "field:openItems",
+        "field:failureCode",
+        "field:dispatchError",
+      ],
+      reads: ["view:run-detail", "view:agent-stream"],
+    },
+    {
+      // The Runs table scoped to this run, with its sorting and selection.
+      kind: "custom",
+      id: "children",
+      title: "Child runs",
+      weight: "answer",
+      rows: 6,
+      draws: ["relation:children"],
+    },
+    {
+      // What a repair read before it changed anything.
+      kind: "custom",
+      id: "evidence",
+      title: "Evidence",
+      weight: "evidence",
+      draws: ["view:repair-evidence"],
+      selfReporting: true,
+      reads: ["view:run-detail", "view:agent-stream"],
+    },
+    {
+      // A live page keeps the trace beside the current work instead.
+      kind: "custom",
+      id: "trace",
+      title: "Agent trace",
+      weight: "evidence",
+      draws: ["view:agent-transcript"],
+      selfReporting: false,
+      reads: ["view:run-detail", "view:agent-stream"],
+    },
+    {
+      // Every kind of run records durable operations, with or without an
+      // agent, so they have their own place however the page opened.
+      kind: "report",
+      id: "operations",
+      title: "Durable operations history",
+      weight: "evidence",
+      report: "run.import-timeline",
+      loadOnOpen: {
+        reason: "Lists every operation the run recorded.",
+        summary: ["wallTime"],
+      },
+    },
+    {
+      kind: "facts",
+      id: "about",
+      title: "About this run",
+      fields: [
+        "actorName",
+        "startedAt",
+        "endedAt",
+        "trigger",
+        "vendorId",
+        "purchaseId",
+        "notes",
+      ],
+    },
+    {
+      kind: "facts",
+      id: "lineage",
+      title: "Lineage",
+      fields: [
+        "attempt",
+        "parentRunId",
+        "predecessorRunId",
+        "successorRunId",
+        "retiredAt",
+        "retirementReason",
+      ],
+    },
+    {
+      // Field differences for every record the run wrote.
+      kind: "custom",
+      id: "changes",
+      title: "Changes",
+      weight: "evidence",
+      tab: "always",
+      draws: ["view:run-audit-log"],
+    },
+    {
+      // Machinery: how the run executed, what it spent and its raw log.
+      kind: "custom",
+      id: "telemetry",
+      title: "Telemetry",
+      weight: "evidence",
+      tab: "always",
+      loadOnOpen: {
+        reason:
+          "Diagnostics, AI usage and the debug log grow with every step and call.",
+      },
+      draws: [
+        "report:run.diagnostics",
+        "report:run.ai-usage",
+        "report:run.import-debug-log",
+        "relation:image-jobs",
+        "field:activityAt",
+        "field:status",
+        "field:chargedUnpricedCount",
+        "field:routine",
+        "field:coordinatorStartedAt",
+        "field:auditedAt",
+        "field:coordinatorModel",
+        "field:skillRevision",
+        "field:runtimeRevision",
+        "field:decisionRevision",
+        "field:cause",
+      ],
+      reads: ["view:run-detail", "view:agent-stream"],
+    },
+  ],
   detail: {
-    defaultLens: "summary",
     lines: [
       { label: "Why", field: "whyLine" },
       { label: "What", field: "whatLine" },
       { label: "Outcome", field: "outcomeLine" },
     ],
     aiSummary: "aiSummary",
-    side: { needs: "openItems" },
-    // The side column's key facts.
-    summary: [
-      {
-        kind: "fields",
-        id: "started",
-        title: "Started",
-        fields: ["startedAt"],
-      },
-      {
-        kind: "fields",
-        id: "wall-time",
-        title: "Wall time",
-        fields: ["wallTime"],
-      },
-      {
-        kind: "fields",
-        id: "cost",
-        title: "Cost",
-        fields: ["chargedCost"],
-      },
-      {
-        kind: "fields",
-        id: "attempt",
-        title: "Attempt",
-        fields: ["attempt"],
-      },
-      {
-        kind: "fields",
-        id: "vendor-account",
-        title: "Vendor account",
-        fields: ["vendorAccountId"],
-      },
-      {
-        kind: "fields",
-        id: "member",
-        title: "Member",
-        fields: ["ledgerPartyId"],
-      },
-    ],
-
     activityRelations: [
       { relation: "purchases", dateField: "date" },
       { relation: "emails", dateField: "receivedAt" },
     ],
-    omitRelations: {
-      purchases:
-        "The Changes slot's audit log lists every record the run wrote, purchases included; Purchase stores no run reference to filter by.",
-    },
     hero: {
       breadcrumb: "vendorAccountId",
-      // `run.control` verbs; the read's `actionReasons` says which apply.
+      // Run command verbs; the read's `availableCommands` says which apply.
       extraActions: ["retry", "resume", "restart", "pause"],
     },
     quickActions: ["retry", "resume", "restart", "pause"],
-    sections: [
-      {
-        kind: "slot",
-        id: "browser-repair",
-        group: "standalone",
-        title: "Browser repair",
-        leadsRunConsole: true,
-      },
-      {
-        kind: "slot",
-        id: "diagnostics",
-        group: "standalone",
-        title: "Work",
-      },
-      // What the run did, newest state first.
-      {
-        kind: "slot",
-        id: "import-controls",
-        group: "standalone",
-        title: "Run controls",
-      },
-      {
-        kind: "slot",
-        id: "live-progress",
-        group: "standalone",
-        title: "Processing",
-      },
-      {
-        kind: "slot",
-        id: "steps",
-        group: "standalone",
-        title: "What the run did",
-      },
-      {
-        kind: "slot",
-        id: "import-progress-live",
-        group: "standalone",
-        title: "Run progress",
-      },
-      {
-        kind: "slot",
-        id: "import-agent-live",
-        group: "standalone",
-        title: "Live agent",
-      },
-      {
-        kind: "slot",
-        id: "import-progress-stopped",
-        group: "standalone",
-        title: "Run progress",
-      },
-      {
-        kind: "slot",
-        id: "import-agent-stopped",
-        group: "standalone",
-        title: "Agent history",
-      },
-      {
-        kind: "slot",
-        id: "import-timeline",
-        group: "standalone",
-        title: "Durable transcript",
-      },
-      // Review tools: what the run produced for a member.
-      {
-        kind: "slot",
-        id: "evaluations",
-        group: "standalone",
-        title: "Evaluation progress",
-      },
-      {
-        kind: "slot",
-        id: "photo-batch",
-        group: "standalone",
-        title: "Photos",
-        leadsRunConsole: true,
-      },
-      {
-        kind: "slot",
-        id: "results",
-        group: "standalone",
-        title: "Results",
-      },
-      {
-        kind: "slot",
-        id: "decisions",
-        group: "standalone",
-        title: "Decisions",
-      },
-      {
-        kind: "slot",
-        id: "open-work",
-        group: "standalone",
-        title: "Open work",
-      },
-      {
-        kind: "slot",
-        id: "import-prepared-orders",
-        group: "standalone",
-        title: "Prepared orders",
-      },
-      {
-        kind: "slot",
-        id: "import-targets",
-        group: "standalone",
-        title: "Items and outcomes",
-      },
-      {
-        kind: "slot",
-        id: "import-purchases",
-        group: "standalone",
-        title: "Purchases changed",
-      },
-      {
-        kind: "slot",
-        id: "import-stats",
-        group: "standalone",
-        title: "Import counts",
-      },
-      {
-        kind: "slot",
-        id: "changes",
-        title: "Changes",
-      },
-      {
-        kind: "slot",
-        id: "ai-usage",
-        title: "AI usage",
-      },
-      {
-        kind: "slot",
-        id: "import-debug-log",
-        title: "System and agent log",
-      },
-      // Raw record facts and runtime identity.
-      {
-        kind: "fields",
-        id: "overview",
-        title: "Record facts",
-        fields: [
-          "activityAt",
-          "status",
-          "displayStatus",
-          "stateReason",
-          "waitingOn",
-          "stalled",
-          "progressMeter",
-          "chargedUnpricedCount",
-          "purpose",
-          "trigger",
-          "routine",
-          "vendorId",
-          "actorName",
-          "retiredAt",
-          "retirementReason",
-          "failureCode",
-          "notes",
-          "dispatchError",
-          "coordinatorStartedAt",
-          "auditedAt",
-          "createdAt",
-          "updatedAt",
-        ],
-      },
-      {
-        kind: "fields",
-        id: "runtime",
-        title: "Runtime",
-        fields: [
-          "coordinatorModel",
-          "skillRevision",
-          "runtimeRevision",
-          "decisionRevision",
-          "parentRunId",
-          "predecessorRunId",
-          "successorRunId",
-          "cause",
-        ],
-      },
-    ],
   },
   list: {
     layoutRevision: 2,
-    // `run.control` verbs; each row's `actionReasons` says which apply.
+    // Run command verbs; each row's `availableCommands` says which apply.
     extraActions: ["pause", "resume", "retry", "restart"],
     quickActions: ["retry", "resume"],
     titleSubtitle: true,

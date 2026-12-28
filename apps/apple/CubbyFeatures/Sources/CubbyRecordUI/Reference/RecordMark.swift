@@ -47,23 +47,35 @@ package struct RecordMark: View {
     }
 }
 
-/// The rounded inset capsule a `.chip` reference sits in, matching web's record pill chrome.
-struct ChipChrome: ViewModifier {
-    func body(content: Content) -> some View {
+/// The one record-pill chrome: grey well fill, hairline border, and chip radius, matching web's
+/// record pill. Selected choice pills (`EntityRefPill`) keep the grey fill with an interaction
+/// border so green fill stays reserved for good status.
+package struct ChipChrome: ViewModifier {
+    package var selected: Bool = false
+
+    package init(selected: Bool = false) {
+        self.selected = selected
+    }
+
+    package func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous).fill(
-                    CubbyTokens.inset)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous).fill(
+                    CubbyTokens.well)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
-                    .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                    .strokeBorder(
+                        selected ? CubbyTokens.interaction : CubbyTokens.hairline,
+                        lineWidth: CubbyTokens.hairlineWidth)
             )
     }
 }
 
-extension View {
-    func chipChrome() -> some View { modifier(ChipChrome()) }
+package extension View {
+    func chipChrome(selected: Bool = false) -> some View {
+        modifier(ChipChrome(selected: selected))
+    }
 }

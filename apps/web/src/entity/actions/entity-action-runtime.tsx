@@ -12,7 +12,11 @@ import type {
   BulkActionResult,
 } from "~/ui/data-ink/table/bulk-actions.types";
 
-import { verbActionId, verbBulkAction } from "./action-verb-ui";
+import {
+  VerbRefusalProvider,
+  verbActionId,
+  verbBulkAction,
+} from "./action-verb-ui";
 import type { ActionVerbId } from "./action-verbs";
 import type {
   EntityActionArity,
@@ -21,6 +25,7 @@ import type {
   EntityActionPlacement,
   EntityActionSurface,
 } from "./entity-action-definition";
+import { serverRefusal } from "./server-action-state";
 
 /**
  * The minimum a row must carry for a registered action to act on it.
@@ -74,7 +79,13 @@ const isEntityActionRow = (row: {
 }): row is EntityActionRow => typeof row.id === "string";
 
 export type EntityActionAvailability =
-  | Exclude<BulkActionAvailability, { status: "disabled" }>
+  | (Extract<BulkActionAvailability, { status: "available" }> & {
+      tone?: "primary" | "outline" | "destructive";
+    })
+  | Exclude<
+      BulkActionAvailability,
+      { status: "available" } | { status: "disabled" }
+    >
   | (Extract<BulkActionAvailability, { status: "disabled" }> & {
       recovery?: ReactNode;
     });
@@ -275,6 +286,8 @@ export interface UseEntityActionsReturn<TRow extends EntityActionRow> {
   dialogs: ReactNode;
   singleRecordActions: {
     verb: ActionVerbId;
+    /** Judged on the record itself: a typed code says nothing about it. */
+    availability: (row: EntityActionRow) => EntityActionAvailability;
     run: (row: EntityActionRow) => void;
   }[];
   detailActions: ResolvedEntityRecordAction[];
@@ -332,11 +345,14 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
   ): EntityActionAvailability => {
     if (!handles.run) return HIDDEN;
     const context = { entity, surface, rows };
-    return (
+    const own =
       handles.availability?.(context) ??
       definition.availability?.(context) ??
-      AVAILABLE
-    );
+      AVAILABLE;
+    if (own.status !== "available") return own;
+    // The server's answer closes a verb its own module would still offer.
+    const refusal = serverRefusal(rows, definition.verb);
+    return refusal === null ? own : { status: "disabled", reason: refusal };
   };
 
   const actionMetadata = (
@@ -399,9 +415,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
     );
   const rowMenuItems = (row: EntityActionRow) =>
     rowCapable.map(({ definition, handles }) => (
-      <Fragment key={definition.id ?? definition.verb}>
+      <VerbRefusalProvider
+        key={definition.id ?? definition.verb}
+        value={serverRefusal([row], definition.verb)}
+      >
         {handles.rowMenuItem(row)}
-      </Fragment>
+      </VerbRefusalProvider>
     ));
 
   const rowQuickAction = (row: EntityActionRow) => {
@@ -435,7 +454,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
     const { run } = handles;
     if (!run) return [];
     return [
-      { verb: definition.verb, run: (row: EntityActionRow) => void run([row]) },
+      {
+        verb: definition.verb,
+        availability: (row: EntityActionRow) =>
+          actionAvailability(definition, handles, "palette-quick", [row]),
+        run: (row: EntityActionRow) => void run([row]),
+      },
     ];
   });
 

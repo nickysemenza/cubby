@@ -87,7 +87,7 @@ private struct SummaryFigureCell: View {
     let prominent: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             AttributeLabel(figure.label, icon: figure.icon).cubbyEyebrow().lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 Text(figure.value)
@@ -177,6 +177,7 @@ package struct SummarySwatch: View {
     }
 
     package var body: some View {
+        // token-ok: micro-geometry corner radius smaller than chip token
         RoundedRectangle(cornerRadius: 2, style: .continuous)
             .fill(color)
             .frame(width: 8, height: 8)

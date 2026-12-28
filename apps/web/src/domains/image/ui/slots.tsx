@@ -4,28 +4,42 @@ import { AttachExistingImageDialog } from "~/domains/image/ui/attach-existing-im
 import { ImageDetailMedia } from "~/domains/image/ui/image-detail";
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { ImageProcessingPanel } from "./image-processing-panel";
-import { ImageSuggestionSnapshotSection } from "./image-suggestion-snapshot";
+import {
+  ImageSuggestionSnapshotSection,
+  imageSuggestionSummary,
+} from "./image-suggestion-snapshot";
 
 /**
- * The image itself and every record it is attached to. The media lives here rather than in the
- * hero because an image owns no gallery of its own — the record IS the picture. The attachments
- * are the server's report.
+ * The image itself and its description and product identification state.
+ * An image owns no gallery of its own — the record IS the picture.
  */
-export const ImageAssociations: DetailSlotComponent<"image"> = ({
+export const ImageMediaSection: DetailSlotComponent<"image"> = ({
   record: image,
 }) => (
   <Stack gap="md">
     <ImageDetailMedia image={image} />
     <ImageProcessingPanel image={image} />
-    <ImageSuggestionSnapshotSection snapshot={image.suggestionSnapshot} />
-    <EntityReportSlot slot="image.associations" id={image.id} record={image} />
   </Stack>
 );
+
+export const ImageSuggestionsSection: DetailSlotComponent<"image"> = ({
+  record: image,
+}) => <ImageSuggestionSnapshotSection snapshot={image.suggestionSnapshot} />;
+
+export const ImageSuggestionsSummary: DetailSlotComponent<"image"> = ({
+  record: image,
+}) => {
+  const summary = image.suggestionSnapshot
+    ? imageSuggestionSummary(image.suggestionSnapshot)
+    : null;
+  return summary ? (
+    <span className="text-xs text-muted-foreground">{summary}</span>
+  ) : null;
+};
 
 /** Attach action of the associations report. */
 export const AttachImageAction: FunctionComponent<

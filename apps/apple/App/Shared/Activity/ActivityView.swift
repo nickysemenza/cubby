@@ -382,16 +382,16 @@ private struct LocalActivityRow: View {
     let onCancel: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Group {
                 if let progress = activity.progress {
                     ProgressView(value: progress)
                 } else {
-                    ProgressView()
+                    LoadingIndicator.spinner(label: "\(activity.title) in progress", controlSize: .regular)
                 }
             }
             .cubbyIconSlot(width: 22)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(activity.title).font(.headline)
                 if let detail = activity.detail {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -405,7 +405,7 @@ private struct LocalActivityRow: View {
                     .buttonStyle(.borderless)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 }
 
@@ -440,7 +440,7 @@ struct LocalActivityDetailView: View {
                                     .monospacedDigit()
                             }
                         } else {
-                            ProgressView().controlSize(.small)
+                            LoadingIndicator.spinner(label: "In progress")
                         }
                     }
                 }
@@ -455,7 +455,7 @@ struct LocalActivityDetailView: View {
         }
         .overlay {
             if activity == nil {
-                ContentUnavailableView("Finished", systemImage: CubbyIcon.approve.systemName)
+                CubbyEmptyState("Finished", icon: .approve, style: .page)
             }
         }
         .cubbySectionStyle()
@@ -486,14 +486,14 @@ struct LocalActivityDetailView: View {
                         Text(progress.label)
                     }
                     if let start = row.raw["startedAt"]?.stringValue {
-                        RelativeDateDisplay(value: start)
+                        DateDisplay(start, relativeOnly: true)
                     }
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
-            .padding(.vertical, 6)
+            .padding(.vertical, CubbyTokens.Space.sm)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }

@@ -1,16 +1,22 @@
 import {
   actionAvailabilityRuleFor,
+  createAvailabilityRuleFor,
   type EntityActionState,
 } from "@cubby/schemas/action-availability";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import {
+  RUN_ROW_COMMANDS,
+  runCommand,
+  runCommandRefusals,
+} from "@cubby/schemas/run-commands";
 import { z } from "zod";
 
 import { readPathValue } from "~/entity/read-path";
 
 /**
- * The verbs a record of `entity` offers anywhere: the compiled detail hero
+ * The verbs a record of `entity` offers anywhere: the resolved record page's
  * verbs (`edit`, `delete`, declared hero verbs), then the list verbs
  * (declared, `bulkEdit`, `merge`, `delete`). Capability gating already
  * happened in the manifest compiler, so every id here can apply.
@@ -18,10 +24,7 @@ import { readPathValue } from "~/entity/read-path";
 const entityActionIds = (entity: Entity): readonly string[] => {
   const summary = entitySummary[entity];
   return [
-    ...new Set<string>([
-      ...summary.detail.hero.actions,
-      ...summary.list.actions,
-    ]),
+    ...new Set<string>([...summary.page.actions, ...summary.list.actions]),
   ];
 };
 
@@ -34,18 +37,21 @@ const present = (value: unknown) =>
 const firstKey = (path: string) => path.split(/[.[]/u, 1)[0] ?? path;
 
 /**
- * The action-state port: a record field its entity's read fills with the
- * availability of verbs whose rule needs domain state (a Run's status and
- * purpose policy for Pause or Retry). Each key is a verb id, null when the
- * verb can run and the member-facing reason when it cannot; a verb the
- * field omits keeps its declared rule. The server command still rechecks.
+ * The action-state port: a Run's read fills `availableCommands` with the
+ * commands it accepts from this reader, and `commandRefusals` with the
+ * member-facing reason a row verb is missing from it. Rows, bulk selection
+ * and the detail read all take a verb's state from here, so none restates a
+ * rule; `run.command` checks again inside its write.
  */
-const ACTION_REASONS_FIELD = "actionReasons";
-const actionReasons = z.record(z.string(), z.string().nullable());
+const COMMAND_FIELDS = ["availableCommands", "commandRefusals"] as const;
+const offeredCommands = z.object({
+  availableCommands: z.array(runCommand),
+  commandRefusals: runCommandRefusals.nullish(),
+});
 
-const readsActionReasons = (entity: Entity) =>
+const readsCommands = (entity: Entity) =>
   entityFieldModels[entity].fields.some(
-    ({ key }: { readonly key: string }) => key === ACTION_REASONS_FIELD,
+    ({ key }: { readonly key: string }) => key === COMMAND_FIELDS[0],
   );
 
 /**
@@ -60,8 +66,66 @@ export const entityActionReadFields = (entity: Entity): string[] => [
         path === undefined ? [] : [firstKey(path)],
       );
     }),
-    ...(readsActionReasons(entity) ? [ACTION_REASONS_FIELD] : []),
+    ...(readsCommands(entity) ? COMMAND_FIELDS : []),
   ]),
+];
+
+/** Verb id to its refusal (null: it can run), for verbs that need domain state. */
+const domainRefusals = (
+  entity: Entity,
+  record: unknown,
+): Readonly<Record<string, string | null>> => {
+  if (!readsCommands(entity)) return {};
+  const read = offeredCommands.safeParse({
+    availableCommands: readPathValue(record, COMMAND_FIELDS[0]),
+    commandRefusals: readPathValue(record, COMMAND_FIELDS[1]),
+  }).data;
+  // A read that carries no commands offers none; it never means "allowed".
+  return Object.fromEntries(
+    RUN_ROW_COMMANDS.map((id) => [
+      id,
+      read?.availableCommands.some((command) => command.id === id)
+        ? null
+        : (read?.commandRefusals?.[id] ?? "This Run cannot do that now."),
+    ]),
+  );
+};
+
+const ruleReason = (
+  rule: ReturnType<typeof actionAvailabilityRuleFor>,
+  record: unknown,
+): string | null =>
+  rule?.requires && !present(readPathValue(record, rule.requires.path))
+    ? rule.requires.reason
+    : rule?.unlessValue &&
+        readPathValue(record, rule.unlessValue.path) === rule.unlessValue.value
+      ? rule.unlessValue.reason
+      : null;
+
+/**
+ * The page's own answer: every roster verb, then whether each related record
+ * its sections can add (`create:<entity>`) may be added to this one. A client
+ * shows Add only on an explicit yes.
+ */
+export const recordPageActionStates = (
+  entity: Entity,
+  record: unknown,
+): EntityActionState[] => [
+  ...entityActionStates(entity, record),
+  ...[
+    ...new Set(
+      entitySummary[entity].page.sections
+        .flatMap(({ empty }): readonly (string | null)[] => [
+          empty.keep,
+          ...empty.offer,
+        ])
+        .filter((action) => action !== null)
+        .filter((action) => action.startsWith("create:")),
+    ),
+  ].map((id) => {
+    const reason = ruleReason(createAvailabilityRuleFor(entity, id), record);
+    return { id, enabled: reason === null, reason };
+  }),
 ];
 
 /** Every roster verb's state for one public (enveloped) record. */
@@ -69,26 +133,13 @@ export const entityActionStates = (
   entity: Entity,
   record: unknown,
 ): EntityActionState[] => {
-  const ported = readsActionReasons(entity)
-    ? (actionReasons
-        .nullable()
-        .optional()
-        .parse(readPathValue(record, ACTION_REASONS_FIELD)) ?? {})
-    : {};
+  const ported = domainRefusals(entity, record);
   return entityActionIds(entity).map((id) => {
     if (Object.hasOwn(ported, id)) {
       const reason = ported[id] ?? null;
       return { id, enabled: reason === null, reason };
     }
-    const rule = actionAvailabilityRuleFor(id);
-    const reason =
-      rule?.requires && !present(readPathValue(record, rule.requires.path))
-        ? rule.requires.reason
-        : rule?.unlessValue &&
-            readPathValue(record, rule.unlessValue.path) ===
-              rule.unlessValue.value
-          ? rule.unlessValue.reason
-          : null;
+    const reason = ruleReason(actionAvailabilityRuleFor(id), record);
     return { id, enabled: reason === null, reason };
   });
 };

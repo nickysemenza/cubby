@@ -1,4 +1,7 @@
-import type { ReportBlock } from "@cubby/schemas/entity-report";
+import type {
+  EntityReportOut,
+  ReportBlock,
+} from "@cubby/schemas/entity-report";
 import type { LocationId } from "@cubby/schemas/identifiers";
 import { locationValuationBasisEvidence } from "@cubby/schemas/location";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -64,7 +67,7 @@ async function directValueByManufacturer(db: Database, locationId: LocationId) {
 export async function locationContentsValuationReport(
   db: Database,
   id: LocationId,
-): Promise<ReportBlock[]> {
+): Promise<EntityReportOut> {
   const [location, breakdown, published] = await Promise.all([
     readLocationById(db, id),
     directValueByManufacturer(db, id),
@@ -77,31 +80,26 @@ export async function locationContentsValuationReport(
     published.get(id)?.get("valuationRollup")?.evidence,
   );
   const totalItems = valuation?.totalItemCount ?? location.totalItemCount ?? 0;
+  if (totalItems === 0) {
+    return { blocks: [] };
+  }
   const children = location.children ?? [];
   const pricingNote = formatPricingCountsSummary(valuation?.total);
   const replacement = basis.data?.total.replacement;
+  const knownValue = valuation
+    ? knownStockValue(
+        valuation.totalValuation,
+        valuation.totalItemCount,
+        valuation.total,
+      )
+    : null;
+  const figure = knownValue !== null ? formatCurrency(knownValue) : "—";
+  const itemLine = `${countLabel(totalItems, "item")}${children.length > 0 ? ` across ${children.length} ${locationChildGroupLabel(children.map((child) => child.type)).toLowerCase()}` : ""}`;
 
-  return [
-    {
-      kind: "stats",
-      figures: [
-        {
-          label: "Known contents value",
-          icon: "money",
-          value: valuation
-            ? knownStockValue(
-                valuation.totalValuation,
-                valuation.totalItemCount,
-                valuation.total,
-              )
-            : null,
-          format: "money",
-        },
-      ],
-    },
+  const blocks: ReportBlock[] = [
     {
       kind: "note",
-      text: `${countLabel(totalItems, "item")}${children.length > 0 ? ` across ${children.length} ${locationChildGroupLabel(children.map((child) => child.type)).toLowerCase()}` : ""}`,
+      text: itemLine,
     },
     ...(replacement
       ? [
@@ -153,4 +151,11 @@ export async function locationContentsValuationReport(
         ]
       : []),
   ];
+
+  return {
+    blocks,
+    figure,
+    context: knownValue !== null ? "Known contents value" : undefined,
+    digest: `${figure} · ${itemLine}`,
+  };
 }

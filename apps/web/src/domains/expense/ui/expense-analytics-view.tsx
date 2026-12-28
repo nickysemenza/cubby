@@ -341,14 +341,16 @@ function ExpenseAnalytics({
   return (
     <Visualization state={visualization}>
       <Stack gap="lg">
-        <ExpenseSummaryStrip
-          basis={
-            filters.projectId || filters.projectPresenceFilter
-              ? "allocation"
-              : "ledger"
-          }
-          summary={summary}
-        />
+        {!embedded && (
+          <ExpenseSummaryStrip
+            basis={
+              filters.projectId || filters.projectPresenceFilter
+                ? "allocation"
+                : "ledger"
+            }
+            summary={summary}
+          />
+        )}
         {summary.unpricedCount > 0 && (
           <p className="my-0 text-sm text-muted-foreground">
             {countLabel(summary.unpricedCount, "expense")} without a recorded
@@ -396,7 +398,7 @@ function ExpenseAnalytics({
             },
             {
               id: "cost-type",
-              pairs: "always",
+              pairs: true,
               title: "Spending by Cost Type",
               description:
                 "Tax, shipping, and fees follow the items they were charged on.",
@@ -424,7 +426,7 @@ function ExpenseAnalytics({
             },
             {
               id: "trade",
-              pairs: "always",
+              pairs: true,
               title: "Spending by Trade",
               description: selectedCostType ? (
                 <button
@@ -462,13 +464,17 @@ function ExpenseAnalytics({
                 />
               ),
             },
-            {
-              id: "monthly-spend",
-              title: "Monthly Spend",
-              description:
-                "Net spend per calendar month — recurring installments and spend rhythm show up as a repeating pattern. Negative months (refunds, credits) render below the axis.",
-              content: <MonthlySpend monthly={monthly} />,
-            },
+            ...(!embedded
+              ? [
+                  {
+                    id: "monthly-spend",
+                    title: "Monthly Spend",
+                    description:
+                      "Net spend per calendar month — recurring installments and spend rhythm show up as a repeating pattern. Negative months (refunds, credits) render below the axis.",
+                    content: <MonthlySpend monthly={monthly} />,
+                  },
+                ]
+              : []),
             {
               id: "cumulative-spend",
               title: "Cumulative Spend",
@@ -489,7 +495,7 @@ function ExpenseAnalytics({
             },
             {
               id: "by-project",
-              pairs: "always",
+              pairs: true,
               count: byProject.length,
               title: "By Project",
               description: "Net spend per project.",
@@ -497,7 +503,7 @@ function ExpenseAnalytics({
             },
             {
               id: "by-vendor",
-              pairs: "always",
+              pairs: true,
               count: byVendor.length,
               title: "By Vendor",
               description:

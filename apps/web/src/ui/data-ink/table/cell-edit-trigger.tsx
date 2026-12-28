@@ -78,7 +78,9 @@ const pencilVariants = cva(
     variants: {
       surface: {
         inline: "",
-        ledger: "",
+        // Out of flow, so an unseen pencil never narrows a fact's value.
+        ledger:
+          "absolute inset-y-0 left-full my-auto -ml-2 pointer-coarse:static pointer-coarse:ml-0",
         table:
           "absolute inset-y-0 right-0.5 my-auto bg-sheet/95 pointer-coarse:static pointer-coarse:bg-transparent",
       },
@@ -183,6 +185,23 @@ export function renderCellEditTrigger(
   );
 }
 
+const INTERACTIVE = "a, button, input, select, textarea, [role='button']";
+
+/**
+ * Whether a click on a value drawn beside its edit control means "edit". A
+ * link or popover in the value keeps its own click, and so does selected text.
+ */
+export function clickEditsValue(event: React.MouseEvent<HTMLElement>) {
+  const { target, currentTarget } = event;
+  return (
+    target instanceof Element &&
+    // A portal's click bubbles through React but is not on the value.
+    currentTarget.contains(target) &&
+    target.closest(INTERACTIVE) === null &&
+    window.getSelection()?.isCollapsed !== false
+  );
+}
+
 export type EditTriggerMode = "wrap" | "pencil" | "pencil-wrap";
 
 export function renderCellEditDisplay(
@@ -210,12 +229,22 @@ export function renderCellEditDisplay(
   const { hydrated, surface } = presentation;
   return (
     <span className={cellEditGroup({ surface })}>
+      {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- the pencil beside it is the same action by keyboard. */}
       <span
-        className={
+        // A fact edits where it is read; a table row's click opens the row.
+        onClick={
+          surface === "ledger"
+            ? (event) => {
+                if (clickEditsValue(event)) onStartEdit();
+              }
+            : undefined
+        }
+        className={cn(
           mode === "pencil-wrap"
             ? "min-w-0 break-words whitespace-pre-wrap"
-            : "min-w-0 truncate"
-        }
+            : "min-w-0 truncate",
+          surface === "ledger" && "cursor-text rounded-chip hover:bg-row-hover",
+        )}
       >
         {children}
       </span>

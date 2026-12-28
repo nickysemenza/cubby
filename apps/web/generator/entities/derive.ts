@@ -4,6 +4,8 @@ import {
   type CompiledEntity,
   EntityDeclarationError,
 } from "./declaration-types.ts";
+import { isReservedSectionId } from "@cubby/schemas/record-page";
+import { drawnRelations } from "./record-page.ts";
 import {
   hasBrowserListPage,
   feedsRelationTables,
@@ -180,7 +182,7 @@ export const deriveInverseRelations = (
 };
 
 type RelationSection = Extract<
-  CompiledEntity["inspector"]["detail"]["sections"][number],
+  CompiledEntity["inspector"]["pageSections"][number],
   { kind: "relation" }
 >;
 
@@ -269,13 +271,9 @@ export const deriveRelationSections = (
   const gaps: string[] = [];
   const derivedEntities = entities.map((entity) => {
     if (!hasGenericDetail(entity)) return entity;
-    const { detail } = entity.inspector;
-    const declared = new Set(
-      detail.sections.flatMap((section) =>
-        section.kind === "relation" ? [section.relation] : [],
-      ),
-    );
-    const sectionIds = new Set(detail.sections.map(({ id }) => id));
+    const { detail, pageSections, pageFacts } = entity.inspector;
+    const declared = drawnRelations(pageSections, pageFacts.sameOutput);
+    const sectionIds = new Set<string>(pageSections.map(({ id }) => id));
     const omitRelations = { ...detail.omitRelations };
     for (const key of Object.keys(detail.relationFilterOverrides)) {
       if (
@@ -319,6 +317,12 @@ export const deriveRelationSections = (
         continue;
       }
       const id = kebab(relation.key);
+      if (isReservedSectionId(id)) {
+        gaps.push(
+          `${entity.key} derives a section ${id} for relation ${relation.key}, which is a reserved section id. Declare the section with an id of its own.`,
+        );
+        continue;
+      }
       if (sectionIds.has(id)) {
         gaps.push(
           `${entity.key} derives a section ${id} for relation ${relation.key}, but a section already uses that id.`,
@@ -326,7 +330,7 @@ export const deriveRelationSections = (
         continue;
       }
       const used = new Set(
-        [...detail.sections, ...derived].flatMap((section) =>
+        [...pageSections, ...derived].flatMap((section) =>
           section.kind === "relation" &&
           entity.relations.find(({ key }) => key === section.relation)
             ?.target === target.key
@@ -349,7 +353,6 @@ export const deriveRelationSections = (
         contextFields: [],
         id,
         title: relation.label,
-        group: "card",
         relation: relation.key,
         filter,
         columns: target.fieldModel.fields
@@ -369,11 +372,8 @@ export const deriveRelationSections = (
       ...entity,
       inspector: {
         ...entity.inspector,
-        detail: {
-          ...detail,
-          sections: [...detail.sections, ...derived],
-          omitRelations,
-        },
+        pageSections: [...pageSections, ...derived],
+        detail: { ...detail, omitRelations },
       },
     };
   });

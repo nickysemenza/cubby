@@ -101,7 +101,7 @@ function EventRow({
         title={label}
         aria-label={label}
       >
-        <span className="w-10 shrink-0 text-muted-foreground tabular-nums">
+        <span className="min-w-12 shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">
           {when}
         </span>
         <span className="min-w-0 flex-1">

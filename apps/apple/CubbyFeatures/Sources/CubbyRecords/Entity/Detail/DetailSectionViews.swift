@@ -25,19 +25,21 @@ struct EntityHeroView<Actions: View>: View {
     private var presentation: EntityPresentation { descriptor.presentation }
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     let showsTitle: Bool
-    let showsNeeds: Bool
+    /// True when a notice directly under the hero already gives the header's state reason in full.
+    let hidesStateReason: Bool
     /// When set, a record with no image shows an add-photo tile where its photo would be.
     let onAddPhoto: (() -> Void)?
 
     init(
-        descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
-        requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions
+        descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil,
+        hidesStateReason: Bool = false, requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil,
+        @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
         self.showsTitle = showsTitle ?? true
-        self.showsNeeds = showsNeeds
+        self.hidesStateReason = hidesStateReason
         self.onAddPhoto = onAddPhoto
         self.actions = actions()
     }
@@ -87,7 +89,7 @@ struct EntityHeroView<Actions: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            let facts = RecordHeaderFacts(descriptor: descriptor, row: row, showsNeeds: showsNeeds)
+            let facts = RecordHeaderFacts(descriptor: descriptor, row: row)
             if facts.hasContent { facts }
             actions
         }
@@ -105,9 +107,13 @@ struct EntityHeroView<Actions: View>: View {
     }
 
     /// Without a photo, the iPhone title leads unless the record has an image or emoji of its
-    /// own; iPad and Mac keep the entity glyph beside the title.
+    /// own; iPad and Mac keep the entity glyph beside the title, except on Runs which lead with
+    /// their purpose pill instead of a generic box placeholder.
     private var showsPlaceholder: Bool {
-        media == .side || row.imageURL != nil || descriptor.recordEmoji(in: row) != nil
+        if descriptor.key == .run && row.imageURL == nil && descriptor.recordEmoji(in: row) == nil {
+            return false
+        }
+        return media == .side || row.imageURL != nil || descriptor.recordEmoji(in: row) != nil
     }
 
     /// The empty hero's quiet invitation: a dashed tile with the camera glyph, opening the picker.
@@ -117,9 +123,9 @@ struct EntityHeroView<Actions: View>: View {
                 .font(.title3)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .frame(width: imageSize, height: imageSize)
-                .background(CubbyTokens.inset, in: .rect(cornerRadius: CubbyTokens.radiusControl))
+                .background(CubbyTokens.well, in: .rect(cornerRadius: CubbyTokens.Radius.control))
                 .overlay {
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                         .strokeBorder(CubbyTokens.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
         }
@@ -149,17 +155,17 @@ struct EntityHeroView<Actions: View>: View {
                         .frame(width: imageSize, height: imageSize)
                 }
             }
-            .background(CubbyTokens.inset)
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous))
+            .background(CubbyTokens.well)
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous))
             .clipped()
             .overlay(alignment: .topLeading) {
                 // The 56pt thumb is too small for a corner pill; its "Borrowed · …" caption says it.
                 if photo.isBorrowed && fullWidth {
-                    PhotoCornerPill(text: "Borrowed").padding(6)
+                    PhotoCornerPill(text: "Borrowed").padding(CubbyTokens.Space.sm)
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous).strokeBorder(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous).strokeBorder(
                     CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             }
         }
@@ -172,7 +178,7 @@ struct EntityHeroView<Actions: View>: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if showsTitle {
                 Text(row.title)
                     .font(media == .tile ? .title3.weight(.semibold) : .headline)
@@ -187,16 +193,20 @@ struct EntityHeroView<Actions: View>: View {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let currentMarker { CurrentDeviceBadge(label: currentMarker) }
                     if let kind { StatusPill(kind: kind) }
-                    if let state { StatusPill(state: state, size: .header) }
+                    if let state {
+                        StatusPill(
+                            state: state, size: .header,
+                            trailing: hidesStateReason ? .some(nil) : nil)
+                    }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
             headerMetadata
             if explainsImage {
                 Button {
                     showingImageChain = true
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
                         Image(heroPhoto?.isBorrowed == true ? .inherited : .photos)
                             .font(.caption2)
                         Text(heroSourcePillLabel)
@@ -205,22 +215,22 @@ struct EntityHeroView<Actions: View>: View {
                             .multilineTextAlignment(.leading)
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     // A rounded rect, not a capsule, so a wrapped second line keeps its corners.
                     .background(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous).fill(
-                            CubbyTokens.inset)
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous).fill(
+                            CubbyTokens.well)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                             .strokeBorder(
                                 CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Why this cover image")
                 .accessibilityIdentifier("detail.hero.whyImage")
-                .padding(.top, 2)
+                .padding(.top, CubbyTokens.Space.xs)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -413,16 +423,12 @@ struct RecordBreadcrumb: View {
     let links: [RecordReference]
 
     init(row: EntityRow) {
-        #if os(iOS)
-            links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
-                guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
-                    let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
-                else { return nil }
-                return RecordReference(entity: key, id: id, title: name)
-            }
-        #else
-            links = []
-        #endif
+        links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
+            guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
+                let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
+            else { return nil }
+            return RecordReference(entity: key, id: id, title: name)
+        }
     }
 
     var body: some View {
@@ -437,7 +443,7 @@ struct RecordBreadcrumb: View {
                         // A List row can activate every NavigationLink in the breadcrumb.
                         // Give each plain button its own destination.
                         RecordReferenceLink(ref: link, style: .field) {
-                            app.navigator.push(link.route)
+                            app.navigator.openRecord(RecordSelection(key: link.entity, id: link.targetID))
                         }
                         .font(.footnote)
                     }
@@ -471,8 +477,19 @@ enum DetailHeaderLine {
         if !showsPath { return when }
         let parts = [crumbs.isEmpty ? nil : crumbs.joined(separator: " › "), when].compactMap { $0 }
         if !parts.isEmpty { return parts.joined(separator: " · ") }
+        let renderedHeaderLines: Set<String> = Set(
+            descriptor.presentation.detailLines.compactMap { line -> String? in
+                guard let field = descriptor.field(line.field),
+                    let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
+                else { return nil }
+                return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+        )
         func addsContext(_ value: String) -> Bool {
-            !value.isEmpty && value.caseInsensitiveCompare(row.title) != .orderedSame
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty
+                && trimmed.caseInsensitiveCompare(row.title) != .orderedSame
+                && !renderedHeaderLines.contains(trimmed.lowercased())
         }
         return row.subtitle.flatMap { addsContext($0) ? $0 : nil }
             ?? descriptor.presentation.summaryFieldKeys.lazy.compactMap { key in
@@ -522,6 +539,18 @@ struct FieldsSectionView: View {
     let row: EntityRow
     let keys: [String]
     var summary = false
+    /// When true (planner-driven sections), `keys` is already owned by this section and skips
+    /// legacy `summaryFieldKeys` / `headerFieldKeys` subtraction.
+    var exactKeys = false
+    /// Optional slice of `visibleFields` (used on iPhone to split the first 4 facts above
+    /// "All details" from the remainder inside it).
+    var rowSlice: Range<Int>? = nil
+    /// Whether to show the folded "N not recorded" disclosure after visible rows.
+    var showsUnrecordedSummary = true
+    /// Whether to show decorative per-field label icons (false in side-column fact cards).
+    var showsFieldIcons = true
+    /// Open quality checks keyed by field key so missing facts show once in their own row.
+    var missingFieldChecks: [String: DetailQualityModel.Check] = [:]
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
     @State private var resolutionReview: ResolutionActionRequest?
@@ -529,22 +558,47 @@ struct FieldsSectionView: View {
 
     var hasVisibleRows: Bool { !visibleFields.isEmpty }
 
+    private var displayedRows: [FieldDescriptor] {
+        let all = visibleFields
+        guard let rowSlice else { return all }
+        let lower = max(0, min(rowSlice.lowerBound, all.count))
+        let upper = max(lower, min(rowSlice.upperBound, all.count))
+        return Array(all[lower..<upper])
+    }
+
     var body: some View {
-        let rows = visibleFields
+        let rows = displayedRows
         Group {
-            ForEach(rows, id: \.key) { field in
-                if isCompact(field) {
-                    // Each field needs its own Form cell: a shared cell routes adjacent
-                    // context menus through the first field's menu host.
-                    dossierField(field)
-                        .font(.subheadline)
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        .listRowInsets(
-                            EdgeInsets(
-                                top: 0, leading: CubbyTokens.Space.md,
-                                bottom: 0, trailing: CubbyTokens.Space.md))
-                } else {
-                    fieldRowWithResolutionActions(field)
+            if exactKeys {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.key) { index, field in
+                        if index > 0 {
+                            SheetCardDivider(inset: 0)
+                        }
+                        fieldRowWithResolutionActions(field)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // A record pill already brings its own touch target.
+                            .padding(.vertical, drawsRecordPill(field) ? 0 : CubbyTokens.Space.sm)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                }
+                .environment(\.showsFieldLabelIcons, showsFieldIcons)
+            } else {
+                ForEach(rows, id: \.key) { field in
+                    if isCompact(field) {
+                        // Each field needs its own Form cell: a shared cell routes adjacent
+                        // context menus through the first field's menu host.
+                        dossierField(field)
+                            .font(.subheadline)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                            .listRowInsets(
+                                EdgeInsets(
+                                    top: 0, leading: CubbyTokens.Space.md,
+                                    bottom: 0, trailing: CubbyTokens.Space.md))
+                    } else {
+                        fieldRowWithResolutionActions(field)
+                    }
                 }
             }
         }
@@ -556,11 +610,11 @@ struct FieldsSectionView: View {
                     appModel.recordEntityMutation(keys: [descriptor.key])
                 })
         }
-        if rows.isEmpty {
+        if rowSlice == nil, visibleFields.isEmpty {
             Text("Nothing recorded").foregroundStyle(.secondary)
                 .preference(key: DetailSectionEmpty.self, value: true)
-        } else if !summary {
-            let shown = Set(rows.map(\.key))
+        } else if !summary, showsUnrecordedSummary {
+            let shown = Set(visibleFields.map(\.key))
             let unrecorded = candidateFields.filter { !shown.contains($0.key) }
             if !unrecorded.isEmpty {
                 // Fields without a value fold into one line rather than a row of dashes each.
@@ -572,6 +626,17 @@ struct FieldsSectionView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private func drawsRecordPill(_ field: FieldDescriptor) -> Bool {
+        switch field.detailRenderer {
+        case .runStartedBy: RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+        case .runPurchase: RunFieldPresentation.purchaseRef(in: row.raw) != nil
+        default:
+            field.reference?.multiple != true
+                && EntityFieldValue.resolvedItems(in: row.raw, field: field, surface: "detail") == nil
+                && EntityFieldValue.reference(in: row.raw, field: field) != nil
         }
     }
 
@@ -601,8 +666,15 @@ struct FieldsSectionView: View {
                     FieldValueStatus(raw: row.raw, field: field)
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
+                if exactKeys && descriptor.key == .product && field.key == "owners" {
+                    ProductOwnerButton(productID: ProductCode(row.id))
+                        .padding(.top, CubbyTokens.Space.xs)
+                }
             }
-            .frame(minHeight: isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
+            .frame(
+                minHeight: exactKeys
+                    ? 24 : (isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
+            )
             .modifier(inlineEntry(field))
             .modifier(
                 FieldExplanationPresenter(
@@ -719,6 +791,9 @@ struct FieldsSectionView: View {
     }
 
     private var candidateFields: [FieldDescriptor] {
+        if exactKeys {
+            return keys.compactMap { descriptor.field($0) }
+        }
         // The hero, header and summary have their own slots.
         let placed =
             summary
@@ -732,6 +807,8 @@ struct FieldsSectionView: View {
 
     var visibleFields: [FieldDescriptor] {
         candidateFields.filter { field in
+            if exactKeys && descriptor.key == .product && field.key == "owners" { return true }
+            if missingFieldChecks[field.key] != nil { return true }
             if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
             if NativePresentationCoverage.detailHandoff(field) != nil { return true }
             if field.detailRenderer == .expenseSpendingCategory
@@ -742,8 +819,26 @@ struct FieldsSectionView: View {
             if field.detailRenderer == .recipeSource {
                 return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
             }
+            if field.detailRenderer == .runPurchase {
+                return RunFieldPresentation.purchaseRef(in: row.raw) != nil
+            }
+            if field.detailRenderer == .runStartedBy {
+                return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+                    || RunFieldPresentation.startedByText(in: row.raw) != nil
+            }
+            if field.detailRenderer == .runWallTime {
+                return RunFieldPresentation.isActive(in: row.raw) || displayText(field) != nil
+            }
+            if field.detailRenderer == .runAiCost {
+                return RunFieldPresentation.hasAiCost(in: row.raw)
+            }
             if field.itemsPath != nil {
                 return !field.detailItems(in: row.raw).isEmpty
+            }
+            if field.reference?.multiple == true,
+                field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue?.isEmpty == true
+            {
+                return false
             }
             return EntityFieldValue.reference(in: row.raw, field: field) != nil || displayText(field) != nil
         }
@@ -755,13 +850,21 @@ struct FieldsSectionView: View {
             LabeledContent {
                 OpenOnWebButton(target: handoff.target(key: descriptor.key, id: row.id), label: handoff.label)
             } label: {
-                AttributeLabel(field.label, icon: field.icon)
+                if showsFieldIcons {
+                    AttributeLabel(field.label, icon: field.icon)
+                } else {
+                    Text(field.label)
+                }
             }
         } else if let reason = field.displayApplicabilityRefusal(in: row.raw) {
             LabeledContent {
                 inapplicableValue(field, reason: reason)
             } label: {
-                AttributeLabel(field.label, icon: field.icon)
+                if showsFieldIcons {
+                    AttributeLabel(field.label, icon: field.icon)
+                } else {
+                    Text(field.label)
+                }
             }
         } else if field.reference?.multiple == true {
             RecordReferenceList(
@@ -771,7 +874,8 @@ struct FieldsSectionView: View {
         } else if field.detailRenderer == .productExternalIds {
             let identifiers = IdentifierPresentation.grouped(
                 field.surfaceValue(in: row.raw, surface: "detail") ?? .null)
-            ForEach(Array(identifiers.enumerated()), id: \.offset) { _, identifier in
+            ForEach(identifiers.stableKeyed(by: \.text)) { entry in
+                let identifier = entry.value
                 if let url = identifier.url {
                     Link(identifier.text, destination: url)
                         .font(.cubbyBody).fixedSize(horizontal: false, vertical: true)
@@ -812,6 +916,55 @@ struct FieldsSectionView: View {
             let source = RecipeSourcePresentation.parse(row.raw.recordValue(field.key))
         {
             recipeSourceRow(field, source: source)
+        } else if field.detailRenderer == .runStartedBy {
+            LabeledContent {
+                if let partyRef = RunFieldPresentation.startedByPartyRef(in: row.raw) {
+                    RecordReferenceLink(
+                        ref: partyRef, style: .field, alignment: .trailing, hasMenu: false)
+                } else if let name = RunFieldPresentation.startedByText(in: row.raw) {
+                    Text(name)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runPurchase,
+            let purchaseRef = RunFieldPresentation.purchaseRef(in: row.raw)
+        {
+            LabeledContent {
+                RecordReferenceLink(
+                    ref: purchaseRef, style: .field, alignment: .trailing, hasMenu: false)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runWallTime {
+            LabeledContent {
+                RunLiveWallTimeText(
+                    row: row, font: .cubbyBody, color: CubbyTokens.graphiteSecondary)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runAiCost {
+            LabeledContent {
+                Text(RunFieldPresentation.aiCostLabel(in: row.raw))
+                    .font(.cubbyBody.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(1)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
         } else if let items = EntityFieldValue.resolvedItems(in: row.raw, field: field, surface: "detail") {
             ResolvedListRows(
                 field: field, subject: EntityRef(entity: descriptor.key, id: row.id), items: items)
@@ -857,12 +1010,26 @@ struct FieldsSectionView: View {
                                 )
                                 .textSelection(.enabled)
                                 .multilineTextAlignment(.trailing)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
                 // The marker reads as part of the value, not as a separate VoiceOver stop.
                 .accessibilityElement(children: .combine)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if let gap = missingFieldChecks[field.key] {
+            LabeledContent {
+                Label("Missing", icon: .warning)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CubbyTokens.warningInk)
+                    .help(gap.detail)
+                    .accessibilityLabel("\(field.label): Missing. \(gap.detail)")
             } label: {
                 FieldExplanationLabel(
                     field: field,
@@ -903,6 +1070,7 @@ struct FieldsSectionView: View {
                 if let cookbookID {
                     RecordReferenceLink(
                         ref: RecordReference(entity: .cookbook, id: cookbookID, title: title),
+                        style: .field,
                         showsMark: true,
                         alignment: .trailing, hasMenu: false)
                 } else {
@@ -956,283 +1124,7 @@ struct InlineEditEntry: ViewModifier {
     }
 }
 
-// MARK: - Relation
-
-/// A `relation` section: the target's filtered rows as links, capped at the declared `limit`
-/// with "Open all" opening the target's list under the same filter. Creation lives in the detail
-/// menu. As the record's lead it is its own section; `grouped`, it is one group of the Relations
-/// section: a counted heading over at most three preview rows, "Open all" when it holds more,
-/// and nothing at all once it loads empty (Relations names it under "Nothing in").
-struct RelationSectionView: View {
-    let model: RelationSectionModel
-    let row: EntityRow
-    var grouped = false
-
-    static let previewRows = 3
-
-    @Environment(AppModel.self) private var appModel
-    @State private var context: [String: RelationFinancialEvidence] = [:]
-    @State private var contextError: ErrorDiagnostic?
-    @State private var contextRevision = 0
-
-    private struct RelationFinancialEvidence {
-        let movementKinds: [String]
-        let hasPlanned: Bool
-        let hasLink: Bool
-    }
-
-    private var hasFinancialContext: Bool {
-        (model.source.key == .product && model.target.key == .purchase)
-            || (model.source.key == .purchase && model.target.key == .product)
-    }
-
-    var body: some View {
-        let fields = FieldsSectionView(
-            descriptor: model.source, row: row, keys: model.spec.contextFields)
-        if grouped {
-            if !model.isLoadedEmpty || fields.hasVisibleRows {
-                // The heading alone owns the loads: a modifier on the group would repeat them
-                // once per row.
-                loading(
-                    RelationGroupHeading(
-                        title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count),
-                        icon: model.relationIcon))
-                if fields.hasVisibleRows { fields }
-                content
-            }
-        } else if model.isLoadedEmpty && !fields.hasVisibleRows {
-            // An empty relation is one quiet row, not a headed section.
-            loading(Section { quietRow })
-        } else {
-            loading(
-                Section {
-                    if fields.hasVisibleRows { fields }
-                    content
-                } header: {
-                    AttributeLabel(model.countedTitle, icon: model.relationIcon)
-                        .detailContentsHeader(empty: false)
-                })
-        }
-    }
-
-    private func loading<V: View>(_ view: V) -> some View {
-        view
-            .task(id: "\(model.source.key.rawValue):\(model.recordID):\(model.id)") {
-                await model.list.loadInitial()
-                await model.loadConnectionEvidence()
-            }
-            .task(
-                id:
-                    "\(model.source.key.rawValue):\(model.recordID):\(contextRevision):\(model.list.rows.map(\.id).joined(separator: ","))"
-            ) {
-                context = [:]
-                contextError = nil
-                await loadFinancialContext()
-            }
-            .onChange(of: model.list.activity) { previous, current in
-                if previous == .refreshing, current == .idle { contextRevision += 1 }
-            }
-    }
-
-    private func loadFinancialContext() async {
-        guard hasFinancialContext else { return }
-        do {
-            var evidence: [String: RelationFinancialEvidence] = [:]
-            let ids = model.list.rows.map(\.id)
-            for start in stride(from: 0, to: ids.count, by: 50) {
-                let page = try await appModel.client.relationRows(
-                    source: EntityRef(entity: model.source.key, id: model.recordID),
-                    relation: model.spec.relation,
-                    targetIDs: Array(ids[start..<min(start + 50, ids.count)]))
-                guard let rows = page["items"]?.arrayValue else {
-                    throw DecodingError.dataCorrupted(
-                        .init(
-                            codingPath: [], debugDescription: "Relation page is missing items: \(page)"))
-                }
-                guard page["totalCount"]?.doubleValue == Double(rows.count) else {
-                    throw DecodingError.dataCorrupted(
-                        .init(
-                            codingPath: [], debugDescription: "Incomplete targeted relation page: \(page)"))
-                }
-                for row in rows {
-                    guard let id = row["productId"]?.stringValue ?? row["purchaseId"]?.stringValue,
-                        let kinds = row["movementKinds"]?.arrayValue,
-                        kinds.allSatisfy({ $0.stringValue != nil }),
-                        let planned = row["hasPlanned"]?.boolValue,
-                        let source = row["source"]?.stringValue,
-                        ["expense", "link", "both"].contains(source)
-                    else {
-                        throw DecodingError.dataCorrupted(
-                            .init(
-                                codingPath: [], debugDescription: "Invalid relation movement row: \(row)"))
-                    }
-                    evidence[id] = RelationFinancialEvidence(
-                        movementKinds: kinds.compactMap(\.stringValue), hasPlanned: planned,
-                        hasLink: source == "link" || source == "both")
-                }
-            }
-            try Task.checkCancellation()
-            context = evidence
-            contextError = nil
-        } catch  where error.isCancellation {
-        } catch {
-            guard !Task.isCancelled else { return }
-            contextError = appModel.handleInlineError(error, context: "detail.relationFinancialContext")
-        }
-    }
-
-    @ViewBuilder
-    private func financialBadges(_ evidence: RelationFinancialEvidence, rowID: String) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            ForEach(evidence.movementKinds, id: \.self) { kind in
-                StatusPill(text: "Movement · \(kind.capitalized)")
-                    .accessibilityIdentifier(
-                        "relation.evidence.\(model.target.key.rawValue).\(rowID).movement.\(kind)")
-            }
-            if evidence.hasPlanned {
-                StatusPill(text: "Planned", tone: .warning)
-                    .accessibilityIdentifier(
-                        "relation.evidence.\(model.target.key.rawValue).\(rowID).planned")
-            }
-            if evidence.hasLink {
-                StatusPill(text: "Linked")
-                    .accessibilityIdentifier("relation.evidence.\(model.target.key.rawValue).\(rowID).linked")
-            }
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var quietRow: some View {
-        Text(model.spec.empty ?? "\(model.title) · 0")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
-            .accessibilityIdentifier("relation.empty.\(model.id)")
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        let list = model.list
-        switch list.phase {
-        case .idle, .loading:
-            LoadingIndicator(label: "Loading \(model.target.plural)")
-        case .unavailable(let message), .failed(let message):
-            InlineLoadFailure(message: message) { await list.loadInitial() }
-        case .loaded:
-            if list.rows.isEmpty {
-                Text(model.spec.empty ?? "No \(model.target.plural.lowercased())").foregroundStyle(.secondary)
-                    .preference(key: DetailSectionEmpty.self, value: true)
-            }
-            let contextFields = model.suppliedContextFields
-            ForEach(grouped ? Array(list.rows.prefix(Self.previewRows)) : list.rows) { row in
-                let hasCommand = ActionPlacement(entity: model.target, row: row).rowCommand != nil
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    // The related record's row command (a subtask's Done) sits outside its link.
-                    HStack(spacing: 0) {
-                        RelationRowCommand(entity: model.target.key, row: row) {
-                            Task { await list.refresh() }
-                        }
-                        NavigationLink(value: Route.entityDetail(model.target.key, id: row.id)) {
-                            EntityRowView(
-                                key: model.target.key, row: row, columns: model.spec.columns,
-                                contextFields: contextFields, showsFallbackImage: !hasCommand)
-                        }
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(row.id)")
-                    }
-                    if let evidence = context[row.id] { financialBadges(evidence, rowID: row.id) }
-                    if let evidence = model.connectionEvidence[row.id] {
-                        RecordPathView(paths: evidence.paths)
-                    }
-                }
-                .recordListRowInsets(hasLeadingCommand: hasCommand)
-            }
-            if let error = contextError {
-                InlineLoadFailure(diagnostic: error) { await loadFinancialContext() }
-            }
-            if let error = model.connectionError {
-                InlineLoadFailure(message: error) { await model.loadConnectionEvidence() }
-            }
-            if list.hasMore || (grouped && list.rows.count > Self.previewRows) {
-                NavigationLink(value: Route.entityList(model.target.key, filters: list.filters)) {
-                    Text(list.meta?.totalCount.map { "Open all · \(ValueFormat.count($0))" } ?? "Open all")
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                }
-                .accessibilityIdentifier("relation.openAll.\(model.id)")
-            }
-        }
-    }
-}
-
-package extension RelationSectionModel {
-    var title: String { section.title ?? target.plural }
-    var relationIcon: CubbyIcon { source.relation(spec.relation)?.icon ?? target.icon }
-    /// "Photos · 12" once the first page reports the relation's total.
-    var countedTitle: String {
-        list.meta?.totalCount.map { "\(title) · \(ValueFormat.count($0))" } ?? title
-    }
-    var isLoadedEmpty: Bool { list.phase == .loaded && list.rows.isEmpty }
-}
-
 // MARK: - Journal
-
-/// The journal variant's leading section: the first relation's rows as entry cards, newest first.
-struct EntityJournalSectionView: View {
-    let model: RelationSectionModel
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        Section {
-            journalContent
-        } header: {
-            AttributeLabel(model.section.title ?? "Journal", icon: model.relationIcon)
-                .detailContentsHeader(empty: false)
-        }
-        .task {
-            await model.list.loadInitial()
-            await model.loadConnectionEvidence()
-        }
-        .reloadsForEntityChanges(of: [model.target.key, model.source.key, .image]) {
-            guard model.list.phase == .loaded else { return }
-            await model.list.refresh()
-            await model.loadConnectionEvidence()
-        }
-    }
-
-    @ViewBuilder
-    private var journalContent: some View {
-        let list = model.list
-        switch list.phase {
-        case .idle, .loading:
-            LoadingIndicator(label: "Loading journal")
-        case .unavailable(let message), .failed(let message):
-            InlineLoadFailure(message: message) { await list.loadInitial() }
-        case .loaded:
-            let contextFields = model.suppliedContextFields
-            ForEach(list.rows) { row in
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    EntityJournalEntryRow(
-                        descriptor: model.target, row: row, columns: model.spec.columns,
-                        contextFields: contextFields)
-                    if let evidence = model.connectionEvidence[row.id] {
-                        RecordPathView(paths: evidence.paths)
-                    }
-                }
-                .recordListRowInsets()
-            }
-            if list.hasMore {
-                Button("Load more") {
-                    Task {
-                        await list.loadNextPage()
-                        await model.loadConnectionEvidence()
-                    }
-                }
-                .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
-                .disabled(list.activity != .idle)
-            }
-        }
-    }
-}
 
 /// One journal entry: title, observed day, kind chip, note, and the entry's own-photo strip.
 struct EntityJournalEntryRow: View {
@@ -1306,6 +1198,7 @@ struct EntityJournalEntryRow: View {
                     contextFields: contextFields,
                     showsLeadingImage: photos.isEmpty)
             }
+            .buttonStyle(.plain)
             .navigationLinkIndicatorVisibility(.hidden)
 
             if let note = row.raw["notes"]?.stringValue, !note.isEmpty {
@@ -1321,11 +1214,12 @@ struct EntityJournalEntryRow: View {
                             Button {
                                 selectedPhoto = Selection(id: photo.id)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     journalTile(photo)
                                         .overlay(alignment: .topLeading) {
                                             if photo.isCover {
-                                                PhotoCornerPill(text: "Cover", prominent: true).padding(5)
+                                                PhotoCornerPill(text: "Cover", prominent: true).padding(
+                                                    CubbyTokens.Space.xs)
                                             }
                                         }
                                     PhotoMetadataFooter(
@@ -1360,9 +1254,30 @@ struct EntityJournalEntryRow: View {
 }
 
 private struct DetailFieldContentStyle: LabeledContentStyle {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     func makeBody(configuration: Configuration) -> some View {
-        LabeledContent(configuration)
-            .labeledContentStyle(.automatic)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                configuration.label
+                configuration.content
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
+                configuration.label
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                configuration.content
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -1377,7 +1292,8 @@ struct DetailDisplayRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             AttributeLabel(field.label, icon: field.icon).font(.cubbyLabel)
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
+            ForEach(rows.stableKeyed { "\($0.entity?.rawValue ?? ""):\($0.id ?? ""):\($0.title)" }) { entry in
+                let item = entry.value
                 if let entity = item.entity, let id = item.id {
                     NavigationLink(value: Route.entityDetail(entity, id: id)) { content(item) }
                 } else {
@@ -1389,7 +1305,7 @@ struct DetailDisplayRows: View {
 
     private func content(_ item: DetailDisplayRow) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(item.title)
                 if let subtitle = item.subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.cubbyLabel).foregroundStyle(.secondary)
@@ -1420,13 +1336,18 @@ private struct ResolvedListRows: View {
                 if items.isEmpty, let emptyLabel = field.emptyLabel {
                     Text(emptyLabel).foregroundStyle(.secondary)
                 }
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ForEach(
+                    items.stableKeyed {
+                        "\($0.reference?.entity.rawValue ?? ""):\($0.reference?.id ?? ""):\($0.label)"
+                    }
+                ) { entry in
+                    let item = entry.value
                     if let reference = item.reference {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             RecordReferenceLink(
                                 ref: RecordReference(
                                     entity: reference.entity, id: reference.id, title: item.label),
-                                alignment: .trailing, hasMenu: false)
+                                style: .field, alignment: .trailing, hasMenu: false)
                             if item.inherited { InheritedMarker() }
                         }
                     } else {
@@ -1479,13 +1400,16 @@ private struct RecordReferenceList: View {
                 VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                     let limit = expanded ? items.count : field.referencePreviewLimit ?? items.count
                     let shown = Array(items.prefix(limit))
-                    ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                    ForEach(
+                        shown.stableKeyed { $0["id"]?.stringValue ?? $0.stringValue ?? "" }
+                    ) { entry in
+                        let item = entry.value
                         if let id = item["id"]?.stringValue ?? item.stringValue {
                             let emoji = item["emoji"]?.stringValue
                             RecordReferenceLink(
                                 ref: RecordReference(
                                     entity: target, id: id, title: item["name"]?.stringValue, emoji: emoji),
-                                showsMark: emoji != nil, alignment: .trailing, hasMenu: false
+                                style: .field, showsMark: emoji != nil, alignment: .trailing, hasMenu: false
                             )
                             .fixedSize(horizontal: false, vertical: true)
                         }

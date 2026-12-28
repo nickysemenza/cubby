@@ -14,11 +14,17 @@ import { cn } from "cn";
 import { useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
+import {
+  ImageChainPopover,
+  type ImageChainQueryOptions,
+} from "~/entity/fields/explanation/image-chain";
+import { formatCount } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { PrimaryIcon } from "~/ui/icons/primary.gen";
+import { Button } from "~/ui/primitives/button";
 
 import { PhotoViewer, type PhotoViewerMetadata } from "./photo-viewer";
 
@@ -178,11 +184,13 @@ export function PhotoMetadataFooter({
       <div className="flex items-center justify-between gap-1.5 truncate text-foreground/90">
         <span className="min-w-0 truncate font-medium">
           {ownerRef ? (
-            <EntityRefLink
-              entity={ownerRef.entityKind}
-              id={ownerRef.entityId}
-              name={line1Label}
-            />
+            <RecordPillHost host="strip">
+              <EntityRefLink
+                entity={ownerRef.entityKind}
+                id={ownerRef.entityId}
+                name={line1Label}
+              />
+            </RecordPillHost>
           ) : (
             line1Label
           )}
@@ -198,6 +206,64 @@ export function PhotoMetadataFooter({
           {line2Parts.join(" · ")}
         </div>
       )}
+    </div>
+  );
+}
+
+const INITIAL_BORROWED_LIMIT = 12;
+
+/** Single-line caption beneath a borrowed photo tile. */
+function BorrowedTileCaption({
+  image,
+  showOwner,
+}: {
+  image: DisplayImageSummary;
+  showOwner: boolean;
+}) {
+  const ownerLabel =
+    image.ownerLabel ??
+    image.ownerRef?.entityId ??
+    SOURCE_CLASS_BADGE[image.sourceClass ?? "own"];
+
+  if (showOwner) {
+    return (
+      <div
+        data-borrowed-caption=""
+        className="mt-1 flex min-w-0 items-center overflow-hidden px-0.5 text-2xs leading-snug"
+      >
+        {image.ownerRef ? (
+          <RecordPillHost host="strip">
+            <EntityRefLink
+              entity={image.ownerRef.entityKind}
+              id={image.ownerRef.entityId}
+              name={ownerLabel}
+              className="max-w-full min-w-0"
+            />
+          </RecordPillHost>
+        ) : (
+          <span
+            className="min-w-0 truncate text-foreground/90"
+            title={ownerLabel}
+          >
+            {ownerLabel}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const secondary =
+    (image.caption && image.caption !== ownerLabel ? image.caption : null) ??
+    image.observedAt ??
+    SOURCE_CLASS_BADGE[image.sourceClass ?? "own"];
+
+  return (
+    <div
+      data-borrowed-caption=""
+      className="mt-1 truncate px-0.5 text-2xs leading-snug text-muted-foreground"
+      title={secondary}
+    >
+      {secondary}
     </div>
   );
 }
@@ -259,9 +325,11 @@ function displaySummaryToViewerMetadata(
 }
 
 /**
- * Borrower Photos band (Planting, Plant, Inventory, Expense, Device, etc.):
- * dated photo timeline grouped by real terminal owner, collapsed fallback chip,
- * always-visible 2-line metadata footer, and unified lightbox.
+ * Borrower Photos band (ProductCategory, Planting, Plant, Inventory, Expense,
+ * Device, etc.): one flat grid of fixed square tiles with one-line captions for
+ * single-photo owners, owner sections only when an owner contributes two or
+ * more photos, first 12 tiles then Show all, collapsible fallbacks, "Why this
+ * cover" access even when no cover exists, and a lightbox over the full set.
  */
 export function BorrowedMediaGallery({
   entity,
@@ -286,12 +354,30 @@ export function BorrowedMediaGallery({
     "primary",
   );
   const [showFallbacks, setShowFallbacks] = useState(false);
+  const [showAll, setShowAll] = useState(false);
 
   // Deduplicate fallbacks that already appear in the primary list (e.g. when gallery count is 0).
   const primaryIds = new Set(images.map((item) => item.id));
   const extraFallbacks = fallbacks.filter((item) => !primaryIds.has(item.id));
-  const groups = groupDisplayImagesByOwner(images);
+  const visibleImages = showAll
+    ? images
+    : images.slice(0, INITIAL_BORROWED_LIMIT);
+  const hiddenCount = images.length - visibleImages.length;
+
+  const groups = groupDisplayImagesByOwner(visibleImages);
+  const multiGroups = groups.filter((group) => group.items.length >= 2);
+  const singleItems = groups
+    .filter((group) => group.items.length === 1)
+    .flatMap((group) => group.items);
+  const multiFirst =
+    multiGroups.length > 0 &&
+    (singleItems.length === 0 ||
+      (multiGroups[0]?.items[0]?.flatIndex ?? Number.POSITIVE_INFINITY) <
+        (singleItems[0]?.flatIndex ?? Number.POSITIVE_INFINITY));
   const containFit = shouldContainImageFit({ entityKind: entity });
+  const hasNoCover =
+    coverMode === "none" ||
+    (!coverImageId && images.length === 0 && extraFallbacks.length === 0);
 
   const viewerImages = (
     viewerScope === "primary" ? images : extraFallbacks
@@ -300,86 +386,154 @@ export function BorrowedMediaGallery({
     filename: img.ownerLabel || img.caption || img.id,
   }));
 
-  return (
-    <div className="space-y-4">
-      {groups.length > 0 ? (
-        <div className="space-y-4">
-          {groups.map((group) => (
-            <div key={group.key} className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-                  {group.ownerRef ? (
+  const renderTile = (
+    image: DisplayImageSummary,
+    flatIndex: number,
+    showOwner: boolean,
+  ) => {
+    const isCover =
+      coverMode !== "none" &&
+      (coverImageId ? coverImageId === image.id : flatIndex === 0);
+    const src = selectImageRepresentationUrl(image, {
+      surface: "gallery",
+      entityKind: entity,
+    });
+    return (
+      <div
+        key={image.id}
+        data-borrowed-tile=""
+        className={cn(
+          "min-w-0",
+          // An original beside its cutout takes two tiles' room.
+          image.representations?.transparent && "col-span-2",
+        )}
+      >
+        <PhotoGalleryPreview
+          original={src}
+          representations={image.representations}
+          title={image.ownerLabel ?? image.caption ?? image.id}
+          entity={entity}
+          isCover={isCover}
+          pinned={image.pinned}
+          sourceClass={image.sourceClass}
+          fit={containFit ? "contain" : "cover"}
+          onOpen={(cutout) => {
+            setInitialCutout(cutout);
+            setViewerScope("primary");
+            setViewerIndex(flatIndex);
+          }}
+        />
+        <BorrowedTileCaption image={image} showOwner={showOwner} />
+      </div>
+    );
+  };
+
+  const renderSingleGrid = () =>
+    singleItems.length > 0 ? (
+      <div
+        data-borrowed-flat-grid=""
+        className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,7.5rem),1fr))] gap-3"
+      >
+        {singleItems.map(({ image, flatIndex }) =>
+          renderTile(image, flatIndex, true),
+        )}
+      </div>
+    ) : null;
+
+  const renderMultiGroups = () =>
+    multiGroups.length > 0 ? (
+      <div className="space-y-4">
+        {multiGroups.map((group) => (
+          <div
+            key={group.key}
+            data-borrowed-owner-group=""
+            className="space-y-2"
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+              <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+                {group.ownerRef ? (
+                  <RecordPillHost host="strip">
                     <EntityRefLink
                       entity={group.ownerRef.entityKind}
                       id={group.ownerRef.entityId}
                       name={group.ownerLabel}
+                      className="max-w-full min-w-0"
                     />
-                  ) : (
-                    <span className="truncate">{group.ownerLabel}</span>
-                  )}
-                  <span className="text-2xs font-normal text-muted-foreground">
-                    · {SOURCE_CLASS_BADGE[group.sourceClass]}
-                  </span>
-                </div>
-                {group.observedAt ? (
-                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                    {group.observedAt}
-                  </span>
-                ) : null}
+                  </RecordPillHost>
+                ) : (
+                  <span className="truncate">{group.ownerLabel}</span>
+                )}
+                <span className="shrink-0 text-2xs font-normal text-muted-foreground">
+                  · {formatCount(group.items.length)} ·{" "}
+                  {SOURCE_CLASS_BADGE[group.sourceClass]}
+                </span>
               </div>
-
-              <div className="flex flex-wrap items-start gap-3">
-                {group.items.map(({ image, flatIndex }) => {
-                  const isCover =
-                    coverMode !== "none" &&
-                    (coverImageId
-                      ? coverImageId === image.id
-                      : flatIndex === 0);
-                  const src = selectImageRepresentationUrl(image, {
-                    surface: "gallery",
-                    entityKind: entity,
-                  });
-                  return (
-                    <div
-                      key={image.id}
-                      className={cn(
-                        "max-w-full min-w-0",
-                        image.representations?.transparent
-                          ? "w-[15.75rem]"
-                          : "w-30",
-                      )}
-                    >
-                      <PhotoGalleryPreview
-                        original={src}
-                        representations={image.representations}
-                        title={image.ownerLabel ?? image.caption ?? image.id}
-                        entity={entity}
-                        isCover={isCover}
-                        pinned={image.pinned}
-                        sourceClass={image.sourceClass}
-                        fit={containFit ? "contain" : "cover"}
-                        onOpen={(cutout) => {
-                          setInitialCutout(cutout);
-                          setViewerScope("primary");
-                          setViewerIndex(flatIndex);
-                        }}
-                      />
-                      <PhotoMetadataFooter
-                        ownerRef={image.ownerRef}
-                        ownerLabel={image.ownerLabel}
-                        observedAt={image.observedAt}
-                        showsVersions={Boolean(
-                          image.representations?.transparent,
-                        )}
-                        captureDeviceLabel={image.captureDeviceLabel}
-                        caption={image.caption}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              {group.observedAt ? (
+                <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                  {group.observedAt}
+                </span>
+              ) : null}
             </div>
-          ))}
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,7.5rem),1fr))] gap-3">
+              {group.items.map(({ image, flatIndex }) =>
+                renderTile(image, flatIndex, false),
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : null;
+
+  return (
+    <div className="space-y-3">
+      {hasNoCover ? (
+        <div
+          data-borrowed-no-cover=""
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span>
+            {coverMode === "none"
+              ? "Cover is hidden for this record."
+              : "No cover photo available yet."}
+          </span>
+          <ImageChainPopover
+            entity={entity}
+            id={recordId}
+            explain={explainImageChain}
+          >
+            <span className="text-xs font-medium text-link hover:underline">
+              Why this cover
+            </span>
+          </ImageChainPopover>
+        </div>
+      ) : null}
+
+      {visibleImages.length > 0 ? (
+        <div className="space-y-4">
+          {multiFirst ? (
+            <>
+              {renderMultiGroups()}
+              {renderSingleGrid()}
+            </>
+          ) : (
+            <>
+              {renderSingleGrid()}
+              {renderMultiGroups()}
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {hiddenCount > 0 ? (
+        <div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setShowAll(true)}
+          >
+            Show all ({formatCount(images.length)})
+          </Button>
         </div>
       ) : null}
 
@@ -416,6 +570,7 @@ export function BorrowedMediaGallery({
                       setViewerScope("fallback");
                       setViewerIndex(idx);
                     }}
+                    aria-label={`View fallback ${fallback.ownerLabel ?? fallback.id}`}
                     className="relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted/30"
                   >
                     <PhotoCornerPill sourceClass={fallback.sourceClass} />
@@ -431,12 +586,7 @@ export function BorrowedMediaGallery({
                       className="h-full w-full"
                     />
                   </button>
-                  <PhotoMetadataFooter
-                    ownerRef={fallback.ownerRef}
-                    ownerLabel={fallback.ownerLabel}
-                    observedAt={fallback.observedAt}
-                    hasCutout={Boolean(fallback.representations?.transparent)}
-                  />
+                  <BorrowedTileCaption image={fallback} showOwner />
                 </div>
               ))}
             </div>

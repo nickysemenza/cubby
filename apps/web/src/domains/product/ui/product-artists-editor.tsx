@@ -20,6 +20,7 @@ import { Alert } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-toast";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Popover,
   PopoverContent,
@@ -27,7 +28,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { Spinner } from "~/ui/primitives/spinner";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -442,10 +442,7 @@ export function ProductArtistsDialog({
       }}
     >
       {!ready ? (
-        <Row align="center" gap="xs">
-          <Spinner />
-          <Description size="xs">Loading linked artists...</Description>
-        </Row>
+        <LoadingLine label="Loading linked artists…" />
       ) : (
         <ArtistDraftEditorBody
           draft={draft}

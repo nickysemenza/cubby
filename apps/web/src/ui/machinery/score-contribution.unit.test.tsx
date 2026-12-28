@@ -44,7 +44,7 @@ describe("SegmentedScoreBar", () => {
     );
     const brand = screen.getByRole("button", { name: "Brand · Missing" });
     expect(brand.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Orphaned · Defect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Orphaned · Problem" }));
     expect(onSegmentClick).toHaveBeenCalledWith("orphan");
   });
 

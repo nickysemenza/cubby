@@ -363,7 +363,9 @@ export function AgentTranscript({
   runStartedAtMs,
   onRevealAll,
   contained = false,
+  density = "reading",
   hideHeader = false,
+  showTracing = false,
   filter = "all",
   highlightedEntityIds,
   messageJump,
@@ -385,7 +387,11 @@ export function AgentTranscript({
   onRevealAll?: () => void;
   /** When true, constrains height and scrolls internally (Telemetry Deck). */
   contained?: boolean;
+  /** `dense` tightens row padding for the Telemetry trace view. */
+  density?: "reading" | "dense";
   hideHeader?: boolean;
+  /** Show the Cloudflare traces disclosure (Telemetry only, never live member trace). */
+  showTracing?: boolean;
   filter?: TraceFilter;
   highlightedEntityIds?: ReadonlySet<string>;
   /** Each marker selection requests a jump, even for the same message. */
@@ -404,7 +410,7 @@ export function AgentTranscript({
   );
   const [jumpedToolId, setJumpedToolId] = useState<string | null>(null);
   const effectiveNow = now ?? localNow;
-  const renderToolTimeline = !contained;
+  const renderToolTimeline = !contained && density === "reading";
 
   // Tick once per second only when live without an external clock.
   const needsLocalClock = now === undefined && live && !staleHeartbeat;
@@ -533,7 +539,12 @@ export function AgentTranscript({
   ]);
 
   const backoff = live && retry && retry.at > retry.from ? retry : undefined;
-  if (!tracing && !backoff && messages.length === 0 && settlements.length === 0)
+  if (
+    !(showTracing && tracing) &&
+    !backoff &&
+    messages.length === 0 &&
+    settlements.length === 0
+  )
     return <StatusText>No agent messages have been recorded yet.</StatusText>;
 
   const activityText = live
@@ -550,7 +561,7 @@ export function AgentTranscript({
     <TranscriptRun.Provider value={runId}>
       <PendingToolJump.Provider value={pendingJumpToolId}>
         <div className="relative min-w-0">
-          {(tracing || runId) && (
+          {showTracing && (tracing || runId) && (
             <RunTracing
               runId={runId}
               tracing={tracing ?? { agents: [], workers: [] }}
@@ -1046,7 +1057,7 @@ function ReasoningBeat({
   if (!trimmed) return null;
 
   const lines = trimmed.split("\n");
-  const firstLine = lines[0] ?? trimmed;
+  const firstLine = stripMarkdownInline(lines[0] ?? trimmed);
   const startedMs = parseTimestampMs(part.startedAt);
   const liveElapsedMs =
     streaming && startedMs !== null ? Math.max(0, now - startedMs) : null;
@@ -1082,9 +1093,9 @@ function ReasoningBeat({
           <TraceIcon className="mt-0.5 text-muted-foreground">
             <ThinkingIcon />
           </TraceIcon>
-          <p className="min-w-0 flex-1 font-sans text-xs/5 whitespace-pre-wrap text-foreground-secondary">
+          <MarkdownText className="min-w-0 flex-1 font-sans text-xs/5 text-foreground-secondary">
             {trimmed}
-          </p>
+          </MarkdownText>
           {onInspect ? (
             <button
               type="button"
@@ -1146,9 +1157,9 @@ function ReasoningBeat({
             ) : null}
           </div>
           <TraceCollapsibleContent className="border-l border-border/80 pl-3">
-            <p className="font-sans text-xs/5 [overflow-wrap:anywhere] whitespace-pre-wrap text-foreground-secondary">
+            <MarkdownText className="font-sans text-xs/5 [overflow-wrap:anywhere] text-foreground-secondary">
               {part.text}
-            </p>
+            </MarkdownText>
           </TraceCollapsibleContent>
         </TraceCollapsible>
       </div>
@@ -1436,10 +1447,6 @@ function ToolStep({
                       <TraceTitle className="overflow-visible text-xs wrap-anywhere text-clip whitespace-normal text-muted-foreground">
                         {summary}
                       </TraceTitle>
-                    ) : showRawToolName ? (
-                      <TraceTitle className="overflow-visible font-mono text-2xs wrap-anywhere text-clip whitespace-normal text-muted-foreground">
-                        {call.name}
-                      </TraceTitle>
                     ) : null}
                   </span>
                 </TraceLine>
@@ -1651,6 +1658,36 @@ function ToolPayload({
   );
 }
 
+const SIGNAL_LABELS: Record<string, string> = {
+  compaction: "Context compacted",
+  "purchase-import.start_or_resume": "Run started",
+  start_or_resume: "Run started",
+  "purchase-import.resume": "Run resumed",
+  "purchase-import.abort": "Run aborted",
+  "purchase-import.user_prompt": "Member instruction",
+  "purchase-repair.start": "Repair started",
+  "purchase-repair.resume": "Repair resumed",
+};
+
+function stripMarkdownInline(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/u, "")
+    .replace(/^[-*+]\s+/u, "")
+    .replace(/\*\*(.+?)\*\*/gu, "$1")
+    .replace(/__(.+?)__/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/\*(.+?)\*/gu, "$1")
+    .trim();
+}
+
+function signalLabel(type: string | undefined, purpose: string): string {
+  const key = type ?? purpose;
+  if (SIGNAL_LABELS[key]) return SIGNAL_LABELS[key];
+  const tail = key.split(".").at(-1) ?? key;
+  const words = tail.replaceAll(/[_-]+/gu, " ").trim();
+  return words ? words[0]!.toUpperCase() + words.slice(1) : "Signal";
+}
+
 function SignalLine({
   message,
   originMs,
@@ -1666,16 +1703,19 @@ function SignalLine({
   const attributes = signal?.attributes
     ? Object.entries(signal.attributes)
         .map(([key, value]) => `${key}=${value}`)
-        .join(" ")
+        .join("\n")
     : "";
-  const detailText = message.parts
-    .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
-    .join("\n");
+  const detailText = [
+    attributes,
+    ...message.parts.flatMap((part) =>
+      part.type === "text" && part.text ? [part.text] : [],
+    ),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const offset = offsetFromOrigin(message.createdAt, originMs);
-  const titleText = compaction
-    ? "Context compacted"
-    : (signal?.type ?? message.purpose);
-  const subline = [attributes, message.display].filter(Boolean).join(" · ");
+  const titleText = signalLabel(signal?.type, message.purpose);
+  const subline = message.display?.trim() || "";
 
   if (!detailText) {
     return (
@@ -1702,7 +1742,7 @@ function SignalLine({
                 {titleText}
               </TraceTitle>
               {subline ? (
-                <span className="font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground tabular-nums">
+                <span className="text-2xs [overflow-wrap:anywhere] text-muted-foreground">
                   {subline}
                 </span>
               ) : null}
@@ -1745,7 +1785,7 @@ function SignalLine({
                   {titleText}
                 </TraceTitle>
                 {subline ? (
-                  <span className="font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground tabular-nums">
+                  <span className="text-2xs [overflow-wrap:anywhere] text-muted-foreground">
                     {subline}
                   </span>
                 ) : null}
@@ -1769,7 +1809,7 @@ function SignalLine({
           <span aria-hidden="true" />
           <div className="min-w-0 border-l border-border pl-3">
             <CodeBlock>
-              <CodeBlockHeader label="handoff" value={detailText} />
+              <CodeBlockHeader label="Signal details" value={detailText} />
               <CodeBlockContent>{detailText}</CodeBlockContent>
             </CodeBlock>
           </div>
@@ -1785,28 +1825,43 @@ function SettlementLine({
 }: {
   settlement: AgentConversationSettlement;
 }) {
+  const statusLabel = settlement.outcome === "done" ? "Saved" : "Not answered";
   return (
-    <div className={TRACE_ROW_GRID} data-trace-entry="settlement">
-      <span aria-hidden="true" />
-      <TraceLine
-        status={settlement.outcome === "done" ? undefined : "error"}
-        className="w-full items-start px-0.5 py-0"
-      >
-        <TraceIcon className="mt-0.5">
-          <FlaggedIcon />
-        </TraceIcon>
-        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
-          <TraceTitle className="overflow-visible text-xs font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
-            Settled {settlement.operationId}
-          </TraceTitle>
-          <TraceDescription className="min-w-0 shrink text-xs wrap-anywhere whitespace-normal">
-            {settlement.reason ??
-              (settlement.outcome === "done" ? "Done" : "Unanswered")}
-          </TraceDescription>
-        </span>
-      </TraceLine>
-      <DurationCell duration={null} />
-    </div>
+    <TraceCollapsible className="py-0.5">
+      <div className={TRACE_ROW_GRID} data-trace-entry="settlement">
+        <span aria-hidden="true" />
+        <TraceCollapsibleTrigger className="min-w-0 px-0.5 py-0">
+          <TraceLine
+            status={settlement.outcome === "done" ? undefined : "error"}
+            className="w-full items-start px-0 py-0"
+          >
+            <TraceIcon className="mt-0.5">
+              <FlaggedIcon />
+            </TraceIcon>
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+              <TraceTitle className="overflow-visible text-xs font-medium wrap-anywhere text-clip whitespace-normal text-foreground">
+                {statusLabel}
+              </TraceTitle>
+              {settlement.reason ? (
+                <TraceDescription className="min-w-0 shrink text-xs wrap-anywhere whitespace-normal">
+                  {settlement.reason}
+                </TraceDescription>
+              ) : null}
+            </span>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <DurationCell duration={null} />
+      </div>
+      <TraceCollapsibleContent className="ml-0 border-l-0 pl-0">
+        <div className={TRACE_ROW_GRID}>
+          <span aria-hidden="true" />
+          <p className="min-w-0 border-l border-border pl-3 font-mono text-2xs break-all text-muted-foreground">
+            Operation {settlement.operationId}
+          </p>
+          <span aria-hidden="true" />
+        </div>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }
 

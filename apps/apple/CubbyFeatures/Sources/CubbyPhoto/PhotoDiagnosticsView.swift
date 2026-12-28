@@ -156,8 +156,8 @@ private struct EvidenceSection: View {
             if items.isEmpty {
                 Text("None").foregroundStyle(.secondary)
             }
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                EvidenceRow(label: item.label, confidence: item.confidence)
+            ForEach(items.stableKeyed { "\($0.label):\($0.confidence)" }) { entry in
+                EvidenceRow(label: entry.value.label, confidence: entry.value.confidence)
             }
         }
     }
@@ -168,7 +168,7 @@ private struct EvidenceRow: View {
     let confidence: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(label).lineLimit(2)
             ConfidenceGauge(value: confidence)
         }
@@ -227,7 +227,7 @@ private struct RoutingVerdictRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text("\(verdict.emoji) \(EntityCatalog[verdict.entity].singular)")
                 Spacer()
@@ -253,8 +253,11 @@ private struct FoundationModelsSection: View {
             LabeledContent("Availability", value: report.semanticModel)
             if let semantic = report.semantic {
                 LabeledContent("Status", value: semantic.status)
-                ForEach(Array(semantic.decisions.enumerated()), id: \.offset) { _, decision in
-                    VStack(alignment: .leading, spacing: 2) {
+                ForEach(
+                    semantic.decisions.stableKeyed { "\($0.routeID ?? ""):\($0.explanation)" }
+                ) { entry in
+                    let decision = entry.value
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(decision.routeID ?? "No route").font(.subheadline)
                         Text(decision.explanation).font(.caption).foregroundStyle(.secondary)
                     }
@@ -599,7 +602,7 @@ private struct CompareColumn: View {
     private var shown: String? { value?.isEmpty == false ? value : nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             Text(shown ?? (value == nil ? "Not available" : "None"))
                 .font(isCode && shown != nil ? .cubbyCode : .callout)

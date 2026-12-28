@@ -91,10 +91,15 @@ function ReferenceItems({
     </span>
   );
   // Compact inspector facts hold long email subjects / related records on one
-  // clean truncated line instead of towering multi-line chip blocks.
-  return compactFacts ? (
-    <RecordPillHost host="strip">{list}</RecordPillHost>
-  ) : (
-    list
-  );
+  // clean truncated line instead of towering multi-line chip blocks. When a
+  // single reference pill owns a full-width detail value by itself, opt into
+  // word wrapping so the full name reads without truncation.
+  if (compactFacts) return <RecordPillHost host="strip">{list}</RecordPillHost>;
+  if (items.length === 1 && !trailing)
+    return (
+      <RecordPillHost host="default" wrap="words">
+        {list}
+      </RecordPillHost>
+    );
+  return list;
 }

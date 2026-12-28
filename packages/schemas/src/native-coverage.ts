@@ -337,6 +337,9 @@ export const nativeCoverage = {
       "run-failure-details",
       "run-failure-code",
       "run-ai-cost",
+      "run-purchase",
+      "run-started-by",
+      "run-wall-time",
       "email-import-outcome",
       "shipment-order",
       "financial-account-identity",
@@ -377,7 +380,7 @@ export const nativeCoverage = {
     // selection-wide edit has no row to anchor to on a detail screen.
     // Native uses one Fetch or refresh logo operation for both states.
     ...ownedElsewhere(["edit", "bulkEdit", "refreshLogo"]),
-    // Run control verbs: the native `run.import-controls` slot draws them.
+    // Run command verbs: the native Run header draws its `availableCommands`.
     ...ownedElsewhere(["pause", "resume", "retry", "restart"]),
     linkArtists: handoff(
       { section: "identity", label: "Link artists on web" },
@@ -397,16 +400,26 @@ export const nativeCoverage = {
       { section: "notifications", label: "Test notifications on web" },
       "Notification preferences live in Settings; web can send a test to this install.",
     ),
+    "image.media": handoff(
+      { section: "media", label: "Open image processing on web" },
+      "ImageEntityDetailView draws the image natively; description corrections and processing actions open on web.",
+    ),
+    "image.suggestions": handoff(
+      { section: "suggestions", label: "Open assignment suggestions on web" },
+      "Assignment suggestion rankings are inspected on web.",
+    ),
+    "email.diagnostics": handoff(
+      { section: "diagnostics", label: "Preview classification on web" },
+      "Ad-hoc classifier and settlement notice previews run on web.",
+    ),
     ...implemented([
       "device.installs",
       "meal.nutrition",
-      "run.import-controls",
       "purchase.receiving",
       "product.ownership",
       "product.product-group",
       "product.nutrition",
       "product.unit-mappings",
-      "product.runs",
       // Scaling and cooking are Rust; the pantry's coverage, the totals gaps (with the unscaled
       // weight a weight target measures against) and the AI walkthrough are server reports
       // (`recipe.availability`, `recipe.costing-coverage`, `recipe.walkthrough`). The flow's
@@ -421,11 +434,6 @@ export const nativeCoverage = {
       "cookbook.import-progress",
       // One generic report view draws these from the server-composed
       // `entityReport.get` blocks (stats, chart, table, note).
-      "project.budget",
-      "project.contribution",
-      "expense.attribution-summary",
-      "location.contents-valuation",
-      "vendor.mail-search",
       // The server's recipes (scale, cost) and portions, edited with report commands that carry
       // the exact meal operation: add a recipe, change its scale, remove it (confirmed), set or
       // remove a portion, mark it eaten, record the yield. Non-recipe foods and moving a portion
@@ -434,78 +442,56 @@ export const nativeCoverage = {
       // The same report view draws these as `records` blocks (rows with a thumbnail, badges and a
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
-      "email.review",
-      "product.labels",
-      "product.cookbooks",
       "product.recipe-appearances",
-      "image.associations",
-      "imageJob.attempts",
       "shipment.tracking",
-      "purchase.runs",
-      "location.ai-description",
       "productCategory.catalog",
+      "productCategory.spending-classification",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
       // server offers there is classified under `sectionAction`.
       "purchase.project-allocation",
       "purchase.financial-settlement",
-      // A run's progress, findings, transcript, log, usage and changes: the same report
-      // view draws the server's `records` rows, polls (one batched read) while the run is live,
-      // and runs the commands the server offers (apply, dismiss, retry) only
-      // after the confirmation each declares. Web keeps its corrections review (targets) and
-      // audit diffs (changes) as richer fills of the same slots.
-      "run.ai-usage",
-      "run.diagnostics",
+      // A run's sections draw the server reports their `draws` name: progress, findings, prepared
+      // orders with an approve command, targets, transcript, log, usage and changes. The same
+      // report view polls them (one batched read) while the run is live and runs the commands the
+      // server offers (apply, dismiss, retry) after the confirmation each declares.
+      "run.work",
+      "run.children",
+      "run.trace",
       "run.changes",
-      "run.import-debug-log",
-      "run.open-work",
-      // Approve-and-import: the server's prepared lines are `records` rows with a `choice`
-      // each (ranked Product candidates, the existing-Product picker, new, or unresolved with a
-      // reason), the block's trade choice and one confirmed approve command.
-      "run.import-prepared-orders",
-      "run.import-progress-live",
-      "run.import-progress-stopped",
-      "run.import-purchases",
-      "run.import-stats",
-      "run.import-targets",
-      "run.import-timeline",
-      "run.live-progress",
-      "run.steps",
-      "run.results",
+      "run.telemetry",
     ]),
-    // The agent conversation is web-only on purpose: it streams from the import-run agent route (SSE
-    // plus prompt and abort over its own protocol), not a Cubby operation, and CubbyKit has no
-    // client, reconnect or transcript model for it.
+    "project.report": handoff(
+      { section: "report", label: "Open project report on web" },
+      "The full project report with phases, cost statement and photos opens on web.",
+    ),
     "project.schedule": handoff(
       { section: "schedule", label: "Open schedule on web" },
       "Project schedules are reviewed on web.",
     ),
     "project.analytics": handoff(
       { section: "analytics", label: "Open analytics on web" },
-      "Project analytics are explored on web; budget summaries stay native.",
+      "Project financials, contribution and expense analytics are explored on web.",
     ),
-    "run.import-agent-live": handoff(
-      { section: "import-agent-live", label: "Open live agent on web" },
-      "The live agent conversation streams from the import-run agent route, which native has no client for. Prompt and stop the agent on web.",
+    // Native draws the work section's reports. The agent conversation streams from the import-run
+    // agent route, which CubbyKit has no client for, and photo groups, repair answers, undo and
+    // captured evidence are reviewed on web.
+    "run.evidence": handoff(
+      { section: "evidence", label: "Review repair evidence on web" },
+      "The pages, photos and quotes a browser repair captured are inspected on web or in the Chrome Side Panel.",
     ),
-    "run.import-agent-stopped": handoff(
-      { section: "import-agent-stopped", label: "Open agent history on web" },
-      "The agent conversation streams from the import-run agent route, which native has no client for. Review the agent's history on web.",
-    ),
-    // The Run console keeps a photo Run's upload, processing, recovery and attention; deciding
-    // its proposed groups (candidates, Product edits, ownership, approve and discard) is web's.
-    "run.photo-batch": handoff(
-      { section: "photo-batch", label: "Review photo groups on web" },
-      "Comparing candidates, editing proposed Products and ownership, and approving or discarding photo groups are reviewed on web.",
-    ),
-    "run.browser-repair": handoff(
-      { section: "browser-repair", label: "Review browser repair on web" },
-      "Reviewing held browser repair actions, undoing changes, and inspecting captured page evidence happen on web or in the Chrome Side Panel.",
+    "recipe.nutrition": handoff(
+      { section: "nutrition", label: "Open nutrition on web" },
+      "The label follows the scale and choices made on web; the app's workflow shows amounts and cost.",
     ),
     // Reconciliation is web's: attaching expenses and products, splitting, and the totals they
     // change are reviewed beside the line evidence web draws.
     "purchase.reconciliation": handoff(
       { section: "reconciliation", label: "Review reconciliation on web" },
       "Attaching expenses and products to an order, and the totals that change with them, are reviewed on web.",
+    ),
+    "financialTransaction.booking": handoff(
+      { section: "booking", label: "Review booking on web" },
+      "Recording a charge as an Expense, or correcting one, is reviewed on web.",
     ),
     "expense.settlement": handoff(
       { section: "settlement", label: "Review settlement on web" },
@@ -514,10 +500,6 @@ export const nativeCoverage = {
     "vendor.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
       "A vendor's spending defaults change only after a historical-impact review, which web draws.",
-    ),
-    "productCategory.spending-classification": handoff(
-      { section: "spending-classification", label: "Classify spending on web" },
-      "A category's spending mapping changes only after a historical-impact review, which web draws.",
     ),
     "artist.artist-activity": handoff(
       { section: "artist-activity", label: "Manage artist activity on web" },
@@ -533,14 +515,6 @@ export const nativeCoverage = {
         label: "Manage outing sets & tickets on web",
       },
       "Outing sets, per-member attendance/ratings, and linked ticket expenses are edited on web in Wave 1.",
-    ),
-    "run.decisions": handoff(
-      { section: "decisions", label: "Open decisions on web" },
-      "A Run's published decisions, their evidence and facets are reviewed on web.",
-    ),
-    "run.evaluations": handoff(
-      { section: "evaluations", label: "Open evaluation progress on web" },
-      "Records checked, pace and outcomes by record are web-only for now; native shows the Run's progress and steps reports.",
     ),
     "shopOrder.payload": handoff(
       { section: "payload", label: "Open Shop snapshot on web" },
@@ -591,28 +565,28 @@ export const nativeCoverage = {
       "Source evidence and reconciliation are reviewed on web.",
     ),
     "financialAccount.cardNumbers": handoff(
-      { section: "overview", label: "Edit card numbers on web" },
+      { section: "cards", label: "Edit card numbers on web" },
       "Card history affects transaction matching and is edited on web.",
     ),
     "financialAccount.authorizedUsers": handoff(
-      { section: "overview", label: "Edit authorized users on web" },
+      { section: "cards", label: "Edit authorized users on web" },
       "Account authorization periods are edited on web.",
     ),
     "financialAccount.fundingPeriods": handoff(
-      { section: "overview", label: "Edit funding periods on web" },
+      { section: "setup", label: "Edit funding periods on web" },
       "Account funding periods are edited on web.",
     ),
     "financialAccount.identity": handoff(
-      { section: "overview", label: "Edit account identity on web" },
+      { section: "account", label: "Edit account identity on web" },
       "Account identity is chosen and reviewed on web.",
     ),
     "financialTransaction.allocations": handoff(
-      { section: "overview", label: "Edit allocations on web" },
+      { section: "settlement", label: "Edit allocations on web" },
       "Transaction allocations are reviewed beside their evidence on web.",
     ),
     "ledgerTransfer.sourceClaims": handoff(
       {
-        section: "transfer-evidence",
+        section: "evidence-transactions",
         label: "Review transfer source claims on web",
       },
       "Transfer source evidence and reconciliation are reviewed on web.",
@@ -622,7 +596,7 @@ export const nativeCoverage = {
       "Meal recipe composition is edited on web.",
     ),
     "recipe.meta": handoff(
-      { section: "overview", label: "Edit recipe metadata on web" },
+      { section: "about", label: "Edit recipe metadata on web" },
       "Recipe source metadata and timing are edited on web.",
     ),
     "recipe.sections": handoff(
@@ -630,11 +604,11 @@ export const nativeCoverage = {
       "Recipe ingredients and instructions are edited on web.",
     ),
     "recipe.yield": handoff(
-      { section: "overview", label: "Edit recipe yield on web" },
+      { section: "about", label: "Edit recipe yield on web" },
       "Recipe yield is edited on web.",
     ),
     "vendor.agentHints": handoff(
-      { section: "details", label: "Edit agent hints on web" },
+      { section: "ordering", label: "Edit agent hints on web" },
       "Import agent instructions are edited on web.",
     ),
   },
@@ -1038,12 +1012,12 @@ export const nativeRecordActionPlans = {
     entities: ["location"],
   },
   // Booking a charge into the Expense ledger, and correcting a recorded booking, are web's:
-  // both sit with the allocations in the transaction's overview.
+  // both sit in the transaction's Booking section.
   reviewBooking: {
     label: "Review booking on web",
     icon: "openInBrowser",
     kind: "handoff",
-    web: { section: "overview", label: "Review booking on web" },
+    web: { section: "booking", label: "Review booking on web" },
     entities: ["financialTransaction"],
     when: [
       { path: "status", noneOf: ["void"] },

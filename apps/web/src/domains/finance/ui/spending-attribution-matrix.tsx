@@ -29,6 +29,7 @@ import {
 } from "~/ui/data-ink/matrix/relational-matrix";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -366,7 +367,7 @@ export function SpendingAttributionMatrix({
         })}
       </div>
     ) : (
-      <span className="text-xs text-muted-foreground">—</span>
+      <NoneValue className="text-xs" />
     );
 
   const leadingColumns: RelationalMatrixLeadingColumn<MatrixRow>[] = [

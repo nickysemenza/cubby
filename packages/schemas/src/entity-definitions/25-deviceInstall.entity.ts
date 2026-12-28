@@ -194,77 +194,49 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "An app install registers itself the first time it connects.",
     },
-    detail: {
-      summary: [
-        {
-          kind: "records",
-          id: "device",
-          title: "Device",
-          viewKey: "relation:device",
-        },
-        {
-          kind: "fields",
-          id: "bundle",
-          title: "Bundle",
-          fields: ["bundle"],
-        },
-        {
-          kind: "fields",
-          id: "app-version",
-          title: "App version",
-          fields: ["appVersion"],
-        },
-        {
-          kind: "fields",
-          id: "last-seen",
-          title: "Last seen",
-          fields: ["lastSeenAt"],
-        },
-        {
-          kind: "fields",
-          id: "automatic-work",
-          title: "Automatic work",
-          fields: ["automaticWork"],
-        },
-        {
-          kind: "fields",
-          id: "update-required",
-          title: "Update required",
-          fields: ["updateRequired"],
-        },
-      ],
-      sections: [
-        { kind: "slot", id: "notifications", title: "Notifications" },
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "deviceId",
-            "installationId",
-            "bundle",
-            "appVersion",
-            "osVersion",
-            "lastSeenAt",
-            "automaticWork",
-            "remotePaused",
-          ],
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: [
-            "appleIntelligenceAvailable",
-            "backgroundAlerts",
-            "updateRequired",
-            "inactive",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-      ],
-    },
+    sameOutput: [["field:deviceId", "field:deviceName"]],
+    sections: [
+      {
+        kind: "custom",
+        id: "notifications",
+        title: "Notifications",
+        weight: "content",
+        draws: ["view:notifications"],
+      },
+      {
+        kind: "facts",
+        id: "software",
+        title: "Software",
+        fields: [
+          "deviceId",
+          "bundle",
+          "appVersion",
+          "osVersion",
+          "lastSeenAt",
+          "updateRequired",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "background-work",
+        title: "Background work",
+        fields: [
+          "automaticWork",
+          "remotePaused",
+          "appleIntelligenceAvailable",
+          "backgroundAlerts",
+          "inactive",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "setup",
+        title: "Setup",
+        weight: "evidence",
+        fields: ["installationId"],
+      },
+    ],
+    detail: {},
   },
   model: {
     fields: [

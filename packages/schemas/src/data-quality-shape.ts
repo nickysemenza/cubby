@@ -48,7 +48,7 @@ export const dataQualityScoreBand = z.enum([
 export type DataQualityScoreBand = z.infer<typeof dataQualityScoreBand>;
 
 export const dataQualityScoreBandLabel = {
-  defect: "Defect",
+  defect: "Problem",
   low: "Low (<60)",
   partial: "Partial (60–99)",
   complete: "Complete (100)",

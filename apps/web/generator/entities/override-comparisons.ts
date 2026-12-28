@@ -89,13 +89,11 @@ const effectiveValue = (
       return entity.route?.create ?? null;
     case "route.detailParamOverride":
       return entity.route?.detailParam ?? null;
-    case "presentation.detail.variantOverride":
-      return entity.inspector.detail.variant;
     case "presentation.detail.relationFilterOverrides":
       return Object.fromEntries(
         Object.keys(declared.inspector.detail.relationFilterOverrides).map(
           (key) => {
-            const section = entity.inspector.detail.sections.find(
+            const section = entity.inspector.pageSections.find(
               (candidate) =>
                 candidate.kind === "relation" && candidate.relation === key,
             );

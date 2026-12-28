@@ -7,15 +7,25 @@ import { useEntityMetadata } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
+import {
+  PublishedPageLoadsProvider,
+  usePublishedPageLoadsStore,
+} from "./page/page-loads-context";
 import { ReportVerb } from "./report-verb";
 
 const DetailActionContext = createContext(false);
 
-/** Section controls are supplied once by the header, independent of the selected tab. */
+/**
+ * Section controls are supplied once by the header, independent of the selected
+ * tab, from the reports the page below has read.
+ */
 export function DetailActionProvider({ children }: { children: ReactNode }) {
+  const loads = usePublishedPageLoadsStore();
   return (
     <DetailActionContext.Provider value={true}>
-      {children}
+      <PublishedPageLoadsProvider value={loads}>
+        {children}
+      </PublishedPageLoadsProvider>
     </DetailActionContext.Provider>
   );
 }
@@ -62,8 +72,8 @@ function ReportCollectionActions<E extends GenericDetailEntity>({
   const presentation: CompiledEntityPresentation =
     useEntityMetadata(entity).summary;
   const actions = new Set(
-    presentation.detail.sections.flatMap((section) =>
-      section.kind === "slot" ? slotActionsOf(`${entity}.${section.id}`) : [],
+    presentation.page.sections.flatMap(({ body }) =>
+      body.kind === "report" ? slotActionsOf(body.report) : [],
     ),
   );
   return (

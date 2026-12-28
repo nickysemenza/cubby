@@ -172,6 +172,7 @@ describe("field_evaluate live answer projection", () => {
       code: zero.code,
       purpose: "sweep",
       status: "completed",
+      canRetry: true,
       input: { families: [{ family: "field", scope: {} }] },
       steps: projected,
     });

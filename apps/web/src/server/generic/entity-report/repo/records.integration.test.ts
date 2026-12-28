@@ -164,19 +164,21 @@ describe("records reports", () => {
         entity: "product",
         id: product.id,
         title: "Sample canned tomatoes",
-        lines: [{ text: "attachment", tone: "muted" }],
+        lines: [{ text: "Attachment", tone: "muted" }],
       },
     ]);
   });
 
-  it("refuses a purchase's runs to a login with no member party", async () => {
-    await expect(
-      buildEntityReport(
-        ctx.db,
-        { slot: "purchase.runs", scope: { kind: "record", id: "PUR-4K7M" } },
-        async () => null,
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/member ledger party/);
+  it("shows no runs of a purchase to a login with no member party", async () => {
+    const report = await buildEntityReport(
+      ctx.db,
+      { slot: "purchase.runs", scope: { kind: "record", id: "PUR-4K7M" } },
+      async () => null,
+      ctx.actor,
+    );
+    // The whole report is one line: no run is read, so none can show.
+    expect(report.blocks).toEqual([
+      { kind: "note", text: "Link this login to a person to see its runs." },
+    ]);
   });
 });

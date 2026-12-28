@@ -247,7 +247,7 @@ export function PeekPopover({
                   aria-keyshortcuts="Meta+Enter Control+Enter"
                   onClick={onOpenFull}
                 >
-                  Full dossier{" "}
+                  Open record{" "}
                   <Kbd className="bg-primary-foreground/20 text-primary-foreground">
                     ⌘↵
                   </Kbd>

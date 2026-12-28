@@ -21,6 +21,7 @@ import {
 } from "~/ui/data-ink/series-cursor";
 import { EChartRangePill, SparkLine } from "~/ui/data-ink/spark-echarts";
 import { SearchField } from "~/ui/forms/search-field";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
 
@@ -157,8 +158,7 @@ export function PaidPriceCell({ id }: { id: string }) {
   const series = context?.byProduct.get(id);
   if (!series && context?.failed)
     return <span className="text-xs text-urgency">Receipts unavailable</span>;
-  if (!series && context?.pending)
-    return <span className="text-xs text-muted-foreground">Loading…</span>;
+  if (!series && context?.pending) return <LoadingLine />;
   if (!context || !series)
     return <NoneValue title="No dated item purchases with known quantity" />;
   const { selection, positions } = context;
@@ -371,11 +371,11 @@ function CompareLoadedProducts() {
                       </span>
                     </>
                   ) : context.pending ? (
-                    "Loading…"
+                    <LoadingLine />
                   ) : context.failed ? (
                     "Unavailable"
                   ) : (
-                    "—"
+                    <NoneValue />
                   )}
                 </span>
               </button>

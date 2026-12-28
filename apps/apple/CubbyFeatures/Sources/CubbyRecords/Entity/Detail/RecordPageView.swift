@@ -1,0 +1,1022 @@
+import CubbyAPI
+import CubbyAppCore
+import CubbyAppServices
+import CubbyDesignSystem
+import CubbyKit
+import CubbyRecordUI
+import CubbyRecordWorkflows
+import SwiftUI
+
+/// The one planner-driven record page renderer shared by iPhone, iPad, and Mac.
+///
+/// - **iPhone / compact**: hero + action bar, figures, Needs you, first four facts, "All details"
+///   fold (remaining facts, Connected, Photos strip of 4, Gaps, How Cubby knows this), then main
+///   content (`answer` → `content` → `evidence`).
+/// - **Wide iPad**: two columns side by side — main content on the left, facts rail on the right.
+/// - **Mac**: main content in the primary column, facts rail in the system `.inspector` column.
+struct RecordPageContent: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    var requestedID: String? = nil
+    let relationSections: [RelationSectionModel]
+    let connectedRecords: ConnectedRecordsPreviewModel?
+    let quality: DetailQualityModel?
+    /// The Run screen's own polled batch and session. Any other page reads its own reports.
+    var runReportBatch: ReportBatchModel? = nil
+    var runReportBatches: ReportBatchStore? = nil
+    var runSession: RunConsoleSession? = nil
+    var runCommands: [RunCommand] = []
+    var busyRunCommandID: String? = nil
+    var runCommandError: String? = nil
+    var runLoadError: String? = nil
+    var runOpening: DetailPagePlanner.Opening? = nil
+    var onRunCommand: ((RunCommand) -> Void)? = nil
+    var onChanged: () -> Void = {}
+    var onAction: ((PlacedAction) -> Void)? = nil
+    var actionsBusy = false
+    var onAddPhoto: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var onOpenConnections: () -> Void = {}
+    let menu: RecordPageMenu
+
+    nonisolated static let wideMinimumWidth: CGFloat = 700
+
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.developerOverlays) private var developerOverlays
+    @Environment(\.detailRefreshToken) private var detailRefreshToken
+    @Environment(\.detailRefreshMutationRevision) private var detailRefreshMutationRevision
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage("detail.showsPropertiesInspector") private var showsInspector = true
+    @SceneStorage("detail.inspector.field") private var pinnedField = ""
+
+    @State private var loads: RecordPageLoadStore
+    @State private var dock = InspectorDock()
+    @State private var wide = false
+    @State private var activeTab = RecordPageTabs.overview
+    @State private var detailsExpanded = false
+    @State private var expandedFolds: Set<String> = []
+    @State private var machineryExpanded = false
+    @State private var rawExpanded = false
+    @State private var revealedSectionID: String?
+    @State private var scrollTargetID: String?
+    @State private var scrollRevision = 0
+    @State private var showingPhotosSheet = false
+    @State private var showingCategorySpendingSheet = false
+    @State private var creating: RecordPageCreate?
+    @State private var trace: RecordTraceModel?
+    @State private var pageNotices: [RecordPageNoticeItem] = []
+    /// Per-target entity mutation revisions last seen by this page, so returning from editing a
+    /// related record (e.g. a Planting's garden entry) refreshes only matching relation sections.
+    @State private var seenRelationTargetRevisions: [EntityKey: Int] = [:]
+
+    init(
+        descriptor: EntityDescriptor,
+        row: EntityRow,
+        requestedID: String? = nil,
+        relationSections: [RelationSectionModel],
+        connectedRecords: ConnectedRecordsPreviewModel?,
+        quality: DetailQualityModel?,
+        runReportBatch: ReportBatchModel? = nil,
+        runReportBatches: ReportBatchStore? = nil,
+        runSession: RunConsoleSession? = nil,
+        runCommands: [RunCommand] = [],
+        busyRunCommandID: String? = nil,
+        runCommandError: String? = nil,
+        runLoadError: String? = nil,
+        runOpening: DetailPagePlanner.Opening? = nil,
+        onRunCommand: ((RunCommand) -> Void)? = nil,
+        onChanged: @escaping () -> Void = {},
+        onAction: ((PlacedAction) -> Void)? = nil,
+        actionsBusy: Bool = false,
+        onAddPhoto: (() -> Void)? = nil,
+        onEdit: (() -> Void)? = nil,
+        onOpenConnections: @escaping () -> Void = {},
+        menu: RecordPageMenu
+    ) {
+        self.descriptor = descriptor
+        self.row = row
+        self.requestedID = requestedID
+        self.relationSections = relationSections
+        self.connectedRecords = connectedRecords
+        self.quality = quality
+        self.runReportBatch = runReportBatch
+        self.runReportBatches = runReportBatches
+        self.runSession = runSession
+        self.runCommands = runCommands
+        self.busyRunCommandID = busyRunCommandID
+        self.runCommandError = runCommandError
+        self.runLoadError = runLoadError
+        self.runOpening = runOpening
+        self.onRunCommand = onRunCommand
+        self.onChanged = onChanged
+        self.onAction = onAction
+        self.actionsBusy = actionsBusy
+        self.onAddPhoto = onAddPhoto
+        self.onEdit = onEdit
+        self.onOpenConnections = onOpenConnections
+        self.menu = menu
+        _loads = State(initialValue: RecordPageLoadStore(descriptor: descriptor, recordID: row.id))
+    }
+
+    private var reportBatch: ReportBatchModel? { runReportBatch ?? loads.reportBatch }
+    private var effectiveReportBatches: ReportBatchStore? { runReportBatches ?? loads.reportBatches }
+
+    private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+    private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
+
+    /// Wide iPad uses a trailing facts column beside main; Mac uses the system `.inspector` column.
+    private var usesSideColumn: Bool {
+        #if os(iOS)
+            wide && horizontalSizeClass == .regular
+        #else
+            false
+        #endif
+    }
+
+    private var usesMacInspector: Bool {
+        #if os(macOS)
+            wide
+        #else
+            false
+        #endif
+    }
+
+    /// Whether the current width has a trailing column for facts or a pinned explanation.
+    private var seatsColumn: Bool { usesSideColumn || usesMacInspector }
+
+    /// Keeps `InspectorDock` in sync with column availability and restores the member's pinned
+    /// field across records when the new record carries an explanation for it.
+    private func seatInspector() {
+        dock.hasRoom = seatsColumn
+        dock.onFieldChange = { pinnedField = $0 ?? "" }
+        guard seatsColumn, dock.pinned == nil, let field = descriptor.field(pinnedField),
+            field.explanation != nil
+        else { return }
+        dock.pin(InspectionTrail(FieldInspection(field: field, subject: subject)))
+    }
+
+    /// Compact phone Tasks keep the checklist header (44pt completion toggle beside title) and
+    /// quick-tap Due / Status / Assignee rows.
+    private var usesCompactTaskChecklist: Bool {
+        #if os(iOS)
+            descriptor.key == .task && horizontalSizeClass == .compact && !wide
+        #else
+            false
+        #endif
+    }
+
+    private func taskQuickAction(_ key: String) -> PlacedAction? {
+        guard onAction != nil, let field = descriptor.field(key) else { return nil }
+        return placement.actionBar.first { $0.kind == .quickField(key) }
+            ?? PlacedAction(
+                id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: .edit)
+    }
+
+    private func excludedFactKeys(for sectionID: String) -> Set<String> {
+        usesCompactTaskChecklist && sectionID == "about" ? ["due", "assigneeId"] : []
+    }
+
+    private func load(_ output: String) -> DetailPagePlanner.ReadLoad? {
+        loads.loadOf(
+            output,
+            row: row,
+            relationSections: relationSections,
+            connectedRecords: connectedRecords,
+            quality: quality,
+            reportBatch: reportBatch,
+            reportBatches: effectiveReportBatches,
+            opening: runOpening)
+    }
+
+    private var plan: DetailPagePlanner.Plan {
+        DetailPagePlanner.plan(
+            page: descriptor.presentation.page,
+            actions: descriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: load,
+            can: { action in
+                RecordPageAdd.allows(action, row: row, canEdit: onEdit != nil)
+            },
+            opening: runOpening,
+            reveal: revealedSectionID
+        )
+    }
+
+    var body: some View {
+        let currentPlan = plan
+        mainLayout(plan: currentPlan)
+            .environment(\.hasRecordPageNoticeHost, true)
+            .onPreferenceChange(RecordPageNoticePreferenceKey.self) { notices in
+                if pageNotices != notices { pageNotices = notices }
+            }
+            .background(CubbyTokens.canvas)
+            #if os(macOS)
+                .inspector(
+                    isPresented: Binding(
+                        get: { (usesMacInspector && showsInspector) || dock.visible != nil },
+                        set: { shown in
+                            if !shown { dock.unpin() }
+                            showsInspector = shown
+                        })
+                ) {
+                    Group {
+                        if let trail = dock.visible {
+                            FieldInspectorColumn(trail: trail, dock: dock)
+                        } else {
+                            ScrollViewReader { inspectorProxy in
+                                ScrollView {
+                                    factsRail(plan: currentPlan)
+                                    .padding(CubbyTokens.Space.md)
+                                }
+                                .background(CubbyTokens.canvas)
+                                .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
+                                .onChange(of: scrollRevision) { _, _ in
+                                    guard let target = scrollTargetID else { return }
+                                    Task { @MainActor in
+                                        await Task.yield()
+                                        inspectorProxy.scrollTo(target, anchor: .top)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .inspectorColumnWidth(min: 280, ideal: 340, max: 460)
+                }
+                .toolbar {
+                    if usesMacInspector {
+                        ToolbarItem {
+                            Button {
+                                if dock.visible != nil {
+                                    dock.unpin()
+                                    showsInspector = true
+                                } else {
+                                    showsInspector.toggle()
+                                }
+                            } label: {
+                                Label("Details", icon: .inspector)
+                            }
+                            .help(showsInspector ? "Hide Details" : "Show Details")
+                            .accessibilityIdentifier("detail.properties.toggle")
+                        }
+                    }
+                }
+            #endif
+            // Measured outside `.inspector`, so opening/closing the details column never narrows
+            // the measured width and flips `wide` back to false.
+            .onGeometryChange(for: Bool.self) {
+                $0.size.width >= Self.wideMinimumWidth
+            } action: {
+                wide = $0
+            }
+            .onChange(of: seatsColumn, initial: true) { _, _ in seatInspector() }
+            .environment(dock)
+            .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
+            .modifier(OptionalReportBatchStoreModifier(store: effectiveReportBatches))
+            .onChange(of: menu.choice) { _, choice in
+                guard let choice else { return }
+                menu.choice = nil
+                switch choice {
+                case .tab(let id): activeTab = id
+                case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
+                }
+            }
+            .onChange(of: currentPlan.more, initial: true) { _, items in
+                menu.items = items
+            }
+            .sheet(isPresented: $showingPhotosSheet) {
+                RecordPhotosSheet(descriptor: descriptor, row: row)
+            }
+            .sheet(isPresented: $showingCategorySpendingSheet) {
+                CategorySpendingReviewSheet(row: row, onChanged: onChanged)
+            }
+            .sheet(item: $creating) { draft in
+                EntityEditorSheet(
+                    key: draft.target,
+                    mode: .create(prefill: draft.prefill),
+                    createFields: draft.createFields
+                ) { _ in
+                    if let relation = relationSections.first(where: { $0.id == draft.sectionID }) {
+                        Task { await relation.refresh() }
+                    } else {
+                        onChanged()
+                    }
+                }
+                .environment(appModel)
+            }
+            .task(id: Self.loadKey(rowID: row.id, relationSections: relationSections)) {
+                async let secondary: Void = loads.loadSecondary(
+                    client: appModel.client,
+                    relationSections: relationSections,
+                    replacing: true)
+                async let traceLoad: Void = loadTrace(replacing: true)
+                _ = await (secondary, traceLoad)
+            }
+            // The page's eager reports load once and poll while any is live, whether or not a
+            // section that draws one is on screen: figures and open sections read them too.
+            .task(id: row.id) {
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+                await loads.reportBatch?.hold()
+            }
+            // Closed evidence reports load once in their own batch beside the page: never blocking
+            // figures or main content, never polling while closed, hidden when empty, catching up
+            // on return if another record mutated while away.
+            .task(id: "\(row.id):closedEvidence") {
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+                await loads.closedEvidenceBatch?.loadOnce()
+            }
+            // Closed evidence spans other record types (e.g. a Product's Runs fold); refresh loaded
+            // closed evidence on each new mutation revision and catch up on return.
+            .task(id: appModel.entityMutationRevision) {
+                let revision = appModel.entityMutationRevision
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+                guard let aside = loads.closedEvidenceBatch, aside.isLoaded else { return }
+                await aside.refresh(forMutationRevision: revision)
+            }
+            .onChange(of: detailRefreshToken) { _, token in
+                guard token > 0 else { return }
+                Task {
+                    async let secondary: Void = loads.loadSecondary(
+                        client: appModel.client,
+                        relationSections: relationSections,
+                        replacing: false,
+                        reportMutationRevision: detailRefreshMutationRevision)
+                    async let traceLoad: Void = loadTrace(replacing: false)
+                    _ = await (secondary, traceLoad)
+                }
+            }
+            .onChange(of: relationTargetKeys, initial: true) { _, keys in
+                syncSeenRelationTargetRevisions(for: keys)
+            }
+            .reloadsForEntityChanges(of: relationTargetKeys) {
+                let changed = consumeChangedRelationTargets(for: relationTargetKeys)
+                await loads.refreshRelations(for: changed, in: relationSections)
+            }
+            .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+    }
+
+    private var relationTargetKeys: Set<EntityKey> {
+        loads.relationTargetKeys(in: relationSections)
+    }
+
+    private func syncSeenRelationTargetRevisions(for keys: Set<EntityKey>) {
+        for key in keys where seenRelationTargetRevisions[key] == nil {
+            seenRelationTargetRevisions[key] = appModel.entityRevision(of: [key])
+        }
+    }
+
+    private func consumeChangedRelationTargets(for keys: Set<EntityKey>) -> Set<EntityKey> {
+        var changed: Set<EntityKey> = []
+        for key in keys {
+            let current = appModel.entityRevision(of: [key])
+            if let seen = seenRelationTargetRevisions[key], current != seen {
+                changed.insert(key)
+            }
+            seenRelationTargetRevisions[key] = current
+        }
+        return changed
+    }
+
+    /// Identifies one page load. The row can arrive before its relation sections, so a section that
+    /// appears later starts the load again instead of staying on its loading line forever.
+    static func loadKey(rowID: String, relationSections: [RelationSectionModel]) -> [String] {
+        [rowID] + relationSections.map { "\($0.recordID):\($0.id)" }
+    }
+
+    // MARK: Layout (iPhone / Wide iPad / Mac)
+
+    private var effectiveNotices: [RecordPageNoticeItem] {
+        RecordPageNotice.merged(
+            pageLevel: RecordPageNotice.pageLevelNotices(
+                descriptor: descriptor,
+                row: row,
+                reportBatch: reportBatch,
+                runCommands: runCommands,
+                busyRunCommandID: busyRunCommandID,
+                onRunCommand: onRunCommand),
+            sectionPublished: pageNotices)
+    }
+
+    /// One stable container for the main column at every width so rotating an iPad, resizing a Mac
+    /// window across 700pt, or toggling the details column never tears down main-column view state
+    /// (recipe view/scale/checkoffs/timers, drafts, etc.).
+    private func mainLayout(plan: DetailPagePlanner.Plan) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                        headerBlock
+                        RecordPageNoticeStack(notices: effectiveNotices)
+                        if !usesSideColumn && !usesMacInspector {
+                            phoneFactsRegion(plan: plan)
+                        } else if usesMacInspector && !showsInspector {
+                            // Keep key figures and Needs you visible when the Mac Details column is hidden.
+                            figuresCards(plan: plan)
+                            needsCard
+                        }
+                        tabBar(plan: plan)
+                        mainColumnSections(plan: plan)
+                    }
+                    .padding(CubbyTokens.Space.md)
+                    .frame(maxWidth: usesSideColumn ? 860 : (usesMacInspector ? 920 : 780))
+                    .frame(maxWidth: .infinity, alignment: .top)
+                }
+                #if os(iOS)
+                    .contentMargins(.bottom, 88, for: .scrollContent)
+                #endif
+                .onChange(of: scrollRevision) { _, _ in
+                    guard let target = scrollTargetID else { return }
+                    Task { @MainActor in
+                        await Task.yield()
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if usesSideColumn {
+                Group {
+                    if let trail = dock.visible {
+                        FieldInspectorColumn(trail: trail, dock: dock)
+                            .background(CubbyTokens.surface)
+                    } else {
+                        ScrollViewReader { sideProxy in
+                            ScrollView {
+                                factsRail(plan: plan)
+                                    .padding(CubbyTokens.Space.md)
+                            }
+                            #if os(iOS)
+                                .contentMargins(.bottom, 88, for: .scrollContent)
+                            #endif
+                            .onChange(of: scrollRevision) { _, _ in
+                                guard let target = scrollTargetID else { return }
+                                Task { @MainActor in
+                                    await Task.yield()
+                                    sideProxy.scrollTo(target, anchor: .top)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: 340)
+                .background(CubbyTokens.canvas)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
+                }
+            }
+        }
+    }
+
+    // MARK: Header & Action Bar
+
+    private var suppressesHeaderStateReason: Bool {
+        RecordPageNotice.suppressesHeaderReason(
+            notices: effectiveNotices,
+            state: descriptor.recordState(in: row.raw))
+    }
+
+    private var headerBlock: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            if usesCompactTaskChecklist {
+                TaskRecordPageHeader(
+                    descriptor: descriptor,
+                    row: row,
+                    completion: placement.rowCommand
+                        ?? placement.actionBar.first { $0.prominence == .filled },
+                    busy: actionsBusy,
+                    editProject: taskQuickAction("projectId"),
+                    hidesStateReason: suppressesHeaderStateReason,
+                    perform: onAction
+                )
+            } else {
+                EntityHeroView(
+                    descriptor: descriptor,
+                    row: row,
+                    hidesStateReason: suppressesHeaderStateReason,
+                    requestedID: requestedID,
+                    onAddPhoto: onAddPhoto
+                ) { EmptyView() }
+            }
+            if descriptor.key == .run {
+                runActionBar
+            } else if let onAction {
+                let completionID =
+                    (placement.rowCommand
+                    ?? placement.actionBar.first { $0.prominence == .filled })?.id
+                let barActions: [PlacedAction] =
+                    usesCompactTaskChecklist
+                    ? placement.actionBar.filter { action in
+                        action.id != completionID
+                            && action.kind != .quickField("status")
+                            && action.kind != .quickField("assigneeId")
+                            && action.kind != .quickField("due")
+                    }
+                    : placement.actionBar
+                if !barActions.isEmpty {
+                    DetailActionBar(
+                        entity: descriptor.key,
+                        actions: barActions,
+                        busy: actionsBusy,
+                        perform: onAction
+                    )
+                }
+            }
+            if let error = runSession?.error ?? runLoadError {
+                InlineLoadFailure(message: error) { onChanged() }
+            }
+            if let error = runCommandError ?? runSession?.actionError {
+                ActionFailureNotice(title: "Couldn’t update run", message: error)
+            }
+        }
+        .id(DetailPagePlanner.headerID)
+    }
+
+    /// Run's action bar drawn strictly from server-provided `availableCommands` via
+    /// `RunCommandPlacement.partition`, excluding commands already presented inside an active
+    /// page notice directly beneath the header.
+    @ViewBuilder
+    private var runActionBar: some View {
+        let noticeActionIDs = Set(effectiveNotices.flatMap { $0.actions.map(\.id) })
+        let barCommands = RunCommandPlacement.partition(runCommands).bar.filter {
+            !noticeActionIDs.contains($0.id)
+        }
+        if !barCommands.isEmpty {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                ForEach(barCommands) { command in
+                    Button {
+                        onRunCommand?(command)
+                    } label: {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            Text(command.label)
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                            if busyRunCommandID == command.id {
+                                LoadingIndicator(label: command.label)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(command.tone == .primary ? CubbyTokens.cta : CubbyTokens.surface)
+                    .foregroundStyle(
+                        command.tone == .primary ? CubbyTokens.onAccent : CubbyTokens.interaction
+                    )
+                    .disabled(busyRunCommandID != nil)
+                    .help(command.description)
+                    .accessibilityHint(command.description)
+                    .accessibilityIdentifier("detail.run.bar.\(command.id)")
+                }
+            }
+        }
+    }
+
+    // MARK: Tabs
+
+    @ViewBuilder
+    private func tabBar(plan: DetailPagePlanner.Plan) -> some View {
+        let page = descriptor.presentation.page
+        let current = RecordPageTabs.current(activeTab, in: plan, page: page)
+        if !plan.tabs.isEmpty || current != RecordPageTabs.overview {
+            ScrollView(.horizontal) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    tabChip(id: RecordPageTabs.overview, label: "Overview", count: nil, current: current)
+                    ForEach(plan.tabs) { tab in
+                        tabChip(id: tab.id, label: tab.title, count: tab.count, current: current)
+                    }
+                    if let extra = RecordPageTabs.extraTabChip(for: current, in: plan, page: page) {
+                        tabChip(id: extra.id, label: extra.title, count: extra.count, current: current)
+                    } else if current == RecordPageTabs.all {
+                        tabChip(id: current, label: "All sections", count: nil, current: current)
+                    }
+                }
+                .padding(.vertical, CubbyTokens.Space.xs)
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("recordPage.tabs")
+        }
+    }
+
+    private func tabChip(id: String, label: String, count: Int?, current: String) -> some View {
+        let selected = current == id
+        return Button {
+            activeTab = id
+        } label: {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Text(label)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                if let count, count > 0 {
+                    Text(ValueFormat.count(count))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(selected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
+                }
+            }
+            .foregroundStyle(selected ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.xs)
+            .background(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+                    .fill(selected ? CubbyTokens.surface : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+                    .strokeBorder(
+                        selected ? CubbyTokens.interaction : CubbyTokens.hairline,
+                        lineWidth: CubbyTokens.hairlineWidth)
+            )
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("recordPage.tab.\(id)")
+    }
+
+    // MARK: Phone Facts (figures -> first 4 facts -> All details fold)
+
+    private func recordedFactCount(for section: DetailPagePlanner.PlannedSection) -> Int {
+        switch section.body {
+        case .custom:
+            return 1
+        case .facts(let keys), .details(let keys):
+            let excluded = excludedFactKeys(for: section.id)
+            let filtered = excluded.isEmpty ? keys : keys.filter { !excluded.contains($0) }
+            return FieldsSectionView(
+                descriptor: descriptor,
+                row: row,
+                keys: filtered,
+                exactKeys: true,
+                missingFieldChecks: missingChecks(for: section.id)
+            ).visibleFields.count
+        default:
+            return 0
+        }
+    }
+
+    @ViewBuilder
+    private func figuresCards(plan: DetailPagePlanner.Plan) -> some View {
+        ForEach(plan.side) { figSection in
+            if case .figures(let items) = figSection.body {
+                RecordPageFiguresView(
+                    descriptor: descriptor,
+                    row: row,
+                    title: figSection.title,
+                    retry: figSection.retry,
+                    figures: items,
+                    loads: loads,
+                    loadOf: load,
+                    relationSections: relationSections,
+                    connectedRecords: connectedRecords,
+                    reportBatch: reportBatch,
+                    reportBatches: effectiveReportBatches,
+                    onJump: { jump(to: $0, in: plan) }
+                )
+                .id(figSection.id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func phoneFactsRegion(plan: DetailPagePlanner.Plan) -> some View {
+        let nonFigureSide = plan.side.filter {
+            if case .figures = $0.body { false } else { true }
+        }
+        let counts = nonFigureSide.map(recordedFactCount)
+        let allotted = DetailPagePlanner.allotPhoneFacts(counts)
+
+        figuresCards(plan: plan)
+
+        needsCard
+
+        if usesCompactTaskChecklist {
+            TaskQuickFieldsCard(descriptor: descriptor, row: row, onAction: onAction)
+        }
+
+        // First 4 recorded facts above "All details".
+        ForEach(Array(nonFigureSide.enumerated()), id: \.element.id) { index, section in
+            let allowed = allotted[index]
+            if allowed > 0 {
+                let total = counts[index]
+                let isFactBody: Bool = {
+                    if case .facts = section.body { return true }
+                    if case .details = section.body { return true }
+                    return false
+                }()
+                sectionView(
+                    section,
+                    place: .side,
+                    plan: plan,
+                    factSlice: isFactBody && allowed < total ? (0..<allowed) : nil,
+                    showsUnrecordedSummary: allowed >= total
+                )
+                .id(section.id)
+            }
+        }
+
+        Button {
+            detailsExpanded.toggle()
+        } label: {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Image(detailsExpanded ? .chevronDown : .chevronRight)
+                    .font(.caption.weight(.semibold))
+                Text(detailsExpanded ? "Fewer details" : "All details")
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(CubbyTokens.interaction)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .background(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                    .fill(CubbyTokens.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                    .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(detailsExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("detail.allDetails")
+
+        if detailsExpanded {
+            ForEach(Array(nonFigureSide.enumerated()), id: \.element.id) { index, section in
+                let allowed = allotted[index]
+                let total = counts[index]
+                if allowed == 0 {
+                    sectionView(section, place: .side, plan: plan)
+                        .id(section.id)
+                } else if allowed < total {
+                    sectionView(
+                        section,
+                        place: .side,
+                        plan: plan,
+                        factSlice: allowed..<total,
+                        showsUnrecordedSummary: true
+                    )
+                }
+            }
+            gapsCard(plan: plan)
+            machineryFold
+            if descriptor.hasRelatedness {
+                SimilarRecordsCard(subject: subject)
+            }
+        }
+    }
+
+    // MARK: Wide Facts Rail (iPad side column & Mac inspector)
+
+    private func factsRail(plan: DetailPagePlanner.Plan) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            figuresCards(plan: plan)
+            needsCard
+            ForEach(plan.side) { section in
+                if case .figures = section.body {
+                    EmptyView()
+                } else {
+                    sectionView(section, place: .side, plan: plan)
+                        .id(section.id)
+                }
+            }
+            gapsCard(plan: plan)
+            machineryFold
+            if descriptor.hasRelatedness {
+                SimilarRecordsCard(subject: subject)
+            }
+        }
+    }
+
+    // MARK: Main Column
+
+    /// One list whatever the tab: a kept section stays the same view, only hidden, so what a member
+    /// typed in it survives.
+    private func mainColumnSections(plan: DetailPagePlanner.Plan) -> some View {
+        let drawn = RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
+        let first = drawn.first { !$0.hidden }?.id
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(drawn) { item in
+                sectionView(item.section, place: .main, plan: plan, forceOpen: item.full)
+                    .padding(.top, item.hidden || item.id == first ? 0 : CubbyTokens.Space.md)
+                    .keptMounted(hidden: item.hidden)
+                    .id(item.id)
+            }
+        }
+    }
+
+    // MARK: Section Builder
+
+    private func sectionView(
+        _ section: DetailPagePlanner.PlannedSection,
+        place: RecordPagePlace,
+        plan: DetailPagePlanner.Plan,
+        factSlice: Range<Int>? = nil,
+        showsUnrecordedSummary: Bool = true,
+        forceOpen: Bool = false
+    ) -> some View {
+        let foldBinding: Binding<Bool>? =
+            section.folded && !forceOpen
+            ? Binding(
+                get: { expandedFolds.contains(section.id) },
+                set: { open in
+                    if open { expandedFolds.insert(section.id) } else { expandedFolds.remove(section.id) }
+                })
+            : nil
+        return RecordPageSectionView(
+            descriptor: descriptor,
+            row: row,
+            section: section,
+            place: place,
+            loads: loads,
+            relationSections: relationSections,
+            connectedRecords: connectedRecords,
+            quality: quality,
+            reportBatch: reportBatch,
+            reportBatches: effectiveReportBatches,
+            runSession: runSession,
+            runCommands: runCommands,
+            busyRunCommandID: busyRunCommandID,
+            onRunCommand: onRunCommand,
+            factSlice: factSlice,
+            excludedFactKeys: excludedFactKeys(for: section.id),
+            showsUnrecordedSummary: showsUnrecordedSummary,
+            isExpanded: foldBinding,
+            onChanged: onChanged,
+            onAction: onAction,
+            onAdd: { add($0, to: section.id, in: plan) },
+            onOpenFullSection: { sectionID in
+                activeTab = sectionID
+                scrollTargetID = sectionID
+                scrollRevision += 1
+            },
+            onOpenPhotosSheet: { showingPhotosSheet = true },
+            onOpenConnections: onOpenConnections,
+            onOpenCategorySpending: { showingCategorySpendingSheet = true }
+        )
+        .environment(
+            \.keepsFoldedContent,
+            descriptor.presentation.page.sections.first { $0.id == section.id }
+                .map(RecordPageTabs.staysMounted) ?? false)
+    }
+
+    // MARK: Needs, Gaps & Machinery
+
+    private func missingChecks(for sectionID: String) -> [String: DetailQualityModel.Check] {
+        guard let failing = quality?.failing, !failing.isEmpty else { return [:] }
+        var map: [String: DetailQualityModel.Check] = [:]
+        let qualityMap = descriptor.presentation.page.quality
+        for check in failing {
+            if let target = qualityMap[check.id], target.section == sectionID, let field = target.field {
+                map[field] = check
+            }
+        }
+        return map
+    }
+
+    private func unshownQualityGaps(in plan: DetailPagePlanner.Plan) -> [DetailQualityModel.Check] {
+        RecordPageGaps.unshownChecks(
+            failing: quality?.failing ?? [],
+            page: descriptor.presentation.page,
+            plan: plan,
+            activeTab: activeTab,
+            expandedFolds: expandedFolds)
+    }
+
+    @ViewBuilder
+    private var needsCard: some View {
+        if !(quality?.failing ?? []).isEmpty || quality?.error != nil {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func gapsCard(plan: DetailPagePlanner.Plan) -> some View {
+        let gaps = unshownQualityGaps(in: plan)
+        if !gaps.isEmpty {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                Text("Gaps")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                ForEach(gaps) { check in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Label(check.label, icon: .warning)
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.warningInk)
+                        Text(check.detail)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+            .accessibilityIdentifier("recordPage.gaps")
+        }
+    }
+
+    private var machineryFold: some View {
+        SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
+            DisclosureGroup(isExpanded: $machineryExpanded) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                    DetailSystemGroup(descriptor: descriptor, row: row)
+                    if RecordTraceModel.isTraced(descriptor.key) {
+                        DetailTraceSection(model: trace) {
+                            await loadTrace(replacing: false)
+                        }
+                    }
+                    if EntityProvenanceModel.applies(to: descriptor.key) {
+                        EntityProvenanceSection(descriptor: descriptor, subject: subject)
+                    }
+                    if developerOverlays {
+                        OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
+                        DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
+                            RawRecordDisclosure(raw: row.raw)
+                        }
+                    }
+                }
+                .padding(.top, CubbyTokens.Space.xs)
+            } label: {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("How Cubby knows this")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    if !machineryExpanded,
+                        let summary = DetailQualityFoot.label(row: row, checkCount: quality?.checkCount)
+                    {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .id("diagnostics")
+        .accessibilityIdentifier("recordPage.machinery")
+    }
+
+    // MARK: Navigation / Link Targets
+
+    private func jump(to sectionID: String, in plan: DetailPagePlanner.Plan) {
+        if sectionID == DetailPagePlanner.headerID {
+            scrollTargetID = DetailPagePlanner.headerID
+            scrollRevision += 1
+            return
+        }
+        guard let target = plan.linkTargets[sectionID],
+            let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
+        else { return }
+        if target.place == .hidden { revealedSectionID = sectionID }
+        activeTab = RecordPageTabs.tab(
+            showing: section,
+            from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page))
+        if section.weight == .reference && !section.tab {
+            detailsExpanded = true
+            showsInspector = true
+        }
+        if target.folded {
+            expandedFolds.insert(sectionID)
+        }
+        scrollTargetID = sectionID
+        scrollRevision += 1
+    }
+
+    // MARK: Add
+
+    private func add(_ actions: [String], to sectionID: String, in plan: DetailPagePlanner.Plan) {
+        guard let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
+        else { return }
+        switch RecordPageAdd.resolve(
+            actions: actions, section: section, recordID: row.id, relationSections: relationSections)
+        {
+        case .edit: onEdit?()
+        case .create(let draft): creating = draft
+        case .includeDescendants(let sectionID):
+            jump(to: sectionID, in: plan)
+            Task {
+                await relationSections.first { $0.id == sectionID }?.setIncludesDescendants(true)
+            }
+        case .open(let sectionID): jump(to: sectionID, in: plan)
+        }
+    }
+
+    private func loadTrace(replacing: Bool) async {
+        guard RecordTraceModel.isTraced(descriptor.key) else {
+            trace = nil
+            return
+        }
+        if trace?.subject != subject {
+            trace = RecordTraceModel(subject: subject, client: appModel.client)
+        }
+        await trace?.reload(replacing: replacing)
+    }
+}
+
+private struct OptionalReportBatchStoreModifier: ViewModifier {
+    let store: ReportBatchStore?
+    func body(content: Content) -> some View {
+        if let store {
+            content.environment(\.reportBatchStore, store)
+        } else {
+            content
+        }
+    }
+}

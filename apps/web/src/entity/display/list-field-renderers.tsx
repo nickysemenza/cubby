@@ -15,7 +15,6 @@ import {
   type CubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import { VerifiedIcon } from "~/ui/icons/verified.gen";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import {
@@ -79,12 +78,9 @@ const createDataQualityColumn = <TRow extends object>(
       // a not-assessed row last in both directions (`NULLS LAST`).
       helper.accessor((row) => qualityOf(row)?.score ?? undefined, {
         id: "dataQuality",
+        // The header layout draws the field's own mark beside this name.
         header: () => (
           <span className="inline-flex items-center" title="Data quality">
-            <VerifiedIcon
-              className="size-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
             <span className="sr-only">Quality</span>
           </span>
         ),

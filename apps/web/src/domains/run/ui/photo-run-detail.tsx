@@ -1,5 +1,6 @@
 import type { ImageShortcode } from "@cubby/schemas/identifiers";
 import type { PhotoRunReview } from "@cubby/schemas/photo-import-run";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
@@ -39,6 +40,12 @@ function PhotoRunProgress({
   children?: ReactNode;
 }) {
   const photos = run.targets.filter((target) => target.targetType === "image");
+  // An ended Run that never received a photo has no progress to report.
+  if (
+    photos.length === 0 &&
+    !ACTIVE_RUN_STATUSES.some((status) => status === run.status)
+  )
+    return children;
   const settled = photos.filter(
     (target) => target.state === "completed" || target.state === "skipped",
   ).length;
@@ -317,7 +324,12 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
             </Button>
           </Stack>
         ) : null}
-        {review.data?.lifecycle.dispatchError ? (
+        {/* A failed Run already leads with its error; repeat only the fix. */}
+        {review.data?.lifecycle.dispatchError &&
+        (!run.failureCode ||
+          review.data.lifecycle.dispatchError.includes(
+            "Connect the Cubby agent",
+          )) ? (
           <StatusText tone="destructive">
             {review.data.lifecycle.dispatchError}{" "}
             {review.data.lifecycle.dispatchError.includes(

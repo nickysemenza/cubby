@@ -62,11 +62,25 @@ test("imports an incomplete cookbook bundle, retries its staged photo, and prese
     page.getByText("Keep this page open", { exact: false }),
   ).toHaveCount(0);
   await imported.click();
-  const hero = page.getByRole("img", { name: `${name} carrots`, exact: true });
-  await expect(hero).toBeVisible();
-  await expect
-    .poll(() =>
-      hero.evaluate((element: HTMLImageElement) => element.naturalWidth),
-    )
-    .toBeGreaterThan(0);
+  await expect(
+    page.getByRole("heading", {
+      level: 1,
+      name: `${name} carrots`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  // The cover beside the title, and the photo it came from.
+  for (const photo of [
+    page.locator('[data-slot="record-identity"] img').first(),
+    page
+      .getByRole("region", { name: "Photos", exact: true })
+      .getByRole("img", { name: "shared.png", exact: true }),
+  ]) {
+    await expect(photo).toBeVisible();
+    await expect
+      .poll(() =>
+        photo.evaluate((element: HTMLImageElement) => element.naturalWidth),
+      )
+      .toBeGreaterThan(0);
+  }
 });

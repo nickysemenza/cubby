@@ -79,74 +79,81 @@ const { definition, readSchemas } = defineEntityModel(
         description:
           "Drag an EPUB cookbook into the Recipes import page and Cubby will extract its recipes.",
       },
-      detail: {
-        summary: [
-          {
-            kind: "fields",
-            id: "author",
-            title: "Author",
-            fields: ["author"],
-          },
-          {
-            kind: "fields",
-            id: "recipe-coverage",
-            title: "Recipes",
-            fields: ["recipeCount"],
-          },
-          {
-            kind: "records",
-            id: "physical-copy",
-            title: "Physical copy",
-            viewKey: "relation:product",
-          },
-          {
-            kind: "report",
-            id: "meals",
-            title: "Recipes cooked recently",
-            slot: "cookbook.recent-recipes",
-          },
-          {
-            kind: "report",
-            id: "import-health",
-            title: "Import health",
-            slot: "cookbook.import-progress",
-          },
-          {
-            kind: "records",
-            id: "copy-locations",
-            title: "Physical copy locations",
-            viewKey: "copy-locations",
-          },
-        ],
-
-        sections: [
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Record",
-            fields: "stored-updates",
-          },
-          {
-            kind: "fields",
-            id: "coverage",
-            title: "Coverage and summaries",
-            fields: [
-              "recipeCount",
-              "coverUrl",
-              "sourceRecipeCount",
-              "needsReextract",
-            ],
-          },
-          {
-            kind: "fields",
-            id: "physical-copy",
-            title: "Physical copy",
-            fields: ["product"],
-          },
-          { kind: "slot", id: "toc", title: "Contents" },
-          { kind: "slot", id: "import-progress", title: "Import" },
-        ],
-      },
+      sections: [
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            { title: "Recipes", show: "relation:recipes", jump: "recipes" },
+            {
+              title: "Ingredients",
+              show: "records:ingredients",
+              jump: "toc",
+            },
+            { title: "Meals", show: "records:meals", jump: "connected" },
+          ],
+        },
+        {
+          kind: "relation",
+          id: "recipes",
+          title: "Recipes",
+          relation: "recipes",
+          weight: "answer",
+          filter: { descriptor: "source" },
+          columns: [
+            "name",
+            "servings",
+            "tags",
+            "costTotal",
+            "caloriesTotal",
+            "totalMinutes",
+          ],
+        },
+        {
+          kind: "report",
+          id: "recent-recipes",
+          title: "Cooked recently",
+          report: "cookbook.recent-recipes",
+        },
+        {
+          // Every ingredient the book's recipes use: hundreds for a large book.
+          kind: "custom",
+          id: "toc",
+          title: "Ingredients used",
+          draws: ["view:toc", "records:ingredients"],
+        },
+        {
+          kind: "report",
+          id: "extraction-report",
+          title: "Extraction report",
+          report: "cookbook.extraction-report",
+          weight: "evidence",
+        },
+        {
+          kind: "facts",
+          id: "book",
+          title: "Book",
+          fields: ["author", "subjects", "product"],
+        },
+        {
+          kind: "custom",
+          id: "import-progress",
+          title: "Import",
+          weight: "reference",
+          draws: [
+            "field:sourceRecipeCount",
+            "field:needsReextract",
+            "report:cookbook.import-progress",
+          ],
+          reads: ["field:recipeCount"],
+        },
+      ],
+      sameOutput: [
+        ["relation:recipes", "field:recipeCount"],
+        ["photos", "field:coverUrl"],
+      ],
+      detail: {},
       list: {
         rail: [{ field: "recipeCount" }],
         links: [{ label: "Import", path: "/recipes/import" }],

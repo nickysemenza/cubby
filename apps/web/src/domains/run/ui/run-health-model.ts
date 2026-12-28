@@ -53,12 +53,6 @@ export const runHealthBadge = (health: RunHealth) => {
     : badge;
 };
 
-export const canWakeRunNow = (health: RunHealth) =>
-  health.waitingOn?.cause !== SHOP_RATE_LIMIT_WAIT &&
-  (health.verdict === "held" ||
-    health.verdict === "waiting" ||
-    health.verdict === "stalled");
-
 /**
  * A span that waits rather than computes. Every recorded wait cause is a
  * hold, so a quiet-hours night never reads as slow work.

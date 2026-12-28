@@ -50,16 +50,16 @@ package struct EntityRefPill: View {
 
     package var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 4) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 RecordMark(ref: shown, size: 16)
                 if showsTypeCode, let code = EntityCatalog[reference.entity].shortcodePrefix {
                     Text(code)
                         .font(.caption2.monospaced())
-                        .foregroundStyle(selected ? ink.opacity(0.75) : CubbyTokens.graphiteSecondary)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.subheadline.weight(selected ? .medium : .regular))
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if let fact, !fact.isEmpty {
@@ -74,35 +74,23 @@ package struct EntityRefPill: View {
                         .foregroundStyle(selected ? ink : CubbyTokens.graphiteSecondary)
                 }
             }
-            .foregroundStyle(selected ? ink : CubbyTokens.foreground)
-            .padding(.leading, 4)
-            .padding(.trailing, 8)
-            .padding(.vertical, 3)
+            .foregroundStyle(ink)
+            .chipChrome(selected: selected)
             .frame(minHeight: CubbyTokens.hitTarget)
-            .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
-                    .fill(selected ? ink.opacity(0.12) : Color.clear)
-                    .padding(.vertical, chipInset)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
-                    .strokeBorder(
-                        selected ? ink.opacity(0.5) : CubbyTokens.hairline,
-                        lineWidth: CubbyTokens.hairlineWidth
-                    )
-                    .padding(.vertical, chipInset)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
         .contextMenu {
-            if allowsOpenRecord && reference.opens {
-                Button(
-                    "Open \(EntityCatalog[reference.entity].singular)", systemImage: CubbyIcon.open.systemName
-                ) {
-                    appModel.navigator.push(reference.route)
+            Section(title) {
+                if allowsOpenRecord && reference.opens {
+                    Button(
+                        "Open \(EntityCatalog[reference.entity].singular)",
+                        systemImage: CubbyIcon.open.systemName
+                    ) {
+                        appModel.navigator.push(reference.route)
+                    }
                 }
             }
         }
@@ -113,13 +101,4 @@ package struct EntityRefPill: View {
     }
 
     private var ink: Color { CubbyTokens.interaction }
-
-    /// The drawn chip stays compact inside the 44pt phone target.
-    private var chipInset: CGFloat {
-        #if os(iOS)
-            8
-        #else
-            0
-        #endif
-    }
 }

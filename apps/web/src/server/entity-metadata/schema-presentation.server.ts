@@ -13,6 +13,7 @@ import {
   entitySummary,
   type EntitySummary,
 } from "@cubby/schemas/entity-summary";
+import { GENERIC_SECTION_IDS } from "@cubby/schemas/record-page";
 import { LEGACY_SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 
 import { entityOverrideComparisons } from "~/entity/generated/entity-override-comparisons.gen";
@@ -98,12 +99,12 @@ const CUSTOM_LIST_SUFFIX =
 const NO_LIST_SUFFIX = "has no list page to render as a table.";
 
 /**
- * Where a relation's detail table stands, per the compiled `detail` block:
+ * Where a relation's detail table stands, per the resolved page:
  * `one`-cardinality relations never get a table (only `inverseOmit` explains
  * why no inverse exists); a `many` relation is `declared` when a hand-written
  * `kind:"relation"` section names it, `derived` when the compiler generated
- * that section, or an omitted status when `detail.omitRelations` records why
- * no section exists at all.
+ * that section, or an omitted status when a custom section draws it or
+ * `detail.omitRelations` records why no section exists at all.
  */
 function relationDetailStatus(
   summary: EntitySummary,
@@ -112,18 +113,16 @@ function relationDetailStatus(
   if (relation.cardinality === "one") {
     return { status: "one", reason: relation.inverseOmit };
   }
-  const { sections, omitRelations } = summary.detail;
-  const section = sections.find(
-    (candidate) =>
-      candidate.kind === "relation" && candidate.relation === relation.key,
-  );
-  if (section && section.kind === "relation") {
-    return {
-      status: section.derived ? "derived" : "declared",
-      descriptor: section.filter.descriptor,
-    };
+  for (const { id, body, draws } of summary.page.sections) {
+    if (body.kind === "relation" && body.relation === relation.key)
+      return {
+        status: body.derived ? "derived" : "declared",
+        descriptor: body.filter.descriptor,
+      };
+    if (body.kind === "custom" && draws.includes(`relation:${relation.key}`))
+      return { status: "omitted", reason: `drawn by section ${id}` };
   }
-  const reason = omitRelations[relation.key];
+  const reason = summary.detail.omitRelations[relation.key];
   if (reason) {
     return {
       status: reason.endsWith(CUSTOM_LIST_SUFFIX)
@@ -138,6 +137,19 @@ function relationDetailStatus(
     status: "omitted",
     reason: "not declared, not recorded as omitted",
   };
+}
+
+/** Declared sections and derived tables, without the generic remainder. */
+function detailSections({ page }: EntitySummary) {
+  const generic = new Set<string>(GENERIC_SECTION_IDS);
+  return page.sections
+    .filter(({ id }) => !generic.has(id))
+    .map(({ id, body, title, weight }) => ({
+      id,
+      kind: body.kind,
+      title,
+      weight,
+    }));
 }
 
 /** `shortcodePrefix` without its trailing dash — the stable abbreviation the
@@ -191,7 +203,7 @@ function schemaRow({ entity, facts, summary, descriptor }: SchemaSource) {
     mcpOwner: facts.mcpOwner,
     mcpOperations: descriptor.mcp,
     overrides: overridesFor(entity).length,
-    sections: summary.detail.sections.length,
+    sections: detailSections(summary).length,
     native: nativeCoverageLabel(entity),
     nativeHandoffs: nativeHandoffLabel(entity),
   };
@@ -257,13 +269,7 @@ export function loadSchemaEntity(entity: Entity) {
     description: summary.description,
     repository: facts.repositoryPort,
     detail: {
-      variant: summary.detail.variant,
-      sections: summary.detail.sections.map(({ id, kind, title, group }) => ({
-        id,
-        kind,
-        title,
-        group,
-      })),
+      sections: detailSections(summary),
     },
     filters: facts.filterDescriptors.map(
       ({ urlKey, kind, field, label, icon }) => ({

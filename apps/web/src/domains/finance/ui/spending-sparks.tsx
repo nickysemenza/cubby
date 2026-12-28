@@ -11,6 +11,7 @@ import { formatPlotValue } from "~/domains/plot/ui/plot-format";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { shiftPlainDateMonths } from "~/lib/household-date";
 import { EChartRangePill, EChartSparkBars } from "~/ui/data-ink/spark-echarts";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 /** At most 100 ids per batched read (the contract's bound). */
 const MAX_IDS = 100;
@@ -86,7 +87,7 @@ export function SparkTrend({
   label: string;
 }) {
   if (!entry || !data || !entry.values.some((v) => v != null))
-    return <span className="text-xs text-muted-foreground">—</span>;
+    return <NoneValue className="text-xs" />;
   const format = (v: number) => formatPlotValue(v, data.unit);
   return (
     <EChartSparkBars
@@ -126,7 +127,7 @@ export function SparkRange({
     entry.max == null ||
     entry.min === entry.max
   )
-    return <span className="text-xs text-muted-foreground">—</span>;
+    return <NoneValue className="text-xs" />;
   const format = (v: number) => formatPlotValue(v, unit, true);
   return (
     <EChartRangePill

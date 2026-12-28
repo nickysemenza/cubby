@@ -8,14 +8,6 @@ extension EnvironmentValues {
     @Entry package var glanceFigureIsHero = false
 }
 
-/// Cells that cannot be read as one figure ask the grid for a full row.
-package struct GlanceCellWide: PreferenceKey {
-    package static let defaultValue: Set<String> = []
-    package static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
-        value.formUnion(nextValue())
-    }
-}
-
 /// The glance cell frame: a quiet label over its content.
 package struct GlanceCell<Content: View>: View {
     let label: String
@@ -29,7 +21,7 @@ package struct GlanceCell<Content: View>: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             AttributeLabel(label, icon: icon)
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)

@@ -49,8 +49,8 @@ test("wardrobe lists only the owner's entries and follows explicit ownership edi
 
   await gotoAuthenticatedPage(
     page,
-    `/inventory/${entry.id}?lens=record`,
-    page.locator("[data-record-facts]").first(),
+    `/inventory/${entry.id}`,
+    page.locator("[data-facts-group]").first(),
   );
   await page
     .getByRole("button", { name: "How owner is determined", exact: true })

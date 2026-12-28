@@ -1,0 +1,231 @@
+/*
+  A record page from its resolved plan: content in the main column; figures,
+  facts and links in the side column. Widths are the record pane's, so the
+  inspector and a phone read the same stacked order: figures, the first facts,
+  "All details", then content. The side column comes first in the document and
+  the grid places it, so that order needs no second copy.
+*/
+.record-page {
+  --section-frame-pad: 0.875rem 1rem;
+}
+.record-page-columns {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 0.75rem;
+}
+.record-page-main,
+.record-page-side {
+  min-width: 0;
+  border-radius: var(--brand-radius-sheet);
+  background: var(--card);
+  box-shadow: var(--shadow-sheet);
+}
+.record-page-main > .record-page-tabs {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  padding-inline: 0.5rem;
+}
+.record-page-tabs [data-record-tabs] {
+  flex: 0 1 auto;
+}
+.record-page-tabs .record-tab {
+  height: 2.375rem;
+  gap: 0.375rem;
+  padding: 0 0.5rem;
+  font-size: var(--text-sm);
+}
+.record-page-tabs .record-tab-active {
+  border-color: currentColor;
+  color: var(--primary);
+}
+.record-page-summary {
+  padding: 0.875rem 1rem 0;
+}
+.record-page-empty {
+  padding: var(--section-frame-pad);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+.record-page-side {
+  --section-frame-pad: 0.75rem 0.875rem;
+  /* Hollow source dots fill with the popover colour: match the surface. */
+  --color-popover: var(--card);
+}
+/* Every part of the column is ruled from the one above it. */
+.record-page-side-item:not(:empty),
+.record-page-side-block:not(:empty) {
+  border-top: 1px solid var(--hairline-soft);
+}
+.record-page-side > :first-child {
+  border-top: 0;
+}
+/* What needs the member leads. Empty, it leaves no gap. */
+.record-page-notices {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+}
+.record-page-notices:empty {
+  display: none;
+}
+.record-page-needs:not(:empty) + .record-page-figures {
+  border-top: 1px solid var(--hairline-soft);
+}
+/* The notice under the title gives the state's reason in full. */
+:has(.record-page-notices [data-says-state-reason])
+  [data-record-status]
+  [data-state-reason] {
+  display: none;
+}
+.record-page-side-block:not(:empty),
+.record-page-figures {
+  padding: var(--section-frame-pad);
+  outline: none;
+}
+.record-page-side-item:has(> .section-frame[hidden]) {
+  display: none;
+}
+/* One label edge for every facts group in the column. */
+.record-page-side .ledger[data-ledger="facts"] {
+  grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+}
+.record-page-side .ledger[data-ledger="facts"] > .ledger-row {
+  border-top: 0;
+  align-items: baseline;
+}
+/* Touch: a compact row whose whole width edits its value. Links and other
+   controls in the row sit above that target and keep their own tap. */
+@media (hover: none) {
+  .record-page-side .ledger[data-ledger="facts"] > .ledger-row {
+    position: relative;
+    min-height: 2.125rem;
+    padding-block: 0.25rem;
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    :is([data-cell-edit-trigger], [data-row-edit]) {
+    position: static;
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    :is([data-cell-edit-trigger], [data-row-edit])::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    > [data-ledger-slot="actions"] {
+    align-self: center;
+  }
+  .record-page-side
+    .ledger[data-ledger="facts"]
+    > .ledger-row
+    :is(a, button):not([data-cell-edit-trigger], [data-row-edit]) {
+    position: relative;
+    z-index: 1;
+  }
+}
+/* The column is narrow: an explanation shown only on hover floats over the row
+   instead of holding width its value needs. */
+@media (hover: hover) {
+  .record-page-side [data-slot="fact-explain"] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin-block: auto;
+    background-color: var(--card);
+  }
+  .record-page-side [data-slot="fact-explain"]:not(:only-child) {
+    inset-inline-end: 100%;
+  }
+}
+/* Beside so few rows, each inherited or stale value's own mark says it. */
+.record-page-side [data-unconfirmed-count] {
+  display: none;
+}
+.record-page-details-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.375rem;
+  border-top: 1px solid var(--hairline-soft);
+  padding: 0 0.875rem;
+  color: var(--link);
+  font-size: var(--text-sm);
+  outline: none;
+}
+.record-page-details-toggle:focus-visible {
+  border-radius: var(--brand-radius-sheet);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.record-page-details-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+@container record (max-width: 47.49rem) {
+  .record-page-side[data-collapsed] [data-phone-facts="0"] {
+    display: none;
+  }
+  .record-page-side[data-collapsed]
+    [data-phone-facts="1"]
+    .ledger-row:nth-child(n + 2),
+  .record-page-side[data-collapsed]
+    [data-phone-facts="2"]
+    .ledger-row:nth-child(n + 3),
+  .record-page-side[data-collapsed]
+    [data-phone-facts="3"]
+    .ledger-row:nth-child(n + 4),
+  .record-page-side[data-collapsed]
+    [data-phone-facts="4"]
+    .ledger-row:nth-child(n + 5),
+  .record-page-side[data-collapsed] [data-empty-fields] {
+    display: none;
+  }
+}
+
+@container record (min-width: 47.5rem) {
+  .record-page-columns {
+    grid-template-columns: minmax(0, 1fr) 18.5rem;
+    /* An empty notice row must not push the content down. */
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 0 0.875rem;
+  }
+  .record-page-main {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .record-page-side {
+    display: flex;
+    flex-direction: column;
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .record-page-notices {
+    grid-column: 1;
+    grid-row: 1;
+    margin-bottom: 0.875rem;
+  }
+  /* Beside the content, the figures keep the top of the column. */
+  .record-page-figures {
+    order: -1;
+  }
+  .record-page-needs:not(:empty) + .record-page-figures {
+    border-top: 0;
+  }
+  .record-page-needs:not(:empty):has(+ .record-page-figures) {
+    border-top: 1px solid var(--hairline-soft);
+  }
+  .record-page-details-toggle {
+    display: none;
+  }
+}

@@ -235,6 +235,8 @@ Declare a stored field once in `model.fields`, as in
   `fields: "stored-updates"` limits detail to stored, detail-visible outputs
   with update schemas. List exceptions explicitly, as in
   [Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
+- List what the record's page shows in `presentation.sections`; see
+  [Declaring a record page](packages/schemas/src/entity-definitions/definition/SECTIONS.md).
 - Group controls in `presentation.edit.sections`. Unassigned fields lead unless
   you place `{ id: "main" }`. Filled, required or invalid groups open on both clients.
 - Singular stored `*Id` references supply navigation in field order.

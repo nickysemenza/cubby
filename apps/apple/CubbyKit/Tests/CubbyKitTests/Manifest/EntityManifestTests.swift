@@ -82,8 +82,8 @@ struct EntityManifestTests {
     // declared grouping, so Project Tasks rendered flat, uncoloured chips.
     @Test func relationGroupingAndOptionRolesArriveOnTheWire() throws {
         let tasks = try #require(
-            EntityCatalog[.project].presentation.detailSections.first { $0.id == "tasks" })
-        guard case .relation(let spec) = tasks.kind else {
+            EntityCatalog[.project].presentation.page.sections.first { $0.id == "tasks" })
+        guard case .relation(let spec) = tasks.body else {
             Issue.record("Project Tasks is not a relation section")
             return
         }
@@ -99,23 +99,20 @@ struct EntityManifestTests {
         #expect(inProgress.glyph == .inProgress)
     }
 
-    // Authored sections and summary slots reach native in declared order under readable ids;
-    // the glance includes each configured answer.
-    @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() {
+    // Authored page sections and figures reach native in declared order under readable ids.
+    @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() throws {
         let product = EntityCatalog[.product].presentation
+        let totals = try #require(product.page.sections.first { $0.id == "totals" })
+        guard case .figures(let figures) = totals.body else {
+            Issue.record("Product Totals is not a figures section")
+            return
+        }
+        #expect(figures.map(\.title) == ["On hand", "Unit price", "Bought from"])
         #expect(
-            product.summarySlots.map(\.id) == [
-                "stock", "owner", "unit-price", "bought-from", "monthly-spend", "uses",
-            ])
-        #expect(
-            product.detailSections.prefix(3).map(\.id) == [
-                "product.product-group", "stocked-at", "identity",
+            product.page.sections.prefix(3).map(\.id) == [
+                "totals", "product-group", "stocked-at",
             ])
         #expect(product.heroBreadcrumb == "primaryPlacement")
-        #expect(
-            !EntityCatalog.all.contains { descriptor in
-                descriptor.presentation.detailSections.contains { $0.id.hasPrefix("fields-") }
-            })
     }
 
     // Declared quick actions reach native in order; an entity that declares none omits the keys
@@ -188,9 +185,12 @@ struct EntityManifestTests {
         try check(
             FilterWire.range(from: "start", to: "end", presence: nil),
             #"{"range":{"from":"start","to":"end"}}"#)
-        try check(DetailSection.Kind.fields(["name"]), #"{"fields":{"_0":["name"]}}"#)
-        try check(DetailSection.Kind.timeline(mode: .lifecycles), #"{"timeline":{"mode":"lifecycles"}}"#)
-        try check(DetailSection.Kind.slot, #"{"slot":{}}"#)
+        try check(
+            RecordPageSection.Body.facts(fields: ["name"]), #"{"facts":{"fields":["name"]}}"#)
+        try check(
+            RecordPageSection.Body.timeline(mode: .lifecycles),
+            #"{"timeline":{"mode":"lifecycles"}}"#)
+        try check(RecordPageSection.Body.photos, #"{"photos":{}}"#)
         try check(ListView.table, #"{"table":{}}"#)
         try check(
             ListView.slot(id: "synthetic.view", label: "Shelf", searchKeys: ["query"]),
@@ -219,5 +219,51 @@ struct EntityManifestTests {
         #expect(EntityKey.run.filterParameter("status") == "status")
         #expect(EntityKey.run.filterParameter("purpose") == "purpose")
         #expect(EntityKey.deviceInstall.filterParameter("deviceId") == "deviceId")
+    }
+
+    @Test func additiveForRecordMatchesProvenanceAndExcludesRelationDerivedMoney() throws {
+        // Direct expense cost is additive across a host record's expenses.
+        let expenseCost = try #require(EntityCatalog[.expense].field("cost"))
+        #expect(expenseCost.isMoney)
+        #expect(expenseCost.isAdditiveForRecord)
+
+        // Relation-derived totals (across another relation) must never be summed per host record.
+        let productExpenseTotal = try #require(EntityCatalog[.product].field("expenseTotal"))
+        #expect(productExpenseTotal.isMoney)
+        #expect(!productExpenseTotal.isAdditiveForRecord)
+
+        let purchaseExpenseTotal = try #require(EntityCatalog[.purchase].field("expenseTotal"))
+        #expect(!purchaseExpenseTotal.isAdditiveForRecord)
+
+        let vendorSpend = try #require(EntityCatalog[.vendor].field("spend"))
+        #expect(!vendorSpend.isAdditiveForRecord)
+
+        // Relation money helper sums additive expense cost and skips non-additive product totals.
+        #expect(
+            RelationSectionModel.relationMoneyTotal(
+                target: EntityCatalog[.expense],
+                columns: ["name", "cost"],
+                backReferenceColumn: "purchaseId",
+                sums: ["cost": 51]
+            ) == 51)
+        #expect(
+            RelationSectionModel.relationMoneyTotal(
+                target: EntityCatalog[.product],
+                columns: ["name", "expenseTotal", "cost"],
+                backReferenceColumn: nil,
+                sums: ["expenseTotal": 120, "cost": 40]
+            ) == nil)
+    }
+
+    @Test func runLoadOnOpenSectionsDecodeSummaryFieldsFromManifest() throws {
+        let sections = EntityCatalog[.run].presentation.page.sections
+        let operations = try #require(sections.first { $0.id == "operations" })
+        #expect(operations.loadOnOpen == RecordPageLoadOnOpen(summary: ["wallTime"]))
+
+        let telemetry = try #require(sections.first { $0.id == "telemetry" })
+        #expect(telemetry.loadOnOpen == RecordPageLoadOnOpen(summary: []))
+
+        let work = try #require(sections.first { $0.id == "work" })
+        #expect(work.loadOnOpen == nil)
     }
 }

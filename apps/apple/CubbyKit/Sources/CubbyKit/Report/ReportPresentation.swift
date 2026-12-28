@@ -80,7 +80,7 @@ public struct ReportPresentation: Hashable, Sendable {
         public var id: Int
         public let entity: EntityKey?
         public let recordID: String?
-        public let title: String
+        public var title: String
         public let trailing: String?
         public let imageURL: URL?
         public let at: Date?
@@ -99,7 +99,7 @@ public struct ReportPresentation: Hashable, Sendable {
         /// The row's state, then its toned chips (a run's approvals, findings and operations).
         public let badges: [Status]
         /// The row's text: an untoned line is its result, `muted` lines are evidence.
-        public let lines: [Line]
+        public var lines: [Line]
         /// Raw material kept out of the way (an operation's arguments).
         public let detailLabel: String?
         public let detailText: String?
@@ -209,10 +209,17 @@ public struct ReportPresentation: Hashable, Sendable {
     }
 
     public struct Line: Hashable, Sendable {
-        public let text: String
+        public var text: String
         public let tone: Tone?
         public var ref: Ref? = nil
         public var url: URL? = nil
+
+        public init(text: String, tone: Tone? = nil, ref: Ref? = nil, url: URL? = nil) {
+            self.text = text
+            self.tone = tone
+            self.ref = ref
+            self.url = url
+        }
     }
 
     public struct ListLink: Hashable, Sendable {
@@ -230,13 +237,15 @@ public struct ReportPresentation: Hashable, Sendable {
         public var filmstrip = false
         /// Ordered stages drawn on a rail with a state dot per row, nearest source first.
         public var timeline = false
+        /// True when the wire block declared any unrecognized `presentation` variant.
+        public var hasOtherPresentation = false
         public var disclosureLabel: String? = nil
         public let title: String?
         public var totalCount: Int? = nil
         public var listLink: ListLink? = nil
         public var connectionSource: EntityRef? = nil
         public var connectionViewKey: String? = nil
-        public let rows: [RecordRow]
+        public var rows: [RecordRow]
         public let empty: String
         public let actions: [CollectionActionID]
         /// Large for evidence photos that must stay legible (a package label).
@@ -267,7 +276,8 @@ public struct ReportPresentation: Hashable, Sendable {
         /// These rows with `more` stacked after them (a later page).
         public func adding(_ more: [RecordRow]) -> Records {
             Records(
-                filmstrip: filmstrip, timeline: timeline, disclosureLabel: disclosureLabel,
+                filmstrip: filmstrip, timeline: timeline,
+                hasOtherPresentation: hasOtherPresentation, disclosureLabel: disclosureLabel,
                 title: title, totalCount: totalCount,
                 listLink: listLink, connectionSource: connectionSource, connectionViewKey: connectionViewKey,
                 rows: rows
@@ -286,8 +296,18 @@ public struct ReportPresentation: Hashable, Sendable {
         public let label: String
         public let processed: Double
         public let total: Double?
-        public let summary: String
-        public let detail: String
+        public var summary: String
+        public var detail: String
+
+        public init(
+            label: String, processed: Double, total: Double?, summary: String, detail: String
+        ) {
+            self.label = label
+            self.processed = processed
+            self.total = total
+            self.summary = summary
+            self.detail = detail
+        }
     }
 
     public enum Block: Hashable, Sendable {
@@ -298,9 +318,45 @@ public struct ReportPresentation: Hashable, Sendable {
         case table(Table)
         case note(String, tone: Tone?, strong: Bool)
         case unsupported(JSONValue)
+
+        /// Whether an overview limit holds back rows of this block, matching web's `isCutTo` in
+        /// `report-limit.ts`. Both `RecordPageLoadStore` (for View all) and `RecordsBlockView`
+        /// (for row slicing) call this so they never disagree.
+        public func isCutTo(_ limit: Int?) -> Bool {
+            guard let limit, case .records(let records) = self else { return false }
+            return records.rows.count > limit
+                && !records.filmstrip
+                && !records.timeline
+                && !records.hasOtherPresentation
+                && records.disclosureLabel == nil
+                && records.form == nil
+                && !records.rows.contains(where: { $0.choice != nil })
+        }
     }
 
     public private(set) var blocks: [Block]
+
+    /// Nothing to show and nothing to do: no blocks, or only empty lists. Matches web's
+    /// `reportIsEmpty`, for what
+    /// native draws, so a section hides exactly when its report would draw nothing.
+    public var isEmpty: Bool {
+        blocks.allSatisfy { block in
+            switch block {
+            case .table(let table): table.rows.isEmpty
+            case .records(let records):
+                records.rows.isEmpty && records.actions.isEmpty && records.verbs.isEmpty
+                    && records.commands.isEmpty && records.form == nil
+            default: false
+            }
+        }
+    }
+
+    /// Returns a copy of this presentation with `blocks` replaced (preserving status/live/glance).
+    public func replacingBlocks(_ newBlocks: [Block]) -> ReportPresentation {
+        var copy = self
+        copy.blocks = newBlocks
+        return copy
+    }
 
     /// The number behind the stats figure the server named `key` (nil when absent or unknown).
     public func figureValue(_ key: String) -> Double? {
@@ -315,6 +371,8 @@ public struct ReportPresentation: Hashable, Sendable {
     public let status: String?
     /// More of the same report; pass it back as the next request's cursor.
     public let nextCursor: String?
+    /// The server's one-line summary of the report, shown on a closed fold.
+    public let digest: String?
     /// The server's one-figure reading of the report for a glance cell, with its context line.
     public let glance: Glance?
     /// An `<entity>.operator` report's health line: whether the record's pipeline is ok, warning,
@@ -333,6 +391,7 @@ public struct ReportPresentation: Hashable, Sendable {
         live = report.live ?? false
         status = report.status
         nextCursor = report.nextCursor
+        digest = report.digest
         // A report without a figure reads as its whole digest line.
         if let figure = report.figure ?? report.digest {
             glance = Glance(
@@ -357,13 +416,14 @@ public struct ReportPresentation: Hashable, Sendable {
     }
 
     private init(
-        blocks: [Block], live: Bool, status: String?, nextCursor: String?, glance: Glance?,
-        operatorSummary: OperatorSummary?
+        blocks: [Block], live: Bool, status: String?, nextCursor: String?, digest: String?,
+        glance: Glance?, operatorSummary: OperatorSummary?
     ) {
         self.blocks = blocks
         self.live = live
         self.status = status
         self.nextCursor = nextCursor
+        self.digest = digest
         self.glance = glance
         self.operatorSummary = operatorSummary
     }
@@ -383,7 +443,7 @@ public struct ReportPresentation: Hashable, Sendable {
         }
         return ReportPresentation(
             blocks: merged, live: page.live, status: page.status, nextCursor: page.nextCursor,
-            glance: glance, operatorSummary: operatorSummary)
+            digest: digest, glance: glance, operatorSummary: operatorSummary)
     }
 
     private static func block(_ block: ReportBlock) -> Block {
@@ -448,9 +508,12 @@ public struct ReportPresentation: Hashable, Sendable {
 
     /// A records block as native draws it; a field explanation's resolution chain uses it too.
     public static func records(_ records: ReportRecordsBlock) -> Records {
+        let isOtherPresentation: Bool =
+            if case .unrecognized = records.presentation { true } else { false }
         return Records(
             filmstrip: records.presentation == .filmstrip,
             timeline: records.presentation == .timeline,
+            hasOtherPresentation: isOtherPresentation,
             disclosureLabel: records.disclosureLabel,
             title: records.title, totalCount: records.totalCount,
             listLink: records.listLink.flatMap { link in

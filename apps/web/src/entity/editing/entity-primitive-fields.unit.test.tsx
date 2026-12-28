@@ -265,7 +265,7 @@ describe("EntityPrimitiveFields", () => {
     render(<LocationMainFieldsWithSuggestions operations={operations} />, {
       wrapper: harness.wrapper,
     });
-    expect(await screen.findByText("room")).toBeInTheDocument();
+    expect(await screen.findByText("Room")).toBeInTheDocument();
     harness.dispose();
   });
 

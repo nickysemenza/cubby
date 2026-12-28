@@ -2,7 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { decisionChannel } from "@cubby/schemas/field-provenance";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { relationshipQueryDefinition } from "@cubby/schemas/relationship-query-definitions";
-import { sql, type SQL } from "drizzle-orm";
+import { and, sql, type SQL } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 
 import {
@@ -15,6 +15,7 @@ import {
 } from "~/domains/email/server/repo/email-sql";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { latestImageExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipts";
+import { inventoryAcquisitionPurchaseIdSql } from "~/domains/inventory/server/repo/ownership";
 import {
   purchasePurchaserSetSql,
   purchasePurchasersSql,
@@ -23,6 +24,7 @@ import {
   sourceObservationFactsForRecords,
   sourceObservationPopulationFacts,
 } from "~/domains/transaction-import/server/repo/source-observation-state";
+import { liveProductAndLocation } from "~/server/db/computed/inventory-placement";
 import {
   sourceTransactionSettlementsForRecords,
   sourceTransactionSettlementsForTransactions,
@@ -30,6 +32,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   deviceInstall as deviceInstallTable,
+  inventoryEntry as inventoryTable,
   purchase as purchaseTable,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -118,6 +121,28 @@ export function relationshipQueryTargets(
       : sql`SELECT candidate.*
           FROM (${purchasePurchasersSql(purchaseRowSql(sourceRow))}) purchaser
           JOIN "LedgerParty" candidate ON candidate.shortcode = purchaser.value`;
+  }
+  if (query.kind === "acquiredInventory") {
+    // The Inventory list's own acquisition rule, so its count and rows agree.
+    const acquired = new QueryBuilder()
+      .select({
+        id: inventoryTable.id,
+        purchaseId: inventoryAcquisitionPurchaseIdSql().as("purchaseId"),
+      })
+      .from(inventoryTable)
+      .where(
+        and(
+          notDeleted(inventoryTable),
+          liveProductAndLocation(),
+          outgoing ? undefined : sql`${inventoryTable.id} = ${sourceId}`,
+        ),
+      );
+    return outgoing
+      ? sql`SELECT candidate.* FROM (${acquired}) acquired
+          JOIN "InventoryEntry" candidate ON candidate.id = acquired.id
+          WHERE acquired."purchaseId" = ${sourceId}`
+      : sql`SELECT candidate.* FROM (${acquired}) acquired
+          JOIN "Purchase" candidate ON candidate.id = acquired."purchaseId"`;
   }
   if (query.kind === "transactionSourceRecords") {
     const accepted = outgoing

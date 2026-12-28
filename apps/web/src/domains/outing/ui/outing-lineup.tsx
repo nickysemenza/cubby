@@ -21,6 +21,7 @@ import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
 import { formatPlainDate } from "~/lib/date-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
@@ -31,7 +32,6 @@ import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
@@ -271,12 +271,18 @@ export function OutingLineup({
   };
 
   return (
-    <Panel
-      tone="record"
-      title="Sets & lineup"
-      headingAs="h3"
-      caption={countLabel(outingRecord.sets.length, "set")}
-      actions={
+    <Stack gap="sm">
+      <Row align="center" justify="between" wrap gap="xs">
+        <Row align="baseline" gap="xs">
+          <h3 className="text-sm font-medium text-foreground-strong">
+            Sets & lineup
+          </h3>
+          {outingRecord.sets.length > 0 && (
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {countLabel(outingRecord.sets.length, "set")}
+            </span>
+          )}
+        </Row>
         <Row align="center" gap="xs">
           <Link
             to="/rankings"
@@ -286,16 +292,16 @@ export function OutingLineup({
           </Link>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="xs"
+            className="text-xs text-link"
             onClick={openNewSetForm}
           >
             <AddIcon />
             Add set
           </Button>
         </Row>
-      }
-    >
+      </Row>
       <Stack gap="sm">
         {setDraft && (
           <Panel
@@ -498,85 +504,83 @@ export function OutingLineup({
         )}
 
         {outingRecord.sets.length === 0 ? (
-          <EmptyState size="inline">
+          <p className="text-sm text-muted-foreground">
             No sets logged on this outing yet.
-          </EmptyState>
+          </p>
         ) : (
-          <Stack as="ul" gap="xs">
+          <RecordList aria-label="Sets & lineup">
             {outingRecord.sets.map((set) => (
-              <li
+              <RecordRow
                 key={set.id}
-                className="rounded-control border border-border/60 bg-sheet px-3 py-2 text-sm"
-              >
-                <Row align="start" justify="between" wrap gap="sm">
-                  <Stack gap="xs" className="min-w-0 flex-1">
-                    <Row align="center" wrap gap="xs">
-                      {set.artists.length > 0 ? (
-                        set.artists.map((artist, idx) => (
-                          <Row key={artist.artistId} align="center" gap="xs">
-                            {idx > 0 && (
-                              <span className="text-xs text-muted-foreground">
-                                b2b
-                              </span>
-                            )}
-                            <EntityRefLink
-                              entity="artist"
-                              id={artist.artistId}
-                              name={artist.artistName}
-                            />
-                          </Row>
-                        ))
-                      ) : (
-                        <Badge variant="outline">
-                          {set.placeholderLabel ?? "Unbilled set"}
-                        </Badge>
-                      )}
-                      <Badge variant="secondary" size="xs">
-                        {OUTING_SET_TYPE_LABELS[set.setType]}
+                primary={
+                  <Row align="center" wrap gap="xs">
+                    {set.artists.length > 0 ? (
+                      set.artists.map((artist, idx) => (
+                        <Row key={artist.artistId} align="center" gap="xs">
+                          {idx > 0 && (
+                            <span className="text-xs text-muted-foreground">
+                              b2b
+                            </span>
+                          )}
+                          <EntityRefLink
+                            entity="artist"
+                            id={artist.artistId}
+                            name={artist.artistName}
+                          />
+                        </Row>
+                      ))
+                    ) : (
+                      <Badge variant="outline">
+                        {set.placeholderLabel ?? "Unbilled set"}
                       </Badge>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {formatPlainDate(set.date)}
-                      </span>
-                      {set.stage && (
-                        <Badge variant="outline" size="xs">
-                          {set.stage}
-                        </Badge>
-                      )}
-                      {set.placeOverrideId && set.placeOverrideName && (
-                        <EntityRefLink
-                          entity="place"
-                          id={set.placeOverrideId}
-                          name={set.placeOverrideName}
-                        />
-                      )}
-                    </Row>
-
-                    {set.attendances.length > 0 && (
-                      <Row wrap gap="xs">
-                        {set.attendances.map((att) => (
-                          <Badge
-                            key={att.ledgerPartyId}
-                            variant="outline"
-                            size="sm"
-                            className="gap-1"
-                          >
-                            <span>{att.ledgerPartyName}</span>
-                            {att.rating != null && (
-                              <span className="font-semibold">
-                                {att.rating}/10
-                              </span>
-                            )}
-                            {att.notes && (
-                              <span className="max-w-56 truncate text-muted-foreground">
-                                · {att.notes}
-                              </span>
-                            )}
-                          </Badge>
-                        ))}
-                      </Row>
                     )}
-                  </Stack>
-
+                    <Badge variant="secondary" size="xs">
+                      {OUTING_SET_TYPE_LABELS[set.setType]}
+                    </Badge>
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatPlainDate(set.date)}
+                    </span>
+                    {set.stage && (
+                      <Badge variant="outline" size="xs">
+                        {set.stage}
+                      </Badge>
+                    )}
+                    {set.placeOverrideId && set.placeOverrideName && (
+                      <EntityRefLink
+                        entity="place"
+                        id={set.placeOverrideId}
+                        name={set.placeOverrideName}
+                      />
+                    )}
+                  </Row>
+                }
+                secondary={
+                  set.attendances.length > 0 ? (
+                    <Row wrap gap="xs">
+                      {set.attendances.map((att) => (
+                        <Badge
+                          key={att.ledgerPartyId}
+                          variant="outline"
+                          size="sm"
+                          className="gap-1"
+                        >
+                          <span>{att.ledgerPartyName}</span>
+                          {att.rating != null && (
+                            <span className="font-semibold">
+                              {att.rating}/10
+                            </span>
+                          )}
+                          {att.notes && (
+                            <span className="max-w-56 truncate text-muted-foreground">
+                              · {att.notes}
+                            </span>
+                          )}
+                        </Badge>
+                      ))}
+                    </Row>
+                  ) : undefined
+                }
+                actions={
                   <Row align="center" gap="xs">
                     <Button
                       type="button"
@@ -615,22 +619,24 @@ export function OutingLineup({
                       <DeleteIcon />
                     </Button>
                   </Row>
-                </Row>
-
-                {ratingSetId === set.id && (
-                  <SetRatingInlineForm
-                    outingId={outingRecord.id}
-                    set={set}
-                    memberOptions={memberOptions}
-                    defaultMemberId={defaultMemberId}
-                    onDone={() => setRatingSetId(null)}
-                  />
-                )}
-              </li>
+                }
+                detail={
+                  ratingSetId === set.id ? (
+                    <SetRatingInlineForm
+                      outingId={outingRecord.id}
+                      set={set}
+                      memberOptions={memberOptions}
+                      defaultMemberId={defaultMemberId}
+                      onDone={() => setRatingSetId(null)}
+                    />
+                  ) : undefined
+                }
+                clip={false}
+              />
             ))}
-          </Stack>
+          </RecordList>
         )}
       </Stack>
-    </Panel>
+    </Stack>
   );
 }

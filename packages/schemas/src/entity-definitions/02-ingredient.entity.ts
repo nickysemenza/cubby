@@ -256,68 +256,93 @@ const { definition, readSchemas } = defineEntityModel(
           "Build a list of ingredients to connect your recipes with what's in stock.",
         actionLabel: "Add Ingredient",
       },
+      sections: [
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            { title: "Products", show: "relation:products", jump: "products" },
+            {
+              title: "Stocked locations",
+              show: "records:locations",
+              jump: "connected",
+            },
+            {
+              title: "Recipes",
+              show: "relation:recipes",
+              jump: "recipe-usages",
+            },
+          ],
+        },
+        {
+          kind: "relation",
+          id: "products",
+          title: "Products",
+          relation: "products",
+          weight: "answer",
+          filter: { descriptor: "ingredient" },
+          columns: [
+            "name",
+            "brandId",
+            "price",
+            "onHandUnits",
+            "primaryPlacement",
+            "food",
+            "expenseTotal",
+            "dataQuality",
+          ],
+        },
+        {
+          // One row per recipe line: amounts as saved, and what a fresh parse says.
+          kind: "custom",
+          id: "recipe-usages",
+          title: "Recipes",
+          weight: "answer",
+          rows: 10,
+          draws: ["relation:recipes"],
+          reads: ["view:recipe-usages"],
+          whenEmpty: "create:recipe",
+        },
+        {
+          kind: "custom",
+          id: "nutrition-product",
+          title: "Nutrition",
+          draws: ["view:nutrition-product"],
+        },
+        {
+          kind: "report",
+          id: "bought-from",
+          title: "Bought from",
+          report: "ingredient.sellers",
+        },
+        {
+          kind: "facts",
+          id: "about",
+          title: "About",
+          fields: ["usuallyOnHand", "aliases"],
+        },
+        {
+          kind: "facts",
+          id: "preparation",
+          title: "Preparation",
+          fields: ["derivedFromIngredientId", "derivedPart", "yieldFactor"],
+        },
+        {
+          kind: "facts",
+          id: "nutrition-source",
+          title: "Nutrition source",
+          fields: ["nutritionMode", "nutritionSourceProductId"],
+        },
+      ],
+      sameOutput: [["relation:recipes", "report:ingredient.recipe-usages"]],
       detail: {
         quickFields: ["usuallyOnHand"],
-        summary: [
-          {
-            kind: "records",
-            id: "products",
-            title: "Products",
-            viewKey: "relation:products",
-          },
-          {
-            kind: "records",
-            id: "stocked-locations",
-            title: "Stocked locations",
-            viewKey: "locations",
-          },
-          {
-            kind: "records",
-            id: "recipe-uses",
-            title: "Recipe uses",
-            viewKey: "relation:recipes",
-          },
-          {
-            kind: "fields",
-            id: "nutrition-source",
-            title: "Nutrition source",
-            fields: ["nutritionSourceProductId"],
-          },
-          {
-            kind: "report",
-            id: "bought-from",
-            title: "Bought from",
-            slot: "ingredient.sellers",
-          },
-          {
-            kind: "records",
-            id: "meals",
-            title: "Meals",
-            viewKey: "relation:meals",
-          },
-        ],
-
         activityRelations: [{ relation: "meals", dateField: "date" }],
         omitRelations: {
           eaters:
             "Who ate it is per-portion meal data; the Meals table on this page shows each meal and its eaters.",
         },
-        sections: [
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Record",
-            fields: "stored-updates",
-          },
-          { kind: "slot", id: "nutrition-product", title: "Nutrition" },
-          {
-            kind: "fields",
-            id: "coverage",
-            title: "Source and dates",
-            fields: ["nutritionSourceProductId", "createdAt", "updatedAt"],
-          },
-          { kind: "slot", id: "recipe-usages", title: "Recipe lines" },
-        ],
       },
       list: {
         savedViews: [

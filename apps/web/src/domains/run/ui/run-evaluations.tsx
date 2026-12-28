@@ -12,7 +12,6 @@ import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDe
 import { formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { ErrorIcon } from "~/ui/icons/error.gen";
@@ -115,7 +114,6 @@ export function RunEvaluations({ record }: { record: EvaluationRun }) {
     { settled: 0, waiting: 0, failed: 0, cancelled: 0 },
   );
   const total = totals.settled + totals.waiting + totals.cancelled;
-  useSectionCount(data ? total : undefined);
   const pace = moving ? (data?.pace.completedPerMinute ?? 0) : 0;
   const minutesLeft =
     pace > 0 && totals.waiting > 0 ? totals.waiting / pace : null;

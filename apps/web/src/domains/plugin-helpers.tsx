@@ -1,4 +1,3 @@
-import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { type FunctionComponent, lazy } from "react";
 
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
@@ -7,6 +6,7 @@ import type {
   GenericDetailEntity,
 } from "~/entity/entity-detail/detail-record";
 import type {
+  DetailHeaderAction,
   DetailSlot,
   DetailSlotComponent,
 } from "~/entity/entity-detail/detail-slots";
@@ -28,23 +28,13 @@ type SlotModule<T> = Promise<{ default: T }>;
 export const detailSlot = <E extends GenericDetailEntity>(
   load: () => SlotModule<DetailSlotComponent<E>>,
   applies?: (record: DetailRecordOf<E>) => boolean,
-  indexTitle?: string,
+  loadHeaderAction?: () => SlotModule<DetailSlotComponent<E>>,
 ): PresentationCoverage<DetailSlot<E>> =>
-  implemented({ component: lazy(load), applies, indexTitle });
-
-/** Reports share one renderer on every entity; only the declared slot changes. */
-export const reportDetailSlot = <E extends GenericDetailEntity>(
-  report: ReportSlot,
-) =>
-  detailSlot<E>(() =>
-    import("~/entity/entity-detail/report-slot").then(
-      ({ EntityReportSlot }) => ({
-        default: ({ record }: { record: DetailRecordOf<E> }) => (
-          <EntityReportSlot slot={report} id={record.id} record={record} />
-        ),
-      }),
-    ),
-  );
+  implemented({
+    component: lazy(load),
+    applies,
+    headerAction: loadHeaderAction && lazy(loadHeaderAction),
+  });
 
 export const listSlotsFrom =
   <Id extends string>(
@@ -58,7 +48,7 @@ export const listSlotsFrom =
     );
 
 export const headerAction = <E extends GenericDetailEntity>(
-  load: () => Promise<{ default: DetailSlotComponent<E> }>,
+  load: () => Promise<{ default: DetailHeaderAction<E> }>,
 ) => lazy(load);
 
 export const sectionAction = <E extends GenericDetailEntity>(

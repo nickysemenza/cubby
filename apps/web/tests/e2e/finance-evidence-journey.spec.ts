@@ -72,7 +72,7 @@ test("source evidence uses generic records while provider facts remain immutable
   await evidenceLink.click();
   await page
     .getByRole("dialog", { name: "Source transaction record peek" })
-    .getByRole("button", { name: /^Full dossier/ })
+    .getByRole("button", { name: /^Open record/ })
     .click();
   await expect(page).toHaveURL(evidencePath);
   await openWholeRecordEditor(page);
@@ -139,7 +139,7 @@ test("source evidence uses generic records while provider facts remain immutable
   await importLink.click();
   await page
     .getByRole("dialog", { name: "Transaction import peek" })
-    .getByRole("button", { name: /^Full dossier/ })
+    .getByRole("button", { name: /^Open record/ })
     .click();
   await expect(page).toHaveURL(importPath);
   await expect(

@@ -49,6 +49,7 @@ package struct DomainMark: View {
                 .foregroundStyle(hued ? AnyShapeStyle(domain.color) : AnyShapeStyle(.secondary))
                 .accessibilityHidden(true)
         case .chip:
+            // token-ok: micro-geometry corner radius smaller than chip token
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(domain.color)
                 .frame(width: size, height: size)

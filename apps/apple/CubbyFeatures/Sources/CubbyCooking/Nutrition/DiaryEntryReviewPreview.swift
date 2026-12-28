@@ -40,7 +40,7 @@ struct DiaryEntryReviewPreview: View {
     }
 
     private func rowReview(_ row: DiaryEntryReviewRow) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(row.before.name)
                 .font(.headline)
             Text(DiaryEntryReviewFormat.context(row.eater.name, row.date.rawValue, actionLabel(row.action)))
@@ -75,11 +75,11 @@ struct DiaryEntryReviewPreview: View {
             }
             DiaryEntryReviewEvidence(evidence: row.evidence)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     private func dayReview(_ day: DiaryEntryDayImpact) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text(DiaryEntryReviewFormat.context(day.eater.name, day.date.rawValue))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
@@ -91,11 +91,11 @@ struct DiaryEntryReviewPreview: View {
                 totalsReview("Projected", change: day.projected)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     private func totalsReview(_ title: String, change: DiaryTotalsChange) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
             let changes = DiaryEntryReviewNutritionChanges(before: change.before, after: change.after)
@@ -257,7 +257,7 @@ struct DiaryEntryReviewComparison: View {
     let after: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(label)
                 .font(.subheadline.weight(.medium))
             Text("Before: \(before)")

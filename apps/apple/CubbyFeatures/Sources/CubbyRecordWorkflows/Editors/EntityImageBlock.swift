@@ -75,7 +75,7 @@ struct EntityImageBlock: View {
                         .scaledToFill()
                         .frame(width: 48, height: 48)
                         .clipShape(
-                            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous))
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous))
                     VStack(alignment: .leading) {
                         Text("New photo")
                         if let day = item.capturedAt {

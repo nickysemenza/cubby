@@ -257,7 +257,7 @@ export async function assertPiWriteScope(
     }
     return;
   }
-  if (action === "run.lifecycle" && args.controlAction === "cancel") {
+  if (action === "run.command" && args.command === "cancel") {
     requireAssigned(args.runId === owner.shortcode);
     return;
   }

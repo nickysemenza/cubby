@@ -9,11 +9,13 @@ private struct RunMismatch: LocalizedError {
 }
 
 /// A Run console's own reads: the Run's work snapshot and, for a photo Run, its photo processing
-/// and lifecycle. Photo-group decisions are web's (`run/<id>#photo-batch`); the only command here
+/// and lifecycle. Photo-group decisions are web's (`run/<id>#work`); the only command here
 /// starts grouping once every photo's description has settled.
 @MainActor @Observable
 public final class RunConsoleSession {
     public private(set) var snapshot: RunSnapshot?
+    /// When the read behind `snapshot` was sent, so a screen can tell it from a newer record read.
+    public private(set) var snapshotReadAt: ContinuousClock.Instant?
     public private(set) var review: PhotoRunReviewResponse?
     public private(set) var error: String?
     public private(set) var actionError: String?
@@ -56,6 +58,7 @@ public final class RunConsoleSession {
         guard !Task.isCancelled else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
+        let sentAt = ContinuousClock.now
         do {
             let next = try await loadSnapshot()
             try Task.checkCancellation()
@@ -68,6 +71,7 @@ public final class RunConsoleSession {
                 throw RunMismatch("The photo review belongs to another Run.")
             }
             snapshot = next
+            snapshotReadAt = sentAt
             review = nextReview
             error = nil
         } catch is CancellationError {

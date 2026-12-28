@@ -7,6 +7,7 @@ import {
   RecipeDetailPage,
   RecipeNotFoundPage,
 } from "#web/route-page/recipe/ui/pages/recipe-detail-page";
+import { recipeViewModes } from "~/domains/recipe/ui/recipe-views";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { ensureDetailRecord } from "~/entity/routing/detail-loader";
@@ -14,22 +15,21 @@ import { shortcodeHead } from "~/lib/page-title";
 
 /**
  * Hand-written because the workflow slot's state (`view`, `scale`,
- * `nutritionBasis`, `flowLayout`, `costingGap`) and the page-level `edit`
+ * `nutritionBasis`, `costingGap`) and the page-level `edit`
  * mode are URL keys the generic detail route has no search schema for.
  */
 const searchSchema = z.object({
-  lens: z.enum(["summary", "record"]).optional().catch(undefined),
   nutritionBasis: nutritionBasisSchema.optional().catch(undefined),
   costingGap: z.boolean().optional().catch(undefined),
   edit: z.boolean().optional().catch(undefined),
-  view: z.enum(["standard", "prep"]).optional().catch(undefined),
+  // Absent opens Standard, so a bare link reads the same for everyone.
+  view: z.enum(recipeViewModes).optional().catch(undefined),
   // Scaling is purely derived/display state, kept in the URL so a scaled view is
   // shareable and printable. `scale` is the resolved factor (absent = 1×).
   scale: z.number().positive().optional().catch(undefined),
 });
 
 const searchDefaults = {
-  lens: undefined,
   nutritionBasis: undefined,
   costingGap: undefined,
   edit: undefined,

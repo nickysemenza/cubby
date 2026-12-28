@@ -2,8 +2,6 @@ import type {
   IngredientAvailabilityStatus,
   RecipeAvailability,
 } from "@cubby/schemas/availability";
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
 import { type RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { cn } from "cn";
@@ -11,7 +9,6 @@ import { Fragment, type ReactNode, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import {
   getRecipeNutritionBasis,
   recipeTimeEntries,
@@ -33,12 +30,10 @@ import {
   collectSubRecipeLinePaths,
 } from "~/lib/recipe-decisions";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
-import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
-import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- multi-tbody collapsible sub-recipe formula with inline decision controls
@@ -58,18 +53,17 @@ import {
   type InstructionIngredientRef,
   RecipeInstructions,
 } from "./recipe-instructions";
-import { RecipeScaleControl } from "./recipe-scale-control";
 import {
   computeScalingPercentages,
   formatScalingPct,
   pickDefaultBaseRowId,
 } from "./recipe-scaling-pct";
+import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
 import {
-  type RecipeSummaryModel,
+  type RecipeWorkflowModel,
   type SummaryLine,
   summaryLineFor,
-} from "./recipe-summary-model";
-import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
+} from "./recipe-workflow-model";
 
 type RecipeOut = DetailRecordOf<"recipe">;
 
@@ -88,8 +82,8 @@ const MASS_UNITS = new Set([
   "pounds",
 ]);
 
-// Ingredient · Mass · Volume · Scaling % · Cost · kcal. Volume and kcal fold
-// away below `sm`.
+// Ingredient · Mass · Volume · Scaling % · Cost · kcal. Volume, cost and
+// kcal fold away below `sm`.
 const WIDE_ONLY = "hidden sm:table-cell";
 const NUM = "text-right font-mono text-xs tabular-nums";
 
@@ -197,7 +191,7 @@ function SpecStrip({
   decisions,
 }: {
   recipe: RecipeOut;
-  model: RecipeSummaryModel;
+  model: RecipeWorkflowModel;
   decisions: RecipeDecisions;
 }) {
   const scaled = model.scaledRecipe;
@@ -288,7 +282,12 @@ function FormulaHeader() {
         <TableHead className="w-20 text-right text-2xs tracking-wide uppercase">
           Scaling
         </TableHead>
-        <TableHead className="w-24 text-right text-2xs tracking-wide uppercase">
+        <TableHead
+          className={cn(
+            WIDE_ONLY,
+            "w-24 text-right text-2xs tracking-wide uppercase",
+          )}
+        >
           Cost
         </TableHead>
         <TableHead
@@ -411,8 +410,8 @@ function FormulaRow({
       <TableCell className={cn(WIDE_ONLY, NUM, "text-muted-foreground")}>
         {volumeText(row) ?? ""}
       </TableCell>
-      <TableCell className="text-right">{scaling}</TableCell>
-      <TableCell className={NUM}>
+      <TableCell className="text-right max-sm:pr-0">{scaling}</TableCell>
+      <TableCell className={cn(WIDE_ONLY, NUM)}>
         {line.cost != null ? (
           <>
             {formatCurrencyRange(line.cost, line.costUpper ?? undefined)}
@@ -430,7 +429,10 @@ function FormulaRow({
       <TableCell className={cn(WIDE_ONLY, NUM, "pr-0")}>
         {line.kcal != null ? (
           <>
-            {formatRecipeBounds(line.kcal, line.kcalUpper ?? undefined)}
+            {formatRecipeBounds(
+              Math.round(line.kcal),
+              line.kcalUpper == null ? undefined : Math.round(line.kcalUpper),
+            )}
             {line.kcalPartial ? <FloorGlyph /> : null}
           </>
         ) : line.excluded ? (
@@ -458,7 +460,7 @@ function SubRecipeDecisionStrip({
 }: {
   row: RecipeTreeRow;
   line: SummaryLine;
-  model: RecipeSummaryModel;
+  model: RecipeWorkflowModel;
   decisions: RecipeDecisions;
   onDecisionsChange: (next: RecipeDecisions) => void;
 }) {
@@ -600,7 +602,7 @@ function FormulaTable({
   decisions,
   onDecisionsChange,
 }: {
-  model: RecipeSummaryModel;
+  model: RecipeWorkflowModel;
   ctx: RowContext;
   baseId: string | null;
   onPickBase: (id: string) => void;
@@ -684,7 +686,7 @@ function FormulaTable({
                     }
                     trailing={
                       isSubRecipe ? (
-                        <span className="shrink-0 rounded-chip bg-well px-1.5 text-2xs text-muted-foreground">
+                        <span className="shrink-0 rounded-chip bg-well px-1.5 text-2xs text-muted-foreground max-sm:hidden">
                           sub-recipe
                         </span>
                       ) : null
@@ -730,7 +732,7 @@ function FormulaTotals({
   totalGrams,
   totalGramsUpper,
 }: {
-  model: RecipeSummaryModel;
+  model: RecipeWorkflowModel;
   totalGrams: number;
   totalGramsUpper: number;
 }) {
@@ -747,7 +749,7 @@ function FormulaTotals({
         </TableCell>
         <TableCell className={WIDE_ONLY} />
         <TableCell />
-        <TableCell className={NUM}>
+        <TableCell className={cn(WIDE_ONLY, NUM)}>
           {cost ? compactCostText(cost) : "—"}
         </TableCell>
         <TableCell className={cn(WIDE_ONLY, NUM, "pr-0")}>
@@ -795,11 +797,8 @@ const buildIngredientRefs = (
 
 interface RecipeFormulaViewProps {
   recipe: RecipeOut;
-  model: RecipeSummaryModel;
-  factor: number;
-  onFactorChange: (factor: number) => void;
+  model: RecipeWorkflowModel;
   unitPreference: UnitSystemPreference;
-  onUnitPreferenceChange: (next: UnitSystemPreference) => void;
   decisions: RecipeDecisions;
   onDecisionsChange: (next: RecipeDecisions) => void;
   availability?: RecipeAvailability;
@@ -807,17 +806,14 @@ interface RecipeFormulaViewProps {
 
 /**
  * Modernist monograph: a technical culinary formula laid directly on Canvas —
- * spec strip, scale/unit controls, a sectioned parametric formula with a
+ * spec strip, a sectioned parametric formula with a
  * re-anchorable 100% base and inline Make | Already made sub-recipe strips,
  * then the method with scaled ingredient pills that cross-highlight the rows.
  */
 export function RecipeFormulaView({
   recipe,
   model,
-  factor,
-  onFactorChange,
   unitPreference,
-  onUnitPreferenceChange,
   decisions,
   onDecisionsChange,
   availability,
@@ -867,64 +863,35 @@ export function RecipeFormulaView({
     pantryById,
   };
 
-  const heroImage =
-    useEntityDisplayImage({ entityKind: "recipe", entityId: recipe.id }) ??
-    fieldValueOf(recipe.fields.displayImages)?.[0];
-
   return (
     <Stack gap="lg">
-      <div className="flex flex-col gap-4 border-t-2 border-foreground pt-3 sm:flex-row sm:items-start">
+      <div className="border-t-2 border-foreground pt-3">
         <SpecStrip recipe={recipe} model={model} decisions={decisions} />
-        {heroImage ? (
-          <Image
-            src={preferredImageUrl(heroImage)}
-            alt={recipe.name}
-            fit="cover"
-            className="h-24 w-full shrink-0 rounded-sheet sm:h-20 sm:w-28"
-            displayWidth={240}
-          />
-        ) : null}
       </div>
-      <Row
-        align="center"
-        wrap
-        gap="sm"
-        className="border-b border-border pb-2 print:hidden"
-      >
-        <RecipeScaleControl
-          recipe={recipe}
-          totals={model.totals}
-          missingWeightLinks={model.missingWeightLinks}
-          factor={factor}
-          onFactorChange={onFactorChange}
-        />
-        <UnitSystemSwitch
-          value={unitPreference}
-          onValueChange={onUnitPreferenceChange}
-        />
-        {baseName ? (
-          <span className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <span className="font-mono tabular-nums">100%</span>
-            <span>=</span>
-            <span className="max-w-48 truncate text-foreground">
-              {baseName}
-            </span>
-            {pickedBaseId !== null && baseId !== defaultBaseId ? (
-              <>
-                <span aria-hidden>·</span>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  onClick={() => setPickedBaseId(null)}
-                >
-                  Reset
-                </Button>
-              </>
-            ) : null}
-          </span>
-        ) : null}
-      </Row>
+      {baseName ? (
+        <Row
+          align="center"
+          gap="xs"
+          className="text-xs text-muted-foreground print:hidden"
+        >
+          <span className="font-mono tabular-nums">100%</span>
+          <span>=</span>
+          <span className="min-w-0 truncate text-foreground">{baseName}</span>
+          {pickedBaseId !== null && baseId !== defaultBaseId ? (
+            <>
+              <span aria-hidden>·</span>
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                onClick={() => setPickedBaseId(null)}
+              >
+                Reset
+              </Button>
+            </>
+          ) : null}
+        </Row>
+      ) : null}
       <FormulaTable
         model={model}
         ctx={ctx}
@@ -948,7 +915,7 @@ export function RecipeFormulaView({
             numerals="mono"
           />
         ) : (
-          <Description>No method recorded for this recipe yet.</Description>
+          <EmptyState size="inline">No method recorded yet.</EmptyState>
         )}
       </section>
     </Stack>

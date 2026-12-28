@@ -92,6 +92,18 @@ export async function readRunConversation(
   return readPurchaseAgentConversation({ publicId, context, party });
 }
 
+/** Stops an agent-coordinated Run and its live agent; see `abortPurchaseAgent`. */
+export async function abortRunAgent(input: {
+  publicId: string;
+  context: AuthenticatedRequestContext;
+  party: CurrentParty;
+  cancel: () => Promise<unknown>;
+}) {
+  const { abortPurchaseAgent } =
+    await import("~/domains/purchase-import/server/service/agent-proxy");
+  return abortPurchaseAgent(input);
+}
+
 /**
  * Commits a Run's prepared Purchase import batch through the import writer,
  * which checks the Run's purpose may commit it.

@@ -137,7 +137,7 @@ struct EntitySelectionBar: View {
                 HStack(spacing: 0) {
                     ForEach(actions) { action in
                         actionButton(action) {
-                            VStack(spacing: 2) {
+                            VStack(spacing: CubbyTokens.Space.xs) {
                                 Image(action.symbol).font(.body)
                                 Text(action.label).font(.caption2)
                             }

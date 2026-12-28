@@ -114,12 +114,15 @@
   grid-column: 2 / -1;
 }
 
-/* Field explanations stay one hover or focus away; an open explanation, a
+/* A row's filter and explanation stay one hover or focus away; an open explanation, a
    touch screen, or keyboard focus keeps its button visible. */
 @media (hover: hover) {
   .ledger[data-ledger="facts"]
     > .ledger-row:not(:hover, :focus-within)
-    [data-slot="fact-explain"]:not([aria-expanded="true"]) {
+    :is(
+      [data-slot="fact-filter"],
+      [data-slot="fact-explain"]:not([aria-expanded="true"])
+    ) {
     opacity: 0;
   }
 }
@@ -202,12 +205,12 @@
 }
 
 .ledger[data-ledger="facts"]
-  > .ledger-row[data-full-width="true"]
+  > .ledger-row:is([data-full-width="true"], :has(textarea))
   > [data-ledger-slot="primary"] {
   grid-column: 1 / 3;
 }
 .ledger[data-ledger="facts"]
-  > .ledger-row[data-full-width="true"]
+  > .ledger-row:is([data-full-width="true"], :has(textarea))
   > [data-ledger-slot="secondary"] {
   grid-column: 1 / -1;
   grid-row: 2;

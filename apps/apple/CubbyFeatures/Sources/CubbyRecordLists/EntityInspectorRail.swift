@@ -62,7 +62,7 @@ struct EntityInspectorRail: View {
             } else {
                 MonogramTile(title: row.title, domain: descriptor.key.domain, size: 40)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(row.title).font(.cubbyTitle).lineLimit(2)
                 HStack(spacing: CubbyTokens.Space.xs) {
                     if descriptor.shortcodePrefix != nil {

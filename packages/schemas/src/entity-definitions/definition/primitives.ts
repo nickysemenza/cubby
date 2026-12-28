@@ -141,23 +141,6 @@ export type CompiledRecordGlyph = {
   glyphs: Readonly<Record<string, CrossPlatformIconName>>;
 };
 
-export const detailLensSchema = z.enum(["summary", "record"]);
-export type DetailLens = z.infer<typeof detailLensSchema>;
-
-export const detailSummaryLayoutSchema = z.enum([
-  "editorial",
-  "passport",
-  "receipt",
-  "atlas",
-  "fieldNote",
-  "shelf",
-  "dossierBrief",
-  "recipe",
-  "project",
-  "meal",
-]);
-export type DetailSummaryLayout = z.infer<typeof detailSummaryLayoutSchema>;
-
 /** Shared labels for the list presentation control on every platform. */
 export const LIST_PRESENTATION_CHOICES = [
   { id: "table", view: "table", label: "List" },
@@ -196,6 +179,7 @@ const displayFormats = [
   "join",
   "arrayCount",
   "count",
+  "identifier",
   "resolvedList",
 ] as const;
 

@@ -10,6 +10,11 @@ package struct EntityPick: Hashable, Identifiable {
     package let id: String
     package let title: String
 
+    package init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+
     package var selectedRowIdentity: EntityPickerRowIdentity { .selected(id) }
 }
 
@@ -706,7 +711,7 @@ private struct EntityPickerComparison: View {
     }
 
     private func identity(_ row: EntityRow, role: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(role).font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: CubbyTokens.Space.xs) {
                 Thumb(

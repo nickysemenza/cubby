@@ -10,6 +10,7 @@ import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldAssignmentActions } from "@cubby/schemas/field-envelope-presentation";
 import { tagFilterEntity } from "@cubby/schemas/filter-options";
+import { summaryFactGroups } from "@cubby/schemas/summary-fact-groups";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { flexRender } from "@tanstack/react-table";
 import { type ReactNode } from "react";
@@ -234,15 +235,10 @@ function relationCountFilter(
     return null;
   const [source, ...others] = field.provenance.sources;
   if (!source?.relation || others.length > 0) return null;
-  const section = entityMetadata(
-    queryClient,
-    entity,
-  ).summary.detail.sections.find(
-    (candidate) =>
-      candidate.kind === "relation" && candidate.relation === source.relation,
-  );
-  if (section?.kind !== "relation") return null;
-  const plan = section.plan;
+  const { page } = entityMetadata(queryClient, entity).summary;
+  const plan = page.sections
+    .flatMap(({ body }) => (body.kind === "relation" ? [body] : []))
+    .find(({ relation }) => relation === source.relation)?.plan;
   if (!plan || !isBrowserRoutedEntity(plan.target)) return null;
   return {
     to: entities[plan.target].routes.list,
@@ -397,20 +393,17 @@ export function entityPreviewFacts<TRecord extends object>(
   fullWidth?: boolean;
 }[] {
   const { preview } = entityMetadata(queryClient, entity).summary.detail;
-  const { detail, titleField } = entityMetadata(queryClient, entity).summary;
-  const sectionFields = detail.sections.flatMap((item) =>
-    item.kind === "fields" ? item.fields : [],
-  );
+  const summary = entityMetadata(queryClient, entity).summary;
+  const { detail, titleField } = summary;
+  const { figures, groups } = summaryFactGroups(summary);
   const whenField = detail.hero.when?.field;
   const keys = detail.preview.length
     ? detail.preview
     : [
         ...new Set([
-          ...detail.summary.flatMap((slot) =>
-            slot.kind === "fields" ? slot.fields : [],
-          ),
+          ...figures,
           ...(whenField ? [whenField] : []),
-          ...sectionFields,
+          ...groups.flat(),
         ]),
       ].filter(
         (key) =>
@@ -651,16 +644,39 @@ export function EntityBasicInfo<TRecord extends object>({
           ) : undefined;
         // Keep suggestion and resolution with the value; the fact list's separate
         // action rail owns the controls regardless of caption wrapping.
-        const decoratedValue = rendered.value ?? <NotRecordedValue />;
+        const bareValue = rendered.value ?? <NotRecordedValue />;
+        // The row's label and its empty value already say this fact is missing.
+        const said = checks.find(
+          (check) =>
+            check.state === "gap" &&
+            check.kind === "missing" &&
+            check.label === field.label,
+        );
+        const decoratedValue = said ? (
+          <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+            {bareValue}
+            <QualityResult check={said} mark />
+          </span>
+        ) : (
+          bareValue
+        );
+        const spelled = checks.filter((check) => check !== said);
+        const labelHidden =
+          fields.length === 1 &&
+          field.label === sectionTitle &&
+          isProseField(field.key, field.control);
         return [
           {
             label: field.label,
             icon: <AttributeIcon name={field.icon} />,
-            fullWidth: isProseField(field.key, field.control),
-            labelHidden:
-              fields.length === 1 &&
-              field.label === sectionTitle &&
-              isProseField(field.key, field.control),
+            // Only written prose needs the full width; an empty value sits
+            // beside its label like every other fact.
+            fullWidth:
+              isProseField(field.key, field.control) &&
+              (labelHidden ||
+                readScalarField(queryClient, entity, record, field).kind !==
+                  "empty"),
+            labelHidden,
             ...rendered,
             value: (
               <FieldRecordValue
@@ -675,10 +691,17 @@ export function EntityBasicInfo<TRecord extends object>({
               ? `${quality.prefix}-field-${field.key}`
               : undefined,
             quality:
-              checks.length > 0 ? (
+              spelled.length > 0 ? (
                 <span className="flex flex-wrap items-start gap-x-2">
-                  {checks.map((check) => (
-                    <QualityResult key={check.check} check={check} />
+                  {spelled.map((check) => (
+                    <QualityResult
+                      key={check.check}
+                      check={check}
+                      omitLabel={
+                        check.label.toLocaleLowerCase() ===
+                        field.label.toLocaleLowerCase()
+                      }
+                    />
                   ))}
                 </span>
               ) : undefined,
@@ -750,6 +773,11 @@ const numberOrNull = z.number().nullable().catch(null);
 const booleanOrNull = z.boolean().nullable().catch(null);
 const asNumber = (value: EditableFieldValue) => numberOrNull.parse(value);
 const asBoolean = (value: unknown) => booleanOrNull.parse(value);
+
+const YES_NO_OPTIONS: PickerOption[] = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+];
 
 /**
  * A field's editable control, derived from its declared `control.kind` and
@@ -882,9 +910,18 @@ function renderEditableField<TRecord extends object>(
       );
     }
     case "date": {
+      // Timestamp tooltips render their own button trigger.
+      const separateTrigger = format === "timestamp";
       return (
         <EditableCell
           value={asText(editValue)}
+          trigger={
+            separateTrigger
+              ? surface === "detail"
+                ? "pencil-wrap"
+                : "pencil"
+              : "wrap"
+          }
           config={{
             type: "date",
             ...recordFieldClearing(entity, key, field.nullable, record),
@@ -928,24 +965,45 @@ function renderEditableField<TRecord extends object>(
         />
       );
     }
-    case "checkbox":
+    case "checkbox": {
+      const checked = asBoolean(resolution ? fieldValueOf(resolution) : value);
+      const own = asBoolean(editValue);
       return (
-        <span className="inline-flex items-center gap-2">
-          <Checkbox
-            checked={
-              asBoolean(resolution ? fieldValueOf(resolution) : value) === true
-            }
-            indeterminate={
-              asBoolean(resolution ? fieldValueOf(resolution) : value) === null
-            }
-            onCheckedChange={(next) => {
-              void save(next);
-            }}
-            aria-label={`Set ${field.label}`}
-          />
-          {asBoolean(resolution ? fieldValueOf(resolution) : value) === null ? (
-            <span className="text-xs text-muted-foreground">Undecided</span>
-          ) : null}
+        <span className="inline-flex flex-wrap items-center gap-x-2">
+          {surface === "detail" ? (
+            // A fact reads as a word; choosing the other one is a decision,
+            // so it opens an editor instead of flipping on a stray click.
+            <EditableCell
+              value={own === null ? null : own ? "yes" : "no"}
+              config={{
+                type: "select",
+                options: YES_NO_OPTIONS,
+                clearable: field.nullable,
+              }}
+              onSave={(next) => save(next === null ? null : next === "yes")}
+              renderValue={() =>
+                checked === null ? (
+                  <span className="text-muted-foreground">Undecided</span>
+                ) : (
+                  displayed(checked ? "Yes" : "No")
+                )
+              }
+            />
+          ) : (
+            <>
+              <Checkbox
+                checked={checked === true}
+                indeterminate={checked === null}
+                onCheckedChange={(next) => {
+                  void save(next);
+                }}
+                aria-label={`Set ${field.label}`}
+              />
+              {checked === null ? (
+                <span className="text-xs text-muted-foreground">Undecided</span>
+              ) : null}
+            </>
+          )}
           {inheritedAction &&
           Object.keys(inheritedAction.patch).length === 1 &&
           inheritedAction.patch[field.key] === null &&
@@ -961,6 +1019,7 @@ function renderEditableField<TRecord extends object>(
           ) : null}
         </span>
       );
+    }
     case "dateRange":
     case "specialized":
       throw new Error(
@@ -1196,7 +1255,9 @@ export function createEntityDisplayColumns<TRecord extends object>(
           ? "money"
           : field.reference?.entity === "ledgerParty"
             ? "person"
-            : field.kind === "date" || field.display.format === "plainDate"
+            : field.kind === "date" ||
+                field.kind === "dateRange" ||
+                field.display.format === "plainDate"
               ? "date"
               : field.kind === "boolean"
                 ? "boolean"

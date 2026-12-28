@@ -13,6 +13,7 @@ import { toast } from "sonner";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -56,7 +57,7 @@ export function DiaryDayReview({
     }),
   );
   const busy = save.isPending || clear.isPending;
-  const error = save.error ?? clear.error ?? reviews.error;
+  const error = save.error ?? clear.error;
   const noteValue = note ?? day?.review?.note ?? "";
   const classify = (completeness: DayCompletenessReview) => {
     clear.reset();
@@ -87,14 +88,11 @@ export function DiaryDayReview({
           </p>
         ) : null}
         {reviews.error ? (
-          <Button
-            size="xs"
-            variant="outline"
-            className="justify-self-start"
-            onClick={() => void reviews.refetch()}
-          >
-            Retry
-          </Button>
+          <InlineLoadFailure
+            title="Couldn't load the day review"
+            error={reviews.error}
+            onRetry={() => void reviews.refetch()}
+          />
         ) : null}
         {reviews.isSuccess ? (
           <>

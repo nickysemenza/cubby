@@ -23,6 +23,7 @@ import {
   buildVisibleSearchScopes,
   SearchScopeStrip,
 } from "~/domains/search/ui/search-scope-strip";
+import type { EntityActionRow } from "~/entity/actions/entity-actions";
 import {
   EntityEditDialog,
   type EntityEditDialogRequest,
@@ -162,16 +163,20 @@ function useShortcodePreview(
     ),
     enabled: parsedShortcode?.type === "recipe",
   });
-  const shortcodeName =
+  const preview =
     parsedShortcode?.type === "location"
-      ? locationQuery.data?.name
+      ? locationQuery
       : parsedShortcode?.type === "product"
-        ? productQuery.data?.name
+        ? productQuery
         : parsedShortcode?.type === "recipe"
-          ? recipeQuery.data?.name
+          ? recipeQuery
           : undefined;
 
-  return { parsedShortcode, shortcodeName };
+  return {
+    parsedShortcode,
+    shortcodeRecord: preview?.data ?? undefined,
+    shortcodePending: preview?.isPending === true,
+  };
 }
 
 export function GlobalCommandMenu({
@@ -220,10 +225,8 @@ export function GlobalCommandMenu({
   const conversion = useConversionAnswer(
     searchScope || search.trimStart().startsWith("/") ? "" : search,
   );
-  const { parsedShortcode, shortcodeName } = useShortcodePreview(
-    search,
-    searchScope,
-  );
+  const { parsedShortcode, shortcodeRecord, shortcodePending } =
+    useShortcodePreview(search, searchScope);
 
   const navigateToShortcode = (target: ParsedShortcode) => {
     if (!isBrowserRoutedEntity(target.type)) return;
@@ -592,7 +595,8 @@ export function GlobalCommandMenu({
 
                 <ShortcodeCommandItems
                   actions={entityActions}
-                  name={shortcodeName}
+                  record={shortcodeRecord}
+                  isPending={shortcodePending}
                   onClose={() => setOpen(false)}
                   onGoToShortcode={goToShortcode}
                   parsedShortcode={parsedShortcode}
@@ -822,13 +826,16 @@ export function GlobalCommandMenu({
 
 function ShortcodeCommandItems({
   actions,
-  name,
+  record,
+  isPending,
   onClose,
   onGoToShortcode,
   parsedShortcode,
 }: {
   actions: PaletteAction[];
-  name?: string | null;
+  /** The typed record, where this menu reads it. */
+  record?: EntityActionRow;
+  isPending: boolean;
   onClose: () => void;
   onGoToShortcode: () => void;
   parsedShortcode: ParsedShortcode | null;
@@ -846,7 +853,9 @@ function ShortcodeCommandItems({
           className="flex items-center gap-2"
         >
           <EntityIcon entity={parsedShortcode.type} className="size-4" />
-          <span>Go to {name ?? entities[parsedShortcode.type].label}</span>
+          <span>
+            Go to {record?.name ?? entities[parsedShortcode.type].label}
+          </span>
           <span className="ml-auto font-mono text-xs text-muted-foreground">
             {/* oxlint-disable-next-line cubby/no-raw-entity-shortcode -- the row is already the record's navigation target. */}
             {parsedShortcode.shortcode}
@@ -856,7 +865,8 @@ function ShortcodeCommandItems({
       <EntityPaletteActionGroup
         actions={actions}
         shortcode={parsedShortcode.shortcode}
-        name={name}
+        record={record}
+        isPending={isPending}
         onRun={onClose}
       />
     </>

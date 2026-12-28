@@ -14,7 +14,7 @@ import { RecordPill, RecordPillHost } from "./record-pill";
 const mark = <span aria-hidden="true">•</span>;
 
 describe("shared record layout components", () => {
-  it("wraps RecordPill names and qualifiers with type and fact outside dense hosts while keeping amounts atomic", () => {
+  it("truncates RecordPill to one line by default and exposes full name on title while keeping amounts atomic", () => {
     render(
       <RecordPillHost host="mixed">
         <RecordPill
@@ -30,12 +30,62 @@ describe("shared record layout components", () => {
     const name = screen.getByText("Sample Neighborhood Grocer Order");
     const qualifier = screen.getByText("ORDER-000123456789");
     const fact = screen.getByText("$1,234.56");
+    const pill = name.closest("[data-entity-pill]");
+
+    expect(name.className).toContain("truncate");
+    expect(qualifier.className).toContain("truncate");
+    expect(pill).toHaveAttribute(
+      "title",
+      "Sample Neighborhood Grocer Order · ORDER-000123456789",
+    );
+    expect(pill).toHaveAttribute("data-wrap", "truncate");
+    expect(fact.className).toContain("shrink-0");
+    expect(fact.className).toContain("whitespace-nowrap");
+  });
+
+  it("wraps RecordPill on word boundaries when opt-in wrap='words' is set outside dense cells", () => {
+    const { rerender } = render(
+      <RecordPillHost host="default" wrap="words">
+        <RecordPill
+          type="PUR"
+          name="Sample Neighborhood Grocer Order"
+          qualifier="ORDER-000123456789"
+          fact={{ text: "$1,234.56" }}
+          mark={mark}
+        />
+      </RecordPillHost>,
+    );
+
+    const name = screen.getByText("Sample Neighborhood Grocer Order");
+    const qualifier = screen.getByText("ORDER-000123456789");
+    const fact = screen.getByText("$1,234.56");
+    const pill = name.closest("[data-entity-pill]");
 
     expect(name.className).not.toContain("truncate");
     expect(qualifier.className).not.toContain("truncate");
-    expect(name.parentElement?.className).toContain("wrap-anywhere");
+    expect(name.parentElement?.className).toContain("break-words");
+    expect(pill).toHaveAttribute("data-wrap", "words");
     expect(fact.className).toContain("shrink-0");
     expect(fact.className).toContain("whitespace-nowrap");
+
+    // Dense table cells keep single-line truncation even if wrap="words" is requested.
+    rerender(
+      <DenseCellContext.Provider value={DEFAULT_DENSE_CELL}>
+        <RecordPill
+          wrap="words"
+          type="PUR"
+          name="Compact Table Record"
+          qualifier="REF-999"
+          fact={{ text: "$42.00" }}
+          mark={mark}
+        />
+      </DenseCellContext.Provider>,
+    );
+
+    expect(screen.getByText("Compact Table Record").className).toContain(
+      "truncate",
+    );
+    expect(screen.getByText("REF-999").className).toContain("truncate");
   });
 
   it("preserves single-line truncation in dense table cells and explicit oneLine pills", () => {

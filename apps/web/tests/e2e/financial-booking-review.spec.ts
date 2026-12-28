@@ -59,7 +59,7 @@ test("reviews spending in the browser with stale and replay guards", async ({
   await gotoAuthenticatedPage(
     page,
     `/financial-transactions/${transactionId}`,
-    page.locator("[data-record-facts]").first(),
+    page.locator("[data-facts-group]").first(),
   );
   await selectComboboxItem(
     page,
@@ -128,6 +128,9 @@ test("reviews spending in the browser with stale and replay guards", async ({
   const result = z
     .object({ ok: z.literal(true), data: financialBookingResult })
     .parse(await committed.json()).data;
+  await page
+    .getByRole("button", { name: "Records on file", exact: true })
+    .click();
   await expect(
     page.getByText("Not expected", { exact: true }).first(),
   ).toBeVisible();

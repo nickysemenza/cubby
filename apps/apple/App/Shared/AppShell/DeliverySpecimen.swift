@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
 import SwiftUI
 
@@ -28,7 +29,7 @@ struct DeliverySpecimen: View {
                 shipmentShortcode: $0, title: "USPS package", trackingSuffix: $0, subtitle: nil,
                 delivered: true, thumbnailKey: nil, destination: "")
         }
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             sample("Same carrier", pair)
             sample(
                 "No tracking details",
@@ -70,12 +71,12 @@ struct DeliverySpecimen: View {
             outForDeliveryCount: items.filter { $0.outForDelivery == true }.count,
             allDelivered: items.allSatisfy(\.delivered))
         let thumbnails = Self.thumbnails
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(title).font(.caption.bold())
             ActivitySpecimenFrame {
                 DeliveryLockScreenView(state: state, thumbnails: thumbnails)
             } expanded: {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     HStack {
                         DeliveryHeading(state: state)
                         Spacer()

@@ -1,13 +1,12 @@
 # Operator Inspector
 
-Every record has an **Operator** section at the bottom of its detail page on
-web and Apple. It shows how automation produced the record, whether that
+Every record has an **Operator** section under **How Cubby knows this** on web
+and Apple. It shows how automation produced the record, whether that
 automation is still healthy, and what to do when it is not.
 
-The section starts folded while the record's pipeline is healthy. It opens on
-its own when the server reports `warning`, `error` or `stalled`. The folded
-line shows a health pill, a one-line summary, the real duration of the latest
-Run, and links to that Run, its Sentry event and the Worker logs. **Copy
+On web the section starts folded and loads when you open it. Its heading then
+shows a health pill, a one-line summary, the real duration of the latest Run,
+and links to that Run, its Sentry event and the Worker logs. **Copy
 diagnostics** puts the summary and every block on the clipboard as text, ready
 for an issue or an agent prompt.
 
@@ -21,7 +20,7 @@ carries the usual blocks plus an `operator` summary:
 | Field           | Meaning                                                   |
 | --------------- | --------------------------------------------------------- |
 | `health`        | `ok`, `warning`, `error` or `stalled`; the worst one wins |
-| `summary`       | One sentence the folded line shows                        |
+| `summary`       | One sentence the heading shows                            |
 | `runId`         | The Run behind the latest write, when there is one        |
 | `durationMs`    | That Run's real wall time                                 |
 | `sentryUrl`     | The saved Sentry event of a failed Run                    |

@@ -195,19 +195,19 @@ function QueueRow({
         aria-current={active ? "true" : undefined}
         onClick={onSelect}
         className={cn(
-          "flex w-full min-w-0 scroll-mt-10 flex-col gap-0.5 px-3 py-2 text-left outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          "grid w-full min-w-0 scroll-mt-10 grid-cols-1 gap-1 px-3 py-2 text-left outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           active && "bg-well",
         )}
       >
         <span
           className={cn(
-            "line-clamp-2 text-sm text-foreground",
+            "line-clamp-2 w-full min-w-0 overflow-hidden text-sm leading-5 break-words text-foreground",
             active && "font-medium text-foreground-strong",
           )}
         >
           {item.prompt}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="flex w-full min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
           {isNeedsYouAlert(item) ? (
             <Badge variant="destructive" size="xs" radius="full">
               Alert

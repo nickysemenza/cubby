@@ -7,6 +7,7 @@ import {
   type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
   useMemo,
   useState,
 } from "react";
@@ -22,12 +23,14 @@ import {
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
-import { formatCount } from "~/lib/number-format";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { formatCount, formatUnits } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { FilterChipGroup } from "~/ui/domain/chip-cluster";
+import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { Picker } from "~/ui/forms/picker";
 import { ClearIcon } from "~/ui/icons/clear.gen";
 import { Button } from "~/ui/primitives/button";
@@ -45,8 +48,10 @@ import {
   type CatalogSortKey,
   type CatalogSortState,
   type CatalogTablesProps,
+  allotCatalogRows,
   countActiveFilters,
   filterAndSortCatalogTable,
+  firstCatalogRows,
   shouldHideCatalogTableHeading,
   specSortKey,
   toggleCatalogFilter,
@@ -86,6 +91,47 @@ function rowCountText(matching: number, total: number, filtered: boolean) {
   return `${formatCount(total)} ${noun}`;
 }
 
+/** A catalog entry at phone width: what it is, whose, how many, last price. */
+function catalogPhoneRow(entry: CatalogDisplayEntry): PhoneRow {
+  if (entry.kind === "group")
+    return {
+      kind: "group",
+      id: `group:${entry.id}`,
+      label: entry.title,
+      count: entry.rowCount,
+    };
+  const { row } = entry;
+  const detail = [
+    { id: "brand", node: row.brand?.trim() },
+    { id: "size", node: row.size?.trim() },
+    {
+      id: "onHand",
+      node:
+        row.onHandUnits === null
+          ? null
+          : `${formatUnits(row.onHandUnits)} on hand`,
+    },
+  ].filter(({ node }) => Boolean(node));
+  return {
+    kind: "row",
+    id: `row:${row.id}`,
+    media: (
+      <CatalogPhoto
+        src={row.photoUrl}
+        alt={row.name}
+        size="small"
+        subtitle={row.brand}
+      />
+    ),
+    title: <EntityRefLink entity="product" id={row.id} name={row.name} bare />,
+    detail,
+    trailing:
+      row.lastPrice === null ? undefined : (
+        <LastPaidCell price={row.lastPrice} position={row.lastPricePosition} />
+      ),
+  };
+}
+
 function CatalogTableBlock({
   table,
   photoSize,
@@ -93,6 +139,9 @@ function CatalogTableBlock({
   hideHeading,
   selectedRowId,
   onOpen,
+  flat = false,
+  limit,
+  onOpenAll,
 }: {
   readonly table: CatalogTableSectionOut;
   readonly photoSize: "small" | "large";
@@ -100,9 +149,15 @@ function CatalogTableBlock({
   readonly hideHeading: boolean;
   readonly selectedRowId?: string | null;
   readonly onOpen?: (row: CatalogRowOut) => void;
+  readonly flat?: boolean;
+  /** Rows to draw; the rest wait behind `onOpenAll`. */
+  readonly limit?: number;
+  readonly onOpenAll?: () => void;
 }) {
   const [filters, setFilters] = useState<CatalogFilterState>({});
   const [sort, setSort] = useState<CatalogSortState | null>(null);
+  const mobile = useIsMobile();
+  const [asTable, setAsTable] = useState(false);
 
   const { showSizeColumn, specColumns, filterColumns } = table;
   const activeFilterCount = countActiveFilters(filters);
@@ -110,6 +165,12 @@ function CatalogTableBlock({
     () => filterAndSortCatalogTable(table, filters, sort),
     [table, filters, sort],
   );
+  const entries =
+    limit === undefined
+      ? processed.entries
+      : firstCatalogRows(processed.entries, limit);
+  const unseen =
+    limit === undefined ? 0 : Math.max(processed.matchingRowCount - limit, 0);
   const hasUnitPrice = table.rows.some((row) => row.unitPrice != null);
 
   const handleSort = (column: CatalogSortKey) => {
@@ -474,7 +535,7 @@ function CatalogTableBlock({
         </Stack>
       ) : null}
 
-      <Panel tone="default" flush className="max-w-full min-w-0">
+      <CatalogSurface flat={flat}>
         {processed.totalRowCount === 0 ? (
           <EmptyState size="inline" className="m-3">
             No products in this table.
@@ -496,10 +557,16 @@ function CatalogTableBlock({
           >
             No products match the active filters.
           </EmptyState>
+        ) : mobile && !asTable ? (
+          <PhoneRows
+            label={hideHeading ? "Catalog" : table.title}
+            rows={entries.map(catalogPhoneRow)}
+            onShowTable={() => setAsTable(true)}
+          />
         ) : (
           <StaticTable
             aria-label={hideHeading ? "Catalog" : table.title}
-            rows={processed.entries}
+            rows={entries}
             columns={columns}
             rowKey={(entry) =>
               entry.kind === "group"
@@ -524,8 +591,65 @@ function CatalogTableBlock({
             }}
           />
         )}
-      </Panel>
+      </CatalogSurface>
+      {unseen > 0 ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="-ms-2.25 w-fit px-2 text-link"
+          onClick={onOpenAll}
+        >
+          {formatCount(unseen)} more
+        </Button>
+      ) : null}
     </Section>
+  );
+}
+
+function CatalogSurface({
+  flat,
+  children,
+}: {
+  readonly flat: boolean;
+  readonly children: ReactNode;
+}) {
+  return flat ? (
+    <div className="max-w-full min-w-0">{children}</div>
+  ) : (
+    <Panel tone="default" flush className="max-w-full min-w-0">
+      {children}
+    </Panel>
+  );
+}
+
+/** A table past the preview: its name, count and what is in it, on one line. */
+function FoldedCatalogTable({
+  table,
+  onOpenAll,
+}: {
+  readonly table: CatalogTableSectionOut;
+  readonly onOpenAll: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-catalog-table={table.id}
+      data-row-cursor-target
+      onClick={onOpenAll}
+      className="flex min-h-9 w-full min-w-0 items-baseline gap-2 border-t border-hairline-soft py-2 text-left text-sm outline-none hover:bg-row-hover focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className="shrink-0 font-medium text-foreground-strong">
+        {table.title}
+      </span>
+      <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+        {formatCount(table.rows.length)}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+        {table.rows.map((row) => row.name).join(" · ")}
+      </span>
+      <span className="shrink-0 text-xs text-link">Show</span>
+    </button>
   );
 }
 
@@ -540,6 +664,8 @@ export function CatalogTables({
   headingAs = "h2",
   photoSizeStorageKey = DEFAULT_PHOTO_SIZE_STORAGE_KEY,
   className,
+  flat = false,
+  preview,
 }: CatalogTablesProps) {
   const [photoSize, setPhotoSize] = useLocalStorage(
     photoSizeStorageKey,
@@ -547,41 +673,57 @@ export function CatalogTables({
     "small",
   );
 
+  const allotted = preview ? allotCatalogRows(tables, preview.rows) : null;
+
   return (
     <Stack
-      gap="lg"
+      gap={preview ? "md" : "lg"}
       data-slot="catalog-tables"
       data-photo-size={photoSize}
       className={cn("max-w-full min-w-0", className)}
     >
-      <Row align="center" justify="end" wrap gap="sm" className="min-w-0">
-        <Picker
-          mode="segmented"
-          label="Photo size"
-          value={photoSize}
-          onValueChange={(value) => {
-            if (value === "small" || value === "large") {
-              setPhotoSize(value);
-            }
-          }}
-          options={PHOTO_SIZE_OPTIONS}
-        />
-      </Row>
+      {preview ? null : (
+        <Row align="center" justify="end" wrap gap="sm" className="min-w-0">
+          <Picker
+            mode="segmented"
+            label="Photo size"
+            value={photoSize}
+            onValueChange={(value) => {
+              if (value === "small" || value === "large") {
+                setPhotoSize(value);
+              }
+            }}
+            options={PHOTO_SIZE_OPTIONS}
+          />
+        </Row>
+      )}
 
       {tables.length === 0 ? (
         <EmptyState size="inline">No catalog tables to display.</EmptyState>
       ) : (
-        tables.map((table) => (
-          <CatalogTableBlock
-            key={table.id}
-            table={table}
-            photoSize={photoSize}
-            headingAs={headingAs}
-            hideHeading={shouldHideCatalogTableHeading(tables, table)}
-            selectedRowId={selectedRowId}
-            onOpen={onOpen}
-          />
-        ))
+        tables.map((table, index) => {
+          const limit = allotted?.[index];
+          return limit === 0 && preview ? (
+            <FoldedCatalogTable
+              key={table.id}
+              table={table}
+              onOpenAll={preview.onOpenAll}
+            />
+          ) : (
+            <CatalogTableBlock
+              key={table.id}
+              table={table}
+              photoSize={preview ? "small" : photoSize}
+              headingAs={headingAs}
+              hideHeading={shouldHideCatalogTableHeading(tables, table)}
+              selectedRowId={selectedRowId}
+              onOpen={onOpen}
+              flat={flat}
+              limit={limit}
+              onOpenAll={preview?.onOpenAll}
+            />
+          );
+        })
       )}
     </Stack>
   );

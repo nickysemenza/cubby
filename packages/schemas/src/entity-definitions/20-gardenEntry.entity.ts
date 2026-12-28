@@ -54,6 +54,7 @@ const { definition, readSchemas } = defineEntityModel({
   presentation: {
     searchFacts: ["observedOn", "kind"],
     titleField: "displayName",
+    kind: { field: "kind" },
     domain: "garden",
     description: "Dated garden photos, observations, and harvests.",
     emptyState: {
@@ -62,63 +63,35 @@ const { definition, readSchemas } = defineEntityModel({
         "Add a dated observation, harvest, or photo batch to keep a simple garden history.",
       actionLabel: "New log entry",
     },
+    sections: [
+      {
+        kind: "relation",
+        id: "plantings",
+        title: "Plantings",
+        relation: "plantings",
+        weight: "answer",
+        filter: { descriptor: "gardenEntryId" },
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: "stored-updates",
+      },
+    ],
+    sameOutput: [["relation:plantings", "field:plantings"]],
+    leftOut: [
+      {
+        output: "timeline",
+        surfaces: ["page", "inspector", "native"],
+        reason:
+          "A single log entry has one observation date; the Garden log list provides the timeline view",
+      },
+    ],
     detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "observed-on",
-          title: "Observed",
-          fields: ["observedOn"],
-        },
-        {
-          kind: "fields",
-          id: "kind",
-          title: "Kind",
-          fields: ["kind"],
-        },
-        {
-          kind: "records",
-          id: "location",
-          title: "Location",
-          viewKey: "relation:location",
-        },
-        {
-          kind: "records",
-          id: "plantings",
-          title: "Plantings",
-          viewKey: "relation:plantings",
-        },
-        {
-          kind: "fields",
-          id: "harvest",
-          title: "Harvest",
-          fields: ["harvestAmount"],
-        },
-        {
-          kind: "records",
-          id: "evidence",
-          title: "Evidence",
-          viewKey: "relation:images",
-        },
-      ],
-
       activityRelations: [
         { relation: "plantings", dateField: "sowedOn" },
         { relation: "images", dateField: "capturedAt" },
-      ],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: "stored-updates",
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: ["plantings"],
-        },
       ],
     },
     list: {

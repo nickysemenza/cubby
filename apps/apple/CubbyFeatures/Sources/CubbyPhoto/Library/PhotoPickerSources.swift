@@ -214,9 +214,12 @@ package struct PhotoLibraryThumbnailButton: View {
             }
             .frame(width: Self.side, height: Self.side)
             .background(.black.opacity(0.35))
-            .clipShape(.rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.9), lineWidth: 1.5))
-            .contentShape(.rect(cornerRadius: 8))
+            .clipShape(.rect(cornerRadius: CubbyTokens.Radius.well))
+            .overlay(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.well).strokeBorder(
+                    .white.opacity(0.9), lineWidth: 1.5)
+            )
+            .contentShape(.rect(cornerRadius: CubbyTokens.Radius.well))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Photo library")

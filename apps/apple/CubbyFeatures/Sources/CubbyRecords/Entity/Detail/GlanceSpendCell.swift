@@ -46,8 +46,8 @@ private struct SpendSource {
         guard let days = SpendMonth.days(month),
             case .range(let from, let to, _)? = EntityCatalog[.expense].filter("date")?.wire
         else { return nil }
-        for section in EntityCatalog[source.entity].presentation.detailSections {
-            guard case .relation(let spec) = section.kind, spec.plan.target == .expense,
+        for section in EntityCatalog[source.entity].presentation.page.sections {
+            guard case .relation(let spec) = section.body, spec.plan.target == .expense,
                 "relation:\(spec.relation)" == viewKey
             else { continue }
             var filters = EntityFilterState([spec.plan.filterKey: [source.id]])
@@ -67,11 +67,23 @@ struct GlanceSpendCell: View {
     let label: String
     let source: EntityRef
     let viewKey: String
+    /// The record page's own read of this chart, which its figures draw too; nil reads here.
+    var shared: Shared?
     @Environment(AppModel.self) private var appModel
-    @State private var points: [PeriodPoint]?
-    @State private var failure: String?
+    @State private var ownPoints: [PeriodPoint]?
+    @State private var ownFailure: String?
     @State private var selection = MarkSelection()
     @State private var showingTrend = false
+
+    struct Shared {
+        let points: [PeriodPoint]?
+        /// Its failure is drawn by the section around the cell.
+        let failed: Bool
+        let reload: @MainActor () async -> Void
+    }
+
+    private var points: [PeriodPoint]? { shared.map(\.points) ?? ownPoints }
+    private var failure: String? { shared == nil ? ownFailure : nil }
 
     var body: some View {
         GlanceCell(label: label, icon: .money) {
@@ -83,15 +95,17 @@ struct GlanceSpendCell: View {
                 if let failure { InlineLoadFailure(message: failure) { await load() } }
             } else if let failure {
                 InlineLoadFailure(message: failure) { await load() }
-            } else {
+            } else if shared?.failed != true {
                 LoadingIndicator(label: "Loading \(label)")
             }
         }
         .accessibilityElement(children: .contain)
-        .task(id: "\(source.stableKey)|\(viewKey)") { await load() }
+        .task(id: "\(source.stableKey)|\(viewKey)") {
+            if shared == nil { await load() }
+        }
         // A1: monthly Expense spend changes only when an Expense or the record itself does.
         .reloadsForEntityChanges(of: [source.entity, .expense]) {
-            if points != nil || failure != nil { await load() }
+            if points != nil || failure != nil || shared?.failed == true { await load() }
         }
     }
 
@@ -134,18 +148,19 @@ struct GlanceSpendCell: View {
     }
 
     private func load() async {
+        if let shared { return await shared.reload() }
         do {
             let next = try await appModel.client.monthlyExpenseSpend(
                 .init(
                     source: EntityGraphRootInput(entityKind: source.entity, entityId: source.id),
                     viewKey: viewKey))
             try Task.checkCancellation()
-            points = next.map(SpendMonth.point)
-            failure = nil
+            ownPoints = next.map(SpendMonth.point)
+            ownFailure = nil
         } catch {
             guard !Task.isCancelled else { return }
             Diagnostics.report(error, context: "detail.summary.chart")
-            failure = error.userMessage
+            ownFailure = error.userMessage
         }
     }
 }

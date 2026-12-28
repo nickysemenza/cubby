@@ -39,7 +39,6 @@ export async function ingredientSellersSummary(
   return [
     {
       kind: "records",
-      title: "Sellers by distinct actual Purchases",
       rows: rows.map((row) => ({
         entity: "vendor",
         id: row.id,
@@ -57,8 +56,7 @@ export async function ingredientSellersSummary(
         source: { entityKind: "ingredient", entityId: code },
         viewKey: "vendors",
       },
-      footer: "Ranked across linked Products; a shared Purchase counts once.",
-      empty: "No actual purchases recorded for linked Products.",
+      empty: "No purchases of its products yet.",
     },
   ];
 }

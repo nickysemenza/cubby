@@ -120,8 +120,8 @@ package struct KitchenSinkSpecimenCard<Content: View>: View {
 /// Pure synthetic fixtures for offline, deterministic rendering across every Kitchen Sink specimen.
 /// Never contains real household records or identifiers.
 package enum KitchenSinkFixtures {
-    /// Deterministic local `CGImage` swatches so `Thumb`, `CameraCaptureTrayView`, and
-    /// `StackedPhotoReviewDeckView` render crisp offline previews without network fetches.
+    /// Deterministic local `CGImage` swatches so `Thumb` and `CameraCaptureTrayView` render crisp
+    /// offline previews without network fetches.
     static func syntheticImage(
         top: (r: CGFloat, g: CGFloat, b: CGFloat),
         bottom: (r: CGFloat, g: CGFloat, b: CGFloat),

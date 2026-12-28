@@ -113,10 +113,8 @@ export const recipeUsageItems = (
       ]
         .filter(Boolean)
         .join(" · "),
-      usage.rawLine || "(no source line)",
-    ]
-      .filter(Boolean)
-      .map((text) => ({ text, tone: "muted" as const })),
+      usage.rawLine,
+    ].flatMap((text) => (text ? [{ text, tone: "muted" as const }] : [])),
     trailing: null,
     badges: badgesOf(usage),
     commands: commandsOf(usage),
@@ -130,7 +128,9 @@ export const imageAssociationItems = (
     entity: association.entityKind,
     id: association.entityId,
     title: association.entityName,
-    lines: association.role ? [{ text: association.role, tone: "muted" }] : [],
+    lines: association.role
+      ? [{ text: phaseLabel(association.role), tone: "muted" }]
+      : [],
     trailing: null,
   }));
 

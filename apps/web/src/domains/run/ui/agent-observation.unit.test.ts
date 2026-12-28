@@ -11,6 +11,7 @@ import {
 
 import {
   createObservationRegistry,
+  latestObservationRequest,
   openAgentObservation,
   photoReviewPollInterval,
   watchAgentChanges,
@@ -243,18 +244,19 @@ describe("openAgentObservation", () => {
 
   function streamResponse(chunks: string[], headers: HeadersInit = {}) {
     const encoder = new TextEncoder();
+    const mergedHeaders = new Headers(headers);
     let index = 0;
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
         if (index >= chunks.length) {
-          controller.close();
+          // The server holds the stream open unless it says otherwise.
+          if (mergedHeaders.has(AGENT_OBSERVATION_HEADER)) controller.close();
           return;
         }
         controller.enqueue(encoder.encode(chunks[index]));
         index += 1;
       },
     });
-    const mergedHeaders = new Headers(headers);
     if (!mergedHeaders.has("content-type"))
       mergedHeaders.set("content-type", "text/event-stream");
     return new Response(body, {
@@ -326,5 +328,377 @@ describe("openAgentObservation", () => {
       expect(held.getSnapshot()).toMatchObject({ phase: "live", held: true }),
     );
     held.close();
+  });
+
+  it("rejects an older GET refresh that resolves after a newer SSE snapshot", async () => {
+    const encoder = new TextEncoder();
+    let pushStream!: (chunk: string) => void;
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        pushStream = (chunk) => controller.enqueue(encoder.encode(chunk));
+      },
+    });
+    let resolveStaleGet!: (res: Response) => void;
+    const fetchMock = vi.fn((input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/stream")) {
+        return Promise.resolve(
+          new Response(streamBody, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        resolveStaleGet = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const observation = openAgentObservation("/api/agent");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // Start a GET refresh before the newer SSE snapshot arrives.
+    observation.refresh();
+    await vi.waitFor(() => expect(resolveStaleGet).toBeTypeOf("function"));
+
+    // Newer SSE snapshot arrives with 1 message.
+    pushStream(
+      `data: ${JSON.stringify({
+        status: "running",
+        messages: [
+          {
+            id: "newer",
+            role: "assistant",
+            purpose: "coordinator",
+            display: "12:00:02",
+            createdAt: "2026-11-01T00:00:02Z",
+            parts: [{ type: "text", text: "Newer stream message" }],
+          },
+        ],
+        settlements: [],
+      })}\n\n`,
+    );
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().conversation?.messages).toHaveLength(1),
+    );
+    const seqAfterStream = observation.getSnapshot().seq;
+
+    // Older GET finally resolves with an outdated empty snapshot: must be ignored.
+    resolveStaleGet(
+      new Response(
+        JSON.stringify({
+          status: "running",
+          messages: [],
+          settlements: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(observation.getSnapshot().phase).toBe("live");
+    expect(observation.getSnapshot().conversation?.messages).toHaveLength(1);
+    expect(observation.getSnapshot().conversation?.messages[0]?.id).toBe(
+      "newer",
+    );
+    expect(observation.getSnapshot().seq).toBe(seqAfterStream);
+    observation.close();
+  });
+
+  it("marks observation as error on refresh failure while preserving the last good conversation", async () => {
+    const fetchMock = vi.fn((input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/stream")) {
+        return Promise.resolve(
+          streamResponse([snapshotLine("running")], {
+            [AGENT_OBSERVATION_HEADER]: "snapshot",
+          }),
+        );
+      }
+      return Promise.resolve(new Response("boom", { status: 500 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const observation = openAgentObservation("/api/agent");
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().phase).toBe("live"),
+    );
+
+    observation.refresh();
+    await vi.waitFor(() =>
+      expect(observation.getSnapshot().phase).toBe("error"),
+    );
+    expect(observation.getSnapshot().error?.message).toContain("500");
+    expect(observation.getSnapshot().conversation?.status).toBe("running");
+    observation.close();
+  });
+});
+
+/**
+ * Failure modes: a question the member answered comes back from a response
+ * that was requested before the answer landed, or stays approvable after the
+ * stream that reported it has ended.
+ */
+describe("openAgentObservation question authority", () => {
+  const question = (id: string) => ({
+    stage: "awaiting_member",
+    observationsUsed: 1,
+    maxObservations: 10,
+    visitedPages: [],
+    latestProposal: null,
+    pendingIntervention: {
+      taskId: "task-1",
+      interventionId: id,
+      kind: "clarification",
+      prompt: "Synthetic question",
+    },
+  });
+  const payload = (interventionId: string | null, text = "Trace line") => ({
+    status: "running",
+    messages: [
+      {
+        id: "m1",
+        role: "assistant",
+        purpose: "coordinator",
+        display: "12:00",
+        createdAt: "2026-11-01T00:00:00Z",
+        parts: [{ type: "text", text }],
+      },
+    ],
+    settlements: [],
+    ...(interventionId && { browserState: question(interventionId) }),
+  });
+
+  /** Every request the observation makes, answered by the test in any order. */
+  function agentServer() {
+    const streams: ReturnType<typeof stream>[] = [];
+    const reads: Array<{ answer: (body: unknown, status?: number) => void }> =
+      [];
+    const stream = () => {
+      const encoder = new TextEncoder();
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({
+        start: (value) => {
+          controller = value;
+        },
+      });
+      let respond!: (response: Response) => void;
+      const response = new Promise<Response>((resolve) => {
+        respond = resolve;
+      });
+      return {
+        response,
+        open: () =>
+          respond(
+            new Response(body, {
+              headers: { "content-type": "text/event-stream" },
+            }),
+          ),
+        push: (value: unknown) =>
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify(value)}\n\n`),
+          ),
+        end: () => controller.close(),
+        fail: () => controller.error(new Error("Synthetic stream break")),
+      };
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL) => {
+        if (String(input).endsWith("/stream")) {
+          const next = stream();
+          streams.push(next);
+          return next.response;
+        }
+        return new Promise<Response>((resolve) => {
+          reads.push({
+            answer: (body, status = 200) =>
+              resolve(new Response(JSON.stringify(body), { status })),
+          });
+        });
+      }),
+    );
+    return { streams, reads };
+  }
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const pending = (observation: AgentConversationObservation) => {
+    const { phase, error, conversation: current } = observation.getSnapshot();
+    return phase === "live" && !error
+      ? (current?.browserState?.pendingIntervention?.interventionId ?? null)
+      : null;
+  };
+  const traceText = (observation: AgentConversationObservation) =>
+    observation
+      .getSnapshot()
+      .conversation?.messages.flatMap(({ parts }) => parts)
+      .flatMap((part) => (part.type === "text" ? [part.text] : []));
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("withdraws the question when a held stream ends and keeps the trace", async () => {
+    const { streams } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBe("int-1");
+    expect(observation.getSnapshot().held).toBe(true);
+
+    streams[0]!.end();
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(observation.getSnapshot().held).toBe(false);
+    expect(traceText(observation)).toEqual(["Trace line"]);
+
+    // The next connection reports the question again if it is still open.
+    await vi.advanceTimersByTimeAsync(1_000);
+    streams[1]!.open();
+    streams[1]!.push(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBe("int-1");
+    observation.close();
+  });
+
+  it("drops a reconnect that was requested before a newer refresh", async () => {
+    const { streams, reads } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    streams[0]!.end();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(streams).toHaveLength(2);
+
+    // The refresh, requested later, reports the question answered.
+    observation.refresh();
+    await settle();
+    reads[0]!.answer(payload(null, "Answered"));
+    await settle();
+    expect(pending(observation)).toBeNull();
+
+    streams[1]!.open();
+    streams[1]!.push(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(traceText(observation)).toEqual(["Answered"]);
+
+    // A fresh connection takes over, so the page keeps following the agent.
+    await vi.advanceTimersByTimeAsync(1_000);
+    streams.at(-1)!.open();
+    streams.at(-1)!.push(payload("int-2", "Next question"));
+    await settle();
+    expect(streams.length).toBeGreaterThan(2);
+    expect(pending(observation)).toBe("int-2");
+    observation.close();
+  });
+
+  it("drops a refresh that was requested before the stream ended", async () => {
+    const { streams, reads } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    observation.refresh();
+    await settle();
+    streams[0]!.end();
+    await settle();
+    reads[0]!.answer(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBeNull();
+    observation.close();
+  });
+
+  it("dates what it shows by the request, so an older response never reads as newer", async () => {
+    const { streams, reads } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    await settle();
+    const sent = latestObservationRequest();
+    // Pushed after the send, on a stream opened before it.
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    expect(observation.getSnapshot().asOf).toBeLessThanOrEqual(sent);
+    observation.refresh();
+    await settle();
+    reads[0]!.answer(payload("int-1"));
+    await settle();
+    expect(observation.getSnapshot().asOf).toBeGreaterThan(sent);
+    observation.close();
+  });
+
+  it("keeps a question withdrawn when an older refresh lands after a newer one failed", async () => {
+    const { streams, reads } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    observation.refresh();
+    observation.refresh();
+    await settle();
+    reads[1]!.answer({}, 503);
+    await settle();
+    expect(pending(observation)).toBeNull();
+    reads[0]!.answer(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(traceText(observation)).toEqual(["Trace line"]);
+
+    // A connection requested after the failure vouches again.
+    streams.at(-1)!.open();
+    streams.at(-1)!.push(payload("int-2"));
+    await settle();
+    expect(streams.length).toBeGreaterThan(1);
+    expect(pending(observation)).toBe("int-2");
+    observation.close();
+  });
+
+  it("withdraws the question when the stream sends an unreadable update", async () => {
+    const { streams } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    streams[0]!.push({ status: "not a status" });
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(observation.getSnapshot().error).toBeTruthy();
+    expect(traceText(observation)).toEqual(["Trace line"]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    streams[1]!.open();
+    streams[1]!.push(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBe("int-1");
+    observation.close();
+  });
+
+  it("asks again when a refresh and a push that overtook it disagree", async () => {
+    const { streams, reads } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    await settle();
+    observation.refresh();
+    await settle();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    reads[0]!.answer(payload(null, "Answered"));
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(streams).toHaveLength(2);
+    streams[1]!.open();
+    streams[1]!.push(payload(null, "Answered"));
+    await settle();
+    expect(observation.getSnapshot().phase).toBe("live");
+    expect(traceText(observation)).toEqual(["Answered"]);
+    observation.close();
   });
 });

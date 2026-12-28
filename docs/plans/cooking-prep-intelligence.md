@@ -43,7 +43,7 @@ Status: **Proposal / Design** (branch `t3/cooking-prep-intelligence`; no schema 
 
 1. **Product detail (durable kitchenware)** (`apps/web/src/domains/product/ui/`):
    - Optional `tareGrams` (empty weight) and `usableCapacityMl` (usable capacity) fields on durable `Product`s.
-2. **Recipe Summary — "Last time" & quiet pot-fit tip** (`apps/web/src/domains/recipe/ui/recipe-summary.tsx`, `RecipeSummaryView.swift`):
+2. **Recipe ingredients and method — "Last time" & quiet pot-fit tip** (`apps/web/src/domains/recipe/ui/recipe-workflow.tsx`, `RecipeSummaryView.swift`):
    - Right under the scale control: shows the most recent genuine cook (`Date · Scale · Made X g · "cookNote"`) with `Use this scale` and a `Previous cooks` disclosure.
    - Quiet tip **only** when the selected scale's known volume exceeds an owned vessel's `usableCapacityMl`. Hidden whenever everything fits.
 3. **Kitchen Mode — inline scaled quantities, pinned timers & cook note** (`apps/web/src/domains/recipe/ui/recipe-cook-spread.tsx`, `RecipeCookModeView.swift`):

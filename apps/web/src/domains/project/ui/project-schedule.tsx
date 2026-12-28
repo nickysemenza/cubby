@@ -2,11 +2,7 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { z } from "zod";
 
@@ -16,6 +12,7 @@ import {
   type ScheduleRow,
 } from "~/domains/schedule/ui/schedule-grid";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import { compileEntityListInput } from "~/entity/entity-list";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
@@ -27,7 +24,6 @@ import type { FilterPatch } from "~/entity/filters";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { useEntityMetadata } from "~/entity/metadata";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { ForwardIcon } from "~/ui/icons/forward.gen";
@@ -46,6 +42,7 @@ import {
 } from "./project-schedule-model";
 
 const NO_SEEDED_IMAGES: EntityDisplayImageMap = {};
+const NO_ROWS: ProjectScheduleEntry[] = [];
 
 function seedProjectImages(
   projects: readonly EntityFieldEnvelopeRead<"project", "list">[],
@@ -344,16 +341,10 @@ export function ProjectScheduleDetail({
   name: string;
 }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const query = useQuery(
-    entityReport.get.queryOptions({
-      slot: "project.schedule",
-      scope: { kind: "record", id: projectId },
-    }),
-  );
-  const allRows = useMemo<ProjectScheduleEntry[]>(() => {
-    const block = query.data?.blocks.find((entry) => entry.kind === "schedule");
-    return block?.kind === "schedule" ? block.rows : [];
-  }, [query.data]);
+  const query = useRecordReport("project.schedule", projectId);
+  const block = query.blocks.find((entry) => entry.kind === "schedule");
+  const allRows: ProjectScheduleEntry[] =
+    block?.kind === "schedule" ? block.rows : NO_ROWS;
   const rows = useMemo(
     () => visibleScheduleRows(allRows, collapsed),
     [allRows, collapsed],
@@ -362,16 +353,10 @@ export function ProjectScheduleDetail({
     setCollapsed((current) => toggleInSet(current, id));
   }, []);
 
-  if (query.isError) {
-    return (
-      <ScheduleError
-        error={query.error}
-        retry={() => {
-          void query.refetch();
-        }}
-      />
-    );
-  }
+  const failure = query.error ? (
+    <ScheduleError error={query.error} retry={query.refetch} />
+  ) : null;
+  if (failure && !query.loaded) return failure;
   if (query.isPending) {
     return (
       <output className="block p-4 text-sm text-muted-foreground">
@@ -380,13 +365,16 @@ export function ProjectScheduleDetail({
     );
   }
   return (
-    <ProjectScheduleSurface
-      allRows={allRows}
-      rows={rows}
-      onToggle={toggle}
-      ariaLabel={`${name} schedule`}
-      seededImages={NO_SEEDED_IMAGES}
-      emptyMessage={`${name} has no tasks or sub-projects to schedule yet.`}
-    />
+    <>
+      {failure}
+      <ProjectScheduleSurface
+        allRows={allRows}
+        rows={rows}
+        onToggle={toggle}
+        ariaLabel={`${name} schedule`}
+        seededImages={NO_SEEDED_IMAGES}
+        emptyMessage={`${name} has no tasks or sub-projects to schedule yet.`}
+      />
+    </>
   );
 }

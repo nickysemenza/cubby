@@ -7,31 +7,58 @@ import Observation
 @Observable
 public final class RelationSectionModel: Identifiable {
     public let id: String
-    public let section: DetailSection
+    public let title: String
     public let spec: RelationSectionSpec
     public let source: EntityDescriptor
     public let recordID: String
     public let target: EntityDescriptor
+    /// Overview row limit declared on the owning `RecordPageSection`, used to preserve overflow
+    /// (`lastKnownHasMore`) across filter reloads while `list.meta` is temporarily nil.
+    public let overviewLimit: Int?
     /// The compiler-selected create intent's writable roster.
     public var createFields: [String]? { spec.plan.seed?.fields }
     public let list: GenericEntityListModel
+    /// Whether this relation currently includes descendant records via `spec.plan.subtree`.
+    public private(set) var includesDescendants = false
+    /// Last direct (non-widened) total count, preserved while `includesDescendants` is on so
+    /// descendant rows never overwrite the host record's own count.
+    private var savedDirectCount: Int?
+    /// Last known overflow state (whether rows exceeded `overviewLimit` or paged past page 1),
+    /// preserved across in-flight filter reloads while `list.meta` is cleared to nil.
+    public private(set) var lastKnownHasMore = false
     public private(set) var connectionEvidence: [String: ConnectedRecord] = [:]
     public private(set) var connectionError: String?
     private let client: CubbyClient
 
-    /// Non-relation sections have no relation list; all relation semantics are compiler-resolved.
-    public init?(
-        section: DetailSection,
+    /// Creates a relation section from a resolved `RecordPageSection`.
+    public convenience init?(
+        pageSection: RecordPageSection,
         source: EntityDescriptor,
         recordID: String,
         client: CubbyClient
     ) {
-        guard case .relation(let spec) = section.kind else { return nil }
+        guard case .relation(let spec) = pageSection.body else { return nil }
+        self.init(
+            id: pageSection.id, title: pageSection.title, spec: spec,
+            overviewLimit: pageSection.limit, source: source,
+            recordID: recordID, client: client)
+    }
+
+    private init(
+        id: String,
+        title: String,
+        spec: RelationSectionSpec,
+        overviewLimit: Int?,
+        source: EntityDescriptor,
+        recordID: String,
+        client: CubbyClient
+    ) {
         let plan = spec.plan
         let target = EntityCatalog[plan.target]
-        self.id = section.id
-        self.section = section
+        self.id = id
+        self.title = title
         self.spec = spec
+        self.overviewLimit = overviewLimit
         self.source = source
         self.recordID = recordID
         self.client = client
@@ -48,6 +75,74 @@ public final class RelationSectionModel: Identifiable {
             view: .table,
             groupBy: plan.groupBy
         )
+    }
+
+    private func recordHasMoreFromMeta() {
+        guard let meta = list.meta else { return }
+        let listed = meta.totalCount ?? (list.hasMore ? nil : list.rows.count)
+        let overflows = overviewLimit.flatMap { limit in listed.map { $0 > limit } } ?? false
+        lastKnownHasMore = list.hasMore || overflows
+    }
+
+    /// The host record's own row count (excluding descendants). While `includesDescendants` is
+    /// active, this stays at the last direct count rather than adopting the widened total.
+    public var effectiveDirectCount: Int? {
+        includesDescendants ? savedDirectCount : list.meta?.totalCount
+    }
+
+    /// Loads the first page, updates overflow tracking, and loads indirect connection evidence.
+    public func loadInitial() async {
+        await list.loadInitial()
+        recordHasMoreFromMeta()
+        await loadConnectionEvidence()
+    }
+
+    /// Refreshes the relation rows, connection evidence, and (while widened with descendants)
+    /// re-reads the host record's own direct count via a one-row read.
+    public func refresh() async {
+        recordHasMoreFromMeta()
+        await list.refresh()
+        recordHasMoreFromMeta()
+        await withDiscardingTaskGroup { group in
+            group.addTask { await self.loadConnectionEvidence() }
+            if includesDescendants {
+                group.addTask { await self.refreshDirectCount() }
+            }
+        }
+    }
+
+    /// Re-reads the host record's own direct count (`subtree = false`) via a one-row read while
+    /// widened. On failure, clears `savedDirectCount` to `nil` (unknown) rather than keeping a
+    /// stale count on screen.
+    public func refreshDirectCount() async {
+        guard includesDescendants, let subtree = spec.plan.subtree else { return }
+        var directFilters = EntityFilterState([spec.plan.filterKey: [recordID]])
+        directFilters.set(["false"], for: subtree)
+        do {
+            let page = try await client.list(
+                target, page: 1, pageSize: 1, filters: directFilters, includeTotals: false)
+            try Task.checkCancellation()
+            savedDirectCount =
+                page.meta.totalCount ?? (page.meta.hasNextPage ? nil : page.items.count)
+        } catch  where Task.isCancelled || error.isCancellation {
+        } catch {
+            savedDirectCount = nil
+        }
+    }
+
+    /// Toggles `spec.plan.subtree` ("Include descendants") and reloads the relation rows.
+    public func setIncludesDescendants(_ include: Bool) async {
+        guard let subtree = spec.plan.subtree, include != includesDescendants else { return }
+        recordHasMoreFromMeta()
+        if include {
+            savedDirectCount = list.meta?.totalCount ?? savedDirectCount
+        }
+        includesDescendants = include
+        var next = list.filters
+        next.set([include ? "true" : "false"], for: subtree)
+        await list.apply(filters: next)
+        recordHasMoreFromMeta()
+        await loadConnectionEvidence()
     }
 
     /// The draft the section's create button opens the editor with.
@@ -77,9 +172,80 @@ public final class RelationSectionModel: Identifiable {
         return keys
     }
 
+    /// Only derived relation plans can link rows through intermediate records; direct plans never
+    /// request or display connection paths.
+    public var hasIndirectConnections: Bool { spec.plan.derived }
+
+    /// The server's sum for the section's first host-additive money column, or nil when widened
+    /// with descendants, fewer than two rows match, or no additive money column is summed.
+    public var moneyTotal: Double? {
+        guard !includesDescendants,
+            let meta = list.summaryMeta,
+            (meta.totalCount ?? 0) >= 2,
+            let sums = meta.sums
+        else { return nil }
+        return Self.relationMoneyTotal(
+            target: target,
+            columns: spec.columns,
+            backReferenceColumn: spec.plan.backReferenceColumn,
+            sums: sums)
+    }
+
+    /// Heading count label (`"2"` or `"2 · $51"` when two or more rows have an additive money sum).
+    public var headingCountText: String? {
+        guard let count = effectiveDirectCount, count > 0 else { return nil }
+        let label = ValueFormat.count(count)
+        guard let total = moneyTotal else { return label }
+        return "\(label) · \(ValueFormat.currency(total))"
+    }
+
+    /// Picks the first money column that is additive for a host-scoped relation table and present
+    /// in `sums`, matching web's `relationMoneyTotal` in `entity-relation-table.tsx`.
+    nonisolated public static func relationMoneyTotal(
+        target: EntityDescriptor,
+        columns: [String]?,
+        backReferenceColumn: String?,
+        sums: [String: Double]
+    ) -> Double? {
+        let candidates: [FieldDescriptor]
+        if let columns {
+            candidates = columns.compactMap { id in
+                target.fields.first { ($0.columnId ?? $0.key) == id || $0.key == id }
+            }
+        } else {
+            candidates = target.fields
+                .enumerated()
+                .filter { _, field in
+                    field.showInList
+                        && (backReferenceColumn == nil
+                            || (field.columnId ?? field.key) != backReferenceColumn)
+                }
+                .sorted { lhs, rhs in
+                    let lo = lhs.element.listOrder ?? Int.max
+                    let ro = rhs.element.listOrder ?? Int.max
+                    return lo == ro ? lhs.offset < rhs.offset : lo < ro
+                }
+                .map(\.element)
+        }
+        for field in candidates where field.isMoney && field.isAdditiveForRecord {
+            let sum = sums[field.columnId ?? field.key] ?? sums[field.key]
+            if let sum, sum.isFinite { return sum }
+        }
+        return nil
+    }
+
     public func loadConnectionEvidence() async {
+        guard hasIndirectConnections else {
+            connectionEvidence = [:]
+            connectionError = nil
+            return
+        }
         let ids = list.rows.map(\.id)
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            connectionEvidence = [:]
+            connectionError = nil
+            return
+        }
         do {
             var evidence: [String: ConnectedRecord] = [:]
             for start in stride(from: 0, to: ids.count, by: 50) {
@@ -97,13 +263,13 @@ public final class RelationSectionModel: Identifiable {
         }
     }
 
-    /// The declared relation sections of `descriptor`, each bound to `recordID`.
-    public static func sections(
+    /// Relation sections from `descriptor.presentation.page`.
+    public static func pageSections(
         of descriptor: EntityDescriptor, recordID: String, client: CubbyClient
     ) -> [RelationSectionModel] {
-        descriptor.presentation.detailSections.compactMap {
+        descriptor.presentation.page.sections.compactMap {
             RelationSectionModel(
-                section: $0, source: descriptor, recordID: recordID, client: client
+                pageSection: $0, source: descriptor, recordID: recordID, client: client
             )
         }
     }

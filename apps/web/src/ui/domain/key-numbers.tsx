@@ -23,9 +23,11 @@ export interface KeyNumber {
   value: ReactNode;
   /** Semantic value and scope for change feedback. */
   change?: ValueChange;
-  /** Strip only: a quiet line under the number ("8 days ago"). */
+  /** Column only: what the number counts, when wider than its label says. */
+  qualifier?: string;
+  /** Strip and column: a quiet line under the number ("8 days ago"). */
   context?: ReactNode;
-  /** Strip only: a small trend beside the number (a twelve-bar spark). */
+  /** Strip and column: a small trend with the number (a twelve-bar spark). */
   spark?: ReactNode;
   /** Money reads in mono inline (CurrencyValue's `.money` does the same). */
   money?: boolean;
@@ -48,9 +50,10 @@ type KeyNumbersProps = {
    * (two-up when narrow) and dashboards. `inline`: one sentence of figures
    * ("$2,481.20 this year · 38 purchases") for list headers and dense places.
    * `tallies`: value-first running counts beneath a step or stage, between
-   * soft hairlines.
+   * soft hairlines. `column`: one figure per row, label at the start and
+   * number at the end, for the top of a side column.
    */
-  layout: "strip" | "inline" | "tallies";
+  layout: "strip" | "inline" | "tallies" | "column";
   /** Accessible name of the region ("Key numbers", "Spend summary"). */
   label: string;
   /** Strip only: a trailing chart cell (the detail monthly spend). */
@@ -87,10 +90,12 @@ export function KeyNumbers({
     return (
       <section
         aria-label={label}
-        className={cn("min-w-0", className)}
+        className={cn("min-w-0 overflow-x-clip", className)}
         data-testid={testId}
       >
-        <ul className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-sm/4.5 text-muted-foreground">
+        {/* Each dot sits in its figure's start margin; the negative margin
+            clips the one that would open a wrapped line. */}
+        <ul className="-ms-3 flex min-w-0 flex-wrap items-baseline text-sm/4.5 text-muted-foreground">
           {items.map((item, index) => (
             <InlineNumber
               key={item.id ?? item.label}
@@ -120,6 +125,22 @@ export function KeyNumbers({
             <TallyNumber key={item.id ?? item.label} item={item} />
           ))}
         </ul>
+      </section>
+    );
+  }
+  if (layout === "column") {
+    if (items.length === 0) return null;
+    return (
+      <section
+        aria-label={label}
+        className={cn("min-w-0", className)}
+        data-testid={testId}
+      >
+        <dl className="grid min-w-0 gap-3">
+          {items.map((item) => (
+            <ColumnNumber key={item.id ?? item.label} item={item} />
+          ))}
+        </dl>
       </section>
     );
   }
@@ -191,6 +212,13 @@ const TONE_TEXT = {
   muted: "text-muted-foreground",
 } as const satisfies Record<RecordTone, string>;
 
+/**
+ * What sits beside a figure that jumps: its links and popovers stay above the
+ * jump, which covers the whole figure, and a click between them still jumps.
+ */
+const ABOVE_JUMP =
+  "pointer-events-none relative z-10 [&_:is(a,button,[role=button])]:pointer-events-auto";
+
 const CELL_CLASS = "min-w-0 border-t border-s border-border px-3 py-2.5";
 const GLANCE_CELL_CLASS =
   "min-w-0 border-t border-s border-border px-2.5 py-1.5";
@@ -244,17 +272,78 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
             <span className="min-w-0">
               <Value item={item} labelId={labelId} />
             </span>
-            <span className="mb-1 min-w-0">{item.spark}</span>
+            <span className={cn("mb-1 min-w-0", item.onSelect && ABOVE_JUMP)}>
+              {item.spark}
+            </span>
           </span>
         ) : (
           <Value item={item} labelId={labelId} />
         )}
       </dd>
       {item.context != null && (
-        <dd className="min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground">
+        <dd
+          className={cn(
+            "min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground",
+            item.onSelect && ABOVE_JUMP,
+          )}
+        >
           {item.context}
         </dd>
       )}
+    </div>
+  );
+}
+
+/** The number shares the label's line; its scope and trend share the next. */
+function ColumnNumber({ item }: { item: KeyNumber }) {
+  const labelId = useId();
+  return (
+    <div
+      data-key-number={item.id ?? item.label}
+      className={cn(
+        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3",
+        item.onSelect && "group/number relative cursor-pointer",
+      )}
+    >
+      <dt id={labelId} className="min-w-0 text-sm/5 text-muted-foreground">
+        <span
+          className={cn(
+            item.onSelect &&
+              "underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 group-hover/number:text-foreground",
+          )}
+        >
+          {item.label}
+        </span>
+        {item.qualifier ? (
+          <span className="block text-xs/4.5">{item.qualifier}</span>
+        ) : null}
+      </dt>
+      <dd
+        className={cn(
+          "min-w-0 text-end font-mono text-lg/5 font-normal tracking-[-0.02em] text-foreground-strong tabular-nums",
+          item.tone && TONE_TEXT[item.tone],
+        )}
+      >
+        <Value item={item} labelId={labelId} />
+      </dd>
+      {item.spark != null || item.context != null ? (
+        <dd
+          className={cn(
+            "col-span-2 mt-1 flex min-w-0 items-end gap-3 text-xs/4.5 text-muted-foreground",
+            item.spark != null ? "justify-between" : "justify-end",
+            item.onSelect && ABOVE_JUMP,
+          )}
+        >
+          {item.spark != null ? (
+            <span className="min-w-0 shrink-0">{item.spark}</span>
+          ) : null}
+          {item.context != null ? (
+            <span className="max-w-full min-w-0 text-end wrap-anywhere">
+              {item.context}
+            </span>
+          ) : null}
+        </dd>
+      ) : null}
     </div>
   );
 }
@@ -307,11 +396,15 @@ function InlineNumber({
   return (
     <li
       className={cn(
-        "inline-flex items-baseline gap-1",
-        item.onSelect && "relative hover:text-foreground",
+        "relative inline-flex items-baseline gap-1 ps-3",
+        item.onSelect && "hover:text-foreground",
       )}
     >
-      {separated ? <span aria-hidden>·</span> : null}
+      {separated ? (
+        <span aria-hidden className="absolute start-1">
+          ·
+        </span>
+      ) : null}
       {item.icon ? (
         // Value-first figures lead with the icon, centred on the line while
         // the value and label keep sharing a baseline.

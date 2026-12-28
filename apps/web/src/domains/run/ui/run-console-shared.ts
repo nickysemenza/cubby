@@ -14,27 +14,21 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { runHref } from "~/entity/routing/purchase-import-links";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { formatCount } from "~/lib/number-format";
 
 import {
   agentUrl,
+  nextObservationRequest,
   runHasAgent,
   useAgentObservation,
   type AgentConversationObservationSnapshot,
 } from "./agent-observation";
 import { traceTool } from "./agent-tool-renderers";
 import { buildAnnunciatorTiles } from "./run-annunciator";
-import {
-  canWakeRunNow,
-  clockTime,
-  failedPasses,
-  useSecondClock,
-} from "./run-health-model";
+import { clockTime, useSecondClock } from "./run-health-model";
 import { useRun } from "./run-lineage";
 import type { WaterfallMarker } from "./run-phase-waterfall";
 import { runHealthPollInterval, runPollInterval } from "./run-polling";
@@ -44,14 +38,6 @@ export type RunOut = DetailRecordOf<"run">;
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
-const TERMINAL_RUN_STATUSES = new Set([
-  "completed",
-  "cancelled",
-  "failed",
-  "needs_review",
-  "dispatch_failed",
-]);
-
 const USAGE_SETTLE_MS = 60_000;
 
 const EMPTY_AGENT_SNAPSHOT: AgentConversationObservationSnapshot = {
@@ -60,167 +46,8 @@ const EMPTY_AGENT_SNAPSHOT: AgentConversationObservationSnapshot = {
 const emptyAgentSnapshot = () => EMPTY_AGENT_SNAPSHOT;
 const noopAgentSubscribe = () => () => {};
 
-type RunControlAction = Parameters<
-  typeof runOperations.control.call
->[0]["action"];
-
-export interface ArmedRunCommand {
-  id: string;
-  kind: "control" | "abort_agent";
-  controlAction?: RunControlAction;
-  label: string;
-  preflight: string;
-  tone: "primary" | "outline" | "destructive";
-  /** If true, requires 2-step arm -> confirm before firing. */
-  armed: boolean;
-}
-
 function isActiveRunStatus(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
-}
-
-/**
- * Every lifecycle and recovery command this Run's current state allows,
- * unified in one list with honest preflight copy.
- */
-export function unifiedRunCommands(
-  run: RunDetail,
-  hasActiveAgent: boolean,
-): ArmedRunCommand[] {
-  if (run.purpose === "agent_work") return [];
-  const { health } = run;
-  const commands: ArmedRunCommand[] = [];
-
-  if (run.status.startsWith("paused")) {
-    commands.push({
-      id: "resume",
-      kind: "control",
-      controlAction: "resume",
-      label: "Resume",
-      preflight:
-        health.waitingOn?.cause === "funding"
-          ? "Resumes this paused Run. It pauses again if no AI funding source answers."
-          : "Resumes this paused Run; queued work is admitted again from where it stopped.",
-      tone: "primary",
-      armed: true,
-    });
-  }
-
-  if (canWakeRunNow(health)) {
-    commands.push({
-      id: "wake_now",
-      kind: "control",
-      controlAction: "wake_now",
-      label: "Wake now",
-      preflight:
-        health.waitingOn?.cause === "quiet_hours"
-          ? "Starts this Run's held work now, bypassing quiet hours for this Run only."
-          : health.waitingOn?.until
-            ? `Wakes this Run's waiting work now instead of at ${clockTime(health.waitingOn.until)}.`
-            : "Wakes this Run's waiting work now; nothing already finished runs again.",
-      tone: "outline",
-      armed: true,
-    });
-  }
-
-  const stuck = failedPasses(health).length;
-  if (health.verdict !== "ended" && stuck > 0) {
-    commands.push({
-      id: "retry_failed_slice",
-      kind: "control",
-      controlAction: "retry_failed_slice",
-      label: "Retry failed slice",
-      preflight: `Re-admits ${formatCount(stuck)} failed ${stuck === 1 ? "pass" : "passes"} with fresh attempts; finished work is kept.`,
-      tone: "outline",
-      armed: true,
-    });
-  }
-
-  if (
-    !run.dispatch.coordinatorStartedAt &&
-    run.dispatch.state !== "started" &&
-    agentImportRunPurpose.safeParse(run.purpose).success
-  ) {
-    commands.push({
-      id: "retry_dispatch",
-      kind: "control",
-      controlAction: "retry_dispatch",
-      label: "Retry dispatch",
-      preflight:
-        "Re-dispatches this Run to the coordinator without erasing existing inputs.",
-      tone: "primary",
-      armed: true,
-    });
-  }
-
-  if (
-    ACTIVE_STATUSES.has(run.status) ||
-    (run.status === "dispatch_failed" && !run.dispatch.coordinatorStartedAt)
-  ) {
-    commands.push({
-      id: "cancel",
-      kind: "control",
-      controlAction: "cancel",
-      label: "Stop run",
-      preflight:
-        run.status === "dispatch_failed"
-          ? "Cancels this Run permanently before the coordinator starts. Finished writes stay recorded."
-          : "Stops this Run after any in-flight tool settles. Already committed records remain intact.",
-      tone: "destructive",
-      armed: true,
-    });
-    if (ACTIVE_STATUSES.has(run.status) && hasActiveAgent) {
-      commands.push({
-        id: "abort_agent",
-        kind: "abort_agent",
-        label: "Abort agent",
-        preflight:
-          "Interrupts the live model generation immediately. The durable transcript stays intact.",
-        tone: "destructive",
-        armed: true,
-      });
-    }
-  }
-
-  if (
-    TERMINAL_RUN_STATUSES.has(run.status) &&
-    agentImportRunPurpose.safeParse(run.purpose).success &&
-    run.purpose !== "purchase_repair" &&
-    !runInputsErased(run.retirementReason)
-  ) {
-    if (
-      run.purpose !== "photo_inventory" &&
-      !run.successorRunPublicId &&
-      run.status !== "dispatch_failed"
-    ) {
-      commands.push({
-        id: "retry",
-        kind: "control",
-        controlAction: "retry",
-        label: "Retry unresolved",
-        preflight:
-          "Starts a successor Run covering only unresolved targets from this Run.",
-        tone: "outline",
-        armed: true,
-      });
-    }
-    commands.push({
-      id: "restart",
-      kind: "control",
-      controlAction: "restart",
-      label: run.successorRunPublicId ? "Start another run" : "Start new run",
-      preflight:
-        run.purpose === "photo_inventory"
-          ? "Reuses these uploaded photos and existing image analysis in a new grouping Run."
-          : "Starts a fresh Run with the same inputs; proposals and conversation do not carry over.",
-      tone: "primary",
-      armed: true,
-    });
-  }
-
-  return run.dispatch.state === "managed_by_parent"
-    ? commands.filter((command) => command.controlAction === "cancel")
-    : commands;
 }
 
 /** Collects every recorded failure string for one-click issue/chat copy. */
@@ -238,13 +65,22 @@ export function formatRunErrorReport(run: RunDetail): string | null {
   return lines.length ? `${run.publicId}\n${lines.join("\n")}` : null;
 }
 
-async function fetchAgentHistory(publicId: string): Promise<AgentConversation> {
+type AgentHistory = AgentConversation & {
+  /** When this was requested; see `nextObservationRequest`. */
+  asOf?: number;
+};
+
+async function fetchAgentHistory(publicId: string): Promise<AgentHistory> {
+  const asOf = nextObservationRequest();
   const response = await fetch(agentUrl(publicId), {
     credentials: "same-origin",
   });
   if (!response.ok)
     throw new Error(`Agent history responded ${response.status}`);
-  return agentConversationSchema.parse(await response.json());
+  return {
+    ...agentConversationSchema.parse(await response.json()),
+    asOf,
+  };
 }
 
 function deriveWaterfallMarkers(
@@ -278,6 +114,13 @@ function deriveWaterfallMarkers(
   return markers;
 }
 
+interface LastLive {
+  id: string;
+  trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
+  /** When the live conversation was requested. History must be newer. */
+  asOf: number;
+}
+
 function useLastLiveTrace(
   id: string,
   observing: boolean,
@@ -286,35 +129,153 @@ function useLastLiveTrace(
   // Keep the mounted transcript through the gap between the last live
   // event and the history response. Only the trace may use this fallback:
   // stale approval controls must never outlive their live snapshot.
-  const [lastLive, setLastLive] = useState<{
-    id: string;
-    trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
-  }>();
+  const [lastLive, setLastLive] = useState<LastLive>();
   if (
     observing &&
     observed.conversation &&
     (lastLive?.id !== id ||
       observed.conversation.messages !== lastLive.trace.messages ||
       observed.conversation.settlements !== lastLive.trace.settlements ||
-      observed.conversation.tracing !== lastLive.trace.tracing)
+      observed.conversation.tracing !== lastLive.trace.tracing ||
+      (observed.asOf ?? 0) !== lastLive.asOf)
   ) {
     const { messages, settlements, tracing } = observed.conversation;
-    setLastLive({ id, trace: { messages, settlements, tracing } });
+    setLastLive({
+      id,
+      trace: { messages, settlements, tracing },
+      asOf: observed.asOf ?? 0,
+    });
   }
 
   return lastLive;
 }
 
+/** History cached before the stream it would replace says nothing new. */
+const historyIsPassed = (
+  history: AgentHistory | undefined,
+  live: LastLive | undefined,
+) =>
+  history !== undefined &&
+  live !== undefined &&
+  (history.asOf ?? 0) < live.asOf;
+
+function resolveAgentSnapshot({
+  observing,
+  observed,
+  historyData,
+  historyError,
+  historyPassed,
+  hasAgent,
+  run,
+}: {
+  observing: boolean;
+  observed: AgentConversationObservationSnapshot;
+  historyData: AgentConversation | undefined;
+  historyError: Error | null;
+  historyPassed: boolean;
+  hasAgent: boolean;
+  run: RunDetail | undefined;
+}): AgentConversationObservationSnapshot {
+  if (observing) return observed;
+  // Preserve the last-good trace when a history refresh fails, while marking
+  // phase as "error" so stale approval controls are withdrawn.
+  if (historyError) {
+    return {
+      phase: "error",
+      error: historyError,
+      conversation: historyData,
+    };
+  }
+  if (historyData && !historyPassed) {
+    return {
+      phase: historyData.status === "absent" ? "absent" : "live",
+      conversation: historyData,
+    };
+  }
+  if (hasAgent && run && !runHasAgent(run)) {
+    return { phase: "absent" };
+  }
+  return EMPTY_AGENT_SNAPSHOT;
+}
+
+function resolveAgentTraceState({
+  recordId,
+  observing,
+  observed,
+  history,
+  hasAgent,
+  run,
+  lastLive,
+}: {
+  recordId: string;
+  observing: boolean;
+  observed: AgentConversationObservationSnapshot;
+  history: {
+    data: AgentHistory | undefined;
+    error: Error | null;
+    isError: boolean;
+    isLoading: boolean;
+  };
+  hasAgent: boolean;
+  run: RunDetail | undefined;
+  lastLive: LastLive | undefined;
+}) {
+  const live = lastLive?.id === recordId ? lastLive : undefined;
+  const historyPassed = historyIsPassed(history.data, live);
+  const agentSnapshot = resolveAgentSnapshot({
+    observing,
+    observed,
+    historyData: history.data,
+    historyError: history.error,
+    historyPassed,
+    hasAgent,
+    run,
+  });
+  // Separate authoritative live observation (approvals/questions) from the
+  // last-good trace (messages/outcomes that may remain visible on refresh error).
+  const observationFresh =
+    agentSnapshot.phase === "live" && !agentSnapshot.error && !history.isError;
+  const authoritativeConversation = observationFresh
+    ? agentSnapshot.conversation
+    : undefined;
+  const observedAsOf = observing
+    ? (observed.asOf ?? 0)
+    : (history.data?.asOf ?? 0);
+  const retained =
+    !observing &&
+    (history.isLoading || historyPassed) &&
+    !runInputsErased(run?.retirementReason ?? null)
+      ? live?.trace
+      : undefined;
+  const traceConversation = agentSnapshot.conversation;
+  const trace = traceConversation ?? retained;
+  return {
+    agentSnapshot,
+    observationFresh,
+    authoritativeConversation,
+    observedAsOf,
+    historyPassed,
+    traceConversation,
+    trace,
+  };
+}
+
 /**
- * Unified data hook shared by Orchard Console (`?lens=summary`) and Telemetry
- * Deck (`?lens=record`). Only the Deck requests the full AI timeline.
+ * Shared data hook for the Run workflow, evidence, trace and telemetry
+ * sections. React Query and `useAgentObservation` dedupe reads across every
+ * section mounted for the same Run.
  */
 export function useRunConsoleData(
   record: RunOut,
   {
     includeTimeline = false,
     paused = false,
-  }: { includeTimeline?: boolean; paused?: boolean } = {},
+    loadHistory = true,
+  }: {
+    includeTimeline?: boolean;
+    paused?: boolean;
+    loadHistory?: boolean;
+  } = {},
 ) {
   const queryClient = useQueryClient();
   const runQuery = useRun(record.id);
@@ -336,10 +297,13 @@ export function useRunConsoleData(
   const isAgentPurpose = agentImportRunPurpose.safeParse(
     record.purpose,
   ).success;
+  const coordinatorStarted = Boolean(run?.dispatch.coordinatorStartedAt);
   const hasAgent = Boolean(
     run &&
     run.dispatch.state !== "managed_by_parent" &&
-    (runHasAgent(run) || isAgentPurpose),
+    (runHasAgent(run) ||
+      coordinatorStarted ||
+      (isAgentPurpose && record.purpose !== "photo_inventory")),
   );
   const active = Boolean(run && isActiveRunStatus(run.status));
   const observing = Boolean(
@@ -355,10 +319,15 @@ export function useRunConsoleData(
 
   const lastLive = useLastLiveTrace(record.id, observing, observed);
 
+  const historyEnabled = Boolean(
+    !paused && loadHistory && run && hasAgent && !observing && runHasAgent(run),
+  );
   const history = useQuery({
     queryKey: ["agent-history", record.id],
     queryFn: () => fetchAgentHistory(record.id),
-    enabled: Boolean(!paused && run && hasAgent && !observing),
+    // Failures render inline with Retry inside the trace section, not as a toast.
+    meta: { silentErrors: true },
+    enabled: historyEnabled,
     refetchInterval: (query) =>
       paused
         ? false
@@ -370,26 +339,30 @@ export function useRunConsoleData(
           : false,
   });
 
-  const agentSnapshot: AgentConversationObservationSnapshot = observing
-    ? observed
-    : history.data
-      ? {
-          phase: history.data.status === "absent" ? "absent" : "live",
-          conversation: history.data,
-        }
-      : history.error
-        ? { phase: "error", error: history.error }
-        : EMPTY_AGENT_SNAPSHOT;
-
-  const conversation = agentSnapshot.conversation;
-  const retained =
-    !observing &&
-    history.isLoading &&
-    !runInputsErased(run?.retirementReason ?? null) &&
-    lastLive?.id === record.id
-      ? lastLive.trace
-      : undefined;
-  const trace = conversation ?? retained;
+  const {
+    agentSnapshot,
+    observationFresh,
+    authoritativeConversation,
+    observedAsOf,
+    historyPassed,
+    traceConversation,
+    trace,
+  } = resolveAgentTraceState({
+    recordId: record.id,
+    observing,
+    observed,
+    history,
+    hasAgent,
+    run,
+    lastLive,
+  });
+  const refetchHistory = history.refetch;
+  const historyStuck =
+    historyPassed && historyEnabled && !history.isFetching && !history.isError;
+  useEffect(() => {
+    if (historyStuck) void refetchHistory();
+  }, [historyStuck, refetchHistory]);
+  const conversation = authoritativeConversation;
   const messages = useMemo(() => trace?.messages ?? [], [trace?.messages]);
   const settlements = useMemo(
     () => trace?.settlements ?? [],
@@ -405,7 +378,8 @@ export function useRunConsoleData(
       limit: 1,
       includeTimeline,
     }),
-    enabled: Boolean(run),
+    // Only Telemetry draws usage; the other sections must not poll for it.
+    enabled: includeTimeline && Boolean(run),
     refetchInterval: (query) =>
       paused
         ? false
@@ -452,14 +426,6 @@ export function useRunConsoleData(
     else void history.refetch();
   };
 
-  const controlMutation = useMutation(
-    runOperations.control.mutationOptions({
-      onSuccess: ({ successor }) => {
-        if (successor) window.location.assign(runHref(successor.publicId));
-      },
-    }),
-  );
-
   const promptMutation = useMutation({
     mutationFn: async (value: string) => {
       const response = await fetch(agentUrl(record.id), {
@@ -479,21 +445,6 @@ export function useRunConsoleData(
     },
   });
 
-  const abortAgentMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch(`${agentUrl(record.id)}/abort`, {
-        method: "POST",
-        credentials: "same-origin",
-      });
-      if (!response.ok)
-        throw new Error(`Agent abort responded ${response.status}`);
-    },
-    onSuccess: () => {
-      refreshConversation();
-      void invalidateOperationTags(queryClient, ripple.runOnly);
-    },
-  });
-
   const workProgressEnvelope = (detail.data ?? record).fields?.workProgress;
   const workPhase = workProgressEnvelope
     ? (fieldValueOf(workProgressEnvelope)?.current ?? null)
@@ -507,7 +458,11 @@ export function useRunConsoleData(
     hasAgent,
     observing,
     agentSnapshot,
+    observationFresh,
+    observedAsOf,
+    authoritativeConversation,
     conversation,
+    traceConversation,
     messages,
     settlements,
     tracing: trace?.tracing,
@@ -521,8 +476,6 @@ export function useRunConsoleData(
     annunciator,
     waterfallMarkers,
     refreshConversation,
-    controlMutation,
     promptMutation,
-    abortAgentMutation,
   };
 }

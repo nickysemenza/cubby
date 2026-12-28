@@ -215,8 +215,11 @@ export async function loadSearchDomainHooks() {
 }
 
 export async function loadRunDetailHooks() {
-  const { readRunSteps } = await import("~/domains/run/server/repo/run-step");
-  return { readRunSteps };
+  const [{ readRunSteps }, { readRunStepRetryRefusal }] = await Promise.all([
+    import("~/domains/run/server/repo/run-step"),
+    import("~/domains/run/server/repo/run-commands"),
+  ]);
+  return { readRunSteps, readRunStepRetryRefusal };
 }
 
 export async function loadImageExecutionReceiptHooks() {

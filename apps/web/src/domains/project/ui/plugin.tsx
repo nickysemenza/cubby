@@ -1,4 +1,3 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { lazy } from "react";
 
 import { detailSlot, listSlotsFrom, named } from "~/domains/plugin-helpers";
@@ -21,19 +20,20 @@ function useSetProjectStatusAction(): EntityActionHandles {
 }
 
 export const plugin = defineEntityWebPlugin("project")({
-  recordOverview: {
-    applies: (record) => fieldValueOf(record.fields.kind) === "residence",
-    component: lazy(() =>
-      named(import("./project-finance"), "ResidenceFinance"),
-    ),
-  },
   detailSlots: {
+    report: implemented({
+      component: lazy(() =>
+        named(import("./project-summary"), "ProjectReportSlot"),
+      ),
+      untitled: true,
+    }),
     schedule: detailSlot(() => named(import("./slots"), "ProjectSchedule")),
-    budget: detailSlot(() => named(import("./slots"), "ProjectBudget")),
-    contribution: detailSlot(() =>
-      named(import("./slots"), "ProjectContribution"),
-    ),
-    analytics: detailSlot(() => named(import("./slots"), "ProjectAnalytics")),
+    analytics: implemented({
+      component: lazy(() =>
+        named(import("./project-summary"), "ProjectAnalyticsSlot"),
+      ),
+      untitled: true,
+    }),
   },
   listSlots: {
     calendar: projectList("calendar"),
@@ -41,9 +41,6 @@ export const plugin = defineEntityWebPlugin("project")({
     schedule: projectList("schedule"),
     analytics: projectList("analytics"),
   },
-  detailSummary: lazy(() =>
-    named(import("./project-summary"), "ProjectSummary"),
-  ),
   listRenderers: {
     "task-progress": implemented(projectListRenderers["task-progress"]),
   },

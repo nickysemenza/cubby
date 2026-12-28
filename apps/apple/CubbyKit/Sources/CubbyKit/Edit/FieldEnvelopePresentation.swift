@@ -244,6 +244,13 @@ public enum FieldEnvelopePresentation {
         }), let name = allocation["\(stem)Name"]?.stringValue {
             return name
         }
+        // A declared readPath carries its own detailLabelPath for that exact record.
+        if let readPath = field.readPath,
+            raw.pathValue(readPath)?.stringValue == effectiveID,
+            let name = field.detailLabel(in: raw)
+        {
+            return name
+        }
         // A declared label whose record carries its own id names exactly that record.
         if let path = field.labelPath, path.hasSuffix(".name"),
             raw.pathValue(String(path.dropLast(5)) + ".id")?.stringValue == effectiveID,
@@ -320,7 +327,7 @@ extension FieldEnvelopePresentation {
         case "complete": "Done"
         case "complete_with_exceptions": "Done with exceptions"
         case "needs_data": "Needs you"
-        case "defect": "Stuck"
+        case "defect": "Problem"
         case "not_assessed": "Waiting"
         default: "Unsupported quality: \(status)"
         }

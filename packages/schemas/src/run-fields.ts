@@ -101,6 +101,28 @@ export const runDisplayStatus = z.enum([
   "retried",
   "waiting_for_funding",
 ]);
+type RunDisplayStatus = z.infer<typeof runDisplayStatus>;
+const RUN_STATUS_LABEL = {
+  running: "Running",
+  paused: "Paused",
+  paused_auth: "Agent authorization needed",
+  paused_offline: "Paused offline (historical)",
+  needs_review: "Needs review",
+  completed: "Completed",
+  cancelled: "Cancelled",
+  failed: "Failed",
+  dispatch_failed: "Dispatch failed",
+  retried: "Retried",
+  waiting_for_funding: "Waiting for funding",
+} as const satisfies Record<RunDisplayStatus, string>;
+export function runStatusLabel(status: string): string {
+  const parsed = runDisplayStatus.safeParse(status);
+  return parsed.success
+    ? RUN_STATUS_LABEL[parsed.data]
+    : status
+        .replaceAll("_", " ")
+        .replace(/^./u, (letter) => letter.toUpperCase());
+}
 export const runTargetEntityKind = z.enum([
   "purchase",
   "product",

@@ -6,9 +6,11 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  allotCatalogRows,
   type CatalogFilterState,
   countActiveFilters,
   filterAndSortCatalogTable,
+  firstCatalogRows,
   shouldHideCatalogTableHeading,
   specSortKey,
   toggleCatalogFilter,
@@ -292,5 +294,36 @@ describe("catalog-table-model", () => {
       testShortcode("product", "screw-2"),
       testShortcode("product", "screw-3"),
     ]);
+  });
+});
+
+describe("catalog preview", () => {
+  const table = (id: string, count: number): CatalogTableSectionOut => ({
+    ...sampleTable,
+    id,
+    rows: Array.from({ length: count }, (_, index) =>
+      makeRow(`${id}-${index}`, { name: `${id} ${index}` }),
+    ),
+  });
+
+  it("starts the first table and shows later ones whole or folded", () => {
+    const allot = (...counts: number[]) =>
+      allotCatalogRows(
+        counts.map((count, index) => table(`t${index}`, count)),
+        12,
+      );
+    expect(allot(20, 2)).toEqual([12, 0]);
+    expect(allot(8, 3, 3)).toEqual([8, 3, 0]);
+    // Once one folds, the rest do too, so the page keeps table order.
+    expect(allot(8, 9, 2)).toEqual([8, 0, 0]);
+  });
+
+  it("never ends a preview on an empty group heading", () => {
+    const { entries } = filterAndSortCatalogTable(table("t", 5), {}, null);
+    expect(firstCatalogRows(entries, 3)).toHaveLength(3);
+    expect(firstCatalogRows(entries, 9)).toEqual(entries);
+    const heading = { kind: "group" } as (typeof entries)[number];
+    const grouped = [...entries.slice(0, 2), heading, ...entries.slice(2)];
+    expect(firstCatalogRows(grouped, 2)).toEqual(entries.slice(0, 2));
   });
 });

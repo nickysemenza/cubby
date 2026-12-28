@@ -3,84 +3,41 @@ import type { CookbookShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 
-import { IngredientUsagePanel } from "~/domains/ingredient/ui/ingredient-usage-panel";
+import { IngredientUsageList } from "~/domains/ingredient/ui/ingredient-usage-panel";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type {
+  DetailHeaderAction,
+  DetailSlotComponent,
+} from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { useBulkStream } from "~/entity/hooks/use-bulk-stream";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { formatCount } from "~/lib/number-format";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Disclosure } from "~/ui/surfaces/disclosure";
-import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-/**
- * A book stored in the retired extraction format. Nothing reads it any
- * more: re-importing from source, the run report and sub-recipe links all
- * refuse it. The recipes already imported still work — only the source
- * behind them is unreadable — so this is a notice pointing at the one action
- * that fixes it, not an error.
- */
-function ReextractNotice() {
-  return (
-    <Panel tone="warning" render={<Row align="center" gap="sm" />}>
-      <WarningIcon className="size-4 shrink-0 text-warning" />
-      <Description as="span" size="xs" className="text-warning-ink">
-        Extracted with a retired format — re-extract from the EPUB to restore
-        the source, its run report, and sub-recipe links.
-      </Description>
-      <Link
-        to="/recipes/import"
-        className="text-xs font-medium text-primary hover:underline"
-      >
-        Go to import
-      </Link>
-    </Panel>
-  );
-}
-
-/**
- * What the book contains: its ingredient usage, and the stored extraction
- * tree behind a disclosure (mounted only when opened — the run report ships
- * the whole book tree with it). A retired-format book has no readable tree.
- */
+/** The ingredients the book's recipes use, most used first. */
 export const CookbookContents: DetailSlotComponent<"cookbook"> = ({
   record: cookbook,
-}) => {
-  const effectiveCookbookNeedsReextract = fieldValueOf(
-    cookbook.fields.needsReextract,
-  );
-
-  return (
-    <Stack gap="md">
-      <IngredientUsagePanel cookbookId={cookbook.id} />
-      {!effectiveCookbookNeedsReextract && (
-        <Disclosure summary="Extraction report">
-          <EntityReportSlot
-            slot="cookbook.extraction-report"
-            id={cookbook.id}
-          />
-        </Disclosure>
-      )}
-    </Stack>
-  );
-};
+  place,
+}) => <IngredientUsageList cookbookId={cookbook.id} place={place} />;
 
 /**
  * Re-derive recipes from the stored extraction (no AI) and selectively
  * import the ones the source holds that the book does not yet.
  */
-export const CookbookActions: DetailSlotComponent<"cookbook"> = ({
+export const CookbookActions: DetailHeaderAction<"cookbook"> = ({
   record: cookbook,
 }) => {
   const effectiveCookbookSourceRecipeCount = fieldValueOf(
@@ -168,28 +125,56 @@ export const CookbookActions: DetailSlotComponent<"cookbook"> = ({
   );
 };
 
+/**
+ * How much of the book's source became recipes. The recipes still missing are
+ * listed on request, because that read opens the whole stored book. A book in
+ * the retired extraction format has no readable source: its recipes still
+ * work, and re-extracting it is the one way to get the rest.
+ */
 export const CookbookImportProgress: DetailSlotComponent<"cookbook"> = ({
   record: cookbook,
 }) => {
-  const effectiveCookbookNeedsReextract = fieldValueOf(
-    cookbook.fields.needsReextract,
-  );
-  const effectiveCookbookRecipeCount = fieldValueOf(
-    cookbook.fields.recipeCount,
-  );
-  const effectiveCookbookSourceRecipeCount = fieldValueOf(
-    cookbook.fields.sourceRecipeCount,
-  );
+  const [listing, setListing] = useState(false);
+  if (fieldValueOf(cookbook.fields.needsReextract))
+    return (
+      <Alert variant="warning">
+        <WarningIcon aria-hidden />
+        <AlertTitle>Source can’t be read</AlertTitle>
+        <AlertDescription>
+          This book was extracted in a retired format. Extract the EPUB again to
+          restore its source, its report and its sub-recipe links.{" "}
+          <Link to="/recipes/import" className="text-link hover:underline">
+            Go to import
+          </Link>
+        </AlertDescription>
+      </Alert>
+    );
+  if (listing)
+    return (
+      <EntityReportSlot
+        slot="cookbook.import-progress"
+        id={cookbook.id}
+        nested
+      />
+    );
+  const imported = fieldValueOf(cookbook.fields.recipeCount) ?? 0;
+  const source = fieldValueOf(cookbook.fields.sourceRecipeCount) ?? 0;
   return (
-    <Stack gap="sm">
-      {effectiveCookbookNeedsReextract && <ReextractNotice />}
-      <DetailAction>
-        <CookbookActions record={cookbook} />
-      </DetailAction>
-      <Description size="xs">
-        {effectiveCookbookRecipeCount} of {effectiveCookbookSourceRecipeCount}{" "}
-        source recipes imported.
-      </Description>
+    <Stack gap="xs" className="items-start">
+      <span className="text-sm">
+        {formatCount(imported)} of {countLabel(source, "source recipe")}{" "}
+        imported
+      </span>
+      {imported < source ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="-ml-2 text-xs text-link"
+          onClick={() => setListing(true)}
+        >
+          Show what’s missing
+        </Button>
+      ) : null}
     </Stack>
   );
 };

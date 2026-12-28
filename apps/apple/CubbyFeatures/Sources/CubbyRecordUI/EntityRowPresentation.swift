@@ -467,8 +467,8 @@ package struct EntityRowPresentation: Sendable, Hashable {
 
     package static func listContextKeys(descriptor: EntityDescriptor) -> Set<String> {
         Set(
-            descriptor.presentation.detailSections.flatMap { section -> [String] in
-                if case .relation(let spec) = section.kind { return spec.contextFields }
+            descriptor.presentation.page.sections.flatMap { section -> [String] in
+                if case .relation(let spec) = section.body { return spec.contextFields }
                 return []
             })
     }

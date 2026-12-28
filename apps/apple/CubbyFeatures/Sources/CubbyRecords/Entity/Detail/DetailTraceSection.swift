@@ -172,7 +172,7 @@ private struct TraceStepRow: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .help(dateDisplay.exact)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(step.label)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(CubbyTokens.foreground)

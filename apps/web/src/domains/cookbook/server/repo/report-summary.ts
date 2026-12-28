@@ -1,8 +1,10 @@
 import type { ReportBlock, ReportTime } from "@cubby/schemas/entity-report";
+import { mealKindSchema } from "@cubby/schemas/meal-classification";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -14,6 +16,8 @@ const rankedRow = z.object({
   total: z.coerce.number().int().nonnegative(),
   latest: z.string().nullable(),
 });
+
+/** The book's recipes last cooked, by cooked meals dated today or earlier: a planned meal is not cooked. */
 export async function cookbookRecentRecipesSummary(
   db: Database,
   code: string,
@@ -26,6 +30,7 @@ export async function cookbookRecentRecipesSummary(
     FROM "Recipe" r
     JOIN "MealRecipe" mr ON mr."recipeId" = r.id AND ${notDeleted("mr")}
     JOIN "Meal" m ON m.id = mr."mealId" AND ${notDeleted("m")}
+      AND m."mealKind" = ${mealKindSchema.enum.cooked} AND m.date <= ${householdLocalDate()}
     WHERE r."cookbookId" = ${id} AND ${notDeleted("r")}
     GROUP BY r.id, r."shortcode", r.name
     ORDER BY max(m.date) DESC NULLS LAST, r."shortcode"
@@ -37,31 +42,17 @@ export async function cookbookRecentRecipesSummary(
   return [
     {
       kind: "records",
-      title: "Recipes cooked recently",
-      rows: [
-        ...rows.map((row) => ({
-          entity: "recipe",
-          id: row.id,
-          title: row.name,
-          trailing: countLabel(row.count, "meal"),
-          time: row.latest
-            ? ({ kind: "date", value: row.latest } satisfies ReportTime)
-            : undefined,
-        })),
-        ...(rows.length
-          ? [
-              {
-                entity: null,
-                id: null,
-                title: "All Recipes in this Cookbook",
-                trailing: null,
-                listLink: { entity: "recipe", filters: { cookbookId: code } },
-              },
-            ]
-          : []),
-      ],
+      rows: rows.map((row) => ({
+        entity: "recipe",
+        id: row.id,
+        title: row.name,
+        trailing: countLabel(row.count, "meal"),
+        time: row.latest
+          ? ({ kind: "date", value: row.latest } satisfies ReportTime)
+          : undefined,
+      })),
       totalCount: rows[0]?.total ?? 0,
-      empty: "No Meals recorded for this Cookbook's Recipes.",
+      empty: "None of this cookbook’s recipes has been cooked yet.",
     },
   ];
 }

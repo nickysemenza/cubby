@@ -342,7 +342,7 @@ export function NestedSheet({
         {onOpenFull ? (
           <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-well px-4 py-2">
             <Button size="sm" onClick={onOpenFull}>
-              Open dossier{" "}
+              Open record{" "}
               <Kbd className="bg-primary-foreground/20 text-primary-foreground">
                 ⌘↵
               </Kbd>

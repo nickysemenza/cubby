@@ -43,6 +43,7 @@ import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -126,7 +127,7 @@ export const ReceiveExpenseDialog: FC<ReceiveExpenseDialogProps> = ({
           onDone={() => onOpenChange(false)}
         />
       ) : !error ? (
-        <Description>Loading product…</Description>
+        <LoadingLine label="Loading product…" />
       ) : null}
     </Overlay>
   );

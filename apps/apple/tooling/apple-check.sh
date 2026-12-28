@@ -115,6 +115,42 @@ if grep -rnE --include='*.swift' '\b(SharedSchema[0-9]+|Schema[0-9a-fA-F]{6,})\b
   exit 1
 fi
 
+# Design-token and SwiftUI view-hygiene lint rules (PROPOSAL.md §5 item 7).
+# Checks App/ and CubbyFeatures/Sources/ outside Tokens, KitchenSink, LiveActivity, and Tests.
+# A deliberate one-off states why in `// token-ok: <reason>` on its line or the line above.
+ui_token_check() {
+  local hits pattern="$1" message="$2"
+  hits="$(grep -rnE --include='*.swift' "$pattern" apps/apple/App apps/apple/CubbyFeatures/Sources \
+    | grep -vE '/(Tests|Generated|CubbyDesignSystemKitchenSink)/|/CubbyDesignSystem/Tokens/|/App/LiveActivity/|^[^:]+:[0-9]+:[[:space:]]*//|token-ok: ' \
+    | while IFS=: read -r file line text; do
+      sed -n "$((line - 1))p" "$file" | grep -q '^[[:space:]]*// token-ok: ' || echo "$file:$line:$text"
+    done || true)"
+  [ -z "$hits" ] && return
+  printf '%s\n%s\n' "$hits" "$message" >&2
+  exit 1
+}
+
+ui_token_check 'spacing:[[:space:]]*([1-9][0-9]*|0\.[0-9]+)\b' \
+  "Use CubbyTokens.Space.* instead of numeric spacing literals (or explain a one-off with // token-ok: <reason>)."
+ui_token_check '\.padding\([[:space:]]*(([1-9][0-9]*|0\.[0-9]+)|\.[a-z]+,[[:space:]]*([1-9][0-9]*|0\.[0-9]+)|\))' \
+  "Use CubbyTokens.Space.* instead of numeric or bare .padding() (or explain a one-off with // token-ok: <reason>)."
+ui_token_check 'cornerRadius:[[:space:]]*([1-9][0-9]*|0\.[0-9]+)\b' \
+  "Use CubbyTokens.Radius.* instead of numeric cornerRadius literals (or explain a one-off with // token-ok: <reason>)."
+ui_token_check 'Color\((hex|red|white|hue):|Color\.(red|orange|green|blue|yellow|purple|pink|teal|indigo|mint|cyan|brown|gray)\b|(foregroundStyle|tint|fill|background)\(\.(red|orange|green|blue|yellow|purple|pink|teal|indigo|mint|cyan|brown|gray)\b' \
+  "Use CubbyTokens semantic colours instead of raw SwiftUI colours (or explain a one-off with // token-ok: <reason>)."
+
+if grep -rnE --include='*.swift' '\bProgressView\(\)' apps/apple/App apps/apple/CubbyFeatures/Sources \
+  | grep -vE '/(Tests|Generated)/|ScreenStyle\.swift:|^[^:]+:[0-9]+:[[:space:]]*//'; then
+  echo "Use LoadingIndicator (or ProgressView(\"...\") in LiveActivity) instead of an unlabelled ProgressView()." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' 'id:[[:space:]]*\\\.offset\b' apps/apple/App apps/apple/CubbyFeatures/Sources \
+  | grep -vE '/(Tests|Generated)/|^[^:]+:[0-9]+:[[:space:]]*//'; then
+  echo "Use stable list identity (StableItem / stableKeyed(by:)) instead of id: \\.offset." >&2
+  exit 1
+fi
+
 exit 0
 fi
 

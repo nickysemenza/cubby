@@ -374,31 +374,6 @@ export const validateDataQualityDeclarations = (
   const owners = new Map<string, string>();
   for (const entity of entities) {
     for (const check of entity.dataQuality?.checks ?? []) {
-      const placement = check.placement;
-      if (
-        placement &&
-        "field" in placement &&
-        !entity.inspector.detail.sections.some(
-          (section) =>
-            section.kind === "fields" &&
-            section.fields.includes(placement.field),
-        )
-      )
-        throw new EntityDeclarationError(
-          `${entity.key}.dataQuality.${check.id} places a check on a field absent from detail: ${placement.field}`,
-        );
-      if (
-        placement &&
-        "section" in placement &&
-        !["images", "documents", "sources"].includes(placement.section) &&
-        !entity.inspector.detail.sections.some(
-          (section) => section.id === placement.section,
-        )
-      )
-        throw new EntityDeclarationError(
-          `${entity.key}.dataQuality.${check.id} places a check on an unknown section: ${placement.section}`,
-        );
-
       const owner = owners.get(check.id);
       if (owner !== undefined)
         throw new EntityDeclarationError(

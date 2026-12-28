@@ -40,6 +40,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -341,6 +342,17 @@ function ClassificationReview({
   const inverse = useReviewReceipt(initial);
   const busy = preview.isPending || apply.isPending || undo.isPending;
   const pendingReview = !apply.isSuccess && (dirty || review !== null);
+  // Once nothing is unsaved the form shows what the record says is saved.
+  // After Undo it would otherwise still hold the change that was undone.
+  const saved = JSON.stringify([initial, initialParent?.id]);
+  const [shownSaved, setShownSaved] = useState(saved);
+  if (saved !== shownSaved && !busy && !pendingReview) {
+    setShownSaved(saved);
+    setRequest(initial);
+    setCategory(startingCategory());
+    setParent(initialParent ?? null);
+    setDirty(false);
+  }
   useInspectorDraft(busy || pendingReview);
   const setDraft = (next: ReviewDraft) => {
     setDirty(true);
@@ -651,10 +663,10 @@ export function PurchaseDefaultReview({
   if (query.isError) return <ErrorDisplay error={query.error} />;
   const record = query.data;
   if (!record)
-    return (
-      <Description>
-        {query.isPending ? "Loading purchase…" : "Purchase unavailable"}
-      </Description>
+    return query.isPending ? (
+      <LoadingLine label="Loading purchase…" />
+    ) : (
+      <Description>Purchase unavailable</Description>
     );
   const field = record.fields.spendingCategoryId;
   const controls = field.current.controls;

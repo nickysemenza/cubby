@@ -31,7 +31,7 @@ package struct InspectorFact: Identifiable, Hashable {
 /// The validation and action rail beside a selected record: the score with one segment per counted
 /// check, the `Gaps` cards, and a provenance summary. Picking a segment marks its gap and the
 /// other way round. It is presentation only: the caller loads the record and supplies every value, so the
-/// same rail fills the Mac `.inspector` and a Dossier column.
+/// same rail fills the Mac `.inspector` and a record column.
 package struct DataQualityInspectorRail<Header: View>: View {
     package typealias Gap = InspectorGap
     package typealias Fact = InspectorFact
@@ -81,7 +81,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
                 if !provenance.isEmpty { provenanceTray }
                 if let onOpenDossier {
                     CubbyButton(
-                        "Open Dossier", icon: .externalLink, role: .primary,
+                        "Open Record", icon: .externalLink, role: .primary,
                         fullWidth: true
                     ) {
                         onOpenDossier()
@@ -101,7 +101,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Data quality").cubbyEyebrow()
                 Spacer()
-                if isLoading { ProgressView().controlSize(.small) }
+                if isLoading { LoadingIndicator.spinner(label: "Loading data quality") }
             }
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(score.map { "\(Int($0.rounded()))" } ?? "—")
@@ -151,7 +151,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
                     Button {
                         selection.toggle(gap.id)
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(gap.label).font(.subheadline.weight(.medium))
                             if let detail = gap.detail, !detail.isEmpty {
                                 Text(detail).font(.caption).foregroundStyle(.secondary)

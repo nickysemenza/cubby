@@ -11,13 +11,18 @@ import Foundation
 /// every `OpenOnWebButton` share it.
 package struct WebHandoff {
     package enum Target: Equatable {
-        /// A record's detail page, optionally at a declared detail section (the web hash).
-        case record(key: EntityKey, id: String, section: String? = nil)
+        /// A record's detail page, optionally at a generated web section key (the web hash).
+        case record(key: EntityKey, id: String, section: RecordSectionKey? = nil)
         /// A web route (`/work/handled`), optionally with search parameters and a fragment.
         case route(path: String, query: [String: String] = [:], fragment: String? = nil)
         /// A live hosted-workspace URL stripped of `nativeWorkspace`, preserving its edited query
         /// parameters (including percent-encoding and repeated keys) and fragment on `baseURL`.
         case workspacePage(URL)
+
+        /// A record's detail page at a generated section key; the section key carries its entity.
+        package static func record(id: String, section: RecordSectionKey) -> Target {
+            .record(key: section.entity, id: id, section: section)
+        }
     }
 
     package let baseURL: URL
@@ -29,6 +34,9 @@ package struct WebHandoff {
     package func url(_ target: Target) -> URL {
         switch target {
         case .record(let key, let id, let section):
+            precondition(
+                section == nil || section?.entity == key,
+                "RecordSectionKey \(section?.rawValue ?? "") does not belong to \(key.rawValue).")
             // The web's `/$shortcode` route redirects to the record's detail page, so no
             // per-entity path is built. USDA foods have numeric FDC ids, not shortcodes, so their
             // canonical route names the entity.
@@ -37,7 +45,7 @@ package struct WebHandoff {
                 ? baseURL.appending(path: "usda").appending(path: id) : baseURL.appending(path: id)
             guard let section else { return page }
             var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
-            components?.fragment = section
+            components?.fragment = section.rawValue
             return components?.url ?? page
         case .route(let path, let query, let fragment):
             let page = URL(string: path, relativeTo: baseURL)?.absoluteURL ?? baseURL
@@ -68,9 +76,10 @@ package struct WebHandoff {
 }
 
 package extension NativeWebHandoff {
-    /// Where this handoff opens for one record: its declared section, or the record's page.
+    /// Where this handoff opens for one record: its generated section key, or the record's page.
     func target(key: EntityKey, id: String) -> WebHandoff.Target {
-        .record(key: key, id: id, section: section)
+        let sectionKey = section.flatMap { RecordSectionKey(entity: key, rawValue: $0) }
+        return .record(key: key, id: id, section: sectionKey)
     }
 }
 

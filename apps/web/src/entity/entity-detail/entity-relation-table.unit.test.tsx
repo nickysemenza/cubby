@@ -11,6 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -26,28 +27,32 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import { mock } from "~/lib/test/mock-schema";
-import { SectionIndexRegistryContext } from "~/ui/data-ink/table/detail-section-state";
-import { SectionBands } from "~/ui/data-ink/table/indexed-sections";
 const productListItem = getEntityListItemSchema("product");
 const purchaseListItem = getEntityListItemSchema("purchase");
 const taskListItem = getEntityListItemSchema("task");
 
+import type { SectionLoadReport } from "./detail-slots";
 import {
   EntityRelationTable,
   planRelationSection,
 } from "./entity-relation-table";
+import { PageSectionReporterProvider } from "./page/page-loads-context";
 
 installFeatures();
 await ensureAllEntityWebPlugins();
 const queryClient = createEditorTestQueryClient();
 
 const relationSection = (entity: keyof typeof entitySummary, id: string) => {
-  const section = entitySummary[entity].detail.sections.find(
+  const section = entitySummary[entity].page.sections.find(
     (candidate) => candidate.id === id,
   );
-  if (section === undefined || section.kind !== "relation")
+  if (section === undefined || section.body.kind !== "relation")
     throw new Error(`${entity} declares no relation section ${id}`);
-  return section;
+  return {
+    id: section.id,
+    relation: section.body.relation,
+    plan: section.body.plan,
+  };
 };
 
 const planFor = (entity: keyof typeof entitySummary, id: string) =>
@@ -378,16 +383,15 @@ describe("EntityRelationTable", () => {
     expect(input).toMatchObject({ groupBy: [{ key: "status" }] });
   });
 
-  it("expands a solo location relation without changing its direct count or anchor", async () => {
+  it("expands a location relation on its own tab without changing its direct count", async () => {
     harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
     const plan = planFor("location", "inventory");
     const inputs: EntityListInputByEntity["inventory"][] = [];
-    const counts: (number | undefined)[] = [];
-    const reportCount = (
-      _id: string,
-      state: { count: number | undefined } | undefined,
-    ) => {
-      counts.push(state?.count);
+    const loads: SectionLoadReport[] = [];
+    const reporter = {
+      sectionId: "inventory",
+      reportLoad: (load: SectionLoadReport) => void loads.push(load),
+      handledFailure: false,
     };
     const list = entityList.list.withTransport(async ({ input }) => {
       const request = input as EntityListInputByEntity["inventory"];
@@ -404,30 +408,25 @@ describe("EntityRelationTable", () => {
         },
       };
     });
-    const relation = (id: string) => (
-      <SectionIndexRegistryContext value={reportCount}>
-        <SectionBands
-          states={new Map()}
-          soloId="inventory"
-          sections={[
-            {
-              id: "inventory",
-              title: "Inventory",
-              knownCount: 0,
-              workbench: true,
-              headerAction: <button type="button">Add item</button>,
-              content: (
-                <EntityRelationTable
-                  plan={plan}
-                  recordId={id}
-                  title="Inventory"
-                  operations={{ list }}
-                />
-              ),
-            },
-          ]}
-        />
-      </SectionIndexRegistryContext>
+    // The page owns the switch, once per record.
+    function Section({ id, limit }: { id: string; limit: number | null }) {
+      const [included, setIncluded] = useState(false);
+      return (
+        <PageSectionReporterProvider value={reporter}>
+          <EntityRelationTable
+            plan={plan}
+            recordId={id}
+            title="Inventory"
+            fillViewport={limit === null}
+            overviewLimit={limit}
+            descendants={{ included, setIncluded }}
+            operations={{ list }}
+          />
+        </PageSectionReporterProvider>
+      );
+    }
+    const relation = (id: string, limit: number | null = null) => (
+      <Section key={id} id={id} limit={limit} />
     );
     const root = testShortcode("location", "LOC-ROOT");
     const child = testShortcode("location", "LOC-CHLD");
@@ -443,11 +442,6 @@ describe("EntityRelationTable", () => {
       includeSubLocations: false,
     });
     const tools = within(screen.getByRole("toolbar", { name: "Table tools" }));
-    expect(toggle.closest("[data-detail-section]")).toHaveAttribute(
-      "data-span",
-      "full",
-    );
-    expect(tools.getByRole("button", { name: "Add item" })).toBeVisible();
     expect(tools.getByRole("button", { name: "Filters" })).toBeVisible();
     fireEvent.click(tools.getByRole("button", { name: "Display" }));
     expect(
@@ -455,7 +449,6 @@ describe("EntityRelationTable", () => {
     ).toBeVisible();
     expect(screen.getByRole("button", { name: /^Columns/ })).toBeVisible();
     fireEvent.click(tools.getByRole("button", { name: "Display" }));
-    const breakdown = tools.getByRole("button", { name: "Breakdown: None" });
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(inputs.at(-1)?.filters).toMatchObject({
@@ -464,9 +457,17 @@ describe("EntityRelationTable", () => {
       }),
     );
     await waitFor(() => expect(toggle).toBeEnabled());
-    expect(counts.at(-1)).toBe(0);
+    expect(loads.at(-1)).toMatchObject({ count: 0, hasMore: false });
+    // On the overview the same rows no longer fit, so the page can offer the rest.
+    rerender(relation(root, 2));
+    await waitFor(() =>
+      expect(loads.at(-1)).toMatchObject({ count: 0, hasMore: true }),
+    );
+    rerender(relation(root));
 
-    fireEvent.click(breakdown);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Breakdown: None" }),
+    );
     const groupMenu = within(await screen.findByRole("menu"));
     fireEvent.click(groupMenu.getByRole("menuitem", { name: /category/i }));
     await waitFor(() =>

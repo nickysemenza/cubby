@@ -3,6 +3,7 @@ import type {
   EntityReportOut,
   ReportBlock,
   EntityReportInput,
+  ReportSetting,
 } from "@cubby/schemas/entity-report";
 
 import type { Database } from "~/server/db";
@@ -24,6 +25,7 @@ export interface ReportRequest {
   id: string;
   slots: readonly EntityReportInput["slot"][];
   cursor?: string;
+  setting?: ReportSetting;
   viewer: ReportViewer;
   actor: ActorContext;
   services?: ReportServices;

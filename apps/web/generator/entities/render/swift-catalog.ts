@@ -14,7 +14,10 @@ import {
   type ManifestWireName,
   wireDefault,
 } from "@cubby/schemas/compiler/manifest-wire";
-import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
+import {
+  isAdditiveForRecord,
+  type RecordStage as KernelStage,
+} from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import {
   excludedFilterValue,
@@ -51,14 +54,18 @@ import {
   NATIVE_FLOWS,
 } from "@cubby/schemas/compiler/native-coverage";
 import {
-  DETAIL_BAND_ANCHORS,
-  onDetailSurface,
-} from "@cubby/schemas/entity-detail-summary";
+  sectionsOn,
+  type OutputKey,
+  type ResolvedRecordPage,
+  type ResolvedRelation,
+  type ResolvedSection,
+} from "@cubby/schemas/record-page";
 import { SECTION_ACTION_IDS } from "@cubby/schemas/entity-section-actions";
 import { presenceFilter } from "@cubby/schemas/pagination";
 import { generatedHeader } from "../../artifacts.ts";
 import { recordFact } from "./metadata.ts";
 import { parseRangeBounds } from "@cubby/schemas/values/filter";
+import { recordPageOf } from "../declaration-types.ts";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -499,66 +506,143 @@ const fieldJSON = (
       !field.validation.create.safeParse(undefined).success,
     inUpdate: fieldModel.update.includes(field.key),
     ...fieldDisplayJSON(field.display),
+    additiveForRecord: isAdditiveForRecord(field.provenance),
   };
 };
 
-type DetailSection = CompiledEntity["inspector"]["detail"]["sections"][number];
+const relationSpecJSON = (section: ResolvedRelation) => ({
+  relation: section.relation,
+  plan: section.plan,
+  contextFields: [...section.contextFields],
+  filterDescriptor: section.filter.descriptor,
+  prefill: section.prefill === null ? null : { field: section.prefill.field },
+  columns: section.columns === null ? null : [...section.columns],
+  sort:
+    section.sort === null
+      ? null
+      : { field: section.sort.field, direction: section.sort.direction },
+  groupBy: section.groupBy,
+  limit: section.limit,
+  empty: section.empty,
+});
 
-const detailSectionJSON = (entity: string, section: DetailSection) => {
-  const kind = () => {
-    switch (section.kind) {
-      case "fields":
-        return { fields: { _0: [...section.fields] } };
+type EntityChecks = NonNullable<CompiledEntity["dataQuality"]>["checks"];
+
+/** The field a quality check asks about, so its own row can say it is missing. */
+const checkedField = (checks: EntityChecks, id: string) => {
+  const placement = checks.find((check) => check.id === id)?.placement;
+  return placement && "field" in placement ? placement.field : null;
+};
+
+const figureKind = (
+  output: OutputKey,
+): ManifestWire<"RecordPageFigure.Kind"> => {
+  const colon = output.indexOf(":");
+  const kind = output.slice(0, colon);
+  const key = output.slice(colon + 1);
+  switch (kind) {
+    case "field":
+      return { fields: { fields: [key] } };
+    case "relation":
+      return { records: { viewKey: output } };
+    case "records":
+      return { records: { viewKey: key } };
+    case "chart":
+      return { chart: { viewKey: key } };
+    case "report":
+      return { report: { slot: key } };
+    default:
+      throw new Error(`A figure cannot show ${output}.`);
+  }
+};
+
+/** The native projection of the resolved page: native sections, their remainder filled in. */
+const recordPageJSON = (
+  entity: string,
+  page: ResolvedRecordPage,
+  checks: EntityChecks,
+): ManifestWire<"RecordPageSpec"> => {
+  const bodyJSON = (
+    section: ResolvedSection,
+  ): ManifestWire<"RecordPageSection.Body"> => {
+    const { body } = section;
+    switch (body.kind) {
+      case "figures":
+        return {
+          figures: {
+            _0: body.figures.map((figure) => ({
+              title: figure.title,
+              qualifier: figure.qualifier,
+              jump: figure.jump,
+              kind: figureKind(figure.output),
+            })),
+          },
+        };
+      case "facts":
+        return { facts: { fields: [...body.fields] } };
       case "relation":
-        return {
-          relation: {
-            _0: {
-              relation: section.relation,
-              plan:
-                section.plan ??
-                (() => {
-                  throw new Error(
-                    `${entity}.${section.id} has no compiled relation plan`,
-                  );
-                })(),
-              contextFields: [...section.contextFields],
-              filterDescriptor: section.filter.descriptor,
-              prefill:
-                section.prefill === null
-                  ? null
-                  : { field: section.prefill.field },
-              columns: section.columns === null ? null : [...section.columns],
-              sort:
-                section.sort === null
-                  ? null
-                  : {
-                      field: section.sort.field,
-                      direction: section.sort.direction,
-                    },
-              groupBy: section.groupBy ?? null,
-              limit: section.limit ?? null,
-              empty: section.empty ?? null,
-            },
-          },
-        };
+        return { relation: { _0: relationSpecJSON(body) } };
+      case "report":
+        return { report: { slot: body.report, explains: body.explains } };
+      case "chart":
+        return { chart: { viewKey: body.view } };
       case "timeline":
+        return { timeline: { mode: body.mode } };
+      case "custom":
         return {
-          timeline: {
-            mode: section.mode,
+          custom: {
+            id: `${entity}.${section.id}`,
+            workflow: body.workflow,
+            explains: body.explains,
           },
         };
-      case "slot":
-        return { slot: {} };
+      case "details":
+        return { details: { fields: [...page.remainder.native.fields] } };
+      case "connected":
+        return {
+          connected: { relations: [...page.remainder.native.relations] },
+        };
+      case "photos":
+        return { photos: {} };
+      case "documents":
+        return { documents: {} };
+      case "activity":
+        return { activity: {} };
     }
   };
   return {
-    id: section.kind === "slot" ? `${entity}.${section.id}` : section.id,
-    title: section.title ?? null,
-    group: section.group,
-    explanationField:
-      section.kind === "slot" ? (section.explanationField ?? null) : null,
-    leadsRunConsole: section.kind === "slot" && section.leadsRunConsole,
-    kind: kind(),
+    headerDraws: [...page.header.draws],
+    sections: sectionsOn(page, "native").map((section) => ({
+      id: section.id,
+      title: section.title,
+      weight: section.weight,
+      folded: section.folded,
+      tab: section.tab,
+      limit: section.limit,
+      draws:
+        section.body.kind === "connected"
+          ? [...(page.remainder.native.indirect ?? section.draws)]
+          : [...section.draws],
+      reads: [...section.reads],
+      emptyKeep: section.empty.keep,
+      emptyOffer: [...section.empty.offer],
+      loadOnOpen: section.loadOnOpen
+        ? { summary: [...section.loadOnOpen.summary] }
+        : null,
+      body: bodyJSON(section),
+    })),
+    quality: Object.fromEntries(
+      Object.entries(page.quality).flatMap(([check, place]) =>
+        place.native === null
+          ? []
+          : [
+              [
+                check,
+                { section: place.native, field: checkedField(checks, check) },
+              ],
+            ],
+      ),
+    ),
   };
 };
 
@@ -691,46 +775,13 @@ const presentationJSON = (
   filterDescriptors: CompiledEntity["filterDescriptors"],
   connections: ConnectionCatalog,
   mergeFlow: CompiledEntity["mergeFlow"],
+  checks: EntityChecks,
 ) => {
-  const { detail, list, edit } = presentation;
+  const { detail, list, edit, page } = presentation;
+  if (page === null) throw new Error(`${entity} has no resolved page.`);
   const entityConnectedViews = connections.views(entity);
   return {
-    detailVariant: detail.variant,
-    detailDefaultLens: detail.defaultLens,
-    detailSummaryLayout: detail.summaryLayout,
     heroChip: detail.hero.chip ?? null,
-    // Web-only slots and sections never reach the native manifest.
-    summarySlots: detail.summary.flatMap((slot) => {
-      if (!onDetailSurface(slot, "native")) return [];
-      switch (slot.kind) {
-        case "fields":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { fields: { fields: [...slot.fields] } },
-          };
-        case "records":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { records: { viewKey: slot.viewKey } },
-          };
-        case "report":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { report: { slot: slot.slot } },
-          };
-        case "chart":
-          return {
-            id: slot.id,
-            title: slot.title,
-            kind: { chart: { viewKey: slot.viewKey } },
-          };
-        default:
-          return [];
-      }
-    }),
     heroBreadcrumb: detail.hero.breadcrumb ?? null,
     heroWhen: detail.hero.when
       ? {
@@ -761,14 +812,11 @@ const presentationJSON = (
     recordKind: presentation.kind?.field ?? null,
     detailLines: detail.lines.map(({ label, field }) => ({ label, field })),
     detailAISummary: detail.aiSummary,
-    detailNeeds: detail.side?.needs ?? null,
     activityRelations: detail.activityRelations.map((entry) => ({
       relation: entry.relation,
       dateField: entry.dateField,
     })),
-    detailSections: detail.sections
-      .filter((section) => onDetailSurface(section, "native"))
-      .map((section) => detailSectionJSON(entity, section)),
+    page: recordPageJSON(entity, page, checks),
     connectedViews: entityConnectedViews.map((view) => ({
       key: view.key,
       title: view.title,
@@ -1026,6 +1074,7 @@ const entityJSON = (
       entity.filterDescriptors,
       connections,
       entity.mergeFlow,
+      entity.dataQuality?.checks ?? [],
     ),
   };
 };
@@ -1108,6 +1157,7 @@ const manifestDescriptors = (
  */
 const ABSENT_MEANS: Readonly<Record<string, unknown>> = {
   "FieldDescriptor.applicability": [],
+  "FieldDescriptor.additiveForRecord": true,
   "FilterDescriptor.singleValue": false,
 };
 
@@ -1286,6 +1336,60 @@ export const renderEntityManifest = (
   };
 };
 
+const renderRecordSectionKeys = (
+  entities: readonly CompiledEntity[],
+  anchors: ReadonlyMap<string, ReadonlySet<string>>,
+): string => {
+  const namespaces = entities.map((entity) => {
+    const entityCase = swiftCaseName(entity.key);
+    const typeName = capitalize(swiftIdentifier(entity.key));
+    const seen = new Set<string>();
+    const ids = sectionsOn(recordPageOf(entity), "page")
+      .map(({ id }) => id)
+      .filter((id) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    const members = ids.map(
+      (id) =>
+        `        public static let ${swiftCaseName(id)} = RecordSectionKey(.${entityCase.replaceAll("`", "")}, ${swiftString(id)})`,
+    );
+    return [`    public enum ${typeName} {`, ...members, "    }"].join("\n");
+  });
+  const validEntries = entities.map((entity) => {
+    const entityCase = swiftCaseName(entity.key).replaceAll("`", "");
+    const allowed = [...(anchors.get(entity.key) ?? [])].sort();
+    return `        .${entityCase}: [${allowed.map(swiftString).join(", ")}],`;
+  });
+  return [
+    "/// A section anchor on an entity's web record page, generated from the resolved pages.",
+    "public struct RecordSectionKey: Hashable, Sendable {",
+    "    public let entity: EntityKey",
+    "    public let rawValue: String",
+    "",
+    "    fileprivate init(_ entity: EntityKey, _ rawValue: String) {",
+    "        self.entity = entity",
+    "        self.rawValue = rawValue",
+    "    }",
+    "",
+    "    /// Validates a section anchor from generated metadata against the entity's web page.",
+    "    public init?(entity: EntityKey, rawValue: String) {",
+    "        guard Self.valid[entity]?.contains(rawValue) == true else { return nil }",
+    "        self.entity = entity",
+    "        self.rawValue = rawValue",
+    "    }",
+    "",
+    "    private static let valid: [EntityKey: Set<String>] = [",
+    ...validEntries,
+    "    ]",
+    "",
+    ...namespaces,
+    "}",
+    "",
+  ].join("\n");
+};
+
 /**
  * Renders the native entity catalog vocabulary: an enumerable `EntityKey`
  * (into the `CubbyAPISupport` target, where the generated client's `Entity`
@@ -1326,10 +1430,8 @@ export const renderSwiftEntityCatalog = (
     ),
     detailSlot: used(
       entities.flatMap((entity) =>
-        entity.inspector.detail.sections.flatMap((section) =>
-          section.kind === "slot" && onDetailSurface(section, "native")
-            ? [`${entity.key}.${section.id}`]
-            : [],
+        sectionsOn(recordPageOf(entity), "native").flatMap((section) =>
+          section.body.kind === "custom" ? [`${entity.key}.${section.id}`] : [],
         ),
       ),
     ),
@@ -1351,27 +1453,12 @@ export const renderSwiftEntityCatalog = (
     ),
     sectionAction: used(SECTION_ACTION_IDS),
   } as const;
-  // A web handoff opens a record at an anchor its detail page draws: a
-  // Properties group (fields section), a slot, the lead section, a band, or
-  // `#contents`.
+  // A web handoff opens a record at a section of its resolved page.
   const anchors = new Map(
     entities.map((entity) => {
-      const sections = entity.inspector.detail.sections;
-      const lead = sections.find((section) => section.kind !== "fields");
       return [
         entity.key,
-        new Set([
-          ...DETAIL_BAND_ANCHORS,
-          "contents",
-          ...sections
-            .filter(
-              (section) =>
-                section.kind === "fields" ||
-                section.kind === "slot" ||
-                section === lead,
-            )
-            .map((section) => section.id),
-        ]),
+        new Set(sectionsOn(recordPageOf(entity), "page").map(({ id }) => id)),
       ];
     }),
   );
@@ -1623,6 +1710,15 @@ export const renderSwiftEntityCatalog = (
         generatedHeader +
         "// swift-format-ignore-file\n\n" +
         vocabularyEnums.map(renderVocabularyEnum).join("\n"),
+    },
+    {
+      // Apart from the vocabulary, which targets without `EntityKey` compile.
+      relativePath:
+        "apps/apple/CubbyKit/Sources/CubbyKit/Generated/RecordSectionKey.swift",
+      source:
+        generatedHeader +
+        "// swift-format-ignore-file\n\n" +
+        renderRecordSectionKeys(entities, anchors),
     },
     {
       relativePath:

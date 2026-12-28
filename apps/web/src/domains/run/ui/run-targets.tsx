@@ -1,14 +1,10 @@
 import { runTargetState } from "@cubby/schemas/purchase-import";
-import { useQuery } from "@tanstack/react-query";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import RTable from "~/entity/table/table";
-import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -21,12 +17,9 @@ import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { QueryError } from "~/ui/primitives/error-display";
-import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
-import { runPollInterval } from "./run-polling";
 import {
   RUN_TARGET_STATE_LABEL,
   RUN_TARGET_STATE_STAGE,
@@ -37,6 +30,27 @@ import {
   targetNeedsAttention,
   type RunTarget,
 } from "./run-targets-model";
+
+const SOURCE_LABEL_MAP: Record<string, string> = {
+  mail_message: "Email",
+  vendor_order: "Store order",
+  browser_page: "Store page",
+  photo_upload: "Photo upload",
+  manual_entry: "Manual",
+  pdf_receipt: "Receipt PDF",
+};
+
+function formatSourceLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const mapped = SOURCE_LABEL_MAP[trimmed];
+  if (mapped) return mapped;
+  if (/^[a-z0-9_]+$/u.test(trimmed) && trimmed.includes("_")) {
+    return sentenceCase(trimmed);
+  }
+  return trimmed;
+}
 
 const helper = createCubbyColumnHelper<RunTarget>();
 const rowId = (row: RunTarget) => row.id;
@@ -105,7 +119,7 @@ function TargetEvidence({
           <StatusText tone="warning">{target.warning}</StatusText>
         ) : null}
         <p className="break-words text-muted-foreground">
-          {[target.sourceLabel, target.vendorAccountLabel]
+          {[formatSourceLabel(target.sourceLabel), target.vendorAccountLabel]
             .filter(Boolean)
             .join(" · ") || "No source selected"}
         </p>
@@ -194,7 +208,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
         add(
           helper.accessor(
             (row) =>
-              [row.sourceLabel, row.vendorAccountLabel]
+              [formatSourceLabel(row.sourceLabel), row.vendorAccountLabel]
                 .filter(Boolean)
                 .join(" · "),
             {
@@ -299,34 +313,3 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
     </div>
   );
 }
-
-export function RunTargets({ record }: { record: RunOut }) {
-  const query = useQuery({
-    ...runOperations.work.queryOptions({ runId: record.id }),
-    refetchInterval: (current) => runPollInterval(current.state.data, 3_000),
-  });
-  useSectionCount(query.data?.targets.length);
-  const loading = useHydratedLoading(query.isPending);
-  if (loading) return <LoadingLine label="Loading targets…" />;
-  return (
-    <>
-      {query.isError ? <QueryError query={query} title="targets" /> : null}
-      {query.data ? (
-        query.data.targets.length ? (
-          <RunTargetsTable key={record.id} rows={query.data.targets} />
-        ) : (
-          <EmptyState
-            size="inline"
-            description="This run has no explicit target records."
-          >
-            No targets recorded
-          </EmptyState>
-        )
-      ) : query.isPending ? (
-        <StatusText>Loading targets…</StatusText>
-      ) : null}
-    </>
-  );
-}
-
-type RunOut = DetailRecordOf<"run">;

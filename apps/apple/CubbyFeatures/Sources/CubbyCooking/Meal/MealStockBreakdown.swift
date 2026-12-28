@@ -31,7 +31,7 @@ struct MealStockBreakdown: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack {
-                SummaryBlockHeader("Stock by meal")
+                CubbySectionHeader("Stock by meal", style: .editorial)
                 Spacer()
                 Button(failure == nil ? "Refresh" : "Retry") { refresh += 1 }
                     .disabled(loading)
@@ -54,7 +54,7 @@ struct MealStockBreakdown: View {
                     StockIngredient(item: item, mealID: mealID)
                 }
             } else if failure == nil {
-                ProgressView("Checking earlier meals")
+                LoadingIndicator(label: "Checking earlier meals")
             }
             if let range = ShoppingListInput.throughMealDay(day) {
                 OpenOnWebButton(
@@ -103,7 +103,8 @@ private struct StockIngredient: View {
                     }
                     if !stock.incomparable.isEmpty { Text("Some quantities use incompatible units.") }
                 }
-                ForEach(Array(item.perMeal.enumerated()), id: \.offset) { _, line in
+                ForEach(item.perMeal.stableKeyed { "\($0.mealId):\($0.date.rawValue)" }) { entry in
+                    let line = entry.value
                     Text("\(line.date.rawValue) · \(line.mealName)")
                         .fontWeight(line.mealId == mealID ? .bold : .regular)
                     if case .value(let allocation?) = line.allocation {

@@ -12,7 +12,7 @@ struct DiagnosticPhotoPreview: View {
     let caption: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             PhotoBatch(photos: [photo]).frame(maxWidth: 240)
             Text(caption).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
@@ -28,7 +28,7 @@ struct DiagnosticStoredPhotoPreview: View {
     @State private var retry = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let detail, let url = detail.imageURL {
                 DiagnosticPhotoPreview(
                     photo: .init(id: id.rawValue, filename: detail.filename, source: .remote(url)),

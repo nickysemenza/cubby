@@ -22,7 +22,12 @@ import type { EntityActionDefinition } from "~/entity/actions/entity-action-defi
 import { RelationScopeContext } from "~/entity/entity-detail/relation-scope";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "~/ui/primitives/dropdown-menu";
 
+import { VerbMenuItem } from "./action-verb-ui";
 import type { ActionVerbId } from "./action-verbs";
 import { useDismissEmailForPurchaseAction } from "./email-entity-actions";
 import {
@@ -233,6 +238,52 @@ describe("useEntityActions", () => {
     });
     expect(result.current.selectionActions[1]?.maxSelection).toBe(1);
     expect(result.current.selectionActions[1]?.preserveSelection).toBe(true);
+  });
+
+  it("closes a verb the server refuses on every surface, and leaves an unanswered one open", () => {
+    const registry: readonly EntityActionDefinition[] = [
+      defineEntityAction({
+        verb: "duplicate",
+        entities: ["product"],
+        arity: "both",
+        surfaces: ["row", "selection", "detail", "inspector"],
+        use: () => ({
+          ...stubHandles("duplicate", succeeds),
+          rowMenuItem: () => <VerbMenuItem verb="duplicate" />,
+        }),
+      }),
+    ];
+    const { result } = renderHook(
+      () => useEntityActions<TestRow>("product", registry),
+      { wrapper: metadataWrapper },
+    );
+    const refused = {
+      id: "PRD-REFUSED",
+      actions: [{ id: "duplicate", enabled: false, reason: "Set a brand." }],
+    };
+    const silent = { id: "PRD-SILENT" };
+    const disabled = { status: "disabled", reason: "Set a brand." };
+    const { current } = result;
+    expect(current.detailActions[0]?.availability(refused)).toEqual(disabled);
+    expect(current.inspectorActions[0]?.availability(refused)).toEqual(
+      disabled,
+    );
+    expect(
+      current.selectionActionItems[0]?.availability([silent, refused]),
+    ).toEqual(disabled);
+    expect(current.detailActions[0]?.availability(silent)).toEqual({
+      status: "available",
+    });
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          {current.rowMenuItems(refused)}
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    expect(
+      screen.getByRole("menuitem", { name: /Duplicate, Set a brand\./u }),
+    ).toHaveAttribute("aria-disabled", "true");
   });
 
   it("resolves inspector actions independently from detail actions", () => {

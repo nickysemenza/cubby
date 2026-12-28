@@ -71,15 +71,11 @@ struct PhotoEntityChooser: View {
             if let importManifest {
                 if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
                 if importManifest.isResolvingSourceRecord {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Finding existing…")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("photos.manifest.resolvingSource")
+                    LoadingIndicator(label: "Finding existing…")
+                        .font(.caption)
+                        .padding(.horizontal)
+                        .padding(.top, CubbyTokens.Space.xs)
+                        .accessibilityIdentifier("photos.manifest.resolvingSource")
                 }
             }
             if let proposedSource {
@@ -356,7 +352,7 @@ struct PhotoEntityChooser: View {
         Button {
             onSelect(row)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 EntityRowView(key: key, row: row, photoMode: true)
                 if developerOverlays {
                     DevOverlayText(rankDiagnosticCaption(for: row))
@@ -394,7 +390,7 @@ struct PhotoEntityChooser: View {
                 // Sits above every load/search/empty state, so it stays outside the List.
                 HStack(spacing: CubbyTokens.Space.md) {
                     Image(.add).cubbyIconSlot(width: 24)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(title)
                         if let disabledReason {
                             Text(disabledReason).font(.caption).foregroundStyle(.secondary)

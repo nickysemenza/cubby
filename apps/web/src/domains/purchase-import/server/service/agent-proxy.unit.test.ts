@@ -52,14 +52,14 @@ describe("purchase-agent proxy mutation fence", () => {
     ).toBe("/");
   });
 
-  it("allows the fenced abort to reach the agent while keeping other terminal writes view-only", () => {
+  it("keeps terminal proxy writes view-only while allowing reads", () => {
     expect(
       purchaseAgentRequestIsWritable({
         method: "POST",
         status: "failed",
         suffix: "abort",
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       purchaseAgentRequestIsWritable({
         method: "POST",

@@ -7,6 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
@@ -217,7 +218,11 @@ it("renders Product Sizes table cleanly", async () => {
         <h1 className="text-lg font-semibold">
           Bramble Cold-Pressed Olive Oil 32 oz
         </h1>
-        <ProductGroupSection productId={oil32Id} brandId={brandCode} />
+        <ProductGroupSection
+          productId={oil32Id}
+          brandId={brandCode}
+          place={sectionPlace()}
+        />
       </div>
     </div>,
     { wrapper: harness.wrapper },

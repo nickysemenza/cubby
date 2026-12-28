@@ -359,7 +359,7 @@ export function dataQualityLabel(status: string): string {
     case "needs_data":
       return "Needs you";
     case "defect":
-      return "Stuck";
+      return "Problem";
     case "not_assessed":
       return "Waiting";
     default:

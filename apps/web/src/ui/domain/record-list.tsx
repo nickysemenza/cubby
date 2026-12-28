@@ -3,6 +3,7 @@ import { cn } from "cn";
 import {
   createContext,
   type CSSProperties,
+  type MouseEventHandler,
   type ReactNode,
   useContext,
   useMemo,
@@ -211,6 +212,8 @@ export function RecordRow({
   stacked?: boolean;
   className?: string;
   "data-testid"?: string;
+  onMouseEnter?: MouseEventHandler<HTMLElement>;
+  onMouseLeave?: MouseEventHandler<HTMLElement>;
 }) {
   const columnOf = useContext(RecordColumnsContext);
   return (
@@ -459,7 +462,7 @@ export function RecordDetail({
 }: {
   summary: ReactNode;
   defaultOpen?: boolean;
-  /** Stay collapsed inside an `Unfolded` record dossier (secondary audit evidence). */
+  /** Stay collapsed inside an `Unfolded` page (secondary audit evidence). */
   keepFolded?: boolean;
   children: ReactNode;
 }) {

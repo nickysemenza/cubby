@@ -17,6 +17,7 @@ package struct ProductGroupDetailSlot: View {
     package let inListSection: Bool
     package let preloadedGroup: ProductGroupOut?
     package let onOpenProduct: ((ProductCode) -> Void)?
+    package let onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)?
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailRefreshToken) private var detailRefreshToken
@@ -34,7 +35,8 @@ package struct ProductGroupDetailSlot: View {
 
     package init(
         row: EntityRow,
-        inListSection: Bool = true
+        inListSection: Bool = true,
+        onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)? = nil
     ) {
         self.productID = ProductCode(row.id)
         self.productName = row.title
@@ -42,6 +44,7 @@ package struct ProductGroupDetailSlot: View {
         self.inListSection = inListSection
         self.preloadedGroup = nil
         self.onOpenProduct = nil
+        self.onLoadState = onLoadState
     }
 
     package init(
@@ -50,7 +53,8 @@ package struct ProductGroupDetailSlot: View {
         brandID: String?,
         preloadedGroup: ProductGroupOut,
         inListSection: Bool = false,
-        onOpenProduct: ((ProductCode) -> Void)? = nil
+        onOpenProduct: ((ProductCode) -> Void)? = nil,
+        onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)? = nil
     ) {
         self.productID = productID
         self.productName = productName
@@ -58,6 +62,7 @@ package struct ProductGroupDetailSlot: View {
         self.inListSection = inListSection
         self.preloadedGroup = preloadedGroup
         self.onOpenProduct = onOpenProduct
+        self.onLoadState = onLoadState
     }
 
     private var loadKey: LoadKey {
@@ -145,7 +150,7 @@ package struct ProductGroupDetailSlot: View {
                     .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .padding(.horizontal, CubbyTokens.Space.sm)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     .background(
                         RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                             .fill(CubbyTokens.well)
@@ -208,7 +213,7 @@ package struct ProductGroupDetailSlot: View {
                 symbol: .product,
                 contentMode: .fit
             )
-            .padding(.top, 2)
+            .padding(.top, CubbyTokens.Space.xs)
 
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 if isCurrent {
@@ -219,8 +224,8 @@ package struct ProductGroupDetailSlot: View {
                     Text("Current")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, CubbyTokens.Space.sm)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                         .background(
                             RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                                 .fill(CubbyTokens.well)
@@ -253,8 +258,8 @@ package struct ProductGroupDetailSlot: View {
                     Text(unitPrice.label)
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(CubbyTokens.interaction)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, CubbyTokens.Space.sm)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                         .background(
                             RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                                 .fill(CubbyTokens.positiveSurface)
@@ -303,17 +308,17 @@ package struct ProductGroupDetailSlot: View {
             return (id: fact.key.rawValue, label: fact.label, value: val)
         }
         if !pills.isEmpty {
-            WrappingFactsLayout(spacing: 6) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 ForEach(pills, id: \.id) { pill in
-                    HStack(spacing: 4) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
                         Text(pill.label)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         Text(pill.value)
                             .foregroundStyle(CubbyTokens.foreground)
                     }
                     .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     .background(
                         RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                             .fill(CubbyTokens.well)
@@ -333,7 +338,7 @@ package struct ProductGroupDetailSlot: View {
                 if let lastPaid = member.lastPaid {
                     let priceText = ValueFormat.currency(lastPaid.price)
                     let dateText = DatePresentation.absolute(of: lastPaid.date, compact: true)
-                    HStack(spacing: 3) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
                         Text("Last paid")
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         Text(priceText)
@@ -346,7 +351,7 @@ package struct ProductGroupDetailSlot: View {
                     }
                 }
                 if let onHand = member.onHandUnits {
-                    HStack(spacing: 3) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
                         Text("On hand")
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         Text(ValueFormat.number(onHand))
@@ -410,6 +415,18 @@ package struct ProductGroupDetailSlot: View {
         let id = productID
         await load.refresh {
             try await client.productGroup(.init(id: id))
+        }
+        reportLoadState()
+    }
+
+    private func reportLoadState() {
+        guard let onLoadState else { return }
+        if let group = activeGroup {
+            onLoadState(group.members.count >= 2 ? .ready(count: group.members.count) : .empty)
+        } else if load.failure != nil {
+            onLoadState(.error)
+        } else {
+            onLoadState(.pending)
         }
     }
 }

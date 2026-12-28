@@ -20,8 +20,15 @@ export const operatorSlotOf = <const E extends (typeof ENTITY_KEYS)[number]>(
 export const isOperatorSlot = (slot: string): slot is OperatorSlot =>
   slot.endsWith(".operator");
 
+/** Reports over a collection, which no single record has. */
+const COLLECTION_REPORTS = ["task.briefing"] as const;
+export const isCollectionReport = (
+  slot: string,
+): slot is (typeof COLLECTION_REPORTS)[number] =>
+  COLLECTION_REPORTS.some((candidate) => candidate === slot);
+
 const declaredSlots = [
-  "task.briefing",
+  ...COLLECTION_REPORTS,
   "shipment.tracking",
   "email.review",
   "recipe.availability",
@@ -45,12 +52,6 @@ const declaredSlots = [
   "financialAccount.review-summary",
   "transactionImport.reconciliation-summary",
   "product.stock-summary",
-  "product.pricing-summary",
-  "product.use-summary",
-  "product.evidence-summary",
-  "vendor.email-summary",
-  "vendorAccount.email-summary",
-  "financialTransaction.source-summary",
   "product.labels",
   "product.runs",
   "product.cookbooks",

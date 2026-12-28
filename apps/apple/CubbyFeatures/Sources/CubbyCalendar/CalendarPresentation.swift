@@ -143,7 +143,7 @@ struct CalendarEntryRow: View {
         let card = entry.card
         return HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             lead(card, late: late)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(entry.title)
                         .font(.cubbyBody.weight(.medium))
@@ -182,7 +182,7 @@ struct CalendarEntryRow: View {
                 .frame(width: leadSize, height: leadSize)
                 .background(
                     color.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                 )
                 .accessibilityHidden(true)
         }
@@ -264,7 +264,7 @@ struct CalendarMoneyText: View {
     let money: CalendarCard.Money
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             if let symbol = money.symbol { Image(symbol).imageScale(.small) }
             Text(money.text)
         }

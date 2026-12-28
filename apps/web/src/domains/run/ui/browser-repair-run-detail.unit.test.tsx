@@ -1,3 +1,7 @@
+import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
+import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+import { runShortcode } from "@cubby/schemas/identifiers";
+import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
@@ -7,46 +11,342 @@ import {
   within,
 } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { afterAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import type { RunDetail } from "~/domains/run/run.contract";
+import { entityDetailFor } from "~/entity/entity-detail";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
+import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
+import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
+import { Unfolded } from "~/ui/surfaces/disclosure";
+
+import { summarizeRepairEvidence } from "./browser-repair-run-detail";
+import { RunWorkflow } from "./run-workflow";
 
 // The timing suite can load this view before the reference mock in a shared worker.
 vi.hoisted(() => vi.resetModules());
 afterAll(() => vi.resetModules());
-it("distinguishes uncommitted suggestions from a clean investigation", () => {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "completed",
-          startedAt: "2026-11-01T00:00:00Z",
-          endedAt: "2026-11-01T00:00:03Z",
-        })}
-        browserState={fromPartial({
-          stage: "completed",
-          savedOrders: { loaded: 25, total: 27 },
-          visitedPages: [],
-          latestProposal: {
-            status: "findings_only",
-            proposal: {
-              summary: "Located an order page",
-              findings: [],
-              actions: [
-                {
-                  kind: "record_browser_evidence",
-                  id: "order",
-                  label: "Save order link",
-                  rationale: "The receipt identifies the order.",
-                },
-              ],
-            },
-          },
-        })}
-      />
-    </QueryClientProvider>,
+
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- EntityRefLink resolves titles through queries; the stub renders the entity alone.
+vi.mock("~/entity/components/entity-ref-link", () => ({
+  EntityRefLink: ({ entity, id }: { entity: string; id: string }) => (
+    <span>
+      {entity} {id}
+    </span>
+  ),
+}));
+
+let runSeq = 0;
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function normalizeBrowserState(
+  raw: Partial<BrowserLiveState>,
+): BrowserLiveState {
+  const { latestProposal, ...rest } = raw;
+  const normalizedProposal = latestProposal
+    ? {
+        proposalId:
+          latestProposal.proposalId ?? "00000000-0000-4000-8000-000000000001",
+        taskId: latestProposal.taskId ?? "task-synthetic",
+        status: latestProposal.status,
+        proposal: {
+          summary: latestProposal.proposal?.summary ?? "",
+          findings: latestProposal.proposal?.findings ?? [],
+          actions: latestProposal.proposal?.actions ?? [],
+        },
+        ...(latestProposal.applyResult
+          ? { applyResult: latestProposal.applyResult }
+          : {}),
+      }
+    : null;
+  return {
+    observationsUsed: 0,
+    maxObservations: 10,
+    visitedPages: [],
+    pendingIntervention: null,
+    ...rest,
+    latestProposal: normalizedProposal,
+  };
+}
+
+function makeRepairRunDetail(
+  publicId: ReturnType<typeof runShortcode.parse>,
+  overrides: Partial<RunDetail> = {},
+): RunDetail {
+  return {
+    publicId,
+    purpose: "purchase_repair",
+    status: "completed",
+    trigger: "manual",
+    cause: "member_request",
+    startedAt: "2026-11-01T00:00:00Z",
+    endedAt:
+      overrides.status === "running"
+        ? null
+        : (overrides.endedAt ?? "2026-11-01T00:00:03Z"),
+    attempt: 1,
+    parentRunId: null,
+    predecessorRunPublicId: null,
+    successorRunPublicId: null,
+    failureCode: null,
+    notes: null,
+    retirementReason: null,
+    ordersSeen: 0,
+    imported: 0,
+    updated: 0,
+    skipped: 0,
+    coordinatorModel: "synthetic/model",
+    skillRevision: "purchase-repair@1",
+    runtimeRevision: "pi-durable@1",
+    agentModelMs: 1_000,
+    restartInputs: null,
+    source: { kind: "browser", vendorName: "Synthetic Store" },
+    actor: { name: "Alex Morgan", ledgerParty: null },
+    vendorAccount: null,
+    affectedPurchases: [],
+    reportedWork: [],
+    controllingMembers: [],
+    health: syntheticEndedRunHealth,
+    controlHistory: [],
+    operations: [],
+    preparedOrders: [],
+    targets: [],
+    progress: [],
+    latestProgress: null,
+    availableCommands: [],
+    ...overrides,
+    dispatch: {
+      eventId: "evt-repair",
+      state: "started",
+      error: null,
+      coordinatorStartedAt: "2026-11-01T00:00:00Z",
+      ...overrides.dispatch,
+    },
+  };
+}
+
+function makeRepairRecord(
+  publicId: ReturnType<typeof runShortcode.parse>,
+  status: string,
+) {
+  return entityReadFixture(entityFieldEnvelopeSchemas.run.detail, {
+    id: publicId,
+    status,
+    purpose: "purchase_repair",
+    availableCommands: [],
+  });
+}
+
+function mountRepairWorkflow({
+  run: runOverrides = {},
+  browserState: rawBrowserState,
+  client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  }),
+  wrap,
+  onDecision,
+}: {
+  run?: Partial<RunDetail>;
+  browserState: Partial<BrowserLiveState>;
+  client?: QueryClient;
+  wrap?: (node: ReactNode) => ReactNode;
+  onDecision?: (url: string, init?: RequestInit) => Promise<Response>;
+}) {
+  const publicId = runShortcode.parse(
+    runOverrides.publicId ?? testShortcode("run", `rep-${++runSeq}`),
   );
+  let currentRun = makeRepairRunDetail(publicId, runOverrides);
+  let currentState = normalizeBrowserState(rawBrowserState);
+  let decisionHandler = onDecision;
+
+  const encoder = new TextEncoder();
+  const streamControllers: Array<ReadableStreamDefaultController<Uint8Array>> =
+    [];
+
+  const snapshotPayload = () =>
+    JSON.stringify({
+      status: currentRun.status === "running" ? "running" : "idle",
+      messages: [],
+      settlements: [],
+      browserState: currentState,
+    });
+
+  const pushState = () => {
+    const chunk = encoder.encode(`data: ${snapshotPayload()}\n\n`);
+    for (const controller of streamControllers) {
+      try {
+        controller.enqueue(chunk);
+      } catch {
+        // SILENT: closed stream controller from a prior render is ignored.
+      }
+    }
+    client.setQueryData(["agent-history", publicId], {
+      status: currentRun.status === "running" ? "running" : "idle",
+      messages: [],
+      settlements: [],
+      browserState: currentState,
+    });
+  };
+
+  const seedClient = () => {
+    client.setQueryData(
+      runOperations.work.queryOptions({ runId: publicId }).queryKey,
+      currentRun,
+    );
+    client.setQueryData(
+      entityDetailFor("run").queryOptions(publicId).queryKey,
+      makeRepairRecord(publicId, currentRun.status),
+    );
+    client.setQueryData(["agent-history", publicId], {
+      status: currentRun.status === "running" ? "running" : "idle",
+      messages: [],
+      settlements: [],
+      browserState: currentState,
+    });
+  };
+  seedClient();
+
+  const restoreDispatch = overrideOperationDispatch(async (operation) => {
+    if (operation === "run.work") return { ok: true, data: currentRun };
+    if (operation === "entity.detail")
+      return {
+        ok: true,
+        data: makeRepairRecord(publicId, currentRun.status),
+      };
+    if (operation === "run.aiUsage")
+      return {
+        ok: true,
+        data: { calls: [], tokensByModel: [], totals: null, timeline: [] },
+      };
+    if (
+      operation === "entityReport.get" ||
+      operation === "entityReport.getMany"
+    )
+      return { ok: true, data: { title: "Report", blocks: [], reports: [] } };
+    return { ok: true, data: {} };
+  });
+
+  const fetchMock = vi.fn(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes(`/runs/${publicId}/browser-decision`)) {
+        if (decisionHandler) return decisionHandler(url, init);
+        return Response.json({ accepted: true });
+      }
+      if (url.includes(`/runs/${publicId}/agent/stream`)) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamControllers.push(controller);
+            controller.enqueue(
+              encoder.encode(`data: ${snapshotPayload()}\n\n`),
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      return new Response(snapshotPayload(), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  const opening: "live" | "finished" =
+    currentRun.status === "running" ? "live" : "finished";
+  const place = sectionPlace({ opening });
+
+  const renderTree = () => {
+    const inner = (
+      <RunWorkflow
+        record={makeRepairRecord(publicId, currentRun.status)}
+        place={place}
+      />
+    );
+    return (
+      <QueryClientProvider client={client}>
+        {wrap ? wrap(inner) : inner}
+      </QueryClientProvider>
+    );
+  };
+
+  const result = render(renderTree());
+  cleanups.push(() => {
+    result.unmount();
+    restoreDispatch();
+  });
+
+  return {
+    ...result,
+    publicId,
+    client,
+    setDecisionHandler: (
+      handler: (url: string, init?: RequestInit) => Promise<Response>,
+    ) => {
+      decisionHandler = handler;
+    },
+    update: (
+      nextRun: Partial<RunDetail>,
+      nextState: Partial<BrowserLiveState>,
+    ) => {
+      currentRun = makeRepairRunDetail(publicId, {
+        ...runOverrides,
+        ...nextRun,
+      });
+      currentState = normalizeBrowserState(nextState);
+      seedClient();
+      pushState();
+      result.rerender(renderTree());
+    },
+  };
+}
+
+it("distinguishes uncommitted suggestions from a clean investigation", () => {
+  mountRepairWorkflow({
+    run: {
+      status: "completed",
+      startedAt: "2026-11-01T00:00:00Z",
+      endedAt: "2026-11-01T00:00:03Z",
+    },
+    browserState: fromPartial({
+      stage: "completed",
+      savedOrders: { loaded: 25, total: 27 },
+      visitedPages: [],
+      latestProposal: {
+        status: "findings_only",
+        proposal: {
+          summary: "Located an order page",
+          findings: [],
+          actions: [
+            {
+              kind: "record_browser_evidence",
+              id: "order",
+              label: "Save order link",
+              rationale: "The receipt identifies the order.",
+            },
+          ],
+        },
+      },
+    }),
+  });
   expect(screen.getByText(/25\/27 saved orders loaded/)).toBeTruthy();
   expect(screen.getByText("Suggestions only")).toBeTruthy();
   expect(screen.getByText(/This investigation made no changes/)).toBeTruthy();
@@ -60,26 +360,22 @@ it.each([
 ])(
   "reads as applied work when items were booked (undone: %s)",
   (undone, badge) => {
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <BrowserRepairRunView
-          run={fromPartial({
-            status: "completed",
-            startedAt: "2026-11-01T00:00:00Z",
-            endedAt: "2026-11-01T00:00:03Z",
-          })}
-          browserState={fromPartial({
-            stage: "completed",
-            visitedPages: [],
-            repairWrites: [{ kind: "itemize_purchase", itemCount: 2, undone }],
-            latestProposal: {
-              status: "findings_only",
-              proposal: { summary: "Synthetic", findings: [], actions: [] },
-            },
-          })}
-        />
-      </QueryClientProvider>,
-    );
+    mountRepairWorkflow({
+      run: {
+        status: "completed",
+        startedAt: "2026-11-01T00:00:00Z",
+        endedAt: "2026-11-01T00:00:03Z",
+      },
+      browserState: fromPartial({
+        stage: "completed",
+        visitedPages: [],
+        repairWrites: [{ kind: "itemize_purchase", itemCount: 2, undone }],
+        latestProposal: {
+          status: "findings_only",
+          proposal: { summary: "Synthetic", findings: [], actions: [] },
+        },
+      }),
+    });
     expect(screen.getByText(badge)).toBeTruthy();
     expect(screen.queryByText("No changes made")).toBeNull();
   },
@@ -170,34 +466,30 @@ it.each([
     error?: string,
     stage?: "completed",
   ) => {
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <BrowserRepairRunView
-          run={fromPartial({
-            status,
-            dispatch: { error: error ?? null },
-            startedAt: "2026-11-01T00:00:00Z",
-            endedAt: "2026-11-01T00:00:03Z",
-          })}
-          browserState={fromPartial({
-            stage,
-            visitedPages: [],
-            repairWrites: writes,
-            repairAsked: Array.from({ length: asked }, (_, item) => ({
-              slot: String(item),
-              purchaseShortcode: "PUR-44444",
-              title: `Synthetic item ${item}`,
-            })),
-            ...(summed && {
-              latestProposal: {
-                status: "findings_only",
-                proposal: { summary: "Synthetic", findings: [], actions: [] },
-              },
-            }),
-          })}
-        />
-      </QueryClientProvider>,
-    );
+    mountRepairWorkflow({
+      run: fromPartial({
+        status,
+        dispatch: { error: error ?? null },
+        startedAt: "2026-11-01T00:00:00Z",
+        endedAt: "2026-11-01T00:00:03Z",
+      }),
+      browserState: fromPartial({
+        stage,
+        visitedPages: [],
+        repairWrites: writes,
+        repairAsked: Array.from({ length: asked }, (_, item) => ({
+          slot: String(item),
+          purchaseShortcode: "PUR-44444",
+          title: `Synthetic item ${item}`,
+        })),
+        ...(summed && {
+          latestProposal: {
+            status: "findings_only",
+            proposal: { summary: "Synthetic", findings: [], actions: [] },
+          },
+        }),
+      }),
+    });
     expect(screen.getByText(badge)).toBeTruthy();
     // A Run that stopped early does not look done.
     expect(screen.getByText(badge).className.includes("warning")).toBe(
@@ -211,103 +503,87 @@ it.each([
   },
 );
 
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- EntityRefLink resolves titles through queries; the stub renders the entity alone.
-vi.mock("~/entity/components/entity-ref-link", () => ({
-  EntityRefLink: ({ entity, id }: { entity: string; id: string }) => (
-    <span>
-      {entity} {id}
-    </span>
-  ),
-}));
-it("still shows what an older Run proposed, with nothing to approve", () => {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "running",
-          startedAt: "2026-01-02T00:00:00Z",
-        })}
-        browserState={fromPartial({
-          visitedPages: [
+it("still shows what an older Run proposed, with nothing to approve", async () => {
+  mountRepairWorkflow({
+    run: {
+      status: "running",
+      startedAt: "2026-01-02T00:00:00Z",
+    },
+    browserState: fromPartial({
+      visitedPages: [
+        {
+          pageRef: "previous",
+          url: "https://store.example/orders/123",
+          title: "Previous visit",
+          kind: "order",
+        },
+        {
+          pageRef: "p1",
+          inspectedDetail: true,
+          url: "https://store.example/orders/123",
+          title: "Order detail",
+          kind: "order",
+        },
+      ],
+      latestProposal: {
+        status: "findings_only",
+        proposal: {
+          summary: "One number needs review",
+          findings: [
             {
-              pageRef: "previous",
-              url: "https://store.example/orders/123",
-              title: "Previous visit",
-              kind: "order",
-            },
-            {
-              pageRef: "p1",
-              inspectedDetail: true,
-              url: "https://store.example/orders/123",
-              title: "Order detail",
-              kind: "order",
+              id: "other",
+              sourceUrl: "https://store.example/orders/123",
+              evidenceQuote: "Order number\nSYN-123456",
+              severity: "gap",
+              title: "Conflicting confirmation",
+              detail: "Check EML-23456 before accepting.",
             },
           ],
-          latestProposal: {
-            status: "findings_only",
-            proposal: {
-              summary: "One number needs review",
-              findings: [
+          actions: [
+            {
+              kind: "record_browser_evidence",
+              id: "links",
+              label: "Check listing",
+              rationale: "Check the variant",
+              detailUrl: "https://store.example/orders/123",
+              productEvidence: [
                 {
-                  id: "other",
-                  sourceUrl: "https://store.example/orders/123",
-                  evidenceQuote: "Order number\nSYN-123456",
-                  severity: "gap",
-                  title: "Conflicting confirmation",
-                  detail: "Check EML-23456 before accepting.",
-                },
-              ],
-              actions: [
-                {
-                  kind: "record_browser_evidence",
-                  id: "links",
-                  label: "Check listing",
-                  rationale: "Check the variant",
-                  detailUrl: "https://store.example/orders/123",
-                  productEvidence: [
-                    {
-                      productShortcode: "PRD-23456",
-                      sku: "BLUE-42",
-                      url: "https://store.example/items/blue",
-                    },
-                  ],
-                },
-                {
-                  kind: "update_purchase_metadata",
-                  id: "number",
-                  purchaseShortcode: "PUR-TEST2",
-                  label: "Fill missing order number",
-                  orderId: "SYN-123456",
-                  rationale:
-                    "Receipt EML-34567 prints the number beside the matching total.",
+                  productShortcode: "PRD-23456",
+                  sku: "BLUE-42",
+                  url: "https://store.example/items/blue",
                 },
               ],
             },
-          },
-        })}
-      />
-    </QueryClientProvider>,
-  );
-  expect(screen.getByText("Suggestions only")).toBeTruthy();
+            {
+              kind: "update_purchase_metadata",
+              id: "number",
+              purchaseShortcode: "PUR-TEST2",
+              label: "Fill missing order number",
+              orderId: "SYN-123456",
+              rationale:
+                "Receipt EML-34567 prints the number beside the matching total.",
+            },
+          ],
+        },
+      },
+    }),
+  });
+  expect(await screen.findByText("Suggestions only")).toBeTruthy();
   expect(screen.getByText("Fill missing order number")).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("button", { name: /approve|reject/i })).toBeNull();
-  expect(
-    screen.getAllByText("https://store.example/orders/123").length,
-  ).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText("https://store.example/orders/123")).toBeTruthy();
   expect(screen.getByText("product PRD-23456")).toBeTruthy();
   expect(screen.getByText("SKU: BLUE-42")).toBeTruthy();
-  expect(screen.getByText("https://store.example/items/blue")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "store.example" }).getAttribute("href"),
+  ).toBe("https://store.example/items/blue");
   expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
   expect(screen.getByText("email EML-34567")).toBeTruthy();
+  // Finding renders once directly in the Findings list with one clean page link.
   expect(
-    screen
-      .getByRole("link", { name: "Source p1 · Order detail" })
-      .getAttribute("href"),
+    screen.getByRole("link", { name: "Order detail" }).getAttribute("href"),
   ).toBe("https://store.example/orders/123");
-  expect(
-    screen.getByRole("link", { name: "Visit previous · Previous visit" }),
-  ).toBeTruthy();
   expect(screen.getByText("Order number SYN-123456").textContent).toBe(
     "Order number\nSYN-123456",
   );
@@ -317,40 +593,36 @@ it("still shows what an older Run proposed, with nothing to approve", () => {
   ).toBeTruthy();
 });
 
-it("shows store order detail progress separately from saved orders and rerenders when only detail counts change", () => {
-  const client = new QueryClient();
-  const view = (storeDetails?: { opened: number; total: number }) => (
-    <QueryClientProvider client={client}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "running",
-          startedAt: "2026-11-01T00:00:00Z",
-        })}
-        browserState={fromPartial({
-          stage: "analyzing",
-          stageLabel: "Reading store history",
-          observationsUsed: 5,
-          maxObservations: 24,
-          savedOrders: {
-            loaded: 19,
-            total: 42,
-            ...(storeDetails ? { storeDetails } : {}),
-          },
-          visitedPages: [],
-        })}
-      />
-    </QueryClientProvider>
-  );
+it("shows store order detail progress separately from saved orders and rerenders when only detail counts change", async () => {
+  const makeState = (storeDetails?: { opened: number; total: number }) =>
+    fromPartial<BrowserLiveState>({
+      stage: "analyzing",
+      stageLabel: "Reading store history",
+      observationsUsed: 5,
+      maxObservations: 24,
+      savedOrders: {
+        loaded: 19,
+        total: 42,
+        ...(storeDetails ? { storeDetails } : {}),
+      },
+      visitedPages: [],
+    });
 
-  const { rerender } = render(view());
-  const initialStats = screen.getByText(/19\/42 saved orders loaded/);
+  const mounted = mountRepairWorkflow({
+    run: { status: "running", startedAt: "2026-11-01T00:00:00Z" },
+    browserState: makeState(),
+  });
+
+  const initialStats = await screen.findByText(/19\/42 saved orders loaded/);
   expect(initialStats.textContent).toBe(
     "19/42 saved orders loaded · 5/24 pages",
   );
   expect(screen.queryByText(/store order detail/i)).toBeNull();
 
-  rerender(view({ opened: 0, total: 11 }));
-  const zeroOpenedStats = screen.getByText(/0\/11 store order details opened/);
+  mounted.update({}, makeState({ opened: 0, total: 11 }));
+  const zeroOpenedStats = await screen.findByText(
+    /0\/11 store order details opened/,
+  );
   expect(zeroOpenedStats.textContent).toBe(
     "19/42 saved orders loaded · 0/11 store order details opened · 5/24 pages",
   );
@@ -359,138 +631,133 @@ it("shows store order detail progress separately from saved orders and rerenders
   expect(zeroOpenedStats.className).not.toContain("shrink-0");
   expect(zeroOpenedStats.className).not.toContain("whitespace-nowrap");
 
-  rerender(view({ opened: 4, total: 11 }));
-  expect(screen.getByText(/4\/11 store order details opened/).textContent).toBe(
+  mounted.update({}, makeState({ opened: 4, total: 11 }));
+  expect(
+    (await screen.findByText(/4\/11 store order details opened/)).textContent,
+  ).toBe(
     "19/42 saved orders loaded · 4/11 store order details opened · 5/24 pages",
   );
   expect(screen.queryByText(/0\/11 store order details opened/)).toBeNull();
 
-  rerender(view({ opened: 1, total: 1 }));
-  expect(screen.getByText(/1\/1 store order detail opened/).textContent).toBe(
+  mounted.update({}, makeState({ opened: 1, total: 1 }));
+  expect(
+    (await screen.findByText(/1\/1 store order detail opened/)).textContent,
+  ).toBe(
     "19/42 saved orders loaded · 1/1 store order detail opened · 5/24 pages",
   );
 });
 
 it("keeps the draft on refusal, skips without the URL and resets for a new request", async () => {
-  const client = new QueryClient();
-  const view = (interventionId: string | null) => (
-    <QueryClientProvider client={client}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "running",
-          startedAt: "2026-11-01T00:00:00Z",
-        })}
-        browserState={fromPartial({
-          visitedPages: [],
-          pendingIntervention: interventionId
-            ? {
-                kind: "missing_url",
-                interventionId,
-                taskId: "1",
-                prompt: "Which page?",
-              }
-            : null,
-        })}
-      />
-    </QueryClientProvider>
-  );
+  const makeState = (interventionId: string | null) =>
+    fromPartial<BrowserLiveState>({
+      visitedPages: [],
+      pendingIntervention: interventionId
+        ? {
+            kind: "missing_url",
+            interventionId,
+            taskId: "1",
+            prompt: "Which page?",
+          }
+        : null,
+    });
   const sent: unknown[] = [];
-  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-    sent.push(JSON.parse(String(init.body)));
-    return Response.json({ error: "Outside selection" }, { status: 400 });
+  const mounted = mountRepairWorkflow({
+    run: { status: "running", startedAt: "2026-11-01T00:00:00Z" },
+    browserState: makeState("first"),
+    onDecision: async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return Response.json({ error: "Outside selection" }, { status: 400 });
+    },
   });
-  try {
-    const { rerender } = render(view("first"));
-    const url = () =>
-      screen.getByPlaceholderText("https://store.example.com/orders/...");
-    const note = () => screen.getByPlaceholderText("Optional note…");
-    fireEvent.change(url(), {
-      target: { value: "https://shop.example.com/items" },
-    });
-    fireEvent.change(note(), { target: { value: "First page" } });
-    rerender(view(null));
-    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
-    rerender(view("first"));
-    expect(url()).toHaveValue("https://shop.example.com/items");
-    expect(note()).toHaveValue("First page");
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Skip wait" }),
-      ).not.toBeDisabled(),
-    );
-    expect(url()).toHaveValue("https://shop.example.com/items");
-    fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Continue" }),
-      ).not.toBeDisabled(),
-    );
-    expect(sent[0]).toMatchObject({
-      payload: { action: "continue", url: "https://shop.example.com/items" },
-    });
-    expect(sent[1]).toEqual({
-      kind: "intervention",
-      taskId: "1",
-      payload: {
-        interventionId: "first",
-        action: "cancel",
-        note: "First page",
-      },
-    });
-    const response = Promise.withResolvers<Response>();
-    vi.stubGlobal("fetch", () => response.promise);
-    fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));
-    rerender(view("second"));
-    expect(url()).toHaveValue("");
-    expect(note()).toHaveValue("");
-    fireEvent.change(note(), { target: { value: "Second page" } });
-    response.resolve(Response.json({ accepted: true }));
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Continue" }),
-      ).not.toBeDisabled(),
-    );
-    expect(note()).toHaveValue("Second page");
-  } finally {
-    vi.unstubAllGlobals();
-  }
+
+  const url = () =>
+    screen.getByPlaceholderText("https://store.example.com/orders/...");
+  const note = () => screen.getByPlaceholderText("Optional note…");
+  await screen.findByRole("button", { name: "Continue" });
+  fireEvent.change(url(), {
+    target: { value: "https://shop.example.com/items" },
+  });
+  fireEvent.change(note(), { target: { value: "First page" } });
+  mounted.update({}, makeState(null));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull(),
+  );
+  mounted.update({}, makeState("first"));
+  await screen.findByRole("button", { name: "Continue" });
+  expect(url()).toHaveValue("https://shop.example.com/items");
+  expect(note()).toHaveValue("First page");
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Skip wait" }),
+    ).not.toBeDisabled(),
+  );
+  expect(url()).toHaveValue("https://shop.example.com/items");
+  fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Continue" })).not.toBeDisabled(),
+  );
+  expect(sent[0]).toMatchObject({
+    payload: { action: "continue", url: "https://shop.example.com/items" },
+  });
+  expect(sent[1]).toEqual({
+    kind: "intervention",
+    taskId: "1",
+    payload: {
+      interventionId: "first",
+      action: "cancel",
+      note: "First page",
+    },
+  });
+  // Text typed while a reply is on its way was not part of it, so it stays.
+  const accepted = Promise.withResolvers<Response>();
+  mounted.setDecisionHandler(() => accepted.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.change(note(), { target: { value: "Typed while sending" } });
+  accepted.resolve(Response.json({ accepted: true }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Continue" })).not.toBeDisabled(),
+  );
+  expect(note()).toHaveValue("Typed while sending");
+  const response = Promise.withResolvers<Response>();
+  mounted.setDecisionHandler(() => response.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));
+  mounted.update({}, makeState("second"));
+  await screen.findByRole("button", { name: "Continue" });
+  expect(url()).toHaveValue("");
+  expect(note()).toHaveValue("");
+  fireEvent.change(note(), { target: { value: "Second page" } });
+  response.resolve(Response.json({ accepted: true }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Continue" })).not.toBeDisabled(),
+  );
+  expect(note()).toHaveValue("Second page");
 });
 
 it("wakes connected Chrome once per pending page across consecutive reads", async () => {
-  const client = new QueryClient();
-  const view = (
+  const makeState = (
     pageRef: string,
-    status: "running" | "completed" = "running",
     stage:
       | "waiting_for_chrome"
       | "analyzing"
       | "awaiting_member" = "waiting_for_chrome",
     commandStatus: "pending" | "claimed" = "pending",
-  ) => (
-    <QueryClientProvider client={client}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          publicId: "RUN-ABCDE",
-          status,
-          startedAt: "2026-11-01T00:00:00Z",
-        })}
-        browserState={fromPartial({
-          stage,
-          visitedPages: [],
-          browserCommands: [
-            {
-              pageRef,
-              status: commandStatus,
-              host: "shop.example",
-              kind: "read",
-              source: "Pi",
-            },
-          ],
-        })}
-      />
-    </QueryClientProvider>
-  );
+  ) =>
+    fromPartial<BrowserLiveState>({
+      stage,
+      visitedPages: [],
+      browserCommands: [
+        {
+          pageRef,
+          status: commandStatus,
+          host: "shop.example",
+          kind: "read",
+          source: "Pi",
+          deviceLabel: null,
+        },
+      ],
+    });
+
   let wakes = 0;
   const channel = vi
     .spyOn(window, "postMessage")
@@ -511,21 +778,35 @@ it("wakes connected Chrome once per pending page across consecutive reads", asyn
       );
     });
   document.documentElement.dataset["cubbyCaptureVersion"] = "2.72.0";
+  const ref = (hex: string) => `page_${hex.repeat(32)}`;
   try {
-    const { rerender } = render(view("first"));
+    const mounted = mountRepairWorkflow({
+      run: {
+        publicId: runShortcode.parse("RUN-ABCDE"),
+        status: "running",
+        startedAt: "2026-11-01T00:00:00Z",
+      },
+      browserState: makeState(ref("1")),
+    });
     expect(wakes).toBe(0);
     await waitFor(() => expect(wakes).toBe(1));
-    rerender(view("first"));
-    rerender(view("first"));
+    mounted.update({ status: "running" }, makeState(ref("1")));
+    mounted.update({ status: "running" }, makeState(ref("1")));
     expect(wakes).toBe(1);
-    rerender(view("second"));
+    mounted.update({ status: "running" }, makeState(ref("2")));
+    await waitFor(() => expect(wakes).toBe(2));
+    mounted.update(
+      { status: "running" },
+      makeState(ref("2"), "waiting_for_chrome", "claimed"),
+    );
     expect(wakes).toBe(2);
-    rerender(view("second", "running", "waiting_for_chrome", "claimed"));
-    expect(wakes).toBe(2);
-    rerender(view("third", "running", "analyzing"));
-    expect(wakes).toBe(3);
-    rerender(view("fourth", "running", "awaiting_member"));
-    rerender(view("last", "completed"));
+    mounted.update({ status: "running" }, makeState(ref("3"), "analyzing"));
+    await waitFor(() => expect(wakes).toBe(3));
+    mounted.update(
+      { status: "running" },
+      makeState(ref("4"), "awaiting_member"),
+    );
+    mounted.update({ status: "completed" }, makeState(ref("5")));
     expect(wakes).toBe(3);
   } finally {
     channel.mockRestore();
@@ -538,7 +819,9 @@ describe("bound order import via Chrome", () => {
   const ORDER_URL = "https://shop.example/orders/SYN-4102";
 
   async function triggerBoundOrderImport(reply: Record<string, unknown>) {
-    const client = new QueryClient();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     const purchaseKey = ["synthetic-purchase", ORDER_ID];
     await client.fetchQuery({
       queryKey: purchaseKey,
@@ -599,42 +882,37 @@ describe("bound order import via Chrome", () => {
         }
       });
     document.documentElement.dataset["cubbyCaptureVersion"] = "2.72.0";
-    let unmount: (() => void) | undefined;
     try {
-      const rendered = render(
-        <QueryClientProvider client={client}>
-          <BrowserRepairRunView
-            run={fromPartial({
-              publicId: "RUN-SYN41",
-              status: "completed",
-              startedAt: "2026-11-01T00:00:00Z",
-              endedAt: "2026-11-01T00:00:02Z",
-            })}
-            browserState={fromPartial({
-              stage: "completed",
-              visitedPages: [],
-              latestProposal: {
-                status: "findings_only",
-                proposal: {
-                  summary: "Missing order found",
-                  actions: [],
-                  findings: [
-                    {
-                      id: "missing-order-1",
-                      severity: "gap",
-                      title: "Order missing from Cubby",
-                      detail: "Synthetic order page is ready to import.",
-                      sourceUrl: ORDER_URL,
-                      missingOrder: { orderId: ORDER_ID },
-                    },
-                  ],
+      mountRepairWorkflow({
+        client,
+        run: {
+          publicId: runShortcode.parse(testShortcode("run", "bound-import")),
+          status: "completed",
+          startedAt: "2026-11-01T00:00:00Z",
+          endedAt: "2026-11-01T00:00:02Z",
+        },
+        browserState: fromPartial({
+          stage: "completed",
+          visitedPages: [],
+          latestProposal: {
+            status: "findings_only",
+            proposal: {
+              summary: "Missing order found",
+              actions: [],
+              findings: [
+                {
+                  id: "missing-order-1",
+                  severity: "gap",
+                  title: "Order missing from Cubby",
+                  detail: "Synthetic order page is ready to import.",
+                  sourceUrl: ORDER_URL,
+                  missingOrder: { orderId: ORDER_ID },
                 },
-              },
-            })}
-          />
-        </QueryClientProvider>,
-      );
-      unmount = rendered.unmount;
+              ],
+            },
+          },
+        }),
+      });
       const button = await screen.findByRole("button", {
         name: "Import order in Chrome",
       });
@@ -662,7 +940,6 @@ describe("bound order import via Chrome", () => {
         ),
       };
     } finally {
-      unmount?.();
       channel.mockRestore();
       successSpy.mockRestore();
       infoSpy.mockRestore();
@@ -910,67 +1187,139 @@ describe("bound order import via Chrome", () => {
 });
 
 it("separates a saved order from an unlinked store page even when their numbers match", () => {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <BrowserRepairRunView
-        run={fromPartial({
-          status: "completed",
-          startedAt: "2026-01-02T00:00:00Z",
-          endedAt: "2026-01-02T00:00:30Z",
-        })}
-        browserState={fromPartial({
-          stage: "completed",
-          vendorAccountShortcode: "VACCT-23456",
-          visitedPages: [
+  mountRepairWorkflow({
+    run: {
+      status: "completed",
+      startedAt: "2026-01-02T00:00:00Z",
+      endedAt: "2026-01-02T00:00:30Z",
+    },
+    browserState: fromPartial({
+      stage: "completed",
+      vendorAccountShortcode: "VACCT-23456",
+      visitedPages: [
+        {
+          pageRef: "p1",
+          inspectedDetail: true,
+          title: "Order AB-42",
+          kind: "order",
+          url: "https://shop.example/order/unique",
+        },
+        {
+          pageRef: "p2",
+          title: "Order AB-42",
+          kind: "order",
+          url: "https://shop.example/order/different",
+        },
+      ],
+      inspectedOrders: [
+        {
+          shortcode: "PUR-23456",
+          orderId: "AB-42",
+          statedTotal: 12.75,
+          settlementStatus: "unknown",
+          locatorDetailUrl: null,
+          orderUrl: null,
+        },
+      ],
+      latestProposal: {
+        status: "findings_only",
+        proposal: {
+          summary: "Check one order",
+          findings: [],
+          actions: [
             {
-              pageRef: "p1",
-              inspectedDetail: true,
-              title: "Order AB-42",
-              kind: "order",
-              url: "https://shop.example/order/unique",
-            },
-            {
-              pageRef: "p2",
-              title: "Order AB-42",
-              kind: "order",
-              url: "https://shop.example/order/different",
+              kind: "update_purchase_metadata",
+              id: "url",
+              purchaseShortcode: "PUR-23456",
+              label: "Add URL",
+              orderLocatorUrl: "https://shop.example/order/unique",
+              rationale: "Matched receipt.",
             },
           ],
-          inspectedOrders: [
-            {
-              shortcode: "PUR-23456",
-              orderId: "AB-42",
-              statedTotal: 12.75,
-              settlementStatus: "unknown",
-              locatorDetailUrl: null,
-              orderUrl: null,
-            },
-          ],
-          latestProposal: {
-            status: "findings_only",
-            proposal: {
-              summary: "Check one order",
-              findings: [],
-              actions: [
-                {
-                  kind: "update_purchase_metadata",
-                  id: "url",
-                  purchaseShortcode: "PUR-23456",
-                  label: "Add URL",
-                  orderLocatorUrl: "https://shop.example/order/unique",
-                  rationale: "Matched receipt.",
-                },
-              ],
-            },
-          },
-        })}
-      />
-    </QueryClientProvider>,
-  );
+        },
+      },
+    }),
+  });
   const row = screen.getByRole("row", { name: /12\.75/ });
   expect(row.textContent).toContain("Unknown");
   expect(row.textContent).toContain("p1");
   expect(row.textContent).not.toContain("p2");
   expect(screen.getByText(/No explicit purchase link/)).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("renders findings once with humanized severity labels and summarizes captured evidence for the folded section", () => {
+  const appliedState = fromPartial<BrowserLiveState>({
+    stage: "completed",
+    visitedPages: [
+      {
+        pageRef: "p1",
+        url: "https://store.example/orders/901",
+        title: "Order 901",
+        kind: "orderDetail",
+      },
+    ],
+    latestProposal: {
+      status: "applied",
+      proposal: {
+        summary: "Applied tracking update.",
+        findings: [
+          {
+            id: "f1",
+            severity: "info",
+            title: "Carrier matched invoice",
+            detail: "Carrier code matched receipt.",
+          },
+        ],
+        actions: [],
+      },
+    },
+  });
+  expect(summarizeRepairEvidence(appliedState)).toBe("1 store page");
+
+  const mounted = mountRepairWorkflow({
+    run: {
+      publicId: runShortcode.parse(testShortcode("run", "fold-evidence")),
+      status: "completed",
+      startedAt: "2026-11-01T00:00:00Z",
+      endedAt: "2026-11-01T00:00:05Z",
+    },
+    browserState: appliedState,
+    wrap: (node) => <Unfolded>{node}</Unfolded>,
+  });
+
+  expect(screen.getByText("Carrier matched invoice")).toBeTruthy();
+  expect(screen.getByText("Note")).toBeTruthy();
+  expect(screen.queryByText("info")).toBeNull();
+
+  mounted.update(
+    {
+      status: "completed",
+      startedAt: "2026-11-01T00:00:00Z",
+      endedAt: "2026-11-01T00:00:05Z",
+    },
+    fromPartial({
+      stage: "completed",
+      visitedPages: [],
+      latestProposal: {
+        status: "findings_only",
+        proposal: {
+          summary: "No changes saved.",
+          findings: [
+            {
+              id: "f2",
+              severity: "warning",
+              title: "Order total differs from receipt",
+              detail: "Check shipping adjustment.",
+            },
+          ],
+          actions: [],
+        },
+      },
+    }),
+  );
+
+  expect(screen.getByText("Order total differs from receipt")).toBeTruthy();
+  expect(screen.getByText("Check")).toBeTruthy();
+  expect(screen.queryByText("warning")).toBeNull();
 });

@@ -66,11 +66,12 @@ export type SchemaEntity = {
   description: EntitySummary["description"];
   repository: EntityKernelFacts["repositoryPort"];
   detail: {
-    variant: EntitySummary["detail"]["variant"];
-    sections: Pick<
-      EntitySummary["detail"]["sections"][number],
-      "id" | "kind" | "title" | "group"
-    >[];
+    sections: {
+      id: string;
+      kind: string;
+      title: string | null;
+      weight: string;
+    }[];
   };
   filters: Pick<
     EntityKernelFacts["filterDescriptors"][number],

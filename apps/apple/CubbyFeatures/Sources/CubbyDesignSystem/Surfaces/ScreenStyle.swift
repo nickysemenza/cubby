@@ -281,70 +281,63 @@ package struct LoadingIndicator: View {
         ProgressView(label)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-}
 
-/// A shared shortcut: a compact horizontal label on Mac and a touch-sized tile on iOS.
-package struct ActionTile: View {
-    package let title: String
-    package let symbol: CubbyIcon
-    package var detail: String?
-
-    package nonisolated init(title: String, symbol: CubbyIcon, detail: String? = nil) {
-        self.title = title
-        self.symbol = symbol
-        self.detail = detail
+    /// A compact spinner without visible text for tight slots (toolbars, inline badges, button
+    /// overlays) that still speaks a label to VoiceOver (or stays hidden when sibling text names
+    /// the work).
+    package static func spinner(
+        label: String = "Loading",
+        controlSize: ControlSize = .small,
+        hiddenFromAccessibility: Bool = false
+    ) -> some View {
+        ProgressView()
+            .controlSize(controlSize)
+            .accessibilityLabel(label)
+            .accessibilityHidden(hiddenFromAccessibility)
     }
 
-    package var body: some View {
-        #if os(macOS)
-            let layout = AnyLayout(HStackLayout(alignment: .center, spacing: CubbyTokens.Space.sm))
-        #else
-            let layout = AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
-        #endif
-        layout {
-            Image(symbol)
-                .font(.body)
-                .foregroundStyle(CubbyTokens.interaction)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(title)
-                    .font(.cubbyTitle)
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .multilineTextAlignment(.leading)
-                if let detail {
-                    Text(detail)
-                        .font(.cubbyLabel)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-            }
+    /// An indeterminate linear progress bar with an explicit VoiceOver label.
+    package static func linear(label: String, value: String? = nil) -> some View {
+        ProgressView()
+            .progressViewStyle(.linear)
+            .accessibilityLabel(label)
+            .accessibilityValue(value ?? "")
+    }
+}
+
+/// Content-based stable identity for `ForEach` over sequences without a unique `Identifiable` key
+/// (prose lines, badge lists, table cells). Keys each element by its semantic key plus per-key
+/// occurrence count so sibling identities survive insertions without colliding on equal values.
+package struct StableItem<Element>: Identifiable {
+    package struct StableID: Hashable {
+        let key: AnyHashable
+        let occurrence: Int
+    }
+
+    package let id: StableID
+    package let value: Element
+    package let position: Int
+}
+
+package extension Sequence {
+    func stableKeyed<Key: Hashable>(by key: (Element) -> Key) -> [StableItem<Element>] {
+        var counts: [Key: Int] = [:]
+        var result: [StableItem<Element>] = []
+        for (position, element) in enumerated() {
+            let semantic = key(element)
+            let occurrence = counts[semantic, default: 0]
+            counts[semantic] = occurrence + 1
+            result.append(
+                StableItem(
+                    id: .init(key: AnyHashable(semantic), occurrence: occurrence),
+                    value: element,
+                    position: position
+                )
+            )
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(CubbyTokens.Space.md)
-        .frame(minHeight: minimumHeight, maxHeight: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous).fill(
-                CubbyTokens.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
-                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
-    }
-
-    private var minimumHeight: CGFloat {
-        #if os(macOS)
-            44
-        #else
-            84
-        #endif
+        return result
     }
 }
-
-/// Two equal columns on the 12pt rhythm — the shape every grid on these screens uses.
-package let cubbyTwoColumns = [
-    GridItem(.adaptive(minimum: 160), spacing: CubbyTokens.Space.md)
-]
 
 /// SwiftUI focus state, not a UIKit `resignFirstResponder` hack: the modifier owns a focus flag
 /// for the field it wraps and clears it from the Done key.

@@ -335,13 +335,12 @@ test("imports saved order mail from its Email page and follows the live Run to t
   if (!runShortcode) throw new Error("Import result has no Run");
   await runLink.click();
   await expect(page).toHaveURL(new RegExp(`/runs/${runShortcode}$`, "u"));
-  // The Run's summary lens counts its agent passes in the machinery band.
-  const machinery = page.getByRole("region", {
-    name: "Run machinery",
-    exact: true,
-  });
-  await machinery.scrollIntoViewIfNeeded();
-  await expect(machinery.getByText(/^\d+ pass(?:es)?$/u)).toBeVisible();
+  // The Run's Telemetry tab counts its agent passes.
+  await page.getByRole("tab", { name: "Telemetry", exact: true }).click();
+  const telemetry = await showDetailSection(page, "telemetry");
+  await expect(
+    telemetry.getByRole("button", { name: /^Passes (?:\d+ ok|—)$/u }),
+  ).toBeVisible();
   await expect.poll(async () => agent.emitted()).toContain("mail-read");
   const activeRun = await runByShortcode(runShortcode);
   expect(

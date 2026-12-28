@@ -34,67 +34,28 @@ const { definition, readSchemas } = defineEntityModel({
         "Save any Product to a member or household wishlist from Cubby or Chrome Capture.",
       actionLabel: "Add to Wishlist",
     },
-    detail: {
-      summary: [
-        {
-          kind: "records",
-          id: "product",
-          title: "Product",
-          viewKey: "relation:product",
-        },
-        {
-          kind: "records",
-          id: "party",
-          title: "For",
-          viewKey: "relation:party",
-        },
-        {
-          kind: "fields",
-          id: "price",
-          title: "Price",
-          fields: ["price"],
-        },
-        {
-          kind: "fields",
-          id: "tags",
-          title: "Tags",
-          fields: ["tags"],
-        },
-        {
-          kind: "fields",
-          id: "note",
-          title: "Note",
-          fields: ["note"],
-        },
-        {
-          kind: "fields",
-          id: "bought",
-          title: "Bought",
-          fields: ["boughtAt"],
-        },
-      ],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: ["productId", "ledgerPartyId", "tags", "note", "boughtAt"],
-        },
-        {
-          kind: "fields",
-          id: "status",
-          title: "Product & purchase",
-          fields: [
-            "brandName",
-            "price",
-            "latestPurchaseId",
-            "effectiveBought",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-      ],
-    },
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [{ title: "Price", show: "field:price" }],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "Wishlist",
+        weight: "answer",
+        fields: ["productId", "ledgerPartyId", "tags", "note", "boughtAt"],
+      },
+      {
+        kind: "facts",
+        id: "status",
+        title: "Product & purchase",
+        fields: ["brandName", "latestPurchaseId", "effectiveBought"],
+      },
+    ],
+    detail: {},
     list: {
       rail: [{ field: "price" }],
       savedViews: [

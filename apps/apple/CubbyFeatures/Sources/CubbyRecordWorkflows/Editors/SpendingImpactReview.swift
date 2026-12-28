@@ -91,7 +91,7 @@ package struct SpendingImpactReview: View {
                     if let inverse, review == nil {
                         Button("Undo last change") { Task { await apply(inverse, undo: true) } }
                     }
-                    if busy { ProgressView() }
+                    if busy { LoadingIndicator.spinner(label: "Updating spending category") }
                     if let failure { Text(failure).foregroundStyle(CubbyTokens.destructive) }
                 }
                 .disabled(busy)

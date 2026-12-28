@@ -1087,7 +1087,7 @@ package struct EntityListView: View {
                         }
                     }
                 )
-                HStack(spacing: 4) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     productsSwitchSegment(
                         title: "List", icon: .list, selected: switchSelection.wrappedValue == "list"
                     ) {
@@ -1102,7 +1102,7 @@ package struct EntityListView: View {
                     }
                     .accessibilityIdentifier("browse.product.switch.catalog")
                 }
-                .padding(3)
+                .padding(CubbyTokens.Space.xs)
                 .background(
                     RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                         .fill(CubbyTokens.well)
@@ -1123,7 +1123,7 @@ package struct EntityListView: View {
             title: String, icon: CubbyIcon, selected: Bool, action: @escaping () -> Void
         ) -> some View {
             Button(action: action) {
-                HStack(spacing: 6) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     Image(icon)
                         .font(.subheadline)
                         .accessibilityHidden(true)
@@ -1688,7 +1688,7 @@ package struct EntityListView: View {
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(CubbyTokens.interaction)
                             .padding(.horizontal, CubbyTokens.Space.sm)
-                            .padding(.vertical, 2)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(Capsule().fill(CubbyTokens.positiveSurface))
                             .overlay(
                                 Capsule().strokeBorder(
@@ -1711,12 +1711,8 @@ package struct EntityListView: View {
             Group {
                 switch load {
                 case .loading:
-                    HStack(spacing: CubbyTokens.Space.xs) {
-                        ProgressView().controlSize(.small)
-                        Text("Loading sizes…")
-                            .font(.caption)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
+                    LoadingIndicator(label: "Loading sizes…")
+                        .font(.caption)
                 case .failed(let message):
                     HStack(spacing: CubbyTokens.Space.sm) {
                         Text(message)
@@ -1740,7 +1736,7 @@ package struct EntityListView: View {
                 Rectangle()
                     .fill(CubbyTokens.hairlineStrong)
                     .frame(width: 3)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                 tableTitle(member)
                 if let diff = member.groupDiff?.trimmingCharacters(in: .whitespacesAndNewlines),
                     !diff.isEmpty
@@ -1748,8 +1744,8 @@ package struct EntityListView: View {
                     Text(diff)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, CubbyTokens.Space.sm)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                         .background(
                             RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                                 .fill(CubbyTokens.well)
@@ -1872,10 +1868,20 @@ package struct EntityListView: View {
                             if FoldedGroupRowID.isRecordID(row.id),
                                 let command = ActionPlacement(entity: descriptor, row: row).rowCommand
                             {
-                                RowCommandButton(action: command, key: key, row: row, runner: rowActions)
-                                    .controlSize(.small)
-                                    .frame(minHeight: EntityTableLayout.cellContentHeight)
-                                    .environment(cellAppModel)
+                                LeadingRowCommand(
+                                    action: command,
+                                    busy: rowActions.busy,
+                                    accessibilityHidden: true,
+                                    accessibilityIdentifier:
+                                        "browse.\(key.rawValue).command.\(command.id).\(row.id)"
+                                ) {
+                                    rowActions.run(
+                                        command, key: key, row: row, appModel: cellAppModel, openURL: openURL,
+                                        select: { _ in })
+                                }
+                                .controlSize(.small)
+                                .frame(minHeight: EntityTableLayout.cellContentHeight)
+                                .environment(cellAppModel)
                             }
                         }
                         .width(28)
@@ -2186,7 +2192,7 @@ package struct EntityListView: View {
                             title: row.title, toggle: toggle)
                     }
                     NavigationLink(value: Route.entityDetail(key, id: row.id)) {
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(titleParts.title)
                                 .font(.body.weight(.medium))
                                 .lineLimit(1)
@@ -2623,7 +2629,15 @@ package struct EntityListView: View {
                     toggle: toggle)
             }
             if let command {
-                RowCommandButton(action: command, key: key, row: row, runner: rowActions)
+                LeadingRowCommand(
+                    action: command,
+                    busy: rowActions.busy,
+                    accessibilityHidden: true,
+                    accessibilityIdentifier: "browse.\(key.rawValue).command.\(command.id).\(row.id)"
+                ) {
+                    rowActions.run(
+                        command, key: key, row: row, appModel: appModel, openURL: openURL, select: { _ in })
+                }
             }
             Group {
                 #if os(macOS)

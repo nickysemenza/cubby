@@ -9,6 +9,8 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import {
   auditLog,
+  importPreparedLine,
+  importPreparedOrder,
   run as runTable,
   runOperation,
   runStep,
@@ -312,6 +314,142 @@ describe("Run detail reports", () => {
     });
     expect(nextRows[0]?.detail?.text).toContain(operationId);
     expect(nextRows[0]?.detail?.text).toContain("synthetic-new-work");
+  });
+
+  it("keeps the polled import reports apart, so one broken payload fails only its own", async () => {
+    const { run, id } = await startRun();
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({
+        imported: 2,
+        progressHistory: [
+          {
+            generation: "synthetic-generation",
+            sequence: 0,
+            eventId: "synthetic-event",
+            phase: "reading",
+            currentItem: null,
+            awaitingApproval: false,
+            detail: null,
+            createdAt: "2026-09-20T00:00:00.000Z",
+          },
+        ],
+      })
+      .where(eq(runTable.id, run.id));
+    const [order] = await getDb(ctx.db)
+      .insert(importPreparedOrder)
+      .values({
+        runId: run.id,
+        prepareOperationId: "synthetic-prepare",
+        itemOperationId: "synthetic-prepare-item",
+        stableOrderId: "synthetic-order",
+        sourceKind: "vendor_export",
+        sourceExternalKey: "synthetic-source",
+        sourceChecksum: "a".repeat(64),
+        evidenceChecksum: "b".repeat(64),
+        extractionRevision: "synthetic",
+        extraction: {},
+        targetFingerprint: "c".repeat(64),
+        evidenceFingerprint: "d".repeat(64),
+      })
+      .returning();
+    if (!order) throw new Error("The prepared order was not stored.");
+    const [line] = await getDb(ctx.db)
+      .insert(importPreparedLine)
+      .values({
+        preparedOrderId: order.id,
+        stableLineId: "synthetic-line",
+        position: 0,
+        line: { title: "Synthetic part", amount: 5, lineKind: "principal" },
+        identifiers: {},
+        candidates: [],
+      })
+      .returning();
+    if (!line) throw new Error("The prepared line was not stored.");
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values({
+        runId: run.id,
+        operationId: "synthetic-commit",
+        kind: "commit_purchase_import",
+        inputFingerprint: "e".repeat(64),
+        state: "completed",
+        result: {
+          runId: id,
+          operationId: "synthetic-commit",
+          status: "running",
+          items: [
+            {
+              stableOrderId: "synthetic-order",
+              outcome: "created",
+              purchaseId: null,
+              findingCount: 0,
+            },
+          ],
+        },
+      });
+    const read = async () => {
+      const batch = await buildEntityReports(ctx.db, {
+        id,
+        slots: [...POLLED],
+      });
+      return {
+        failed: (batch.failures ?? []).map((failure) => failure.slot),
+        blocks: (slot: (typeof POLLED)[number]) =>
+          batch.reports.find((entry) => entry.slot === slot)?.report.blocks,
+      };
+    };
+
+    const whole = await read();
+    expect(whole.failed).toEqual([]);
+    expect(whole.blocks("run.import-prepared-orders")?.[0]).toMatchObject({
+      form: { disabledReason: expect.stringMatching(/^Submission recorded/u) },
+    });
+
+    await getDb(ctx.db)
+      .update(importPreparedLine)
+      .set({ line: {} })
+      .where(eq(importPreparedLine.id, line.id));
+    const broken = await read();
+    expect(broken.failed).toEqual(["run.import-prepared-orders"]);
+    const others = POLLED.filter(
+      (slot) => slot !== "run.import-prepared-orders",
+    );
+    expect(others.map(broken.blocks)).toEqual(others.map(whole.blocks));
+    expect(broken.blocks("run.import-stats")?.[0]).toMatchObject({
+      figures: expect.arrayContaining([
+        expect.objectContaining({ label: "Imported", value: 2 }),
+      ]),
+    });
+    expect(broken.blocks("run.import-progress-live")?.[0]).toMatchObject({
+      kind: "note",
+      text: "reading",
+    });
+  });
+
+  it("lists only unfinished work as open", async () => {
+    const { run, id } = await startRun();
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values(
+        (["started", "completed", "failed"] as const).map((state, index) => ({
+          runId: run.id,
+          operationId: `synthetic-${state}`,
+          kind: "synthetic_work",
+          inputFingerprint: String(index).repeat(64),
+          startedAt: new Date(Date.UTC(2026, 8, 20, 0, 0, index)),
+          state,
+        })),
+      );
+    const { blocks } = await buildEntityReport(ctx.db, {
+      slot: "run.open-work",
+      scope: { kind: "record", id },
+    });
+    expect(
+      blocks.flatMap((block) =>
+        block.kind === "table" ? block.rows.map((row) => row.id) : [],
+      ),
+    ).toEqual(["operation:synthetic-started"]);
   });
 
   it("keeps paged Run cursors and reads updated status on the next request", async () => {

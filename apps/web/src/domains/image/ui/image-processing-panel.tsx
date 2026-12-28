@@ -14,7 +14,7 @@ import { z } from "zod";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type { DetailHeaderAction } from "~/entity/entity-detail/detail-slots";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
@@ -178,10 +178,10 @@ function IdentificationSummary({ image }: { image: ImageWithEntity }) {
     return (
       <section className="space-y-2" aria-label="Product identification">
         <h4 className="text-sm font-medium">Product identification</h4>
-        <Description>
+        <EmptyState size="inline">
           No current identification result. Queue missing processing to evaluate
           this image.
-        </Description>
+        </EmptyState>
       </section>
     );
   const coverage = describeImageIdentificationCoverage(identification);
@@ -276,6 +276,7 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
   const transparent = status.data
     ? fieldValueOf(status.data.fields.representations)?.transparent
     : undefined;
+  const [editingCorrection, setEditingCorrection] = useState(false);
   const [correction, setCorrection] = useState("");
   const save = useActionMutation({
     mutationFn: imageProcessing.confirmDescription.mutationOptions,
@@ -284,9 +285,22 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
   if (image.status !== "UPLOADED") return null;
   return (
     <section className="space-y-3" aria-label="Image processing">
-      <h3 className="text-sm font-medium">
-        Image representations and descriptions
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">
+          Image representations and descriptions
+        </h3>
+        {!editingCorrection && image.sha256 ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="text-xs text-link"
+            onClick={() => setEditingCorrection(true)}
+          >
+            Correct description…
+          </Button>
+        ) : null}
+      </div>
       <DetailAction>
         <ImageProcessingActions image={image} />
       </DetailAction>
@@ -318,41 +332,56 @@ export function ImageProcessingPanel({ image }: { image: ImageWithEntity }) {
       ) : (
         <LoadingLine align="center" label="Loading processing status…" />
       )}
-      <Textarea
-        aria-label="Corrected image description"
-        value={correction}
-        onChange={(event) => setCorrection(event.target.value)}
-        placeholder="Confirm a description or correct a model claim"
-        maxLength={4000}
-      />
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          disabled={save.isPending || !correction.trim() || !image.sha256}
-          onClick={() =>
-            save.mutate(
-              {
-                id,
-                contentHash: image.sha256 ?? "",
-                operationId: crypto.randomUUID(),
-                expectedEffectId:
-                  status.data?.correction?.owner?.effectId ?? null,
-                description: correction.trim(),
-              },
-              // A refused save keeps the draft; a saved one is now the
-              // Confirmed correction above, so the box is ready for the next.
-              {
-                onSuccess: (_, saved) =>
-                  setCorrection((current) =>
-                    current.trim() === saved.description ? "" : current,
-                  ),
-              },
-            )
-          }
-        >
-          Save correction
-        </Button>
-      </div>
+      {editingCorrection ? (
+        <div className="space-y-2">
+          <Textarea
+            aria-label="Corrected image description"
+            value={correction}
+            onChange={(event) => setCorrection(event.target.value)}
+            placeholder="Confirm a description or correct a model claim"
+            maxLength={4000}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              disabled={save.isPending || !correction.trim() || !image.sha256}
+              onClick={() =>
+                save.mutate(
+                  {
+                    id,
+                    contentHash: image.sha256 ?? "",
+                    operationId: crypto.randomUUID(),
+                    expectedEffectId:
+                      status.data?.correction?.owner?.effectId ?? null,
+                    description: correction.trim(),
+                  },
+                  // A refused save keeps the draft; a saved one is now the
+                  // Confirmed correction above, so the box closes cleanly.
+                  {
+                    onSuccess: (_, saved) => {
+                      setCorrection((current) =>
+                        current.trim() === saved.description ? "" : current,
+                      );
+                      setEditingCorrection(false);
+                    },
+                  },
+                )
+              }
+            >
+              Save correction
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={save.isPending}
+              onClick={() => setEditingCorrection(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -362,9 +391,9 @@ function useImageProcessingStatus(id: ReturnType<typeof imageShortcode.parse>) {
   return useQuery(imageProcessing.status.queryOptions({ id }));
 }
 
-export const ImageDetailActions: DetailSlotComponent<"image"> = ({
-  record,
-}) => <ImageProcessingActions image={record} />;
+export const ImageDetailActions: DetailHeaderAction<"image"> = ({ record }) => (
+  <ImageProcessingActions image={record} />
+);
 
 function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
   const id = imageShortcode.parse(image.id);

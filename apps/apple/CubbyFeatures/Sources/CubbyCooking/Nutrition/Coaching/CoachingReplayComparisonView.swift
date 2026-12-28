@@ -46,7 +46,7 @@ package struct CoachingReplayComparisonView: View {
                     Image(.info)
                         .foregroundStyle(CubbyTokens.info)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text("Readiness check only — no switch action here")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.foreground)
@@ -68,7 +68,7 @@ package struct CoachingReplayComparisonView: View {
                         .foregroundStyle(item.status.tone.color)
                         .cubbyIconSlot(width: 18, relativeTo: .subheadline)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                             Text(item.label)
                                 .font(.cubbyTitle)

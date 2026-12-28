@@ -206,6 +206,12 @@ export function toPublicErrorPayload(error: UnparsedError): PublicErrorPayload {
   return payload;
 }
 
+/** The caller may not read this. One answer for the whole read, never a partial result. */
+export function isAuthorizationError(error: UnparsedError): boolean {
+  const { code } = toPublicErrorPayload(error);
+  return code === "UNAUTHORIZED" || code === "FORBIDDEN";
+}
+
 function readPublicErrorCarrier(error: UnparsedError) {
   try {
     return publicErrorCarrierSchema.safeParse(error);

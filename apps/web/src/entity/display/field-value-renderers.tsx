@@ -1,6 +1,7 @@
 import type { AuditEntityKind } from "@cubby/schemas/audit";
 import { classificationFieldDisplayRefusal } from "@cubby/schemas/classification-field-policy";
 import { amount as amountSchema } from "@cubby/schemas/codec";
+import { dataCheck, dataCheckLabel } from "@cubby/schemas/data-quality";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import { displayItems } from "@cubby/schemas/entity-definitions/label-field";
@@ -193,6 +194,12 @@ export function renderFormattedScalar(
       ) : (
         renderScalarValue(value, surface)
       );
+    case "identifier":
+      return value.kind === "number" ? (
+        <span className="font-mono tabular-nums">{String(value.raw)}</span>
+      ) : (
+        renderScalarValue(value, surface)
+      );
     case "arrayCount": {
       const items = listItems(value);
       return items ? (
@@ -210,7 +217,15 @@ export function renderFormattedScalar(
     case "join": {
       const items = listItems(value);
       if (!items) return renderScalarValue(value, surface);
-      const joined = items.map(joinItemLabel).filter(Boolean).join(", ");
+      const formatItem =
+        context?.field.key === "dataGaps"
+          ? (item: unknown) => {
+              const raw = joinItemLabel(item);
+              const parsed = dataCheck.safeParse(raw);
+              return parsed.success ? dataCheckLabel[parsed.data] : raw;
+            }
+          : joinItemLabel;
+      const joined = items.map(formatItem).filter(Boolean).join(", ");
       return joined ? (
         <span className="text-xs text-muted-foreground">{joined}</span>
       ) : (
@@ -578,22 +593,22 @@ export const renderDateRangeValue = <TRecord extends object>(
   const value = readDateRange(record, field);
   if (value === null) return <NoneValue />;
   const period = field.dateRange?.semantics === "period";
-  // The prefix and the date never split; DateDisplay breaks only between the
-  // date and its distance, so a narrow card wraps instead of clipping.
+  const prefix =
+    period && value.start && !value.end
+      ? "From "
+      : !value.start
+        ? "Through "
+        : null;
+  // The prefix stays attached to the date itself; DateDisplay breaks only
+  // between the date and its distance, so narrow cells never split "From".
   return (
-    <span className="inline-flex flex-wrap items-baseline gap-x-1">
-      {period && value.start && !value.end
-        ? "From "
-        : !value.start
-          ? "Through "
-          : null}
-      <DateDisplay
-        start={value.start}
-        end={value.end}
-        due={!period && isUnsettledRecord(record)}
-        className="tabular-nums"
-      />
-    </span>
+    <DateDisplay
+      start={value.start}
+      end={value.end}
+      prefix={prefix}
+      due={!period && isUnsettledRecord(record)}
+      className="tabular-nums"
+    />
   );
 };
 
@@ -653,6 +668,8 @@ export function renderSuggestedListFieldValue<TRecord extends { id: string }>(
 /** What a `display.labelPath` / `detailLabelPath` read may carry: text, or a `[]` projection of text. */
 const labelValue = z.union([z.string().min(1), z.array(z.string()).min(1)]);
 
+const referenceId = z.string().min(1);
+
 /** The text the record carries at a declared label path, or `null` when it has none. */
 export function readLabel<TRecord extends object>(
   record: TRecord,
@@ -664,8 +681,8 @@ export function readLabel<TRecord extends object>(
 }
 
 /** Reference fields link to the target's detail route; a field with a
- * `detailLabelPath` prints the text the server composed for it; everything
- * else renders through its declared `display.format`. */
+ * `detailLabelPath` prints the text the server composed for it, as a link when
+ * it names the one record the field points at; everything else renders through its declared `display.format`. */
 export function renderDetailFieldValue<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
@@ -711,6 +728,16 @@ export function renderDetailFieldValue<TRecord extends object>(
   }
   if (field.display.detailLabelPath) {
     const label = readLabel(record, field.display.detailLabelPath);
+    // The label names one record the value points at: draw that record's link.
+    const target =
+      label !== null && field.reference && field.display.readPath
+        ? referenceId.safeParse(readPathValue(record, field.display.readPath))
+        : null;
+    if (target?.success && field.reference)
+      return referenceLink(field.reference.entity, {
+        id: target.data,
+        name: label,
+      });
     return label === null ? (
       <>Not recorded</>
     ) : (
@@ -755,14 +782,13 @@ function renderFieldValue<TRecord extends object>(
   singleLine = false,
 ): ReactNode {
   const reference = readDisplayReferenceField(record, field);
-  // A total with no column of its own reads as the text the server composed.
-  if (
-    reference === null &&
-    !field.readKey &&
-    field.display.readPath === null &&
-    field.display.labelPath !== null
-  )
-    return readLabel(record, field.display.labelPath);
+  // A list surface prints the text the server composed; a field with no value
+  // of its own has nothing else to show anywhere.
+  if (reference === null && field.display.labelPath !== null) {
+    const label = readLabel(record, field.display.labelPath);
+    const valueless = !field.readKey && field.display.readPath === null;
+    if (valueless || (surface === "list" && label !== null)) return label;
+  }
   if (reference === null) {
     const rendered = renderFieldScalar(
       queryClient,

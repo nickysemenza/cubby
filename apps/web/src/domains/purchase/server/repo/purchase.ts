@@ -42,6 +42,8 @@ import {
   purchaseFinancialReconciliation,
   purchaseReconciliation,
   RECONCILIATION_TOLERANCE,
+  purchasePaperwork,
+  type PurchasePaperworkInput,
   reconcilePurchase,
   sourceReconciliationToleranceMinor,
   splitExpenseDelta,
@@ -1562,7 +1564,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             const value = aggregateOf(loaded, row.id);
             const financial =
               loaded.financial.get(row.id) ?? emptyPurchaseFinancialAggregate();
-            const reconciliation = reconcilePurchase({
+            const paperwork: PurchasePaperworkInput = {
               // List storage projection has already decoded minor units to the dollar wire.
               statedTotal: rawPurchaseOut.shape.statedTotal.parse(
                 row.statedTotal,
@@ -1589,7 +1591,8 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               sourceUnpricedExpenseCount: Number(
                 value.vendorSourceUnpricedExpenseCount,
               ),
-            });
+            };
+            const reconciliation = reconcilePurchase(paperwork);
             const financialReconciliation = calculateFinancialReconciliation({
               settleableExpenseTotal: Number(value.settleableExpenseTotal),
               settleableUnpricedExpenseCount: Number(
@@ -1609,14 +1612,10 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             return {
               reconciliation,
               financialReconciliation,
-              reconciliationLabel: reconciliationLabel({
-                // List storage projection has already decoded minor units to the dollar wire.
-                statedTotal: rawPurchaseOut.shape.statedTotal.parse(
-                  row.statedTotal,
-                ),
-                expenseTotal: Number(value.expenseTotal),
+              reconciliationLabel: reconciliationLabel(
                 reconciliation,
-              }),
+                purchasePaperwork(paperwork),
+              ),
               financialReconciliationLabel: settlementLabel(
                 financialReconciliation,
               ),

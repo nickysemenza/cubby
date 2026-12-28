@@ -1,5 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -100,12 +101,21 @@ const LazyProductPillLink: React.FC<{ productId: string }> = ({
 };
 
 // Source label + provenance pill, shared by the desktop cell and the mobile card.
-const MappingSource: React.FC<{ mapping: UnitMapping }> = ({ mapping }) => {
+const MappingSource: React.FC<{ mapping: UnitMapping; recordId?: string }> = ({
+  mapping,
+  recordId,
+}) => {
   const { source, sourceMetadata } = mapping;
-  if (!sourceMetadata) return <>{source || ""}</>;
+  const label = capitalize(source || "");
+  // A pill naming the page it is on says nothing.
+  if (
+    !sourceMetadata ||
+    (sourceMetadata.type === "product" && sourceMetadata.productId === recordId)
+  )
+    return <>{label}</>;
   return (
     <Row as="span" align="center" gap="xs">
-      <span>{source || ""}</span>
+      <span>{label}</span>
       {sourceMetadata.type === "food" && (
         <LazyFoodPillLink fdcId={sourceMetadata.fdcId} />
       )}
@@ -122,7 +132,9 @@ export const UnitMappingsTable: React.FC<{
   /** Must match the `kinds` passed to the sibling ConversionCapabilities so
    * row icons and coverage chips grade against the same kind universe. */
   kinds?: readonly BaseKind[];
-}> = ({ mappings, kinds }) => {
+  /** The record whose page this is; its own pill is left out. */
+  recordId?: string;
+}> = ({ mappings, kinds, recordId }) => {
   // Same engine the coverage chips read, so a row's lit icon and the chip above
   // can't disagree. Cheap (6 cached probes), memoized per mapping set.
   const covered = useMemo(
@@ -160,10 +172,14 @@ export const UnitMappingsTable: React.FC<{
             </Row>
           ),
         },
-        col.text("Source", (m) => <MappingSource mapping={m} />, {
-          headClassName: "w-full",
-          cellClassName: "w-full truncate text-muted-foreground",
-        }),
+        col.text(
+          "Source",
+          (m) => <MappingSource mapping={m} recordId={recordId} />,
+          {
+            headClassName: "w-full",
+            cellClassName: "w-full truncate text-muted-foreground",
+          },
+        ),
       ]}
     />
   );

@@ -14,7 +14,6 @@ import {
 } from "~/domains/purchase-agent/server/service/transcript-value";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import {
-  controlRun,
   findRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/domains/run/server/repo/run-control";
@@ -23,6 +22,7 @@ import {
   runCoordinator,
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { createAppError } from "~/server/errors/app-error";
 import { delegatedRunHolds } from "~/server/http/authenticate";
 import type {
   AuthenticatedRequestContext,
@@ -32,7 +32,7 @@ import type {
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
 const detailSuffix = /^calls\/[a-f0-9]{64}$/u;
-const allowedSuffix = /^(?:|abort|stream)$/u;
+const allowedSuffix = /^(?:|stream)$/u;
 
 const FOREIGN_RUN = "Import Run does not belong to this member";
 
@@ -77,8 +77,7 @@ export async function readPurchaseAgentConversation(input: {
   const scope = await loadMemberAgentRunScope({ ...input, readOnly: true });
   if (!scope) throw new Error(FOREIGN_RUN);
   const agents = getPurchaseImportRunAgentNamespace();
-  if (!agents)
-    throw new Error("Purchase Agent conversation service is unavailable");
+  if (!agents) throw new Error(AGENT_UNAVAILABLE);
   const response = await runCoordinator(agents, scope.public.agentId).fetch(
     new Request("https://purchase-agent.internal/transcript", {
       method: "GET",
@@ -101,6 +100,53 @@ export async function readPurchaseAgentConversation(input: {
   return parsed;
 }
 
+/**
+ * Stop a Run and its live agent, in this order: the caller proved it holds the
+ * agent, the Run is cancelled (which records the event), the coordinator is told.
+ * An agent that is not loaded keeps the abort for its next page
+ * (`agent-host.ts`), so telling it can succeed after the Run has ended.
+ */
+async function abortAgent(input: {
+  scope: NonNullable<Awaited<ReturnType<typeof loadMemberAgentRunScope>>>;
+  publicId: string;
+  context: AuthenticatedRequestContext;
+  cancel: () => Promise<unknown>;
+  request: Request;
+}): Promise<Response | null> {
+  await input.cancel();
+  const agents = getPurchaseImportRunAgentNamespace();
+  if (!agents) return null;
+  const response = await runCoordinator(
+    agents,
+    input.scope.public.agentId,
+  ).fetch(input.request);
+  return response;
+}
+
+const AGENT_UNAVAILABLE = "Purchase Agent conversation service is unavailable";
+
+/** `run.command` abort_agent. `cancel` checks the command and ends the Run. */
+export async function abortPurchaseAgent(input: {
+  publicId: string;
+  context: AuthenticatedRequestContext;
+  party: CurrentParty;
+  cancel: () => Promise<unknown>;
+}) {
+  const scope = await loadMemberAgentRunScope(input);
+  if (!scope) throw createAppError("RUN_CONTROL_REFUSED", FOREIGN_RUN);
+  const response = await abortAgent({
+    ...input,
+    scope,
+    request: new Request("https://purchase-agent.internal/abort", {
+      method: "POST",
+    }),
+  });
+  if (!response?.ok)
+    throw new Error(
+      `The Run was stopped, but its agent did not answer: ${response ? await response.text() : AGENT_UNAVAILABLE}`,
+    );
+}
+
 export function purchaseAgentRequestIsWritable(input: {
   method: string;
   status: string;
@@ -109,7 +155,6 @@ export function purchaseAgentRequestIsWritable(input: {
   return (
     input.method === "GET" ||
     input.method === "HEAD" ||
-    input.suffix === "abort" ||
     ACTIVE_STATUSES.has(input.status)
   );
 }
@@ -160,24 +205,17 @@ export async function proxyPurchaseAgentRequest(input: {
     );
   }
 
-  if (input.request.method === "POST" && suffix === "abort")
-    await controlRun(input.context.db, input.context.actorContext, {
-      runPublicId: publicId,
-      action: "cancel",
-    });
-
+  const forwarded = createPurchaseAgentRequest(input.request, suffix);
   const agents = getPurchaseImportRunAgentNamespace();
-  if (!agents) {
+  const response = agents
+    ? await runCoordinator(agents, scope.public.agentId).fetch(forwarded)
+    : null;
+  if (!response)
     return Response.json(
-      { error: "Purchase Agent conversation service is unavailable" },
+      { error: AGENT_UNAVAILABLE },
       { status: 503, headers },
     );
-  }
-
-  const response = await runCoordinator(agents, scope.public.agentId).fetch(
-    createPurchaseAgentRequest(input.request, suffix),
-  );
-  if (response.ok && input.request.method === "POST" && suffix !== "abort") {
+  if (response.ok && input.request.method === "POST") {
     await recordRunControlEvent(input.context.db, input.context.actorContext, {
       runPublicId: publicId,
       action: "prompt",

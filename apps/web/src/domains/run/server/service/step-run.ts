@@ -5,7 +5,6 @@ import {
   isExecutedRunPurpose,
   isStepRunPurpose,
   RUN_KINDS,
-  sweepRunInput,
   type RunStepDeclaration,
 } from "@cubby/schemas/run-fields";
 import {
@@ -41,6 +40,7 @@ import {
   listRunSteps,
   otherActiveRun,
   pauseStepRun,
+  plannedStepKeysForRun,
   readStepRunOwner,
   recordRunStepPage,
   reopenRunStep,
@@ -68,22 +68,12 @@ async function planForRun(
 ): Promise<StepPlan> {
   if (!isStepRunPurpose(owner.purpose) || !isExecutedRunPurpose(owner.purpose))
     throw new Error(`${owner.purpose} Runs are not executed by run.execute`);
-  const families =
-    owner.purpose === "sweep"
-      ? new Set<string>(
-          sweepRunInput
-            .parse(owner.input)
-            .families.map((entry) => entry.family),
-        )
-      : null;
+  const allowedKeys = plannedStepKeysForRun(owner.purpose, owner.input);
   const drivers = await stepDriversFor(owner.purpose);
   const declarations: readonly RunStepDeclaration[] =
     RUN_KINDS[owner.purpose].steps;
   return declarations
-    .filter(
-      (declaration) =>
-        !families || !declaration.family || families.has(declaration.family),
-    )
+    .filter((declaration) => allowedKeys.has(declaration.key))
     .flatMap((declaration) => {
       const driver = drivers[declaration.key];
       return driver ? [{ declaration, driver }] : [];
@@ -240,8 +230,9 @@ export async function advanceStepRun(
   }
   const next = rows.find((step) => !isTerminalStep(step.state));
   if (!next) {
-    await finishStepRun(db, owner, rows, params.attempt);
-    return { kind: "finished" };
+    const finish = await finishStepRun(db, owner, params.attempt);
+    // A retry landed first: its steps are the next page's work.
+    return finish === "reopened" ? { kind: "continue" } : { kind: finish };
   }
   const entry = steps.find((step) => step.declaration.key === next.key);
   if (!entry) {
@@ -634,32 +625,28 @@ async function pauseStep(
   );
 }
 
-async function finishStepRun(
-  db: Database,
-  owner: RunRow,
-  steps: readonly RunStepRow[],
-  attempt: number,
-) {
-  // A retired step (removed family) never ran, so it is neither work nor a counted step.
-  const live = steps.filter(
-    (step) => !runStepMeta.safeParse(step.meta).data?.retired,
-  );
-  const failed = live.filter((step) => step.state === "failed");
-  const worked = live.some((step) => step.done + step.failed > 0);
-  await recordRunProgress(
-    db,
-    owner.id,
-    "finished",
-    failed.length
-      ? `Finished · ${failed.length} of ${live.length} steps with failures`
-      : `Finished · ${live.length} steps`,
-    { attempt, sequence: Number.MAX_SAFE_INTEGER },
-  );
-  await finishStepRunRow(db, owner.id, attempt, {
-    failedLabels: failed.map((step) => step.label),
-    routine: owner.trigger === "scheduled" && !worked,
+const finishStepRun = (db: Database, owner: RunRow, attempt: number) =>
+  finishStepRunRow(db, owner.id, attempt, async (tx, steps) => {
+    // A retired step (removed family) never ran, so it is neither work nor a counted step.
+    const live = steps.filter(
+      (step) => !runStepMeta.safeParse(step.meta).data?.retired,
+    );
+    const failed = live.filter((step) => step.state === "failed");
+    const worked = live.some((step) => step.done + step.failed > 0);
+    await recordRunProgress(
+      tx,
+      owner.id,
+      "finished",
+      failed.length
+        ? `Finished · ${failed.length} of ${live.length} steps with failures`
+        : `Finished · ${live.length} steps`,
+      { attempt, sequence: Number.MAX_SAFE_INTEGER },
+    );
+    return {
+      failedLabels: failed.map((step) => step.label),
+      routine: owner.trigger === "scheduled" && !worked,
+    };
   });
-}
 
 /**
  * "Retry failed" on one step: its failures become work again and the Run

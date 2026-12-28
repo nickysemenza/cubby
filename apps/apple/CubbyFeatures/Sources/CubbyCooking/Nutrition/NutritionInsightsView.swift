@@ -200,14 +200,14 @@ struct NutritionInsightsView: View {
             ? "Nothing eaten"
             : MeasuredText.label(average.amount, style: style, estimated: average.isEstimated)
         let notes = averageNotes(average)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     Text(text).fontWeight(.semibold).monospacedDigit()
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title)
                     Text(text).fontWeight(.semibold).monospacedDigit()
                 }
@@ -279,11 +279,11 @@ private struct NutritionDayDetails: View {
                 goals(progress, shown: rollup)
             }
             SheetCard {
-                SummaryBlockHeader("What makes up this total")
+                CubbySectionHeader("What makes up this total", style: .editorial)
                 NutrientContributionsView(entries: entries)
             }
             SheetCard {
-                SummaryBlockHeader("All nutrients")
+                CubbySectionHeader("All nutrients", style: .editorial)
                 NutrientCatalogRows { MeasuredAmount(totals.nutrition[$0.key]) }
             }
         } else {

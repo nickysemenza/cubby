@@ -62,15 +62,23 @@ public final class ConnectedSectionModel: Identifiable {
 @Observable
 public final class ConnectedRecordsPreviewModel {
     public let source: EntityRef
+    /// When set, the server restricts 1-hop direct relations in this preview to the resolved
+    /// page's native Connected remainder before sampling and counting.
+    public let allowedDirectRelations: [String]?
     public private(set) var preview: ConnectedRecordsPreviewOutput?
     public private(set) var loading = false
     public private(set) var error: String?
 
     private let client: CubbyClient
 
-    public init(source: EntityRef, client: CubbyClient) {
+    public init(
+        source: EntityRef,
+        client: CubbyClient,
+        allowedDirectRelations: [String]? = nil
+    ) {
         self.source = source
         self.client = client
+        self.allowedDirectRelations = allowedDirectRelations
     }
 
     public func loadInitial() async {
@@ -83,11 +91,25 @@ public final class ConnectedRecordsPreviewModel {
         loading = true
         defer { loading = false }
         do {
-            preview = try await client.connectedRecordsPreview(source: source)
+            preview = try await client.connectedRecordsPreview(
+                source: source,
+                allowedDirectRelations: allowedDirectRelations
+            )
             error = nil
         } catch {
             self.error = error.userMessage
         }
+    }
+}
+
+public extension EntityDescriptor {
+    /// Direct relationships owned by the native page's `connected` remainder section, sent as
+    /// `allowedDirectRelations` on `entity.connectedRecordsPreview`.
+    var nativeConnectedDirectRelations: [String]? {
+        presentation.page.sections.compactMap { section -> [String]? in
+            if case .connected(let relations) = section.body { return relations }
+            return nil
+        }.first
     }
 }
 

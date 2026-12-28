@@ -185,6 +185,7 @@ export interface AvailabilityPort {
     recipeShortcode: RecipeShortcode,
     resolvedId?: RecipeId,
     decisions?: RecipeDecisions,
+    scale?: number,
   ): Promise<RecipeAvailability>;
   getAggregatedNeeds(lines: PlannedAvailabilityLine[]): Promise<{
     needs: AggregatedNeed[];

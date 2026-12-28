@@ -3,14 +3,14 @@ import { useState } from "react";
 
 import { ReceiptInvestigationDetailActions } from "~/domains/browser-companion/ui/receipt-investigation";
 import { VerbButton } from "~/entity/actions/action-verb-ui";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type { DetailHeaderAction } from "~/entity/entity-detail/detail-slots";
 import { ExpenseDetailActions } from "~/entity/entity-detail/report-slot";
 import type { SectionActionComponent } from "~/entity/entity-detail/section-actions";
 
 import { ReceiveExpenseDialog } from "./receive-expense-dialog";
 import { SplitExpenseDialog } from "./split-expense-dialog";
 
-export const ExpenseHeaderActions: DetailSlotComponent<"expense"> = ({
+export const ExpenseHeaderActions: DetailHeaderAction<"expense"> = ({
   record,
 }) => (
   <>

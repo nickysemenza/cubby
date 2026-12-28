@@ -1,13 +1,13 @@
 import { classificationFieldRefusal } from "@cubby/schemas/classification-field-policy";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
 import {
   FIELD_STALE_LABEL,
   fieldDefaultLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
@@ -35,8 +35,7 @@ import {
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { clickEditsValue } from "~/ui/data-ink/table/cell-edit-trigger";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -116,17 +115,25 @@ function RowEditor<E extends GenericDetailEntity>({
     <span
       ref={host}
       data-row-editor
-      className="group/row-editor flex min-w-0 flex-1 items-start gap-1.5"
+      // Sized by its text, so a quality note beside it wraps below instead of squeezing it.
+      className="group/row-editor flex min-w-0 flex-auto items-start gap-1.5"
     >
       {/* A structured renderer draws nothing for an empty value: the row still
           says so in words beside its editor. */}
-      <span className="min-w-0 flex-1 empty:text-muted-foreground empty:before:content-['Not_recorded']">
+      {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- the Edit button beside it is the same action by keyboard. */}
+      <span
+        onClick={(event) => {
+          if (clickEditsValue(event)) setOpen(true);
+        }}
+        className="min-w-0 flex-1 cursor-text rounded-chip empty:text-muted-foreground empty:before:content-['Not_recorded'] hover:bg-row-hover"
+      >
         {children}
       </span>
       <Button
         ref={triggerRef}
         variant="ghost"
         size="icon-xs"
+        data-row-edit=""
         aria-label={`Edit ${field.label}`}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -276,37 +283,8 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
 }
 
 /** The value a field editor compares against to see its own save arrive. */
-export const publishedValue = (record: unknown, field: Field) =>
+const publishedValue = (record: unknown, field: Field) =>
   readPathValue(record, field.display.readPath ?? field.readKey ?? field.key);
-
-const RECIPE_SUMMARY_SLOTS: ReportSlot[] = [
-  "recipe.availability",
-  "recipe.costing-coverage",
-];
-
-/**
- * Shares the exact same `entityReport.getMany` cache entry as `RecordGlance`
- * so `Recipe → Totals` never contradicts the summary strip's `Estimated cost`.
- */
-function useLiveRecipeCostText(entity: GenericDetailEntity, id: string) {
-  const hydrated = useHydrated();
-  const query = useQuery({
-    ...entityReport.getMany.queryOptions({ id, slots: RECIPE_SUMMARY_SLOTS }),
-    enabled: hydrated && entity === "recipe",
-  });
-  const report = query.data?.reports.find(
-    (entry) => entry.slot === "recipe.costing-coverage",
-  )?.report;
-  if (!report) return null;
-  for (const block of report.blocks) {
-    if (block.kind !== "stats") continue;
-    const figure = block.figures.find((item) => item.id === "estimatedCost");
-    if (figure?.format === "text" && figure.text && figure.text !== "—") {
-      return figure.text;
-    }
-  }
-  return null;
-}
 
 /** A group folds its unrecorded fields once at least this many are empty. */
 const EMPTY_FOLD_MIN = 2;
@@ -371,12 +349,11 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   entity: E;
   record: DetailRecordOf<E>;
   fields: readonly string[];
-  /** The heading above: a lone field matching its band title needn't say its name twice. */
+  /** The heading above: a lone field matching its section title needn't say its name twice. */
   sectionTitle?: string;
 }) {
   const queryClient = useQueryClient();
-  const baseOverrides = useDetailFieldOverrides(entity, record, fields);
-  const liveRecipeCost = useLiveRecipeCostText(entity, record.id);
+  const overrides = useDetailFieldOverrides(entity, record, fields);
   const quality = useFieldQuality(entity, record.id);
   const model: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
@@ -387,33 +364,6 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
       .find((candidate) => candidate.key === fields[0])
       ?.label.toLocaleLowerCase() === sectionTitle.toLocaleLowerCase();
 
-  const overrides = useMemo((): Record<
-    string,
-    DetailFieldRenderer<{ id: string }>
-  > => {
-    if (entity !== "recipe" || !fields.includes("totals") || !liveRecipeCost) {
-      return baseOverrides;
-    }
-    return {
-      ...baseOverrides,
-      totals: (row: { id: string }) => {
-        const storedLabel = readPathValue(row, "totalsLabel");
-        if (typeof storedLabel === "string" && storedLabel.length > 0) {
-          // `totalsLabel` is `"<cost> · <kcal>"`; replace the stored cost
-          // portion with the live costing-coverage figure so both agree.
-          const kcalMatch = storedLabel.match(
-            /(\d[\d,.]*\s*kcal.*|N\/A|Pending)$/u,
-          );
-          const text = kcalMatch
-            ? `${liveRecipeCost} · ${kcalMatch[1]}`
-            : liveRecipeCost;
-          return { value: text };
-        }
-        return { value: liveRecipeCost };
-      },
-    };
-  }, [baseOverrides, entity, fields, liveRecipeCost]);
-
   const stickyShownRef = useRef<{
     id: string;
     keys: Set<string>;
@@ -423,6 +373,12 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   }
 
   const checks = quality?.checks ?? [];
+  const titleField = entityMetadata(queryClient, entity).summary.titleField;
+  const titleValue = readPathValue(record, titleField);
+  const normalizedTitle =
+    typeof titleValue === "string" && titleValue.trim().length > 0
+      ? titleValue.trim()
+      : null;
   // A domain renderer may draw a fact the raw field lacks; an inline editor's
   // "Not recorded" is still an empty field.
   const renderers = detailFieldRenderersFor(queryClient, entity) ?? {};
@@ -436,6 +392,24 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
       continue;
     }
     const fieldChecks = fieldQualityChecks(checks, key);
+    // Do not repeat a read-only plain-text fact that already matches the page title.
+    if (
+      normalizedTitle !== null &&
+      field &&
+      field.kind === "text" &&
+      field.key !== titleField &&
+      !renderedOverride?.editor &&
+      !(key in renderers) &&
+      fieldChecks.length === 0
+    ) {
+      const rawValue = readPathValue(
+        record,
+        field.display.readPath ?? field.readKey ?? field.key,
+      );
+      if (typeof rawValue === "string" && rawValue.trim() === normalizedTitle) {
+        continue;
+      }
+    }
     if (field && !fieldRecorded(entity, record, field)) {
       if (
         (key in renderers && renderedOverride?.value !== undefined) ||
@@ -461,21 +435,38 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   const foldEmpty = empty.length >= EMPTY_FOLD_MIN && recorded.length > 0;
   const shown = foldEmpty ? recorded : [...recorded, ...empty];
 
+  // One tree for every state, so a value that turns inherited or empty as it
+  // saves keeps the editor or review open inside it.
   const marked = { ...overrides };
-  for (const [key, reason] of unconfirmed) {
+  for (const key of shown) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;
     const drawn = overrides[key];
+    // An absent value stays quiet, whichever renderer spells it.
+    const absent = !fieldRecorded(entity, record, field);
+    const reason = unconfirmed.get(key);
+    if (!drawn && !absent && !reason) continue;
     marked[key] = (row, client) => {
       const fact = drawn?.(row, client) ?? {
         value: renderDetailFieldValue(queryClient, entity, record, field),
       };
+      // Nothing drawn: the row says "Not recorded" itself.
+      if (fact.value == null) return fact;
       return {
         ...fact,
         value: (
-          <span data-unconfirmed-value title={reason}>
+          <span
+            data-unconfirmed-value={reason ? "" : undefined}
+            title={reason}
+            className={cn(
+              !reason && "contents",
+              absent && "text-muted-foreground",
+            )}
+          >
             {fact.value}
-            <span className="sr-only">, unconfirmed: {reason}</span>
+            {reason ? (
+              <span className="sr-only">, unconfirmed: {reason}</span>
+            ) : null}
           </span>
         ),
       };

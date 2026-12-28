@@ -154,8 +154,9 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   await installWorkspaceBridge(page);
   await page.goto(`/${run.shortcode}?nativeWorkspace=run-evidence#evidence`);
   await expect(page.locator("[data-native-workspace]")).toBeVisible();
-  // The pilot opens the Run's own detail at its first evidence band.
-  const evidence = page.locator('[data-anchor="evidence"]');
+  // The pilot opens the Run's own detail; what it changed has its own tab.
+  await page.getByRole("tab", { name: "Changes", exact: true }).click();
+  const evidence = page.locator("#changes");
   await expect(evidence).toBeInViewport();
   await expect(page.locator('[data-app-shell="authenticated"]')).toHaveCount(0);
   await expect
@@ -170,7 +171,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   const pilotURL = page.url();
   const runsLink = page.getByRole("link", { name: "Runs", exact: true });
   await expect(runsLink).toHaveCount(0);
-  // The pilot's link is the one in that band.
+  // The pilot's link is the one in that section.
   const productLink = evidence.locator(`a[href^="/products/${product.id}"]`);
   await expect(productLink).toContainText("Workspace drill");
   await expect(productLink).toBeVisible();
@@ -398,7 +399,7 @@ test("Hosted records open, edit and restore Products without leaving the page", 
     page.locator("[data-floating-inspector], [data-peek-popover]"),
   ).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
-  await open(`${kettlePath}#images`);
+  await open(`${kettlePath}#photos`);
 
   await page.getByRole("button", { name: "Add photos" }).click();
   await expect
@@ -453,6 +454,8 @@ test("Hosted records open, edit and restore Products without leaving the page", 
     );
   // Without the photos hash, which would open that section instead.
   await page.goto(`${kettlePath}?nativeWorkspace=records`);
+  // A phone keeps the facts past the first few behind "All details".
+  await page.getByRole("button", { name: "All details", exact: true }).click();
   await expect(page.getByText("Draft kettle note").first()).toBeVisible();
   await expect(editor).toHaveCount(0);
 

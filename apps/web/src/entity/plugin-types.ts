@@ -7,6 +7,7 @@ import type {
   ListRendererId,
   ListSlotId,
 } from "@cubby/schemas/entity-manifest";
+import type { ReportSetting } from "@cubby/schemas/entity-report";
 import type { SectionActionId } from "@cubby/schemas/entity-section-actions";
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type { ProductPurchased } from "@cubby/schemas/product-purchased";
@@ -35,13 +36,9 @@ import type {
 } from "~/entity/entity-detail/detail-record";
 import type {
   DetailSlot,
-  DetailSlotComponent,
+  DetailHeaderAction,
 } from "~/entity/entity-detail/detail-slots";
 import type { SectionActionComponent } from "~/entity/entity-detail/section-actions";
-import type {
-  RecordToolTab,
-  LazyEntitySummaryComponent,
-} from "~/entity/entity-detail/summary-contract";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import type { PresentationCoverage } from "~/entity/presentation-coverage";
@@ -116,7 +113,7 @@ type ListRenderersField<E extends Entity> = [E] extends [ListEntity]
 
 type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
   ? {
-      readonly headerAction?: LazyExoticComponent<DetailSlotComponent<E>>;
+      readonly headerAction?: LazyExoticComponent<DetailHeaderAction<E>>;
       readonly sectionActions?: Readonly<
         Partial<
           Record<
@@ -138,9 +135,10 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly fieldEditors?: Readonly<
         Record<string, ComponentType<FieldEditorProps>>
       >;
-      readonly recordOverview?: DetailSlot<E>;
-      readonly detailSummary?: LazyEntitySummaryComponent<E>;
-      readonly recordToolTab?: RecordToolTab<E>;
+      /** A hook: how the member has set this record, for reports that follow it. */
+      readonly useReportSetting?: (
+        record: DetailRecordOf<E>,
+      ) => ReportSetting | undefined;
     }
   : {
       readonly headerAction?: undefined;
@@ -148,9 +146,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly collectionActions?: undefined;
       readonly detailEditOverride?: undefined;
       readonly fieldEditors?: undefined;
-      readonly recordOverview?: undefined;
-      readonly detailSummary?: undefined;
-      readonly recordToolTab?: undefined;
+      readonly useReportSetting?: undefined;
     };
 
 type CreateFromTermHandler = (
@@ -208,7 +204,7 @@ export interface AnyEntityWebPlugin {
   readonly listRenderers?: Readonly<
     Record<string, PresentationCoverage<ListRenderer<never>>>
   >;
-  readonly headerAction?: LazyExoticComponent<DetailSlotComponent<never>>;
+  readonly headerAction?: LazyExoticComponent<DetailHeaderAction<never>>;
   readonly sectionActions?: Readonly<
     Partial<
       Record<
@@ -229,9 +225,7 @@ export interface AnyEntityWebPlugin {
   readonly fieldEditors?: Readonly<
     Record<string, ComponentType<FieldEditorProps>>
   >;
-  readonly recordOverview?: DetailSlot<never>;
-  readonly detailSummary?: LazyEntitySummaryComponent<never>;
-  readonly recordToolTab?: RecordToolTab<never>;
+  readonly useReportSetting?: (record: never) => ReportSetting | undefined;
   readonly controlRenderers?: Readonly<
     Partial<
       Record<

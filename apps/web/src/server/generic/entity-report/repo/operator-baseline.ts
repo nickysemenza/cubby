@@ -355,7 +355,7 @@ async function qualityBlock(
         trailing: null,
         badges: [
           {
-            label: gap.kind === "defect" ? "Defect" : "Missing data",
+            label: gap.kind === "defect" ? "Problem" : "Missing data",
             tone: gap.kind === "defect" ? "destructive" : "warning",
           },
         ],

@@ -357,7 +357,7 @@ struct FieldLedgerRow: View {
     }
 
     private var sourceView: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let reference {
                 if showsTitleBesideReference {
                     ViewThatFits(in: .horizontal) {
@@ -371,7 +371,7 @@ struct FieldLedgerRow: View {
                             RecordReferenceLink(ref: reference, style: .chip).fixedSize()
                             modeTagView
                         }
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(title)
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(
@@ -400,7 +400,8 @@ struct FieldLedgerRow: View {
             }
             if !badges.isEmpty {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    ForEach(Array(badges.enumerated()), id: \.offset) { _, badge in
+                    ForEach(badges.stableKeyed(by: \.label)) { entry in
+                        let badge = entry.value
                         Text(badge.label)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Self.toneColor(badge.tone))
@@ -425,7 +426,7 @@ struct FieldLedgerRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                     modeTagView
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(ref: reference, showsMark: true)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -453,7 +454,7 @@ struct FieldLedgerRow: View {
                     label.fixedSize()
                     modeTagView
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     label.fixedSize(horizontal: false, vertical: true)
                     modeTagView
                 }
@@ -469,10 +470,11 @@ struct FieldLedgerRow: View {
             Text(modeTag)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .padding(.horizontal, 5)
+                .padding(.horizontal, CubbyTokens.Space.xs)
+                // token-ok: compact 1pt vertical inset for ledger mode badge
                 .padding(.vertical, 1)
                 .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                         .fill(CubbyTokens.well)
                 )
                 .fixedSize()
@@ -482,6 +484,7 @@ struct FieldLedgerRow: View {
 
     private func trailingView(alignment: HorizontalAlignment) -> some View {
         let textAlignment: TextAlignment = alignment == .trailing ? .trailing : .leading
+        // token-ok: compact 1pt vertical inset for ledger mode badge
         return VStack(alignment: alignment, spacing: 1) {
             if let value, !value.isEmpty {
                 Text(value)
@@ -651,7 +654,7 @@ private struct LedgerRowColumnsLayout: Layout {
                 rank: 4, title: "Matching expense overrides", status: .fallback,
                 statusLabel: "No eligible match")
         }
-        .padding()
+        .padding(CubbyTokens.Space.md)
         .environment(AppModel.preview(signedIn: true))
     }
 #endif

@@ -103,7 +103,7 @@ package struct SourceStackView<Content: View>: View {
                         lineWidth: 1)
                 }
                 .frame(width: 8, height: 8)
-                .padding(.top, 6)
+                .padding(.top, CubbyTokens.Space.sm)
         }
         .frame(width: Self.railWidth)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -211,7 +211,7 @@ struct SourceStackImageStrip: View {
                             image.chosen && image.transparentURL != nil
                             && image.url == image.transparentURL && image.url != displayURL
                         if coverCutout {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
                                     versionButton(image, url: image.transparentURL, cutout: true)
                                     versionButton(image, url: displayURL, cutout: false)
@@ -222,7 +222,7 @@ struct SourceStackImageStrip: View {
                                         .joined(separator: " · "))
                             }
                             .frame(width: 180, alignment: .leading)
-                            .padding(4)
+                            .padding(CubbyTokens.Space.xs)
                             .background(
                                 CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well)
                             )
@@ -231,7 +231,7 @@ struct SourceStackImageStrip: View {
                             Button {
                                 selectedImageID = Selection(id: image.id)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     thumbnail(displayURL, isCover: image.chosen, isBorrowed: image.isBorrowed)
                                     PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)
                                 }
@@ -249,7 +249,7 @@ struct SourceStackImageStrip: View {
                         }
                     }
                 }
-                .padding(2)
+                .padding(CubbyTokens.Space.xs)
             }
             .scrollIndicators(.hidden)
             .photoPreviewPresentation(item: $selectedImageID) { selection in
@@ -263,7 +263,7 @@ struct SourceStackImageStrip: View {
         return Button {
             selectedImageID = Selection(id: image.id, cutout: cutout)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 thumbnail(url, isCover: cutout, isBorrowed: false, contentMode: .fit)
                 Text(version).font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -281,14 +281,14 @@ struct SourceStackImageStrip: View {
         Thumb(url: url, width: 88, height: 80, contentMode: contentMode)
             .overlay(alignment: .topLeading) {
                 if isCover {
-                    PhotoCornerPill(text: "Cover", prominent: true).padding(4)
+                    PhotoCornerPill(text: "Cover", prominent: true).padding(CubbyTokens.Space.xs)
                 } else if isBorrowed {
-                    PhotoCornerPill(text: "Borrowed").padding(4)
+                    PhotoCornerPill(text: "Borrowed").padding(CubbyTokens.Space.xs)
                 }
             }
             .overlay {
                 if isCover {
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                         .strokeBorder(CubbyTokens.info, lineWidth: 2)
                 }
             }

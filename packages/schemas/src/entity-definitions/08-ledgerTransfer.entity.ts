@@ -95,70 +95,34 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "A transfer records money moving between ledger parties after the fact, with its own evidence \u2014 logged from the household contribution ledger.",
     },
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "amount",
-          title: "Amount",
-          fields: ["amount"],
-        },
-        {
-          kind: "fields",
-          id: "date",
-          title: "Date",
-          fields: ["date"],
-        },
-        {
-          kind: "fields",
-          id: "from",
-          title: "From",
-          fields: ["fromPartyId"],
-        },
-        {
-          kind: "fields",
-          id: "to",
-          title: "To",
-          fields: ["toPartyId"],
-        },
-        {
-          kind: "fields",
-          id: "classification",
-          title: "Classification",
-          fields: ["classification"],
-        },
-        {
-          kind: "records",
-          id: "financial-evidence",
-          title: "Financial evidence",
-          viewKey: "relation:evidence-transactions",
-        },
-      ],
-
-      hero: {
-        when: { field: "date", label: "Transferred" },
+    sections: [
+      {
+        kind: "relation",
+        id: "evidence-transactions",
+        title: "Evidence transactions",
+        relation: "evidence-transactions",
+        weight: "answer",
+        filter: { descriptor: "ledgerTransferId" },
+        columns: ["amount", "transactionDate", "accountId", "status"],
       },
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: "stored-updates",
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: ["classification", "createdAt", "updatedAt"],
-        },
-        {
-          kind: "fields",
-          id: "transfer-evidence",
-          title: "Evidence transactions",
-          fields: ["evidenceTransactionIds"],
-        },
-      ],
-    },
+      {
+        kind: "figures",
+        id: "amount",
+        title: "Amount",
+        figures: [{ title: "Amount", show: "field:amount" }],
+      },
+      {
+        kind: "facts",
+        id: "transfer",
+        title: "Transfer",
+        fields: ["fromPartyId", "toPartyId", "classification", "notes"],
+      },
+    ],
+    // The table lists the same transactions the field links.
+    sameOutput: [
+      ["relation:evidence-transactions", "field:evidenceTransactionIds"],
+    ],
+    detail: { hero: { when: { field: "date", label: "Transferred" } } },
   },
   model: {
     fields: [

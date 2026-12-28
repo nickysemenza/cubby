@@ -155,7 +155,12 @@ export function AgentContextPerCall({
             tokens
             {anyEstimated ? "; ≈ marks calls without reported usage" : null}.
           </p>
-          <Disclosure summary="Show as table" className="mt-1 text-xs">
+          <Disclosure
+            trace
+            summary="Show as table"
+            meta={`${rows.length} ${rows.length === 1 ? "call" : "calls"}`}
+            className="mt-1 text-xs"
+          >
             <StaticTable
               aria-label="Context per call table"
               containerClassName="mt-1"
@@ -258,6 +263,12 @@ export function AgentTokenAccounting({
   const mismatched = rows.filter((row) => row.recorded !== row.pi);
   const flagged = settled && mismatched.length > 0;
 
+  const meta = !mismatched.length
+    ? `${rows.length} ${rows.length === 1 ? "counter" : "counters"} · matches`
+    : flagged
+      ? `${mismatched.length} ${mismatched.length === 1 ? "mismatch" : "mismatches"}`
+      : "Settling";
+
   return (
     <section
       className="mt-3 border-t border-border pt-2"
@@ -266,7 +277,9 @@ export function AgentTokenAccounting({
       {/* Remounts so a difference that settles while mounted opens the body. */}
       <Disclosure
         key={flagged ? "flagged" : "quiet"}
+        keepFolded
         summary="Token accounting"
+        meta={meta}
         defaultOpen={flagged}
       >
         <p

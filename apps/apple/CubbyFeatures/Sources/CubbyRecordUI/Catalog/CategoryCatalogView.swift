@@ -11,8 +11,15 @@ package struct CategoryCatalogView: View {
     package let groupOnly: Bool
     package let subtreeProductCount: Int?
     package let refreshToken: Int
+    /// False on a category detail page, where the `subcategories` section owns child categories.
+    package let showsSubcategories: Bool
+    /// Caps rows drawn across tables on an overview; nil draws every row.
+    package let rowLimit: Int?
     package let onSelectSubcategory: ((CatalogHomeNode) -> Void)?
     package let onOpenProduct: ((ProductCode) -> Void)?
+    package let onOpenAll: (() -> Void)?
+    /// Reports the direct catalog load state (`pending`, `error`, `ready(count:)`) to the page planner.
+    package let onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)?
 
     @Environment(AppModel.self) private var appModel
     @State private var catalogLoad = RetainedLoad<ProductCatalogOut>(context: "Load category catalog")
@@ -30,15 +37,23 @@ package struct CategoryCatalogView: View {
         groupOnly: Bool = false,
         subtreeProductCount: Int? = nil,
         refreshToken: Int = 0,
+        showsSubcategories: Bool = true,
+        rowLimit: Int? = nil,
         onSelectSubcategory: ((CatalogHomeNode) -> Void)? = nil,
-        onOpenProduct: ((ProductCode) -> Void)? = nil
+        onOpenProduct: ((ProductCode) -> Void)? = nil,
+        onOpenAll: (() -> Void)? = nil,
+        onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)? = nil
     ) {
         self.categoryId = categoryId
         self.groupOnly = groupOnly
         self.subtreeProductCount = subtreeProductCount
         self.refreshToken = refreshToken
+        self.showsSubcategories = showsSubcategories
+        self.rowLimit = rowLimit
         self.onSelectSubcategory = onSelectSubcategory
         self.onOpenProduct = onOpenProduct
+        self.onOpenAll = onOpenAll
+        self.onLoadState = onLoadState
     }
 
     private var loadKey: LoadKey {
@@ -46,6 +61,7 @@ package struct CategoryCatalogView: View {
     }
 
     private var canHaveSubcategories: Bool {
+        guard showsSubcategories else { return false }
         if let subtreeProductCount {
             if groupOnly && subtreeProductCount > 0 { return true }
             if let directCount = catalogLoad.value?.productCount {
@@ -90,8 +106,34 @@ package struct CategoryCatalogView: View {
 
                 if catalog.productCount > 0 {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-                        CatalogTablesView(tables: catalog.tables) { productCode in
+                        CatalogTablesView(
+                            tables: catalog.tables,
+                            rowLimit: rowLimit,
+                            onOpenAll: onOpenAll
+                        ) { productCode in
                             openProduct(productCode)
+                        }
+                        if !showsSubcategories,
+                            let subtreeProductCount,
+                            subtreeProductCount > catalog.productCount
+                        {
+                            let below = subtreeProductCount - catalog.productCount
+                            NavigationLink(
+                                value: Route.entityList(
+                                    .product,
+                                    filters: EntityFilterState([
+                                        "category": [categoryId],
+                                        "includeSubProductCategories": ["true"],
+                                    ]))
+                            ) {
+                                Text("\(ValueFormat.count(below)) more in subcategories")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("catalog.moreInSubcategories")
                         }
                         if canHaveSubcategories, let subError = subcategoriesLoad.failure {
                             InlineLoadFailure(message: subError) {
@@ -100,6 +142,30 @@ package struct CategoryCatalogView: View {
                         }
                         if !subcategories.isEmpty {
                             subcategoriesSection(subcategories)
+                        }
+                    }
+                } else if !showsSubcategories {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text("No products in this category yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        if let subtreeProductCount, subtreeProductCount > 0 {
+                            NavigationLink(
+                                value: Route.entityList(
+                                    .product,
+                                    filters: EntityFilterState([
+                                        "category": [categoryId],
+                                        "includeSubProductCategories": ["true"],
+                                    ]))
+                            ) {
+                                Text("\(ValueFormat.count(subtreeProductCount)) in subcategories")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("catalog.moreInSubcategories")
                         }
                     }
                 } else if !subcategories.isEmpty {
@@ -175,6 +241,12 @@ package struct CategoryCatalogView: View {
         let targetID = categoryId
         await catalogLoad.refresh {
             try await client.productCatalog(.init(categoryId: targetID))
+        }
+        if catalogLoad.value != nil || catalogLoad.failure != nil {
+            onLoadState?(
+                .resolved(
+                    catalogLoad.value.map { .ready(count: $0.productCount) },
+                    failed: catalogLoad.failure != nil))
         }
         await loadSubcategoriesIfNeeded(force: true)
     }

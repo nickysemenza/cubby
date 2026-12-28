@@ -605,16 +605,16 @@ const { definition, readSchemas } = defineEntityModel({
           defaultValue: "legacy",
         },
         kind: "enum",
-        label: "Fallback provenance",
+        label: "Category set by",
         display: {
           list: false,
           optionRole: "category",
           optionColor: "domain-purchases",
           optionGlyph: "pending",
           valueOptions: [
-            { value: "legacy", label: "Legacy" },
-            { value: "manual", label: "Manual" },
-            { value: "source", label: "Source" },
+            { value: "legacy", label: "Not recorded" },
+            { value: "manual", label: "A member" },
+            { value: "source", label: "The import" },
           ],
         },
         validation: readOnly(purchaseSpendingCategoryOrigin.default("legacy")),
@@ -651,7 +651,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "spendingCategoryId",
         column: true,
-        label: "Fallback category",
+        label: "Default category",
         description:
           "Explicit fallback used only when an Expense has no more specific classification. Mixed Purchase categories come from its Expense lines.",
         kind: "identifier",
@@ -669,7 +669,7 @@ const { definition, readSchemas } = defineEntityModel({
         // Empty on most rows; the expense categories column carries the booking.
         display: {
           columnGroup: "Booking",
-          columnLabel: "Fallback",
+          columnLabel: "Default",
           listHidden: true,
         },
         validation: {
@@ -2155,14 +2155,14 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           id: "purchase_spending_category_origin",
-          satisfiedLabel: "Fallback provenance reviewed",
+          satisfiedLabel: "Default category reviewed",
           placement: { field: "spendingCategoryOrigin" },
           facet: "identity",
           tier: "polish",
           exceptions: "forbidden",
-          label: "Review legacy fallback",
+          label: "Review the default category",
           message:
-            "This stored Purchase fallback predates classification provenance. Review it before treating it as a deliberate default.",
+            "This default category is older than the record of who set it. Review it before treating it as a deliberate choice.",
         },
         {
           id: "purchase_itemization_expectation",
@@ -2380,6 +2380,20 @@ export default defineEntity(
       .named("purchaser-override", "Purchaser override", {
         inverseOmit:
           "LedgerParty.purchases lists the effective purchaser, which every override already decides.",
+      }),
+    // The copies whose effective acquisition is this Purchase, linked or inferred.
+    r
+      .derived("inventory", "many", "sourcePurchaseId", [
+        "InventoryEntry",
+        "Expense",
+        "EntityLink",
+      ])
+      .named("inventory", "Inventory", {
+        sources: [
+          r
+            .query("acquiredInventory", "many")
+            .source("effective-acquisition", "Effective acquisition"),
+        ],
       }),
     // Accepted import sources, reviewed links and live suggestions (ADR 0011).
     r

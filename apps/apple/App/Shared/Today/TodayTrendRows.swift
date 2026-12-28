@@ -78,7 +78,7 @@ private struct TodayTrendRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(label)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -103,7 +103,7 @@ private struct TodayTrendRow: View {
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityElement(children: .contain)
     }
 

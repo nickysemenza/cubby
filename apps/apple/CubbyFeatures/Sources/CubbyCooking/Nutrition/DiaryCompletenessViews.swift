@@ -24,7 +24,7 @@ struct DiaryCompletenessSection: View {
     var body: some View {
         let counts = DiaryCompleteness(dates: dates, days: days, today: today)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SummaryBlockHeader("Diary completeness")
+            CubbySectionHeader("Diary completeness", style: .editorial)
             Text(summary(counts))
                 .font(.subheadline)
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -93,10 +93,14 @@ struct DiaryCompletenessSection: View {
                 }
             }
             .accessibilityHidden(true)
-            ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+            ForEach(
+                weeks.stableKeyed { week in week.compactMap { $0 }.first ?? "empty" }
+            ) { weekEntry in
                 GridRow {
-                    ForEach(Array(week.enumerated()), id: \.offset) { _, date in
-                        if let date {
+                    ForEach(
+                        weekEntry.value.stableKeyed { $0 ?? "pad" }
+                    ) { dayEntry in
+                        if let date = dayEntry.value {
                             cell(date)
                         } else {
                             Color.clear.frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget)
@@ -113,7 +117,7 @@ struct DiaryCompletenessSection: View {
         return Button {
             onSelectDay(date)
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: CubbyTokens.Space.xs) {
                 Text(dayNumber(date))
                     .font(.caption.weight(date == today ? .bold : .regular).monospacedDigit())
                     .foregroundStyle(date == today ? CubbyTokens.interaction : CubbyTokens.foreground)
@@ -132,7 +136,7 @@ struct DiaryCompletenessSection: View {
     }
 
     private func recordIcon(_ record: DiaryDayRecord, gaps: Bool) -> some View {
-        HStack(spacing: 1) {
+        HStack(spacing: 1) {  // token-ok: 1pt heatmap cell gutter
             if let icon = record.icon {
                 Image(icon).foregroundStyle(record.color)
             } else {
@@ -182,7 +186,7 @@ struct DiaryCompletenessSection: View {
             onSelectDay(date)
         } label: {
             HStack(spacing: CubbyTokens.Space.sm) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title(date))
                         .font(.subheadline.weight(date == today ? .semibold : .regular))
                         .foregroundStyle(CubbyTokens.foreground)

@@ -37,6 +37,7 @@ import {
 } from "~/entity/preview/preview-entities";
 import { useRecordOverlaySlots } from "~/entity/preview/record-overlay-slots";
 import { useIdentityCell } from "~/ui/data-ink/stacked-value";
+import { useInFactMenu } from "~/ui/domain/facts";
 import {
   RecordPill,
   type RecordPillFact,
@@ -113,6 +114,7 @@ function useEntityHoverPreview<T extends HTMLElement>(
 
   const triggerProps = renderHoverPreview
     ? {
+        "data-record-preview-link": "",
         // Only an open preview claims Escape; every other key (a table's J/K,
         // Space, "/", a dialog's own Escape) keeps bubbling to its owner.
         onKeyDown: (event: React.KeyboardEvent<T>) => {
@@ -692,6 +694,21 @@ export function FilterRefLink<const TTo extends EntityListRoute>({
   children,
   className,
 }: FilterRefLinkProps<TTo>) {
+  const inMenu = useInFactMenu() && display === "icon";
+  if (inMenu)
+    return (
+      <Link
+        to={to}
+        search={search}
+        className="flex min-h-11 items-center gap-2 rounded-sm px-2 text-sm outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <FilterIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+        {label}
+      </Link>
+    );
   const link = (
     <Link
       to={to}

@@ -266,36 +266,21 @@ public actor CubbyClient {
         )
     }
 
-    /// Declared relation rows with server-owned provenance and explicit pagination.
-    public func relationRows(
-        source: EntityRef, relation: String, targetIDs: [String]? = nil,
-        offset: Int = 0, limit: Int = 50
-    ) async throws -> JSONValue {
-        guard
-            let entity = EntityRelationInputEntity.allCases.first(where: {
-                $0.rawValue == source.entity.rawValue
-            }),
-            let relationKey = EntityRelationInputRelation.allCases.first(where: { $0.rawValue == relation })
-        else {
-            throw DecodingError.dataCorrupted(
-                .init(
-                    codingPath: [],
-                    debugDescription:
-                        "entity.relation does not support \(source.entity.rawValue).\(relation)"))
-        }
-        return try await native_entity_relation(
-            body: .init(
-                entity: entity, relation: relationKey, id: source.id,
-                offset: offset, limit: limit, targetIds: targetIDs))
-    }
-
     /// Every curated connected view of `source` in manifest order: each view's complete count and
-    /// its first `limit` rows.
-    public func connectedRecordsPreview(source: EntityRef, limit: Int = 3) async throws
-        -> ConnectedRecordsPreviewOutput
-    {
+    /// its first `limit` rows. When `allowedDirectRelations` is set, the server filters 1-hop
+    /// routes to those direct relations before sampling and counting while retaining indirect
+    /// multi-hop connections.
+    public func connectedRecordsPreview(
+        source: EntityRef,
+        limit: Int = 3,
+        allowedDirectRelations: [String]? = nil
+    ) async throws -> ConnectedRecordsPreviewOutput {
         return try await native_entity_connectedRecordsPreview(
-            body: .init(source: source.graphRootInput, limit: limit)
+            body: .init(
+                source: source.graphRootInput,
+                limit: limit,
+                allowedDirectRelations: allowedDirectRelations.map { $0.sorted() }
+            )
         )
     }
 
@@ -541,26 +526,44 @@ public actor CubbyClient {
     }
 
     /// The server-composed blocks (stats, chart, table, schedule, note) behind a detail slot.
-    public func entityReport(slot: ReportSlot, id: String, cursor: String? = nil) async throws
-        -> EntityReportOut
-    {
-        try await entityReport(slot: slot, scope: .record(.init(id: id)), cursor: cursor)
+    public func entityReport(
+        slot: ReportSlot, id: String, cursor: String? = nil, setting: ReportSetting? = nil
+    ) async throws -> EntityReportOut {
+        try await entityReport(
+            slot: slot, scope: .record(.init(id: id)), cursor: cursor, setting: setting)
     }
 
     /// The scope is validated by the chosen report, including its accepted filters.
-    public func entityReport(slot: ReportSlot, scope: EntityReportInputScope, cursor: String? = nil)
-        async throws -> EntityReportOut
-    {
-        try await native_entityReport_get(body: .init(slot: slot, scope: scope, cursor: cursor))
+    public func entityReport(
+        slot: ReportSlot, scope: EntityReportInputScope, cursor: String? = nil,
+        setting: ReportSetting? = nil
+    ) async throws -> EntityReportOut {
+        try await native_entityReport_get(
+            body: .init(slot: slot, scope: scope, cursor: cursor, setting: setting))
     }
 
     /// Several slots of one record in one read; the server loads the record once for all of them.
-    public func entityReports(slots: [ReportSlot], id: String) async throws
-        -> [(ReportSlot, EntityReportOut)]
+    public func entityReports(slots: [ReportSlot], id: String, setting: ReportSetting? = nil)
+        async throws -> [(ReportSlot, EntityReportOut)]
     {
-        let wanted = slots
-        let out = try await native_entityReport_getMany(body: .init(slots: wanted, id: id))
-        return out.reports.map { ($0.slot, $0.report) }
+        try await entityReportsWithFailures(slots: slots, id: id, setting: setting).reports
+    }
+
+    /// Several slots of one record in one read, preserving optional per-slot failures returned
+    /// alongside succeeded reports (`entityReport.getMany`). Servers that omit `failures` decode
+    /// cleanly with an empty failure list.
+    public func entityReportsWithFailures(
+        slots: [ReportSlot], id: String, setting: ReportSetting? = nil
+    ) async throws -> ReportBatchOutput {
+        let out = try await native_entityReport_getMany(
+            body: .init(slots: slots, id: id, setting: setting))
+        return ReportBatchOutput(
+            reports: out.reports.map { ($0.slot, $0.report) },
+            failures: (out.failures ?? []).map {
+                ReportSlotFailure(
+                    slot: $0.slot, message: $0.message, sentryEventId: $0.sentryEventId)
+            }
+        )
     }
 
     public func lookupUPC(_ upc: String) async throws -> UpcLookupOutputValue? {

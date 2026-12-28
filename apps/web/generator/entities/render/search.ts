@@ -299,7 +299,7 @@ export const renderSearchArtifacts = (
       const timeline =
         entity.timeline !== null &&
         (views.includes("timeline") ||
-          entity.inspector.detail.sections.some(
+          entity.inspector.pageSections.some(
             (section) => section.kind === "timeline",
           ));
       // Pivot is built in, not declared: any list with two groupable

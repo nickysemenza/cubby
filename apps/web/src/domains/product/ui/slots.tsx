@@ -161,13 +161,6 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
   );
 };
 
-/** The cookbooks whose physical copies this product is, from the server's report. */
-export const ProductCookbooks: DetailSlotComponent<"product"> = ({
-  record: product,
-}) => (
-  <EntityReportSlot slot="product.cookbooks" id={product.id} record={product} />
-);
-
 /**
  * Recipes the product's linked ingredient is used in, one row per usage, from the server's
  * report. The browser adds a badge to a line a fresh parse would change (the WASM parser runs
@@ -190,13 +183,6 @@ export const ProductRecipeAppearances: DetailSlotComponent<"product"> = ({
       record={product}
     />
   </Stack>
-);
-
-/** Package labels are retained as evidence but deliberately excluded from item covers. */
-export const ProductLabels: DetailSlotComponent<"product"> = ({
-  record: product,
-}) => (
-  <EntityReportSlot slot="product.labels" id={product.id} record={product} />
 );
 
 /**

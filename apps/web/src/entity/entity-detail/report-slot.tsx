@@ -23,13 +23,14 @@ import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
 import { formatCurrency } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { RecordDetail } from "~/ui/domain/record-list";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -42,12 +43,24 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
+import { useReportSectionLoad } from "./detail-slots";
+import {
+  PageLoadsProvider,
+  type SharedReportEntry,
+  usePageReport,
+  usePageSectionReporter,
+  usePublishedPageLoads,
+} from "./page/page-loads-context";
+import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
 import { ReportVerb, ReportRefLink } from "./records-ledger";
+import { reportIsEmpty } from "./report-empty";
+import { reportFailureOf } from "./report-failure";
+import { isCutTo } from "./report-limit";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
-/** A report on its way: one quiet line in its band, never a grey box. */
+/** A report on its way: one quiet line in its section, never a grey box. */
 function ReportPending() {
   return (
     <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
@@ -288,7 +301,7 @@ function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
 }
 
 /** Blocks have no id; a kind plus its title or text names each one within a report. */
-export const reportBlockKey = (block: ReportBlock, index: number) =>
+const reportBlockKey = (block: ReportBlock, index: number) =>
   block.kind === "records" && block.form
     ? // A form keeps its answers while other batches appear or the block's title changes.
       `form:${block.form.command.id}`
@@ -307,8 +320,14 @@ export function ReportBlocks({
   entity,
   recordsList,
   scope,
+  raiseWarnings = false,
+  limit = null,
 }: {
   scope?: string;
+  /** Rows each list shows before the section's View all. */
+  limit?: number | null;
+  /** Show a strong warning note with the page's notices instead of inside the section. */
+  raiseWarnings?: boolean;
   slot?: EntityReportInput["slot"];
   blocks: readonly ReportBlock[];
   record?: object;
@@ -357,22 +376,45 @@ export function ReportBlocks({
             );
           case "chart":
             return <Chart key={key} block={block} />;
-          case "table":
-            return (
+          case "table": {
+            const tableSection = (
               <section
-                key={key}
                 aria-label={block.title}
                 className={cn(
-                  block.title && "mt-2 border-t border-border pt-2",
+                  !block.disclosureLabel &&
+                    block.title &&
+                    "mt-2 border-t border-border pt-2",
                 )}
               >
-                {block.title && (
+                {!block.disclosureLabel && block.title && (
                   <Eyebrow className="mb-1">{block.title}</Eyebrow>
                 )}
                 <Table block={block} />
               </section>
             );
-          case "note":
+            return block.disclosureLabel ? (
+              <RecordDetail
+                key={key}
+                summary={block.disclosureLabel}
+                keepFolded
+              >
+                {tableSection}
+              </RecordDetail>
+            ) : (
+              <div key={key}>{tableSection}</div>
+            );
+          }
+          case "note": {
+            if (raiseWarnings && block.strong && block.tone === "warning")
+              return (
+                <PageNotice key={key}>
+                  <Alert variant="warning">
+                    <AlertDescription>
+                      <ShortcodeProse>{block.text}</ShortcodeProse>
+                    </AlertDescription>
+                  </Alert>
+                </PageNotice>
+              );
             return (
               <Description
                 key={key}
@@ -385,6 +427,7 @@ export function ReportBlocks({
                 <ShortcodeProse>{block.text}</ShortcodeProse>
               </Description>
             );
+          }
           case "records":
             return (
               <RecordsBlockView
@@ -394,6 +437,7 @@ export function ReportBlocks({
                 record={record}
                 entity={entity}
                 list={recordsList?.(block)}
+                limit={isCutTo(block, limit) ? limit : null}
               />
             );
           case "schedule":
@@ -429,11 +473,11 @@ const RUN_BATCH_SLOTS = [
 ] as const satisfies readonly EntityReportInput["slot"][];
 
 /**
- * The Purchase finance slots shared across both Summary header actions and
- * Record sections through `purchaseFinance`: one `getMany` read resolves the
- * purchase once for both, with no live polling or Run status-sync invalidation.
- * `purchase.project-allocation` stays standalone so Summary lens never computes
- * project-allocation summaries that only mount on Record lens.
+ * The Purchase finance slots the header actions and the page's sections share
+ * through `purchaseFinance`: one `getMany` read resolves the purchase once for
+ * both, with no live polling or Run status-sync invalidation.
+ * `purchase.project-allocation` stays standalone, so the header never computes
+ * what only its own section shows.
  */
 const PURCHASE_BATCH_SLOTS = [
   "purchase.financial-settlement",
@@ -490,7 +534,7 @@ const syncedStatus = new WeakMap<object, Map<string, string>>();
  * reports a status the record does not show, and the record is refreshed once per new status
  * however many slots read the batch.
  */
-function syncRecordStatus(
+export function syncRecordStatus(
   client: QueryClient,
   id: string,
   serverStatus: string | undefined,
@@ -513,10 +557,13 @@ function useReportBlocks(
   input: RecordReportInput,
   status: string | undefined,
   nested: boolean,
+  limit: number | null,
 ) {
   const client = useQueryClient();
+  const shared = usePageReport(input.slot);
+  const useShared = input.cursor === undefined && shared !== undefined;
   const batchGroup =
-    input.cursor === undefined ? batchGroupOf(input.slot) : null;
+    !useShared && input.cursor === undefined ? batchGroupOf(input.slot) : null;
   const batched = batchGroup !== null;
   const batch = useQuery({
     ...entityReport.getMany.queryOptions({
@@ -536,44 +583,73 @@ function useReportBlocks(
       scope: { kind: "record", id: input.id },
       cursor: input.cursor,
     }),
-    enabled: !batched,
+    enabled: !useShared && !batched,
   });
-  const report = batch.data?.reports.find(
-    (entry) => entry.slot === input.slot,
-  )?.report;
+  const batchFailure = batched ? reportFailureOf(batch.data, input.slot) : null;
+  const read: SharedReportEntry = useShared
+    ? shared
+    : batched
+      ? {
+          isPending: batch.isPending,
+          isError: batch.isError || batchFailure !== null,
+          isSuccess: batch.isSuccess && batchFailure === null,
+          error: batch.error ?? batchFailure,
+          report: batch.data?.reports.find((entry) => entry.slot === input.slot)
+            ?.report,
+          refetch: () => void batch.refetch(),
+        }
+      : {
+          isPending: paged.isPending,
+          isError: paged.isError,
+          isSuccess: paged.isSuccess,
+          error: paged.error,
+          report: undefined,
+          refetch: () => void paged.refetch(),
+        };
+  const { isPending, isError, error, refetch, report } = read;
   const serverStatus = report?.status;
   const syncRunStatus = batchGroup?.syncRunStatus ?? false;
   useEffect(() => {
     if (syncRunStatus) syncRecordStatus(client, input.id, serverStatus, status);
   }, [syncRunStatus, client, input.id, serverStatus, status]);
-  const blocks = batched
-    ? (report?.blocks ?? [])
-    : mergePages(paged.data?.pages ?? []);
-  const loaded = batched ? batch.isSuccess : paged.isSuccess;
-  // Nested reports cannot mark their enclosing workflow empty.
-  useSectionEmpty(
-    !nested &&
-      loaded &&
-      !batch.isError &&
-      !paged.isError &&
-      // A report that only says its lists are empty has nothing recorded.
-      blocks.every(
-        (block) =>
-          (block.kind === "records" || block.kind === "table") &&
-          block.rows.length === 0 &&
-          !("actions" in block && block.actions?.length),
-      ),
+  const blocks =
+    useShared || batched
+      ? (report?.blocks ?? [])
+      : mergePages(paged.data?.pages ?? []);
+  const isCut = blocks.some((block) => isCutTo(block, limit));
+  const isEmpty = read.isSuccess && !isError && reportIsEmpty(blocks);
+
+  // Self-report paged reports to the enclosing PageSection so planning stays accurate.
+  const sectionReporter = usePageSectionReporter();
+  const reportToPage =
+    !nested && !useShared && !batched ? sectionReporter?.reportLoad : undefined;
+  useReportSectionLoad(
+    reportToPage ? { reportLoad: reportToPage } : undefined,
+    !reportToPage
+      ? null
+      : isPending && blocks.length === 0
+        ? { state: "pending" }
+        : isError && reportIsEmpty(blocks)
+          ? { state: "error", error, retry: refetch }
+          : isEmpty
+            ? { state: "empty" }
+            : {
+                state: "ready",
+                hasMore: paged.hasNextPage || isCut,
+                error: isError ? error : undefined,
+                retry: isError ? refetch : undefined,
+              },
   );
-  // The server's one line stands for the report while its section is closed.
-  const state = batched ? batch : paged;
+
   return {
-    isPending: state.isPending,
-    isError: state.isError,
-    error: state.error,
-    refetch: () => void state.refetch(),
+    isPending,
+    isError,
+    error,
+    refetch,
     blocks,
+    handledFailure: !nested && sectionReporter?.handledFailure === true,
     more:
-      !batched && paged.hasNextPage
+      !useShared && !batched && paged.hasNextPage && !isCut
         ? {
             pending: paged.isFetchingNextPage,
             load: () => void paged.fetchNextPage(),
@@ -594,8 +670,14 @@ export function EntityReportSlot({
   recordsList,
   status,
   nested = false,
+  raiseWarnings,
+  limit = null,
   ...input
 }: RecordReportInput & {
+  /** Rows each list shows before the section's View all; null shows every row. */
+  limit?: number | null;
+  /** Show a strong warning note with the page's notices instead of inside the section. */
+  raiseWarnings?: boolean;
   record?: object;
   entity?: string;
   recordsList?: (block: Extract<ReportBlock, { kind: "records" }>) => ReactNode;
@@ -603,7 +685,7 @@ export function EntityReportSlot({
   /** Drawn inside another section: an empty report must not hide that section. */
   nested?: boolean;
 }) {
-  const query = useReportBlocks(input, status, nested);
+  const query = useReportBlocks(input, status, nested, limit);
   // The slot's own verbs (attach, analyze, validate) stay available while the rows load or fail.
   const verbs = record === undefined ? [] : slotActionsOf(input.slot);
   return (
@@ -618,27 +700,32 @@ export function EntityReportSlot({
             </DetailAction>
           ))
         : null}
-      {query.isPending ? (
+      {query.isPending && query.blocks.length === 0 ? (
         <ReportPending />
-      ) : query.isError ? (
-        <ErrorDisplay
-          error={query.error}
-          title="this section"
-          onRetry={query.refetch}
-        />
       ) : (
         <>
-          {query.blocks.length === 0 && (
+          {query.isError && !query.handledFailure ? (
+            <ErrorDisplay
+              error={query.error}
+              title="this section"
+              onRetry={query.refetch}
+            />
+          ) : null}
+          {!query.isError && query.blocks.length === 0 ? (
             <EmptyState size="inline">No items.</EmptyState>
-          )}
-          <ReportBlocks
-            slot={input.slot}
-            scope={JSON.stringify(input)}
-            blocks={query.blocks}
-            record={record}
-            entity={entity}
-            recordsList={recordsList}
-          />
+          ) : null}
+          {query.blocks.length > 0 ? (
+            <ReportBlocks
+              slot={input.slot}
+              scope={JSON.stringify(input)}
+              blocks={query.blocks}
+              record={record}
+              entity={entity}
+              recordsList={recordsList}
+              raiseWarnings={raiseWarnings}
+              limit={limit}
+            />
+          ) : null}
           {query.more ? (
             <Button
               type="button"
@@ -657,14 +744,26 @@ export function EntityReportSlot({
   );
 }
 
-/** Header reads share the section's cache and the Run's existing batched poll. */
-export function ReportDetailActions({
+/** The header's commands come from the report the page below it has read. */
+export function ReportDetailActions(
+  props: RecordReportInput & { status?: string; record?: object },
+) {
+  const loads = usePublishedPageLoads();
+  if (loads === undefined) return <ReportCommands {...props} />;
+  return loads === null ? null : (
+    <PageLoadsProvider value={loads}>
+      <ReportCommands {...props} />
+    </PageLoadsProvider>
+  );
+}
+
+function ReportCommands({
   slot,
   id,
   status,
   record,
 }: RecordReportInput & { status?: string; record?: object }) {
-  const query = useReportBlocks({ slot, id }, status, true);
+  const query = useReportBlocks({ slot, id }, status, true, null);
   const placement = reportDetailActionsFor(slot);
   return (
     <>
@@ -702,7 +801,7 @@ export function RunSentryAction({
   ) : null;
 }
 
-export const PurchaseDetailActions: import("./detail-slots").DetailSlotComponent<
+export const PurchaseDetailActions: import("./detail-slots").DetailHeaderAction<
   "purchase"
 > = ({ record }) => (
   <>
@@ -718,7 +817,7 @@ export const PurchaseDetailActions: import("./detail-slots").DetailSlotComponent
     />
   </>
 );
-export const ExpenseDetailActions: import("./detail-slots").DetailSlotComponent<
+export const ExpenseDetailActions: import("./detail-slots").DetailHeaderAction<
   "expense"
 > = ({ record }) => (
   <ReportDetailActions

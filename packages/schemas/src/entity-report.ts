@@ -10,6 +10,7 @@ import {
 } from "./entity-definitions/collection-actions";
 import { SECTION_ACTION_IDS } from "./entity-section-actions";
 import { cookbookShortcode, runShortcode } from "./identifiers";
+import { recipeDecisions } from "./recipe-shared";
 import {
   workflowCommandRequest,
   workflowCommandInput,
@@ -51,21 +52,38 @@ export const labelNutritionSource = (imageId: string, analysisAt: string) =>
   `Package label ${imageId} · analysis ${analysisAt}`;
 export type ReportSlot = z.infer<typeof reportSlot>;
 
+/**
+ * How the member has set the record on screen: the scale and line choices of a
+ * recipe. Reports whose figures depend on it answer for it; others ignore it.
+ */
+const reportSetting = z
+  .object({
+    scale: z.number().positive().optional(),
+    decisions: recipeDecisions.optional(),
+  })
+  .meta({ id: "ReportSetting" });
+export type ReportSetting = z.infer<typeof reportSetting>;
+
 export const entityReportInput = z.object({
   slot: reportSlot,
   scope: reportScope,
   /** The next page of a paged report (`nextCursor` of the previous one). */
   cursor: z.string().min(1).optional(),
+  setting: reportSetting.optional(),
 });
 export type EntityReportInput = z.infer<typeof entityReportInput>;
+
+/** Maximum report slots accepted by one `entityReport.getMany` request. */
+export const REPORT_BATCH_LIMIT = 16;
 
 /**
  * Several slots of one record in one read. The server shares declared dependencies within
  * this request while retaining requested slot order and duplicates.
  */
 export const entityReportManyInput = z.object({
-  slots: z.array(reportSlot).min(1).max(16),
+  slots: z.array(reportSlot).min(1).max(REPORT_BATCH_LIMIT),
   id: z.string().min(1),
+  setting: reportSetting.optional(),
 });
 export type EntityReportManyInput = z.infer<typeof entityReportManyInput>;
 
@@ -155,6 +173,8 @@ const reportTableCellPresentation = z.discriminatedUnion("kind", [
 const reportTable = z.object({
   kind: z.literal("table"),
   title: z.string().optional(),
+  /** Folded behind this one-line summary when set. */
+  disclosureLabel: z.string().optional(),
   columns: z.array(z.string()),
   /** Cells are display text composed by the server, one per column. */
   rows: z.array(
@@ -590,7 +610,21 @@ export const entityReportOut = z.object({
 });
 export type EntityReportOut = z.infer<typeof entityReportOut>;
 
+/** Why one report of a batch could not be built. */
+const entityReportFailure = z.object({
+  slot: reportSlot,
+  message: z.string(),
+  /** The saved Sentry event, for "Report a problem". */
+  sentryEventId: z.string().optional(),
+});
+
 export const entityReportManyOut = z.object({
+  /** The reports that were built, in the order asked for. */
   reports: z.array(z.object({ slot: reportSlot, report: entityReportOut })),
+  /**
+   * The ones that were not; absent when all were. They are left out of
+   * `reports`, so a client that predates this still shows the others.
+   */
+  failures: z.array(entityReportFailure).optional(),
 });
 export type EntityReportManyOut = z.infer<typeof entityReportManyOut>;

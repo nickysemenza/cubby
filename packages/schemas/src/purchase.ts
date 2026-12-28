@@ -432,7 +432,7 @@ export const RECONCILIATION_TOLERANCE = 0.01;
 export const sourceReconciliationToleranceMinor = (currency: string): number =>
   currencyMinorDigits(currency) === 0 ? 0 : 1;
 
-export const reconcilePurchase = (p: {
+export type PurchasePaperworkInput = {
   statedTotal: number | null;
   expenseTotal: number;
   expenseCount?: number;
@@ -461,21 +461,58 @@ export const reconcilePurchase = (p: {
   sourceUnpricedExpenseCount?: number;
   /** USD value of charge-side USD-native fees excluded from the FX principal. */
   chargeUsdNativeFeeTotal?: number;
-}): PurchaseReconciliation => {
-  const sourceCurrency = p.sourceCurrency;
-  const sourceStated = p.sourceStatedTotalMinor;
-  const isForeign = sourceCurrency != null && sourceStated != null;
-  const stated = isForeign ? sourceStated : p.statedTotal;
-  if (stated === null) return "unknown";
+};
 
-  const usdTolerance = cents(RECONCILIATION_TOLERANCE);
-  const tolerance = isForeign
-    ? sourceReconciliationToleranceMinor(sourceCurrency)
-    : usdTolerance;
-  const net = isForeign
+/**
+ * What a purchase's paperwork is compared with: the vendor's own lines, never
+ * a reimbursement, in the currency the total was stated in. The verdict and
+ * every gap shown beside it read this one comparison. Null without a stated
+ * total.
+ */
+export const purchasePaperwork = (p: PurchasePaperworkInput) => {
+  const isForeign =
+    p.sourceCurrency != null && p.sourceStatedTotalMinor != null;
+  if (!isForeign && p.statedTotal === null) return null;
+  const statedMinor = isForeign
+    ? p.sourceStatedTotalMinor!
+    : cents(p.statedTotal!);
+  const vendorMinor = isForeign
     ? (p.sourceExpenseTotalMinor ?? 0)
     : cents(p.expenseTotal);
-  const statedMinor = isForeign ? stated : cents(stated);
+  return {
+    /** Stated in another currency than USD, and so compared in it. */
+    isForeign,
+    currency: isForeign ? p.sourceCurrency! : "USD",
+    statedMinor,
+    vendorMinor,
+    gapMinor: vendorMinor - statedMinor,
+    toleranceMinor: isForeign
+      ? sourceReconciliationToleranceMinor(p.sourceCurrency!)
+      : cents(RECONCILIATION_TOLERANCE),
+    /**
+     * The same gap in USD cents, which is what bank activity is in. FX pricing
+     * nets the refund-side USD fee into the posted refund. Only a charge-side
+     * USD fee needs removing from the expense total.
+     */
+    usdGapMinor:
+      p.statedTotal === null
+        ? null
+        : cents(p.expenseTotal) -
+          cents(p.statedTotal) -
+          (isForeign ? cents(p.chargeUsdNativeFeeTotal ?? 0) : 0),
+  };
+};
+export type PurchasePaperwork = NonNullable<
+  ReturnType<typeof purchasePaperwork>
+>;
+
+export const reconcilePurchase = (
+  p: PurchasePaperworkInput,
+): PurchaseReconciliation => {
+  const paperwork = purchasePaperwork(p);
+  if (paperwork === null) return "unknown";
+  const { isForeign, vendorMinor: net, statedMinor, usdGapMinor } = paperwork;
+  const tolerance = paperwork.toleranceMinor;
   if (Math.abs(net - statedMinor) <= tolerance) return "match";
   if ((isForeign ? p.sourceExpenseCount : p.expenseCount) === 0)
     return "unknown";
@@ -486,17 +523,14 @@ export const reconcilePurchase = (p: {
   )
     return "mismatch";
 
-  if (p.statedTotal !== null) {
-    // FX pricing nets the refund-side USD fee into the posted refund. Only a
-    // charge-side USD fee needs removing from the expense total.
-    const usdDelta =
-      cents(p.expenseTotal) -
-      cents(p.statedTotal) -
-      (isForeign ? cents(p.chargeUsdNativeFeeTotal ?? 0) : 0);
+  if (usdGapMinor !== null) {
     const postedRefund = cents(
       p.postedRefundTotal ?? p.financialReconciliation?.postedRefundTotal ?? 0,
     );
-    if (usdDelta < -usdTolerance && postedRefund === usdDelta)
+    if (
+      usdGapMinor < -cents(RECONCILIATION_TOLERANCE) &&
+      postedRefund === usdGapMinor
+    )
       return "refund_adjusted";
   }
 

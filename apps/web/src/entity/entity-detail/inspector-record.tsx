@@ -23,7 +23,8 @@ import { Button } from "~/ui/primitives/button";
 
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { RecordDetailBody } from "./generic-entity-detail";
+import { permittedEdit } from "./page/page-actions";
+import { RecordPageBody } from "./page/record-page-body";
 
 function presentationEditable(
   queryClient: QueryClient,
@@ -70,10 +71,11 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
     if (usesDockedHost) dockedHost.setEditingRecord(next ? recordKey : null);
     else setLocalEditing(next);
   };
-  const editable = presentationEditable(
-    queryClient,
-    entity,
-    EditOverride !== undefined,
+  const onEdit = permittedEdit(
+    record,
+    presentationEditable(queryClient, entity, EditOverride !== undefined)
+      ? () => setEditing(true)
+      : null,
   );
   // SAFETY: the generated CRUD guard proves this entity owns update:full;
   // the request builder uses the same entity's record and validated registry.
@@ -106,7 +108,7 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
   }, [editing]);
   return (
     <>
-      {editable && editSlot
+      {onEdit && editSlot
         ? createPortal(
             <Button
               ref={editButtonRef}
@@ -114,7 +116,7 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
               size="xs"
               aria-expanded={editing}
               disabled={editing && !EditOverride}
-              onClick={() => setEditing(true)}
+              onClick={onEdit}
             >
               Edit record
             </Button>,
@@ -131,11 +133,12 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
         />
       ) : (
         /* The record page's sheet at the panel's width. */
-        <RecordDetailBody
+        <RecordPageBody
+          key={entity}
+          surface="inspector"
           entity={entity}
           record={record}
-          onEdit={editable ? () => setEditing(true) : null}
-          page={false}
+          onEdit={onEdit}
         />
       )}
       {EditOverride && editing ? (

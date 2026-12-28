@@ -1049,7 +1049,7 @@ it("opens an inherited scalar from stored intent and clears its explicit overrid
 
 // An inherited nullable checkbox displays the resolved value without writing
 // it until the person changes it; clearing an override restores inheritance.
-it("edits the effective inherited checkbox and restores the nullable override", async () => {
+it("reads the effective inherited yes or no, edits it and restores the nullable override", async () => {
   const harness = createBrowserTestHarness();
   const record = {
     id: "PRD-4K7M",
@@ -1086,8 +1086,9 @@ it("edits the effective inherited checkbox and restores the nullable override", 
   const view = render(<>{overrides.stockTracked!().value}</>, {
     wrapper: harness.wrapper,
   });
-  expect(screen.getByRole("checkbox")).toBeChecked();
-  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("option", { name: "No" }));
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith({
       id: record.id,
@@ -1161,8 +1162,7 @@ it("edits the effective inherited checkbox and restores the nullable override", 
     save,
   );
   view.rerender(<>{undecidedOverrides.stockTracked!().value}</>);
-  expect(screen.getByRole("checkbox")).toHaveAttribute("aria-checked", "mixed");
-  expect(screen.getByText("Undecided")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Undecided" })).toBeVisible();
   harness.dispose();
 });
 

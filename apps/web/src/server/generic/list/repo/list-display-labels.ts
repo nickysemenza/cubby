@@ -9,8 +9,12 @@ import type {
   NutritionTotals,
 } from "@cubby/schemas/nutrition";
 import type { ProductQuantityLedgerOut } from "@cubby/schemas/product";
-import type { PurchaseReconciliation } from "@cubby/schemas/purchase";
+import type {
+  PurchasePaperwork,
+  PurchaseReconciliation,
+} from "@cubby/schemas/purchase";
 import { type RecipeTimes } from "@cubby/schemas/recipe";
+import { formatSourceMoney } from "@cubby/schemas/values/money";
 
 import {
   formatAiCost,
@@ -131,7 +135,7 @@ export const valuationLabel = (
 
 /** Known cost, then the calls with no price; a bare zero never stands for unpriced calls. */
 export const runCostLabel = (cost: number, unpricedCalls: number): string => {
-  if (unpricedCalls <= 0) return formatAiCost(cost);
+  if (unpricedCalls <= 0) return cost === 0 ? "$0" : formatAiCost(cost);
   const unpriced = `${unpricedCalls} unpriced ${unpricedCalls === 1 ? "call" : "calls"}`;
   return cost > 0 ? `${formatAiCost(cost)} + ${unpriced}` : unpriced;
 };
@@ -148,21 +152,30 @@ const RECONCILIATION_LABELS = {
   mismatch: "Needs review",
 } satisfies Record<PurchaseReconciliation, string>;
 
+/** An amount in the currency a purchase's total was stated in. */
+export const paperworkMoney = (minor: number, currency: string): string => {
+  const amount = Math.abs(minor);
+  const text =
+    currency === "USD"
+      ? formatCurrency(amount / 100)
+      : formatSourceMoney(amount, currency);
+  return minor < 0 ? `−${text}` : text;
+};
+
 /**
  * The verdict is the row's own `reconciliation` (from `reconcilePurchase`);
- * only a verdict that disagrees with the stated total carries the gap.
+ * only a verdict that disagrees with the stated total carries the gap, taken
+ * from the comparison that reached it.
  */
-export const reconciliationLabel = (purchase: {
-  statedTotal: number | null;
-  expenseTotal: number;
-  reconciliation: PurchaseReconciliation;
-}): string => {
-  const label = RECONCILIATION_LABELS[purchase.reconciliation];
+export const reconciliationLabel = (
+  reconciliation: PurchaseReconciliation,
+  paperwork: PurchasePaperwork | null,
+): string => {
+  const label = RECONCILIATION_LABELS[reconciliation];
   const hasGap =
-    purchase.reconciliation === "mismatch" ||
-    purchase.reconciliation === "refund_adjusted";
-  return hasGap && purchase.statedTotal !== null
-    ? `${label} ${formatCurrency(purchase.expenseTotal - purchase.statedTotal)}`
+    reconciliation === "mismatch" || reconciliation === "refund_adjusted";
+  return hasGap && paperwork !== null
+    ? `${label} ${paperworkMoney(paperwork.gapMinor, paperwork.currency)}`
     : label;
 };
 

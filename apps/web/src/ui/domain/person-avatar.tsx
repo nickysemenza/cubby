@@ -4,16 +4,21 @@ import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-/** Rich Orchard radial gradient orbs so avatars carry tactile depth with strong contrast in both themes. */
+/**
+ * Accessible category orbs: `--category-1..8` pair with `--brand-on-accent`
+ * (`text-primary-foreground`) at >=4.5:1 across light and dark, and each tone
+ * sets a matching solid `bg-category-*` so `AvatarFallback`'s `bg-muted` never
+ * leaks under the radial gradient.
+ */
 const AVATAR_TONES = [
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-1)_24%,color-mix(in_srgb,var(--brand-series-1)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-2)_24%,color-mix(in_srgb,var(--brand-series-2)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-3)_24%,color-mix(in_srgb,var(--brand-series-3)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-4)_24%,color-mix(in_srgb,var(--brand-series-4)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-5)_24%,color-mix(in_srgb,var(--brand-series-5)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-6)_24%,color-mix(in_srgb,var(--brand-series-6)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-domain-pantry)_24%,color-mix(in_srgb,var(--brand-domain-pantry)_82%,black)_100%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-slate)_24%,color-mix(in_srgb,var(--brand-slate)_82%,black)_100%)] text-primary-foreground",
+  "bg-category-1 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-1)_24%,color-mix(in_srgb,var(--category-1)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-2 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-2)_24%,color-mix(in_srgb,var(--category-2)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-3 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-3)_24%,color-mix(in_srgb,var(--category-3)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-4 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-4)_24%,color-mix(in_srgb,var(--category-4)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-5 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-5)_24%,color-mix(in_srgb,var(--category-5)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-6 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-6)_24%,color-mix(in_srgb,var(--category-6)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-7 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-7)_24%,color-mix(in_srgb,var(--category-7)_88%,black)_100%)] text-primary-foreground",
+  "bg-category-8 bg-[image:radial-gradient(circle_at_30%_28%,var(--category-8)_24%,color-mix(in_srgb,var(--category-8)_88%,black)_100%)] text-primary-foreground",
 ] as const;
 
 /**

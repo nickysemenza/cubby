@@ -1,5 +1,6 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { summaryFactGroups } from "@cubby/schemas/summary-fact-groups";
 import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
@@ -112,8 +113,8 @@ describe("manifest registries", () => {
           );
         }
       }
-      for (const section of entitySummary[entity].detail.sections) {
-        if (section.kind === "slot") {
+      for (const section of entitySummary[entity].page.sections) {
+        if (section.body.kind === "custom") {
           inspect(
             `detail-slot:${entity}.${section.id}`,
             nested(detailSlots, entity, section.id),
@@ -132,6 +133,42 @@ describe("manifest registries", () => {
 
     expect(missing).toEqual([]);
     expect(unsupportedWithoutReason).toEqual([]);
+  });
+
+  it("gives every custom record page section a slot that can do what it declares", () => {
+    const problems = entities.flatMap((entity) => {
+      const { page } = entitySummary[entity];
+      return page.sections.flatMap((section) => {
+        if (section.body.kind !== "custom") return [];
+        const disposition = detailSlots[entity]?.[section.id];
+        if (disposition?.kind !== "implemented") return [];
+        const slot = disposition.implementation;
+        const label = `${entity}.${section.id}`;
+        const creates = section.empty.keep?.startsWith("create:") === true;
+        return [
+          // Hiding a workflow would unmount it and lose its drafts.
+          section.body.workflow && (slot.applies || slot.useVisible)
+            ? `${label} is a workflow its slot can hide`
+            : null,
+          creates && !slot.create ? `${label} has no create request` : null,
+          creates && slot.untitled ? `${label} has no heading for Add` : null,
+          slot.create && !creates
+            ? `${label} can create, but declares no whenEmpty`
+            : null,
+        ].filter((problem) => problem !== null);
+      });
+    });
+    expect(problems).toEqual([]);
+  });
+
+  it("keeps a finished run's trace unread until it is opened", () => {
+    const { page } = entitySummary.run;
+    expect(page.sections.find(({ id }) => id === "trace")).toMatchObject({
+      folded: true,
+      tab: false,
+      selfReporting: false,
+      body: { kind: "custom", workflow: false },
+    });
   });
 
   it("names only registered verbs in every detail hero and list action roster", () => {
@@ -204,9 +241,7 @@ describe("manifest registries", () => {
     ];
     const unclaimed = generic.flatMap((entity) => {
       const placed = new Set<string>(
-        entitySummary[entity].detail.sections.flatMap((section) =>
-          section.kind === "fields" ? section.fields : [],
-        ),
+        summaryFactGroups(entitySummary[entity]).groups.flat(),
       );
       return entityFieldModels[entity].fields
         .filter(

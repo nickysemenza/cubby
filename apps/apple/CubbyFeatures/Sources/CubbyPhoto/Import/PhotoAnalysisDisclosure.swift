@@ -12,7 +12,7 @@ struct PhotoAnalysisDisclosure: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let outcome {
                 Text(outcome)
                     .font(.subheadline.weight(.medium))
@@ -24,14 +24,14 @@ struct PhotoAnalysisDisclosure: View {
 
     private var logDisclosure: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 if manifest.analysisLog.isEmpty {
                     Text("Sorting details will appear here as Cubby checks the photos.")
                         .foregroundStyle(.secondary)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 10) {
+                            LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                                 ForEach(manifest.analysisLog) { entry in
                                     PhotoAnalysisLogRow(entry: entry)
                                         .id(entry.id)
@@ -49,7 +49,7 @@ struct PhotoAnalysisDisclosure: View {
                 }
 
                 Divider()
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Label("What’s in the photo", icon: .show)
                     Label("Text in the photo", icon: .recognizeText)
                     Label("Matching Cubby records", icon: .search)
@@ -64,7 +64,7 @@ struct PhotoAnalysisDisclosure: View {
                     .foregroundStyle(.secondary)
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, CubbyTokens.Space.sm)
         } label: {
             Text(manifest.items.count == 1 ? "How this photo was sorted" : "How these photos were sorted")
         }
@@ -100,12 +100,12 @@ private struct PhotoAnalysisLogRow: View {
     let entry: PhotoAnalysisLogEntry
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
             Image(symbol)
                 .foregroundStyle(color)
                 .frame(width: 16)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(entry.title).fontWeight(.medium)
                 Text(DatePresentation.timestamp(entry.timestamp).exact)
                     .font(.caption2)
@@ -131,8 +131,8 @@ private struct PhotoAnalysisLogRow: View {
     private var color: Color {
         switch entry.kind {
         case .progress: .secondary
-        case .decision: .green
-        case .abstention, .fallback: .orange
+        case .decision: CubbyTokens.positive
+        case .abstention, .fallback: CubbyTokens.warning
         case .error: CubbyTokens.destructive
         }
     }

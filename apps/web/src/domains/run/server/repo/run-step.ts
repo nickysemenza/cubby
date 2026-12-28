@@ -2,15 +2,20 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type RunId, type UserId } from "@cubby/schemas/identifiers";
 import {
+  isExecutedRunPurpose,
   isMemberStartedRun,
+  isStepRunPurpose,
+  RUN_KINDS,
   runPurpose,
   runStatus,
   runTrigger,
   sweepRunInput,
+  type RunStepDeclaration,
 } from "@cubby/schemas/run-fields";
 import {
   RUN_STEP_ERROR_SAMPLE,
   runStepErrors,
+  runStepMeta,
   runStepState,
   type RunStepCounts,
   type RunStepError,
@@ -22,6 +27,7 @@ import {
   runWorkSample,
 } from "@cubby/schemas/run-work-progress";
 import { and, asc, eq, exists, inArray, isNull, ne, sql } from "drizzle-orm";
+import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { runFieldAnswerCounts } from "~/domains/run/server/repo/run-field-answers";
@@ -37,6 +43,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -197,6 +204,8 @@ export async function startRunStep(
 /**
  * Applies one page's outcome in a single statement: counts are increments so a
  * page is recorded once per committed write, errors keep the newest sample.
+ * The Run row is written first, so its lock orders every page against a
+ * member's retry and the Run finishing.
  */
 export async function recordRunStepPage(
   db: Database,
@@ -204,11 +213,9 @@ export async function recordRunStepPage(
   key: string,
   page: Parameters<typeof writeRunStepPage>[3],
 ): Promise<boolean> {
-  if (!hasWorkflowExecution()) return writeRunStepPage(db, runId, key, page);
-  return withTransactionDatabase(db, async (tx) => {
-    await assertWorkflowEffect(tx);
-    return writeRunStepPage(tx, runId, key, page);
-  });
+  return withTransactionDatabase(db, (tx) =>
+    writeRunStepPage(tx, runId, key, page),
+  );
 }
 
 async function writeRunStepPage(
@@ -243,7 +250,35 @@ async function writeRunStepPage(
       )
     : null;
   const now = new Date();
-  const changed = await getDb(db)
+  // A recorded page is the Run's heartbeat: a long step otherwise reports
+  // only its start and finish, so the Run read stale for the whole step.
+  const [owner] = await getDb(db)
+    .update(run)
+    .set({ heartbeatAt: now })
+    .where(
+      and(
+        eq(run.id, runId),
+        exists(
+          getDb(db)
+            .select({ id: runStep.id })
+            .from(runStep)
+            .where(and(eq(runStep.runId, runId), eq(runStep.key, key))),
+        ),
+        // The Run may have stopped or been cancelled while the page ran.
+        ...(page.requireRunning
+          ? [
+              eq(run.status, runStatus.enum.running),
+              notDeleted(run),
+              isNull(run.retiredAt),
+            ]
+          : []),
+      ),
+    )
+    .returning({ id: run.id });
+  if (!owner) return false;
+  // Read after the lock, so an execution superseded while waiting stops here.
+  await assertWorkflowEffect(db);
+  await getDb(db)
     .update(runStep)
     .set({
       done: sql`${runStep.done} + ${delta.done ?? 0}`,
@@ -270,37 +305,7 @@ async function writeRunStepPage(
         ...(isTerminalStep(page.state) && { endedAt: now }),
       }),
     })
-    .where(
-      and(
-        eq(runStep.runId, runId),
-        eq(runStep.key, key),
-        ...(page.requireRunning
-          ? [
-              exists(
-                getDb(db)
-                  .select({ id: run.id })
-                  .from(run)
-                  .where(
-                    and(
-                      eq(run.id, runId),
-                      eq(run.status, runStatus.enum.running),
-                      notDeleted(run),
-                      isNull(run.retiredAt),
-                    ),
-                  ),
-              ),
-            ]
-          : []),
-      ),
-    )
-    .returning({ id: runStep.id });
-  if (!changed.length) return false;
-  // A recorded page is the Run's heartbeat: a long step otherwise reports
-  // only its start and finish, so the Run read stale for the whole step.
-  await getDb(db)
-    .update(run)
-    .set({ heartbeatAt: now })
-    .where(eq(run.id, runId));
+    .where(and(eq(runStep.runId, runId), eq(runStep.key, key)));
   await recordChange(db, { kind: "projection", categories: ["run"] });
   return true;
 }
@@ -340,6 +345,109 @@ export async function reopenRunStep(
     )
     .returning();
   return row ?? null;
+}
+
+/** Step keys declared for an executed step-ledger Run's purpose and input. */
+export function plannedStepKeysForRun(
+  purpose: string,
+  input: unknown,
+): ReadonlySet<string> {
+  if (!isStepRunPurpose(purpose) || !isExecutedRunPurpose(purpose)) {
+    return new Set();
+  }
+  const families =
+    purpose === "sweep"
+      ? new Set<string>(
+          (sweepRunInput.safeParse(input).data?.families ?? []).map(
+            (entry) => entry.family,
+          ),
+        )
+      : null;
+  const declarations: readonly RunStepDeclaration[] = RUN_KINDS[purpose].steps;
+  return new Set(
+    declarations
+      .filter(
+        (declaration) =>
+          !families || !declaration.family || families.has(declaration.family),
+      )
+      .map((declaration) => declaration.key),
+  );
+}
+
+/** Whether a RunStep row can be re-admitted by `retry_failed_slice`. */
+export function isRetryableFailedStep(
+  step: Pick<RunStepRow, "key" | "state" | "failed" | "meta">,
+  plannedKeys: ReadonlySet<string>,
+): boolean {
+  return (
+    isTerminalStep(step.state) &&
+    (step.failed > 0 || step.state === runStepState.enum.failed) &&
+    plannedKeys.has(step.key) &&
+    !runStepMeta.safeParse(step.meta).data?.retired
+  );
+}
+
+/** One failed step as a `retry_failed_slice` revision saw it. */
+export type FailedStepSignature = {
+  key: string;
+  state: RunStepState;
+  failed: number;
+  retriedFailures: number;
+};
+
+export const failedStepSignature = (
+  step: Pick<RunStepRow, "key" | "state" | "failed" | "meta">,
+): FailedStepSignature => ({
+  key: step.key,
+  state: step.state,
+  failed: step.failed,
+  retriedFailures: Number(step.meta?.retriedFailures ?? 0),
+});
+
+/** Holds the Run row, which every step write, retry and finish takes first. */
+async function lockStepLedger(tx: Database, runId: RunId) {
+  const [locked] = await getDb(tx)
+    .select({
+      status: run.status,
+      deletedAt: run.deletedAt,
+      retiredAt: run.retiredAt,
+    })
+    .from(run)
+    .where(eq(run.id, runId))
+    .for("no key update");
+  // A later statement, so it sees what committed while this waited.
+  return { run: locked, steps: await listRunSteps(tx, runId) };
+}
+
+/**
+ * Re-admits exactly the failed steps a member confirmed, or none of them when
+ * one has changed since. A step that failed later, and a retained step without
+ * a current executor, keep their failure ledger untouched.
+ */
+export async function reopenFailedRunSteps(
+  db: Database,
+  runId: RunId,
+  confirmed: readonly FailedStepSignature[],
+): Promise<RunStepRow[]> {
+  return withTransactionDatabase(db, async (tx) => {
+    const { steps } = await lockStepLedger(tx, runId);
+    const current = new Map(
+      steps.map((step) => [step.key, failedStepSignature(step)]),
+    );
+    const reopened: RunStepRow[] = [];
+    for (const wanted of confirmed) {
+      const next = isEqual(current.get(wanted.key), wanted)
+        ? await reopenRunStep(tx, runId, wanted.key)
+        : null;
+      if (!next)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "A failed step changed since you opened this command. Check the Run and try again.",
+        );
+      reopened.push(next);
+    }
+    return reopened;
+  });
 }
 
 const isTerminalFieldEvaluate = (step: RunStepRow) =>
@@ -446,17 +554,31 @@ export async function pauseStepRun(
   return Boolean(paused);
 }
 
-/** Ends this attempt's Run once every step is terminal. */
+/**
+ * Ends this attempt's Run once every step is terminal, judged on the ledger
+ * under the Run lock. `conclude` announces the end and words it from those
+ * steps. `reopened` means a member's retry landed first and there is work
+ * again; `lost` means this attempt no longer owns a running Run.
+ */
 export async function finishStepRunRow(
   db: Database,
   runId: RunId,
   attempt: number,
-  outcome: {
-    failedLabels: readonly string[];
-    routine: boolean;
-  },
-) {
+  conclude: (
+    tx: Database,
+    steps: readonly RunStepRow[],
+  ) => Promise<{ failedLabels: readonly string[]; routine: boolean }>,
+): Promise<"finished" | "reopened" | "lost"> {
   return withTransactionDatabase(db, async (tx) => {
+    const { run: locked, steps } = await lockStepLedger(tx, runId);
+    if (
+      locked?.status !== runStatus.enum.running ||
+      locked.deletedAt !== null ||
+      locked.retiredAt !== null
+    )
+      return "lost";
+    if (steps.some((step) => !isTerminalStep(step.state))) return "reopened";
+    const outcome = await conclude(tx, steps);
     const failed = outcome.failedLabels.length > 0;
     const [finished] = await getDb(tx)
       .update(run)
@@ -473,15 +595,14 @@ export async function finishStepRunRow(
         and(eq(run.id, runId), eq(run.status, "running"), attemptIs(attempt)),
       )
       .returning({ id: run.id, purpose: run.purpose, trigger: run.trigger });
-    if (finished) {
-      await queueRunSummary(tx, runId);
-      await recordChange(tx, {
-        kind: finished.purpose === "derived_refresh" ? "projection" : "source",
-        categories: ["run"],
-        ringFromBackground: isMemberStartedRun(finished),
-      });
-    }
-    return Boolean(finished);
+    if (!finished) return "lost";
+    await queueRunSummary(tx, runId);
+    await recordChange(tx, {
+      kind: finished.purpose === "derived_refresh" ? "projection" : "source",
+      categories: ["run"],
+      ringFromBackground: isMemberStartedRun(finished),
+    });
+    return "finished";
   });
 }
 

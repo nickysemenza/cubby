@@ -227,6 +227,8 @@ export const manifestWire = {
       mobileSlot: "string~",
       mobilePriority: "integer~",
       mobileInteractive: "boolean",
+      /** False when derived from the row's own relations (`isAdditiveForRecord`); absent means true. */
+      additiveForRecord: "boolean?",
     },
     { conformances: codable },
   ),
@@ -255,10 +257,6 @@ export const manifestWire = {
     },
     { conformances: codable },
   ),
-  SectionGroup: raw({
-    card: "card",
-    standalone: "standalone",
-  }),
   SectionSort: record({ field: "string", direction: "SectionSort.Direction" }),
   "SectionSort.Direction": raw({ asc: "asc", desc: "desc" }),
   RelationSectionSpec: record({
@@ -296,36 +294,66 @@ export const manifestWire = {
   }),
   RelationSectionPrefill: record({ field: "string" }),
   TimelineSectionMode: raw({ events: "events", lifecycles: "lifecycles" }),
-  DetailSection: record(
+  SectionWeight: raw({
+    answer: "answer",
+    content: "content",
+    evidence: "evidence",
+    reference: "reference",
+  }),
+  /** `ResolvedFigure`: a digest or an owned figure, by `jump`. */
+  RecordPageFigure: record({
+    title: "string",
+    qualifier: "string~",
+    jump: "string~",
+    kind: "RecordPageFigure.Kind",
+  }),
+  "RecordPageFigure.Kind": tagged({
+    fields: { fields: "[string]" },
+    records: { viewKey: "string" },
+    report: { slot: "string" },
+    chart: { viewKey: "string" },
+  }),
+  /** Declared `loadOnOpen` metadata: fields shown on the closed fold before opening. */
+  RecordPageLoadOnOpen: record({ summary: "[string]" }),
+  /** `ResolvedSection` on the native surface. */
+  RecordPageSection: record(
     {
       id: "string",
-      title: "string~",
-      group: "SectionGroup",
-      explanationField: "string~",
-      leadsRunConsole: "boolean",
-      kind: "DetailSection.Kind",
+      title: "string",
+      weight: "SectionWeight",
+      folded: "boolean",
+      tab: "boolean",
+      limit: "integer~",
+      draws: "[string]",
+      reads: "[string]",
+      emptyKeep: "string~",
+      emptyOffer: "[string]",
+      loadOnOpen: "RecordPageLoadOnOpen~",
+      body: "RecordPageSection.Body",
     },
     { conformances: identifiable },
   ),
-  "DetailSection.Kind": tagged({
-    fields: { _0: "[string]" },
+  "RecordPageSection.Body": tagged({
+    figures: { _0: "[RecordPageFigure]" },
+    facts: { fields: "[string]" },
     relation: { _0: "RelationSectionSpec" },
+    report: { slot: "string", explains: "string~" },
+    chart: { viewKey: "string" },
     timeline: { mode: "TimelineSectionMode" },
-    slot: {},
+    custom: { id: "string", workflow: "boolean", explains: "string~" },
+    details: { fields: "[string]" },
+    connected: { relations: "[string]" },
+    photos: {},
+    documents: {},
+    activity: {},
   }),
-  DetailVariant: raw({ standard: "standard", journal: "journal" }),
-  DetailLens: raw({ summary: "summary", record: "record" }),
-  DetailSummaryLayout: raw({
-    editorial: "editorial",
-    passport: "passport",
-    receipt: "receipt",
-    atlas: "atlas",
-    fieldNote: "fieldNote",
-    shelf: "shelf",
-    dossierBrief: "dossierBrief",
-    recipe: "recipe",
-    project: "project",
-    meal: "meal",
+  /** Where a quality check is answered: its section, and its field when it has one. */
+  RecordPageQuality: record({ section: "string", field: "string~" }),
+  /** The resolved record page (`packages/schemas/src/record-page.ts`), native sections only. */
+  RecordPageSpec: record({
+    headerDraws: "[string]",
+    sections: "[RecordPageSection]",
+    quality: "[string:RecordPageQuality]",
   }),
   BoardCap: record({
     field: "string",
@@ -390,16 +418,6 @@ export const manifestWire = {
     label: "string~",
     futureLabel: "string~",
   }),
-  DetailSummarySlot: record(
-    { id: "string", title: "string", kind: "DetailSummarySlot.Kind" },
-    { conformances: identifiable },
-  ),
-  "DetailSummarySlot.Kind": tagged({
-    fields: { fields: "[string]" },
-    records: { viewKey: "string" },
-    report: { slot: "string" },
-    chart: { viewKey: "string" },
-  }),
   ActivityRelation: record({ relation: "string", dateField: "string" }),
   /** `presentation.state`: the record's one state badge and its phase inputs. */
   RecordStateSpec: record({
@@ -422,11 +440,8 @@ export const manifestWire = {
   ListRail: record({ field: "string", sub: "string?", total: "string?" }),
   ListSwipe: record({ leading: "[string]?", trailing: "[string]?" }),
   EntityPresentation: record({
-    detailVariant: "DetailVariant",
-    detailDefaultLens: "DetailLens",
-    detailSummaryLayout: "DetailSummaryLayout",
+    page: "RecordPageSpec",
     heroChip: "string~",
-    summarySlots: "[DetailSummarySlot]",
     heroBreadcrumb: "string~",
     heroWhen: "HeroWhen~",
     heroImages: "boolean",
@@ -439,9 +454,7 @@ export const manifestWire = {
     recordKind: "string~",
     detailLines: "[DetailLine]",
     detailAISummary: "string~",
-    detailNeeds: "string~",
     activityRelations: "[ActivityRelation]",
-    detailSections: "[DetailSection]",
     connectedViews: "[ConnectedViewSpec]",
     listViews: "[ListView]",
     listTotals: "[ListTotalDescriptor]",

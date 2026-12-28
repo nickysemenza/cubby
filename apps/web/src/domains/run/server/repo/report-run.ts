@@ -10,10 +10,8 @@ import {
   countRunTargets,
   runTargetState,
 } from "@cubby/schemas/purchase-import";
-import {
-  hasImportRunReports,
-  runStepDeclaration,
-} from "@cubby/schemas/run-fields";
+import type { RunCommand } from "@cubby/schemas/run-commands";
+import { runStepDeclaration } from "@cubby/schemas/run-fields";
 import { formatRunWorkPhaseEstimate } from "@cubby/schemas/run-work-progress";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
@@ -82,7 +80,8 @@ interface RowFields {
 const LIVE_STATUSES: ReadonlySet<string> = new Set(ACTIVE_RUN_STATUSES);
 
 /** A Run that still has an active workflow or can resume from a pause. */
-const isLiveRunStatus = (status: string): boolean => LIVE_STATUSES.has(status);
+export const isLiveRunStatus = (status: string): boolean =>
+  LIVE_STATUSES.has(status);
 
 const toneForState = (state: string): Tone | undefined => {
   if (state === "completed") return "positive";
@@ -173,7 +172,14 @@ const minutesSeconds = (seconds: number) =>
 const memberName = (member: RunDetail["actor"]) =>
   member.name ?? member.ledgerParty?.name ?? "Household member";
 
-const targetCounts = (run: RunDetail) =>
+/** What a target says about how the run is going, without its name or source. */
+type TargetVerdict = Pick<RunDetail["targets"][number], "state" | "outcome">;
+type TargetedRun<Target extends TargetVerdict = TargetVerdict> = Pick<
+  RunDetail,
+  "purpose"
+> & { targets: readonly Target[] };
+
+const targetCounts = (run: TargetedRun) =>
   countRunTargets(
     run.targets.map((target) => runTargetState.parse(target.state)),
   );
@@ -188,11 +194,11 @@ const researchOutcomes = new Set([
   "unrelated",
 ]);
 
-const isResearchRun = (run: RunDetail) =>
+const isResearchRun = (run: TargetedRun) =>
   run.targets.some(
     (target) => target.outcome && researchOutcomes.has(target.outcome),
   ) || run.purpose === "product_enrichment";
-const researchCounts = (run: RunDetail) => ({
+const researchCounts = (run: TargetedRun) => ({
   total: run.targets.length,
   verified: run.targets.filter((target) => target.outcome === "verified")
     .length,
@@ -210,7 +216,7 @@ const researchCounts = (run: RunDetail) => ({
       target.state === "needs_evidence",
   ).length,
 });
-const researchSummary = (run: RunDetail) => {
+const researchSummary = (run: TargetedRun) => {
   const tally = researchCounts(run);
   return [
     `${tally.verified}/${tally.total} verified`,
@@ -220,7 +226,7 @@ const researchSummary = (run: RunDetail) => {
     .filter(Boolean)
     .join(" · ");
 };
-const targetBadge = (target: RunDetail["targets"][number], research: boolean) =>
+const targetBadge = (target: TargetVerdict, research: boolean) =>
   target.outcome && researchOutcomes.has(target.outcome)
     ? badge(
         phaseLabel(target.outcome),
@@ -238,7 +244,10 @@ const targetBadge = (target: RunDetail["targets"][number], research: boolean) =>
       : badge(target.state, toneForState(target.state));
 
 /** Counts in the unit the run works in: Products for enrichment, orders otherwise. */
-const importStats = (run: RunDetail): ReportBlock[] => {
+export const importStatsBlocks = (
+  run: TargetedRun &
+    Pick<RunDetail, "ordersSeen" | "imported" | "updated" | "skipped">,
+): ReportBlock[] => {
   if (!isResearchRun(run))
     return [
       counts([
@@ -259,7 +268,12 @@ const importStats = (run: RunDetail): ReportBlock[] => {
   ];
 };
 
-function importProgress(run: RunDetail): ReportBlock[] {
+export function importProgressBlocks(
+  run: Pick<
+    RunDetail,
+    "progress" | "latestProgress" | "controllingMembers" | "controlHistory"
+  >,
+): ReportBlock[] {
   const latest = run.latestProgress;
   const blocks: ReportBlock[] = [
     note(
@@ -302,7 +316,9 @@ function importProgress(run: RunDetail): ReportBlock[] {
   return blocks;
 }
 
-const importPurchases = (run: RunDetail): ReportBlock[] => [
+export const importPurchasesBlocks = (
+  run: Pick<RunDetail, "affectedPurchases">,
+): ReportBlock[] => [
   records(
     run.affectedPurchases.map((purchase) =>
       row(purchase.shortcode, {
@@ -460,7 +476,9 @@ export const runFindingBlocks = (
   ),
 ];
 
-const importTargets = (run: RunDetail): ReportBlock[] =>
+export const importTargetsBlocks = (
+  run: TargetedRun<RunDetail["targets"][number]>,
+): ReportBlock[] =>
   run.targets.length === 0
     ? []
     : [
@@ -654,7 +672,7 @@ function preparedLineRow(
 }
 
 function preparedBatch(
-  run: RunDetail,
+  run: PreparedRun,
   prepareOperationId: string,
   orders: PreparedOrder[],
   title: string | undefined,
@@ -730,8 +748,12 @@ function preparedBatch(
   };
 }
 
+type PreparedRun = Pick<RunDetail, "publicId" | "status" | "purpose">;
+
 /** Prepared orders grouped by the batch that prepared them, each reviewed and approved alone. */
-function importPreparedOrders(run: RunDetail): ReportBlock[] {
+export function importPreparedOrdersBlocks(
+  run: PreparedRun & Pick<RunDetail, "preparedOrders">,
+): ReportBlock[] {
   const batches = new Map<string, PreparedOrder[]>();
   for (const order of run.preparedOrders)
     batches.set(order.prepareOperationId, [
@@ -747,33 +769,6 @@ function importPreparedOrders(run: RunDetail): ReportBlock[] {
       batches.size > 1 ? `Prepared batch ${index + 1}` : undefined,
     ),
   );
-}
-
-/** The import-workflow slots built from the run detail alone. */
-const IMPORT_BUILDERS = {
-  "run.import-stats": importStats,
-  "run.import-progress-live": (run: RunDetail) =>
-    isLiveRunStatus(run.status) ? importProgress(run) : [],
-  "run.import-progress-stopped": (run: RunDetail) =>
-    isLiveRunStatus(run.status) ? [] : importProgress(run),
-  "run.import-purchases": importPurchases,
-  "run.open-work": (run) => runFindingBlocks(run.reportedWork),
-  "run.import-targets": importTargets,
-  "run.import-prepared-orders": importPreparedOrders,
-  "run.import-timeline": runTimelineBlocks,
-} as const satisfies Record<string, (run: RunDetail) => ReportBlock[]>;
-export type ImportReportSlot = keyof typeof IMPORT_BUILDERS;
-
-/**
- * Durable operations are evidence for every Run purpose. Other import slots
- * remain restricted to workflows that use the purchase-import reports.
- */
-export function importReportBlocks(
-  slot: ImportReportSlot,
-  run: RunDetail,
-): ReportBlock[] {
-  if (slot === "run.import-timeline") return runTimelineBlocks(run);
-  return hasImportRunReports(run.purpose) ? IMPORT_BUILDERS[slot](run) : [];
 }
 
 /** The status sentence over the progress rows: what the run is doing, or how it ended. */
@@ -805,45 +800,37 @@ function progressAge(progress: RunLiveProgress): string | null {
 function workflowBlocks(
   runId: RunDetail["publicId"],
   progress: RunLiveProgress,
+  commands: readonly RunCommand[],
 ): ReportBlock[] {
   const workflow = progress.workflow;
   if (!workflow) return [];
   const state = workflow.instance
     ? phaseLabel(workflow.instance.state).toLowerCase()
     : "status unavailable";
-  const actions: ReportCommand[] =
+  const shown =
     progress.status === "running"
-      ? [
-          {
-            id: "cancel",
-            label: "Cancel run",
-            prominent: false,
-            confirm: "Cancel this Run? Work already saved stays saved.",
-            request: operationCommandRequest(runContract, "control", {
-              runId,
-              action: "cancel",
-            }),
-          },
-        ]
+      ? "cancel"
       : progress.status === "failed"
-        ? [
-            {
-              id: "retry",
-              label: "Retry run",
-              prominent: true,
-              confirm: null,
-              request: operationCommandRequest(runContract, "control", {
-                runId,
-                action: "retry",
-              }),
-            },
-          ]
-        : [];
+        ? "retry"
+        : null;
+  const actions = commands
+    .filter((command) => command.id === shown)
+    .map((command): ReportCommand => ({
+      id: command.id,
+      label: command.label,
+      prominent: command.tone !== "destructive",
+      confirm: command.confirm ? command.description : null,
+      request: operationCommandRequest(runContract, "command", {
+        runId,
+        command: command.id,
+        revision: command.revision,
+      }),
+    }));
   return [
     records(
       [
         row("workflow", {
-          title: `Attempt ${workflow.attempt} · ${workflow.instanceId}`,
+          title: `Attempt ${workflow.attempt}`,
           body: `Execution ${state}${workflow.instance?.error ? `: ${sanitizeRunErrorText(workflow.instance.error)}` : ""}`,
           actions,
         }),
@@ -911,6 +898,8 @@ export type RunStepsReport = {
   code: RunDetail["publicId"];
   purpose: string;
   status: string;
+  /** Whether this viewer controls the Run. */
+  canRetry: boolean;
   steps: RunStepReportRow[];
   input?: unknown;
 };
@@ -1020,7 +1009,9 @@ export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
         },
       }),
       actions:
-        !running && (step.failed > 0 || step.state === "failed")
+        report.canRetry &&
+        !running &&
+        (step.failed > 0 || step.state === "failed")
           ? [
               {
                 id: `retry:${step.key}`,
@@ -1158,6 +1149,7 @@ function progressRows(events: RunLiveProgress["progress"]): Row[] {
 export function liveProgressBlocks(
   runId: RunDetail["publicId"],
   progress: RunLiveProgress,
+  commands: readonly RunCommand[],
 ): ReportBlock[] {
   const active = progress.status === "running";
   const age = progressAge(progress);
@@ -1165,7 +1157,7 @@ export function liveProgressBlocks(
     ...workProgressBlocks(progress.workProgress),
     note(progressHeadline(progress), undefined, true),
     ...(age ? [note(age)] : []),
-    ...workflowBlocks(runId, progress),
+    ...workflowBlocks(runId, progress, commands),
     ...(progress.discovery
       ? [discoveryCountsBlock(progress.discovery, active)]
       : []),
@@ -1445,7 +1437,14 @@ export function changesBlocks(list: AuditLogListOut): ReportBlock[] {
 
 /** The run report slots (`run.*` in `reportSlots`). */
 export type RunReportSlot =
-  | ImportReportSlot
+  | "run.import-stats"
+  | "run.import-progress-live"
+  | "run.import-progress-stopped"
+  | "run.import-purchases"
+  | "run.open-work"
+  | "run.import-targets"
+  | "run.import-prepared-orders"
+  | "run.import-timeline"
   | "run.steps"
   | "run.live-progress"
   | "run.import-debug-log"
@@ -1453,6 +1452,3 @@ export type RunReportSlot =
   | "run.results"
   | "run.diagnostics"
   | "run.changes";
-
-export const isImportReportSlot = (slot: string): slot is ImportReportSlot =>
-  Object.hasOwn(IMPORT_BUILDERS, slot);

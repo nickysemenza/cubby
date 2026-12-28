@@ -34,6 +34,7 @@ import { PeekPopover } from "~/ui/surfaces/peek-popover";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
+import { SectionFrame } from "~/ui/surfaces/section-frame";
 import {
   SidePanel,
   SidePanelIconTile,
@@ -75,6 +76,41 @@ function PanelSpecimen() {
         </Panel>
       ))}
     </Grid>
+  );
+}
+
+function SectionFrameSpecimen() {
+  const f = useFixture();
+  const [open, setOpen] = useState(false);
+  return (
+    <Panel tone="default" flush>
+      <SectionFrame
+        title="Products"
+        count={f.count}
+        actions={
+          <Button size="xs" variant="ghost">
+            View all
+          </Button>
+        }
+      >
+        <p className="text-sm">{f.sentence}</p>
+      </SectionFrame>
+      <SectionFrame title="Purchases" loading />
+      <SectionFrame
+        title="Documents"
+        failure={{
+          error: new Error("The sample read failed."),
+          onRetry: () => undefined,
+        }}
+      />
+      <SectionFrame
+        title="Stock"
+        place="side"
+        fold={{ open, onOpenChange: setOpen }}
+      >
+        <p className="text-sm">A folded side section.</p>
+      </SectionFrame>
+    </Panel>
   );
 }
 
@@ -718,6 +754,7 @@ function PanelDrillSpecimen() {
 export const surfaceSpecimens: SpecimenRenderers<"surfaces"> = {
   panel: PanelSpecimen,
   section: SectionSpecimen,
+  "section-frame": SectionFrameSpecimen,
   disclosure: DisclosureSpecimen,
   stack: StackSpecimen,
   row: RowSpecimen,

@@ -89,17 +89,10 @@ const reconciliationStatus: ListRenderer<"purchase"> = (helper) =>
         meta: { className: "w-24" },
         cell: (info) => {
           const row = info.row.original;
-          const expenseTotal = fieldValueOf(row.fields.expenseTotal);
           const reconciliation = fieldValueOf(row.fields.reconciliation);
-          return expenseTotal !== null && reconciliation ? (
-            <ReconciliationStatus
-              purchase={{
-                statedTotal: row.statedTotal,
-                expenseTotal,
-                unpricedExpenseCount: row.unpricedExpenseCount,
-                reconciliation,
-              }}
-            />
+          const label = fieldValueOf(row.fields.reconciliationLabel);
+          return reconciliation && label ? (
+            <ReconciliationStatus status={reconciliation} label={label} />
           ) : (
             <NoneValue />
           );

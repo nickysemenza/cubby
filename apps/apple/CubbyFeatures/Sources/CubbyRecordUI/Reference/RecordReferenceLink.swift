@@ -43,14 +43,18 @@ package struct RecordReferenceLink: View {
         let link = Group {
             if ref.opens {
                 if let openAction {
-                    Button(action: openAction) { RecordReferenceLabel(ref: ref, chrome: chrome) }
-                        .buttonStyle(.plain)
+                    Button(action: openAction) {
+                        RecordReferenceLabel(ref: ref, chrome: chrome, alignment: alignment)
+                    }
+                    .buttonStyle(.plain)
                 } else {
-                    NavigationLink(value: ref.route) { RecordReferenceLabel(ref: ref, chrome: chrome) }
-                        .buttonStyle(.plain)
+                    NavigationLink(value: ref.route) {
+                        RecordReferenceLabel(ref: ref, chrome: chrome, alignment: alignment)
+                    }
+                    .buttonStyle(.plain)
                 }
             } else {
-                RecordReferenceLabel(ref: ref, chrome: chrome)
+                RecordReferenceLabel(ref: ref, chrome: chrome, alignment: alignment)
             }
         }
         .multilineTextAlignment(alignment)
@@ -63,12 +67,7 @@ package struct RecordReferenceLink: View {
 
     private var chrome: RecordReferenceLabel.Chrome {
         switch style {
-        case .field:
-            #if os(iOS)
-                .field
-            #else
-                showsMark ? .markedInline : .inline
-            #endif
+        case .field: .field
         case .chip: .chip
         case .inline: showsMark ? .markedInline : .inline
         }
@@ -82,14 +81,24 @@ struct RecordReferenceLabel: View {
     /// The reference as the caller built it; a bare code is named from `ReferenceTitleStore`.
     let given: RecordReference
     var chrome: Chrome = .inline
+    var alignment: TextAlignment = .leading
     @Environment(AppModel.self) private var appModel: AppModel?
 
-    init(ref: RecordReference, chrome: Chrome = .inline) {
+    init(ref: RecordReference, chrome: Chrome = .inline, alignment: TextAlignment = .leading) {
         self.given = ref
         self.chrome = chrome
+        self.alignment = alignment
     }
 
     private var ref: RecordReference { given.resolved(in: appModel) }
+
+    private var frameAlignment: Alignment {
+        switch alignment {
+        case .trailing: .trailing
+        case .center: .center
+        case .leading: .leading
+        }
+    }
 
     var body: some View {
         let face = HStack(spacing: CubbyTokens.Space.xs) {
@@ -101,14 +110,24 @@ struct RecordReferenceLabel: View {
         .accessibilityAddTraits(ref.opens ? .isLink : [])
         .task(id: given) { given.requestTitle(in: appModel) }
         if chrome == .chip {
-            face.lineLimit(1).chipChrome()
-        } else if chrome == .field {
-            face.fixedSize(horizontal: false, vertical: true)
+            face
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .chipChrome()
-                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .help(ref.label)
+        } else if chrome == .field {
+            face
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .chipChrome()
+                .help(ref.label)
+                .frame(
+                    minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget,
+                    alignment: frameAlignment
+                )
                 .contentShape(Rectangle())
         } else {
-            face
+            face.help(ref.label)
         }
     }
 
@@ -180,17 +199,19 @@ package struct RecordReferenceMenuItems: View {
 
     package var body: some View {
         let url = appModel.webHandoff.url(.record(key: ref.entity, id: ref.targetID))
-        if ref.opens {
-            Button("Open", systemImage: CubbyIcon.open.systemName) {
-                if let openAction {
-                    openAction()
-                } else {
-                    appModel.navigator.openRecord(RecordSelection(key: ref.entity, id: ref.targetID))
+        Section(ref.label) {
+            if ref.opens {
+                Button("Open", systemImage: CubbyIcon.open.systemName) {
+                    if let openAction {
+                        openAction()
+                    } else {
+                        appModel.navigator.openRecord(RecordSelection(key: ref.entity, id: ref.targetID))
+                    }
                 }
+                #if os(macOS)
+                    OpenInNewWindowButton(record: RecordSelection(key: ref.entity, id: ref.targetID))
+                #endif
             }
-            #if os(macOS)
-                OpenInNewWindowButton(record: RecordSelection(key: ref.entity, id: ref.targetID))
-            #endif
         }
         Section {
             Button("Copy link", systemImage: CubbyIcon.link.systemName) { Clipboard.copy(url.absoluteString) }

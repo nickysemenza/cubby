@@ -72,10 +72,10 @@ import {
   undoRepairWriteResult,
 } from "@cubby/schemas/repair-writes";
 import { runHistoryOut } from "@cubby/schemas/run";
+import { runCommand, runCommandId } from "@cubby/schemas/run-commands";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
 import { runRestartInput } from "@cubby/schemas/run-fields";
 import {
-  runControlAction,
   runPurpose,
   runRetirementReason,
   runStatus,
@@ -161,6 +161,8 @@ const runDetail = z
     controllingMembers: z.array(runController),
     /** Whether the member reading the Run may act on it; absent when no member is reading. */
     controlledByViewer: z.boolean().optional(),
+    /** What `run.command` accepts from that member now; absent when no member is reading. */
+    availableCommands: z.array(runCommand).optional(),
     controlHistory: z.array(
       runController.extend({
         action: z.string().min(1),
@@ -271,25 +273,16 @@ const agentConnection = z.object({
   authorized: z.boolean(),
 });
 
-const runControlInput = z.object({
-  runId: runShortcode,
-  action: runControlAction,
+const runSuccessor = z.object({
+  publicId: runShortcode,
+  status: z.string().min(1),
+  created: z.boolean(),
 });
+
 const runRetryStepInput = z.object({
   runId: runShortcode,
   /** The RunStep key (`exif`, `field_roster`) whose failures run again. */
   stepKey: z.string().min(1),
-});
-
-const runControlOutput = z.object({
-  run: runDetail,
-  successor: z
-    .object({
-      publicId: runShortcode,
-      status: z.string().min(1),
-      created: z.boolean(),
-    })
-    .nullable(),
 });
 
 export const runContract = defineContract(
@@ -325,6 +318,7 @@ export const runContract = defineContract(
             state: z.enum(["active", "completed", "released"]),
           }),
         ),
+        availableCommands: z.array(runCommand),
       }),
       cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
     }),
@@ -709,19 +703,6 @@ export const runContract = defineContract(
       output: commitPurchaseImportOut,
       invalidates: ["runOnly", "purchase", "product"],
     }),
-    control: mutation({
-      exposure: "view",
-      note: "MCP reserves `action`, so agents name it controlAction",
-      command: {
-        label: "Update Run",
-        confirmation: null,
-        navigateRunPath: "successor.publicId",
-      },
-      nativeModels: { input: "json", output: "json" },
-      input: runControlInput,
-      output: runControlOutput,
-      invalidates: ["runOnly"],
-    }),
     retryStep: mutation({
       description:
         "Retry one failed step in a Run after correcting its cause. Inspect Run status and open work first; retrying may repeat that step’s external or stored side effects.",
@@ -730,21 +711,31 @@ export const runContract = defineContract(
       output: z.object({ run: runDetail }),
       invalidates: ["runOnly"],
     }),
-    lifecycle: mutation({
+    command: mutation({
       description:
-        "Control an owned Run with controlAction: cancel stops active or failed-dispatch work; retry/restart preserve the previous attempt and return its admitted successor; pause, resume, retry_dispatch, wake_now and retry_failed_slice follow the Run page. Unsupported states refuse without changing the Run.",
+        "Act on one Run with a command from its availableCommands, read with entity_read get and fields ['availableCommands'], or run_read.member_session_read. Send that command's id and revision. cancel stops active or failed-dispatch work. retry opens the Run's existing successor or starts one with its unresolved targets, or relaunches a failed workflow Run in place. restart starts a fresh Run with the same inputs. A command the Run does not offer, or an old revision, refuses without changing it.",
       destructive: true,
       openWorld: true,
-      input: runControlInput
-        .omit({ action: true })
-        .extend({ controlAction: runControlAction }),
-      output: runControlOutput.extend({
+      command: {
+        label: "Update Run",
+        confirmation: null,
+        navigateRunPath: "successor.publicId",
+      },
+      nativeModels: { input: "json", output: "json" },
+      input: z.object({
+        runId: runShortcode,
+        command: runCommandId,
+        revision: runCommand.shape.revision,
+      }),
+      output: z.object({
         run: runDetail.pick({
           publicId: true,
           status: true,
           failureCode: true,
           endedAt: true,
         }),
+        /** The Run to open next, when the command started or found one. */
+        successor: runSuccessor.nullable(),
       }),
       invalidates: ["runOnly"],
     }),

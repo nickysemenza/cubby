@@ -1596,9 +1596,10 @@ describe("one Pi receipt investigation", () => {
       });
       const receiptControlRefusal =
         "This receipt belongs to its initiating investigation. Control that Run instead.";
-      expect((await readRunById(ctx.db, child!.id)).actionReasons?.pause).toBe(
-        receiptControlRefusal,
-      );
+      expect(
+        (await readRunById(ctx.db, child!.id, { actor: ctx.actor }))
+          .commandRefusals?.pause,
+      ).toBe(receiptControlRefusal);
       await expect(
         controlRun(ctx.db, ctx.actor, {
           action: "pause",
@@ -1751,7 +1752,8 @@ describe("one Pi receipt investigation", () => {
             ),
         ).not.toContainEqual({ state: "completed" });
         expect(
-          (await readRunById(ctx.db, child!.id)).actionReasons?.restart,
+          (await readRunById(ctx.db, child!.id, { actor: ctx.actor }))
+            .commandRefusals?.restart,
         ).toBe(receiptControlRefusal);
         await expect(
           controlRun(ctx.db, ctx.actor, {

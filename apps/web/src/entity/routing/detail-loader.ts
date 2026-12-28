@@ -1,8 +1,12 @@
-import { relationshipSources } from "@cubby/schemas/connected-view-definitions";
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
-import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { mealShortcode } from "@cubby/schemas/identifiers";
+import {
+  isCountedRelation,
+  type ResolvedRecordPage,
+  sectionShows,
+  sectionsOn,
+} from "@cubby/schemas/record-page";
 import {
   parseShortcode,
   type ShortcodeType,
@@ -34,22 +38,44 @@ export function countedDetailRelations(
   if (!entityRoster[entity].graph) return [];
   const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return [];
-  const { detail } = metadata.summary;
-  return detail.sections.flatMap((section) => {
-    if (section.kind !== "relation" || !onDetailSurface(section, "web"))
-      return [];
-    if (detail.relationFilterOverrides?.[section.relation]) return [];
+  const { detail, page } = metadata.summary;
+  return pageRelations(page).filter((relation) => {
     const declared = metadata.descriptor.relationships.find(
-      (candidate) => candidate.key === section.relation,
+      (candidate) => candidate.key === relation,
     );
-    return declared !== undefined &&
-      relationshipSources(declared).every(
-        (source) => source.provenance.kind === "local-path",
-      )
-      ? [section.relation]
-      : [];
+    return (
+      declared !== undefined &&
+      isCountedRelation({
+        graph: true,
+        filtered: detail.relationFilterOverrides?.[relation] !== undefined,
+        provenance: [declared, ...declared.sources].map(
+          ({ provenance }) => provenance.kind,
+        ),
+      })
+    );
   });
 }
+
+/**
+ * Every relation the record page or its inspector draws, counts or reads.
+ * Connected counts its own through one filtered preview.
+ */
+const pageRelations = (page: ResolvedRecordPage): string[] => [
+  ...new Set(
+    (["page", "inspector"] as const).flatMap((surface) =>
+      sectionsOn(page, surface).flatMap((section) =>
+        section.body.kind === "connected"
+          ? []
+          : [...sectionShows(page, section, surface), ...section.reads].flatMap(
+              (output) =>
+                output.startsWith("relation:")
+                  ? [output.slice("relation:".length)]
+                  : [],
+            ),
+      ),
+    ),
+  ),
+];
 
 export function relationCountsQueryOptions(
   entity: Entity,

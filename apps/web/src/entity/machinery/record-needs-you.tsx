@@ -24,12 +24,12 @@ import { Button } from "~/ui/primitives/button";
 const EMPTY: NeedsYouQuestionWire[] = [];
 
 /** The record's open Needs you questions; empty until hydrated and while loading. */
-export function useRecordNeedsYou(id: string, enabled = true) {
+export function useRecordNeedsYou(id: string) {
   const hydrated = useHydrated();
   const input = workQueueRecordInput.safeParse({ id });
   const result = useQuery({
     ...workQueue.forRecord.queryOptions(input.data ?? { id }),
-    enabled: enabled && hydrated && input.success,
+    enabled: hydrated && input.success,
   });
   return {
     questions: result.data?.items ?? EMPTY,

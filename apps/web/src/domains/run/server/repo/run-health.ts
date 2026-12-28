@@ -218,13 +218,19 @@ function mergeExternalGateWait(
   };
 }
 
+/** What health reads of a phase event. */
+type HealthProgress = Pick<
+  RunProgressEvent,
+  "phase" | "currentItem" | "awaitingApproval" | "createdAt"
+>;
+
 export function buildRunHealth(
   rows: Awaited<ReturnType<typeof readRunHealthRows>>,
   input: {
     status: string;
     failureCode: string | null;
     heartbeat: Date | null;
-    progress: RunProgressEvent[];
+    progress: readonly HealthProgress[];
     /** The latest recorded step page: a long step's progress between its events. */
     lastStepAt?: Date | null;
     endedAt: Date | null;
@@ -375,7 +381,7 @@ function runLease(active: PassDebug[], now: Date) {
 }
 
 function runPhases(
-  progress: RunProgressEvent[],
+  progress: readonly HealthProgress[],
   endedAtDate: Date | null,
   verdict: RunHealth["verdict"],
   waitCause: PassDebug["waitCause"],

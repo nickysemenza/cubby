@@ -48,21 +48,6 @@ struct DiaryMealCardTests {
 }
 
 @MainActor
-struct MealYieldBalanceTests {
-    @Test func aRangedYieldLeavesARangedRemainder() {
-        let left = MealYieldBalance.remaining(
-            of: MeasuredBounds(lower: 900, upper: 1100), consumed: 600, shared: 350)
-        #expect(left.bounds == MeasuredBounds(lower: 0, upper: 150))
-    }
-
-    @Test func anUnknownYieldOrUnknownPortionLeavesAnUnknownRemainder() {
-        #expect(MealYieldBalance.remaining(of: nil, consumed: 600, shared: 0).bounds == nil)
-        #expect(
-            MealYieldBalance.remaining(of: MeasuredBounds(900), consumed: nil, shared: 0).bounds == nil)
-    }
-}
-
-@MainActor
 struct FoodSourceEvidenceTests {
     private static func comparison(covered: Int, total: Int, reference: Int? = nil) -> JSONValue {
         [

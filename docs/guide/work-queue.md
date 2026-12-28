@@ -71,7 +71,9 @@ Run detail shows its purpose, recorded outcomes, open work and domain actions.
 Items and outcomes opens evidence beside the list or in a sheet on phones.
 The record name opens the source record. **Needs attention** appears when
 supported decisions exist. **Results** includes unfinished and failed items.
-Execution steps, transcripts and usage start folded.
+Evidence and agent traces start folded; diagnostics, step timelines, logs and
+AI usage live in the **Telemetry** tab. Run commands come from the server's
+current `availableCommands` list.
 
 Live updates refresh admitted rows in place. **Show new items** adds arrivals.
 Selected rows take precedence over the active view when applying a batch. The
@@ -691,8 +693,8 @@ saved with the link. That listing is removed. A new Product is too, unless it
 was edited or something else uses it. The item is then held, so only a member
 can link it.
 
-A member can reverse any of these changes on the Purchase page, under its
-payments, or with `run.undo_repair_write` and its
+A member can reverse any of these changes in the Purchase page's Payment
+section, or with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`.
 
