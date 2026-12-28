@@ -99,6 +99,16 @@ export const MAILBOX_CLASSIFICATION_STAGE_LABEL = {
   model: "Relevance model",
   resolution: "Member resolution",
 } as const satisfies Record<MailboxClassificationStage, string>;
+export function mailboxClassificationLabel(
+  value: MailboxClassification | null | undefined,
+): string {
+  return value ? MAILBOX_CLASSIFICATION_LABEL[value] : "Unknown";
+}
+export function mailboxClassificationStageLabel(
+  value: MailboxClassificationStage | null | undefined,
+): string {
+  return value ? MAILBOX_CLASSIFICATION_STAGE_LABEL[value] : "Unknown";
+}
 /** The Email list cell: Relevance and the stage that decided it. */
 export const relevanceLabel = (
   classification: MailboxClassification | null,
