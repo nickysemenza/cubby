@@ -234,6 +234,42 @@ describe("date normalization for capture ingestion", () => {
   });
 });
 
+describe("captured quantity units", () => {
+  it("keeps explicit purchased weight separate from counts and package size", () => {
+    const line = read.lines[0]!;
+    const { orders } = captureInputFromExtraction(
+      {
+        ...read,
+        lines: [
+          { ...line, title: "Counter cheese", quantity: 1, unit: "lbs." },
+          { ...line, title: "Packaged flour, 2 lb", quantity: 2, unit: null },
+          { ...line, title: "Half a rope coil", quantity: 0.5, unit: null },
+          { ...line, title: "Juice", quantity: 8, unit: "fl oz" },
+          { ...line, title: "Estimated fruit", quantity: null, unit: "kg" },
+        ],
+      },
+      {
+        vendorShortcode: "VEN-2222" as never,
+        vendorName: "Synthetic Shop",
+        vendorAccountShortcode: undefined,
+        externalKey: "clip:shop.example:SYN-5001",
+      },
+    );
+    expect(
+      orders[0]?.lines.map(({ quantity, quantityUnit }) => [
+        quantity,
+        quantityUnit,
+      ]),
+    ).toEqual([
+      [1, "lb"],
+      [2, undefined],
+      [0.5, undefined],
+      [8, undefined],
+      [1, undefined],
+    ]);
+  });
+});
+
 describe("a line's SKU in the captured receipt", () => {
   it.each([
     ["the one its row proved", "SYN-ROW", "SYN-ROW"],

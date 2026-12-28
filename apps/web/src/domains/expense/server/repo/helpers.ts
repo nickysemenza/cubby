@@ -28,6 +28,15 @@ import { createAppError } from "~/server/errors/app-error";
 import type { ExpenseProjectAllocationRow } from "./expense-project-allocation";
 import type { ExpenseSpendingAllocationRow } from "./expense-spending-allocation";
 
+/** Keep receipts hashed before the nullable unit column was added readable. */
+export function expenseReceiptRow<
+  T extends { productQuantityUnit: string | null },
+>(row: T) {
+  if (row.productQuantityUnit !== null) return row;
+  const { productQuantityUnit: _unit, ...legacyRow } = row;
+  return legacyRow;
+}
+
 /**
  * Reject a quantity whose sign contradicts the money's direction.
  *

@@ -9,6 +9,7 @@ export type CancellationLine = {
   cost: bigint | null;
   productId: string | null;
   productQuantity: number | null;
+  productQuantityUnit?: string | null;
 };
 
 export function reversibleLine(row: CancellationLine) {
@@ -40,7 +41,8 @@ export function hasCompleteCancellationOffsets(
       row.lineKind !== line.lineKind ||
       row.productId !== line.productId ||
       row.productQuantity !==
-        (line.productQuantity ? -line.productQuantity : null)
+        (line.productQuantity ? -line.productQuantity : null) ||
+      (row.productQuantityUnit ?? null) !== (line.productQuantityUnit ?? null)
     )
       return false;
     originals.delete(line.id);

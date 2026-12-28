@@ -8,7 +8,7 @@ import {
   type ProvenanceRoleAttribution,
 } from "@cubby/schemas/field-explanation";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 import { loadAttributionsForExpenses } from "~/domains/expense/server/repo/provenance";
 import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/repo/ownership";
@@ -18,6 +18,7 @@ import {
   loadPurchasersForPurchaseIds,
   loadSettlementsForPurchases,
 } from "~/domains/purchase/server/repo/provenance-evidence";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -132,7 +133,8 @@ export async function loadProductProvenance(
         shortcode: expense.shortcode,
         name: expense.name,
         cost: expense.cost,
-        productQuantity: expense.productQuantity,
+        productQuantity: expensePackCount(),
+        quantityKnown: sql<boolean>`${expense.productQuantity} IS NOT NULL`,
         date: expense.date,
         purchaseId: expense.purchaseId,
         purchaseShortcode: purchase.shortcode,
@@ -579,6 +581,7 @@ function buildProductPriceFact(
     shortcode: string;
     cost: bigint | null;
     productQuantity: number | null;
+    quantityKnown: boolean;
     date: string | null;
     purchaseShortcode: string | null;
   }>,
@@ -594,9 +597,11 @@ function buildProductPriceFact(
     const qty =
       latestExpense.productQuantity && latestExpense.productQuantity > 0
         ? latestExpense.productQuantity
-        : 1;
+        : latestExpense.productQuantity === null && latestExpense.quantityKnown
+          ? null
+          : 1;
     const unitMinor =
-      latestExpense.cost !== null
+      latestExpense.cost !== null && qty !== null
         ? BigInt(Math.round(Number(latestExpense.cost) / qty))
         : null;
     candidates.push(

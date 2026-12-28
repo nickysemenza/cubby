@@ -1,0 +1,2 @@
+ALTER TABLE "Expense" ADD COLUMN "productQuantityUnit" text;--> statement-breakpoint
+ALTER TABLE "Expense" ADD CONSTRAINT "Expense_productQuantityUnit_check" CHECK ("productQuantityUnit" IS NULL OR ("productQuantity" IS NOT NULL AND "productQuantity" <> 0 AND "productQuantityUnit" IN ('g', 'kg', 'oz', 'lb')));

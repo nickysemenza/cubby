@@ -39,7 +39,7 @@ import {
 import { shipmentPurpose } from "./shipment-fields";
 import { contributionRole } from "./ledger-party-fields";
 import { runPurpose, runStatus, runTrigger } from "./run-fields";
-import { costTypeSchema } from "./expense-fields";
+import { costTypeSchema, productQuantityUnitSchema } from "./expense-fields";
 import { expenseLineKindSchema } from "./expense-line-kind";
 import {
   imageShortcode,
@@ -142,6 +142,11 @@ export const extractedPurchaseLine = z.object({
   lineKind: expenseLineKindSchema.default("principal"),
   costType: costTypeSchema.optional().describe(LINE_COST_TYPE),
   quantity: z.number().positive().finite().optional(),
+  quantityUnit: productQuantityUnitSchema
+    .optional()
+    .describe(
+      "Unit of the final purchased weight explicitly printed for this line. Omit for piece counts, package sizes, estimates, and quantities without a printed weight unit.",
+    ),
   productUrl: z.url().optional(),
   imageUrl: z.url().optional(),
   itemNumber: z.string().trim().min(1).max(200).optional(),

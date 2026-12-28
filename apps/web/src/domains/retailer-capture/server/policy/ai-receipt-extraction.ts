@@ -1,4 +1,8 @@
 import type { BrowserClipInput } from "@cubby/schemas/browser-companion";
+import {
+  productQuantityUnits,
+  type ProductQuantityUnit,
+} from "@cubby/schemas/expense-fields";
 import type {
   VendorAccountShortcode,
   VendorShortcode,
@@ -839,6 +843,15 @@ export function bookedLineTitle(line: {
   return `${baseTitle}${measured}`.trim().slice(0, 500);
 }
 
+function receiptMassUnit(unit: string | null): ProductQuantityUnit | undefined {
+  const printed = unit?.trim().toLowerCase().replace(/\.$/u, "") ?? "";
+  if (/^(?:g|grams?)$/u.test(printed)) return productQuantityUnits.gram;
+  if (/^(?:kg|kilograms?)$/u.test(printed))
+    return productQuantityUnits.kilogram;
+  if (/^(?:oz|ounces?)$/u.test(printed)) return productQuantityUnits.ounce;
+  if (/^(?:lbs?|pounds?)$/u.test(printed)) return productQuantityUnits.pound;
+}
+
 /**
  * The ingest payload for an extracted order. The caller ingests only an
  * order with lines and a stated currency (see {@link conservationRefusal}).
@@ -914,12 +927,17 @@ export function captureInputFromExtraction(
           ...order.lines.map((line, index) => {
             const links = target.lineLinks?.get(index);
             const title = bookedLineTitle(line);
+            const quantityUnit =
+              line.quantity !== null && line.quantity > 0
+                ? receiptMassUnit(line.unit)
+                : undefined;
             return {
               title,
               amount: line.amount,
               lineKind: "principal" as const,
               quantity:
                 line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
+              ...(quantityUnit ? { quantityUnit } : {}),
               ...(links?.color ? { color: links.color } : {}),
               ...(links?.size ? { size: links.size } : {}),
               ...(links?.sku ? { sku: links.sku } : {}),

@@ -43,7 +43,11 @@ import {
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   actualExpense,
+  expenseAcquisitionSql,
   expenseCostDollarsSql,
+  expensePackCount,
+  expensePackCountSql,
+  expenseSignedPackCountSql,
 } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
@@ -82,18 +86,14 @@ const projectedQuantityRowSchema = z.object({
   hasKitContributions: z.boolean(),
 });
 
-/** Shared signed per-line SQL contribution; derive all ledger aggregates from this expression. */
-const expenseSignedUnitsSql = (alias: string) =>
-  `CASE WHEN ${alias}."costMinor" > 0 THEN abs(${alias}."productQuantity")
-        WHEN ${alias}."costMinor" < 0 THEN -abs(${alias}."productQuantity")
-        ELSE ${alias}."productQuantity"
-   END`;
+const QUANTITY_PACK_COUNT = expensePackCountSql("kqe");
+const QUANTITY_ACQUISITION = expenseAcquisitionSql("kqe");
 
 /** Own ledger contributions use signed known quantities only; kit projection is intentionally excluded. */
-const QUANTITY_OWN_MEASURES = `COALESCE(sum(GREATEST(${expenseSignedUnitsSql("kqe")}, 0)), 0) AS "acquiredUnits",
-         COALESCE(sum(-LEAST(${expenseSignedUnitsSql("kqe")}, 0)), 0) AS "exitedUnits",
-         count(*) FILTER (WHERE kqe."productQuantity" IS NULL AND (kqe."costMinor" IS NULL OR kqe."costMinor" >= 0)) AS "unknownAcquisitionLines",
-         count(*) FILTER (WHERE kqe."productQuantity" IS NULL AND kqe."costMinor" < 0) AS "unknownExitLines",
+const QUANTITY_OWN_MEASURES = `COALESCE(sum(GREATEST(${expenseSignedPackCountSql("kqe")}, 0)), 0) AS "acquiredUnits",
+         COALESCE(sum(-LEAST(${expenseSignedPackCountSql("kqe")}, 0)), 0) AS "exitedUnits",
+         count(*) FILTER (WHERE ${QUANTITY_PACK_COUNT} IS NULL AND ${QUANTITY_ACQUISITION} IS TRUE) AS "unknownAcquisitionLines",
+         count(*) FILTER (WHERE ${QUANTITY_PACK_COUNT} IS NULL AND ${QUANTITY_ACQUISITION} IS NOT TRUE) AS "unknownExitLines",
          count(*) AS "ledgerLines"`;
 const QUANTITY_OWN_PREDICATES = `NOT ${serviceProductSqlText('kqe."productId"')} AND ${liveAliasSqlText("kqe")} AND ${actualExpenseSql("kqe")} AND NOT EXISTS (SELECT 1 FROM "Purchase" kqp WHERE kqp.id = kqe."purchaseId" AND ${liveAliasSqlText("kqp")} AND kqp."lifecycleDisposition" = 'cancelled')`;
 const QUANTITY_OWN_AGGREGATE = `SELECT ${QUANTITY_OWN_MEASURES}
@@ -126,7 +126,7 @@ export const productsWithKnownExits = sql`
   WITH RECURSIVE exits(id, depth) AS (
     SELECT DISTINCT e."productId", 0 FROM "Expense" e
     WHERE ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
-      AND e."productId" IS NOT NULL AND ${sql.raw(expenseSignedUnitsSql("e"))} < 0
+      AND e."productId" IS NOT NULL AND ${sql.raw(expenseSignedPackCountSql("e"))} < 0
     UNION
     SELECT link."toEntityId", exits.depth + 1
     FROM exits
@@ -365,7 +365,7 @@ export const loadProductMovementExpenses = async (
       expenseDate: expense.date,
       purchaseDate: purchase.date,
       cost: expenseCostDollarsSql(),
-      quantity: expense.productQuantity,
+      quantity: expensePackCount(),
       lineKind: expense.lineKind,
     })
     .from(expense)
@@ -398,7 +398,8 @@ export const loadProductMovementExpenseDetails = async (
       expenseName: expense.name,
       expenseDate: expense.date,
       cost: expenseCostDollarsSql(),
-      quantity: expense.productQuantity,
+      quantity: expensePackCount(),
+      quantityDirection: sql<number | null>`sign(${expense.productQuantity})`,
       future: expense.future,
       lineKind: expense.lineKind,
       productId: expense.productId,

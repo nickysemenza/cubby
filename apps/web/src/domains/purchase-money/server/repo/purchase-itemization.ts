@@ -213,15 +213,19 @@ export async function loadItemizationGraph(
   orderSubjects: readonly string[],
   partIds: readonly string[] = [],
 ): Promise<ItemizationGraph> {
-  const all = (from: ReturnType<typeof sql>) =>
-    sql`coalesce((SELECT jsonb_agg(to_jsonb(t) - 'updatedAt' ORDER BY t.id) FROM ${from}), '[]'::jsonb)`;
+  const all = (from: ReturnType<typeof sql>, omitUnknownUnit = false) =>
+    sql`coalesce((SELECT jsonb_agg(to_jsonb(t) - 'updatedAt' ${
+      omitUnknownUnit
+        ? sql`- CASE WHEN t."productQuantityUnit" IS NULL THEN 'productQuantityUnit' ELSE '' END`
+        : sql.empty()
+    } ORDER BY t.id) FROM ${from}), '[]'::jsonb)`;
   const result = await repositoryQueries(tx).execute<{ graph: unknown }>(sql`
     WITH line AS MATERIALIZED (
       SELECT id FROM "Expense" t WHERE t."purchaseId" = ${purchaseId} AND ${notDeleted("t")}
     )
     SELECT jsonb_build_object(
       'purchase', (SELECT ${purchaseDigestJsonSql("t")} - 'updatedAt' FROM "Purchase" t WHERE t.id = ${purchaseId}),
-      'expenses', ${all(sql`"Expense" t WHERE t.id IN (SELECT id FROM line)`)},
+      'expenses', ${all(sql`"Expense" t WHERE t.id IN (SELECT id FROM line)`, true)},
       'attributions', ${all(sql`"ExpenseAttribution" t WHERE t."expenseId" IN (SELECT id FROM line) AND ${notDeleted("t")}`)},
       'allocations', ${all(sql`"FinancialTransactionAllocation" t WHERE t."purchaseId" = ${purchaseId} AND ${notDeleted("t")}`)},
       'transactions', ${all(sql`"FinancialTransaction" t WHERE t.id IN (

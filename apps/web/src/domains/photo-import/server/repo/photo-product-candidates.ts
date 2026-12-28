@@ -70,7 +70,10 @@ import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { AiRunContext } from "~/server/ai/usage";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
-import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
+import {
+  expenseCostDollarsSql,
+  expensePackCount,
+} from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -1126,7 +1129,7 @@ async function loadTopProductPurchaseLines(
       vendor: sql<string | null>`${vendor.name}`.as("vendor_name"),
       vendorCode: sql<string | null>`${vendor.shortcode}`.as("vendor_code"),
       cost: expenseCostDollarsSql().as("cost"),
-      productQuantity: expense.productQuantity,
+      productQuantity: expensePackCount().as("productQuantity"),
       lineKind: expense.lineKind,
       rn: sql<number>`row_number() OVER (PARTITION BY ${expense.productId} ORDER BY coalesce(${purchase.date}, ${expense.date}) DESC NULLS LAST, ${expense.createdAt} DESC, ${expense.id} DESC)`.as(
         "rn",

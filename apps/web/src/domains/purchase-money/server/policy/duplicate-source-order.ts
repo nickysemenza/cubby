@@ -10,6 +10,7 @@ export type Line = {
   productId: string | null;
   projectId: string | null;
   productQuantity: number | null;
+  productQuantityUnit?: string | null;
   attribution: string;
   effectiveAttribution: string;
   parties: string;
@@ -52,6 +53,10 @@ function pairOne(
     ["Product", !keeps(line.productId, to.productId)],
     ["Project", !keeps(line.projectId, to.projectId)],
     ["quantity", !keeps(line.productQuantity, to.productQuantity)],
+    [
+      "quantity unit",
+      !keeps(line.productQuantityUnit ?? null, to.productQuantityUnit ?? null),
+    ],
     [
       "recorded party shares",
       line.attribution !== "[]" && line.attribution !== to.attribution,

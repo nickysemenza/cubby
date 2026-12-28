@@ -21,6 +21,16 @@ export function receiptProductQuantity(
   return decision.reversalKind === "concession" ? 0 : null;
 }
 
+/** A unit can describe only the quantity actually established by this line. */
+export function receiptProductQuantityUnit(
+  line: Pick<ExtractedPurchaseLine, "quantity" | "quantityUnit"> | undefined,
+  quantity: number | null,
+) {
+  return quantity && line?.quantity === Math.abs(quantity)
+    ? (line.quantityUnit ?? null)
+    : null;
+}
+
 export function planFallbackExpenses(expenseIds: readonly string[]) {
   const ids = requested(
     expenseIds.map((id) => ({

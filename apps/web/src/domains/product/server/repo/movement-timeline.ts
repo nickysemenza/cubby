@@ -393,7 +393,8 @@ export async function getProductMovementTimeline(
     actualRows.flatMap((row) =>
       row.purchaseId &&
       row.productId &&
-      classifyProductMovement(row.cost, row.quantity).kind === "acquired"
+      classifyProductMovement(row.cost, row.quantity, row.quantityDirection)
+        .kind === "acquired"
         ? [`${row.purchaseId}:${row.productId}`]
         : [],
     ),
@@ -429,7 +430,11 @@ export async function getProductMovementTimeline(
   const expenseMovementRows = actualRows.flatMap((row) => {
     const productId = row.productId ? codeById.get(row.productId) : undefined;
     if (!productId) return [];
-    const classification = classifyProductMovement(row.cost, row.quantity);
+    const classification = classifyProductMovement(
+      row.cost,
+      row.quantity,
+      row.quantityDirection,
+    );
     const date = effectiveProductMovementDate(
       row.expenseDate,
       row.purchaseDate,

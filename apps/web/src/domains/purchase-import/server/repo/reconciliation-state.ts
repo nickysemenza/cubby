@@ -575,6 +575,7 @@ export function historicalDiscrepancyFingerprint(state: ReconciliationState) {
           line.amount,
           line.lineKind,
           line.quantity ?? null,
+          ...(line.quantityUnit ? [line.quantityUnit] : []),
         ]),
       )
       .sort(),
@@ -589,6 +590,9 @@ export function historicalDiscrepancyFingerprint(state: ReconciliationState) {
         cost: row.cost,
         lineKind: row.lineKind,
         productQuantity: row.productQuantity,
+        ...(row.productQuantityUnit
+          ? { productQuantityUnit: row.productQuantityUnit }
+          : {}),
       })),
   });
 }

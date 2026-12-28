@@ -3,6 +3,7 @@ import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -131,7 +132,7 @@ export async function readSplitEvidence(
     touched: references.some((rows) => rows.length > 0),
     digest: await sha256CanonicalJson(
       jsonSnapshot.parse({
-        lines: lines.map(stable),
+        lines: lines.map((line) => expenseReceiptRow(stable(line))),
         shares: shares.map(stable),
         choices,
       }),

@@ -4,6 +4,7 @@ import { fxStatusSchema } from "@cubby/schemas/money";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { updatePurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
@@ -82,7 +83,7 @@ export async function readPurchaseUndoEvidence(
     digest: await sha256CanonicalJson(
       jsonSnapshot.parse({
         row: purchaseDigestRow(row),
-        lines,
+        lines: lines.map(expenseReceiptRow),
         allocations,
         claims,
         orders,

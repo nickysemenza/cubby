@@ -223,6 +223,7 @@ describe("order source retraction and revision", () => {
               cost: expense.cost,
               productId: expense.productId,
               productQuantity: expense.productQuantity,
+              productQuantityUnit: expense.productQuantityUnit,
               purchaseId: expense.purchaseId,
               deletedAt: expense.deletedAt,
             })
@@ -564,12 +565,14 @@ describe("order source retraction and revision", () => {
           amount: 30,
           lineKind: "principal",
           quantity: 1,
+          quantityUnit: "lb",
         },
         {
           title: "Workshop kit",
           amount: 10,
           lineKind: "principal",
           quantity: 2,
+          quantityUnit: "kg",
         },
       ],
     };
@@ -586,6 +589,15 @@ describe("order source retraction and revision", () => {
       )?.outcome,
     ).toBe("created");
     const confirmed = await forward.state();
+    expect(confirmed.expenses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          productId: linkedProduct.id,
+          productQuantityUnit: expect.stringMatching(/^(?:lb|kg)$/u),
+        }),
+        expect.objectContaining({ productId: null, productQuantityUnit: null }),
+      ]),
+    );
     await forward.mail("cancel", productCancellation);
     const cancelled = await forward.state();
     // Stable Purchase row is retained with explicit cancelled disposition.
@@ -603,6 +615,10 @@ describe("order source retraction and revision", () => {
       (row) => row.productId === linkedProduct.id,
     );
     expect(productLines).toHaveLength(2);
+    expect(productLines.map((line) => line.productQuantityUnit)).toEqual([
+      productLines[0]!.productQuantityUnit,
+      productLines[0]!.productQuantityUnit,
+    ]);
     expect(productLines.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
       0n,
     );

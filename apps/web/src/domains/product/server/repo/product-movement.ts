@@ -58,12 +58,13 @@ export function clipOwnershipIntervals(
 
 /**
  * Interpret one product-linked Expense using the canonical quantity-ledger
- * rule. Money decides direction when present; a zero or unknown cost leaves
- * the signed quantity as the fact.
+ * rule. Money decides direction when present. A measured quantity can still
+ * establish direction when the package count is unknown.
  */
 export function classifyProductMovement(
   cost: number | null,
   productQuantity: number | null,
+  quantityDirection = productQuantity,
 ): ProductMovementClassification {
   if (cost !== null && cost > 0) {
     return {
@@ -85,10 +86,10 @@ export function classifyProductMovement(
         productQuantity === null ? null : -Math.abs(productQuantity),
     };
   }
-  if (productQuantity !== null && productQuantity > 0) {
+  if (quantityDirection !== null && quantityDirection > 0) {
     return { kind: "acquired", signedQuantity: productQuantity };
   }
-  if (productQuantity !== null && productQuantity < 0) {
+  if (quantityDirection !== null && quantityDirection < 0) {
     return {
       kind: cost === 0 ? "discarded" : "exited",
       signedQuantity: productQuantity,

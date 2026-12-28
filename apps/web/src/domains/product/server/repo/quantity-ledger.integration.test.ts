@@ -1,9 +1,10 @@
+import { productQuantityUnitSchema } from "@cubby/schemas/expense-fields";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import {
   expenseCreateInput,
   type ExpenseCreateInput,
 } from "@cubby/schemas/project";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -13,8 +14,10 @@ import {
   deleteExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { getDb } from "~/server/db/helpers/core";
+import { inventoryEntry } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   createInventoryFixture,
@@ -25,6 +28,13 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
+import {
+  loadInventoryPaidLines,
+  loadLatestProductPaidPrices,
+  loadProductPaidPrices,
+  loadProductPricing,
+} from "./pricing";
+import { loadProductPurchased } from "./product-purchased";
 import {
   loadProductQuantityLedgers,
   loadProductQuantitySummaries,
@@ -49,6 +59,148 @@ describe("loadProductQuantityLedgers", () => {
 
   const ledgerFor = async (productId: ProductId) =>
     (await loadProductQuantityLedgers(ctx.db, [productId])).get(productId);
+
+  const insertAcquisition = (
+    productId: ProductId,
+    productQuantity: number,
+    cost: bigint,
+    date: string,
+  ) =>
+    insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic acquisition",
+      cost,
+      date,
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      future: false,
+      productId,
+      productQuantity,
+    });
+
+  it("keeps measured acquisitions and exits out of pack counts and prices", async () => {
+    const product = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic packaged and loose item",
+    });
+    const counted = await insertAcquisition(product.id, 2, 1000n, "2026-03-01");
+    const measured = await insertAcquisition(
+      product.id,
+      750,
+      2400n,
+      "2026-03-02",
+    );
+    const discarded = await insertAcquisition(
+      product.id,
+      -150,
+      0n,
+      "2026-03-03",
+    );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.gram}
+      WHERE id IN (${measured.id}, ${discarded.id})
+    `);
+
+    expect(await ledgerFor(product.id)).toMatchObject({
+      acquiredUnits: 2,
+      exitedUnits: 0,
+      expectedQuantity: 2,
+      unknownAcquisitionLines: 1,
+      unknownExitLines: 1,
+    });
+    for (const wholeCatalog of [false, true]) {
+      const pricing = await loadProductPricing(
+        ctx.db,
+        [{ id: product.id, price: null }],
+        { wholeCatalog },
+      );
+      expect(pricing.get(product.id)).toMatchObject({
+        derivedPrice: 5,
+        knownUnitCount: 2,
+        knownExpenseCount: 1,
+        unknownExpenseCount: 1,
+        partial: true,
+      });
+    }
+    expect(await loadProductPaidPrices(ctx.db, [product.id])).toEqual([
+      expect.objectContaining({ expenseId: counted.shortcode, quantity: 2 }),
+    ]);
+    expect(
+      (await loadLatestProductPaidPrices(ctx.db, [product.id])).get(
+        product.shortcode,
+      ),
+    ).toEqual({ date: "2026-03-01", price: 5, quantity: 2 });
+    expect(await loadInventoryPaidLines(ctx.db, [product.id])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: counted.id, quantity: 2 }),
+        expect.objectContaining({ id: measured.id, quantity: null }),
+      ]),
+    );
+    expect(
+      (await loadProductPurchased(ctx.db, [product.id])).get(product.id),
+    ).toMatchObject({
+      knownUnitCount: 2,
+      unknownQuantityCount: 1,
+      lines: [
+        expect.objectContaining({
+          expenseId: measured.shortcode,
+          quantity: null,
+        }),
+        expect.objectContaining({ expenseId: counted.shortcode, quantity: 2 }),
+      ],
+    });
+  });
+
+  it("requires pack-count evidence to link a measured purchase to stock", async () => {
+    const product = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic stock link target",
+    });
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic acquisition shelf" }),
+      ctx.actor,
+    );
+    const entry = await createInventoryFixture(
+      ctx.db,
+      {
+        productId: product.id,
+        locationId: shelf.entityId,
+        amount: { value: 1, unit: "each" },
+      },
+      ctx.actor,
+    );
+    const receipt = await insertAcquisition(
+      product.id,
+      500,
+      400n,
+      "2026-03-01",
+    );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.gram} WHERE id = ${receipt.id}
+    `);
+
+    const converge = () =>
+      convergePhysicalCopyAcquisitionLinks(ctx.db, [product.id], ctx.actor);
+    expect(await converge()).toEqual({ linkedCount: 0, links: [] });
+
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantity" = 1, "productQuantityUnit" = NULL
+      WHERE id = ${receipt.id}
+    `);
+    await getDb(ctx.db)
+      .update(inventoryEntry)
+      .set({ amountUnit: "kg" })
+      .where(eq(inventoryEntry.id, entry.entityId));
+    expect(await converge()).toEqual({ linkedCount: 0, links: [] });
+
+    await getDb(ctx.db)
+      .update(inventoryEntry)
+      .set({ amountUnit: "each" })
+      .where(eq(inventoryEntry.id, entry.entityId));
+    expect(await converge()).toMatchObject({
+      linkedCount: 1,
+      links: [{ inventoryId: entry.entityId, expenseId: receipt.id }],
+    });
+  });
 
   it("hides a fully returned product while retaining price credits, partial returns, and repurchases", async () => {
     const name = "Synthetic linen jacket";

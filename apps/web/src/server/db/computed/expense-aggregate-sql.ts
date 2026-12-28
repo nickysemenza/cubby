@@ -28,6 +28,22 @@ export const expenseCostDollarsSql = (
   column: SQLWrapper = expense.cost,
 ): SQL<number | null> => sql<number | null>`(${column}::float8 / 100)`;
 
+/** Package count from a known Expense alias. Measured quantities have no count. */
+export const expensePackCountSql = (alias: string): string =>
+  `(CASE WHEN ${alias}."productQuantityUnit" IS NULL THEN ${alias}."productQuantity" END)`;
+
+export const expensePackCount = (alias = '"Expense"'): SQL<number | null> =>
+  sql<number | null>`${sql.raw(expensePackCountSql(alias))}`;
+
+/** Money determines movement direction when present. */
+export const expenseSignedPackCountSql = (alias: string): string => {
+  const count = expensePackCountSql(alias);
+  return `CASE WHEN ${alias}."costMinor" > 0 THEN abs(${count})
+        WHEN ${alias}."costMinor" < 0 THEN -abs(${count})
+        ELSE ${count}
+    END`;
+};
+
 /**
  * An actual (already spent) Expense line versus a planned one (`future`).
  * `Expense.future` is NOT NULL, so `= false`, `NOT future` and

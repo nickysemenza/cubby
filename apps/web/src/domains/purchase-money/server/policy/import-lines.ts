@@ -42,6 +42,7 @@ export const sourceFinancialFacts = (candidate: ExtractedOrderCandidate) => {
         amount: line.amount === null ? null : cents(line.amount),
         lineKind: line.lineKind,
         quantity: line.quantity ?? null,
+        ...(line.quantityUnit ? { quantityUnit: line.quantityUnit } : {}),
         sku: text(line.sku),
         seller: text(line.seller),
       })),
@@ -90,12 +91,15 @@ export const sameLineTitle = (left: string, right: string) =>
 export const originalItemFacts = (candidate: ExtractedOrderCandidate) => ({
   currency: candidate.currency,
   total: candidate.printedGrandTotal,
-  lines: candidate.lines.map(({ title, amount, quantity, lineKind }) => ({
-    title,
-    amount,
-    quantity: quantity ?? null,
-    lineKind,
-  })),
+  lines: candidate.lines.map(
+    ({ title, amount, quantity, quantityUnit, lineKind }) => ({
+      title,
+      amount,
+      quantity: quantity ?? null,
+      ...(quantityUnit ? { quantityUnit } : {}),
+      lineKind,
+    }),
+  ),
 });
 
 /** Equal when two readings state the same order. The order and count of tip,

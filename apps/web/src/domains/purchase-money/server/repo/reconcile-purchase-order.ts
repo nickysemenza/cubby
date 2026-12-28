@@ -271,6 +271,7 @@ import {
   resolveMoreSpecificSiblingVendor,
 } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { safeSqlUtcDate } from "~/domains/purchase-money/server/repo/sql-date-guard";
+import { receiptProductQuantityUnit } from "~/domains/purchase-money/server/repo/writer-plan";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import { readBookingLineFacts } from "~/domains/purchase/server/repo/booking-fold-lines";
@@ -8816,6 +8817,7 @@ async function insertItemizedOrderExpenses(
           trade: defaultTrade ?? "other",
           productId,
           productQuantity: validQuantity,
+          productQuantityUnit: receiptProductQuantityUnit(line, validQuantity),
           url: line.productUrl ?? null,
           bookingTransactionCode: null,
           outingId: input.kept?.outingId,
@@ -11129,10 +11131,14 @@ async function rewriteOrderExpensesFromRevision(
         ? line.quantity !== undefined && line.quantity !== null
           ? line.quantity
           : (matched.productQuantity ?? 1)
-        : matched.productQuantity;
+        : null;
     const costChanged = matched.cost !== line.amountMinor;
     const productChanged = nextProductId !== matched.productId;
     const qtyChanged = nextQty !== matched.productQuantity;
+    const nextUnit =
+      receiptProductQuantityUnit(line, nextQty) ??
+      (!productChanged && !qtyChanged ? matched.productQuantityUnit : null);
+    const unitChanged = nextUnit !== matched.productQuantityUnit;
     const futureChanged = matched.future;
     const nextName = matched.future ? line.title.slice(0, 200) : matched.name;
     const nameChanged = nextName !== matched.name;
@@ -11143,6 +11149,7 @@ async function rewriteOrderExpensesFromRevision(
       costChanged ||
       productChanged ||
       qtyChanged ||
+      unitChanged ||
       futureChanged ||
       nameChanged ||
       dateChanged
@@ -11153,6 +11160,7 @@ async function rewriteOrderExpensesFromRevision(
           cost: line.amountMinor,
           productId: nextProductId,
           productQuantity: nextQty,
+          productQuantityUnit: nextUnit,
           ...(futureChanged ? { future: false } : {}),
           ...(nameChanged ? { name: nextName } : {}),
           ...(dateChanged ? { date: nextDate } : {}),
@@ -11186,6 +11194,14 @@ async function rewriteOrderExpensesFromRevision(
                   productQuantity: {
                     from: matched.productQuantity ?? null,
                     to: nextQty ?? null,
+                  },
+                }
+              : {}),
+            ...(unitChanged
+              ? {
+                  productQuantityUnit: {
+                    from: matched.productQuantityUnit,
+                    to: nextUnit,
                   },
                 }
               : {}),
@@ -14901,6 +14917,10 @@ async function applyExpenseProductDecisions(
     string,
     ReadonlyMap<string, typeof decision.$inferSelect>
   >,
+  sourceLines: ReadonlyMap<
+    string,
+    ReturnType<typeof orderBookingInput>["lines"][number] | undefined
+  >,
   actor: ActorContext,
 ): Promise<boolean> {
   const q = repositoryQueries(tx);
@@ -14932,6 +14952,17 @@ async function applyExpenseProductDecisions(
             : row.productQuantity;
       if (nextQty !== row.productQuantity) patch.productQuantity = nextQty;
     }
+    if (patch.productId === null) patch.productQuantity = null;
+    if ("productId" in patch || "productQuantity" in patch) {
+      const quantity =
+        patch.productQuantity === undefined
+          ? row.productQuantity
+          : patch.productQuantity;
+      patch.productQuantityUnit = receiptProductQuantityUnit(
+        sourceLines.get(row.id),
+        quantity,
+      );
+    }
     if (Object.keys(patch).length > 0) {
       await q
         .update(expense)
@@ -14945,6 +14976,7 @@ async function applyExpenseProductDecisions(
           {
             productId: row.productId,
             productQuantity: row.productQuantity,
+            productQuantityUnit: row.productQuantityUnit,
           },
           {
             productId:
@@ -14953,8 +14985,9 @@ async function applyExpenseProductDecisions(
               "productQuantity" in patch
                 ? (patch.productQuantity ?? null)
                 : row.productQuantity,
+            productQuantityUnit: patch.productQuantityUnit,
           },
-          ["productId", "productQuantity"],
+          ["productId", "productQuantity", "productQuantityUnit"],
         ),
       });
       updatedAny = true;
@@ -15052,11 +15085,13 @@ async function healReplayExpenseProducts(
             : booking.policy.unpriced
               ? null
               : 1;
+        const nextUnit = receiptProductQuantityUnit(line, nextQuantity);
         await q
           .update(expense)
           .set({
             productId: nextProductId,
             productQuantity: nextQuantity,
+            productQuantityUnit: nextUnit,
             updatedAt: new Date(),
           })
           .where(eq(expense.id, matched.id));
@@ -15065,9 +15100,17 @@ async function healReplayExpenseProducts(
           entityId: matched.id,
           action: "update",
           changes: computeChanges(
-            { productId: null, productQuantity: matched.productQuantity },
-            { productId: nextProductId, productQuantity: nextQuantity },
-            ["productId", "productQuantity"],
+            {
+              productId: null,
+              productQuantity: matched.productQuantity,
+              productQuantityUnit: null,
+            },
+            {
+              productId: nextProductId,
+              productQuantity: nextQuantity,
+              productQuantityUnit: nextUnit,
+            },
+            ["productId", "productQuantity", "productQuantityUnit"],
           ),
         });
       }
@@ -15284,6 +15327,10 @@ async function handleOrderCancellation(
           spendingCategoryId: row.spendingCategoryId,
           productId: offset.productId,
           productQuantity: offset.productQuantity,
+          productQuantityUnit:
+            offset.productQuantity === null
+              ? null
+              : offset.source.productQuantityUnit,
           bookingTransactionCode: null,
           future: false,
         },
@@ -15918,6 +15965,10 @@ async function tryHandleReviewedOrderSource(
 
   const mappedEntries: Array<{ stableLine: string; expenseId: string }> = [];
   const mappedExpenseRows: (typeof expense.$inferSelect)[] = [];
+  const mappedSourceLines = new Map<
+    string,
+    (typeof booking.lines)[number] | undefined
+  >();
   for (const line of booking.lines) {
     const stableLine = line.binding?.stableLineId ?? String(line.lineIndex);
     const choice = scopeDecisions.lineRecordChoices.get(stableLine);
@@ -15925,7 +15976,12 @@ async function tryHandleReviewedOrderSource(
       const expRow = expenseById.get(choice.value);
       if (expRow) {
         mappedEntries.push({ stableLine, expenseId: expRow.id });
-        mappedExpenseRows.push(expRow);
+        if (!mappedSourceLines.has(expRow.id)) {
+          mappedExpenseRows.push(expRow);
+          mappedSourceLines.set(expRow.id, line);
+        } else {
+          mappedSourceLines.set(expRow.id, undefined);
+        }
       }
     } else {
       const implicitExp = implicitNonPrincipalMatches.get(line.lineIndex);
@@ -15943,6 +15999,7 @@ async function tryHandleReviewedOrderSource(
       tx,
       mappedExpenseRows,
       expDecisions,
+      mappedSourceLines,
       actor,
     );
   }
@@ -16629,16 +16686,25 @@ async function tryHandleMultiSourceRefinement(
         }
       }
       const nextCost = matched.cost === null ? line.amountMinor : matched.cost;
-      if (nextProductId !== matched.productId || nextCost !== matched.cost) {
+      const nextQuantity =
+        nextProductId && matched.productQuantity === null
+          ? (line.quantity ?? 1)
+          : matched.productQuantity;
+      const nextUnit =
+        receiptProductQuantityUnit(line, nextQuantity) ??
+        matched.productQuantityUnit;
+      if (
+        nextProductId !== matched.productId ||
+        nextCost !== matched.cost ||
+        nextUnit !== matched.productQuantityUnit
+      ) {
         await q
           .update(expense)
           .set({
             cost: nextCost,
             productId: nextProductId,
-            productQuantity:
-              nextProductId && matched.productQuantity === null
-                ? (line.quantity ?? 1)
-                : matched.productQuantity,
+            productQuantity: nextQuantity,
+            productQuantityUnit: nextUnit,
             updatedAt: now,
           })
           .where(eq(expense.id, matched.id));

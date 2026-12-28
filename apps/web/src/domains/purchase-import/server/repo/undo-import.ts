@@ -26,6 +26,7 @@ import { z } from "zod";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { removeMadeProducts } from "~/domains/product/server/repo/repair-products";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { recordUndoneOrder } from "~/domains/purchase-money/server/repo/itemization-undo";
@@ -92,8 +93,9 @@ const bookingDigest = (
   lines: readonly (typeof expense.$inferSelect)[],
 ) =>
   sha256Hex(
-    JSON.stringify([purchaseDigestRow(record), lines], (_, v: unknown) =>
-      typeof v === "bigint" ? String(v) : v,
+    JSON.stringify(
+      [purchaseDigestRow(record), lines.map(expenseReceiptRow)],
+      (_, v: unknown) => (typeof v === "bigint" ? String(v) : v),
     ),
   );
 

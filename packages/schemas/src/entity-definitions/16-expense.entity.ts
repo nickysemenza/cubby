@@ -32,6 +32,8 @@ import { selectControlOptions } from "./select-control-options.js";
 import { plainDate } from "@cubby/schemas/base-entity";
 import {
   costTypeSchema,
+  productQuantityUnitSchema,
+  productQuantityUnits,
   signedProductQuantity,
   expenseEconomicRoleSchema,
 } from "@cubby/schemas/expense-fields";
@@ -801,6 +803,21 @@ Rules:
           update: signedProductQuantity.nullable().optional(),
         },
       },
+      {
+        key: "productQuantityUnit",
+        column: {},
+        kind: "text",
+        nullable: true,
+        display: { columnGroup: "Links", listHidden: true },
+        validation: defaultVal(
+          productQuantityUnitSchema
+            .nullable()
+            .describe(
+              "Mass unit explicitly established for the product quantity. Null for counts and quantities with no established mass unit.",
+            ),
+          null,
+        ),
+      },
       readField(
         "printedQuantity",
         "number",
@@ -1367,6 +1384,14 @@ Rules:
       {
         name: "Expense_productQuantity_check",
         sql: "{productQuantity} IS NULL OR ({productId} IS NOT NULL AND ({productQuantity} <> 0 OR ({cost} IS NOT NULL AND {cost} < 0)))",
+      },
+      {
+        name: "Expense_productQuantityUnit_check",
+        sql: `{productQuantityUnit} IS NULL OR ({productQuantity} IS NOT NULL AND {productQuantity} <> 0 AND {productQuantityUnit} IN (${Object.values(
+          productQuantityUnits,
+        )
+          .map((unit) => `'${unit}'`)
+          .join(", ")}))`,
       },
       {
         name: "Expense_lineKind_productId_check",

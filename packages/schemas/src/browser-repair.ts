@@ -9,6 +9,7 @@ import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
 
 import { expenseLineBasisSchema } from "./expense-line-kind";
+import { productQuantityUnitSchema } from "./expense-fields";
 import {
   expenseShortcode,
   imageShortcode,
@@ -591,6 +592,7 @@ export const browserRepairUndoRecord = z.object({
       productId: z.string().nullable().optional(),
       productShortcode: z.string().nullable().optional(),
       productQuantity: z.number().nullable().optional(),
+      productQuantityUnit: productQuantityUnitSchema.nullable().optional(),
       name: z.string().optional(),
       lineBasis: expenseLineBasisSchema.optional(),
       notes: z.string().nullable().optional(),
@@ -606,6 +608,7 @@ export const browserRepairUndoRecord = z.object({
     .object({
       productId: z.string().nullable().optional(),
       productQuantity: z.number().nullable().optional(),
+      productQuantityUnit: productQuantityUnitSchema.nullable().optional(),
       name: z.string().optional(),
       lineBasis: expenseLineBasisSchema.optional(),
       notes: z.string().nullable().optional(),
