@@ -84,6 +84,8 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       <div><div>${button("Paper Lantern", "disabled")} ${button("Upgrade to express shipping", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       <div><img alt="Paper Lantern with Brass Hook" width="80" height="80" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       <div><img alt="Paper Lantern" width="80" height="80" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">${button("Switch to express shipping", 'aria-expanded="false"')}<p>Paper Lantern</p><p>Qty 1</p><p>$7.00</p></div>
+      <div><img alt="Package protection" width="80" height="80" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">${button("Package protection", 'aria-expanded="false"')}<p>$2.99</p></div>
+      ${button("Show products", 'aria-expanded="false" aria-pressed="false"')}
       ${button("Show selected options", 'aria-expanded="false" aria-controls="options"', reveal("options"))}
       <p id="options" hidden>Blue, 12 cm</p>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}

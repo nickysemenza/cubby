@@ -46,6 +46,9 @@ export function openPanels(expectedUrl: string, limit: number) {
       if (/[$€£¥]\s?\d|\d[.,]\d{2}\b/u.test(line.innerText))
         return (
           line.innerText.length <= 600 &&
+          /\b(?:qty|quantity)\b|(?:^|\s)(?:[×x]\s?\d+|\d+\s?[×x])(?:\s|$)/iu.test(
+            line.innerText,
+          ) &&
           [...line.querySelectorAll("img")].some(
             (photo) => seen(photo) && words(photo.alt) === label,
           )
@@ -115,7 +118,7 @@ export function openPanels(expectedUrl: string, limit: number) {
         button.form &&
         button.type !== "button") ||
       button.matches(
-        "a[href],input,:disabled,[aria-disabled=true],[role=combobox],[role=tab],[role=switch],[role=checkbox]",
+        "a[href],input,:disabled,[aria-pressed],[aria-disabled=true],[role=combobox],[role=tab],[role=switch],[role=checkbox]",
       ) ||
       !seen(button) ||
       !inside(button)
