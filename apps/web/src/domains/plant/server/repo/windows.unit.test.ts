@@ -102,8 +102,8 @@ describe("plantRoutesFor", () => {
   it("formats start routes in sentence case without raw keys", () => {
     const routes = plantRoutesFor("lettuce", 12);
     expect(routes).toContain("Direct sow:");
-    expect(routes).not.toMatch(/\bdirect:/);
-    expect(routes).not.toMatch(/\btray:/);
-    expect(routes).not.toMatch(/\bbought:/);
+    expect(routes).toContain("Start in tray:");
+    expect(routes).toContain("Buy starts:");
+    expect(routes).not.toMatch(/(?:^|· )(?:direct|tray|indoor|bought):/);
   });
 });
