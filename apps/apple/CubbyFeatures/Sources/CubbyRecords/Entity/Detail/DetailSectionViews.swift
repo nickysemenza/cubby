@@ -341,7 +341,7 @@ enum DetailHeroMedia {
             {
                 url
             } else {
-                nil
+                row.imageURL
             }
         return gallery.compactMap { photo in
             guard case .remote(let url) = photo.source else { return nil }
