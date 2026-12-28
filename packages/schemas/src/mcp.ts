@@ -3,6 +3,7 @@ import { projectShortcode } from "./identifiers";
 import { productRefOut } from "./product-fields";
 import { paginatedMetaSchema } from "./pagination";
 import {
+  brandedServingOut,
   dataTypeEnum,
   fdcId,
   foodPortion,
@@ -22,12 +23,6 @@ import {
 } from "./search";
 import { importRecipeSchema } from "./import-recipe";
 
-const mcpBrandedServingOut = z.object({
-  serving_size: z.number().nullable(),
-  serving_size_unit: z.string().nullable(),
-  household_serving_fulltext: z.string().nullable(),
-});
-
 const usdaFoodSharedFields = {
   // USDA FoodData Central id — declared exception, USDA's own public id and
   // not a cubby shortcode; this IS the entity's id at the MCP boundary.
@@ -42,7 +37,7 @@ const usdaFoodSharedFields = {
   gtin_upc: z.string().nullable(),
   ndb_number: ndb.nullable(),
   ingredients: z.string().nullable(),
-  serving: mcpBrandedServingOut.nullable(),
+  serving: brandedServingOut.nullable(),
   nutrientsPer100: nutrientsPer100.nullable(),
   portionInfoRaw: z.array(foodPortion),
   linkedProducts: z.array(productRefOut),

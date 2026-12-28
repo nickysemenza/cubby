@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { entityIdSchema, runShortcode } from "./identifier-fields";
+import {
+  entityIdSchema,
+  runShortcode,
+  sha256HexSchema,
+} from "./identifier-fields";
 
 /** Stored source kinds; `browser_order` is retired and only read. */
 export const importSourceKind = z.enum([
@@ -15,7 +19,7 @@ export const importSourceKind = z.enum([
 export const importSourceIdentity = z.object({
   kind: importSourceKind,
   externalKey: z.string().trim().min(1).max(512),
-  checksum: z.string().regex(/^[a-f0-9]{64}$/),
+  checksum: sha256HexSchema,
 });
 
 export const importOperationId = z.string().trim().min(1).max(200);

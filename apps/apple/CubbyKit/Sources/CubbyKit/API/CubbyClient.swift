@@ -338,7 +338,7 @@ public actor CubbyClient {
         return try await native_auditLog_list(
             body: .init(
                 orders: .init(rawValue: orders.rawValue), createdAtFrom: fromString,
-                limit: Double(limit), cursor: cursor))
+                limit: limit, cursor: cursor))
     }
 
     /// Advances the signed-in member's household activity watermark to now.

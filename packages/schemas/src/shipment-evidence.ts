@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { shortcodeSchema } from "./identifier-fields";
+import { shortcodeSchema, sha256HexSchema } from "./identifier-fields";
 import { plainDate } from "./base-entity";
 import { shipmentEventKind, shipmentPurpose } from "./shipment-fields";
 
@@ -281,7 +281,7 @@ const shipmentEvidenceSource = z.union([
   z.strictObject({
     kind: z.literal("email"),
     emailId: shortcodeSchema("email"),
-    checksum: z.string().regex(/^[a-f0-9]{64}$/),
+    checksum: sha256HexSchema,
   }),
   z.strictObject({
     kind: z.literal("tracking_page"),
@@ -442,7 +442,7 @@ const shipmentTimelineSource = z.union([
   carrierApiSource.omit({ content: true }),
 ]);
 const shipmentTimelineObservation = shipmentObservationInput.extend({
-  evidenceRef: z.string().regex(/^[a-f0-9]{64}$/u),
+  evidenceRef: sha256HexSchema,
   observationId: z.string().uuid(),
   sourceCaptureId: z.string().uuid(),
   sourcePackageId: z.string().uuid(),

@@ -12,6 +12,10 @@ export {
 } from "./field-explanation-evidence";
 import { fieldEnvelope, fieldSource } from "./field-envelope";
 import {
+  dataQualityCheckKind,
+  dataQualityCheckTier,
+} from "./data-quality-facets";
+import {
   dataExceptionReason,
   dataQualityStatus,
   qualityCounts,
@@ -62,11 +66,11 @@ export const qualityBreakdown = z.object({
       check: z.string(),
       label: z.string(),
       facet: z.string(),
-      kind: z.enum(["missing", "defect"]),
+      kind: dataQualityCheckKind,
       /** 3 (essential), 2 (core), 1 (polish), or 0 (defect gate / diagnostic). */
       weight: z.number(),
       /** Assessed check tier; null for defect gates and diagnostics. */
-      tier: z.enum(["essential", "core", "polish"]).nullable().optional(),
+      tier: dataQualityCheckTier.nullable().optional(),
       /** Always 100; kept for shipped native builds. */
       scoreCap: z.number(),
       state: z.enum(["satisfied", "gap", "excepted"]),

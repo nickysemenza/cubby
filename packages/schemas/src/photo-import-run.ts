@@ -39,6 +39,7 @@ import {
   expenseShortcode,
   purchaseShortcode,
   vendorShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 import { optionalAiUnavailableSchema } from "./ai";
 import { decisionStep } from "./decision-step";
@@ -476,9 +477,8 @@ export const proposePhotoGroupsInput = z
     }
   });
 
-const proposalProductSummary = productSummaryWithCover;
 export type PhotoGroupProposalProductSummary = z.infer<
-  typeof proposalProductSummary
+  typeof productSummaryWithCover
 >;
 
 const photoFieldAgreement = z
@@ -548,12 +548,12 @@ export const photoGroupProposal = z.object({
     z.object({
       kind: z.literal("existing"),
       /** Null only when the chosen Product was deleted after proposing. */
-      existing: proposalProductSummary.nullable(),
+      existing: productSummaryWithCover.nullable(),
     }),
     photoGroupCreateProductSelection,
   ]),
   /** The Product the approved group attached to (existing or newly created). */
-  committedProduct: proposalProductSummary.nullable(),
+  committedProduct: productSummaryWithCover.nullable(),
   committedInventoryId: inventoryShortcode.nullable().optional(),
   inventory: photoGroupStockFields
     .extend({
@@ -569,7 +569,7 @@ export const photoGroupProposal = z.object({
   /** Last writer of this payload; null = written before origin was recorded. */
   origin: photoGroupProposalOrigin.nullable(),
   /** Live Products whose name/alias collided on the last approval attempt. */
-  conflict: z.array(proposalProductSummary).nullable(),
+  conflict: z.array(productSummaryWithCover).nullable(),
   lastError: z.string().nullable(),
   /**
    * Photos this group named that were since deleted (their run target went
@@ -1086,7 +1086,7 @@ const photoImportFinalizeImage = z
   .object({
     imageId: imageShortcode,
     position: z.int().nonnegative(),
-    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    sha256: sha256HexSchema,
     width: z.int().positive(),
     height: z.int().positive(),
     /**

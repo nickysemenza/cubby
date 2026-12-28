@@ -108,17 +108,19 @@ export const foodInfo = z
 const nutrientsPer100 = z.record(z.string(), z.number());
 export { nutrientsPer100 };
 export type NutrientsPer100 = z.infer<typeof nutrientsPer100>;
+export const brandedServingOut = z.object({
+  serving_size: z.number().nullable(),
+  serving_size_unit: z.string().nullable(),
+  household_serving_fulltext: z.string().nullable(),
+});
+
 export const brandedFoodInfo = z.object({
   brand_owner: z.string().nullable(),
   brand_name: z.string().nullable(),
   branded_food_category: z.string().nullable(),
   gtin_upc: barcodeDigits,
   ingredients: z.string().nullable(),
-  serving: z.object({
-    serving_size: z.number().nullable(),
-    serving_size_unit: z.string().nullable(),
-    household_serving_fulltext: z.string().nullable(),
-  }),
+  serving: brandedServingOut,
 });
 
 export const nutritionInfo = z.object({

@@ -80,7 +80,7 @@ export const auditLogListInput = z.object({
     .string()
     .optional()
     .describe("Inclusive upper bound on createdAt, as an ISO date string"),
-  limit: z.number().min(1).max(500).default(50),
+  limit: z.number().int().min(1).max(500).default(50),
   cursor: z
     .string()
     .optional()

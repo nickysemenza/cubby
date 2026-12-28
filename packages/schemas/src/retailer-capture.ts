@@ -3,6 +3,7 @@ import { z } from "zod";
 import { qualityCounts, dataQualityStatus } from "./data-quality-shape";
 import { plainDate } from "./base-entity";
 import { externalIdKind, externalIdSource } from "./external-id";
+import { normalizedCurrencyCode } from "./money";
 import {
   financialTransactionShortcode,
   imageShortcode,
@@ -13,6 +14,7 @@ import {
   runShortcode,
   vendorAccountShortcode,
   vendorShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 import {
   extractedOrderDate,
@@ -120,9 +122,7 @@ const retailerCaptureOrderInput = z
         .describe(
           "Stable identifier for this retailer order capture (for example `amazon:112-1234567-1234567`). Retrying the same source and payload is idempotent.",
         ),
-      checksum: z
-        .string()
-        .regex(/^[a-f0-9]{64}$/)
+      checksum: sha256HexSchema
         .optional()
         .describe(
           "Optional SHA-256 hex digest of the captured source bytes; when omitted Cubby derives a deterministic canonical digest from the normalized capture payload.",
@@ -132,7 +132,7 @@ const retailerCaptureOrderInput = z
     orderLocator: z.string().trim().min(1).max(128).optional(),
     orderedAt: extractedOrderDate.default(null),
     merchant: z.string().trim().min(1).max(300).nullable().optional(),
-    currency: z.string().trim().length(3).default("USD"),
+    currency: normalizedCurrencyCode.default("USD"),
     printedGrandTotal: z.number().finite().nullable().optional(),
     lines: z.array(extractedPurchaseLine).min(1).max(500),
     payments: z.array(extractedPaymentEvidence).max(100).default([]),

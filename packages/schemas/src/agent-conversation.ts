@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { aiTokenUsageFields } from "./ai-cost";
 
 import { browserLiveStateSchema } from "./browser-repair";
 import { contextBreakdownSchema } from "./context-breakdown";
@@ -22,12 +23,7 @@ export const mcpSpan = z.object({
   mcpEndMs: z.number(),
 });
 
-const usageSchema = z.object({
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  cacheReadTokens: z.number().int().nonnegative(),
-  cacheWriteTokens: z.number().int().nonnegative(),
-});
+const usageSchema = z.object(aiTokenUsageFields);
 
 const agentConversationEntityRefSchema = z.object({
   entity: z.string(),
@@ -138,12 +134,8 @@ export const agentConversationSchema = z.object({
    */
   modelUsage: z
     .array(
-      z.object({
+      usageSchema.extend({
         model: z.string(),
-        inputTokens: z.number().int().nonnegative(),
-        outputTokens: z.number().int().nonnegative(),
-        cacheReadTokens: z.number().int().nonnegative(),
-        cacheWriteTokens: z.number().int().nonnegative(),
       }),
     )
     .optional(),

@@ -50,8 +50,7 @@ export const itemizationExpectationOptions = [
  * the per-row column instance of the field-policy vocabulary, registered as
  * `spendingCategory.productExpectation` in `classification-field-policy.ts`.
  */
-const productExpectationValues = fieldPolicyValues;
-export const productExpectation = z.enum(productExpectationValues);
+export const productExpectation = z.enum(fieldPolicyValues);
 
 /** Completeness of evidence or Product links, including partial coverage of an owner. */
 const coverageStatus = z.enum([

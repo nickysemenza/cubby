@@ -45,13 +45,9 @@ export const financeRuleDirectionSchema = z.enum([
 
 const financeRuleFieldSchema = z.enum(["descriptor", "merchant", "category"]);
 
-const financeRulePatternKindSchema = z.enum(["exact", "contains", "regex"]);
-export type FinanceRulePatternKind = z.infer<
-  typeof financeRulePatternKindSchema
->;
-
-/** Pattern kinds shared by the email and purchase branches. */
-const rulePatternKindSchema = financeRulePatternKindSchema;
+/** Pattern kinds shared by the finance, email, and purchase branches. */
+const rulePatternKindSchema = z.enum(["exact", "contains", "regex"]);
+export type FinanceRulePatternKind = z.infer<typeof rulePatternKindSchema>;
 
 const financeRuleMatchSchema = z.strictObject({
   domain: z.literal("finance").default("finance"),
@@ -62,7 +58,7 @@ const financeRuleMatchSchema = z.strictObject({
   source: z.string().min(1).nullable().optional(),
   direction: financeRuleDirectionSchema.default("either"),
   field: financeRuleFieldSchema,
-  patternKind: financeRulePatternKindSchema,
+  patternKind: rulePatternKindSchema,
   pattern: z.string().min(1).max(200),
 });
 export type FinanceRuleMatch = z.infer<typeof financeRuleMatchSchema>;

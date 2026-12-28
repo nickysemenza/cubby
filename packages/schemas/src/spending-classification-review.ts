@@ -1,3 +1,4 @@
+import { sha256HexSchema } from "./identifier-fields";
 import { z } from "zod";
 
 import { expenseBeneficiaryPortion } from "./expense-beneficiaries";
@@ -161,7 +162,7 @@ export const spendingClassificationReviewInput = z
 const integerCents = z.string().regex(/^-?\d+$/u);
 export const spendingClassificationReviewPreview = z.object({
   request: spendingClassificationReviewInput,
-  fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+  fingerprint: sha256HexSchema,
   policyRevision: z.string(),
   expenseCount: z.number().int().nonnegative(),
   changedExpenseCount: z.number().int().nonnegative(),
@@ -201,7 +202,7 @@ export const spendingClassificationReviewPreview = z.object({
 export const spendingClassificationReviewApplyInput = z
   .object({
     request: spendingClassificationReviewInput,
-    fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+    fingerprint: sha256HexSchema,
   })
   .strict();
 

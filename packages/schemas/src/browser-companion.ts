@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { z } from "zod";
 
+import { normalizedCurrencyCode } from "./money";
 import {
   accountReconciliationRequest,
   browserAgentCommandClaimOut,
@@ -550,7 +551,7 @@ export const browserContextInput = z.strictObject({
   snippet: z.string().trim().max(1_000).optional(),
   /** Optional single-unit offer price detected on a product page (USD/comparable). */
   pagePrice: z.number().finite().positive().max(1_000_000).optional(),
-  pageCurrency: z.string().trim().length(3).optional(),
+  pageCurrency: normalizedCurrencyCode.optional(),
   /**
    * `exact` answers at once and says whether a similar check is still wanted;
    * `similar` runs only that check. Omitted, one answer waits for both.

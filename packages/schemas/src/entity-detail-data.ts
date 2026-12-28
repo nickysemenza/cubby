@@ -32,7 +32,7 @@ export const detailActivityEventSchema = z.object({
   shortcode: z.string().optional(),
   title: z.string(),
   subtitle: z.string().optional(),
-  date: z.string().datetime(),
+  date: z.iso.datetime(),
   /** A calendar-date field: `date` is UTC midnight and must not shift zones. */
   allDay: z.boolean(),
   /** Present only for Expense records; dollars converted to integer cents. */

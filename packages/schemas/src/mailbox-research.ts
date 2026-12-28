@@ -1,9 +1,12 @@
+import { aiCallCostFields } from "./ai-cost";
 import {
   emailImportOutcome,
   mailImportGapCategory,
   mailImportQuestion,
   mailImportWaitingOnOut,
 } from "./email-fields";
+import { financialMailEventKindValues } from "./financial-mail-event";
+import { currencyCode } from "./money";
 import { shipmentEvidence } from "./shipment-evidence";
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import {
@@ -20,6 +23,7 @@ import {
   financialAccountShortcode,
   ledgerPartyShortcode,
   runShortcode,
+  sha256HexSchema,
 } from "./identifier-fields";
 import {
   importSourceIdentity,
@@ -74,7 +78,7 @@ export const mailClassificationQueueOut = z.object({
 export const sessionMailClassificationInput = z.strictObject({
   id: emailShortcode,
   run: runShortcode.optional(),
-  checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+  checksum: sha256HexSchema,
   classification: mailboxClassification.exclude(["uncertain"]),
   reason: z.string().trim().min(1).max(600),
 });
@@ -347,21 +351,10 @@ export type MailboxRelevanceDecision = z.infer<typeof mailboxRelevanceDecision>;
 
 /** Model-copied literals for one Email's financial event; the host verifies each against the original. */
 export const mailFinancialEventModelOutput = z.strictObject({
-  kind: z.enum([
-    "none",
-    "purchase_payment",
-    "refund",
-    "incoming_payment",
-    "transfer",
-    "card_repayment",
-    "reimbursement",
-  ]),
+  kind: z.enum(["none", ...financialMailEventKindValues]),
   confidence: z.enum(["high", "medium", "low"]),
   amountText: z.string().max(80).nullable(),
-  currency: z
-    .string()
-    .regex(/^[A-Z]{3}$/u)
-    .nullable(),
+  currency: currencyCode.nullable(),
   sourceAccountLabel: z.string().max(200).nullable(),
   providerEventId: z.string().max(200).nullable(),
   occurredOn: z.string().max(80).nullable(),
@@ -391,8 +384,6 @@ export const mailEvent = z.enum([
   "other",
 ]);
 export type MailEvent = z.infer<typeof mailEvent>;
-
-const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 
 /**
  * A retained Email, named by its provider identity so a caller can correlate
@@ -486,8 +477,8 @@ export const mailTriagePreviewOut = z.object({
     calls: z.number().int().nonnegative(),
     accountingPending: z.boolean(),
     elapsedMs: z.number().nonnegative(),
-    standardCost: z.number().nullable(),
-    chargedCost: z.number().nullable(),
+    standardCost: aiCallCostFields.standardCost,
+    chargedCost: aiCallCostFields.chargedCost,
   }),
   /** Null when the original had no readable body and no view was built. */
   view: z
@@ -707,7 +698,7 @@ export const paymentNoticeMatch = z.strictObject({
 
 const reviewedMailAssociation = mailFinancialReview.extend({
   currentAccountId: financialAccountShortcode.nullable(),
-  evidenceChecksum: sha256,
+  evidenceChecksum: sha256HexSchema,
   reviewedAt: z.iso.datetime(),
   transactionDeleted: z.boolean(),
   reviewedAccountDeleted: z.boolean(),
@@ -881,7 +872,7 @@ export const mailState = z.strictObject({
   revision: z.string().nullable(),
 });
 export const mailResolveInput = mailMessageRef.extend({
-  checksum: sha256.describe(
+  checksum: sha256HexSchema.describe(
     "The checksum purchase_import_read.mail_read returned for this Email.",
   ),
   disposition: mailResolveDisposition,
@@ -934,7 +925,7 @@ export const mailAttachmentOriginal = z.strictObject({
   attachmentId: z.string().min(1).max(200),
   filename: z.string().max(1_000),
   mimeType: z.string().regex(/^(?:application\/pdf|image\/[A-Za-z0-9.+-]+)$/u),
-  checksum: z.string().regex(/^[a-f0-9]{64}$/u),
+  checksum: sha256HexSchema,
   dataBase64: z.string().max(Math.ceil(MAIL_ATTACHMENT_MAX_BYTES / 3) * 4),
   markdownText: z.string().max(32_000).optional(),
 });
@@ -999,7 +990,7 @@ export const mailReadOut = mailMessageRef.extend({
   /** The Email's EML- code: what purchase_import.email_import and purchase_import.email_purchase_decide take. */
   id: emailShortcode,
   threadId: z.string().nullable(),
-  checksum: sha256,
+  checksum: sha256HexSchema,
   sender: z.string().nullable(),
   subject: z.string().nullable(),
   receivedAt: z.iso.datetime().nullable(),
@@ -1041,7 +1032,7 @@ export const mailSearchOut = z.object({
     mailMessageRef.extend({
       /** With `checksum`, the exact selection purchase_import.email_import takes. */
       id: emailShortcode,
-      checksum: sha256,
+      checksum: sha256HexSchema,
       threadId: z.string().nullable(),
       classification: mailboxClassification.nullable(),
       status: emailStatus,

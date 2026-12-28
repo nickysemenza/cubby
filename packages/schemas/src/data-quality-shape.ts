@@ -83,12 +83,10 @@ export const dataExceptionReasonLabel = {
   research_duplicate_distinct: "Member kept the Products separate",
 } as const satisfies Record<DataExceptionReason, string>;
 
-const dataQualityGapKind = dataQualityCheckKind;
-
 export const dataQualityGap = z.object({
   check: z.string(),
   facet: dataQualityFacetName,
-  kind: dataQualityGapKind,
+  kind: dataQualityCheckKind,
   targetType: z.string(),
   targetId: z.string(),
   message: z.string(),

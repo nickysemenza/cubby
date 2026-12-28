@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { plainDate } from "./base-entity";
 import { vendorShortcode } from "./identifiers";
+import { sortDirection } from "./pagination";
 
 const shipmentTimingBasisSchema = z.enum(["order", "notice", "carrier"]);
 
@@ -68,7 +69,7 @@ export const plotShipmentRowsInputSchema = z
     sortBy: z
       .enum(["date", "elapsed", "carrier", "merchant", "status"])
       .default("date"),
-    sortDir: z.enum(["asc", "desc"]).default("desc"),
+    sortDir: sortDirection.default("desc"),
     page: z.number().int().min(1).default(1),
     pageSize: z.number().int().min(1).max(100).default(25),
   })

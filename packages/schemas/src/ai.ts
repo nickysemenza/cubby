@@ -1,13 +1,25 @@
+import { sha256HexSchema } from "./identifier-fields";
 import { runPurpose } from "./activity-fields";
 import { suggestionChildHandle } from "./suggestion-reference";
-import { aiCallCostFields, aiCostSummaryFields } from "./ai-cost";
+import {
+  aiCacheStatus,
+  aiCallCostFields,
+  aiCostSummaryFields,
+  aiTokenUsageFields,
+  aiUsageCacheStatus,
+  aiUsageStatus,
+  nullableAiTokenUsageFields,
+} from "./ai-cost";
 import { HIGH_CONFIDENCE_PROBABILITY, suggestionAnswer } from "./ai-evaluation";
 import { vendorSpendingProfile } from "./spending-classification";
 import type {
   FinanceReviewEntity,
   FinanceReviewField,
 } from "./field-suggestion-policy";
-import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
+import {
+  chatTierSchema,
+  supportedDecisionModelSchema,
+} from "@cubby/schemas/values/ai/models";
 import { enumRoles } from "@cubby/schemas/values/enum-palette";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
@@ -105,7 +117,6 @@ export const locationDescriptionSchema = z.object({
 });
 export type LocationDescription = z.infer<typeof locationDescriptionSchema>;
 
-const aiCacheStatus = z.enum(["hit", "miss"]).meta({ id: "AiCacheStatus" });
 export type AiCacheStatus = z.infer<typeof aiCacheStatus>;
 
 export const aiCacheMetadataSchema = z.object({
@@ -285,11 +296,7 @@ export const aiBackfillLocationDescriptionsEventSchema = z.discriminatedUnion(
   ],
 );
 
-const aiUsageCacheStatus = z.enum(["hit", "miss", "none"]);
-
-export { type AiUsageTransport };
-
-export const aiUsageStatus = z.enum(["succeeded", "failed"]);
+export { aiUsageStatus, type AiUsageTransport };
 
 /** Filters narrow the whole history before `limit` takes the newest rows. */
 const aiUsageRecentFilters = z.object({
@@ -326,10 +333,7 @@ const aiUsageGroupFields = {
 const aiUsageEntrySchema = z.object({
   id: z.string(),
   ...aiUsageGroupFields,
-  inputTokens: z.number().int().nullable(),
-  outputTokens: z.number().int().nullable(),
-  cacheReadTokens: z.number().int().nullable(),
-  cacheWriteTokens: z.number().int().nullable(),
+  ...nullableAiTokenUsageFields,
   attempt: z.number().int().nonnegative(),
   status: aiUsageStatus,
   gatewayLogId: z.string().nullable(),
@@ -394,10 +398,7 @@ export const aiRunUsageOut = z.object({
       z.object({
         atMs: z.number(),
         calls: z.number().int().positive(),
-        inputTokens: z.number().int().nullable(),
-        outputTokens: z.number().int().nullable(),
-        cacheReadTokens: z.number().int().nullable(),
-        cacheWriteTokens: z.number().int().nullable(),
+        ...nullableAiTokenUsageFields,
         chargedCost: aiCostSummaryFields.chargedCost,
         chargedUnpricedCount: aiCostSummaryFields.chargedUnpricedCount,
       }),
@@ -412,10 +413,7 @@ export const aiRunUsageOut = z.object({
       feature: z.string(),
       provider: z.string(),
       model: z.string(),
-      inputTokens: z.number().int().nonnegative(),
-      outputTokens: z.number().int().nonnegative(),
-      cacheReadTokens: z.number().int().nonnegative(),
-      cacheWriteTokens: z.number().int().nonnegative(),
+      ...aiTokenUsageFields,
     }),
   ),
   nextCursor: z.string().nullable(),
@@ -499,7 +497,7 @@ const aiModelPricingItemSchema = z.object({
   /** Where the returned rates came from; null when unpriced. */
   pricingSource: z.enum(["pi_sdk", "models.dev", "provider_list"]).nullable(),
   /** Chat tiers mapped to this model (e.g. fast, standard, quality). */
-  chatTiers: z.array(z.enum(["fast", "standard", "quality"])),
+  chatTiers: z.array(chatTierSchema),
   /** Decision/extraction models that accept images; null for non-decision/extraction roles. */
   vision: z.boolean().nullable(),
   /** Workers AI neuron consumption per 1M input tokens, when applicable. */
@@ -523,10 +521,7 @@ const aiRunUsageBenchmarkRowSchema = z.object({
   purpose: runPurpose,
   runs: z.number().int().positive(),
   calls: z.number().int().positive(),
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  cacheReadTokens: z.number().int().nonnegative(),
-  cacheWriteTokens: z.number().int().nonnegative(),
+  ...aiTokenUsageFields,
 });
 
 export const aiRunUsageBenchmarksOut = z.object({
@@ -569,7 +564,7 @@ export const financeCategoryReviewSchema = withNativeMeta(
     evidence: suggestionPurchaseEvidenceSchema.optional(),
     entity: z.enum(financeReviewEntityValues),
     entityId: z.string().min(1),
-    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    fingerprint: sha256HexSchema,
     field: z.enum(financeReviewFieldValues).optional(),
   }),
   { nativeRecord: true },

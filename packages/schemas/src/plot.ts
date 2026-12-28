@@ -51,6 +51,8 @@ import {
   plotLayoutModeSchema,
   plotMissingPolicySchema,
   plotSemanticToneSchema,
+  plotSeriesMetaBaseFields,
+  plotSeriesOutCommonFields,
   plotSeriesRoleSchema,
   plotSourceIdSchema,
   plotUnitSchema,
@@ -520,21 +522,13 @@ const plotSeriesMetaSchema = z
     suggestedCents: z.number().int().optional(),
     /** True when `compareTotal` includes such suggestions. Absent otherwise. */
     compareSuggested: z.boolean().optional(),
-    sampleCount: z.number().int().nonnegative().optional(),
-    sampleCounts: z.array(z.number().int().nonnegative()).optional(),
-    eligibleCounts: z.array(z.number().int().nonnegative()).optional(),
+    sampleCount: plotSeriesMetaBaseFields.sampleCount,
+    sampleCounts: plotSeriesMetaBaseFields.sampleCounts,
+    eligibleCounts: plotSeriesMetaBaseFields.eligibleCounts,
     /** Compact per-bucket 31-bit day-of-bucket coverage bitmask (week/month grain only). */
     dayMasks: z.array(z.number().int().min(0).max(0x7fffffff)).optional(),
-    exclusions: z
-      .array(
-        z.object({ reason: z.string(), count: z.number().int().nonnegative() }),
-      )
-      .optional(),
-    quality: z
-      .array(
-        z.enum(["observed", "missing", "partial", "estimated", "projected"]),
-      )
-      .optional(),
+    exclusions: plotSeriesMetaBaseFields.exclusions,
+    quality: plotSeriesMetaBaseFields.quality,
     positiveShareDenominatorCents: z.number().int().nonnegative().optional(),
   })
   .optional();
@@ -550,31 +544,8 @@ const plotSeriesOutSchema = z.object({
     )
     .max(3)
     .optional(),
-  id: z.string(),
-  requestId: z.string(),
+  ...plotSeriesOutCommonFields,
   metric: plotMetricIdSchema,
-  label: z.string(),
-  unit: plotUnitSchema,
-  missingPolicy: plotMissingPolicySchema,
-  aggregation: plotAggregationSchema,
-  /** Semantic role — clients map role + rank + semanticTone to Orchard/Swift styles. */
-  role: plotSeriesRoleSchema,
-  /** Stable 0-based palette rank within the query/breakdown for named series. */
-  rank: z.number().int().nonnegative(),
-  /** True when sibling series in a breakdown form a meaningful additive whole (Donut / 100% share safe). */
-  additive: z.boolean(),
-  /** Singular/plural noun for `count` samples (e.g. ["shipment", "shipments"], ["night", "nights"]). */
-  countNoun: z.tuple([z.string().min(1), z.string().min(1)]),
-  /** Optional domain-meaningful tone override resolved locally by each client. */
-  semanticTone: plotSemanticToneSchema.nullable(),
-  breakdownKey: z.string().nullable(),
-  breakdownLabel: z.string().nullable(),
-  emoji: z.string().nullable(),
-  values: z.array(z.number().nullable()),
-  compareValues: z.array(z.number().nullable()).nullable(),
-  total: z.number().nullable(),
-  compareTotal: z.number().nullable(),
-  count: z.number().int().nonnegative().nullable(),
   drill: plotDrillTargetSchema.nullable(),
   meta: plotSeriesMetaSchema,
 });

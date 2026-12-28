@@ -1,3 +1,4 @@
+import { sha256HexSchema } from "./identifier-fields";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { recipeShortcode } from "./identifiers";
@@ -230,7 +231,7 @@ export const recipeFlowArtifactSchema = z.object({
   plan: recipeFlowPlanSchema,
   guidance: z.string().min(1).max(1000).nullable(),
   warnings: z.array(recipeFlowWarningSchema),
-  contentFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  contentFingerprint: sha256HexSchema,
   model: z.string().min(1),
   promptVersion: z.string().min(1),
   generatedAt: dateTime,
@@ -238,7 +239,7 @@ export const recipeFlowArtifactSchema = z.object({
 export type RecipeFlowArtifact = z.infer<typeof recipeFlowArtifactSchema>;
 
 const recipeFlowStateFields = {
-  currentFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  currentFingerprint: sha256HexSchema,
 };
 
 const recipeFlowStateSchema = z.discriminatedUnion("status", [

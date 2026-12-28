@@ -1,3 +1,4 @@
+import { sha256HexSchema } from "./identifier-fields";
 /**
  * Reviewed changes to existing diary rows, and the compact range read that
  * finds them. A change is previewed, then applied with the preview's
@@ -188,10 +189,9 @@ export type MealEntryChange = z.infer<typeof mealEntryChange>;
 export const previewEntryChangeInput = z.object({ change: mealEntryChange });
 export const applyEntryChangeInput = z.object({
   change: mealEntryChange,
-  expectedFingerprint: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/u)
-    .describe("`fingerprint` of the preview the member reviewed"),
+  expectedFingerprint: sha256HexSchema.describe(
+    "`fingerprint` of the preview the member reviewed",
+  ),
 });
 
 const entryChangeBlock = z

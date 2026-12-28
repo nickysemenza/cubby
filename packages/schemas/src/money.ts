@@ -39,13 +39,21 @@ export const settledMoney = z.number().refine((value) => {
   }
 }, "money must be exact whole cents within the supported dollar-number wire range");
 
-/** A non-USD ISO-4217 code a foreign-currency purchase or expense was stated in. */
-export const foreignCurrencyCode = z
+/** Strict three-letter uppercase ISO-4217 currency code. */
+export const currencyCode = z.string().regex(/^[A-Z]{3}$/u);
+
+/** Input currency code normalized to uppercase ISO-4217. */
+export const normalizedCurrencyCode = z
   .string()
   .trim()
   .toUpperCase()
-  .regex(/^[A-Z]{3}$/u, "sourceCurrency must be a three-letter ISO-4217 code")
-  .refine((code) => code !== "USD", "sourceCurrency must be non-USD");
+  .regex(/^[A-Z]{3}$/u, "currency must be a three-letter ISO-4217 code");
+
+/** A non-USD ISO-4217 code a foreign-currency purchase or expense was stated in. */
+export const foreignCurrencyCode = normalizedCurrencyCode.refine(
+  (code) => code !== "USD",
+  "sourceCurrency must be non-USD",
+);
 
 /** How a foreign amount's USD figure was reached. */
 export const fxStatusSchema = z.enum(["estimated", "settled", "manual"]);

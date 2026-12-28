@@ -4,7 +4,7 @@ import Testing
 @testable import CubbyKit
 @testable import CubbyKitCore
 
-/// Shared with `apps/web/src/entity/entity-detail/plan/plan-detail-page.unit.test.ts`: both web
+/// Shared with `apps/web/generator/entities/plan-detail-page.unit.test.ts`: both web
 /// and Swift plan `native` record pages identically from
 /// `packages/schemas/golden-vectors/detail-page-plan.json`.
 @Suite("Detail page planner golden vectors")
