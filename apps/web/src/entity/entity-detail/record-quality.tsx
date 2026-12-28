@@ -157,14 +157,7 @@ function QualityCheckRows({
               <LedgerCell slot="group">
                 <div className="flex items-center justify-between gap-2">
                   <QualityResult check={check} />
-                  <WhyValue
-                    entity={context.entity}
-                    id={context.id}
-                    field="dataQuality"
-                    label={check.label}
-                    focusCheck={check.check}
-                    resolution={context.resolution}
-                  />
+                  <QualityWhy check={check} />
                 </div>
               </LedgerCell>
             </LedgerRow>
@@ -191,17 +184,64 @@ export function QualitySectionChecks({ section }: { section: string }) {
   return <QualityCheckRows checks={checks} />;
 }
 
-/** The named checks, beside the evidence of a section that draws no fact rows. */
-export function QualityOwnedChecks({ checks }: { checks: readonly string[] }) {
+const failsStated = (
+  { check, state }: RecordQualityCheck,
+  stated: readonly string[],
+) => state === "gap" && stated.includes(check);
+
+/**
+ * The named checks, beside the evidence of a section that draws no fact rows.
+ * A failing check the section states itself is left to `QualityStatedChecks`.
+ */
+export function QualityOwnedChecks({
+  checks,
+  stated = [],
+}: {
+  checks: readonly string[];
+  stated?: readonly string[];
+}) {
   const context = useContext(QualityContext);
   return (
     <QualityCheckRows
       checks={
-        context?.checks.filter(({ check }) => checks.includes(check)) ??
-        EMPTY_CHECKS
+        context?.checks.filter(
+          (check) =>
+            checks.includes(check.check) && !failsStated(check, stated),
+        ) ?? EMPTY_CHECKS
       }
     />
   );
+}
+
+/** The explanation of each failing check the section states in its own words. */
+export function QualityStatedChecks({ stated }: { stated: readonly string[] }) {
+  const context = useContext(QualityContext);
+  return context?.checks
+    .filter((check) => failsStated(check, stated))
+    .map((check) => (
+      <span
+        key={check.check}
+        id={`${context.prefix}-${check.check}`}
+        tabIndex={-1}
+        className="rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <QualityWhy check={check} />
+      </span>
+    ));
+}
+
+function QualityWhy({ check }: { check: RecordQualityCheck }) {
+  const context = useContext(QualityContext);
+  return context ? (
+    <WhyValue
+      entity={context.entity}
+      id={context.id}
+      field="dataQuality"
+      label={check.label}
+      focusCheck={check.check}
+      resolution={context.resolution}
+    />
+  ) : null;
 }
 
 type RecordQualityProps = {

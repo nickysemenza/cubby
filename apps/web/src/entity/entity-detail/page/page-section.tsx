@@ -1,4 +1,3 @@
-import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { ENTITY_TIMELINE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/entity-timeline";
@@ -54,15 +53,13 @@ import {
 import { detailFiles } from "../generic-entity-summary";
 import type { PlannedSection } from "../plan/plan-detail-page";
 import { photosContent, PhotoStrip, WhyThisCover } from "../record-photos";
-import { QualityOwnedChecks } from "../record-quality";
+import { QualityOwnedChecks, QualityStatedChecks } from "../record-quality";
 import { GraphLink, RecordConnectedPills } from "../record-relations";
 import { SpendFigure } from "../record-signals";
 import { EntityReportSlot } from "../report-slot";
+import { FoldedFactsSummary, FoldedReportSummary } from "./folded-summary";
 import { createActionOf } from "./page-actions";
-import {
-  PageSectionReporterProvider,
-  usePageReport,
-} from "./page-loads-context";
+import { PageSectionReporterProvider } from "./page-loads-context";
 import type { PageOperations } from "./page-operations";
 
 /** Bodies that draw their own loading rows while the section still counts. */
@@ -304,10 +301,14 @@ function Frame<E extends GenericDetailEntity>({
   reportLoad,
   solo = false,
   untitled = false,
+  statedChecks,
+  summary,
   actions,
   children,
 }: PageSectionProps<E> & {
   untitled?: boolean;
+  statedChecks?: readonly string[];
+  summary?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
 }) {
@@ -337,7 +338,9 @@ function Frame<E extends GenericDetailEntity>({
   const failed = state === "error" && body.kind !== "custom";
   const inner = (
     <BandContext.Provider value={band}>
-      {rows ? null : <QualityOwnedChecks checks={checks} />}
+      {rows ? null : (
+        <QualityOwnedChecks checks={checks} stated={statedChecks} />
+      )}
       {body.kind === "custom" ? (
         children
       ) : (
@@ -351,6 +354,7 @@ function Frame<E extends GenericDetailEntity>({
       title={section.title}
       place={place}
       count={count === null || count === 0 ? null : formatCount(count)}
+      summary={summary}
       actions={actions}
       loading={state === "pending" && !LOADS_ITSELF.has(body.kind)}
       failure={failure}
@@ -373,6 +377,9 @@ function Frame<E extends GenericDetailEntity>({
 const EMPTY = (
   <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>
 );
+
+const isFoldedClosed = (fold: SectionFrameProps["fold"]) =>
+  fold !== undefined && !fold.pinned && !fold.open;
 
 function VisibleCustomSection<E extends GenericDetailEntity>({
   useVisible,
@@ -400,8 +407,19 @@ function CustomPageSection<E extends GenericDetailEntity>(
   if (slot === undefined)
     throw new Error(`${entity}.${section.id} has no web component`);
   const { rows } = section;
+  const [summary, setSummary] = useState<string | null>(null);
   const place = useMemo(
-    () => ({ surface, rows, opening, anchor, onOpenAll, reportLoad }),
+    () => ({
+      surface,
+      rows,
+      opening,
+      anchor,
+      onOpenAll,
+      reportLoad: (load: SectionLoadReport) => {
+        setSummary(load.summary ?? null);
+        reportLoad?.(load);
+      },
+    }),
     [surface, rows, opening, anchor, onOpenAll, reportLoad],
   );
   if (slot.applies?.(record as never, opening) === false) return null;
@@ -414,8 +432,13 @@ function CustomPageSection<E extends GenericDetailEntity>(
     <Frame
       {...props}
       untitled={slot.untitled}
+      statedChecks={slot.statedChecks}
+      summary={isFoldedClosed(props.fold) ? summary : null}
       actions={
         <>
+          {slot.statedChecks ? (
+            <QualityStatedChecks stated={slot.statedChecks} />
+          ) : null}
           {explains ? (
             <WhyValue
               entity={entity}
@@ -464,18 +487,6 @@ function CustomPageSection<E extends GenericDetailEntity>(
     );
   }
   return content;
-}
-
-/** One-line summary for a folded report section, reusing the page's loaded batch. */
-function FoldedReportSummary({ slot }: { slot: ReportSlot }) {
-  const shared = usePageReport(slot);
-  const digest = shared?.report?.digest;
-  if (!digest) return null;
-  return (
-    <span className="max-w-72 truncate text-xs text-muted-foreground tabular-nums">
-      {digest}
-    </span>
-  );
 }
 
 /** One-line summary for a folded timeline section, sharing the timeline's query cache. */
@@ -535,11 +546,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
       : range
         ? `${countText} · ${range}`
         : countText;
-  return (
-    <span className="max-w-72 truncate text-xs text-muted-foreground tabular-nums">
-      {text}
-    </span>
-  );
+  return text;
 }
 
 /** Draws one planned section. Whether it shows, and how much, is decided. */
@@ -549,7 +556,7 @@ export function PageSection<E extends GenericDetailEntity>(
   const { entity, record, section, operations, place, fold } = props;
   const { body, state, rows } = section;
   const { id } = record;
-  const foldedClosed = fold !== undefined && !fold.pinned && !fold.open;
+  const foldedClosed = isFoldedClosed(fold);
   switch (body.kind) {
     // The top of the side column.
     case "figures":
@@ -561,7 +568,18 @@ export function PageSection<E extends GenericDetailEntity>(
     case "facts":
     case "details":
       return (
-        <Frame {...props}>
+        <Frame
+          {...props}
+          summary={
+            foldedClosed ? (
+              <FoldedFactsSummary
+                entity={entity}
+                record={record}
+                fields={body.fields}
+              />
+            ) : null
+          }
+        >
           <FactsDensityProvider density="compact">
             <EntityRecordFields
               entity={entity}
@@ -577,19 +595,17 @@ export function PageSection<E extends GenericDetailEntity>(
       return (
         <Frame
           {...props}
+          summary={foldedClosed ? <FoldedReportSummary slot={slot} /> : null}
           actions={
-            <>
-              {foldedClosed ? <FoldedReportSummary slot={slot} /> : null}
-              {body.explains ? (
-                <WhyValue
-                  entity={entity}
-                  id={id}
-                  field={body.explains}
-                  resolution={fieldEnvelopeFor(record, body.explains)}
-                  label={section.title}
-                />
-              ) : null}
-            </>
+            body.explains ? (
+              <WhyValue
+                entity={entity}
+                id={id}
+                field={body.explains}
+                resolution={fieldEnvelopeFor(record, body.explains)}
+                label={section.title}
+              />
+            ) : null
           }
         >
           <EntityReportSlot
@@ -627,7 +643,7 @@ export function PageSection<E extends GenericDetailEntity>(
       return (
         <Frame
           {...props}
-          actions={
+          summary={
             foldedClosed ? (
               <FoldedTimelineSummary
                 entity={entity}

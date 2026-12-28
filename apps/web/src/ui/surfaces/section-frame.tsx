@@ -20,6 +20,8 @@ export interface SectionFrameProps {
   place?: "main" | "side";
   /** Beside the title: how many rows it holds. */
   count?: ReactNode;
+  /** One line that stands for the body while the section is folded shut. */
+  summary?: ReactNode;
   /** Quiet commands at the heading's end: Add, View all, Why. */
   actions?: ReactNode;
   /** The body has nothing to show yet, so a loading line holds its place. */
@@ -54,6 +56,7 @@ export function SectionFrame({
   title,
   place = "main",
   count,
+  summary,
   actions,
   loading = false,
   failure,
@@ -65,6 +68,7 @@ export function SectionFrame({
   const titleId = useId();
   const Heading = place === "main" ? "h2" : "h3";
   const open = fold === undefined || fold.pinned === true || fold.open;
+  const shut = !open && summary != null;
   const heading = (
     <div
       data-slot="section-frame-heading"
@@ -87,6 +91,19 @@ export function SectionFrame({
         <span className="-ms-1 font-mono text-xs/5 text-muted-foreground tabular-nums">
           {count}
         </span>
+      ) : null}
+      {/* Beside the title where there is room, else its own line under the title's text. */}
+      {shut ? (
+        <div
+          data-slot="section-frame-summary"
+          className={cn(
+            "order-last min-w-0 basis-full truncate ps-4.5 text-xs text-muted-foreground tabular-nums empty:hidden",
+            place === "main" &&
+              "md:order-none md:flex-1 md:basis-0 md:ps-0 md:text-end",
+          )}
+        >
+          {summary}
+        </div>
       ) : null}
       {actions != null ? (
         <div

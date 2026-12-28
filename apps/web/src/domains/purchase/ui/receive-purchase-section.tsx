@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FC } from "react";
 
@@ -53,6 +54,7 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
         : {
             state: receivable?.length ? "ready" : "empty",
             count: receivable?.length ?? 0,
+            summary: `${countLabel(receivable?.length ?? 0, "line")} with a product`,
           },
   );
   if (lines.isPending) return <LoadingLine label="Loading lines…" />;
