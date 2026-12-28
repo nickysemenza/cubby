@@ -16,7 +16,8 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-toast";
-import { Spinner } from "~/ui/primitives/spinner";
+import { InlineLoadFailure } from "~/ui/primitives/inline-load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -86,10 +87,15 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
         </Row>
 
         {expensesQuery.isPending ? (
-          <Row align="center" gap="xs">
-            <Spinner />
-            <Description size="xs">Loading linked expenses…</Description>
-          </Row>
+          <LoadingLine label="Loading linked expenses…" />
+        ) : expensesQuery.isError ? (
+          <InlineLoadFailure
+            what="linked expenses"
+            error={expensesQuery.error}
+            onRetry={() => {
+              void expensesQuery.refetch();
+            }}
+          />
         ) : !expenseData || expenseData.expenses.length === 0 ? (
           <EmptyState size="inline">
             No spend-ledger expenses linked to this outing yet.
