@@ -651,6 +651,8 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
   await captureShot("02-catalog-home-phone");
   homeRender.unmount();
 
+  await page.viewport(1440, 900);
+
   // 2) Category page (/product-categories/<code>):
   //    a) Leaf category shows its tables with chips (>=8 rows, 2..12 values), hides Size when Pipe size repeats it,
   //       marks group members + end boundary, and skips catalogHome completely when subtree count matches direct count.
