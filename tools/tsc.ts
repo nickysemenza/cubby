@@ -16,36 +16,75 @@ const compiler = join(
   "bin/tsrs",
 );
 
-function parseJsonc(source: string): unknown {
-  const stripped = source
-    .replaceAll(/\/\*[\s\S]*?\*\//gu, "")
-    .replaceAll(/(^|[^:\\])\/\/.*$/gmu, "$1")
-    .replaceAll(/,(\s*[}\]])/gu, "$1");
-  return JSON.parse(stripped);
+function stripJsonc(source: string): string {
+  const text = source.startsWith("\uFEFF") ? source.slice(1) : source;
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
+        i++;
+      }
+      i++;
+    } else {
+      out += ch;
+    }
+  }
+  return out.replaceAll(/,(\s*[}\]])/gu, "$1");
 }
 
-/** Reject `-p <solution>` runs that would silently check zero files. */
+/** Reject `-p <solution>` (or implicit cwd solution) runs that would check zero files. */
 function assertNotSolutionConfig(args: readonly string[]): void {
-  if (args.includes("-b") || args.includes("--build")) return;
+  if (
+    args.some((arg) => {
+      const lower = arg.toLowerCase();
+      return lower === "-b" || lower === "--build";
+    })
+  ) {
+    return;
+  }
   let projectArg: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "-p" || arg === "--project") {
+    const lower = arg.toLowerCase();
+    if (lower === "-p" || lower === "--project") {
       projectArg = args[i + 1];
       break;
     }
-    if (arg.startsWith("--project=")) {
+    if (lower.startsWith("--project=")) {
       projectArg = arg.slice("--project=".length);
       break;
     }
   }
-  if (!projectArg) return;
-  const configPath = projectArg.endsWith(".json")
-    ? resolve(projectArg)
-    : resolve(projectArg, "tsconfig.json");
+  const target = projectArg ?? ".";
+  const configPath = target.toLowerCase().endsWith(".json")
+    ? resolve(target)
+    : resolve(target, "tsconfig.json");
   let parsed: unknown;
   try {
-    parsed = parseJsonc(readFileSync(configPath, "utf8"));
+    parsed = JSON.parse(stripJsonc(readFileSync(configPath, "utf8")));
   } catch {
     return;
   }
@@ -55,10 +94,13 @@ function assertNotSolutionConfig(args: readonly string[]): void {
     include?: unknown;
     references?: Array<{ path?: unknown }>;
   };
+  const hasNoInclude =
+    config.include === undefined ||
+    (Array.isArray(config.include) && config.include.length === 0);
   if (
     !Array.isArray(config.files) ||
     config.files.length !== 0 ||
-    config.include !== undefined ||
+    !hasNoInclude ||
     !Array.isArray(config.references) ||
     config.references.length === 0
   ) {
@@ -69,7 +111,7 @@ function assertNotSolutionConfig(args: readonly string[]): void {
     .filter(Boolean)
     .join(", ");
   console.error(
-    `[tsc] ${projectArg} is a solution tsconfig (files: [], references: ${refs}); running -p without -b checks zero files. Pass one of the referenced configs with -p or run the package's typecheck script.`,
+    `[tsc] ${projectArg ?? "tsconfig.json"} is a solution tsconfig (files: [], references: ${refs}); running -p without -b checks zero files. Pass one of the referenced configs with -p or run the package's typecheck script.`,
   );
   process.exit(1);
 }
