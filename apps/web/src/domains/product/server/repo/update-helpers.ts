@@ -429,21 +429,6 @@ export async function syncProductExternalIds(
 }
 
 /**
- * Add newly-uploaded images, remove requested ones, and apply an explicit
- * display order (first = cover) for a product. Order is applied before the
- * append so new images always land after the reordered existing set.
- *
- * `removeImageIds`/`imageOrder` are public `IMG-` shortcodes — what the web
- * `ProductOut.images[].id` hands back — resolved to uuids here, right before
- * `applyImageOrder`/`detachImagesFromEntity`, which both still take uuids. A
- * code that doesn't resolve is dropped rather than thrown on, matching
- * today's silent no-op for a uuid naming no live row.
- *
- * Returns the R2 keys of images the removal reaped (see
- * {@link detachImagesFromEntity}). They have no rollback, so the caller drops
- * the objects only after its transaction commits.
- */
-/**
  * Applies explicit image purpose assignments to live Product attachments.
  * Every requested shortcode must resolve to a live image currently attached to
  * `productId`; missing or unattached shortcodes reject the enclosing write.
@@ -489,6 +474,21 @@ export async function applyProductImagePurposes(
   }
 }
 
+/**
+ * Add newly-uploaded images, remove requested ones, and apply an explicit
+ * display order (first = cover) for a product. Order is applied before the
+ * append so new images always land after the reordered existing set.
+ *
+ * `removeImageIds`/`imageOrder` are public `IMG-` shortcodes — what the web
+ * `ProductOut.images[].id` hands back — resolved to uuids here, right before
+ * `applyImageOrder`/`detachImagesFromEntity`, which both still take uuids. A
+ * code that doesn't resolve is dropped rather than thrown on, matching
+ * today's silent no-op for a uuid naming no live row.
+ *
+ * Returns the R2 keys of images the removal reaped (see
+ * {@link detachImagesFromEntity}). They have no rollback, so the caller drops
+ * the objects only after its transaction commits.
+ */
 export async function syncProductImages(
   tx: DrizzleTransaction,
   productId: ProductId,
