@@ -87,6 +87,10 @@ function ChildRuns({
     columns,
     tableStateOptions,
     hiddenFilterColumns: ["parentRunId"],
+    // Room for the name beside its kind tag. On a phone the shared table
+    // caps its pinned name column below this.
+    nameClassName: "min-w-72",
+    initialColumnVisibility: { dataQuality: false },
     preview: { responsiveInspector: true, mobileBehavior: "sheet" },
   });
   const { table, error, isLoading, infiniteScroll, refreshControls } =
