@@ -4301,6 +4301,15 @@ test("a challenge probe and the full read agree on visible gates", async ({
     expect(bundle.challengeReason ?? null).toBe(reason);
   };
   await check("<title>Verify you are human</title>", "captcha");
+  await check(
+    "<p>Checking your browser before you go on. Your IP: 192.0.2.10</p>",
+    "captcha",
+  );
+  await check(
+    "<h1>Receipt</h1><p>Total $12</p><p>We are checking your browser for updates.</p>",
+    null,
+  );
+  await check("<p>Verify your browser to download the invoice</p>", null);
   await check('<div hidden><input type="password"></div>', null);
   await check('<input type="password">', "login_required");
   await check(
