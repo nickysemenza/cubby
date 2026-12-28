@@ -169,7 +169,8 @@ export const imageProcessingHello = z.object({
 export const imageProcessingSource = z.object({
   url: z.url(),
   sha256,
-  contentType: z.enum(ALLOWED_IMAGE_TYPES),
+  // On-device image processing does not accept GIFs; those settle as skipped.
+  contentType: z.enum(ALLOWED_IMAGE_TYPES).exclude(["image/gif"]),
 });
 
 const commandBase = z.object({

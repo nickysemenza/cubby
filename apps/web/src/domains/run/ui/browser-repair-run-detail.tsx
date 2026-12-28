@@ -922,7 +922,8 @@ const orderCaptureReply = z.union([
   z.object({
     ok: z.literal(true),
     opened: z.never().optional(),
-    stage: browserClipStage,
+    // Non-order clip stages (`created`, `attached`) are invalid for order imports.
+    stage: browserClipStage.exclude(["created", "attached"]),
     runShortcode: runShortcode.optional(),
     reviewReasons: z.array(z.string().trim().min(1)).default([]),
     summary: z.string().trim().optional(),

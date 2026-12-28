@@ -38,7 +38,6 @@ const runDetailStepsOut = z.object({
 });
 export type RunDetailStepsOut = z.infer<typeof runDetailStepsOut>;
 
-/** A Suggestion's stored statuses (`resolved`: answered without applying). */
 export type RunDecisionStatus = z.infer<typeof suggestionStatus>;
 const runDecision = z.object({
   id: z.uuid(),
