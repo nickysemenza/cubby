@@ -28,10 +28,10 @@ import {
 } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-const FUNDER_HIERARCHY_FOOTER =
-  "Hierarchy: explicit funder override → Purchase payment account funding period → pre-household Purchase purchaser (verified uncharged $0-net orders show Not charged)";
-const BENEFICIARY_HIERARCHY_FOOTER =
-  "Hierarchy: explicit beneficiary override → payment account owner → Purchase purchaser → Household";
+const FUNDER_ORDER_FOOTER =
+  "A person set here comes first, then whoever funds the account that paid, then the purchaser for purchases from before the household started.";
+const BENEFICIARY_ORDER_FOOTER =
+  "A person set here comes first, then the owner of the account that paid, then the purchaser, then the household.";
 
 type PartyInfo = {
   shortcode: string;
@@ -186,13 +186,13 @@ function buildFunderRows(input: {
           entity: party ? "ledgerParty" : null,
           id: party?.shortcode ?? null,
           title: row.partyId
-            ? (party?.name ?? "Unresolved party")
+            ? (party?.name ?? "Unknown person")
             : "Unattributed (explicit)",
           trailing: countLabel(row.weight, "share"),
-          badges: [{ label: "Explicit", tone: "positive" as const }],
+          badges: [{ label: "Set by a member", tone: "positive" as const }],
           lines: [
             {
-              text: "Expense is unpriced; dollar allocation waits for a cost.",
+              text: "The amount follows once this expense has a cost.",
               tone: "muted" as const,
             },
           ],
@@ -208,7 +208,7 @@ function buildFunderRows(input: {
         state: { kind: "skipped", label: "Unpriced" },
         lines: [
           {
-            text: "Add a cost to compute effective funding attribution.",
+            text: "Add a cost to see who funded it.",
             tone: "muted",
           },
         ],
@@ -242,7 +242,7 @@ function buildFunderRows(input: {
           state: { kind: "warning", label: "Deleted party" },
           lines: [
             {
-              text: "Explicit funder attribution points to a deleted LedgerParty.",
+              text: "The person set as funder has been deleted.",
               tone: "warning",
             },
           ],
@@ -256,7 +256,7 @@ function buildFunderRows(input: {
           state: { kind: "skipped", label: "Explicit null" },
           lines: [
             {
-              text: "Explicitly left unattributed on this Expense.",
+              text: "A member left this unassigned.",
               tone: "muted",
             },
           ],
@@ -266,12 +266,12 @@ function buildFunderRows(input: {
         out.push({
           entity: party ? "ledgerParty" : null,
           id: party?.shortcode ?? null,
-          title: party?.name ?? "Unresolved party",
+          title: party?.name ?? "Unknown person",
           trailing: amount,
-          badges: [{ label: "Explicit", tone: "positive" }],
+          badges: [{ label: "Set by a member", tone: "positive" }],
           lines: [
             {
-              text: "Manual funder attribution on this Expense.",
+              text: "Set on this expense.",
               tone: "muted",
             },
           ],
@@ -285,7 +285,7 @@ function buildFunderRows(input: {
       const lines: NonNullable<ReportRecordRow["lines"]> = solePaymentAccount
         ? [
             {
-              text: `Derived from payment on ${solePaymentAccount.accountName}`,
+              text: `Paid from ${solePaymentAccount.accountName}`,
               tone: "muted",
               ref: {
                 entity: "financialAccount",
@@ -295,14 +295,14 @@ function buildFunderRows(input: {
           ]
         : [
             {
-              text: "Derived from Purchase payment account funding period.",
+              text: "Funds the account that paid.",
               tone: "muted",
             },
           ];
       out.push({
         entity: party ? "ledgerParty" : null,
         id: party?.shortcode ?? null,
-        title: party?.name ?? "Unresolved party",
+        title: party?.name ?? "Unknown person",
         trailing: amount,
         badges: [{ label: "From payment", tone: "muted" }],
         lines,
@@ -315,7 +315,7 @@ function buildFunderRows(input: {
       const lines: NonNullable<ReportRecordRow["lines"]> = evidence
         ? [
             {
-              text: `Inherited from Purchase ${evidence.purchaseTitle} purchaser before the household started.`,
+              text: `Bought ${evidence.purchaseTitle} before the household started.`,
               tone: "muted",
               ref: {
                 entity: "purchase",
@@ -325,14 +325,14 @@ function buildFunderRows(input: {
           ]
         : [
             {
-              text: "Inherited from Purchase purchaser before the household started.",
+              text: "Bought it before the household started.",
               tone: "muted",
             },
           ];
       out.push({
         entity: party ? "ledgerParty" : null,
         id: party?.shortcode ?? null,
-        title: party?.name ?? "Unresolved party",
+        title: party?.name ?? "Unknown person",
         trailing: amount,
         badges: [{ label: "Pre-household purchaser", tone: "muted" }],
         lines,
@@ -344,7 +344,7 @@ function buildFunderRows(input: {
       const lines: NonNullable<ReportRecordRow["lines"]> = evidence
         ? [
             {
-              text: `Verified uncharged Purchase ${evidence.purchaseTitle} ($0 net) — no payment moved.`,
+              text: `${evidence.purchaseTitle} came to $0, so no payment moved.`,
               tone: "muted",
               ref: {
                 entity: "purchase",
@@ -354,7 +354,7 @@ function buildFunderRows(input: {
           ]
         : [
             {
-              text: "Verified uncharged Purchase ($0 net) — no payment moved.",
+              text: "The purchase came to $0, so no payment moved.",
               tone: "muted",
             },
           ];
@@ -378,7 +378,7 @@ function buildFunderRows(input: {
         state: { kind: "skipped", label: "Planned" },
         lines: [
           {
-            text: "Future expense — funding derives once a bank payment posts.",
+            text: "Known once a bank payment posts.",
             tone: "muted",
           },
         ],
@@ -418,14 +418,14 @@ function buildFunderRows(input: {
     const lines: NonNullable<ReportRecordRow["lines"]> = !hasPurchase
       ? [
           {
-            text: "Not linked to a Purchase — attach a settled Purchase or record an explicit funder.",
+            text: "No purchase to read a payment from. Attach one, or set who funded it.",
             tone: "warning",
           },
         ]
       : evidence && evidence.nonQualifyingCount > 0
         ? [
             {
-              text: `${evidence.purchaseTitle} only has void, non-settlement, or deleted-account bank links.`,
+              text: `None of the bank transactions linked to ${evidence.purchaseTitle} count as a payment.`,
               tone: "warning",
               ref: { entity: "purchase", id: evidence.purchaseShortcode },
             },
@@ -433,14 +433,14 @@ function buildFunderRows(input: {
         : evidence
           ? [
               {
-                text: `${evidence.purchaseTitle} has no linked bank settlement transaction.`,
+                text: `${evidence.purchaseTitle} has no linked bank payment.`,
                 tone: "warning",
                 ref: { entity: "purchase", id: evidence.purchaseShortcode },
               },
             ]
           : [
               {
-                text: "No linked bank settlement transaction found for this Expense.",
+                text: "No linked bank payment found for this expense.",
                 tone: "warning",
               },
             ];
@@ -483,10 +483,10 @@ function buildBeneficiaryRows(input: {
           entity: party ? "ledgerParty" : null,
           id: party?.shortcode ?? null,
           title: row.partyId
-            ? (party?.name ?? "Unresolved party")
+            ? (party?.name ?? "Unknown person")
             : "Unattributed (explicit)",
           trailing: countLabel(row.weight, "share"),
-          badges: [{ label: "Explicit", tone: "positive" as const }],
+          badges: [{ label: "Set by a member", tone: "positive" as const }],
         };
       });
     }
@@ -499,7 +499,7 @@ function buildBeneficiaryRows(input: {
         state: { kind: "skipped", label: "Unpriced" },
         lines: [
           {
-            text: "Add a cost to compute effective beneficiary attribution.",
+            text: "Add a cost to see who it was for.",
             tone: "muted",
           },
         ],
@@ -533,7 +533,7 @@ function buildBeneficiaryRows(input: {
           state: { kind: "warning", label: "Deleted party" },
           lines: [
             {
-              text: "Explicit beneficiary attribution points to a deleted LedgerParty.",
+              text: "The person this was set for has been deleted.",
               tone: "warning",
             },
           ],
@@ -547,7 +547,7 @@ function buildBeneficiaryRows(input: {
           state: { kind: "skipped", label: "Explicit null" },
           lines: [
             {
-              text: "Explicitly left unattributed on this Expense.",
+              text: "A member left this unassigned.",
               tone: "muted",
             },
           ],
@@ -557,12 +557,12 @@ function buildBeneficiaryRows(input: {
         out.push({
           entity: party ? "ledgerParty" : null,
           id: party?.shortcode ?? null,
-          title: party?.name ?? "Unresolved party",
+          title: party?.name ?? "Unknown person",
           trailing: amount,
-          badges: [{ label: "Explicit", tone: "positive" }],
+          badges: [{ label: "Set by a member", tone: "positive" }],
           lines: [
             {
-              text: "Manual beneficiary attribution on this Expense.",
+              text: "Set on this expense.",
               tone: "muted",
             },
           ],
@@ -576,13 +576,13 @@ function buildBeneficiaryRows(input: {
       out.push({
         entity: party ? "ledgerParty" : null,
         id: party?.shortcode ?? null,
-        title: party?.name ?? "Unresolved party",
+        title: party?.name ?? "Unknown person",
         trailing: amount,
         badges: [{ label: "From payment", tone: "muted" }],
         lines: solePaymentAccount
           ? [
               {
-                text: `Derived from owner of ${solePaymentAccount.accountName}`,
+                text: `Owns ${solePaymentAccount.accountName}, which paid.`,
                 tone: "muted",
                 ref: {
                   entity: "financialAccount",
@@ -592,7 +592,7 @@ function buildBeneficiaryRows(input: {
             ]
           : [
               {
-                text: "Derived from payment account owner.",
+                text: "Owns the account that paid.",
                 tone: "muted",
               },
             ],
@@ -604,20 +604,20 @@ function buildBeneficiaryRows(input: {
       out.push({
         entity: party ? "ledgerParty" : null,
         id: party?.shortcode ?? null,
-        title: party?.name ?? "Unresolved party",
+        title: party?.name ?? "Unknown person",
         trailing: amount,
         badges: [{ label: "From purchaser", tone: "muted" }],
         lines: evidence
           ? [
               {
-                text: `Derived from purchaser of ${evidence.purchaseTitle}`,
+                text: `Bought ${evidence.purchaseTitle}.`,
                 tone: "muted",
                 ref: { entity: "purchase", id: evidence.purchaseShortcode },
               },
             ]
           : [
               {
-                text: "Derived from Purchase purchaser.",
+                text: "Bought it.",
                 tone: "muted",
               },
             ],
@@ -634,7 +634,7 @@ function buildBeneficiaryRows(input: {
         badges: [{ label: "Default", tone: "muted" }],
         lines: [
           {
-            text: "Assumed household default (no explicit beneficiary, payment owner, or purchaser).",
+            text: "Nobody is set, and no payment or purchaser says who.",
             tone: "muted",
           },
         ],
@@ -650,7 +650,7 @@ function buildBeneficiaryRows(input: {
       state: { kind: "warning", label: "Missing" },
       lines: [
         {
-          text: "No beneficiary could be derived for this Expense.",
+          text: "Nothing says who this was for.",
           tone: "warning",
         },
       ],
@@ -761,7 +761,7 @@ export async function expenseAttributionSummary(
         explicitParties: partiesByCode,
       }),
       empty: "No original funder recorded.",
-      footer: FUNDER_HIERARCHY_FOOTER,
+      footer: FUNDER_ORDER_FOOTER,
     },
     {
       kind: "records",
@@ -776,7 +776,7 @@ export async function expenseAttributionSummary(
         explicitParties: partiesByCode,
       }),
       empty: "No beneficiary recorded.",
-      footer: BENEFICIARY_HIERARCHY_FOOTER,
+      footer: BENEFICIARY_ORDER_FOOTER,
     },
   ];
 

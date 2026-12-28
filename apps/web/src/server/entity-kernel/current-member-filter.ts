@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   CURRENT_MEMBER_FILTER,
   UNRESOLVABLE_ENTITY_FILTER,
@@ -21,7 +22,7 @@ const isPartyFilter = (field: z.ZodType) =>
 
 /** The object schema under optional/nullable/default/catch wrappers, if any. */
 export const filterObjectSchema = (
-  schema: z.ZodType,
+  schema: ParseableSchema,
 ): z.ZodObject | undefined => {
   if (schema instanceof z.ZodObject) return schema;
   const inner: unknown =
@@ -43,7 +44,7 @@ export const filterObjectSchema = (
  */
 export async function resolveCurrentMemberFilters<T>(
   context: Pick<EntityKernelContext, "db" | "actorContext">,
-  schema: z.ZodType,
+  schema: ParseableSchema,
   input: T,
 ): Promise<T> {
   if (!JSON.stringify(input ?? null).includes(`"${CURRENT_MEMBER_FILTER}"`))
@@ -55,7 +56,10 @@ export async function resolveCurrentMemberFilters<T>(
         ?.shortcode ?? UNRESOLVABLE_ENTITY_FILTER;
     return code;
   };
-  const visit = async <V>(fieldSchema: z.ZodType, value: V): Promise<V> => {
+  const visit = async <V>(
+    fieldSchema: ParseableSchema,
+    value: V,
+  ): Promise<V> => {
     const objectSchema = filterObjectSchema(fieldSchema);
     if (
       objectSchema === undefined ||

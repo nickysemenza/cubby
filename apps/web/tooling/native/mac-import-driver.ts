@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -148,7 +149,11 @@ export class MacImportDriver {
     return createHash("sha256").update(readFileSync(this.helper)).digest("hex");
   }
 
-  private invoke<T>(args: string[], schema: z.ZodType<T>, attempt = 0): T {
+  private invoke<T>(
+    args: string[],
+    schema: ParseableSchema<T>,
+    attempt = 0,
+  ): T {
     let output: string;
     let subprocessFailure: unknown;
     try {

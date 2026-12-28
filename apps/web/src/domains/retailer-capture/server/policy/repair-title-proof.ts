@@ -192,6 +192,27 @@ export function amountsDiffer(title: string, said: string[], record: string) {
   });
 }
 
+const VARIANT = "size|colou?r|flavou?r|scent|pack|model|style";
+const LABELLED = new RegExp(`^\\W*(?:${VARIANT})\\b[^:#]{0,10}[:#](.+)`, "iu");
+const LABEL_WORD = new RegExp(`^(?:${VARIANT})$`, "iu");
+const LETTER_SIZE = /^(?:\d?x+[sl]|[sml]|small|medium|large)$/iu;
+
+/** Whether a line below an item states a size, color or model that is not
+ * among what is `known` of it. A price or count bought states none. */
+export function statesMore(line: string, known: string): boolean {
+  const text = line.trim();
+  const said = (
+    LABELLED.exec(text)?.[1] ?? (LETTER_SIZE.test(text) ? text : "")
+  ).replace(/\bpack\s+of\s+1\b|(?:\p{Sc}|\bqty\b|\bquantity\b).*$/giu, "");
+  const words = titleWords(known);
+  const sizes = amounts(known);
+  return (
+    titleWords(said).some(
+      (word) => !words.includes(word) && !LABEL_WORD.test(word),
+    ) || amounts(said).some((it) => !sizes.includes(it))
+  );
+}
+
 /** Whether a title can be of the Product with this name and the same code. It
  * has every number and size of the name, and most of its words. It may lack one
  * only if it has no other word that could stand for it. */

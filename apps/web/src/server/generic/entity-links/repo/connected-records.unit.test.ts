@@ -302,4 +302,19 @@ describe("compiledConnectedRoutes direct-relationship filtering", () => {
     );
     expect(filtered.every((route) => route.hops > 1)).toBe(true);
   });
+
+  it("drops the routes of a curated view another section draws", async () => {
+    const routes = (views?: string[]) =>
+      compiledConnectedRoutes(
+        "vendor",
+        "entity:financialTransaction",
+        [],
+        views,
+      );
+    expect((await routes()).length).toBeGreaterThan(0);
+    expect((await routes(["settlement-transactions"])).length).toBe(
+      (await routes()).length,
+    );
+    expect(await routes([])).toEqual([]);
+  });
 });

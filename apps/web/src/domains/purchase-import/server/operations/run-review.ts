@@ -33,6 +33,7 @@ import {
 } from "~/domains/product/server/repo/public-product-research";
 import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { tellSignIn } from "~/domains/retailer-capture/server/operations/tell-member";
 import { repairLeftWork } from "~/domains/retailer-capture/server/repo/repair-writes";
 import {
   loadRunScope,
@@ -192,6 +193,8 @@ async function reconcileSettledRunOnce(
       ...input.failure,
       dispatchEventId: input.generation,
     });
+    if (failed && scope.public.purpose === "purchase_repair")
+      await tellSignIn(db, scope.public.runId);
     const status = failed
       ? "failed"
       : (await loadRunScope(db, input.runId)).public.status;
@@ -273,6 +276,7 @@ async function reconcileSettledRunOnce(
       return failed ? ("failed" as const) : null;
     });
     if (outcome) {
+      await tellSignIn(db, scope.public.runId);
       return { reconciled: true as const, status: outcome };
     }
   }

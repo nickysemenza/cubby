@@ -3,7 +3,10 @@ import { purchaseFinance } from "~/domains/purchase/server/repo/report-dependenc
 import { purchaseFinancialSettlementReport } from "~/domains/purchase/server/repo/report-purchase-financial-settlement";
 import { purchaseOperatorReport } from "~/domains/purchase/server/repo/report-purchase-operator";
 import { purchaseProjectAllocationReport } from "~/domains/purchase/server/repo/report-purchase-project-allocation";
-import { purchaseReconciliationReport } from "~/domains/purchase/server/repo/report-purchase-reconciliation";
+import {
+  bankAgreesWithPaperwork,
+  purchaseReconciliationReport,
+} from "~/domains/purchase/server/repo/report-purchase-reconciliation";
 import { heldPageNote } from "~/domains/retailer-capture/server/repo/held-page-note";
 import { listRuns } from "~/domains/run/server/repo/run-target";
 import {
@@ -43,7 +46,10 @@ export const reportBindings = {
       await execution.read(purchaseFinance);
     const isPaid = settlement!.financialReconciliation.expectedRemainder === 0;
     const text = await heldPageNote(db, (await viewer())?.id, id, isPaid);
-    const blocks = purchaseReconciliationReport(reconciliation!);
+    const blocks = purchaseReconciliationReport(
+      reconciliation!,
+      settlement!.financialReconciliation.delta,
+    );
     if (text) blocks.unshift({ kind: "note", text });
     return { blocks };
   }),
@@ -53,10 +59,19 @@ export const reportBindings = {
       (await execution.read(purchaseFinance)).allocation!,
     ),
   })),
-  "purchase.financial-settlement": reportDependency(async (execution) => ({
-    blocks: await purchaseFinancialSettlementReport(
-      execution.request.db,
-      (await execution.read(purchaseFinance)).settlement!,
-    ),
-  })),
+  "purchase.financial-settlement": reportDependency(async (execution) => {
+    const { reconciliation, settlement } =
+      await execution.read(purchaseFinance);
+    return {
+      blocks: await purchaseFinancialSettlementReport(
+        execution.request.db,
+        await execution.read(purchaseId),
+        settlement!,
+        bankAgreesWithPaperwork(
+          reconciliation!,
+          settlement!.financialReconciliation.delta,
+        ),
+      ),
+    };
+  }),
 };

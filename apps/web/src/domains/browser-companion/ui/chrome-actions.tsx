@@ -5,7 +5,7 @@ import {
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -22,7 +22,7 @@ import { runHref } from "~/entity/routing/purchase-import-links";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { Button } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import { DialogTrigger } from "~/ui/primitives/dialog";
 import {
   DropdownMenu,
@@ -387,6 +387,23 @@ function ReconciliationDialog({
   );
 }
 
+/** What Cubby has read of this record's mail, on the Sources page. */
+function MailCoverageLink({
+  search,
+}: {
+  search: { vendor: string } | { account: string };
+}) {
+  return (
+    <Link
+      to="/system/sources"
+      search={search}
+      className={buttonVariants({ variant: "ghost", size: "sm" })}
+    >
+      Mail coverage
+    </Link>
+  );
+}
+
 export function VendorHeaderActions({
   record,
 }: {
@@ -396,6 +413,7 @@ export function VendorHeaderActions({
     <Row gap="xs" wrap>
       <ReconcileNow target={{ vendorShortcode: record.id, mode: "repair" }} />
       <VendorMailHistory record={record} />
+      <MailCoverageLink search={{ vendor: record.id }} />
     </Row>
   );
 }
@@ -412,6 +430,7 @@ export function VendorAccountHeaderActions({
         target={{ vendorAccountShortcode: record.id, mode: "repair" }}
       />
       <VendorAccountMailHistory record={record} />
+      <MailCoverageLink search={{ account: record.id }} />
     </Row>
   );
 }

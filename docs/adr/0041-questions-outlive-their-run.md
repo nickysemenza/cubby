@@ -1,6 +1,6 @@
 # ADR 0041: A question outlives the Run that asked it
 
-Status: Accepted, not yet built. Builds on [ADR 0028](0028-cubby-acts-first.md).
+Status: Accepted. Builds on [ADR 0028](0028-cubby-acts-first.md).
 
 Pi had two ways to reach a member. A live wait held its Run open for 30 minutes
 and was limited to sign-ins and bot checks. A stored question lasted, but only

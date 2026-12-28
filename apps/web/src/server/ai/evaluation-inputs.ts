@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { capturedFieldInput } from "@cubby/schemas/ai-evaluation";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
@@ -51,7 +52,7 @@ export async function captureAiInput(
     Partial<Pick<AiFeature, "tier">> & {
       maxTokens?: number;
       effort?: string;
-      schema?: z.ZodType;
+      schema?: ParseableSchema;
     },
   operation: string,
   input: unknown,

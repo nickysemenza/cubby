@@ -118,12 +118,15 @@ describe("Vendor purchased products", () => {
         };
       },
     );
-    const section = entitySummary.vendor.detail.sections.find(
+    const section = entitySummary.vendor.page.sections.find(
       (candidate) => candidate.id === "purchased-products",
     );
-    if (section?.kind !== "relation")
+    if (section?.body.kind !== "relation")
       throw new Error("Missing vendor products section");
-    const plan = planRelationSection(harness.queryClient, "vendor", section);
+    const plan = planRelationSection(harness.queryClient, "vendor", {
+      ...section.body,
+      id: section.id,
+    });
     const relation = (
       <EntityRelationTable
         plan={{ ...plan, pageSize: 51 }}

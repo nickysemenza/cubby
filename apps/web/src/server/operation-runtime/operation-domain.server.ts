@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import {
@@ -21,8 +22,8 @@ type OperationDomainDescriptor = {
   readonly id: OperationId;
   readonly definition: {
     readonly kind: UnaryOperationKind;
-    readonly input: z.ZodType;
-    readonly output: z.ZodType;
+    readonly input: ParseableSchema;
+    readonly output: ParseableSchema;
     readonly readPolicy?: QueryReadPolicy;
     readonly modelBacked?: true;
     readonly openWorld?: true;
@@ -48,10 +49,10 @@ type OperationRun<Descriptor extends OperationDomainDescriptor> = (
 ) => Promise<z.input<Descriptor["definition"]["output"]>>;
 
 type RuntimeInputSchema<Descriptor extends OperationDomainDescriptor> =
-  z.ZodType<DeclaredInput<Descriptor>>;
+  ParseableSchema<DeclaredInput<Descriptor>>;
 
 type RuntimeOutputSchema<Descriptor extends OperationDomainDescriptor> =
-  z.ZodType<DeclaredOutput<Descriptor>>;
+  ParseableSchema<DeclaredOutput<Descriptor>>;
 
 type OutputSchemaResolver<Descriptor extends OperationDomainDescriptor> = (
   input: DeclaredInput<Descriptor>,
@@ -125,7 +126,7 @@ function declaredOutputSchema(descriptor: OperationDomainDescriptor) {
  */
 function resolvingCurrentMember<Descriptor extends OperationDomainDescriptor>(
   kind: Descriptor["definition"]["kind"],
-  inputSchema: z.ZodType,
+  inputSchema: ParseableSchema,
   run: OperationRun<Descriptor>,
 ): OperationRun<Descriptor> {
   if (kind !== "query") return run;

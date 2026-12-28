@@ -1340,7 +1340,7 @@ it("loads what a section only reads", async () => {
   editSection("catalog", (entry) => ({
     ...entry,
     reads: [
-      "report:vendor.email-summary",
+      "report:vendor.mail-search",
       "records:relation:children",
       "chart:relation:products",
     ],
@@ -1349,7 +1349,7 @@ it("loads what a section only reads", async () => {
   await waitFor(() =>
     expect(calls).toContainEqual({
       operation: "entityReport.getMany",
-      input: expect.objectContaining({ slots: ["vendor.email-summary"] }),
+      input: expect.objectContaining({ slots: ["vendor.mail-search"] }),
     }),
   );
   expect(

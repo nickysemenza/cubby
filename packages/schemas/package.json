@@ -102,6 +102,7 @@
     "./compiler/generated/entity-field-envelopes/*": "./src/generated/entity-field-envelopes.*.gen.ts",
     "./entity-section-actions": "./src/entity-section-actions.ts",
     "./entity-preview": "./src/entity-preview.ts",
+    "./summary-fact-groups": "./src/summary-fact-groups.ts",
     "./entity-summary": "./src/generated/entity-summary.gen.ts",
     "./entity-timeline": "./src/entity-timeline.ts",
     "./entity-list-fields": "./src/generated/entity-list-fields.gen.ts",
@@ -339,6 +340,7 @@
     "./entity-definitions/filter-descriptor-spec": "./src/entity-definitions/filter-descriptor-spec.ts",
     "./entity-definitions/problems/problem-actions": "./src/entity-definitions/problems/problem-actions.ts",
     "./statement-decision": "./src/statement-decision.ts",
+    "./parseable-schema": "./src/parseable-schema.ts",
     "./usda-food": "./src/usda-food.ts",
     "./values/*": "./src/values/*.ts",
     "./golden-vectors/*": "./golden-vectors/*"

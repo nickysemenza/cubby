@@ -38,7 +38,7 @@ import {
   liveLinks,
 } from "~/server/generic/entity-links/repo/entity-links";
 
-async function listPurchasePaymentAccounts(
+export async function listPurchasePaymentAccounts(
   db: Database,
   purchaseId: PurchaseId,
 ): Promise<PurchasePaymentAccountOut[]> {

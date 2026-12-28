@@ -1,5 +1,6 @@
 import { aiCallCostFields } from "@cubby/schemas/ai-cost";
 import type { CookbookRunReport } from "@cubby/schemas/cookbook";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 /**
@@ -64,7 +65,10 @@ export type UnresolvedRefRow = z.output<typeof unresolvedRef>;
  * than sinking the panel: a stored report is whatever the crate wrote on the
  * day of the run, and one unreadable entry is no reason to show nothing.
  */
-const rows = <T>(raw: CookbookRunReport["chunks"], schema: z.ZodType<T>): T[] =>
+const rows = <T>(
+  raw: CookbookRunReport["chunks"],
+  schema: ParseableSchema<T>,
+): T[] =>
   raw.flatMap((row) => {
     const parsed = schema.safeParse(row);
     return parsed.success ? [parsed.data] : [];

@@ -3,6 +3,7 @@ import {
   attachmentRoleForEntity,
 } from "@cubby/schemas/image";
 import { mcpResultDetail } from "@cubby/schemas/mcp-detail";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
@@ -63,15 +64,15 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
   /** The envelope key holding the items (`items`, or `commands` for `entity`). */
   key: string;
   itemInput: TItemInput;
-  itemOutput: z.ZodType<TItemOutput>;
+  itemOutput: ParseableSchema<TItemOutput>;
   /** A summary receipt validates its reference without hydrating a full item. */
-  summaryOutput?: z.ZodType<{ reference: string }>;
+  summaryOutput?: ParseableSchema<{ reference: string }>;
   /** Complete a persisted summary receipt for a later full replay without repeating its mutation. */
   completeOutput?: (
-    produced: z.output<z.ZodType>,
+    produced: z.output<ParseableSchema>,
     item: z.output<TItemInput>,
     principal: Principal,
-  ) => Promise<z.output<z.ZodType>>;
+  ) => Promise<z.output<ParseableSchema>>;
   reference: (item: TItemOutput) => string;
   maxItems?: number;
   resultDetail?: BatchResultDetail;
@@ -106,7 +107,7 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
     principal: Principal,
     resultDetail: BatchResultDetail,
     index: number,
-  ) => Promise<z.output<z.ZodType>>;
+  ) => Promise<z.output<ParseableSchema>>;
 }
 
 export interface BatchManyContext {
@@ -119,7 +120,7 @@ export interface BatchManyContext {
 }
 
 export type BatchManyOutcome =
-  | { ok: true; produced: z.output<z.ZodType> }
+  | { ok: true; produced: z.output<ParseableSchema> }
   | { ok: false; error: unknown };
 
 export function batchOutputSchema<TItemOutput extends z.ZodType>(
@@ -176,7 +177,7 @@ function rejectDuplicateIds(
 
 export function batchInputSchema<TItemInput extends z.ZodType>(
   config: Pick<
-    McpBatchConfig<TItemInput, z.output<z.ZodType>>,
+    McpBatchConfig<TItemInput, z.output<ParseableSchema>>,
     "key" | "itemInput" | "maxItems" | "resultDetail" | "uniqueIds"
   >,
 ) {

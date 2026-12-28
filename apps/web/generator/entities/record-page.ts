@@ -214,6 +214,11 @@ export const resolveRecordPage = (
         fail(`sameOutput lists ${output} in two groups. Merge them.`);
       canonical.set(output, group[0]!);
     }
+  /** A figure over many records states how many; the records need a list elsewhere. */
+  const isRecordCount = (output: OutputKey) =>
+    output.startsWith("records:") ||
+    (output.startsWith("relation:") &&
+      relations.get(output.slice("relation:".length))?.cardinality === "many");
   const canon = (output: OutputKey) => canonical.get(output) ?? output;
   const alias = (output: OutputKey) =>
     canon(output) === output
@@ -241,6 +246,10 @@ export const resolveRecordPage = (
     for (const output of facts.headerDraws) claim(PAGE_HEADER, output, surface);
 
   const draws = new Map<string, Set<OutputKey>>();
+  // Records a figure only counts stay in Connected, their one list.
+  const countedOnly = Object.fromEntries(
+    PAGE_SURFACES.map((surface) => [surface, new Set<OutputKey>()]),
+  ) as Record<PageSurface, Set<OutputKey>>;
   const own = (section: CompiledSection, output: OutputKey) => {
     checkOutput(output, quoted(section.id));
     for (const surface of surfacesOf(section))
@@ -322,7 +331,11 @@ export const resolveRecordPage = (
         if (detail == null) return true;
         return owners[surface].get(canonicalOutput) !== detail.id;
       });
-      for (const surface of owned) claim(section.id, figure.show, surface);
+      for (const surface of owned) {
+        claim(section.id, figure.show, surface);
+        if (isRecordCount(figure.show))
+          countedOnly[surface].add(canonicalOutput);
+      }
       if (owned.length > 0)
         draws.set(
           section.id,
@@ -364,6 +377,8 @@ export const resolveRecordPage = (
   // --- the remainder (resolved per surface including fallback owners) ---------
   const isOwned = (output: OutputKey, surface: PageSurface) =>
     owners[surface].has(canon(output));
+  const isListed = (output: OutputKey, surface: PageSurface) =>
+    isOwned(output, surface) && !countedOnly[surface].has(canon(output));
   /** A drawn reference field already links to its one record. */
   const linkedByField = (output: OutputKey, surface: PageSurface) => {
     const field = output.startsWith("relation:")
@@ -383,14 +398,14 @@ export const resolveRecordPage = (
     for (const relation of facts.relations) {
       if (!relation.connectable) continue;
       const output = `relation:${relation.key}` as const;
-      if (isOwned(output, surface) || linkedByField(output, surface)) continue;
+      if (isListed(output, surface) || linkedByField(output, surface)) continue;
       owners[surface].set(canon(output), "connected");
       relations.push(relation.key);
     }
     const indirect: OutputKey[] = [];
     for (const view of facts.indirectViews ?? []) {
       const output = `records:${view}` as const;
-      if (isOwned(output, surface)) continue;
+      if (isListed(output, surface)) continue;
       owners[surface].set(canon(output), "connected");
       indirect.push(output);
     }

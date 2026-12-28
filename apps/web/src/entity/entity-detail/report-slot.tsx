@@ -31,6 +31,7 @@ import {
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordDetail } from "~/ui/domain/record-list";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -48,6 +49,7 @@ import {
   usePageReport,
   usePageSectionReporter,
 } from "./page/page-loads-context";
+import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
 import { ReportVerb, ReportRefLink } from "./records-ledger";
 import { reportIsEmpty } from "./report-empty";
@@ -314,8 +316,11 @@ export function ReportBlocks({
   entity,
   recordsList,
   scope,
+  raiseWarnings = false,
 }: {
   scope?: string;
+  /** Show a strong warning note with the page's notices instead of inside the section. */
+  raiseWarnings?: boolean;
   slot?: EntityReportInput["slot"];
   blocks: readonly ReportBlock[];
   record?: object;
@@ -392,7 +397,17 @@ export function ReportBlocks({
               <div key={key}>{tableSection}</div>
             );
           }
-          case "note":
+          case "note": {
+            if (raiseWarnings && block.strong && block.tone === "warning")
+              return (
+                <PageNotice key={key}>
+                  <Alert variant="warning">
+                    <AlertDescription>
+                      <ShortcodeProse>{block.text}</ShortcodeProse>
+                    </AlertDescription>
+                  </Alert>
+                </PageNotice>
+              );
             return (
               <Description
                 key={key}
@@ -405,6 +420,7 @@ export function ReportBlocks({
                 <ShortcodeProse>{block.text}</ShortcodeProse>
               </Description>
             );
+          }
           case "records":
             return (
               <RecordsBlockView
@@ -646,8 +662,11 @@ export function EntityReportSlot({
   recordsList,
   status,
   nested = false,
+  raiseWarnings,
   ...input
 }: RecordReportInput & {
+  /** Show a strong warning note with the page's notices instead of inside the section. */
+  raiseWarnings?: boolean;
   record?: object;
   entity?: string;
   recordsList?: (block: Extract<ReportBlock, { kind: "records" }>) => ReactNode;
@@ -692,6 +711,7 @@ export function EntityReportSlot({
               record={record}
               entity={entity}
               recordsList={recordsList}
+              raiseWarnings={raiseWarnings}
             />
           ) : null}
           {query.more ? (

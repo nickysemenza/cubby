@@ -54,6 +54,7 @@ import {
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
+import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
@@ -1081,6 +1082,18 @@ describe("inventory ownership mutations", () => {
     expect(filteredByPurchase.items.map((row) => row.id)).toEqual([
       itemizedCode,
     ]);
+    // A page counts its section by the relation and lists it by the filter, so both read the
+    // same effective acquisition.
+    const acquiredCount = async (purchaseId: string) =>
+      (
+        await getEntityGraph(ctx.db, {
+          roots: [{ entityKind: "purchase", entityId: purchaseId }],
+          relationshipKeys: ["inventory"],
+          limit: 0,
+        })
+      ).branches[0]?.totalCount;
+    expect(await acquiredCount(itemizedPurchaseCode)).toBe(1);
+    expect(await acquiredCount(multiPurchaseACode)).toBe(0);
     const filteredHas = await executeEntity(context(), {
       action: "list",
       entity: "inventory",
@@ -1154,6 +1167,31 @@ describe("inventory ownership mutations", () => {
       pagination: { pageIndex: 0, pageSize: 10 },
     });
     expect(filteredLinked.items.map((row) => row.id)).toEqual([multiCode]);
+    expect(await acquiredCount(multiPurchaseACode)).toBe(1);
+
+    // An explicit link and an inferred one on the same purchase count together.
+    await executeEntity(context(), {
+      action: "update",
+      entity: "inventory",
+      id: multiCode,
+      data: { sourcePurchaseId: itemizedPurchaseCode },
+    });
+    const both = await executeEntity(context(), {
+      action: "list",
+      entity: "inventory",
+      filters: { sourcePurchaseId: [itemizedPurchaseCode] },
+      pagination: { pageIndex: 0, pageSize: 10 },
+    });
+    expect(both.items.map((row) => row.id).sort()).toEqual(
+      [itemizedCode, multiCode].sort(),
+    );
+    expect(await acquiredCount(itemizedPurchaseCode)).toBe(both.items.length);
+    await executeEntity(context(), {
+      action: "update",
+      entity: "inventory",
+      id: multiCode,
+      data: { sourcePurchaseId: multiPurchaseACode },
+    });
 
     const linkedExplanation = await explainField(context(), {
       entityKind: "inventory",

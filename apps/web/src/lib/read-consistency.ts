@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import { HYPERDRIVE_CACHE_POLICY } from "./hyperdrive-cache-policy";
@@ -264,7 +265,7 @@ const storedShellBadgeEnvelopeSchema = z.object({
 
 export function readShellBadgeSnapshot<T>(
   key: string,
-  schema: z.ZodType<T>,
+  schema: ParseableSchema<T>,
   maxAgeMs?: number | ((data: T) => number),
 ): { data: T; updatedAt: number } | undefined {
   if (typeof window === "undefined" || currentActorScope === null)

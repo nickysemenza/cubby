@@ -3,6 +3,7 @@ import {
   chatGptModel,
   chatGptStatus,
 } from "@cubby/schemas/chatgpt";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
@@ -28,7 +29,7 @@ const modelList = z.array(chatGptModel);
 const responseError = z.object({ error: z.string() });
 
 async function request<T>(
-  schema: z.ZodType<T>,
+  schema: ParseableSchema<T>,
   path = "",
   method = "GET",
 ): Promise<T> {

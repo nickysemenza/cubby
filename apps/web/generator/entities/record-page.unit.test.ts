@@ -24,7 +24,7 @@ const mail = (over = {}) => ({
   kind: "report" as const,
   id: "mail",
   title: "Mail",
-  report: "vendor.email-summary" as const,
+  report: "vendor.mail-search" as const,
   ...over,
 });
 const closed = (over: object) => ({
@@ -86,8 +86,8 @@ describe("resolveRecordPage refuses", () => {
     ],
     [
       "a report nobody draws",
-      () => syntheticPage([], { reports: ["vendor.email-summary"] }),
-      /no section draws report:vendor\.email-summary/u,
+      () => syntheticPage([], { reports: ["vendor.mail-search"] }),
+      /no section draws report:vendor\.mail-search/u,
     ],
     [
       "a quality rule pointing at a missing section",
@@ -312,9 +312,9 @@ describe("resolveRecordPage refuses", () => {
       "a report drawn on only some surfaces",
       () =>
         syntheticPage([mail({ surfaces: ["page"] })], {
-          reports: ["vendor.email-summary"],
+          reports: ["vendor.mail-search"],
         }),
-      /no section draws report:vendor\.email-summary on the inspector or native page.*leftOut/u,
+      /no section draws report:vendor\.mail-search on the inspector or native page.*leftOut/u,
     ],
     [
       "a relation Connected cannot list and nobody draws",
@@ -338,16 +338,16 @@ describe("resolveRecordPage refuses", () => {
       "an exclusion for an output the surface still draws",
       () =>
         syntheticPage([mail()], {
-          reports: ["vendor.email-summary"],
+          reports: ["vendor.mail-search"],
           leftOut: [
             {
-              output: "report:vendor.email-summary",
+              output: "report:vendor.mail-search",
               surfaces: ["native"],
               reason: "Synthetic",
             },
           ],
         }),
-      /leftOut names report:vendor\.email-summary on the native page, but section "mail" draws it/u,
+      /leftOut names report:vendor\.mail-search on the native page, but section "mail" draws it/u,
     ],
     [
       "an exclusion for an output the record does not have",
@@ -355,13 +355,13 @@ describe("resolveRecordPage refuses", () => {
         syntheticPage([], {
           leftOut: [
             {
-              output: "report:vendor.email-summary",
+              output: "report:vendor.mail-search",
               surfaces: ["native"],
               reason: "Synthetic",
             },
           ],
         }),
-      /leftOut names report:vendor\.email-summary, which the record page never has to draw/u,
+      /leftOut names report:vendor\.mail-search, which the record page never has to draw/u,
     ],
     [
       "a figure counting a relation nobody can count",
@@ -441,10 +441,10 @@ describe("resolveRecordPage refuses", () => {
 describe("resolveRecordPage", () => {
   it("accepts a surface left out on purpose, with its reason", () => {
     const page = syntheticPage([mail({ surfaces: ["page", "inspector"] })], {
-      reports: ["vendor.email-summary"],
+      reports: ["vendor.mail-search"],
       leftOut: [
         {
-          output: "report:vendor.email-summary",
+          output: "report:vendor.mail-search",
           surfaces: ["native"],
           reason: "The phone links to the mailbox instead.",
         },
@@ -536,6 +536,25 @@ describe("resolveRecordPage", () => {
     expect(connected?.draws).toEqual(["records:vendors"]);
     if (!connected) throw new Error("Connected is missing");
     expect(sectionShows(kept, connected, "page")).toEqual(["records:vendors"]);
+  });
+
+  it("keeps in Connected the records a figure only counts", () => {
+    const page = syntheticPage(
+      [
+        {
+          kind: "figures",
+          id: "counts",
+          title: "Counts",
+          figures: [
+            { title: "Vendors", show: "records:vendors" },
+            { title: "Products", show: "relation:products" },
+          ],
+        },
+      ],
+      { indirectViews: ["vendors"] },
+    );
+    expect(page.remainder.page.indirect).toEqual(["records:vendors"]);
+    expect(page.remainder.page.relations).toContain("products");
   });
 
   it("keeps an indirect view in Connected on surfaces without a dedicated owner", () => {
@@ -641,28 +660,21 @@ describe("resolveRecordPage", () => {
 /** One real declaration, rewritten, through the whole compiler. */
 describe("a migrated declaration", () => {
   const migrated = async (sections: readonly object[]) => {
-    const {
-      sections: _sections,
-      summary: _summary,
-      ...detail
-    } = vendorAccount.presentation.detail;
     const { declarations } = await loadEntityDeclarationBundle();
     return compileEntityDeclarations(
       declarations.map((declaration) =>
         declaration.key === "vendorAccount"
           ? {
               ...vendorAccount,
-              presentation: { ...vendorAccount.presentation, detail, sections },
+              presentation: {
+                ...vendorAccount.presentation,
+                sections,
+                sameOutput: [],
+              },
             }
           : declaration,
       ),
     ).find(({ key }) => key === "vendorAccount")?.inspector;
-  };
-  const mail = {
-    kind: "report",
-    id: "mail",
-    title: "Mail",
-    report: "vendorAccount.email-summary",
   };
   const about = {
     kind: "facts",
@@ -672,7 +684,7 @@ describe("a migrated declaration", () => {
   };
 
   it("compiles without the shim and keeps its derived tables", async () => {
-    const inspector = await migrated([mail, about]);
+    const inspector = await migrated([about]);
     expect(inspector?.detail.sections).toEqual([]);
     expect(
       inspector?.page?.sections.flatMap(({ body }) =>
@@ -681,18 +693,14 @@ describe("a migrated declaration", () => {
     ).toEqual(["purchases", "emails", "runs"]);
   });
 
-  it("names the entity when two sections own a field or a report has none", async () => {
+  it("names the entity when two sections own a field", async () => {
     await expect(
       migrated([
-        mail,
         { ...about, fields: ["lastRunAt"] },
         { ...about, id: "names", fields: ["lastRunAt"] },
       ]),
     ).rejects.toThrow(
       /vendorAccount\.presentation\.sections: section "about" and section "names" both draw field:lastRunAt/u,
-    );
-    await expect(migrated([about])).rejects.toThrow(
-      /vendorAccount\.presentation\.sections: no section draws report:vendorAccount\.email-summary/u,
     );
   });
 });

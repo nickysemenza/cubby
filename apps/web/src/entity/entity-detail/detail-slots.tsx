@@ -20,6 +20,8 @@ export interface SectionLoadReport {
   error?: unknown;
   /** Retries the section's failed read. */
   retry?: () => void;
+  /** One line that stands for the section while it is folded. */
+  summary?: string;
 }
 
 /** Where a record page draws a custom section, and how much of it. */
@@ -52,6 +54,7 @@ export function useReportSectionLoad(
   const count = load?.count;
   const hasMore = load?.hasMore;
   const error = load?.error;
+  const summary = load?.summary;
   const hasRetry = load?.retry !== undefined;
   useEffect(() => {
     if (!report || state === undefined) return;
@@ -60,9 +63,10 @@ export function useReportSectionLoad(
       count,
       hasMore,
       error,
+      summary,
       retry: hasRetry ? () => retryRef.current?.() : undefined,
     });
-  }, [report, state, count, hasMore, error, hasRetry]);
+  }, [report, state, count, hasMore, error, summary, hasRetry]);
 }
 
 /**
@@ -94,6 +98,11 @@ export interface DetailSlot<E extends GenericDetailEntity> {
   ): boolean;
   /** The body draws headed parts of its own, so the page only names the region. */
   untitled?: boolean;
+  /**
+   * Checks this section already reports in its own words. A failing one keeps
+   * its explanation in the heading instead of repeating the verdict in a row.
+   */
+  statedChecks?: readonly string[];
   /** Quiet commands in the section's heading, such as Change…. Never Add: see `create`. */
   headerAction?: LazyExoticComponent<DetailSlotComponent<E>>;
   /**

@@ -25,9 +25,7 @@ const spcCycleBId = testShortcode("spendingCategory", "SPC-5ABC");
 
 const spendingEmoji = (value: string | null) =>
   fieldValueFixture(
-    entityFieldEnvelopeSchemas.spendingCategory.list.shape.fields.shape[
-      "emoji"
-    ],
+    entityFieldEnvelopeSchemas.spendingCategory.list.shape.fields.shape.emoji,
     value,
   );
 
@@ -35,9 +33,7 @@ const categories: ProductCategoryRow[] = [
   {
     fields: {
       path: fieldValueFixture(
-        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape[
-          "path"
-        ],
+        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape.path,
         [{ id: rootId, name: "Apparel" }],
       ),
     },
@@ -51,9 +47,7 @@ const categories: ProductCategoryRow[] = [
   {
     fields: {
       path: fieldValueFixture(
-        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape[
-          "path"
-        ],
+        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape.path,
         [
           { id: rootId, name: "Apparel" },
           { id: groupId, name: "Outerwear" },
@@ -70,9 +64,7 @@ const categories: ProductCategoryRow[] = [
   {
     fields: {
       path: fieldValueFixture(
-        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape[
-          "path"
-        ],
+        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape.path,
         [
           { id: rootId, name: "Apparel" },
           { id: groupId, name: "Outerwear" },
@@ -90,9 +82,7 @@ const categories: ProductCategoryRow[] = [
   {
     fields: {
       path: fieldValueFixture(
-        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape[
-          "path"
-        ],
+        entityFieldEnvelopeSchemas.productCategory.list.shape.fields.shape.path,
         [{ id: toolsId, name: "Tools" }],
       ),
     },

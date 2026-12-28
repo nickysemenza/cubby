@@ -10,6 +10,7 @@ import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields"
 import type { EntityPreviewRendererProps } from "~/entity/hooks/use-entity-preview";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
@@ -46,7 +47,7 @@ function SpendingCategoryInspector({
           headingAs="h3"
           caption="Defaults configured for this category itself. Explicit Expense choices and merchant context can send money elsewhere."
         >
-          {record.isPending && <Description>Loading category…</Description>}
+          {record.isPending && <LoadingLine label="Loading category…" />}
           {record.error && <QueryError query={record} />}
           {record.data &&
             (mappings.length ? (

@@ -65,13 +65,31 @@ const nodeExpression = async (
     ${via ? sql`, 'via', ${JSON.stringify(via)}::jsonb` : sql``}
   )`;
 
+/** Routes of the curated indirect views outside `allowed` that no kept view shares. */
+function curatedRoutesOutside(
+  source: Entity,
+  allowed: readonly string[] | undefined,
+): ReadonlySet<string> {
+  if (allowed === undefined) return new Set();
+  const kept = new Set<string>();
+  const dropped = new Set<string>();
+  for (const view of connectionCatalog.views(source, "context")) {
+    const indirect = view.routes.every((route) => route.length > 1);
+    const into = indirect && !allowed.includes(view.key) ? dropped : kept;
+    for (const route of view.routes) into.add(route.join(">"));
+  }
+  return new Set([...dropped].filter((route) => !kept.has(route)));
+}
+
 export async function compiledConnectedRoutes(
   source: Entity,
   viewKey: string,
   allowedDirectRelations?: readonly string[],
+  allowedIndirectViews?: readonly string[],
 ) {
   const view = resolveConnectedView(source, viewKey);
   if (view.kind === "derived") return [];
+  const drawnElsewhere = curatedRoutesOutside(source, allowedIndirectViews);
   const allowed =
     allowedDirectRelations === undefined
       ? null
@@ -84,9 +102,9 @@ export async function compiledConnectedRoutes(
             route.length > 1 ||
             (route[0] !== undefined && allowed.has(route[0])),
         );
-  const variants = selectedRoutes.flatMap((route) =>
-    connectedPathVariants(source, route),
-  );
+  const variants = selectedRoutes
+    .filter((route) => !drawnElsewhere.has(route.join(">")))
+    .flatMap((route) => connectedPathVariants(source, route));
   const distinct = new Map<string, (typeof variants)[number]>();
   for (const variant of variants) {
     if (variant.target !== view.target) {
@@ -183,6 +201,7 @@ async function prepareConnectedPage(
   input: ConnectedRecordsInput,
   scope: ReturnType<typeof createTraversalScope>,
   allowedDirectRelations?: readonly string[],
+  allowedIndirectViews?: readonly string[],
 ) {
   const { source, viewKey } = input;
   const view = resolveConnectedView(source.entityKind, viewKey);
@@ -194,9 +213,13 @@ async function prepareConnectedPage(
     source.entityKind,
     viewKey,
     allowedDirectRelations,
+    allowedIndirectViews,
   );
   if (routes.length === 0) {
-    if (allowedDirectRelations !== undefined)
+    if (
+      allowedDirectRelations !== undefined ||
+      allowedIndirectViews !== undefined
+    )
       return { target: view.target, query: null };
     throw new Error(`No routes for ${source.entityKind}.${viewKey}`);
   }
@@ -245,9 +268,14 @@ async function prepareConnectedPage(
   }
   const targetTable = entityManifest[view.target].dbTable;
   if (!targetTable) throw new Error(`No local table for ${view.target}`);
+  // A route can lead back to where it started; a record is not connected to itself.
+  const elsewhere =
+    view.target === source.entityKind
+      ? sql`WHERE id NOT IN (SELECT id FROM connected_source)`
+      : sql``;
   const query = sql`
     WITH ${sql.join(witnessedRoutes, sql` `)}
-      target_ids AS MATERIALIZED (SELECT DISTINCT id FROM (${sql.join(targetIds, sql` UNION ALL `)}) reached),
+      target_ids AS MATERIALIZED (SELECT DISTINCT id FROM (${sql.join(targetIds, sql` UNION ALL `)}) reached ${elsewhere}),
       page AS MATERIALIZED (
         SELECT t.id, t.shortcode AS "targetId", ${await labelSql(view.target, "t")} AS "targetLabel"
         FROM target_ids JOIN ${sql.identifier(targetTable)} t USING (id)
@@ -468,6 +496,7 @@ export async function getConnectedRecordsPreview(
         },
         scope,
         input.allowedDirectRelations,
+        input.allowedIndirectViews,
       );
       return sql`SELECT ${index}::int AS "viewIndex", page."totalCount", page."items" FROM (${query ?? emptyPageQuery}) page`;
     }),

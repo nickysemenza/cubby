@@ -22,6 +22,7 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { mock } from "~/lib/test/mock-schema";
@@ -170,11 +171,12 @@ it("keeps every public Ingredient projection on the canonical field contract", (
     ingredientWithFoodMcpEntityOut,
     ingredientListItemMcpEntityOut,
   ]) {
-    expect(schema.shape.product.element.shape).toHaveProperty("fields");
-    expect(schema.shape.product.element.shape).not.toHaveProperty("price");
-    expect(schema.shape.product.element.shape).not.toHaveProperty(
-      "fieldResolutions",
-    );
+    const productElem = schema.shape.product.element;
+    if (!(productElem instanceof z.ZodObject))
+      throw new Error("Expected ingredient.product.element ZodObject");
+    expect(productElem.shape).toHaveProperty("fields");
+    expect(productElem.shape).not.toHaveProperty("price");
+    expect(productElem.shape).not.toHaveProperty("fieldResolutions");
   }
 });
 
@@ -192,16 +194,31 @@ it("keeps public Recipe and section projections on one field contract", () => {
     expect(schema.shape).not.toHaveProperty("fieldResolutions");
   }
   for (const schema of [recipeOut, recipeGraphOut, recipeMcpEntityOut]) {
-    const subrecipe =
-      schema.shape.sections.element.shape.ingredients.element.options[1].shape
-        .recipe;
+    const section = schema.shape.sections.element;
+    if (!(section instanceof z.ZodObject))
+      throw new Error("Expected recipe.sections.element ZodObject");
+    const ingredients = section.shape.ingredients;
+    if (!(ingredients instanceof z.ZodArray))
+      throw new Error("Expected recipe.sections[].ingredients ZodArray");
+    const ingredientUnion = ingredients.element;
+    if (!(ingredientUnion instanceof z.ZodDiscriminatedUnion))
+      throw new Error(
+        "Expected recipe.sections[].ingredients discriminatedUnion",
+      );
+    const recipeOption = ingredientUnion.options[1];
+    if (!(recipeOption instanceof z.ZodObject))
+      throw new Error("Expected recipe line option ZodObject");
+    const subrecipe = recipeOption.shape.recipe;
+    if (!(subrecipe instanceof z.ZodObject))
+      throw new Error("Expected subrecipe ZodObject");
     expect(subrecipe.shape).toHaveProperty("fields");
     expect(subrecipe.shape).not.toHaveProperty("servings");
     expect(subrecipe.shape).not.toHaveProperty("sections");
   }
-  expect(recipeMcpEntityOut.shape.sections.element.shape).not.toHaveProperty(
-    "id",
-  );
+  const mcpSection = recipeMcpEntityOut.shape.sections.element;
+  if (!(mcpSection instanceof z.ZodObject))
+    throw new Error("Expected recipeMcpEntityOut.sections.element ZodObject");
+  expect(mcpSection.shape).not.toHaveProperty("id");
 });
 
 it("keeps MCP recipe usage references compact while preserving line evidence", () => {

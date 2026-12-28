@@ -24,6 +24,7 @@ const relationshipQueryDefinitions = [
     "vendorAccountEmails",
   ),
   definition("memberPurchases", "ledgerParty", "purchase", "memberPurchases"),
+  definition("acquiredInventory", "purchase", "inventory", "acquiredInventory"),
   definition(
     "sourceObservationAccount",
     "sourceTransactionRecord",

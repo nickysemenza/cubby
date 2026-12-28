@@ -114,7 +114,8 @@ function RowEditor<E extends GenericDetailEntity>({
     <span
       ref={host}
       data-row-editor
-      className="group/row-editor flex min-w-0 flex-1 items-start gap-1.5"
+      // Sized by its text, so a quality note beside it wraps below instead of squeezing it.
+      className="group/row-editor flex min-w-0 flex-auto items-start gap-1.5"
     >
       {/* A structured renderer draws nothing for an empty value: the row still
           says so in words beside its editor. */}

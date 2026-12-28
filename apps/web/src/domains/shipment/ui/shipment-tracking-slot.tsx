@@ -11,6 +11,11 @@ import { ReceiveArrival } from "~/domains/home/ui/arriving";
 import { useHouseholdPulse } from "~/domains/home/ui/household-pulse";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import {
+  type CustomSectionPlace,
+  useReportSectionLoad,
+} from "~/entity/entity-detail/detail-slots";
+import { PageNotice } from "~/entity/entity-detail/page/page-notice";
+import {
   RecordsBlockView,
   type RecordsBlock,
 } from "~/entity/entity-detail/records-block";
@@ -29,11 +34,12 @@ import { relativeDay } from "~/lib/date-span";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import type { RecordDotEmphasis } from "~/ui/domain/record-list";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 type DeliveryStatus =
@@ -187,10 +193,14 @@ function ShipmentReceive({ shipment }: { shipment: string }) {
   if (!arrival?.convergence.delivered || arrival.receivable.length === 0)
     return null;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-well bg-positive-surface px-2.5 py-2 text-xs font-medium text-positive">
-      <span>Delivered — put it away</span>
-      <ReceiveArrival receivable={arrival.receivable} />
-    </div>
+    <PageNotice>
+      <Alert variant="success">
+        <AlertTitle>Delivered, not put away yet</AlertTitle>
+        <AlertDescription>
+          <ReceiveArrival receivable={arrival.receivable} />
+        </AlertDescription>
+      </Alert>
+    </PageNotice>
   );
 }
 
@@ -200,18 +210,18 @@ function ConflictStrip({ row }: { row: ReportRecordRow }) {
     (line) => !line.text.startsWith("Last seen "),
   );
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
-      <span className="min-w-0">
-        <span className="font-medium">Conflicting ETA:</span> {row.title}
-      </span>
-      {sourceRef && sourceLine ? (
-        <span className="shrink-0">
-          <ReportRefLink reference={sourceRef} text={sourceLine.text} />
-        </span>
-      ) : sourceLine ? (
-        <span className="shrink-0 text-warning-ink/80">{sourceLine.text}</span>
+    <Alert variant="warning">
+      <AlertTitle>Another estimate says {row.title}</AlertTitle>
+      {sourceLine ? (
+        <AlertDescription>
+          {sourceRef ? (
+            <ReportRefLink reference={sourceRef} text={sourceLine.text} />
+          ) : (
+            sourceLine.text
+          )}
+        </AlertDescription>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 
@@ -310,7 +320,9 @@ function ShipmentStatusHeader({
             <span className="text-xs text-muted-foreground">{distance}</span>
           ) : null}
         </div>
-        {meta ? <Badge variant={meta.variant}>{label}</Badge> : null}
+        {meta && label && !headline.startsWith(label) ? (
+          <Badge variant={meta.variant}>{label}</Badge>
+        ) : null}
       </div>
 
       {status ? <TransitProgressBar status={status} /> : null}
@@ -361,8 +373,10 @@ function mergeShipmentReportPages(
  */
 export function ShipmentTrackingSlot({
   record,
+  place,
 }: {
   record: DetailRecordOf<"shipment">;
+  place?: CustomSectionPlace;
 }) {
   const commands = useReportCommands();
   const query = useInfiniteQuery(
@@ -383,13 +397,15 @@ export function ShipmentTrackingSlot({
   );
   const disclosureBlocks = blocks.filter(
     (block): block is RecordsBlock =>
-      block.kind === "records" && Boolean(block.disclosureLabel),
+      block.kind === "records" &&
+      Boolean(block.disclosureLabel) &&
+      block.rows.length > 0,
   );
   const extraBlocks = blocks.filter(
     (block) =>
       block !== estimatesBlock &&
       block !== timelineBlock &&
-      !disclosureBlocks.includes(block as RecordsBlock),
+      !(block.kind === "records" && block.disclosureLabel),
   );
 
   const deliveryStatus = fieldValueOf(record.fields.deliveryStatus) ?? null;
@@ -406,16 +422,20 @@ export function ShipmentTrackingSlot({
         (block.kind === "records" || block.kind === "table") &&
         block.rows.length === 0,
     );
-  useSectionEmpty(isEmpty);
+  const retry = () => void query.refetch();
+  useReportSectionLoad(
+    place,
+    query.isPending
+      ? { state: "pending" }
+      : query.isError
+        ? { state: "error", error: query.error, retry }
+        : { state: isEmpty ? "empty" : "ready" },
+  );
 
   const status = parseDeliveryStatus(deliveryStatus);
 
   if (query.isPending) {
-    return (
-      <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
-        Loading…
-      </output>
-    );
+    return <LoadingLine label="Loading tracking…" />;
   }
   if (query.isError) {
     return <QueryError query={query} title="tracking evidence" />;

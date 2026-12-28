@@ -1,4 +1,3 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
   FinancialBookingCorrectionInput,
   FinancialBookingCorrectionPreview,
@@ -20,6 +19,8 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { allowsBookingCorrection } from "./booking-review-state";
+
 const CONVERT_TO_TRANSFER_OPTION: PickerOption = {
   value: "convert_to_transfer",
   label: "Convert booked spending to transfer evidence",
@@ -40,10 +41,6 @@ export function FinancialBookingCorrectionReview({
 }: {
   transaction: FinancialTransactionOut;
 }) {
-  const effectiveTransactionCoverage = fieldValueOf(
-    transaction.fields.coverage,
-  );
-
   const [kind, setKind] = useState<
     "attach_reimbursement" | "convert_to_transfer"
   >(transaction.amount < 0 ? "attach_reimbursement" : "convert_to_transfer");
@@ -62,11 +59,7 @@ export function FinancialBookingCorrectionReview({
   const commit = useMutation(
     financialTransaction.commitBookingCorrection.mutationOptions(),
   );
-  if (
-    effectiveTransactionCoverage?.booking !== "recorded" ||
-    transaction.ledgerTransferId
-  )
-    return null;
+  if (!allowsBookingCorrection(transaction)) return null;
   const busy = preview.isPending || commit.isPending;
   return (
     <Stack gap="sm">

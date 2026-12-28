@@ -65,6 +65,21 @@ export const optionColor = (
     ?.display.valueOptions?.find((option) => option.value === value)?.color ??
   null;
 
+/** The words a member reads for an option of an editable enum field. */
+export const controlOptionLabel = (
+  entity: Entity,
+  field: string,
+  value: string,
+): string => {
+  const control = entityFieldModels[entity].fields.find(
+    (candidate) => candidate.key === field,
+  )?.control;
+  return control?.kind === "select"
+    ? (control.options?.find((option) => option.value === value)?.label ??
+        value)
+    : value;
+};
+
 /** The tone of a declared option colour; anything else (slate) reads as muted. */
 const toneOf = (color: string | null): ReportBlockTone => {
   switch (color) {

@@ -434,8 +434,6 @@ export const nativeCoverage = {
       "cookbook.import-progress",
       // One generic report view draws these from the server-composed
       // `entityReport.get` blocks (stats, chart, table, note).
-      "expense.attribution-summary",
-      "vendor.mail-search",
       // The server's recipes (scale, cost) and portions, edited with report commands that carry
       // the exact meal operation: add a recipe, change its scale, remove it (confirmed), set or
       // remove a portion, mark it eaten, record the yield. Non-recipe foods and moving a portion
@@ -446,7 +444,6 @@ export const nativeCoverage = {
       // runner.
       "product.recipe-appearances",
       "shipment.tracking",
-      "purchase.runs",
       "productCategory.catalog",
       "productCategory.spending-classification",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
@@ -491,6 +488,10 @@ export const nativeCoverage = {
     "purchase.reconciliation": handoff(
       { section: "reconciliation", label: "Review reconciliation on web" },
       "Attaching expenses and products to an order, and the totals that change with them, are reviewed on web.",
+    ),
+    "financialTransaction.booking": handoff(
+      { section: "booking", label: "Review booking on web" },
+      "Recording a charge as an Expense, or correcting one, is reviewed on web.",
     ),
     "expense.settlement": handoff(
       { section: "settlement", label: "Review settlement on web" },
@@ -564,28 +565,28 @@ export const nativeCoverage = {
       "Source evidence and reconciliation are reviewed on web.",
     ),
     "financialAccount.cardNumbers": handoff(
-      { section: "overview", label: "Edit card numbers on web" },
+      { section: "cards", label: "Edit card numbers on web" },
       "Card history affects transaction matching and is edited on web.",
     ),
     "financialAccount.authorizedUsers": handoff(
-      { section: "overview", label: "Edit authorized users on web" },
+      { section: "cards", label: "Edit authorized users on web" },
       "Account authorization periods are edited on web.",
     ),
     "financialAccount.fundingPeriods": handoff(
-      { section: "overview", label: "Edit funding periods on web" },
+      { section: "setup", label: "Edit funding periods on web" },
       "Account funding periods are edited on web.",
     ),
     "financialAccount.identity": handoff(
-      { section: "overview", label: "Edit account identity on web" },
+      { section: "account", label: "Edit account identity on web" },
       "Account identity is chosen and reviewed on web.",
     ),
     "financialTransaction.allocations": handoff(
-      { section: "overview", label: "Edit allocations on web" },
+      { section: "settlement", label: "Edit allocations on web" },
       "Transaction allocations are reviewed beside their evidence on web.",
     ),
     "ledgerTransfer.sourceClaims": handoff(
       {
-        section: "transfer-evidence",
+        section: "evidence-transactions",
         label: "Review transfer source claims on web",
       },
       "Transfer source evidence and reconciliation are reviewed on web.",
@@ -1011,12 +1012,12 @@ export const nativeRecordActionPlans = {
     entities: ["location"],
   },
   // Booking a charge into the Expense ledger, and correcting a recorded booking, are web's:
-  // both sit with the allocations in the transaction's overview.
+  // both sit in the transaction's Booking section.
   reviewBooking: {
     label: "Review booking on web",
     icon: "openInBrowser",
     kind: "handoff",
-    web: { section: "overview", label: "Review booking on web" },
+    web: { section: "booking", label: "Review booking on web" },
     entities: ["financialTransaction"],
     when: [
       { path: "status", noneOf: ["void"] },

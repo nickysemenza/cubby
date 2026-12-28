@@ -115,46 +115,73 @@ const { definition, readSchemas } = defineEntityModel({
         "Add an account to retain statement and receipt evidence for settlement.",
       actionLabel: "New Account",
     },
+    sections: [
+      {
+        kind: "report",
+        id: "unresolved-transactions",
+        title: "Transactions needing review",
+        report: "financialAccount.review-summary",
+        weight: "answer",
+      },
+      {
+        kind: "relation",
+        id: "transactions",
+        title: "Transactions",
+        relation: "transactions",
+        weight: "answer",
+        filter: { descriptor: "accountId" },
+        columns: ["amount", "transactionDate", "kind", "status", "purchaseId"],
+        whenEmpty: "create:financialTransaction",
+      },
+      {
+        kind: "relation",
+        id: "points-purchases",
+        title: "Points purchases",
+        relation: "points-purchases",
+        filter: { descriptor: "pointsAccountId" },
+        columns: ["pointsUsed", "date", "statedTotal"],
+      },
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Transactions",
+            show: "field:transactionCount",
+            jump: "transactions",
+          },
+          { title: "Spend over 12 months", show: "chart:expenses" },
+        ],
+      },
+      {
+        kind: "facts",
+        id: "account",
+        title: "Account",
+        fields: [
+          "identity",
+          "network",
+          "providerVendorId",
+          "ledgerPartyId",
+          "notes",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "cards",
+        title: "Cards and people",
+        fields: ["cardNumbers", "primaryCardholderId", "authorizedUsers"],
+      },
+      {
+        // How statements are matched to this account and who funds it.
+        kind: "facts",
+        id: "setup",
+        title: "Statement names and funding",
+        fields: ["sourceAliases", "fundingPeriods"],
+        fold: "folded",
+      },
+    ],
     detail: {
-      summary: [
-        {
-          kind: "records",
-          id: "owner",
-          title: "Owner",
-          viewKey: "relation:ledger-party",
-        },
-        {
-          kind: "fields",
-          id: "account-identity",
-          title: "Account",
-          fields: ["identity"],
-        },
-        {
-          kind: "chart",
-          id: "monthly-spend",
-          title: "Spend, 12 mo",
-          viewKey: "expenses",
-        },
-        {
-          kind: "records",
-          id: "transactions",
-          title: "Transactions",
-          viewKey: "relation:transactions",
-        },
-        {
-          kind: "records",
-          id: "purchases",
-          title: "Purchases",
-          viewKey: "relation:purchases",
-        },
-        {
-          kind: "report",
-          id: "unresolved-transactions",
-          title: "Transactions needing review",
-          slot: "financialAccount.review-summary",
-        },
-      ],
-
       activityRelations: [{ relation: "purchases", dateField: "date" }],
 
       omitRelations: {
@@ -163,32 +190,6 @@ const { definition, readSchemas } = defineEntityModel({
         purchases:
           "Two joins through transactions; the Transactions table links each transaction's purchase.",
       },
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "name",
-            "identity",
-            "network",
-            "sourceAliases",
-            "cardNumbers",
-            "providerVendorId",
-            "primaryCardholderId",
-            "authorizedUsers",
-            "fundingPeriods",
-            "ledgerPartyId",
-            "notes",
-          ],
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: ["transactionCount", "createdAt", "updatedAt"],
-        },
-      ],
     },
   },
   model: {

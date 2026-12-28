@@ -568,5 +568,14 @@ export const declarationModules = new Map<
       list: z.ZodObject;
       detail: z.ZodObject;
     };
+    publicReadSchemas: Record<string, z.ZodType>;
+    contractReadSchemas?: {
+      output: z.ZodObject;
+      list: z.ZodObject;
+      detail: z.ZodObject;
+      mcpOutput: z.ZodObject;
+      mcpList: z.ZodObject;
+      mcpDetail: z.ZodObject;
+    };
   }
 >();

@@ -1325,7 +1325,10 @@ export default defineEntity(
   (r) => [
     r.field("ownerLedgerPartyId").named("owner", "Owner"),
     r.field("sourceExpenseId").named("sourceExpense", "Source expense"),
-    r.field("sourcePurchaseId").named("sourcePurchase", "Source purchase"),
+    r.field("sourcePurchaseId").named("sourcePurchase", "Source purchase", {
+      inverseOmit:
+        "Purchase.inventory lists the effective acquisition, which every linked copy already decides.",
+    }),
     r
       .path("ingredient", "one", [
         { edge: "InventoryEntry.productId", direction: "outgoing" },

@@ -1,4 +1,5 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   webFetchRedirectHop,
   webFetchReplayTarget,
@@ -55,7 +56,7 @@ const TOP_HOSTS = 12;
 const utcDay = webFetchBudgetDay;
 
 const parsedJson = <T>(
-  schema: z.ZodType<T>,
+  schema: ParseableSchema<T>,
   raw: string | null,
   fallback: T,
 ) => {

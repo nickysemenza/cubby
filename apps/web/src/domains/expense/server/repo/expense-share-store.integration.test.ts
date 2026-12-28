@@ -1,5 +1,6 @@
 import type { ExpenseId, ProductCategoryId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, inArray, sql } from "drizzle-orm";
@@ -40,7 +41,7 @@ import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 const DATE = "2026-06-15";
 
-const planNodeSchema: z.ZodType<{
+const planNodeSchema: ParseableSchema<{
   "Node Type": string;
   "Relation Name"?: string;
   "Actual Loops"?: number;

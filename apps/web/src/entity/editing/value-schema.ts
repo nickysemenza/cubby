@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 type DraftJson =
@@ -13,7 +14,7 @@ type DraftJson =
  * untouched optional input leaves `key: undefined` inside a draft object; JSON has no such key, so
  * it must read as absent rather than make the whole draft invalid.
  */
-const draftJsonSchema: z.ZodType<DraftJson, unknown> = z.lazy(() =>
+const draftJsonSchema: ParseableSchema<DraftJson, unknown> = z.lazy(() =>
   z.union([
     z.string(),
     z.number(),
@@ -53,7 +54,7 @@ type JsonValue = z.infer<ReturnType<typeof z.json>>;
  * projection whose rows carry audit timestamps (`unitMappingOut`/
  * `externalIdOut` `createdAt`/`updatedAt`) fits the value bag's JSON branch.
  */
-const projectedJsonSchema: z.ZodType<JsonValue> = z.lazy(() =>
+const projectedJsonSchema: ParseableSchema<JsonValue> = z.lazy(() =>
   z.union([
     z.date().transform((date) => date.toISOString()),
     z.string(),

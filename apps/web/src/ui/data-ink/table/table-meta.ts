@@ -150,17 +150,11 @@ export interface CubbyColumnMeta<TData = CellData> {
   secondLine?: boolean;
 }
 
-/**
- * Attach row-correlated cell metadata to TanStack's non-row-generic meta slot.
- * Callers retain their exact callback inputs until this single adapter.
- */
+/** Types a column's metadata callbacks against the row its column reads. */
 export function attachCubbyColumnMeta<TData extends RowData>(
   meta: CubbyColumnMeta<TData>,
-): CubbyColumnMeta {
-  // SAFETY: this metadata is attached only to a ColumnDef<TData> created by the
-  // same column factory. TanStack carries meta without invoking it; every reader
-  // supplies row.original from that same table's TData before a callback runs.
-  return meta as CubbyColumnMeta;
+): CubbyColumnMeta<TData> {
+  return meta;
 }
 
 /** A column's value kind, shown as a muted glyph before its header label. */

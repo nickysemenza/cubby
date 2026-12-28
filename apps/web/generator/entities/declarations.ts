@@ -50,6 +50,33 @@ export const loadEntityDeclarationBundle = async (): Promise<{
         throw new EntityDeclarationError(
           `${entry.name} exports filterSchemas; declare filters as descriptors with deriveSchema instead.`,
         );
+      const publicReadSchemas: Record<string, z.ZodType> = {};
+      if (
+        typeof raw.model === "object" &&
+        raw.model !== null &&
+        "fields" in raw.model &&
+        Array.isArray(raw.model.fields)
+      ) {
+        for (const field of raw.model.fields) {
+          if (
+            typeof field === "object" &&
+            field !== null &&
+            "key" in field &&
+            typeof field.key === "string" &&
+            "validation" in field &&
+            typeof field.validation === "object" &&
+            field.validation !== null &&
+            "publicRead" in field.validation &&
+            field.validation.publicRead instanceof z.ZodType
+          ) {
+            const readKey =
+              "readKey" in field && typeof field.readKey === "string"
+                ? field.readKey
+                : field.key;
+            publicReadSchemas[readKey] = field.validation.publicRead;
+          }
+        }
+      }
       declarationModules.set(String(raw.key), {
         path: `../entity-definitions/${entry.name.replace(/\.ts$/, "")}`,
         readSchemas: z
@@ -59,6 +86,7 @@ export const loadEntityDeclarationBundle = async (): Promise<{
             detail: z.instanceof(z.ZodObject),
           })
           .parse(raw.readSchemas),
+        publicReadSchemas,
         enumExports: Object.keys(module).filter((key) =>
           key.startsWith("generated"),
         ),
@@ -78,6 +106,67 @@ export const loadEntityDeclarationBundle = async (): Promise<{
     }),
   );
   const entities = compileLoadedEntityDeclarations(loaded);
+  const customReadModuleCache = new Map<string, Record<string, unknown>>();
+  const loadContractReadSchema = async (
+    entityKey: string,
+    ref: { readonly module: string; readonly export: string },
+    fallback: z.ZodObject,
+  ): Promise<z.ZodObject> => {
+    if (ref.module === `@cubby/schemas/entity-contracts/${entityKey}`) {
+      const mod = declarationModules.get(entityKey);
+      if (mod) {
+        if (ref.export.endsWith("RawListItemOut")) return mod.readSchemas.list;
+        if (ref.export.endsWith("RawDetailOut")) return mod.readSchemas.detail;
+        return mod.readSchemas.output;
+      }
+      return fallback;
+    }
+    let loadedMod = customReadModuleCache.get(ref.module);
+    if (!loadedMod) {
+      loadedMod = (await import(ref.module)) as Record<string, unknown>;
+      customReadModuleCache.set(ref.module, loadedMod);
+    }
+    const schema = loadedMod[ref.export];
+    if (!(schema instanceof z.ZodObject)) {
+      throw new EntityDeclarationError(
+        `${entityKey} contract read ${ref.module}#${ref.export} is not a ZodObject.`,
+      );
+    }
+    return schema;
+  };
+  await Promise.all(
+    entities.map(async (entity) => {
+      if (entity.contract === null) return;
+      const mod = declarationModules.get(entity.key);
+      if (!mod) return;
+      const c = entity.contract;
+      const [output, list, detail, mcpOutput, mcpList, mcpDetail] =
+        await Promise.all([
+          loadContractReadSchema(entity.key, c.output, mod.readSchemas.output),
+          loadContractReadSchema(entity.key, c.list, mod.readSchemas.list),
+          loadContractReadSchema(entity.key, c.detail, mod.readSchemas.detail),
+          loadContractReadSchema(
+            entity.key,
+            c.mcpOutput,
+            mod.readSchemas.output,
+          ),
+          loadContractReadSchema(entity.key, c.mcpList, mod.readSchemas.list),
+          loadContractReadSchema(
+            entity.key,
+            c.mcpDetail,
+            mod.readSchemas.detail,
+          ),
+        ]);
+      mod.contractReadSchemas = {
+        output,
+        list,
+        detail,
+        mcpOutput,
+        mcpList,
+        mcpDetail,
+      };
+    }),
+  );
   validateEntityIdentitiesParity(entities);
   validatePredicateBaseline(entities);
   return {

@@ -166,7 +166,7 @@ export async function resumeControlledMailImport(
   });
 }
 
-export function receiptLookupConnections(
+export async function receiptLookupConnections(
   db: RepositoryQueryInput,
   mailboxId?: string,
   lock = false,
@@ -197,7 +197,9 @@ export function receiptLookupConnections(
       ),
     )
     .orderBy(ledgerParty.name, account.accountId);
-  return lock ? query.for("share", { of: [ledgerParty, account] }) : query;
+  return lock
+    ? await query.for("share", { of: [ledgerParty, account] })
+    : await query;
 }
 
 export function supportsReceiptLookup(connection: { scope: string | null }) {

@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { lazy, Suspense } from "react";
 
 import { PossibleVendor } from "~/domains/finance/ui/possible-vendor";
 import {
@@ -11,17 +10,6 @@ import { renderSpendingCategorySummary } from "~/entity/display/detail-field-ren
 import { formatCurrency } from "~/lib/number-format";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-
-const FinancialBookingCorrectionReview = lazy(() =>
-  import("~/domains/finance/ui/financial-booking-correction-review").then(
-    (m) => ({ default: m.FinancialBookingCorrectionReview }),
-  ),
-);
-const FinancialBookingReview = lazy(() =>
-  import("~/domains/finance/ui/financial-booking-review").then((m) => ({
-    default: m.FinancialBookingReview,
-  })),
-);
 
 export const financialTransactionDetailFields = {
   "spending-category-summary": (transaction) => {
@@ -51,18 +39,10 @@ export const financialTransactionDetailFields = {
   // allocation set rather than the single derived mirror — which is NULL
   // precisely when the answer is interesting.
   "financial-transaction-allocations": (transaction) => ({
-    fullWidth: true,
     label: transaction.allocations.length > 1 ? "Settles" : "Purchase",
     value:
-      transaction.allocations.length === 0 ? (
-        <Suspense fallback={null}>
-          <FinancialBookingReview transaction={transaction} />
-        </Suspense>
-      ) : (
+      transaction.allocations.length === 0 ? undefined : (
         <Stack gap="tight">
-          <Suspense fallback={null}>
-            <FinancialBookingCorrectionReview transaction={transaction} />
-          </Suspense>
           {transaction.allocations.map((allocation) => (
             <Row key={allocation.purchaseId} justify="between" gap="sm" wrap>
               <Row align="center" gap="tight" className="max-w-full min-w-0">

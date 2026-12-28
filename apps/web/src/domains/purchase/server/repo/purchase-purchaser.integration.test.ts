@@ -849,10 +849,9 @@ describe("purchaser filter", () => {
 
     // The member's Purchases section reads through the same filter.
     expect(
-      entitySummary.ledgerParty.detail.sections.find(
-        (section) =>
-          section.kind === "relation" && section.relation === "purchases",
-      ),
-    ).toMatchObject({ filter: { descriptor: "purchaserId" } });
+      entitySummary.ledgerParty.page.sections.find(
+        ({ body }) => body.kind === "relation" && body.relation === "purchases",
+      )?.body,
+    ).toMatchObject({ plan: { descriptorId: "purchaserId" } });
   });
 });

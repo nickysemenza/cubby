@@ -28,6 +28,7 @@ const plan = (
   }: {
     surface?: PageSurface;
     can?: readonly string[];
+    applies?: (sectionId: string) => boolean;
     reveal?: string;
     opening?: "live" | "finished";
   } = {},
@@ -132,6 +133,7 @@ describe("planDetailPage", () => {
     expect(native.side.find(({ id }) => id === "connected")?.body).toEqual({
       kind: "connected",
       relations: ["children", "products"],
+      views: [],
     });
   });
 
@@ -202,6 +204,7 @@ describe("planDetailPage", () => {
     expect(side.find(({ id }) => id === "connected")?.body).toEqual({
       kind: "connected",
       relations: ["seller", "brand"],
+      views: [],
     });
   });
 
@@ -275,7 +278,7 @@ describe("planDetailPage", () => {
   });
 
   it("keeps a figure whose report has a number but no rows, and hides the rows", () => {
-    const report = "report:vendor.email-summary" as const;
+    const report = "report:vendor.mail-search" as const;
     const mail = syntheticPage([
       {
         kind: "figures",
@@ -287,7 +290,7 @@ describe("planDetailPage", () => {
         kind: "report",
         id: "mail",
         title: "Mail",
-        report: "vendor.email-summary",
+        report: "vendor.mail-search",
       },
     ]);
     const stated = plan(mail, { [report]: { state: "empty", figure: true } });
@@ -304,6 +307,35 @@ describe("planDetailPage", () => {
       "relation:products": { state: "ready", count: 0, kept: true },
     });
     expect(asked.main[0]).toMatchObject({ id: "products", count: 0 });
+  });
+
+  it("gives a section the record lacks no tab, slot or More entry", () => {
+    const page = syntheticPage(
+      ["a", "b", "c", "d", "e"].map((id) => ({
+        kind: "custom" as const,
+        id,
+        title: id,
+        tab: "always" as const,
+        draws: [`view:${id}` as const],
+      })),
+    );
+    const planned = plan(
+      page,
+      Object.fromEntries(
+        ["a", "b", "c", "d", "e"].map((id) => [
+          `view:${id}`,
+          { state: "ready" },
+        ]),
+      ),
+      { applies: (id) => id !== "b" },
+    );
+    const every = [
+      ...ids(planned.tabs),
+      ...planned.more.flatMap((item) => ("id" in item ? [item.id] : [])),
+    ];
+    expect(ids(planned.tabs)).toEqual(["a", "c", "d", "e"]);
+    expect(every).not.toContain("b");
+    expect(planned.linkTargets.b?.place).toBe("hidden");
   });
 
   it("puts tabs past the limit in More", () => {

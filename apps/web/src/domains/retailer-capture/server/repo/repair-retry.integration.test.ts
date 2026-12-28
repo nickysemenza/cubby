@@ -12,7 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   browserAgentCommand,
@@ -120,8 +120,10 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       deleted?: boolean;
     }) => {
       sequence += 1;
+      // Counted from midnight, so that no Run falls on the day before.
       const createdAt =
-        opts.createdAt ?? new Date(Date.now() - (100 - sequence) * 1000);
+        opts.createdAt ??
+        new Date(householdDateTime(today).getTime() + sequence * 1000);
       const endedAt =
         opts.endedAt === undefined
           ? new Date(createdAt.getTime() + 500)

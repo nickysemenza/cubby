@@ -26,6 +26,7 @@ export const financialTransactionFilters = defineEntityFilters({
     {
       columnId: "allocationIntegrity",
       kind: "multiselect",
+      options: [{ value: "defect", label: "Problem" }],
       placeholder: "Filter allocation integrity...",
     },
     {

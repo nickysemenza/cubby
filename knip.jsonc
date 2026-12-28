@@ -117,6 +117,7 @@
       "exports",
       "types",
     ],
+    "packages/schemas/src/generated/entity-field-envelopes.*.gen.ts": ["types"],
     "packages/schemas/src/generated/entity-metadata.*.gen.ts": ["exports"],
     "packages/schemas/src/values/shortcode-named.ts": ["exports", "types"],
   },

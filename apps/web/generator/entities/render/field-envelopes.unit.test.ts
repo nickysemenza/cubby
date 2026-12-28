@@ -3,7 +3,7 @@ import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { compileEntity } from "../compile.ts";
+import { compileEntity, compileEntityDeclarations } from "../compile.ts";
 import { renderKernelBindingsArtifacts } from "./kernel-bindings.ts";
 import {
   loadEntityDeclarations,
@@ -26,18 +26,28 @@ describe("recursive field projections", () => {
       .parse(
         declarations.find((declaration) => declaration.key === "ledgerParty"),
       );
-    const compiled = compileEntity(
-      {
-        ...source,
-        extensions: {
-          ...source.extensions,
-          ports: { ...source.extensions.ports, repository: undefined },
-        },
-        capabilities: { ...source.capabilities, merge: false },
-        model: { ...source.model, intents: undefined },
-      },
-      0,
-    );
+    // Its page draws relations other entities own, so it compiles beside them.
+    const partyWith = (changes: object) => {
+      const party = compileEntityDeclarations(
+        declarations.map((declaration) =>
+          declaration.key === "ledgerParty"
+            ? {
+                ...source,
+                extensions: {
+                  ...source.extensions,
+                  ports: { ...source.extensions.ports, repository: undefined },
+                },
+                capabilities: { ...source.capabilities, merge: false },
+                model: { ...source.model, intents: undefined },
+                ...changes,
+              }
+            : declaration,
+        ),
+      ).find(({ key }) => key === "ledgerParty");
+      if (!party) throw new Error("ledgerParty did not compile");
+      return party;
+    };
+    const compiled = partyWith({});
     expect(compiled.fieldModel.intents).toMatchObject({
       fields: {
         create: compiled.fieldModel.create,
@@ -82,19 +92,7 @@ describe("recursive field projections", () => {
       stored: { columns: ["locationId"] },
       deriveSchema: true,
     });
-    const createOnly = compileEntity(
-      {
-        ...source,
-        extensions: {
-          ...source.extensions,
-          ports: { ...source.extensions.ports, repository: undefined },
-        },
-        capabilities: { ...source.capabilities, merge: false },
-        fields: { update: null },
-        model: { ...source.model, intents: undefined },
-      },
-      0,
-    );
+    const createOnly = partyWith({ fields: { update: null } });
     expect(createOnly.fieldModel.intents).toMatchObject({
       fields: { create: createOnly.fieldModel.create },
       create: ["create"],
@@ -241,14 +239,13 @@ describe("recursive field projections", () => {
     const recipe = artifacts.find((artifact) =>
       artifact.relativePath.endsWith("entity-field-envelopes.recipe.gen.ts"),
     );
-    expect(location?.source).toContain("type locationdetailNode =");
+    expect(location?.source).toContain("export type LocationDetailNode =");
+    expect(location?.source).toContain("children?: LocationDetailNode[];");
+    expect(location?.source).toContain("parent?: LocationDetailNode;");
     expect(location?.source).toContain(
-      "z.lazy((): z.ZodType<locationdetailNode[]> => detailEnvelopeRead.array())",
+      'detail: [{"key":"children","array":true,"optional":true},{"key":"parent","array":false,"optional":true}]',
     );
-    expect(location?.source).toContain(
-      "z.lazy((): z.ZodType<locationdetailNode> => detailEnvelopeRead)",
-    );
-    expect(recipe?.source).not.toContain("recipedetailNode");
+    expect(recipe?.source).not.toContain("RecipeDetailNode");
   });
 
   it("envelopes shared Image attachments without making raw declarations depend on media", async () => {
@@ -259,16 +256,16 @@ describe("recursive field projections", () => {
       artifact.relativePath.endsWith("entity-field-envelopes.product.gen.ts"),
     );
     expect(product?.source).toContain(
-      'shape["images"].element, imageFieldEnvelopeFields, imagePublicReadFields',
+      '{ path: ["images"], fields: imageFieldEnvelopeFields, publicReads: imagePublicReadFields }',
     );
     expect(product?.source).toContain(
-      'shape["labelImages"].element, imageFieldEnvelopeFields, imagePublicReadFields',
+      '{ path: ["labelImages"], fields: imageFieldEnvelopeFields, publicReads: imagePublicReadFields }',
     );
     const inventory = artifacts.find((artifact) =>
       artifact.relativePath.endsWith("entity-field-envelopes.inventory.gen.ts"),
     );
     expect(inventory?.source).toContain(
-      'shape["product"].shape["images"].element, imageFieldEnvelopeFields, imagePublicReadFields',
+      '{ path: ["product","images"], fields: imageFieldEnvelopeFields, publicReads: imagePublicReadFields }',
     );
     const nested = artifacts.find((artifact) =>
       artifact.relativePath.endsWith("entity-field-envelope-nested.gen.ts"),

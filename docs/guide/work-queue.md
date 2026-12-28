@@ -570,6 +570,14 @@ is `held`: the item stays without a Product until a page says more. A printed we
 another name, or several, or when the page speaks against the choice. A Product linked this way
 gains no listing.
 
+A title Cubby linked before keeps its meaning. If the same whole title on the store's other
+Purchases only ever meant one Product, and their names share a word, that Product is linked, also
+when the Run offers a new one. If the page links a listing nobody has, the Product must have no page
+at the store, and gains this one. Cubby still asks when another item of the order has the title,
+when another Product has it as its name, when the page speaks against the choice or states a size,
+color or model the Product lacks, or after a member undid such a link or left the item without a
+Product.
+
 Some mails cut an item's name short and end it in dots. The page's title then
 stands for it, if that is the one thing the page prints that starts with the
 name, and no other item could be it. A new Product gets the full title. The item
@@ -685,8 +693,8 @@ saved with the link. That listing is removed. A new Product is too, unless it
 was edited or something else uses it. The item is then held, so only a member
 can link it.
 
-A member can reverse any of these changes on the Purchase page, under its
-payments, or with `run.undo_repair_write` and its
+A member can reverse any of these changes in the Purchase page's Payment
+section, or with `run.undo_repair_write` and its
 `receiptRef`. The result returns it, and `run_read.work_snapshot` lists all
 of a Run's receipts under `repairWrites`.
 

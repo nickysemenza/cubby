@@ -18,6 +18,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 type Sale = ShipmentSalesOutput["sales"][number];
@@ -239,9 +240,10 @@ export function ShipmentsSalesPage() {
             </Button>
           </>
         ) : !data || query.isPlaceholderData ? (
-          <output className="block border-t border-hairline-soft py-4 text-sm text-muted-foreground">
-            Loading sales…
-          </output>
+          <LoadingLine
+            label="Loading sales…"
+            className="border-t border-hairline-soft py-4"
+          />
         ) : data.sales.length === 0 ? (
           <div className="border-t border-hairline-soft py-4 text-sm text-muted-foreground">
             {search.seller === undefined ? (

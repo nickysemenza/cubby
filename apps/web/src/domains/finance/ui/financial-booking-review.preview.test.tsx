@@ -42,7 +42,7 @@ it("reviews a reimbursement against the chosen Purchase and commits its exact ap
       fields: {
         coverage: fieldValueFixture(
           entityFieldEnvelopeSchemas.financialTransaction.detail.shape.fields
-            .shape["coverage"],
+            .shape.coverage,
           {
             expectation: "unknown",
             booking: "missing",
@@ -64,13 +64,12 @@ it("reviews a reimbursement against the chosen Purchase and commits its exact ap
     overrides: {
       fields: {
         images: fieldValueFixture(
-          entityFieldEnvelopeSchemas.purchase.list.shape.fields.shape["images"],
+          entityFieldEnvelopeSchemas.purchase.list.shape.fields.shape.images,
           [],
         ),
         displayImages: fieldValueFixture(
-          entityFieldEnvelopeSchemas.purchase.list.shape.fields.shape[
-            "displayImages"
-          ],
+          entityFieldEnvelopeSchemas.purchase.list.shape.fields.shape
+            .displayImages,
           [],
         ),
       },
@@ -274,9 +273,8 @@ it("records a charge beside an open order only after the member rejects that ord
     actions: [],
     fields: {
       emoji: fieldValueFixture(
-        entityFieldEnvelopeSchemas.spendingCategory.list.shape.fields.shape[
-          "emoji"
-        ],
+        entityFieldEnvelopeSchemas.spendingCategory.list.shape.fields.shape
+          .emoji,
         null,
       ),
     },

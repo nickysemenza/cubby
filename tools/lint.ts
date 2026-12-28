@@ -88,7 +88,16 @@ function main(): number {
         ? ["--no-error-on-unmatched-pattern", "--", ...targets]
         : everything),
     ],
-    { cwd: ROOT, stdio: "inherit" },
+    {
+      cwd: ROOT,
+      stdio: "inherit",
+      // `oxlint` spawns `tsrs --lint headless` without forwarding `--threads`,
+      // so Rayon defaults to every CPU core and duplicates the type graph.
+      env: {
+        ...process.env,
+        RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS || "2",
+      },
+    },
   );
   if (error) throw error;
   return status ?? 1;

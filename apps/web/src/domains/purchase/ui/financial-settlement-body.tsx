@@ -6,6 +6,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 
 import { ImportUndo } from "./import-undo";
+import { ReportTable } from "./report-phone-rows";
 
 /**
  * The transactions behind a purchase's computed settlement, in the editable ledger table (inline
@@ -22,7 +23,10 @@ export const PurchaseFinancialSettlement: DetailSlotComponent<"purchase"> = ({
       id={purchase.id}
       record={purchase}
       entity="purchase"
+      raiseWarnings
       recordsList={(block) => {
+        // The accounts it was paid from keep the plain list.
+        if (block.key === "paid-from") return undefined;
         const amounts: LinkedAmounts = new Map(
           block.rows.flatMap((row) =>
             row.key !== undefined && row.trailing
@@ -31,7 +35,9 @@ export const PurchaseFinancialSettlement: DetailSlotComponent<"purchase"> = ({
           ),
         );
         return (
-          <LinkedTransactions purchaseId={purchase.id} amounts={amounts} />
+          <ReportTable block={block} label="Linked transactions">
+            <LinkedTransactions purchaseId={purchase.id} amounts={amounts} />
+          </ReportTable>
         );
       }}
     />

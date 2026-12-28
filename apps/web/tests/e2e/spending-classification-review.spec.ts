@@ -278,12 +278,10 @@ test("reviews historical item classification and preserves explicit purpose", as
   });
   await gotoAuthenticatedPage(
     page,
-    `/finance/expenses/${explicitExpense}?lens=record`,
-    page.getByRole("button", {
-      name: "Preview historical impact",
-      exact: true,
-    }),
+    `/finance/expenses/${explicitExpense}`,
+    page.getByRole("button", { name: "Review", exact: true }),
   );
+  await page.getByRole("button", { name: "Review", exact: true }).click();
   await page
     .getByRole("button", { name: "Preview historical impact", exact: true })
     .click();

@@ -77,7 +77,10 @@ export const partsOf = (text: string) =>
   text
     .replaceAll(CELL, "\n")
     .replaceAll("  ", "\n")
-    .replace(/\b(size|colou?r|flavou?r|pack|model)\s*:?\s*\n\s*/giu, "$1: ")
+    .replace(
+      /\b(size|colou?r|flavou?r|scent|pack|model|style)\s*:?\s*\n\s*/giu,
+      "$1: ",
+    )
     .split(/\s*(?:[\n|·]|[/,](?!\d)|(?<!\d)[/,])\s*/u);
 
 /** An item table's rows as text. Under a header that labels a code each cell

@@ -56,9 +56,22 @@ export const recipeTopLevel = withFieldEnvelopes(
 // line, parser-derived modifier) and amounts so ingredient/product detail pages
 // can show usage and surface parser drift.
 export { type RecipeUsage } from "./recipe-fields";
+type SectionIngredientValue = z.output<
+  typeof recipeFieldEnvelopeSchemas.output
+>["sections"][number]["ingredients"][number];
 const recipeSectionOut =
   recipeFieldEnvelopeSchemas.output.shape.sections.element;
-export const sectionIngredientOut = recipeSectionOut.shape.ingredients.element;
+if (!(recipeSectionOut instanceof z.ZodObject))
+  throw new Error("Expected recipe.output.sections.element ZodObject");
+const recipeSectionIngredients = recipeSectionOut.shape.ingredients;
+if (!(recipeSectionIngredients instanceof z.ZodArray))
+  throw new Error("Expected recipe.output.sections[].ingredients ZodArray");
+// SAFETY: runtime schema is the enveloped recipe section ingredient union matching SectionIngredientValue.
+export const sectionIngredientOut =
+  recipeSectionIngredients.element as unknown as z.ZodType<
+    SectionIngredientValue,
+    SectionIngredientValue
+  >;
 
 export type SectionIngredient = z.infer<typeof sectionIngredientOut>;
 

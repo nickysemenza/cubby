@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { RunId } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -25,8 +26,8 @@ export type DirectAnswerSpec<I = unknown, O = unknown> = {
     outputRevision?: string;
     parameters?: unknown;
   };
-  input: z.ZodType<I>;
-  output: z.ZodType<O>;
+  input: ParseableSchema<I>;
+  output: ParseableSchema<O>;
 };
 
 export type DirectAnswerProduceSpec<

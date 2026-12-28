@@ -384,11 +384,15 @@ export type SaveMealRecipePreparationOut = z.infer<
 /** Generic MCP entity result; MealRecipe rows have no public shortcode. */
 
 export const mealRecipeOut = mealListItemOut.shape.recipes.element;
-const mealRecipeSummary = mealRecipeOut.shape.recipe;
-z.globalRegistry.add(mealRecipeSummary, {
-  ...z.globalRegistry.get(mealRecipeSummary),
-  id: "MealRecipeSummary",
-});
+if (mealRecipeOut instanceof z.ZodObject) {
+  const mealRecipeSummary = mealRecipeOut.shape.recipe;
+  if (mealRecipeSummary instanceof z.ZodType) {
+    z.globalRegistry.add(mealRecipeSummary, {
+      ...z.globalRegistry.get(mealRecipeSummary),
+      id: "MealRecipeSummary",
+    });
+  }
+}
 export type MealRecipeOut = z.output<typeof mealRecipeOut>;
 export const mealFoodEntryOut = mealListItemOut.shape.foodEntries.element;
 
