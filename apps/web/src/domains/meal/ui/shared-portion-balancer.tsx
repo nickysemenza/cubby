@@ -5,7 +5,6 @@ import type {
   MealRecipePreparationChange,
   MealRecipePreparationOut,
 } from "@cubby/schemas/meal";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -20,6 +19,7 @@ import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -502,9 +502,11 @@ function SharedPortionBalancerContent({
       {prepQuery.isLoading ? (
         <LoadingLine label="Loading recipe preparation…" />
       ) : prepQuery.error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {getErrorMessage(prepQuery.error)}
-        </p>
+        <InlineLoadFailure
+          title="Couldn't load the recipe preparation"
+          error={prepQuery.error}
+          onRetry={() => void prepQuery.refetch()}
+        />
       ) : !preparation ? (
         <Description>
           This recipe preparation could not be found on the meal.

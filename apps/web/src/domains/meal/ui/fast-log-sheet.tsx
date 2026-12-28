@@ -565,19 +565,16 @@ function FastLogSheetContent({
             {selectedMealId === "new" ? (
               <Row gap="xs" wrap className="mt-1">
                 {mealTypeValues.map((slot) => (
-                  <button
+                  <Button
                     key={slot}
                     type="button"
+                    size="xs"
+                    variant={newSlotType === slot ? "default" : "outline"}
+                    aria-pressed={newSlotType === slot}
                     onClick={() => setNewSlotType(slot)}
-                    className={cn(
-                      "rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors",
-                      newSlotType === slot
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-sheet text-foreground-secondary hover:bg-well",
-                    )}
                   >
                     {MEAL_TYPE_LABELS[slot]}
-                  </button>
+                  </Button>
                 ))}
               </Row>
             ) : null}
@@ -1209,7 +1206,7 @@ function CatalogFoodAmounts({
     eaters.length > 0 && eaters.every(({ id }) => resolvedAmounts.get(id));
 
   if (usualAmounts.isLoading || productQuery.isLoading) {
-    return <Description size="xs">Loading portions…</Description>;
+    return <LoadingLine label="Loading portions…" />;
   }
   const portions = eaters.map(({ id, name }) => {
     const amount = resolvedAmounts.get(id) ?? null;

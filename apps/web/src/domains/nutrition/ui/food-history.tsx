@@ -26,6 +26,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import { householdHour, householdLocalDate } from "~/lib/household-date";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
@@ -304,16 +305,18 @@ function LogAgain({
         onValidityChange={setValid}
       />
       {repeat.error && (
-        <div role="alert">
-          {getErrorMessage(repeat.error)}{" "}
-          <Link
-            to="/meals"
-            search={{ view: "nutrition", date }}
-            className="text-link"
-          >
-            Open Diary
-          </Link>
-        </div>
+        <Alert variant="destructive">
+          <AlertDescription>
+            {getErrorMessage(repeat.error)}{" "}
+            <Link
+              to="/meals"
+              search={{ view: "nutrition", date }}
+              className="text-link"
+            >
+              Open Diary
+            </Link>
+          </AlertDescription>
+        </Alert>
       )}
       <Row gap="sm">
         <Button

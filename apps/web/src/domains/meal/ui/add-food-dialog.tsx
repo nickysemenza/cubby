@@ -35,6 +35,7 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import type { Icon } from "~/ui/icon";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
@@ -633,9 +634,11 @@ function ProductFields({
         placeholder="Find a packaged food"
       />
       {product.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {getErrorMessage(product.error)}
-        </p>
+        <InlineLoadFailure
+          title="Couldn't load this product"
+          error={product.error}
+          onRetry={() => void product.refetch()}
+        />
       )}
       <FoodAmountEditor
         amount={calculation.amount}
@@ -685,9 +688,11 @@ function IngredientFields({
         placeholder="Find an ingredient"
       />
       {calculation.ingredient.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {getErrorMessage(calculation.ingredient.error)}
-        </p>
+        <InlineLoadFailure
+          title="Couldn't load this ingredient"
+          error={calculation.ingredient.error}
+          onRetry={() => void calculation.ingredient.refetch()}
+        />
       )}
       <FoodAmountEditor
         amount={calculation.amount}

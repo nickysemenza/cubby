@@ -19,6 +19,8 @@ import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import { mealChoiceLabel, sortMealsChronologically } from "./diary-model";
@@ -210,14 +212,14 @@ export function DiaryTransferDialog({
           </fieldset>
         ) : null}
         {targets.isLoading ? (
-          <output className="text-xs text-muted-foreground">
-            Loading destination meals…
-          </output>
+          <LoadingLine label="Loading destination meals…" />
         ) : null}
         {targets.isError ? (
-          <p role="alert" className="text-xs text-destructive">
-            {getErrorMessage(targets.error)}
-          </p>
+          <InlineLoadFailure
+            title="Couldn't load destination meals"
+            error={targets.error}
+            onRetry={() => void targets.refetch()}
+          />
         ) : null}
         {targets.isSuccess && targetMeals.length === 0 ? (
           <p className="text-xs text-muted-foreground">
