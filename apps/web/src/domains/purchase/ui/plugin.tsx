@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { lazy } from "react";
 import { z } from "zod";
 
 import { receiptInvestigationActions } from "~/domains/browser-companion/ui/receipt-investigation";
@@ -79,15 +80,20 @@ export const plugin = defineEntityWebPlugin("purchase")({
     receiving: detailSlot(() =>
       named(import("./receive-purchase-section"), "PurchaseReceiving"),
     ),
-    reconciliation: detailSlot(() =>
-      named(import("./slots"), "PurchaseReconciliation"),
-    ),
-    "financial-settlement": detailSlot(() =>
-      named(
-        import("./financial-settlement-body"),
-        "PurchaseFinancialSettlement",
+    // The page notice says each mismatch once, with the amount.
+    reconciliation: implemented({
+      component: lazy(() => named(import("./slots"), "PurchaseReconciliation")),
+      statedChecks: ["paperwork_mismatch"],
+    }),
+    "financial-settlement": implemented({
+      component: lazy(() =>
+        named(
+          import("./financial-settlement-body"),
+          "PurchaseFinancialSettlement",
+        ),
       ),
-    ),
+      statedChecks: ["settlement_mismatch"],
+    }),
   },
   headerAction: headerAction<"purchase">(() =>
     named(

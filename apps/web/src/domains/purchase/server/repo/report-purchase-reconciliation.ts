@@ -8,11 +8,17 @@ import {
   sectionOut,
 } from "~/server/generic/entity-report/repo/finance-section";
 
-/** How far the expenses are from the paperwork, and which way: "$20 less than the stated total". */
-const gapWords = (purchase: ReconciliationPurchase): string | null => {
+/** How far the expenses are from the paperwork; `null` when they agree or nothing is stated. */
+const paperworkGap = (purchase: ReconciliationPurchase): number | null => {
   if (purchase.statedTotal === null) return null;
   const gap = purchase.expenseTotal - purchase.statedTotal;
-  if (Math.round(gap * 100) === 0) return null;
+  return Math.round(gap * 100) === 0 ? null : gap;
+};
+
+/** The gap and which way it goes: "$20 less than the stated total". */
+const gapWords = (purchase: ReconciliationPurchase): string | null => {
+  const gap = paperworkGap(purchase);
+  if (gap === null) return null;
   return `${formatCurrency(Math.abs(gap))} ${gap < 0 ? "less" : "more"} than the stated total`;
 };
 
@@ -112,22 +118,35 @@ const originalCurrencyText = (
   return parts.join(" · ");
 };
 
-/**
- * The verbs that change what the comparison covers. The two totals compared are the page's own
- * figures, so this section adds only what they leave out.
- */
+/** The sum behind a gap. Totals that agree are the page's own figures, so they are not repeated. */
+const workingRows = (purchase: ReconciliationPurchase) => {
+  const gap = paperworkGap(purchase);
+  if (gap === null || purchase.reconciliation === "unknown") return [];
+  return [
+    { label: "Expenses", amount: purchase.expenseTotal },
+    { label: "Stated total", amount: purchase.statedTotal },
+    { label: gap < 0 ? "Short by" : "Over by", amount: Math.abs(gap) },
+  ].map(({ label, amount }) => ({
+    label,
+    value: { type: "money" as const, amount },
+  }));
+};
+
+/** The working, and the verbs that change what the comparison covers. */
 const composeReconciliationSection = (purchase: ReconciliationPurchase) => {
   const original = originalCurrencyText(purchase);
   return sectionOut({
-    rows:
-      original === null
+    rows: [
+      ...workingRows(purchase),
+      ...(original === null
         ? []
         : [
             {
               label: "Original currency",
-              value: { type: "text", text: original },
+              value: { type: "text" as const, text: original },
             },
-          ],
+          ]),
+    ],
     // Attaching changes what this comparison covers, so the verbs live here.
     actions: [
       {

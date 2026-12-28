@@ -343,6 +343,11 @@ describe("finance entity reports", () => {
     expect(verdict(blocks)).toBe(
       "The expenses come to $50 less than the stated total. Check the expenses, the stated total and any refunds.",
     );
+    expect(stats(blocks)?.figures).toMatchObject([
+      { label: "Expenses", value: 50 },
+      { label: "Stated total", value: 100 },
+      { label: "Short by", value: 50 },
+    ]);
     expect(records(blocks)?.verbs?.map((verb) => verb.id)).toEqual([
       "assignLinePerson",
       "linkExpenses",
