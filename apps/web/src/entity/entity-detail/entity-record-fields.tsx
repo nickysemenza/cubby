@@ -431,6 +431,13 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   }
 
   const checks = quality?.checks ?? [];
+  const titleField = entityMetadata(queryClient, entity).presentation
+    .titleField;
+  const titleValue = readPathValue(record, titleField);
+  const normalizedTitle =
+    typeof titleValue === "string" && titleValue.trim().length > 0
+      ? titleValue.trim()
+      : null;
   // A domain renderer may draw a fact the raw field lacks; an inline editor's
   // "Not recorded" is still an empty field.
   const renderers = detailFieldRenderersFor(queryClient, entity) ?? {};
@@ -444,6 +451,24 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
       continue;
     }
     const fieldChecks = fieldQualityChecks(checks, key);
+    // Do not repeat a read-only plain-text fact that already matches the page title.
+    if (
+      normalizedTitle !== null &&
+      field &&
+      field.kind === "text" &&
+      field.key !== titleField &&
+      !renderedOverride?.editor &&
+      !(key in renderers) &&
+      fieldChecks.length === 0
+    ) {
+      const rawValue = readPathValue(
+        record,
+        field.display.readPath ?? field.readKey ?? field.key,
+      );
+      if (typeof rawValue === "string" && rawValue.trim() === normalizedTitle) {
+        continue;
+      }
+    }
     if (field && !fieldRecorded(entity, record, field)) {
       if (
         (key in renderers && renderedOverride?.value !== undefined) ||

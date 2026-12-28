@@ -80,7 +80,7 @@ export const emailDetailFields = {
             <p>
               Who settles it:{" "}
               {detail.executor === "human"
-                ? "You"
+                ? "A member"
                 : detail.executor === "agent"
                   ? "An agent"
                   : "Cubby"}
