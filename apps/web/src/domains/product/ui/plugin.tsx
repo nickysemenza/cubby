@@ -323,9 +323,14 @@ export const plugin = defineEntityWebPlugin("product")({
       ),
       untitled: true,
     }),
-    ownership: detailSlot(() =>
-      named(import("./product-runs"), "ProductOwnershipEvidence"),
-    ),
+    ownership: implemented({
+      component: lazy(() =>
+        named(import("./product-runs"), "ProductOwnershipEvidence"),
+      ),
+      headerAction: lazy(() =>
+        named(import("./product-runs"), "ProductOwnershipSummary"),
+      ),
+    }),
     nutrition: detailSlot(
       () => named(import("./slots"), "ProductNutrition"),
       hasFoodDetails,

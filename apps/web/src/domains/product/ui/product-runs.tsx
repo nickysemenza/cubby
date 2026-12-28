@@ -1,12 +1,14 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
+import { formatPlainDate } from "~/lib/date-format";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
@@ -36,6 +38,37 @@ function JourneyStep({
     />
   );
 }
+
+/** One-line summary in the folded Ownership & evidence section heading. */
+export const ProductOwnershipSummary: DetailSlotComponent<"product"> = ({
+  record: product,
+}) => {
+  const service = isServiceProductFeature(
+    fieldValueOf(product.fields.categoryFeature),
+  );
+  const evidence = product.ownershipEvidence;
+  const ownPhotos = product.attachments.filter(
+    (image) => image.source === "own",
+  ).length;
+  const status = service
+    ? "Tracked via expenses"
+    : evidence.state === "exited"
+      ? evidence.exitedAt
+        ? `Exited ${formatPlainDate(evidence.exitedAt)}`
+        : "Ownership ended"
+      : evidence.state === "owned"
+        ? "Owned"
+        : "Ownership uncertain";
+  const parts = [
+    status,
+    !service && ownPhotos > 0 ? countLabel(ownPhotos, "photo") : null,
+  ].filter(Boolean);
+  return (
+    <span className="max-w-72 truncate text-xs text-muted-foreground tabular-nums">
+      {parts.join(" · ")}
+    </span>
+  );
+};
 
 /** Only the canonical backend ownership projection controls guidance. */
 export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({

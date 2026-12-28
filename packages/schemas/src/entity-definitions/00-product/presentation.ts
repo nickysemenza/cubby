@@ -50,6 +50,7 @@ export const productPresentation = defineEntityPresentation({
       title: "Stocked at",
       relation: "inventory",
       weight: "answer",
+      whenEmpty: "create:inventory",
       contextFields: ["stockStatus"],
       filter: { descriptor: "productId" },
       columns: ["amount", "placement", "ownerLedgerPartyId", "verifiedAt"],
@@ -143,15 +144,16 @@ export const productPresentation = defineEntityPresentation({
     },
     {
       kind: "facts",
-      id: "owners",
-      title: "Owner",
-      fields: ["owners"],
-    },
-    {
-      kind: "facts",
       id: "identity",
       title: "Identity",
-      fields: ["brandId", "model", "categoryId", "commodity", "linkedArtists"],
+      fields: [
+        "owners",
+        "brandId",
+        "model",
+        "categoryId",
+        "commodity",
+        "linkedArtists",
+      ],
     },
     {
       kind: "facts",
