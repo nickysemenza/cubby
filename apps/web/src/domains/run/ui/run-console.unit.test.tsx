@@ -998,6 +998,234 @@ describe("RunWorkflow draft survival and fixed order", () => {
   });
 });
 
+/** An agent the test drives: its stream, its snapshots and member decisions. */
+function syntheticAgent(id: string) {
+  const encoder = new TextEncoder();
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const reads: Array<(body: unknown, status?: number) => void> = [];
+  let answerRead: (() => unknown) | undefined;
+  const decisions: Array<(response: Response | Error) => void> = [];
+  vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes(`/runs/${id}/agent/stream`))
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            streams.push(controller);
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    if (init?.method === "POST")
+      return new Promise<Response>((resolve, reject) => {
+        decisions.push((outcome) =>
+          outcome instanceof Error ? reject(outcome) : resolve(outcome),
+        );
+      });
+    if (answerRead) return Response.json(answerRead());
+    return new Promise<Response>((resolve) => {
+      reads.push((body, status = 200) =>
+        resolve(Response.json(body, { status })),
+      );
+    });
+  });
+  return {
+    streams,
+    reads,
+    decisions,
+    /** Answers every later snapshot read at once. */
+    answerReadsWith: (answer: () => unknown) => {
+      answerRead = answer;
+    },
+    push: (value: unknown) =>
+      streams
+        .at(-1)!
+        .enqueue(encoder.encode(`data: ${JSON.stringify(value)}\n\n`)),
+    end: () => streams.at(-1)!.close(),
+  };
+}
+
+const agentSnapshot = (
+  text: string,
+  question: string | null = null,
+  status = "running",
+) => ({
+  status,
+  messages: [
+    {
+      id: "agent-m1",
+      role: "assistant",
+      purpose: "coordinator",
+      display: "12:00",
+      createdAt: at(-10),
+      parts: [{ type: "text", text }],
+    },
+  ],
+  settlements: [],
+  ...(question !== null && {
+    browserState: {
+      stage: "awaiting_member",
+      observationsUsed: 1,
+      maxObservations: 10,
+      visitedPages: [],
+      latestProposal: null,
+      pendingIntervention: {
+        taskId: "task-1",
+        interventionId: question,
+        kind: "clarification",
+        prompt: `Synthetic question ${question}`,
+      },
+    },
+  }),
+});
+
+const pagePlace = (opening: "live" | "finished") => ({
+  surface: "page" as const,
+  rows: null,
+  opening,
+  anchor: (part: string) => part,
+  onOpenAll: () => {},
+});
+
+describe("Repair question authority in the mounted workflow", () => {
+  function renderRepair() {
+    const id = runShortcode.parse(testShortcode("run", "repair-fence"));
+    const agent = syntheticAgent(id);
+    currentRun = makeRunDetail({
+      publicId: id,
+      purpose: "purchase_repair",
+      dispatch: {
+        eventId: "evt-fence",
+        state: "started",
+        error: null,
+        coordinatorStartedAt: at(-20),
+      },
+    });
+    render(
+      <RunWorkflow
+        record={entityReadFixture(entityFieldEnvelopeSchemas.run.detail, {
+          id,
+          status: "running",
+          purpose: "purchase_repair",
+        })}
+        place={pagePlace("live")}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    return agent;
+  }
+  const note = "Signed in on synthetic tab";
+
+  it("withdraws the question when the held stream ends cleanly and restores the draft with it", async () => {
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Trace before the end", "int-1"));
+    fireEvent.change(await screen.findByLabelText("Note for agent"), {
+      target: { value: note },
+    });
+
+    agent.end();
+    await waitFor(() =>
+      expect(screen.queryByTestId("repair-intervention")).toBeNull(),
+    );
+    expect(screen.getByText("Trace before the end")).toBeTruthy();
+
+    // The next connection confirms the question is still open.
+    await waitFor(() => expect(agent.streams).toHaveLength(2), {
+      timeout: 3_000,
+    });
+    agent.push(agentSnapshot("Trace before the end", "int-1"));
+    expect(await screen.findByLabelText("Note for agent")).toHaveValue(note);
+  });
+
+  it("keeps a sent question locked until a response requested after the send", async () => {
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Waiting on you", "int-1"));
+    fireEvent.change(await screen.findByLabelText("Note for agent"), {
+      target: { value: note },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(agent.decisions).toHaveLength(1));
+    agent.decisions[0]!(new Error("Synthetic network drop"));
+    await screen.findByTestId("repair-send-unconfirmed");
+
+    // The stream opened before the send delivers the question once more.
+    agent.push(agentSnapshot("Delayed line", "int-1"));
+    await screen.findByText("Delayed line");
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+    expect(screen.getByTestId("repair-send-unconfirmed")).toBeTruthy();
+
+    // Checking asks again, and only that answer reopens the question.
+    fireEvent.click(screen.getByRole("button", { name: "Check run status" }));
+    await waitFor(() => expect(agent.reads).toHaveLength(1));
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+    agent.reads[0]!(agentSnapshot("Delayed line", "int-1"));
+    expect(await screen.findByLabelText("Note for agent")).toHaveValue(note);
+    expect(screen.queryByTestId("repair-send-unconfirmed")).toBeNull();
+  });
+
+  it("does not restore an answered question from history cached before the live stream", async () => {
+    const id = runShortcode.parse(testShortcode("run", "repair-fence"));
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Answered live"));
+    await screen.findByText("Answered live");
+    // Read while the Run was paused earlier, before this stream.
+    harness.queryClient.setQueryData(
+      ["agent-history", id],
+      agentSnapshot("Older history", "int-1", "idle"),
+    );
+
+    currentRun = { ...currentRun, status: "paused" };
+    await invalidateOperationTags(harness.queryClient, ripple.runOnly);
+    await waitFor(() => expect(agent.reads.length).toBeGreaterThan(0));
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+    expect(screen.getByText("Answered live")).toBeTruthy();
+    agent.reads.at(-1)!(agentSnapshot("Current history", "int-2", "idle"));
+    expect(await screen.findByText("Synthetic question int-2")).toBeTruthy();
+  });
+});
+
+describe("Steering draft across run phases", () => {
+  it("keeps an unsent instruction through finished, active, inactive and active again", async () => {
+    const agent = syntheticAgent(runId);
+    agent.answerReadsWith(() =>
+      agentSnapshot("Synthetic history", null, "idle"),
+    );
+    const become = async (status: "completed" | "running") => {
+      currentRun = makeRunDetail({
+        status,
+        endedAt: status === "running" ? null : at(0),
+      });
+      await invalidateOperationTags(harness.queryClient, ripple.runOnly);
+    };
+    currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
+    render(
+      <RunWorkflow
+        record={makeRunRecord({ status: "completed" })}
+        place={pagePlace("finished")}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await screen.findByTestId("run-workflow");
+    expect(screen.queryByLabelText("Steer live agent")).toBeNull();
+
+    await become("running");
+    fireEvent.change(await screen.findByLabelText("Steer live agent"), {
+      target: { value: "Check the synthetic order" },
+    });
+    await become("completed");
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Steer live agent")).toBeNull(),
+    );
+    await become("running");
+    expect(await screen.findByLabelText("Steer live agent")).toHaveValue(
+      "Check the synthetic order",
+    );
+  });
+});
+
 describe("Agent trace history loading and durable timeline", () => {
   it("does not fetch agent history while a finished trace is folded, shows inline Retry on 500 without toasting, and keeps durable history reachable", async () => {
     const finishedId = runShortcode.parse(testShortcode("run", "trace-fin"));

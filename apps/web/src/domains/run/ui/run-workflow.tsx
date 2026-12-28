@@ -14,7 +14,13 @@ import {
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
-import { useId, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
@@ -230,6 +236,8 @@ function LiveAgentWork({
   data,
   isPhotoRun,
   isRepair,
+  prompt,
+  onPromptChange,
   traceFilter,
   onTraceFilterChange,
   highlightedEntityIds,
@@ -240,6 +248,9 @@ function LiveAgentWork({
   data: ReturnType<typeof useRunConsoleData>;
   isPhotoRun: boolean;
   isRepair: boolean;
+  /** Held by the workflow: this panel comes and goes with the agent. */
+  prompt: string;
+  onPromptChange: Dispatch<SetStateAction<string>>;
   traceFilter: TraceFilter;
   onTraceFilterChange: (next: TraceFilter) => void;
   highlightedEntityIds: ReadonlySet<string>;
@@ -247,7 +258,6 @@ function LiveAgentWork({
   messageJump: { id: string } | null;
 }) {
   const composerId = useId();
-  const [prompt, setPrompt] = useState("");
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
 
@@ -361,7 +371,9 @@ function LiveAgentWork({
             data.promptMutation.mutate(trimmed, {
               onSuccess: () => {
                 // Keep anything the member typed while the send was in flight.
-                setPrompt((current) => (current === submitted ? "" : current));
+                onPromptChange((current) =>
+                  current === submitted ? "" : current,
+                );
               },
             });
           }}
@@ -373,7 +385,7 @@ function LiveAgentWork({
             id={composerId}
             className="h-9 min-w-0 flex-1 rounded-control border border-input bg-sheet px-3 text-sm text-foreground placeholder:text-muted-foreground"
             value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
+            onChange={(event) => onPromptChange(event.target.value)}
             placeholder="Steer the live agent with a concise instruction…"
           />
           <Button
@@ -823,6 +835,7 @@ function RunWorkflowBody({
   const data = useRunConsoleData(record, {
     loadHistory: isRepair || opening === "live",
   });
+  const [prompt, setPrompt] = useState("");
   const [traceFilter, setTraceFilter] = useState<TraceFilter>("all");
   const [highlightedEntityIds, setHighlightedEntityIds] = useState<
     ReadonlySet<string>
@@ -927,6 +940,8 @@ function RunWorkflowBody({
       data={data}
       isPhotoRun={isPhotoRun}
       isRepair={isRepair}
+      prompt={prompt}
+      onPromptChange={setPrompt}
       traceFilter={traceFilter}
       onTraceFilterChange={setTraceFilter}
       highlightedEntityIds={highlightedEntityIds}
