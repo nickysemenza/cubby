@@ -292,12 +292,15 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "inventoryOwnerDefaultEnabled",
         column: {
-          defaultValue: false,
+          defaultValue: true,
         },
         kind: "boolean",
+        label: "Default inventory owner",
+        description:
+          "On by default so orders on this account inherit this member as inventory owner. Turn off for shared household stores.",
         control: { kind: "checkbox" },
         display: { list: false },
-        validation: defaultVal(z.boolean(), false),
+        validation: defaultVal(z.boolean(), true),
       },
       {
         key: "standingMailPurchaser",

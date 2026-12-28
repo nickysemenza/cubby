@@ -36,9 +36,9 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-import { qualityCheck } from "./builders";
 import { clearDataException, setDataException } from "./exceptions";
 import { loadDataQualities } from "./hydrate";
+import { evaluateRule, filled } from "./rules";
 import { loadPublishedQuality, prepareQualityPublications } from "./stored";
 
 const page = { pageIndex: 0, pageSize: 50 };
@@ -72,9 +72,9 @@ describe("data quality: list filters, sort and hydration agree", () => {
         present: hasText(value),
         trimmed: value === null ? null : trimText(value),
       });
-      expect(
-        qualityCheck.required<{ value: string | null }>("value")({ value }),
-      ).toBe(hasText(value) ? "pass" : "gap");
+      expect(evaluateRule({ pass: { value: filled } }, { value })).toBe(
+        hasText(value) ? "pass" : "gap",
+      );
       expect(value === null ? null : trimText(value)).toBe(
         value?.trim() ?? null,
       );

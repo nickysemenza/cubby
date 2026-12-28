@@ -8,15 +8,11 @@ import {
   financialTransaction,
   ledgerTransfer,
 } from "~/server/db/retained-tables";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { filled } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
 const LEDGER_TRANSFER_QUALITY_RULES_VERSION = 3;
-
-type LedgerTransferQualityRecord = Awaited<
-  ReturnType<typeof loadLedgerTransferQualityRecords>
->[number];
 
 export const ledgerTransferChecks = defineStoredEntityChecks({
   entity: "ledgerTransfer",
@@ -24,9 +20,7 @@ export const ledgerTransferChecks = defineStoredEntityChecks({
   rulesVersion: LEDGER_TRANSFER_QUALITY_RULES_VERSION,
   load: loadLedgerTransferQualityRecords,
   checks: {
-    ledger_transfer_transaction: qualityCheck.hasRelated(
-      (record: LedgerTransferQualityRecord) => record.transactions,
-    ),
+    ledger_transfer_transaction: { pass: { transactions: filled } },
   },
 });
 

@@ -11,14 +11,13 @@ import { cn } from "cn";
 import { type FC, useState } from "react";
 
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
-import { Image } from "~/ui/domain/image";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Row } from "~/ui/surfaces/row";
 
 import {
-  PhotoCornerPill,
+  PhotoGalleryPreview,
   PhotoMetadataFooter,
 } from "../entity-media/entity-media-section";
 import { PhotoViewer } from "../entity-media/photo-viewer";
@@ -58,6 +57,7 @@ const EntityImageList: FC<EntityImageListProps> = ({
   explainImageChain,
 }) => {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [initialCutout, setInitialCutout] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
 
   const effectiveFit =
@@ -96,6 +96,7 @@ const EntityImageList: FC<EntityImageListProps> = ({
                 (coverImageId ? coverImageId === image.id : index === 0);
               const isFeatured =
                 featuredCover && images.length >= 2 && index === 0;
+              const hasPair = Boolean(representations?.transparent);
               return (
                 <div
                   key={image.id}
@@ -108,48 +109,42 @@ const EntityImageList: FC<EntityImageListProps> = ({
                   onDragEnd={() => setDraggedIndex(null)}
                   className={cn(
                     "min-w-0",
-                    isFeatured && "sm:col-span-2 sm:row-span-2",
+                    hasPair && "col-span-2",
+                    isFeatured && !hasPair && "sm:col-span-2 sm:row-span-2",
                     draggedIndex === index && "opacity-50",
                   )}
                 >
-                  <div className="group relative aspect-square overflow-hidden rounded-md border bg-muted/30">
-                    <PhotoCornerPill
-                      isCover={isCover}
-                      pinned={
-                        coverMode === "pinned" && coverImageId === image.id
-                      }
-                      sourceClass="own"
-                    />
-                    <button
-                      type="button"
-                      className="absolute inset-0 z-10 cursor-zoom-in rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                      aria-label={`View ${image.filename}`}
-                      onClick={() => setViewerIndex(index)}
-                    />
-                    <Image
-                      preview={false}
-                      src={publicOriginalImageUrl(image)}
-                      alt={image.filename}
-                      displayWidth={isFeatured ? 640 : 320}
-                      fit={effectiveFit}
-                      className="h-full w-full transition-transform duration-150 group-hover:scale-[1.02]"
-                    />
-                    {onRemove ? (
-                      <TileOverlay
-                        remove={{
-                          "aria-label": `Remove ${image.filename}`,
-                          title: `Remove ${image.filename}`,
-                          onClick: (event) => {
-                            event.stopPropagation();
-                            onRemove(image.id);
-                          },
-                        }}
-                      />
-                    ) : null}
-                  </div>
+                  <PhotoGalleryPreview
+                    original={publicOriginalImageUrl(image)}
+                    representations={representations ?? undefined}
+                    title={image.filename}
+                    entity={entity}
+                    isCover={isCover}
+                    pinned={coverMode === "pinned" && coverImageId === image.id}
+                    fit={effectiveFit}
+                    displayWidth={isFeatured && !hasPair ? 640 : 320}
+                    onOpen={(cutout) => {
+                      setInitialCutout(cutout);
+                      setViewerIndex(index);
+                    }}
+                    actions={
+                      onRemove && (
+                        <TileOverlay
+                          remove={{
+                            "aria-label": `Remove ${image.filename}`,
+                            title: `Remove ${image.filename}`,
+                            onClick: (event) => {
+                              event.stopPropagation();
+                              onRemove(image.id);
+                            },
+                          }}
+                        />
+                      )
+                    }
+                  />
                   <PhotoMetadataFooter
                     kindLabel={image.filename}
-                    hasCutout={Boolean(representations?.transparent)}
+                    showsVersions={hasPair}
                   />
                 </div>
               );
@@ -159,7 +154,11 @@ const EntityImageList: FC<EntityImageListProps> = ({
             imageUrl={publicOriginalImageUrl}
             images={images}
             index={viewerIndex}
-            onIndexChange={setViewerIndex}
+            initialCutout={initialCutout}
+            onIndexChange={(index) => {
+              setInitialCutout(false);
+              setViewerIndex(index);
+            }}
             onOpenChange={(open) => {
               if (!open) setViewerIndex(null);
             }}

@@ -25,12 +25,15 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { soleCardAccessSql } from "~/domains/financial-account/server/repo/purchaser";
+import { settlementTransactionSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import {
   resolveBeneficiaryEvidence,
   resolvePaymentEvidence,
 } from "~/domains/inventory/server/repo/ownership-evidence";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
   expenseAcquisitionSql,
   actualExpense,
@@ -426,11 +429,28 @@ const loadPaymentDefaults = async (
   purchaseIds: PurchaseId[],
 ) => {
   if (purchaseIds.length === 0) return [];
+  const primaryCardholder = effectiveFieldSql(
+    "financialAccount",
+    "primaryCardholderId",
+    quotedTable(financialAccount),
+  );
+  const chargeDate = sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`;
+  const noAuthorizedUsers = sql`jsonb_array_length(${financialAccount.authorizedUsers}) = 0`;
+  const soleAccess = sql<boolean>`(
+    (${primaryCardholder} IS NULL OR ${primaryCardholder} = ${financialAccount.ledgerPartyId})
+    AND (
+      ${noAuthorizedUsers}
+      OR (
+        ${soleCardAccessSql(sql`${financialAccount.authorizedUsers}`, chargeDate)}
+        AND ${soleCardAccessSql(sql`${financialAccount.authorizedUsers}`, sql`${purchase.date}`)}
+      )
+    )
+  )`;
   return await client
     .select({
       purchaseId: financialTransactionAllocation.purchaseId,
       ledgerPartyId: financialAccount.ledgerPartyId,
-      enabled: financialAccount.inventoryOwnerDefaultEnabled,
+      soleAccess,
       accountId: financialAccount.id,
       accountShortcode: financialAccount.shortcode,
       transactionId: financialTransaction.id,
@@ -442,13 +462,20 @@ const loadPaymentDefaults = async (
     })
     .from(financialTransactionAllocation)
     .innerJoin(
+      purchase,
+      and(
+        eq(financialTransactionAllocation.purchaseId, purchase.id),
+        notDeleted(purchase),
+      ),
+    )
+    .innerJoin(
       financialTransaction,
       and(
         eq(
           financialTransactionAllocation.transactionId,
           financialTransaction.id,
         ),
-        notDeleted(financialTransaction),
+        settlementTransactionSql(sql.raw(quotedTable(financialTransaction))),
       ),
     )
     .innerJoin(
@@ -630,14 +657,14 @@ const resolveInheritedCandidate = (args: {
     reason: paymentResolution.reason,
     effect: paymentOwnerId ? "used" : "blocked",
     observed: payments.map((row) => ({
-      label: "Payment account policy",
-      fields: ["inventoryOwnerDefaultEnabled", "ledgerPartyId"],
+      label: "Payment account",
+      fields: ["ledgerPartyId"],
       entity: {
         entityKind: "financialAccount",
         entityId: row.accountShortcode,
       },
       value: {
-        inventoryOwnerDefaultEnabled: row.enabled,
+        soleAccess: row.soleAccess,
         party: partyEvidence(row.ledgerPartyId),
         partyPresent: row.ledgerPartyId !== null,
         transaction: row.transactionShortcode,
@@ -680,7 +707,7 @@ const resolveInheritedCandidate = (args: {
                 transactionId: row.transactionId,
                 accountId: row.accountId,
                 allocationAmount: row.allocationAmount,
-                enabled: row.enabled,
+                soleAccess: row.soleAccess,
                 ledgerPartyId: row.ledgerPartyId,
               }))
               .sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
@@ -901,7 +928,7 @@ const INHERITED_SOURCE_PHRASES = {
   acquisition: "Acquisition context",
   inherited_beneficiary: "Purchase beneficiary",
   inherited_vendor_account: "Vendor account default",
-  inherited_payment_account: "Payment account default",
+  inherited_payment_account: "Payment account",
 } satisfies Record<InventoryOwnershipStep["source"], string>;
 
 const OWNERSHIP_SOURCE_ENTITY = {

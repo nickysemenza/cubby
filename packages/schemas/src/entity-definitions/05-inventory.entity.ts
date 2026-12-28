@@ -481,9 +481,9 @@ const { definition, readSchemas } = defineEntityModel(
           explanation: {
             evidence: { kind: "ownership" },
             ruleId: "inventory.effective-owner",
-            version: 2,
+            version: 3,
             description:
-              "An owner set on the entry (or Household) wins; otherwise one recorded acquisition supplies its beneficiary, then an enabled vendor account default, then an enabled payment account default.",
+              "An owner set on the entry (or Household) wins; otherwise one recorded acquisition supplies its beneficiary, then an enabled vendor account default, then a sole-use individual payment account.",
             projections: {
               list: "ownerLedgerPartyId",
               detail: "ownerLedgerPartyId",

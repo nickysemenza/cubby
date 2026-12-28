@@ -125,6 +125,7 @@ const inventoryOwnershipCompute: DerivedCompute = async (db, ids) => {
               : (trace.steps.find((step) => step.decides)?.source ??
                 "unresolved"),
           fallbackSource: trace.fallbackSource,
+          ruleVersion: 3,
         },
         sort: trace.ownership.effectiveOwner?.name ?? null,
         decision: {
@@ -169,6 +170,7 @@ export const productOwnershipCompute: DerivedCompute = async (db, ids) => {
               owner.ref?.entityId ??
               (owner.inherited ? OWNER_FILTER_UNKNOWN : OWNER_FILTER_HOUSEHOLD),
           ),
+          ruleVersion: 3,
         },
         sort: null,
       },

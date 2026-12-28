@@ -30,6 +30,9 @@ it("keeps default RecordPill to one truncated line and reveals the full name via
   expect(pill).toHaveAttribute("title", fullName);
   expect(pill.getBoundingClientRect().height).toBeLessThanOrEqual(28);
   expect(nameEl.scrollWidth).toBeGreaterThan(nameEl.clientWidth);
+  // Truncation also clips vertically, so the line must fit descenders.
+  expect(nameEl.scrollHeight).toBeLessThanOrEqual(nameEl.clientHeight);
+  expect(nameEl.clientHeight).toBeGreaterThanOrEqual(16);
 
   // Keyboard focus reveals the full name tooltip and Escape closes it.
   await userEvent.tab();

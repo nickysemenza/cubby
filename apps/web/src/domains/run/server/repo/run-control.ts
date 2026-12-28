@@ -63,6 +63,7 @@ import {
 } from "~/domains/run/server/repo/purpose-policy";
 import { failOperationsForRun } from "~/domains/run/server/repo/run-operation";
 import { recordRunProgress } from "~/domains/run/server/repo/run-progress";
+import { reopenFailedRunSteps } from "~/domains/run/server/repo/run-step";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import {
   requestHostedTurnRetirement,
@@ -779,14 +780,34 @@ export async function controlRun(
         id: runTable.id,
         publicId: runTable.shortcode,
         status: runTable.status,
+        deletedAt: runTable.deletedAt,
       })
       .from(runTable)
       .where(eq(runTable.predecessorRunId, scope.runId))
       .orderBy(desc(runTable.startedAt))
       .limit(1);
+    const [liveSuccessor] =
+      existingSuccessor && existingSuccessor.deletedAt === null
+        ? [existingSuccessor]
+        : await tx
+            .select({
+              id: runTable.id,
+              publicId: runTable.shortcode,
+              status: runTable.status,
+            })
+            .from(runTable)
+            .where(
+              and(
+                eq(runTable.predecessorRunId, scope.runId),
+                notDeleted(runTable),
+              ),
+            )
+            .orderBy(desc(runTable.startedAt))
+            .limit(1);
     const row = {
       ...locked,
       hasSuccessor: existingSuccessor !== undefined,
+      hasLiveSuccessor: liveSuccessor !== undefined,
       receiptRepair:
         locked.purpose === "mail_import" &&
         Boolean(
@@ -898,6 +919,18 @@ export async function controlRun(
       const parsedPurpose = hostedRunStepPurposeSchema.safeParse(
         locked.purpose,
       );
+      if (action === "retry_failed_slice") {
+        const reopened = await reopenFailedRunSteps(txDb, {
+          id: scope.runId,
+          purpose: locked.purpose,
+          input: locked.input,
+        });
+        if (reopened.length === 0)
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "This Run has no failed steps to retry.",
+          );
+      }
       if (parsedPurpose.success) {
         const targetPurpose = parsedPurpose.data;
         await runAfterCommit(txDb, async () => {
@@ -947,13 +980,13 @@ export async function controlRun(
       };
     }
     if (input.action === "retry" || input.action === "escalate_sol") {
-      if (existingSuccessor) {
+      if (liveSuccessor) {
         return {
           publicId: input.runPublicId,
           status: locked.status,
-          successorRunId: existingSuccessor.id,
-          successorRunPublicId: existingSuccessor.publicId,
-          successorStatus: existingSuccessor.status,
+          successorRunId: liveSuccessor.id,
+          successorRunPublicId: liveSuccessor.publicId,
+          successorStatus: liveSuccessor.status,
           created: false,
         };
       }

@@ -10,9 +10,11 @@ import {
   qualityOverview,
   recipeCoverageInput,
   recipeCoveragePage,
-  qualityComparison,
-  qualityComparisonInput,
 } from "@cubby/schemas/observability";
+import {
+  qualityRubric,
+  qualityRubricInput,
+} from "@cubby/schemas/quality-rubric";
 import { projectionFreshness } from "@cubby/schemas/work-status";
 import { z } from "zod";
 
@@ -72,13 +74,13 @@ export const observabilityContract = defineContract(
         profile: "live-status",
       },
     }),
-    qualityComparison: query({
+    qualityRubric: query({
       exposure: "view",
       readPolicy: "strong",
-      input: qualityComparisonInput,
-      output: qualityComparison,
+      input: qualityRubricInput,
+      output: qualityRubric,
       description:
-        "Compare one page of current record checks, excluding diagnostics from the score.",
+        "Every quality check of a record type with when it applies and when it passes. With a record, its live result and which facts hold.",
       cache: { tags: [["workQueue"]], profile: "live-status" },
     }),
     recipeCoverage: query({

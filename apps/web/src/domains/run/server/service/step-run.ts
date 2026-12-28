@@ -5,7 +5,6 @@ import {
   isExecutedRunPurpose,
   isStepRunPurpose,
   RUN_KINDS,
-  sweepRunInput,
   type RunStepDeclaration,
 } from "@cubby/schemas/run-fields";
 import {
@@ -41,8 +40,10 @@ import {
   listRunSteps,
   otherActiveRun,
   pauseStepRun,
+  plannedStepKeysForRun,
   readStepRunOwner,
   recordRunStepPage,
+  reopenFailedRunSteps,
   reopenRunStep,
   startRunStep,
   type RunStepRow,
@@ -62,28 +63,20 @@ export { type StepDriver, type StepPage, type StepPlan } from "./step-driver";
 type RunRow = StepRunOwner;
 type Tallies = Record<string, number>;
 
+export { reopenFailedRunSteps };
+
 /** A Sweep runs the declared steps of the families its input chose, in declared order. */
 async function planForRun(
   owner: Pick<RunRow, "purpose" | "input">,
 ): Promise<StepPlan> {
   if (!isStepRunPurpose(owner.purpose) || !isExecutedRunPurpose(owner.purpose))
     throw new Error(`${owner.purpose} Runs are not executed by run.execute`);
-  const families =
-    owner.purpose === "sweep"
-      ? new Set<string>(
-          sweepRunInput
-            .parse(owner.input)
-            .families.map((entry) => entry.family),
-        )
-      : null;
+  const allowedKeys = plannedStepKeysForRun(owner.purpose, owner.input);
   const drivers = await stepDriversFor(owner.purpose);
   const declarations: readonly RunStepDeclaration[] =
     RUN_KINDS[owner.purpose].steps;
   return declarations
-    .filter(
-      (declaration) =>
-        !families || !declaration.family || families.has(declaration.family),
-    )
+    .filter((declaration) => allowedKeys.has(declaration.key))
     .flatMap((declaration) => {
       const driver = drivers[declaration.key];
       return driver ? [{ declaration, driver }] : [];

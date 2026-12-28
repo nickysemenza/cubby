@@ -42,6 +42,7 @@ import {
 } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
+  type ComponentProps,
   createContext,
   useCallback,
   useContext,
@@ -4042,7 +4043,9 @@ function photoDecisionStatus(
   action: ReturnType<typeof useReviewAction>,
   layout: PhotoLayout,
   activeKey: string | null,
+  hasGroups: boolean,
 ): string {
+  if (!hasGroups) return "";
   if (action.variables?.action === "approve" || action.data?.saveConflicts)
     return "";
   const saving = action.variables?.action === "save";
@@ -4289,16 +4292,19 @@ function PhotoReviewLayoutControl({
 }
 
 function PhotoReviewListControls({
+  hasGroups,
   scope,
   layout,
   active,
   layoutControl,
 }: {
+  hasGroups: boolean;
   scope: ReturnType<typeof usePhotoReviewScope>;
   layout: PhotoLayout;
   active: boolean;
   layoutControl: ReactNode;
 }) {
+  if (!hasGroups) return null;
   const displayHere =
     scope.admitted.length > 0 &&
     !active &&
@@ -4420,6 +4426,27 @@ function PhotoReviewSurface({
       )}
     </>
   );
+}
+
+/** Only counts that say something; a fresh batch has no groups to tally. */
+function photoReviewCaption(
+  photos: number,
+  counts: Readonly<Record<string, number>>,
+) {
+  return [
+    countLabel(photos, "photo"),
+    ...Object.entries(counts).flatMap(([label, count]) =>
+      count > 0 ? [`${count} ${label}`] : [],
+    ),
+  ].join(" · ");
+}
+
+/** The review surface, or nothing for a batch that never received a photo. */
+function PhotoReviewSurfaceIfAny({
+  shown,
+  ...surface
+}: { shown: boolean } & ComponentProps<typeof PhotoReviewSurface>) {
+  return shown ? <PhotoReviewSurface {...surface} /> : null;
 }
 
 export function PhotoGroupReview({
@@ -4846,9 +4873,17 @@ export function PhotoGroupReview({
   const layoutControl = (
     <PhotoReviewLayoutControl layout={layout} onLayoutChange={setLayout} />
   );
-  const reviewCaption = `${countLabel(images.length, "photo")} · ${proposed.length} to review · ${reviewView.attentionCount} need attention · ${reviewView.ready.length} ready · ${settled.length} settled · ${review.unassignedImageIds.length} photos not in a group`;
+  const reviewCaption = photoReviewCaption(images.length, {
+    "to review": proposed.length,
+    "need attention": reviewView.attentionCount,
+    ready: reviewView.ready.length,
+    settled: settled.length,
+    "not in a group": review.unassignedImageIds.length,
+  });
+  const hasGroups = review.proposals.length > 0;
   const listControls = (
     <PhotoReviewListControls
+      hasGroups={hasGroups}
       scope={reviewView}
       layout={layout}
       active={activeKey !== null}
@@ -4876,7 +4911,7 @@ export function PhotoGroupReview({
   const reviewStatus = (
     <>
       <output className="text-xs text-muted-foreground">
-        {photoDecisionStatus(action, layout, activeKey)}
+        {photoDecisionStatus(action, layout, activeKey, hasGroups)}
       </output>
       {!showApprovalBar && approvalStatus}
       {staleConflict ? (
@@ -5027,7 +5062,8 @@ export function PhotoGroupReview({
                 </RecordList>
               </Section>
             ) : null}
-            <PhotoReviewSurface
+            <PhotoReviewSurfaceIfAny
+              shown={hasGroups || images.length > 0}
               caption={reviewCaption}
               layout={layout}
               active={activeKey !== null}

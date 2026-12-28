@@ -14,7 +14,8 @@ import {
   MAIL_TRANSIENT_RETRIES_PER_REVISION,
   mailRunEndedTransiently,
   readMailRunRoster,
-  readMailSourceTransfers,
+  readMailRunRostersForRuns,
+  readMailSourceTransfersForRuns,
   releaseUnsettledMailRunSources,
   transferMailRunSources,
   transientImportRetries,
@@ -33,35 +34,50 @@ import { run as runTable } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /**
- * A Mail import Run's frozen roster with each source's latest applicable
- * outcome. An erased Run has no targets; its outcome receipts never stand in
- * for the roster.
+ * Shared Mail import target projection for one or many Runs: used by both
+ * lifecycle execution (`mailRunTargets`) and command eligibility/revisions
+ * (`run-commands.ts`) so ownership, transfer receipts and outcome receipts
+ * never diverge.
  */
-async function mailRunTargets(
+export async function readMailRunTargetsForRuns(
   client: DrizzleClient | DrizzleTransaction,
-  runId: RunId,
-): Promise<RunTargetRow[]> {
-  const mail = (await readMailRunRoster(client, runId)) ?? [];
-  const receipts = await listRunTargetOutcomes(client, [runId]);
-  const transfers = await readMailSourceTransfers(client, runId);
-  // A checksum-matched transfer receipt ends this Run's responsibility; its
-  // destination is where the source went, whatever the Email reads now.
+  runIds: readonly RunId[],
+  { omitMissing = false }: { omitMissing?: boolean } = {},
+): Promise<Map<RunId, RunTargetRow[]>> {
+  const targetsByRun = new Map<RunId, RunTargetRow[]>();
+  if (!runIds.length) return targetsByRun;
+  const [rosters, receipts, transfersByRun] = await Promise.all([
+    readMailRunRostersForRuns(client, runIds, omitMissing),
+    listRunTargetOutcomes(client, runIds),
+    readMailSourceTransfersForRuns(client, runIds),
+  ]);
+  const receiptsByRun = new Map<RunId, typeof receipts>();
+  for (const receipt of receipts) {
+    if (!receipt.runId) continue;
+    const list = receiptsByRun.get(receipt.runId);
+    if (list) list.push(receipt);
+    else receiptsByRun.set(receipt.runId, [receipt]);
+  }
   const transferOf = (
+    runId: RunId,
     orderMailId: string,
     checksum: string,
     owned: boolean,
   ) => {
-    const transfer = transfers.get(orderMailId);
+    const transfer = transfersByRun.get(runId)?.get(orderMailId);
     return !owned && transfer?.checksum === checksum ? transfer : undefined;
   };
   const ownerIds = [
     ...new Set(
-      mail.flatMap(({ email, orderMailId, checksum, owned }) => [
-        ...(!owned && email.runId ? [email.runId] : []),
-        ...(transferOf(orderMailId, checksum, owned)
-          ? [transferOf(orderMailId, checksum, owned)!.toRunId]
-          : []),
-      ]),
+      [...rosters].flatMap(([runId, mail]) =>
+        mail.flatMap(({ email, orderMailId, checksum, owned }) => {
+          const transfer = transferOf(runId, orderMailId, checksum, owned);
+          return [
+            ...(!owned && email.runId ? [email.runId] : []),
+            ...(transfer ? [transfer.toRunId] : []),
+          ];
+        }),
+      ),
     ),
   ];
   const owners = ownerIds.length
@@ -70,73 +86,94 @@ async function mailRunTargets(
         .from(runTable)
         .where(inArray(runTable.id, ownerIds))
     : [];
-  const shortcodeOf = (id: string) =>
-    owners.find((owner) => owner.id === id)?.shortcode;
-  return mail.map(({ email, orderMailId, checksum, position, owned }) => {
-    const transfer = transferOf(orderMailId, checksum, owned);
-    const outcome = receipts
-      .filter(
-        (item) =>
-          item.workKey === orderMailId &&
-          (item.targetFingerprint === checksum ||
-            // Migrated hashes include a retired research version. Their
-            // original Run/source identity binds them to this frozen roster.
-            (item.operationId.startsWith("migrated-target:") &&
-              item.entityKind === "run" &&
-              item.entityId === runId &&
-              item.sourceKind === "mail_message" &&
-              item.sourceExternalKey === orderMailId)),
-      )
-      .sort((a, b) =>
-        (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
-      )[0];
-    return {
-      id: email.id,
-      entityId: email.id,
-      entityKind: "email" as const,
-      workKey: orderMailId,
-      transferable: owned,
-      position,
-      vendorAccountId: null,
-      vendorAccountCode: null,
-      vendorAccountLabel: null,
-      sourceKind: "mail_message",
-      sourceExternalKey: orderMailId,
-      targetFingerprint: checksum,
-      entityCode: parseShortcodeFor("email", email.shortcode),
-      // The historical outcome stays; the state no longer asks this Run.
-      state: transfer
-        ? ("skipped" as const)
-        : (outcome?.state ??
-          (owned && email.status === "completed"
-            ? ("completed" as const)
-            : owned && email.status === "researching"
-              ? ("pending" as const)
-              : ("unresolved" as const))),
-      outcome: outcome
-        ? outcome.outcome
-        : owned && email.status === "completed"
-          ? ("verified" as const)
-          : null,
-      warning: transfer
-        ? `Imported by ${shortcodeOf(transfer.toRunId) ?? "another Run"}.`
-        : outcome
-          ? outcome.warning
-          : !owned
-            ? email.runId
-              ? `Moved to ${shortcodeOf(email.runId) ?? "another Run"}.`
-              : "Returned to Mail discovery after this Run ended."
-            : email.classificationReason,
-      diff: null,
-      completedAt: outcome
-        ? outcome.completedAt
-          ? new Date(outcome.completedAt)
-          : null
-        : owned && email.status === "completed"
-          ? email.updatedAt
-          : null,
-    };
-  });
+  const shortcodeOf = new Map(
+    owners.map((owner) => [owner.id, owner.shortcode]),
+  );
+  for (const runId of runIds) {
+    const mail = rosters.get(runId) ?? [];
+    const runReceipts = receiptsByRun.get(runId) ?? [];
+    targetsByRun.set(
+      runId,
+      mail.map(({ email, orderMailId, checksum, position, owned }) => {
+        const transfer = transferOf(runId, orderMailId, checksum, owned);
+        const outcome = runReceipts
+          .filter(
+            (item) =>
+              item.workKey === orderMailId &&
+              (item.targetFingerprint === checksum ||
+                // Migrated hashes include a retired research version. Their
+                // original Run/source identity binds them to this frozen roster.
+                (item.operationId.startsWith("migrated-target:") &&
+                  item.entityKind === "run" &&
+                  item.entityId === runId &&
+                  item.sourceKind === "mail_message" &&
+                  item.sourceExternalKey === orderMailId)),
+          )
+          .sort((a, b) =>
+            (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
+          )[0];
+        return {
+          id: email.id,
+          entityId: email.id,
+          entityKind: "email" as const,
+          workKey: orderMailId,
+          transferable: owned,
+          position,
+          vendorAccountId: null,
+          vendorAccountCode: null,
+          vendorAccountLabel: null,
+          sourceKind: "mail_message",
+          sourceExternalKey: orderMailId,
+          targetFingerprint: checksum,
+          entityCode: parseShortcodeFor("email", email.shortcode),
+          // The historical outcome stays; the state no longer asks this Run.
+          state: transfer
+            ? ("skipped" as const)
+            : (outcome?.state ??
+              (owned && email.status === "completed"
+                ? ("completed" as const)
+                : owned && email.status === "researching"
+                  ? ("pending" as const)
+                  : ("unresolved" as const))),
+          outcome: outcome
+            ? outcome.outcome
+            : owned && email.status === "completed"
+              ? ("verified" as const)
+              : null,
+          warning: transfer
+            ? `Imported by ${shortcodeOf.get(transfer.toRunId) ?? "another Run"}.`
+            : outcome
+              ? outcome.warning
+              : !owned
+                ? email.runId
+                  ? `Moved to ${shortcodeOf.get(email.runId) ?? "another Run"}.`
+                  : "Returned to Mail discovery after this Run ended."
+                : email.classificationReason,
+          diff: null,
+          completedAt: outcome
+            ? outcome.completedAt
+              ? new Date(outcome.completedAt)
+              : null
+            : owned && email.status === "completed"
+              ? email.updatedAt
+              : null,
+        };
+      }),
+    );
+  }
+  return targetsByRun;
+}
+
+/**
+ * A Mail import Run's frozen roster with each source's latest applicable
+ * outcome. An erased Run has no targets; its outcome receipts never stand in
+ * for the roster.
+ */
+async function mailRunTargets(
+  client: DrizzleClient | DrizzleTransaction,
+  runId: RunId,
+): Promise<RunTargetRow[]> {
+  return (await readMailRunTargetsForRuns(client, [runId])).get(runId) ?? [];
 }
 
 /**

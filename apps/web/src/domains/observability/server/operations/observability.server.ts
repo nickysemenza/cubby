@@ -19,7 +19,6 @@ import {
 import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/domains/observability/server/repo/household-pulse";
 import { readQualityOverview } from "~/domains/observability/server/repo/quality";
-import { readQualityComparison } from "~/domains/observability/server/repo/quality-comparison";
 import { readRecipeWaterfall } from "~/domains/observability/server/repo/recipe";
 import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import {
@@ -38,8 +37,10 @@ import { readProjectionFreshness } from "~/domains/work/server/repo/kernel-diagn
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse } from "~/server/cf-env";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
+import { loadQualityRubric } from "~/server/generic/data-quality/repo/hydrate";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
+import { withFieldExplanationSnapshot } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
 import { createLogger } from "~/server/observability/log";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
@@ -233,7 +234,12 @@ export const observabilityHandlers = implementOperationDomain(
         ),
       };
     },
-    qualityComparison: (ctx, input) => readQualityComparison(ctx.db, input),
+    qualityRubric: async (ctx, input) => {
+      const member = (await ctx.currentParty())?.id ?? null;
+      return withFieldExplanationSnapshot(ctx.db, (db) =>
+        loadQualityRubric(db, input, member),
+      );
+    },
     recipeCoverage: async (ctx, input) => {
       if (quietHoursEnd(new Date())) {
         return {

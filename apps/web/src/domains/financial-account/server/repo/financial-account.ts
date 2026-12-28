@@ -52,7 +52,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
-  ledgerParty,
   purchase,
   sourceTransactionRecord,
   vendor,
@@ -552,25 +551,6 @@ export const createFinancialAccount = defineMutationWriter({
         ),
       });
       assertProviderMatchesKind(identity, resolvedProviderVendorId);
-      if (data.inventoryOwnerDefaultEnabled) {
-        if (!resolvedLedgerPartyId) {
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "An inventory owner default requires an individual account owner.",
-          );
-        }
-        const [party] = await tx
-          .select({ kind: ledgerParty.kind })
-          .from(ledgerParty)
-          .where(eq(ledgerParty.id, resolvedLedgerPartyId))
-          .limit(1);
-        if (party?.kind !== "member") {
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "An inventory owner default requires an individual account owner.",
-          );
-        }
-      }
       const created = await insertWithShortcode(tx, "financialAccount", {
         ...columns,
         identity,
@@ -694,33 +674,6 @@ export const updateFinancialAccount = defineMutationWriter({
           ? before.providerVendorId
           : providerVendorId,
       );
-      const inventoryOwnerDefaultEnabled =
-        data.inventoryOwnerDefaultEnabled ??
-        before.inventoryOwnerDefaultEnabled;
-      if (inventoryOwnerDefaultEnabled) {
-        const effectivePartyId =
-          ledgerPartyId === undefined ? before.ledgerPartyId : ledgerPartyId;
-        const party = effectivePartyId
-          ? (
-              await tx
-                .select({ kind: ledgerParty.kind })
-                .from(ledgerParty)
-                .where(
-                  and(
-                    eq(ledgerParty.id, effectivePartyId),
-                    notDeleted(ledgerParty),
-                  ),
-                )
-                .limit(1)
-            )[0]
-          : null;
-        if (party?.kind !== "member") {
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "An inventory owner default requires an individual account owner.",
-          );
-        }
-      }
       if (
         ledgerPartyId !== undefined &&
         ledgerPartyId !== before.ledgerPartyId

@@ -1,4 +1,4 @@
-import { gotoAuthenticatedPage } from "./support/e2e-helpers";
+import { createProduct, gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
 test("Work opens on decisions and preserves the active queue across reloads", async ({
@@ -32,9 +32,10 @@ test("Work opens on decisions and preserves the active queue across reloads", as
   ).toBeVisible();
 });
 
-test("Quality drills into published checks and returns to the same scorecard", async ({
+test("Quality drills into a type's rules, checks a record and returns to the scorecard", async ({
   page,
 }) => {
+  await createProduct(page, "Rubric kettle");
   await gotoAuthenticatedPage(page, "/system/quality");
   const table = page.getByRole("table", { name: "Entity scorecard" });
   const night = page.getByText("No quality snapshot was retained for tonight.");
@@ -43,25 +44,21 @@ test("Quality drills into published checks and returns to the same scorecard", a
     await page.getByRole("button", { name: /Refresh/ }).click();
     await expect(table).toBeVisible();
   }
-  // A background refresh can reorder the virtualized rows during comparison.
+  // A background refresh can reorder the virtualized rows before the click.
   const filter = page.getByRole("textbox", { name: /Filter entities/ });
   await filter.fill("Product");
   await expect(
-    table.getByRole("button", { name: "Cookbook", exact: true }),
+    table.getByRole("link", { name: "Cookbook", exact: true }),
   ).toHaveCount(0);
-  const product = table.getByRole("button", { name: /^products?$/i });
-  await product.click();
+  await table.getByRole("link", { name: /^products?$/i }).click();
+  const rules = page.getByRole("table", { name: "Products quality checks" });
+  await expect(rules).toContainText("Applies");
+  await page.getByRole("combobox", { name: "Check a record" }).click();
+  await page.getByRole("option", { name: /Rubric kettle/ }).click();
+  await expect(page).toHaveURL(/record=PRD-/);
   await expect(
-    page.getByRole("heading", { name: /^product checks$/i }),
+    rules.getByRole("columnheader", { name: "Result" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "With open checks" }).click();
-  await expect(
-    page
-      .getByRole("table", { name: /product comparison/i })
-      .locator("tbody tr")
-      .first(),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Back to scorecard" }).click();
-  await expect(filter).toHaveValue("Product");
-  await expect(product).toBeVisible();
+  await page.getByText("Scorecard", { exact: true }).click();
+  await expect(table).toBeVisible();
 });

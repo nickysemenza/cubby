@@ -16,7 +16,7 @@ package struct ProjectSummaryView: View {
     let notes: String?
     let arc: (start: Date, end: Date, milestones: [SummaryMilestone])?
     let openRelations: () -> Void
-    let onPhoto: (SummaryPhoto) -> Void
+    let onPhoto: (SummaryPhoto, Bool) -> Void
 
     @Environment(AppModel.self) private var appModel
     @State private var mode: Mode = .report
@@ -27,7 +27,7 @@ package struct ProjectSummaryView: View {
     package init(
         descriptor: EntityDescriptor, row: EntityRow, photos: [SummaryPhoto], notes: String?,
         arc: (start: Date, end: Date, milestones: [SummaryMilestone])?, openRelations: @escaping () -> Void,
-        onPhoto: @escaping (SummaryPhoto) -> Void
+        onPhoto: @escaping (SummaryPhoto, Bool) -> Void
     ) {
         self.descriptor = descriptor
         self.row = row
@@ -140,7 +140,7 @@ private struct ProjectReportLens: View {
     let notes: String?
     let arc: (start: Date, end: Date, milestones: [SummaryMilestone])?
     let reports: ProjectSummaryReports
-    let onPhoto: (SummaryPhoto) -> Void
+    let onPhoto: (SummaryPhoto, Bool) -> Void
     let open: (ReportPresentation.Ref?) -> Void
 
     var body: some View {

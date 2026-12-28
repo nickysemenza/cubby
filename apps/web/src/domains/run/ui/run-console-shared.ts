@@ -147,17 +147,90 @@ function resolveAgentSnapshot({
   run: RunDetail | undefined;
 }): AgentConversationObservationSnapshot {
   if (observing) return observed;
+  // Preserve the last-good trace when a history refresh fails, while marking
+  // phase as "error" so stale approval controls are withdrawn.
+  if (historyError) {
+    return {
+      phase: "error",
+      error: historyError,
+      conversation: historyData,
+    };
+  }
   if (historyData) {
     return {
       phase: historyData.status === "absent" ? "absent" : "live",
       conversation: historyData,
     };
   }
-  if (historyError) return { phase: "error", error: historyError };
   if (hasAgent && run && !runHasAgent(run)) {
     return { phase: "absent" };
   }
   return EMPTY_AGENT_SNAPSHOT;
+}
+
+function resolveAgentTraceState({
+  recordId,
+  observing,
+  observed,
+  history,
+  hasAgent,
+  run,
+  lastLive,
+}: {
+  recordId: string;
+  observing: boolean;
+  observed: AgentConversationObservationSnapshot;
+  history: {
+    data: AgentConversation | undefined;
+    error: Error | null;
+    isError: boolean;
+    isLoading: boolean;
+    dataUpdatedAt: number;
+  };
+  hasAgent: boolean;
+  run: RunDetail | undefined;
+  lastLive:
+    | {
+        id: string;
+        trace: Pick<AgentConversation, "messages" | "settlements" | "tracing">;
+      }
+    | undefined;
+}) {
+  const agentSnapshot = resolveAgentSnapshot({
+    observing,
+    observed,
+    historyData: history.data,
+    historyError: history.error,
+    hasAgent,
+    run,
+  });
+  // Separate authoritative live observation (approvals/questions) from the
+  // last-good trace (messages/outcomes that may remain visible on refresh error).
+  const observationFresh =
+    agentSnapshot.phase === "live" && !agentSnapshot.error && !history.isError;
+  const authoritativeConversation = observationFresh
+    ? agentSnapshot.conversation
+    : undefined;
+  const observationSeq = observing
+    ? (observed.seq ?? 0)
+    : history.dataUpdatedAt;
+  const retained =
+    !observing &&
+    history.isLoading &&
+    !runInputsErased(run?.retirementReason ?? null) &&
+    lastLive?.id === recordId
+      ? lastLive.trace
+      : undefined;
+  const traceConversation = agentSnapshot.conversation;
+  const trace = traceConversation ?? retained;
+  return {
+    agentSnapshot,
+    observationFresh,
+    authoritativeConversation,
+    observationSeq,
+    traceConversation,
+    trace,
+  };
 }
 
 /**
@@ -170,7 +243,12 @@ export function useRunConsoleData(
   {
     includeTimeline = false,
     paused = false,
-  }: { includeTimeline?: boolean; paused?: boolean } = {},
+    loadHistory = true,
+  }: {
+    includeTimeline?: boolean;
+    paused?: boolean;
+    loadHistory?: boolean;
+  } = {},
 ) {
   const queryClient = useQueryClient();
   const runQuery = useRun(record.id);
@@ -217,8 +295,15 @@ export function useRunConsoleData(
   const history = useQuery({
     queryKey: ["agent-history", record.id],
     queryFn: () => fetchAgentHistory(record.id),
+    // Failures render inline with Retry inside the trace section, not as a toast.
+    meta: { silentErrors: true },
     enabled: Boolean(
-      !paused && run && hasAgent && !observing && runHasAgent(run),
+      !paused &&
+      loadHistory &&
+      run &&
+      hasAgent &&
+      !observing &&
+      runHasAgent(run),
     ),
     refetchInterval: (query) =>
       paused
@@ -231,25 +316,23 @@ export function useRunConsoleData(
           : false,
   });
 
-  const agentSnapshot = resolveAgentSnapshot({
+  const {
+    agentSnapshot,
+    observationFresh,
+    authoritativeConversation,
+    observationSeq,
+    traceConversation,
+    trace,
+  } = resolveAgentTraceState({
+    recordId: record.id,
     observing,
     observed,
-    historyData: history.data,
-    historyError: history.error,
+    history,
     hasAgent,
     run,
+    lastLive,
   });
-
-  // Live conversation only (never stale fallback) for approvals/interventions.
-  const conversation = agentSnapshot.conversation;
-  const retained =
-    !observing &&
-    history.isLoading &&
-    !runInputsErased(run?.retirementReason ?? null) &&
-    lastLive?.id === record.id
-      ? lastLive.trace
-      : undefined;
-  const trace = conversation ?? retained;
+  const conversation = authoritativeConversation;
   const messages = useMemo(() => trace?.messages ?? [], [trace?.messages]);
   const settlements = useMemo(
     () => trace?.settlements ?? [],
@@ -344,7 +427,11 @@ export function useRunConsoleData(
     hasAgent,
     observing,
     agentSnapshot,
+    observationFresh,
+    observationSeq,
+    authoritativeConversation,
     conversation,
+    traceConversation,
     messages,
     settlements,
     tracing: trace?.tracing,

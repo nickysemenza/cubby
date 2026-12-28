@@ -431,6 +431,14 @@ export const ripple = {
   ]),
   /** Account status and last run move when a sync starts. */
   vendorAccountOnly: exactRippleTags([["vendorAccount"]]),
+  /** Toggling a store account's ownership default or party updates inherited stock and product owners. */
+  vendorAccount: rippleTags([
+    ["vendorAccount"],
+    ["purchase"],
+    ["product"],
+    ["inventory"],
+    ["dashboard"],
+  ]),
   vendor: rippleTags([
     FIELD_SUGGESTIONS,
     ["project"],
@@ -482,6 +490,8 @@ export const ripple = {
     // contribution report too.
     ["ledgerParty"],
     ["householdContribution"],
+    ["product"],
+    ["inventory"],
   ]),
 
   /** Renaming a party changes every account row that names it as owner, and
@@ -500,6 +510,8 @@ export const ripple = {
     ["sourceTransactionRecord"],
     ["financialAccount"],
     ["purchase"],
+    ["product"],
+    ["inventory"],
     ["problems"],
     ["dashboard"],
   ]),

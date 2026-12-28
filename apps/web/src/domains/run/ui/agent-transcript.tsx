@@ -365,6 +365,7 @@ export function AgentTranscript({
   contained = false,
   density = "reading",
   hideHeader = false,
+  showTracing = false,
   filter = "all",
   highlightedEntityIds,
   messageJump,
@@ -389,6 +390,8 @@ export function AgentTranscript({
   /** `dense` tightens row padding for the Telemetry trace view. */
   density?: "reading" | "dense";
   hideHeader?: boolean;
+  /** Show the Cloudflare traces disclosure (Telemetry only, never live member trace). */
+  showTracing?: boolean;
   filter?: TraceFilter;
   highlightedEntityIds?: ReadonlySet<string>;
   /** Each marker selection requests a jump, even for the same message. */
@@ -536,7 +539,12 @@ export function AgentTranscript({
   ]);
 
   const backoff = live && retry && retry.at > retry.from ? retry : undefined;
-  if (!tracing && !backoff && messages.length === 0 && settlements.length === 0)
+  if (
+    !(showTracing && tracing) &&
+    !backoff &&
+    messages.length === 0 &&
+    settlements.length === 0
+  )
     return <StatusText>No agent messages have been recorded yet.</StatusText>;
 
   const activityText = live
@@ -553,7 +561,7 @@ export function AgentTranscript({
     <TranscriptRun.Provider value={runId}>
       <PendingToolJump.Provider value={pendingJumpToolId}>
         <div className="relative min-w-0">
-          {(tracing || runId) && (
+          {showTracing && (tracing || runId) && (
             <RunTracing
               runId={runId}
               tracing={tracing ?? { agents: [], workers: [] }}

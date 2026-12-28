@@ -105,25 +105,27 @@ const DECISION_REASONS = {
   beneficiary_agreement:
     "Every applicable acquisition line wholly names the same live member or guest as beneficiary.",
   vendor_absent:
-    "No live vendor account default is available; payment account defaults may apply.",
+    "No live vendor account is linked; payment account ownership may apply.",
   vendor_disabled:
-    "The vendor account's inventory owner default is off. Its associated party does not supply an owner; payment defaults may apply.",
+    "This store account is opted out of inventory ownership defaults; payment account ownership may apply.",
   vendor_unusable:
     "The vendor account's inventory owner default is on, but its associated party is not a live member or guest. This blocks payment account fallback.",
   vendor_enabled:
-    "The vendor account's inventory owner default is on and its associated party is a live member or guest.",
+    "This store account defaults inventory ownership to its live member or guest.",
   payment_absent:
     "No qualifying positive payment allocation from a live account is recorded. Inherited ownership remains unknown.",
   payment_disabled:
-    "At least one qualifying payment account has its inventory owner default off. Every payment must be enabled and agree on an individual party.",
+    "Recorded before payment accounts flowed ownership automatically; refreshing.",
   payment_unresolved:
-    "At least one qualifying payment account has no resolved party. Account holders alone do not establish ownership.",
+    "At least one qualifying payment account has no owner party recorded.",
   payment_not_individual:
-    "At least one qualifying payment account's party is unavailable or is not a live member or guest.",
+    "At least one qualifying payment account belongs to the household or an unavailable party rather than an individual member or guest.",
+  payment_shared_access:
+    "A qualifying personal payment account had shared card access or a conflicting primary cardholder on this purchase.",
   payment_conflict:
     "The qualifying payment accounts name different individual parties. They cannot establish a single owner.",
   payment_agreement:
-    "Every qualifying payment account has its inventory owner default on and all name the same live member or guest.",
+    "Every qualifying payment account is a sole-use account belonging to the same live member or guest.",
 } satisfies Record<FieldDecisionStep["reason"], string | null>;
 
 /** The step that supplies the value: the subject's own for explicit/none,
@@ -341,6 +343,20 @@ function observationText(
         ? `; allocation ${String(record.allocationAmount)}`
         : "";
     return `${observation.label}${ref}: inventory owner default ${record.inventoryOwnerDefaultEnabled ? "on" : "off"}; associated party: ${partyName}${partyKind}${allocation}`;
+  }
+  if (record && typeof record.soleAccess === "boolean") {
+    const partyName =
+      typeof partyRecord?.name === "string" ? partyRecord.name : "Unresolved";
+    const partyKind =
+      typeof partyRecord?.kind === "string" && partyRecord.kind
+        ? ` (${partyRecord.kind})`
+        : "";
+    const access = record.soleAccess ? "" : "; shared card access";
+    const allocation =
+      record.allocationAmount !== undefined
+        ? `; allocation ${String(record.allocationAmount)}`
+        : "";
+    return `${observation.label}${ref}: account owner: ${partyName}${partyKind}${access}${allocation}`;
   }
   if (record && Array.isArray(record.beneficiaries)) {
     const beneficiaries = record.beneficiaries.map((value) => {

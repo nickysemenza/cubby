@@ -8,8 +8,10 @@ import {
   selectImageRepresentationUrl,
   shouldContainImageFit,
   type ImageDisplaySourceClass,
+  type ImageRepresentations,
 } from "@cubby/schemas/image-summary";
-import { useState } from "react";
+import { cn } from "cn";
+import { useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -35,7 +37,7 @@ const SOURCE_CLASS_BADGE: Record<ImageDisplaySourceClass, string> = {
 };
 
 /** Subtle frosted top-left pill naming cover status or borrowed class. */
-export function PhotoCornerPill({
+function PhotoCornerPill({
   isCover,
   pinned,
   sourceClass,
@@ -62,6 +64,94 @@ export function PhotoCornerPill({
   );
 }
 
+export function PhotoGalleryPreview({
+  original,
+  representations,
+  title,
+  entity,
+  isCover,
+  pinned,
+  sourceClass,
+  fit,
+  displayWidth = 320,
+  onOpen,
+  actions,
+}: {
+  original?: string;
+  representations?: ImageRepresentations;
+  title: string;
+  entity?: Entity;
+  isCover: boolean;
+  pinned?: boolean;
+  sourceClass?: ImageDisplaySourceClass;
+  fit: "cover" | "contain";
+  displayWidth?: number;
+  onOpen: (cutout: boolean) => void;
+  actions?: ReactNode;
+}) {
+  const cutout = representations?.transparent ?? undefined;
+  const hasPair = cutout != null && cutout !== original;
+  const cutoutIsCover =
+    hasPair &&
+    isCover &&
+    selectImageRepresentationUrl(
+      { url: original ?? cutout, representations },
+      { surface: "hero", entityKind: entity },
+    ) === cutout;
+  const originalPreview = { src: original, derived: false };
+  const previews = hasPair
+    ? [{ src: cutout, derived: true }, originalPreview]
+    : [originalPreview];
+
+  return (
+    <div
+      className={cn(
+        hasPair && "grid grid-cols-2 gap-1.5 rounded-md bg-well p-1.5",
+      )}
+      role={hasPair ? "group" : undefined}
+      aria-label={hasPair ? `Versions of ${title}` : undefined}
+    >
+      {previews.map(({ src, derived }) => (
+        <div key={derived ? "cutout" : "original"} className="min-w-0">
+          <div className="group relative aspect-square overflow-hidden rounded-md border bg-muted/30">
+            {(!hasPair || derived === cutoutIsCover) && (
+              <PhotoCornerPill
+                isCover={isCover}
+                pinned={pinned}
+                sourceClass={sourceClass}
+              />
+            )}
+            <button
+              type="button"
+              className="absolute inset-0 z-10 cursor-zoom-in rounded-md outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-inset"
+              aria-label={
+                hasPair
+                  ? `View ${derived ? "derived cutout" : "original"} of ${title}`
+                  : `View ${title}`
+              }
+              onClick={() => onOpen(derived)}
+            />
+            <Image
+              preview={false}
+              src={src}
+              alt={derived ? `Derived cutout of ${title}` : title}
+              displayWidth={displayWidth}
+              fit={derived ? "contain" : fit}
+              className="h-full w-full transition-transform duration-150 group-hover:scale-[1.02]"
+            />
+            {!derived && actions}
+          </div>
+          {hasPair && (
+            <div className="mt-1 px-0.5 text-2xs text-muted-foreground">
+              {derived ? "Cutout · Derived" : "Original"}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Quiet always-visible 2-line metadata footer below every photo tile. */
 export function PhotoMetadataFooter({
   ownerRef,
@@ -69,6 +159,7 @@ export function PhotoMetadataFooter({
   kindLabel,
   observedAt,
   hasCutout,
+  showsVersions,
   captureDeviceLabel,
   caption,
 }: {
@@ -77,13 +168,14 @@ export function PhotoMetadataFooter({
   kindLabel?: string | null;
   observedAt?: string | null;
   hasCutout?: boolean;
+  showsVersions?: boolean;
   captureDeviceLabel?: string | null;
   caption?: string | null;
 }) {
   const line1Label = ownerLabel || kindLabel || "Direct photo";
-  const line2Parts: string[] = [
-    hasCutout ? "Original · Cutout available" : "Original",
-  ];
+  const line2Parts = showsVersions
+    ? []
+    : [hasCutout ? "Original · Cutout available" : "Original"];
   if (captureDeviceLabel) line2Parts.push(captureDeviceLabel);
   else if (caption && caption !== line1Label) line2Parts.push(caption);
 
@@ -109,9 +201,11 @@ export function PhotoMetadataFooter({
           </span>
         ) : null}
       </div>
-      <div className="truncate text-2xs text-muted-foreground">
-        {line2Parts.join(" · ")}
-      </div>
+      {line2Parts.length > 0 && (
+        <div className="truncate text-2xs text-muted-foreground">
+          {line2Parts.join(" · ")}
+        </div>
+      )}
     </div>
   );
 }
@@ -255,6 +349,7 @@ export function BorrowedMediaGallery({
   explainImageChain?: ImageChainQueryOptions;
 }) {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [initialCutout, setInitialCutout] = useState(false);
   const [viewerScope, setViewerScope] = useState<"primary" | "fallback">(
     "primary",
   );
@@ -304,30 +399,30 @@ export function BorrowedMediaGallery({
       entityKind: entity,
     });
     return (
-      <div key={image.id} data-borrowed-tile="" className="min-w-0">
-        <button
-          type="button"
-          onClick={() => {
+      <div
+        key={image.id}
+        data-borrowed-tile=""
+        className={cn(
+          "min-w-0",
+          // An original beside its cutout takes two tiles' room.
+          image.representations?.transparent && "col-span-2",
+        )}
+      >
+        <PhotoGalleryPreview
+          original={src}
+          representations={image.representations}
+          title={image.ownerLabel ?? image.caption ?? image.id}
+          entity={entity}
+          isCover={isCover}
+          pinned={image.pinned}
+          sourceClass={image.sourceClass}
+          fit={containFit ? "contain" : "cover"}
+          onOpen={(cutout) => {
+            setInitialCutout(cutout);
             setViewerScope("primary");
             setViewerIndex(flatIndex);
           }}
-          aria-label={`View ${image.ownerLabel ?? image.id}`}
-          className="group relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted/30 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-        >
-          <PhotoCornerPill
-            isCover={isCover}
-            pinned={image.pinned}
-            sourceClass={image.sourceClass}
-          />
-          <Image
-            preview={false}
-            src={src}
-            alt={image.ownerLabel ?? image.caption ?? image.id}
-            displayWidth={320}
-            fit={containFit ? "contain" : "cover"}
-            className="h-full w-full transition-transform duration-150 group-hover:scale-[1.02]"
-          />
-        </button>
+        />
         <BorrowedTileCaption image={image} showOwner={showOwner} />
       </div>
     );
@@ -471,6 +566,7 @@ export function BorrowedMediaGallery({
                   <button
                     type="button"
                     onClick={() => {
+                      setInitialCutout(false);
                       setViewerScope("fallback");
                       setViewerIndex(idx);
                     }}
@@ -507,7 +603,11 @@ export function BorrowedMediaGallery({
           })
         }
         index={viewerIndex}
-        onIndexChange={setViewerIndex}
+        initialCutout={initialCutout}
+        onIndexChange={(index) => {
+          setInitialCutout(false);
+          setViewerIndex(index);
+        }}
         onOpenChange={(open) => {
           if (!open) setViewerIndex(null);
         }}

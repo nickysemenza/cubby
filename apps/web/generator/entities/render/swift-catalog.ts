@@ -663,7 +663,10 @@ const recordPageJSON = (
       folded: section.folded,
       tab: section.tab,
       limit: section.limit,
-      draws: [...section.draws],
+      draws:
+        section.body.kind === "connected"
+          ? [...(page.remainder.native.indirect ?? section.draws)]
+          : [...section.draws],
       reads: [...section.reads],
       emptyKeep: section.empty.keep,
       emptyOffer: [...section.empty.offer],

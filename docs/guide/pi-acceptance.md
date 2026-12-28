@@ -40,6 +40,37 @@ A correctness failure blocks rollout. Do not claim overall superiority with a mi
 4. Start at the first eligible signal. Stop at independent readback. Include retries, tool discovery and human time. Subtract only documented external waits for active time. Count overlapping spans once. Break down scheduling, model, MCP, browser pickup, navigation, reporting, commit and verification. Keep failures, timeouts, offline cases and open ages visible.
 5. Publish the eligible count, paired completions, completion by deadline, median and nearest-rank p95. Report the median of paired baseline/Pi ratios on jointly verified cases. Show small samples as provisional, with raw ranges when fewer than 20 observations support a percentile. Include failed-attempt costs and interventions in the numerator. Report both billed and list costs, tokens, cached tokens, credits, throttles, retries, visits, useful facts per visit and duplicate reads. Unknown cost stays unknown.
 
+## Capture acceptance rubric
+
+**Open.** Can a member leave after an order arrives and trust what Cubby saved? Grade the outcome across mail, a passive clip, billing and an explicit repair. Keep their permissions distinct. Run the tests below before tuning the next browser interaction. Passing this sequence alone doesn't establish superiority over another assistant.
+
+### Score the next five orders
+
+1. Record the deployed commit, installed extension, model, account scope and start time before inspecting outcomes. Start at the first eligible event after the active browser has the verified release. Order by trigger time, breaking ties by Run ID. Count each distinct online order admitted through mail or permitted browser evidence once, including older orders picked up automatically. Preserve repeat deliveries for the duplicate check.
+2. Require **five consecutive complete orders across at least three stores**, including one that needed browser evidence. A mail-only completion counts toward the sequence and earns no browser credit. Report both groups separately. Manual starts, assisted outcomes and correct holds earn no unattended credit. Keep every eligible miss in the record and restart the streak after it. Never replace a difficult case after seeing the result.
+3. Independently read back the right account, order, items, quantities, selected options, product links and photos where available, totals, payment allocation and tracking. Record partial work and missing evidence. A tool response or a later successful retry cannot prove first-attempt success.
+4. Require median active time below 60 seconds. Report active and elapsed p50 and p95 using the [panel method](#head-to-head-panel), including retries, refusals and interventions. Compare the strongest authorized model with the deployed route on identical inputs. Record the actual model, calls, tokens, human effort and billed cost per verified success. Keep unknown charges separate from zero.
+
+### What can fail an otherwise correct order?
+
+| Check           | Required evidence                                                                                                                                                                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authority       | Bind the member, account, profile, grant, origin and tab. Keep history disclosure narrow. Exclude hidden private content. Respect pacing, quiet hours, challenges and Stop.                                                                                     |
+| Interpretation  | Pi starts with saved evidence and uses shared MCP. Chrome supplies bounded observations and controls. Cubby checks identity, citations, exact arithmetic and independent semantic agreement, including equal-price substitutions.                               |
+| Repeat and undo | Deliver the same input again and through a fresh Run. Require zero extra writes, including questions. Test interruption after a write, dependency-aware undo and later reconciliation. Passive work must respect holds and prior undo.                          |
+| Recovery        | Demonstrate a real interruption, the specific wake trigger and a safe resume. Check offline reconnect and sign-in separately. Verify carrier event order, purchase link and actual delivery for UPS, USPS and FedEx. An expected delivery date is insufficient. |
+| Feedback        | Confirm success only after server readback. Show the next action, progress and Stop. Preserve manual clips, wishlist and Safari behavior.                                                                                                                       |
+
+### Evidence required before claiming improvement
+
+Freeze private observations, independent expectations, baseline and unseen layouts before inference. Pin the revisions in private Artifacts and verify a fresh readback. Keep answer keys out of model inputs. Once a failure informs a fix, use that case for regression and recruit a new holdout. Include pagination, folded rows, recommendations, discounts, returns, split tenders, ambiguous matches and wrong-account attempts. Require zero unsupported writes and no loss of correct coverage, isolation or recovery.
+
+Count production additions and deletions across all affected clients, server code and shared rules. Report prompts, generated files, tests and guides separately so shorter documentation cannot hide more runtime logic. Show which decisions disappeared and why each remaining exception is necessary. Verify the merged revision on the Worker and installed client, then repeat the scoped sweep until it finds no new issues.
+
+### Open design question · when Pi needs the member
+
+Trace one ambiguous purchase from the first missing fact to a member-visible question, answer, resumed Run and verified result. Check what survives closing the browser, duplicate delivery, a stale answer and Stop. Measure time to notice, effort to answer and repeat questions. Compare the same task in Claude in Chrome and Codex computer use with equivalent access. Record where the member had to intervene. A stored question alone doesn't show that anyone could find it or continue the work.
+
 ## Journey checklist
 
 Each row needs an independent live receipt for the relevant released path. **Local** means a named narrower check passed. **Open** means end-to-end proof is outstanding. **Waiting** needs a specific external trigger. **Failed** records a reproduced miss. **Verified** requires the tested version, environment, observation and independent readback. Mark earlier evidence **Stale** when its assumptions change.

@@ -27,7 +27,11 @@ export interface SectionFrameProps {
   /** A failed read. It shows above whatever did load. */
   failure?: { error: unknown; onRetry: () => void } | null;
   /** Folds the body under its heading. */
-  fold?: { open: boolean; onOpenChange: (open: boolean) => void };
+  fold?: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    keepMounted?: boolean;
+  };
   /** The body draws its own heading, so the frame only names the region. */
   untitled?: boolean;
   /** Stays mounted without being drawn: another tab is open. */
@@ -114,7 +118,17 @@ export function SectionFrame({
       {fold ? (
         <DisclosureRoot state={fold}>
           {heading}
-          <DisclosureBody>{body}</DisclosureBody>
+          {!fold.open && failure ? (
+            <div
+              className={cn("min-w-0", place === "main" ? "mt-2.5" : "mt-2")}
+            >
+              <InlineLoadFailure
+                error={failure.error}
+                onRetry={failure.onRetry}
+              />
+            </div>
+          ) : null}
+          <DisclosureBody keepMounted={fold.keepMounted}>{body}</DisclosureBody>
         </DisclosureRoot>
       ) : (
         <>

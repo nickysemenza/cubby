@@ -30,7 +30,10 @@ interface PageMoreProps {
   onAdd: (item: AddItem) => void;
 }
 
-const addLabel = ({ title }: AddItem) => `Add ${title.toLocaleLowerCase()}`;
+const addLabel = ({ title, actions }: AddItem) =>
+  actions.every((action) => action === "include-descendants")
+    ? `Show ${title.toLocaleLowerCase()} (descendants)`
+    : `Add ${title.toLocaleLowerCase()}`;
 
 /** Every section the tabs do not name: later tabs, empty ones, the whole page. */
 export function PageMoreMenu({

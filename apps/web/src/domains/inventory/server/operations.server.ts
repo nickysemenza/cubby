@@ -62,6 +62,7 @@ import {
 } from "~/domains/inventory/server/service/scan-plan";
 import { findDuplicateUniqueProducts } from "~/domains/product/server/repo/analytics";
 import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
+import { setVendorAccountOwnerDefault } from "~/domains/vendor-account/server/repo/vendor-account";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import type { RecipeCostingPort } from "~/server/entity-kernel/ports";
@@ -616,6 +617,8 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
       input,
       context.actorContext,
     ),
+  setVendorAccountOwnerDefault: async (context, input) =>
+    setVendorAccountOwnerDefault(context.db, input, context.actorContext),
   setOwnership: (context, input) =>
     runOwnershipMutation(context, input.inventoryEntryId, (db, id) =>
       setInventoryOwnership(

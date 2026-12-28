@@ -1,23 +1,21 @@
-import {
-  dataCheck,
-  dataCheckPresentation,
-  dataQuality,
-} from "@cubby/schemas/data-quality";
-import { entitySchema } from "@cubby/schemas/entity";
+import { dataQuality } from "@cubby/schemas/data-quality";
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
-import type {
-  PageSurface,
-  ResolvedRecordPage,
+import {
+  type PageSurface,
+  type ResolvedRecordPage,
+  sectionsOn,
 } from "@cubby/schemas/record-page";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
+import { useEntityActions } from "~/entity/actions/entity-actions";
 import {
   type CompositionLens,
   EntityProvenanceInspector,
 } from "~/entity/components/entity-provenance/entity-provenance-inspector";
 import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenance/provenance-helpers";
-import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
+import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
+import type { EditableEntity } from "~/entity/editing/types";
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 import { usePageDetailContext } from "~/entity/page/page";
@@ -42,7 +40,11 @@ import { SectionFrame } from "~/ui/surfaces/section-frame";
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import { fieldRecorded } from "../entity-record-fields";
 import { OperatorSection } from "../operator-section";
-import { planDetailPage, type PlannedSection } from "../plan/plan-detail-page";
+import {
+  type MoreItem,
+  planDetailPage,
+  type PlannedSection,
+} from "../plan/plan-detail-page";
 import {
   aiSummaryOf,
   RecordAiSummary,
@@ -57,9 +59,12 @@ import {
 import { RecordQualityProvider, useQualityAssessment } from "../record-quality";
 import { similarBand } from "../record-relations";
 import { isTracedEntity } from "../record-trace-strip";
+import { sectionActionsFor } from "../section-actions";
+import { executePageAddAction, resolvePageActionAllowed } from "./page-actions";
 import { PageFigures } from "./page-figures";
 import { type PageVisit, TAB_PREFIX, usePageLinks } from "./page-links";
-import { usePageLoads } from "./page-loads";
+import { isPagedReportSlot, usePageLoads } from "./page-loads";
+import { PageLoadsProvider } from "./page-loads-context";
 import { InspectorMore, PageMoreMenu, SIMILAR } from "./page-more";
 import type { PageOperations } from "./page-operations";
 import { PageSection } from "./page-section";
@@ -94,30 +99,26 @@ export interface RecordPageBodyProps<E extends GenericDetailEntity> {
   surface: Extract<PageSurface, "page" | "inspector">;
 }
 
-/** Which quality evidence this page draws in place; the rest shows in Gaps. */
-function evidenceOn(page: ResolvedRecordPage, surface: PageSurface) {
-  const bodies = new Map(page.sections.map(({ id, body }) => [id, body]));
-  const sections: string[] = [];
-  for (const [key, owners] of Object.entries(page.quality)) {
-    const check = dataCheck.safeParse(key);
-    if (!check.success || !bodies.has(owners[surface] ?? "")) continue;
-    const { placement } = dataCheckPresentation[check.data];
-    if (placement && "section" in placement) sections.push(placement.section);
+/** Quality check ownership on this surface, read directly from the resolved page. */
+function resolvedQualityOn(page: ResolvedRecordPage, surface: PageSurface) {
+  const onSurface = sectionsOn(page, surface);
+  const surfaceIds = new Set(onSurface.map(({ id }) => id));
+  const resolvedOwners: Record<string, string | null> = {};
+  for (const [check, owners] of Object.entries(page.quality)) {
+    const owner = owners[surface];
+    resolvedOwners[check] = owner && surfaceIds.has(owner) ? owner : null;
   }
-  return {
-    sections,
-    fields: page.sections.flatMap(({ surfaces, body }) =>
-      !surfaces.includes(surface)
-        ? []
-        : body.kind === "facts"
-          ? body.fields
-          : body.kind === "details"
-            ? page.remainder[surface].fields
-            : body.kind === "relation"
-              ? body.contextFields
-              : [],
-    ),
-  };
+  const fieldRowSections = new Set(
+    onSurface
+      .filter(
+        ({ body }) =>
+          body.kind === "facts" ||
+          body.kind === "details" ||
+          (body.kind === "relation" && body.contextFields.length > 0),
+      )
+      .map(({ id }) => id),
+  );
+  return { resolvedOwners, fieldRowSections };
 }
 
 /**
@@ -132,7 +133,10 @@ export function RecordPageBody<E extends GenericDetailEntity>(
   const queryClient = useQueryClient();
   const page: ResolvedRecordPage = entityMetadata(queryClient, entity).summary
     .page;
-  const evidence = useMemo(() => evidenceOn(page, surface), [page, surface]);
+  const resolvedQuality = useMemo(
+    () => resolvedQualityOn(page, surface),
+    [page, surface],
+  );
   return (
     <FactsAddProvider onAdd={onEdit}>
       <RecordQualityProvider
@@ -140,8 +144,8 @@ export function RecordPageBody<E extends GenericDetailEntity>(
         id={record.id}
         quality={readRecordField(record, "dataQuality", dataQuality.nullish())}
         resolution={fieldEnvelopeFor(record, "dataQuality")}
-        renderedSections={evidence.sections}
-        visibleFields={evidence.fields}
+        resolvedOwners={resolvedQuality.resolvedOwners}
+        fieldRowSections={resolvedQuality.fieldRowSections}
       >
         <PageSheet key={record.id} {...props} page={page} />
       </RecordQualityProvider>
@@ -224,6 +228,173 @@ function MachineryFold<E extends GenericDetailEntity>({
   );
 }
 
+function hiddenSelfReportingSections(
+  page: ResolvedRecordPage,
+  plan: ReturnType<typeof planDetailPage>,
+  surface: PageSurface,
+  inMain: ReadonlySet<string>,
+  inSide: ReadonlySet<string>,
+  fullViews: ReadonlyMap<string, PlannedSection>,
+  opening: "live" | "finished",
+): PlannedSection[] {
+  return page.sections.flatMap((section) => {
+    if (
+      !section.surfaces.includes(surface) ||
+      section.body.kind !== "custom" ||
+      plan.linkTargets[section.id]?.place !== "hidden" ||
+      inMain.has(section.id) ||
+      inSide.has(section.id) ||
+      fullViews.has(section.id)
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: section.id,
+        title: section.title,
+        state: "empty",
+        body: section.body,
+        retry: [],
+        count: null,
+        rows: section.limit,
+        viewAll: null,
+        folded: false,
+        emptyActions: [],
+        opening: section.body.workflow ? opening : null,
+      },
+    ];
+  });
+}
+
+function resolveViewForVisit(
+  visit: PageVisit,
+  current: string,
+  fullViews: ReadonlyMap<string, PlannedSection>,
+  plan: ReturnType<typeof planDetailPage>,
+): string | null {
+  switch (visit.kind) {
+    case "overview":
+      return OVERVIEW;
+    case "all":
+      return ALL;
+    case "machinery":
+    case "gaps":
+      return null;
+    case "full":
+      if (visit.id === SIMILAR || fullViews.has(visit.id)) return visit.id;
+      break;
+    case "section":
+      if (visit.id === SIMILAR) return SIMILAR;
+      break;
+  }
+  if (current === ALL) return null;
+  const place = plan.linkTargets[visit.id]?.place;
+  if (place === "tab") return visit.id;
+  return place === "main" ? OVERVIEW : null;
+}
+
+function buildDossierTabs(
+  plan: ReturnType<typeof planDetailPage>,
+  fullViews: ReadonlyMap<string, PlannedSection>,
+  view: string,
+): DossierTab[] {
+  const tabs: DossierTab[] = [
+    { id: OVERVIEW, label: "Overview" },
+    ...plan.tabs.map((section) => ({
+      id: section.id,
+      label: section.title,
+      count: section.count ?? undefined,
+    })),
+  ];
+  // What More opened joins the strip while it is open.
+  if (!tabs.some((tab) => tab.id === view)) {
+    const section = fullViews.get(view);
+    tabs.push(
+      section
+        ? {
+            id: view,
+            label: section.title,
+            count: section.count ?? undefined,
+          }
+        : { id: view, label: view === ALL ? "All sections" : "Similar" },
+    );
+  }
+  return tabs;
+}
+
+/** Sections whose loader reports its own state must stay mounted when folded. */
+function isSelfReportingSection(section: {
+  body: PlannedSection["body"];
+}): boolean {
+  return (
+    section.body.kind === "custom" ||
+    section.body.kind === "relation" ||
+    (section.body.kind === "report" &&
+      isPagedReportSlot(section.body.report as never))
+  );
+}
+
+/** Decide which main-column / tab-only / hidden-self-reporting sections mount. */
+function collectMainSections(
+  planMain: readonly PlannedSection[],
+  fullViews: Map<string, PlannedSection>,
+  hiddenSelfReporting: readonly PlannedSection[],
+  inMain: Set<string>,
+  view: string,
+): Array<{ section: PlannedSection; solo: boolean; hidden: boolean }> {
+  const hiddenIds = new Set(hiddenSelfReporting.map((section) => section.id));
+  const candidates = [
+    ...planMain,
+    ...[...fullViews.values()].filter((section) => !inMain.has(section.id)),
+    ...hiddenSelfReporting,
+  ];
+  const entries: Array<{
+    section: PlannedSection;
+    solo: boolean;
+    hidden: boolean;
+  }> = [];
+  for (const section of candidates) {
+    const isHiddenSelf = hiddenIds.has(section.id);
+    const full = !isHiddenSelf && (view === ALL || view === section.id);
+    const shown =
+      !isHiddenSelf && (full || (view === OVERVIEW && inMain.has(section.id)));
+    const keepWorkflow =
+      section.body.kind === "custom" && section.body.workflow;
+    if (!shown && !isHiddenSelf && !inMain.has(section.id) && !keepWorkflow)
+      continue;
+    entries.push({
+      section: full
+        ? (fullViews.get(section.id) ?? {
+            ...section,
+            rows: null,
+            viewAll: null,
+            folded: false,
+          })
+        : section,
+      solo: view === section.id,
+      hidden: !shown,
+    });
+  }
+  return entries;
+}
+
+/** Count recorded facts in a side section for the phone fact budget. */
+function countSectionRecordedFacts<E extends GenericDetailEntity>(
+  queryClient: ReturnType<typeof useQueryClient>,
+  entity: E,
+  record: DetailRecordOf<E>,
+  section: PlannedSection,
+): number {
+  if (section.body.kind === "custom") return 1;
+  if (section.body.kind !== "facts" && section.body.kind !== "details")
+    return 0;
+  const shown = section.body.fields;
+  return entityMetadata(queryClient, entity).fields.fields.filter(
+    (field) =>
+      shown.includes(field.key) && fieldRecorded(entity, record, field),
+  ).length;
+}
+
 function PageSheet<E extends GenericDetailEntity>({
   entity,
   record,
@@ -263,18 +434,43 @@ function PageSheet<E extends GenericDetailEntity>({
     const section = page.quality[check.check]?.[surface];
     return section ? { kind: "section", id: section } : null;
   };
+  const tabId = useCallback((tab: string) => domId(`tab-${tab}`), [domId]);
+  const panelId = domId("tabpanel");
   const similar = similarBand(queryClient, { entity, recordId: id });
   const { visit, open } = usePageLinks({
     page,
     surface,
     extra: similar ? SIMILAR : undefined,
+    allTarget: owner ? panelId : undefined,
     workspace: workspaceRef,
     domId,
     anchorOf,
   });
 
-  const [adding, setAdding] = useState<string | null>(null);
-  const { loadOf, failureOf } = usePageLoads({
+  const [adding, setAdding] = useState<{ id: string; seq: number } | null>(
+    null,
+  );
+  const [descendantsTrigger, setDescendantsTrigger] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+  const [creatingEntity, setCreatingEntity] = useState<EditableEntity | null>(
+    null,
+  );
+  const {
+    detailActions,
+    inspectorActions,
+    dialogs: actionDialogs,
+  } = useEntityActions(entity);
+  const registeredActions =
+    surface === "inspector" ? inspectorActions : detailActions;
+  const sectionActions = sectionActionsFor(entity);
+  const {
+    loadOf,
+    failureOf,
+    reportSectionLoad,
+    context: loadsContext,
+  } = usePageLoads({
     entity,
     record,
     page,
@@ -286,41 +482,23 @@ function PageSheet<E extends GenericDetailEntity>({
     page,
     surface,
     loadOf,
-    can: (action) => {
-      if (action === "edit") return onEdit !== null;
-      if (!action.startsWith("create:")) return true;
-      const target = entitySchema.safeParse(action.slice("create:".length));
-      return target.success && isGeneratedBrowserCrudEntity(target.data);
-    },
+    can: (action) =>
+      resolvePageActionAllowed({
+        action,
+        entity,
+        record,
+        pageActions: page.actions,
+        onEdit,
+        registeredActions,
+        sectionActions,
+      }),
     opening,
-    reveal: "id" in visit ? visit.id : (adding ?? undefined),
+    reveal: "id" in visit ? visit.id : (adding?.id ?? undefined),
   });
 
   const fullViews = new Map(
     [...plan.tabs, ...plan.moreTabs].map((section) => [section.id, section]),
   );
-  /** The view a visit opens; null leaves the main column as it is. */
-  const viewOf = (current: string): string | null => {
-    switch (visit.kind) {
-      case "overview":
-        return OVERVIEW;
-      case "all":
-        return ALL;
-      case "machinery":
-      case "gaps":
-        return null;
-      case "full":
-        if (visit.id === SIMILAR || fullViews.has(visit.id)) return visit.id;
-        break;
-      case "section":
-        if (visit.id === SIMILAR) return SIMILAR;
-        break;
-    }
-    if (current === ALL) return null;
-    const place = plan.linkTargets[visit.id]?.place;
-    if (place === "tab") return visit.id;
-    return place === "main" ? OVERVIEW : null;
-  };
   const [view, setView] = useState(OVERVIEW);
   // Until counts say a section overflows, its full view is the overview.
   const drawable =
@@ -328,7 +506,9 @@ function PageSheet<E extends GenericDetailEntity>({
     view === ALL ||
     view === SIMILAR ||
     fullViews.has(view);
-  const wanted = viewOf(view) ?? (drawable ? view : OVERVIEW);
+  const wanted =
+    resolveViewForVisit(visit, view, fullViews, plan) ??
+    (drawable ? view : OVERVIEW);
   if (wanted !== view) setView(wanted);
 
   // The side column's folds, opened by a link that lands inside them.
@@ -350,10 +530,37 @@ function PageSheet<E extends GenericDetailEntity>({
       setFolds((previous) => ({ ...previous, [visit.id]: true }));
   }
 
-  const onAdd = (item: { id: string }) => {
-    setAdding(item.id);
-    open(item.id);
-  };
+  const onAdd = (item: Extract<MoreItem, { kind: "add" }>) =>
+    executePageAddAction({
+      item,
+      sections: page.sections,
+      record,
+      onEdit,
+      registeredActions,
+      onOpenSection: (sectionId) => open(sectionId),
+      onTriggerRelationCreate: (sectionId) =>
+        setAdding((previous) => ({
+          id: sectionId,
+          seq: (previous?.seq ?? 0) + 1,
+        })),
+      onTriggerDescendants: (sectionId) =>
+        setDescendantsTrigger((previous) => ({
+          id: sectionId,
+          seq: (previous?.seq ?? 0) + 1,
+        })),
+      onCreateEntity: setCreatingEntity,
+    });
+  const reportLoaders = useMemo(
+    () =>
+      Object.fromEntries(
+        page.sections.map((section) => [
+          section.id,
+          (load: Parameters<typeof reportSectionLoad>[1]) =>
+            reportSectionLoad(section.id, load),
+        ]),
+      ),
+    [page.sections, reportSectionLoad],
+  );
   const draw = (
     section: PlannedSection,
     place: "main" | "side",
@@ -379,55 +586,49 @@ function PageSheet<E extends GenericDetailEntity>({
               open: folds[section.id] ?? false,
               onOpenChange: (next) =>
                 setFolds((previous) => ({ ...previous, [section.id]: next })),
+              keepMounted: isSelfReportingSection(section),
             }
           : undefined
       }
       failure={failureOf(section.retry)}
-      adding={adding === section.id}
+      reportLoad={reportLoaders[section.id]}
+      adding={adding?.id === section.id ? adding.seq : 0}
+      descendantsTrigger={
+        descendantsTrigger?.id === section.id ? descendantsTrigger.seq : 0
+      }
       onOpenAll={() => open(`${TAB_PREFIX}${section.id}`)}
     />
   );
 
   const inMain = new Set(plan.main.map((section) => section.id));
+  const inSide = new Set(plan.side.map((section) => section.id));
+  // Hidden custom sections stay mounted so their loaders can report state transitions
+  // (e.g. pending -> ready or refetch error) without vanishing permanently.
+  const hiddenSelfReporting = hiddenSelfReportingSections(
+    page,
+    plan,
+    surface,
+    inMain,
+    inSide,
+    fullViews,
+    opening,
+  );
   // A section with its own view is the same instance wherever it is drawn.
-  const mainSections = [
-    ...plan.main,
-    ...[...fullViews.values()].filter((section) => !inMain.has(section.id)),
-  ].flatMap((section) => {
-    const full = view === ALL || view === section.id;
-    const shown = full || (view === OVERVIEW && inMain.has(section.id));
-    if (!shown && !inMain.has(section.id)) return [];
-    return [
-      draw(
-        full
-          ? (fullViews.get(section.id) ?? {
-              ...section,
-              rows: null,
-              viewAll: null,
-              folded: false,
-            })
-          : section,
-        "main",
-        { solo: view === section.id, hidden: !shown },
-      ),
-    ];
-  });
+  const mainSections = collectMainSections(
+    plan.main,
+    fullViews,
+    hiddenSelfReporting,
+    inMain,
+    view,
+  ).map(({ section, solo, hidden }) => draw(section, "main", { solo, hidden }));
   const drawnInMain = (section: PlannedSection) =>
     fullViews.has(section.id) && (view === ALL || view === section.id);
 
   const figures = plan.side.flatMap(({ id: key, title, body }) =>
     body.kind === "figures" ? [{ id: key, title, figures: body.figures }] : [],
   );
-  const recordedFacts = (section: PlannedSection) => {
-    if (section.body.kind === "custom") return 1;
-    if (section.body.kind !== "facts" && section.body.kind !== "details")
-      return 0;
-    const shown = section.body.fields;
-    return entityMetadata(queryClient, entity).fields.fields.filter(
-      (field) =>
-        shown.includes(field.key) && fieldRecorded(entity, record, field),
-    ).length;
-  };
+  const recordedFacts = (section: PlannedSection) =>
+    countSectionRecordedFacts(queryClient, entity, record, section);
   const besideMain = plan.side.filter(
     (section) => section.body.kind !== "figures" && !drawnInMain(section),
   );
@@ -442,27 +643,7 @@ function PageSheet<E extends GenericDetailEntity>({
     </div>
   ));
 
-  const tabs: DossierTab[] = [
-    { id: OVERVIEW, label: "Overview" },
-    ...plan.tabs.map((section) => ({
-      id: section.id,
-      label: section.title,
-      count: section.count ?? undefined,
-    })),
-  ];
-  // What More opened joins the strip while it is open.
-  if (!tabs.some((tab) => tab.id === view)) {
-    const section = fullViews.get(view);
-    tabs.push(
-      section
-        ? {
-            id: view,
-            label: section.title,
-            count: section.count ?? undefined,
-          }
-        : { id: view, label: view === ALL ? "All sections" : "Similar" },
-    );
-  }
+  const tabs = buildDossierTabs(plan, fullViews, view);
 
   const fine = useFineDesktop();
   const [hosted] = useState(isHosted);
@@ -476,155 +657,188 @@ function PageSheet<E extends GenericDetailEntity>({
   const summary = owner ? aiSummaryOf(queryClient, entity, record) : null;
 
   return (
-    <div
-      ref={workspaceRef}
-      data-record-workspace
-      data-record-page-body={surface}
-      className="record-workspace record-page @container/record"
-    >
-      {owner && !hosted ? (
-        <div className="record-sticky" data-stuck={titleGone || undefined}>
-          <div
-            aria-hidden={!titleGone}
-            // Out of the tab order until it shows.
-            inert={!titleGone}
-            className="record-sticky-line"
-          >
-            {compact != null ? (
-              <span className="record-sticky-identity">{compact}</span>
-            ) : null}
-            {current ? (
-              <span className="record-sticky-current">{current}</span>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-      {owner && identity != null ? (
-        <div ref={titleRef} className="record-title">
-          {identity}
-        </div>
-      ) : null}
-      <div className="record-page-columns">
-        <aside
-          aria-label="Record details"
-          className="record-page-side"
-          data-collapsed={detailsOpen ? undefined : ""}
-        >
-          {figures.map((group) => (
+    <PageLoadsProvider value={loadsContext}>
+      <div
+        ref={workspaceRef}
+        data-record-workspace
+        data-record-page-body={surface}
+        className="record-workspace record-page @container/record"
+      >
+        {owner && !hosted ? (
+          <div className="record-sticky" data-stuck={titleGone || undefined}>
             <div
-              key={group.id}
-              id={domId(group.id)}
-              tabIndex={-1}
-              className="record-page-figures"
+              aria-hidden={!titleGone}
+              // Out of the tab order until it shows.
+              inert={!titleGone}
+              className="record-sticky-line"
             >
-              <PageFigures
-                entity={entity}
-                record={record}
-                title={group.title}
-                figures={group.figures}
-                loadOf={loadOf}
-                onJump={open}
-              />
-            </div>
-          ))}
-          <div className="record-page-side-block">
-            <RailNeeds entity={entity} record={record} />
-          </div>
-          <div id={domId("side-details")} className="contents">
-            {sideSections}
-            <div
-              className="record-page-side-block"
-              data-phone-facts={0}
-              data-side-gaps
-            >
-              <RecordGapsSection />
-            </div>
-            <div className="record-page-side-item" data-phone-facts={0}>
-              <MachineryFold
-                entity={entity}
-                record={record}
-                domId={domId}
-                open={machineryOpen}
-                onOpenChange={setMachineryOpen}
-                onOpenTrace={() => open("provenance")}
-              />
+              {compact != null ? (
+                <span className="record-sticky-identity">{compact}</span>
+              ) : null}
+              {current ? (
+                <span className="record-sticky-current">{current}</span>
+              ) : null}
             </div>
           </div>
-          <button
-            type="button"
-            className="record-page-details-toggle"
-            aria-expanded={detailsOpen}
-            aria-controls={domId("side-details")}
-            onClick={() => setDetailsOpen((value) => !value)}
+        ) : null}
+        {owner && identity != null ? (
+          <div ref={titleRef} className="record-title">
+            {identity}
+          </div>
+        ) : null}
+        <div className="record-page-columns">
+          <aside
+            aria-label="Record details"
+            className="record-page-side"
+            data-collapsed={detailsOpen ? undefined : ""}
           >
-            <ChevronRightIcon aria-hidden className="size-3" />
-            {detailsOpen ? "Fewer details" : "All details"}
-          </button>
-        </aside>
-        <div ref={mainRef} className="record-page-main">
-          {owner ? (
-            <div className="record-tabs-slot record-page-tabs">
-              <DossierTabs
-                tabs={tabs}
-                active={view}
-                onSelect={(tab, how) =>
-                  open(fullViews.has(tab) ? `${TAB_PREFIX}${tab}` : tab, {
-                    focus: false,
-                    replace: how === "keys",
-                  })
-                }
-              />
-              <PageMoreMenu
-                entity={entity}
-                recordId={id}
-                items={plan.more}
-                similar={similar !== null}
-                onOpen={open}
-                onAdd={onAdd}
-              />
+            {figures.map((group) => (
+              <div
+                key={group.id}
+                id={domId(group.id)}
+                tabIndex={-1}
+                className="record-page-figures"
+              >
+                <PageFigures
+                  entity={entity}
+                  record={record}
+                  title={group.title}
+                  figures={group.figures}
+                  loadOf={loadOf}
+                  failureOf={failureOf}
+                  onJump={open}
+                />
+              </div>
+            ))}
+            <div className="record-page-side-block">
+              <RailNeeds entity={entity} record={record} />
             </div>
-          ) : null}
-          {summary && (view === OVERVIEW || view === ALL) ? (
-            <div className="record-page-summary">
-              <RecordAiSummary
-                text={summary.text}
-                attribution={
-                  summary.writtenAt
-                    ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
-                    : "Summary by Cubby"
-                }
-              />
+            <div id={domId("side-details")} className="contents">
+              {sideSections}
+              <div
+                className="record-page-side-block"
+                data-phone-facts={0}
+                data-side-gaps
+              >
+                <RecordGapsSection />
+              </div>
+              <div className="record-page-side-item" data-phone-facts={0}>
+                <MachineryFold
+                  entity={entity}
+                  record={record}
+                  domId={domId}
+                  open={machineryOpen}
+                  onOpenChange={setMachineryOpen}
+                  onOpenTrace={() => open("provenance")}
+                />
+              </div>
             </div>
-          ) : null}
-          {mainSections}
-          {similar && (view === SIMILAR || view === ALL) ? (
-            <SectionFrame id={domId(SIMILAR)} title={similar.title}>
-              {similar.content}
-            </SectionFrame>
-          ) : null}
-          {isDebugEnabled ? (
-            <SectionFrame title="Raw details">
-              <JsonRenderer input={record} pretty />
-            </SectionFrame>
-          ) : null}
+            <button
+              type="button"
+              className="record-page-details-toggle"
+              aria-expanded={detailsOpen}
+              aria-controls={domId("side-details")}
+              onClick={() => setDetailsOpen((value) => !value)}
+            >
+              <ChevronRightIcon aria-hidden className="size-3" />
+              {detailsOpen ? "Fewer details" : "All details"}
+            </button>
+          </aside>
+          <div ref={mainRef} className="record-page-main">
+            {owner ? (
+              <div className="record-tabs-slot record-page-tabs">
+                <DossierTabs
+                  tabs={tabs}
+                  active={view}
+                  tabId={tabId}
+                  panelId={panelId}
+                  onSelect={(tab, how) =>
+                    open(fullViews.has(tab) ? `${TAB_PREFIX}${tab}` : tab, {
+                      focus: false,
+                      replace: how === "keys",
+                    })
+                  }
+                />
+                <PageMoreMenu
+                  entity={entity}
+                  recordId={id}
+                  items={plan.more}
+                  similar={similar !== null}
+                  onOpen={open}
+                  onAdd={onAdd}
+                />
+              </div>
+            ) : null}
+            <div
+              {...(owner
+                ? {
+                    role: "tabpanel" as const,
+                    id: panelId,
+                    "aria-labelledby": tabId(view),
+                    tabIndex: -1,
+                  }
+                : {})}
+              className="min-w-0 outline-none"
+            >
+              {summary && (view === OVERVIEW || view === ALL) ? (
+                <div className="record-page-summary">
+                  <RecordAiSummary
+                    text={summary.text}
+                    attribution={
+                      summary.writtenAt
+                        ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                        : "Summary by Cubby"
+                    }
+                  />
+                </div>
+              ) : null}
+              {mainSections}
+              {similar && (view === SIMILAR || view === ALL) ? (
+                <SectionFrame id={domId(SIMILAR)} title={similar.title}>
+                  {similar.content}
+                </SectionFrame>
+              ) : null}
+              {isDebugEnabled ? (
+                <SectionFrame title="Raw details">
+                  <JsonRenderer input={record} pretty />
+                </SectionFrame>
+              ) : null}
+            </div>
+          </div>
         </div>
+        {owner ? (
+          <HintLine
+            cursor={cursor}
+            current={current}
+            needs={targets.needs}
+            stepper={targets.stepper}
+            editable={onEdit !== null}
+          />
+        ) : (
+          <InspectorMore
+            entity={entity}
+            recordId={id}
+            items={plan.more}
+            onAdd={onAdd}
+          />
+        )}
+        {actionDialogs}
+        {creatingEntity ? (
+          <EntityEditDialog
+            open
+            onOpenChange={(next) => {
+              if (!next) setCreatingEntity(null);
+            }}
+            request={
+              {
+                entity: creatingEntity,
+                operation: "create",
+                intent: "full",
+              } as never
+            }
+          />
+        ) : null}
       </div>
-      {owner ? (
-        <HintLine
-          cursor={cursor}
-          current={current}
-          needs={targets.needs}
-          stepper={targets.stepper}
-          editable={onEdit !== null}
-        />
-      ) : (
-        <InspectorMore
-          entity={entity}
-          recordId={id}
-          items={plan.more}
-          onAdd={onAdd}
-        />
-      )}
-    </div>
+    </PageLoadsProvider>
   );
 }

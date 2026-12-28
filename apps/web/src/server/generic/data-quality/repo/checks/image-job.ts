@@ -2,10 +2,11 @@ import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { sql } from "drizzle-orm";
 
 import { imageProcessingJob } from "~/server/db/retained-tables";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
+import { not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const loadImageJobQualityRecords = qualityCheck.records(
+const loadImageJobQualityRecords = qualityRecords(
   "imageJob",
   imageProcessingJob,
   {
@@ -24,27 +25,30 @@ const loadImageJobQualityRecords = qualityCheck.records(
 /** Bump when the rules or their declared scoring metadata change. */
 const IMAGE_JOB_QUALITY_RULES_VERSION = 3;
 
-type ImageJobQualityRecord = Awaited<
-  ReturnType<typeof loadImageJobQualityRecords>
->[number];
-
 export const imageJobChecks = defineStoredEntityChecks({
   entity: "imageJob",
   table: imageProcessingJob,
   rulesVersion: IMAGE_JOB_QUALITY_RULES_VERSION,
   load: loadImageJobQualityRecords,
+  facts: { supersededAt: "replacement job" },
   checks: {
     // Waiting or leased work is operational state, not a quality gap.
-    image_job_failed: qualityCheck.observed<ImageJobQualityRecord>(
-      (record) =>
-        record.supersededAt !== null ||
-        record.state !== imageProcessingJobState.enum.failed,
-    ),
-    image_job_unexplained_skip: qualityCheck.observed<ImageJobQualityRecord>(
-      (record) =>
-        record.state !== imageProcessingJobState.enum.skipped ||
-        record.lastError !== null ||
-        record.resultReason !== null,
-    ),
+    image_job_failed: {
+      pass: {
+        any: [
+          { supersededAt: present },
+          { state: not(imageProcessingJobState.enum.failed) },
+        ],
+      },
+    },
+    image_job_unexplained_skip: {
+      pass: {
+        any: [
+          { state: not(imageProcessingJobState.enum.skipped) },
+          { lastError: present },
+          { resultReason: present },
+        ],
+      },
+    },
   },
 });

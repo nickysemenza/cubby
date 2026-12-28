@@ -9,10 +9,8 @@ import { ingredient } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { loadIngredientQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import {
-  hasOpenNeedsYouQuestionSql,
-  qualityCheck,
-} from "~/server/generic/data-quality/repo/builders";
+import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
+import { not } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 import { getProductDisplays } from "~/server/lib/product-display";
 
@@ -25,11 +23,6 @@ import {
 
 const INGREDIENT_QUALITY_RULES_VERSION = 4;
 
-type IngredientQualityRecord = Awaited<
-  ReturnType<typeof loadIngredientQualityRecords>
->[number];
-const observed = qualityCheck.observed<IngredientQualityRecord>;
-const when = qualityCheck.when<IngredientQualityRecord>;
 const ingredientColumn = (column: string) =>
   sql`"Ingredient".${sql.identifier(column)}`;
 
@@ -38,23 +31,31 @@ export const ingredientChecks = defineStoredEntityChecks({
   table: ingredient,
   rulesVersion: INGREDIENT_QUALITY_RULES_VERSION,
   load: loadIngredientQualityRecords,
+  facts: {
+    usedByOwnRecipe: "used by your own recipe",
+    derivedFromIngredientId: "source ingredient",
+    siblingPrice: "price against sibling products",
+    hasOpenNeedsYou: "has open question",
+  },
   checks: {
-    ingredient_display_image: qualityCheck.hasImage,
-    ingredient_product: when(
-      (record) =>
-        !(
-          record.derivedFromIngredientId !== null &&
-          record.nutritionMode === "conserved"
-        ) && record.usedByOwnRecipe,
-      observed((record) => record.hasProduct),
-    ),
+    ingredient_display_image: { pass: { hasDisplayImage: true } },
+    ingredient_product: {
+      when: {
+        usedByOwnRecipe: true,
+        any: [
+          { derivedFromIngredientId: null },
+          { nutritionMode: not("conserved") },
+        ],
+      },
+      pass: { hasProduct: true },
+    },
     // A prepared dip or lemonade box linked to fresh garlic or lemon juice
     // shows up as a >5x $/g spread against its siblings.
-    ingredient_product_price_outlier: when(
-      (record) => record.siblingPrice !== "insufficient",
-      observed((record) => record.siblingPrice === "consistent"),
-    ),
-    ingredient_needs_you: observed((record) => !record.hasOpenNeedsYou),
+    ingredient_product_price_outlier: {
+      when: { siblingPrice: not("insufficient") },
+      pass: { siblingPrice: "consistent" },
+    },
+    ingredient_needs_you: { pass: { hasOpenNeedsYou: false } },
   },
 });
 

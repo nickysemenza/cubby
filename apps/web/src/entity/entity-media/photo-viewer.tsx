@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/image-summary";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -53,6 +53,7 @@ interface PhotoViewerProps<TImage extends PhotoGridImage> {
   images: TImage[];
   imageUrl: (image: TImage) => string | undefined;
   index: number | null;
+  initialCutout?: boolean;
   onOpenChange: (open: boolean) => void;
   onIndexChange: (index: number) => void;
   detailLink?: (image: TImage) => { shortcode: string };
@@ -81,6 +82,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
   images,
   imageUrl,
   index,
+  initialCutout = false,
   onOpenChange,
   onIndexChange,
   detailLink,
@@ -95,6 +97,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
   const [showWhyCover, setShowWhyCover] = useState(false);
   const [showCutout, setShowCutout] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
 
   const setCoverPreference = useActionMutation({
     mutationFn: entityMedia.setCoverPreference.mutationOptions,
@@ -152,8 +155,8 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
 
   useEffect(() => {
     setZoomed(false);
-    setShowCutout(false);
-  }, [image?.id]);
+    setShowCutout(isOpen && initialCutout);
+  }, [image?.id, isOpen, initialCutout]);
 
   usePhotoViewerShortcuts({
     enabled: Boolean(isOpen && image),
@@ -202,7 +205,28 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
         />
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/30 p-3 sm:p-5">
+          <div
+            data-photo-viewer-stage
+            className="relative flex min-h-0 flex-1 touch-pan-y items-center justify-center overflow-auto bg-muted/30 p-3 sm:p-5"
+            onTouchStart={(event) => {
+              if (zoomed || event.touches.length !== 1) return;
+              const touch = event.touches[0];
+              if (touch)
+                touchStart.current = { x: touch.clientX, y: touch.clientY };
+            }}
+            onTouchEnd={(event) => {
+              const start = touchStart.current;
+              touchStart.current = null;
+              if (!start || zoomed) return;
+              const touch = event.changedTouches[0];
+              if (!touch) return;
+              const dx = touch.clientX - start.x;
+              const dy = touch.clientY - start.y;
+              if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return;
+              if (dx < 0 && hasNext) onIndexChange(currentIndex + 1);
+              else if (dx > 0 && hasPrevious) onIndexChange(currentIndex - 1);
+            }}
+          >
             <button
               type="button"
               aria-label={zoomed ? "Reset zoom" : "Zoom image"}
@@ -455,6 +479,7 @@ function usePhotoViewerShortcuts({
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
       const key = event.key.toLowerCase();
       if (event.key === "ArrowLeft" && hasPrevious) {
@@ -474,8 +499,8 @@ function usePhotoViewerShortcuts({
         onTogglePin();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
     enabled,
     hasPrevious,

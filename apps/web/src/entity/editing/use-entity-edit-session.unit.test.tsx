@@ -151,7 +151,6 @@ describe("useEntityEditSession", () => {
               fundingPeriods: [],
               providerVendorId: null,
 
-              inventoryOwnerDefaultEnabled: false,
               sourceAliases,
               notes: null,
             },
@@ -202,7 +201,6 @@ describe("useEntityEditSession", () => {
               cardNumbers: [],
               providerVendorId: null,
 
-              inventoryOwnerDefaultEnabled: false,
               sourceAliases: [],
               notes: null,
             },

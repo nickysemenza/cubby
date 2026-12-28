@@ -1,8 +1,9 @@
 import { spendingCategory } from "~/server/db/retained-tables";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
+import { not } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const loadSpendingCategoryQualityRecords = qualityCheck.records(
+const loadSpendingCategoryQualityRecords = qualityRecords(
   "spendingCategory",
   spendingCategory,
   {
@@ -14,10 +15,6 @@ const loadSpendingCategoryQualityRecords = qualityCheck.records(
 /** Bump when the rules or their declared scoring metadata change. */
 const SPENDING_CATEGORY_QUALITY_RULES_VERSION = 2;
 
-type SpendingCategoryQualityRecord = Awaited<
-  ReturnType<typeof loadSpendingCategoryQualityRecords>
->[number];
-
 // Policy readers use this category's own expectation. `not_expected` is a
 // deliberate decision; only `unknown` remains a gap.
 export const spendingCategoryChecks = defineStoredEntityChecks({
@@ -26,13 +23,11 @@ export const spendingCategoryChecks = defineStoredEntityChecks({
   rulesVersion: SPENDING_CATEGORY_QUALITY_RULES_VERSION,
   load: loadSpendingCategoryQualityRecords,
   checks: {
-    spending_category_itemization_expectation:
-      qualityCheck.observed<SpendingCategoryQualityRecord>(
-        (record) => record.itemizationExpectation !== "unknown",
-      ),
-    spending_category_product_expectation:
-      qualityCheck.observed<SpendingCategoryQualityRecord>(
-        (record) => record.productExpectation !== "unknown",
-      ),
+    spending_category_itemization_expectation: {
+      pass: { itemizationExpectation: not("unknown") },
+    },
+    spending_category_product_expectation: {
+      pass: { productExpectation: not("unknown") },
+    },
   },
 });

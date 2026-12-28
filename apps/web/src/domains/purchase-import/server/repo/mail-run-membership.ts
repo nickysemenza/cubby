@@ -246,31 +246,49 @@ export const mailSourceTransferReceipt = z.strictObject({
  * A completed transfer ends this Run's responsibility while retaining its
  * original roster: each transferred source's checksum and destination Run.
  */
-export async function readMailSourceTransfers(
+export async function readMailSourceTransfersForRuns(
   client: DrizzleClient | DrizzleTransaction,
-  runId: RunId,
-): Promise<Map<string, { checksum: string; toRunId: RunId }>> {
+  runIds: readonly RunId[],
+): Promise<Map<RunId, Map<string, { checksum: string; toRunId: RunId }>>> {
+  const byRun = new Map<
+    RunId,
+    Map<string, { checksum: string; toRunId: RunId }>
+  >();
+  if (!runIds.length) return byRun;
   const rows = await client
-    .select({ result: runOperation.result })
+    .select({ runId: runOperation.runId, result: runOperation.result })
     .from(runOperation)
     .where(
       and(
-        eq(runOperation.runId, runId),
+        inArray(runOperation.runId, [...runIds]),
         eq(runOperation.kind, MAIL_SOURCE_TRANSFER_OPERATION),
         eq(runOperation.state, "completed"),
       ),
     );
-  return new Map(
-    rows.flatMap((row) => {
-      const receipt = mailSourceTransferReceipt.parse(row.result);
-      return receipt.sources.map(
-        (source) =>
-          [
-            source.orderMailId,
-            { checksum: source.checksum, toRunId: receipt.toRunId },
-          ] as const,
-      );
-    }),
+  for (const row of rows) {
+    const receipt = mailSourceTransferReceipt.parse(row.result);
+    let map = byRun.get(row.runId);
+    if (!map) {
+      map = new Map();
+      byRun.set(row.runId, map);
+    }
+    for (const source of receipt.sources) {
+      map.set(source.orderMailId, {
+        checksum: source.checksum,
+        toRunId: receipt.toRunId,
+      });
+    }
+  }
+  return byRun;
+}
+
+export async function readMailSourceTransfers(
+  client: DrizzleClient | DrizzleTransaction,
+  runId: RunId,
+): Promise<Map<string, { checksum: string; toRunId: RunId }>> {
+  return (
+    (await readMailSourceTransfersForRuns(client, [runId])).get(runId) ??
+    new Map()
   );
 }
 
@@ -295,27 +313,81 @@ export const researchingMailSource = (
   !source.email.deletedAt &&
   source.email.status === "researching";
 
+export async function readMailRunRostersForRuns(
+  client: DrizzleClient | DrizzleTransaction,
+  runIds: readonly RunId[],
+  omitMissing = false,
+) {
+  const rosters = new Map<
+    RunId,
+    ReturnType<typeof projectMailRunRoster<typeof emailTable.$inferSelect>>
+  >();
+  if (!runIds.length) return rosters;
+  const owners = await client
+    .select({
+      id: run.id,
+      input: run.input,
+      purpose: run.purpose,
+      retirementReason: run.retirementReason,
+    })
+    .from(run)
+    .where(inArray(run.id, [...runIds]));
+  const frozenByRun = new Map<
+    RunId,
+    readonly { orderMailId: string; checksum: string }[]
+  >();
+  const allOrderMailIds = new Set<string>();
+  for (const owner of owners) {
+    if (owner.purpose !== "mail_import") continue;
+    const sources = parseFrozenMailRunSources(owner);
+    frozenByRun.set(owner.id, sources);
+    for (const source of sources) allOrderMailIds.add(source.orderMailId);
+  }
+  const messages = allOrderMailIds.size
+    ? await client
+        .select()
+        .from(emailTable)
+        .where(
+          requested(
+            [...allOrderMailIds].map((id) => ({
+              entity: "orderMail",
+              id,
+            })),
+          ).match({ entity: "orderMail", id: sql`${emailTable.orderMailId}` }),
+        )
+    : [];
+  for (const [id, frozen] of frozenByRun) {
+    rosters.set(
+      id,
+      frozen.length
+        ? projectMailRunRoster(frozen, messages, id, omitMissing)
+        : [],
+    );
+  }
+  return rosters;
+}
+
 /** A Mail import Run's admitted sources (empty once erased); null for any other Run. */
 export async function readMailRunRoster(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
   omitMissing = false,
 ) {
-  const frozen = await frozenMailRunSources(client, runId);
-  if (frozen === null) return null;
-  if (frozen.length === 0) return [];
-  const messages = await client
-    .select()
-    .from(emailTable)
-    .where(
-      requested(
-        frozen.map((source) => ({
-          entity: "orderMail",
-          id: source.orderMailId,
-        })),
-      ).match({ entity: "orderMail", id: sql`${emailTable.orderMailId}` }),
-    );
-  return projectMailRunRoster(frozen, messages, runId, omitMissing);
+  return (
+    (await readMailRunRostersForRuns(client, [runId], omitMissing)).get(
+      runId,
+    ) ?? null
+  );
+}
+
+function parseFrozenMailRunSources(owner: {
+  input: unknown;
+  retirementReason: string | null;
+}) {
+  // Erased runs and legacy pre-frozen-roster mail_import rows have null input.
+  if (owner.input === null || runInputsErased(owner.retirementReason))
+    return [];
+  return mailResearchRunInput.parse(owner.input).sources;
 }
 
 async function frozenMailRunSources(
@@ -331,9 +403,7 @@ async function frozenMailRunSources(
     .from(run)
     .where(eq(run.id, runId));
   if (owner?.purpose !== "mail_import") return null;
-  if (runInputsErased(owner.retirementReason) && owner.input === null)
-    return [];
-  return mailResearchRunInput.parse(owner.input).sources;
+  return parseFrozenMailRunSources(owner);
 }
 
 function projectMailRunRoster<

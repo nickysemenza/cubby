@@ -115,6 +115,16 @@ export async function readCohorts(db: Database) {
      FROM jsonb_each_text(q.checks) AS c(key, val)
    ) f
    GROUP BY q.kind),
+ check_counts AS (
+   SELECT f.kind, jsonb_object_agg(f.key, jsonb_build_object('open', f.open, 'applicable', f.applicable)) AS counts
+   FROM (
+     SELECT q.kind, c.key,
+       coalesce(sum(q.copies) FILTER (WHERE c.val = ${state.gap}), 0)::int AS open,
+       coalesce(sum(q.copies) FILTER (WHERE c.val <> ${state.not_applicable}), 0)::int AS applicable
+     FROM patterns q CROSS JOIN LATERAL jsonb_each_text(q.checks) AS c(key, val)
+     GROUP BY q.kind, c.key
+   ) f
+   GROUP BY f.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member
  FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} AND NOT coalesce(n.metadata ? 'repairAsks', false) GROUP BY n."primaryEntity")
  SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
@@ -130,10 +140,12 @@ export async function readCohorts(db: Database) {
      'waitingEvidence', coalesce(a.waiting, 0),
      'diagnosticGaps', coalesce(a.diagnostics, 0),
      'terminalExempt', coalesce(a.excepted, 0)
-   ) AS blockers
+   ) AS blockers,
+   coalesce(check_counts.counts, '{}'::jsonb) AS "checkCounts"
  FROM specs s
  LEFT JOIN records ON records.kind = s.kind
  LEFT JOIN assessed a ON a.kind = s.kind
+ LEFT JOIN check_counts ON check_counts.kind = s.kind
  LEFT JOIN work ON work.entity = s.kind
  ORDER BY s.kind`,
   );

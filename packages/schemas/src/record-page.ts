@@ -35,12 +35,24 @@ export type SectionWeight = (typeof SECTION_WEIGHTS)[number];
  * - `report:<entity>.<slot>`: a server report.
  * - `view:<id>`: data only one custom section reads.
  */
-export type OutputKey =
+export type FigureOutputKey =
   | `field:${string}`
   | `relation:${string}`
   | `records:${string}`
   | `chart:${string}`
-  | `report:${string}`
+  | `report:${string}`;
+
+export const isFigureOutputKey = (
+  output: OutputKey,
+): output is FigureOutputKey =>
+  output.startsWith("field:") ||
+  output.startsWith("relation:") ||
+  output.startsWith("records:") ||
+  output.startsWith("chart:") ||
+  output.startsWith("report:");
+
+export type OutputKey =
+  | FigureOutputKey
   | `view:${string}`
   | "timeline"
   | "photos"
@@ -57,6 +69,31 @@ export const GENERIC_SECTION_IDS = [
 ] as const;
 export type GenericSectionId = (typeof GENERIC_SECTION_IDS)[number];
 
+/** What "How Cubby knows this" holds; a link to either opens it. */
+export const PAGE_MACHINERY_IDS = ["provenance", "operator"] as const;
+
+/** Fragments written before the generic sections took their own ids. */
+export const RETAINED_SECTION_ALIASES = {
+  images: "photos",
+  relations: "connected",
+} as const satisfies Readonly<Record<string, GenericSectionId>>;
+
+/** The page header's id in `quality` and in ownership errors. */
+export const PAGE_HEADER = "header";
+
+/** Section ids reserved by page navigation, generic remainders, machinery or retained aliases. */
+export const RESERVED_SECTION_IDS = [
+  PAGE_HEADER,
+  "overview",
+  "all",
+  "similar",
+  ...GENERIC_SECTION_IDS,
+  ...PAGE_MACHINERY_IDS,
+  ...(Object.keys(
+    RETAINED_SECTION_ALIASES,
+  ) as (keyof typeof RETAINED_SECTION_ALIASES)[]),
+] as const;
+
 /** Overview limits, baked into each resolved section so no client restates them. */
 export const PAGE_LIMITS = {
   figures: 3,
@@ -70,7 +107,7 @@ export const PAGE_LIMITS = {
 
 export interface ResolvedFigure {
   title: string;
-  output: OutputKey;
+  output: FigureOutputKey;
   /** Says what the number counts when that is wider than the page's own table. */
   qualifier: string | null;
   /** The section holding the detail behind this figure. */
@@ -142,10 +179,9 @@ export interface PageRemainder {
   fields: readonly string[];
   /** Direct relations without an owner. Sibling relations to one record type stay separate. */
   relations: readonly string[];
+  /** Indirect connection views (`records:<view>`) without an owner on this surface. */
+  indirect?: readonly OutputKey[];
 }
-
-/** The page header's id in `quality` and in ownership errors. */
-export const PAGE_HEADER = "header";
 
 export interface ResolvedRecordPage {
   /** Title, state, breadcrumb and lines: an owner like any section. */
@@ -185,8 +221,8 @@ export const sectionShows = (
         ...page.remainder[surface].relations.map(
           (key) => `relation:${key}` as const,
         ),
-        // Links reached through another record.
-        ...section.draws,
+        // Links reached through another record, resolved per surface.
+        ...(page.remainder[surface].indirect ?? section.draws),
       ];
     default:
       return section.draws;

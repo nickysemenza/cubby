@@ -49,6 +49,7 @@ export type RippleKey =
   | "calendarEvents"
   | "projectOnly"
   | "runOnly"
+  | "vendorAccount"
   | "vendorAccountOnly"
   | "memberLogins"
   | "productOnly"

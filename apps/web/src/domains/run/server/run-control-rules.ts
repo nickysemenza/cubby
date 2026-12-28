@@ -9,6 +9,7 @@ import { HISTORICAL_MAIL_IMPORT_OFF_LABEL } from "@cubby/schemas/mailbox-researc
 import type { RunCommand, RunCommandId } from "@cubby/schemas/run-commands";
 import {
   isExecutedRunPurpose,
+  isStepRunPurpose,
   type RunControlAction,
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
@@ -19,6 +20,8 @@ type RunControlRow = {
   failureCode: string | null;
   /** Any Run, deleted ones included, names this one as its predecessor. */
   hasSuccessor: boolean;
+  /** An undeleted successor Run exists that can be opened. Defaults to `hasSuccessor`. */
+  hasLiveSuccessor?: boolean;
   /**
    * Targets a retry would carry, when the caller loaded them; control counts
    * them again inside its transaction.
@@ -145,8 +148,11 @@ export function runControlRefusal(
     case "escalate_sol":
       if (!AGENT_RETRYABLE.has(row.status))
         return `Purchase import run is not terminal in ${row.status}`;
-      // A retried Run answers with its existing successor.
-      if (row.hasSuccessor) return null;
+      // A retried Run answers with its live successor; a deleted successor
+      // still transferred the work, so it must not be offered as a page to open.
+      if (row.hasLiveSuccessor ?? row.hasSuccessor) return null;
+      if (row.hasSuccessor)
+        return "This Run's retry was deleted; start a new run instead.";
       if (!coordinated) return "Only agent import runs can be retried";
       return row.unresolvedTargets === 0
         ? "This Run has no unresolved targets to retry"
@@ -237,7 +243,10 @@ export function runCommandRefusal(
     facts.blockedTargets[id] > 0
   )
     return "A photo in this Run was deleted or did not finish uploading, so its photos cannot be grouped again.";
-  if (id === "retry_failed_slice" && !(facts.hosted && facts.failedSteps > 0))
+  if (
+    id === "retry_failed_slice" &&
+    !(facts.hosted && isStepRunPurpose(facts.purpose) && facts.failedSteps > 0)
+  )
     return "This Run has no failed steps to retry.";
   if (
     id === "abort_agent" &&
@@ -310,22 +319,25 @@ const COMMAND_COPY: Record<
     tone: "destructive",
     confirm: true,
   }),
-  retry: ({ purpose, hasSuccessor }) => ({
-    label: isExecutedRunPurpose(purpose)
-      ? "Retry run"
-      : hasSuccessor
-        ? "Open the retry"
-        : purpose === "photo_inventory"
-          ? "Retry unresolved photos"
-          : "Retry unresolved",
-    description: isExecutedRunPurpose(purpose)
-      ? "Runs this same Run again from its saved progress."
-      : hasSuccessor
-        ? "Opens the Run that already took over this one's work; it starts nothing."
-        : "Starts a successor Run covering only unresolved targets from this Run.",
-    tone: "outline",
-    confirm: true,
-  }),
+  retry: ({ purpose, hasSuccessor, hasLiveSuccessor }) => {
+    const openExisting = hasLiveSuccessor ?? hasSuccessor;
+    return {
+      label: isExecutedRunPurpose(purpose)
+        ? "Retry run"
+        : openExisting
+          ? "Open the retry"
+          : purpose === "photo_inventory"
+            ? "Retry unresolved photos"
+            : "Retry unresolved",
+      description: isExecutedRunPurpose(purpose)
+        ? "Runs this same Run again from its saved progress."
+        : openExisting
+          ? "Opens the Run that already took over this one's work; it starts nothing."
+          : "Starts a successor Run covering only unresolved targets from this Run.",
+      tone: "outline",
+      confirm: true,
+    };
+  },
   restart: ({ purpose, hasSuccessor }) => ({
     label: hasSuccessor ? "Start another run" : "Start new run",
     description:

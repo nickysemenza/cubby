@@ -1,3 +1,4 @@
+import type { ScoredEntity } from "@cubby/schemas/data-quality";
 import type { ProjectionFreshness } from "@cubby/schemas/work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -22,11 +23,13 @@ import { FreshnessStrip } from "../freshness-strip";
 import { ExternalIdsPane } from "./external-ids-pane";
 import { LineagePane } from "./lineage-pane";
 import type { QualityView } from "./quality-search";
+import { RubricPane } from "./rubric-pane";
 import { ScorecardPane } from "./scorecard-pane";
 import type { QualityData } from "./shared";
 
 const VIEWS = [
   { value: "scorecard", label: "Scorecard" },
+  { value: "rubric", label: "Rubric" },
   { value: "external-ids", label: "External IDs" },
   { value: "lineage", label: "Lineage" },
   { value: "integrity", label: "Integrity" },
@@ -208,15 +211,19 @@ function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
 
 /**
  * `/system/quality`: the quality rollups behind one snapshot strip, switched
- * by `view`. The integrity graph reads its own catalog and never waits on the
- * snapshot.
+ * by `view`. The integrity graph and the rubric read their own source and never
+ * wait on the snapshot.
  */
 export function QualityPage({
   view = "scorecard",
   onViewChange,
+  entity,
+  record,
 }: {
   view?: QualityView;
   onViewChange: (view: QualityView) => void;
+  entity?: ScoredEntity;
+  record?: string;
 }) {
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
@@ -274,6 +281,12 @@ export function QualityPage({
       />
       {view === "integrity" ? (
         <EntityIntegrityTab />
+      ) : view === "rubric" ? (
+        <RubricPane
+          entity={entity}
+          record={record}
+          scorecard={overview?.data?.entityScorecard}
+        />
       ) : read.isError ? (
         <QueryError query={read} title="data quality" />
       ) : !overview ? (

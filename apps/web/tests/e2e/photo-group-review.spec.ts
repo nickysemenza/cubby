@@ -71,9 +71,7 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
   );
 
   // Both proposed groups appear on the Shelf; open g1 to review and edit.
-  await expect(
-    page.getByText(/2 to review .* 0 settled · 0 photos not in a group/),
-  ).toBeVisible();
+  await expect(page.getByText(/ · 2 to review/)).toBeVisible();
   await page.locator("#photo-item-g1").click();
   const g1Card = page.locator("[data-photo-group]").filter({
     has: page.getByRole("heading", { name: `Gray crew t-shirt — M ${name}` }),

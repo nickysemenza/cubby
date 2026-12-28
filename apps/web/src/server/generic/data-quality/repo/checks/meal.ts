@@ -9,7 +9,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { meal } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const costStatus = z.enum(["partial", "unavailable"]);
@@ -25,11 +24,6 @@ const mealRecipeCost = effectiveMealRecipeCostSql(
 
 const MEAL_QUALITY_RULES_VERSION = 4;
 
-type MealQualityRecord = Awaited<
-  ReturnType<typeof loadMealQualityRecords>
->[number];
-const observed = qualityCheck.observed<MealQualityRecord>;
-const when = qualityCheck.when<MealQualityRecord>;
 const mealColumn = (column: string) => sql`"Meal".${sql.identifier(column)}`;
 
 export const mealChecks = defineStoredEntityChecks({
@@ -38,24 +32,22 @@ export const mealChecks = defineStoredEntityChecks({
   rulesVersion: MEAL_QUALITY_RULES_VERSION,
   load: loadMealQualityRecords,
   checks: {
-    meal_food_nutrition_conflict: when(
-      (record) => record.hasManualNutrition,
-      observed((record) => !record.hasNutritionConflict),
-    ),
-    meal_food_calories_missing: when(
-      (record) => record.hasManualNutrition,
-      observed((record) => !record.hasMissingCalories),
-    ),
-    meal_display_image: when(
-      (record) => record.mealKind === "cooked",
-      qualityCheck.hasImage,
-    ),
-    meal_recipe_cost_incomplete: observed(
-      (record) => !record.hasIncompleteRecipeCost,
-    ),
-    meal_contents: observed(
-      (record) => record.hasRecipe || record.hasFoodEntry,
-    ),
+    meal_food_nutrition_conflict: {
+      when: { hasManualNutrition: true },
+      pass: { hasNutritionConflict: false },
+    },
+    meal_food_calories_missing: {
+      when: { hasManualNutrition: true },
+      pass: { hasMissingCalories: false },
+    },
+    meal_display_image: {
+      when: { mealKind: "cooked" },
+      pass: { hasDisplayImage: true },
+    },
+    meal_recipe_cost_incomplete: { pass: { hasIncompleteRecipeCost: false } },
+    meal_contents: {
+      pass: { any: [{ hasRecipe: true }, { hasFoodEntry: true }] },
+    },
   },
 });
 

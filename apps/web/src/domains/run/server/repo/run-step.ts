@@ -2,15 +2,20 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type RunId, type UserId } from "@cubby/schemas/identifiers";
 import {
+  isExecutedRunPurpose,
   isMemberStartedRun,
+  isStepRunPurpose,
+  RUN_KINDS,
   runPurpose,
   runStatus,
   runTrigger,
   sweepRunInput,
+  type RunStepDeclaration,
 } from "@cubby/schemas/run-fields";
 import {
   RUN_STEP_ERROR_SAMPLE,
   runStepErrors,
+  runStepMeta,
   runStepState,
   type RunStepCounts,
   type RunStepError,
@@ -340,6 +345,67 @@ export async function reopenRunStep(
     )
     .returning();
   return row ?? null;
+}
+
+/** Step keys declared for an executed step-ledger Run's purpose and input. */
+export function plannedStepKeysForRun(
+  purpose: string,
+  input: unknown,
+): ReadonlySet<string> {
+  if (!isStepRunPurpose(purpose) || !isExecutedRunPurpose(purpose)) {
+    return new Set();
+  }
+  const families =
+    purpose === "sweep"
+      ? new Set<string>(
+          (sweepRunInput.safeParse(input).data?.families ?? []).map(
+            (entry) => entry.family,
+          ),
+        )
+      : null;
+  const declarations: readonly RunStepDeclaration[] = RUN_KINDS[purpose].steps;
+  return new Set(
+    declarations
+      .filter(
+        (declaration) =>
+          !families || !declaration.family || families.has(declaration.family),
+      )
+      .map((declaration) => declaration.key),
+  );
+}
+
+/** Whether a RunStep row can be re-admitted by `retry_failed_slice`. */
+export function isRetryableFailedStep(
+  step: Pick<RunStepRow, "key" | "state" | "failed" | "meta">,
+  plannedKeys: ReadonlySet<string>,
+): boolean {
+  return (
+    isTerminalStep(step.state) &&
+    (step.failed > 0 || step.state === runStepState.enum.failed) &&
+    plannedKeys.has(step.key) &&
+    !runStepMeta.safeParse(step.meta).data?.retired
+  );
+}
+
+/**
+ * Re-admits every terminal failed step on a step-ledger Run that still has a
+ * planned executor. Retained steps without a current executor keep their
+ * failure ledger untouched.
+ */
+export async function reopenFailedRunSteps(
+  db: Database,
+  owner: Pick<StepRunOwner, "id" | "purpose" | "input">,
+): Promise<RunStepRow[]> {
+  const planned = plannedStepKeysForRun(owner.purpose, owner.input);
+  if (planned.size === 0) return [];
+  const steps = await listRunSteps(db, owner.id);
+  const reopened: RunStepRow[] = [];
+  for (const step of steps) {
+    if (!isRetryableFailedStep(step, planned)) continue;
+    const next = await reopenRunStep(db, owner.id, step.key);
+    if (next) reopened.push(next);
+  }
+  return reopened;
 }
 
 const isTerminalFieldEvaluate = (step: RunStepRow) =>

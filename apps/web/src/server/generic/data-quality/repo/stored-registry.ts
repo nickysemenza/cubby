@@ -4,6 +4,7 @@ import type {
   ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { EntityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import type { QualityRuleSegment } from "@cubby/schemas/quality-rubric";
 import type { SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -12,13 +13,26 @@ import type {
   ScoredTable,
 } from "~/server/generic/data-quality/repo/registry";
 
-import type { QualityCheck } from "./builders";
+import {
+  describeCondition,
+  evaluateRule,
+  holds,
+  type FactLabels,
+  type QualityRule,
+} from "./rules";
 
 export interface PurchaseVisibility {
   includes: (id: SQL) => SQL;
   expense: (purchaseId: SQL, bookingCode: SQL) => SQL;
   hasPrice: (id: SQL) => SQL;
 }
+
+type QualityRuleWording = {
+  key: DataCheck;
+  /** Null: the check applies to every record of its type. */
+  when: QualityRuleSegment[] | null;
+  pass: QualityRuleSegment[];
+};
 
 type QualityRecord = { id: string; shortcode: string };
 export type QualityEvaluation = QualityRecord & {
@@ -43,6 +57,13 @@ export interface StoredEntityChecks<
     db: Database | DrizzleTransaction,
     ids: readonly string[],
   ): Promise<QualityEvaluation[]>;
+  /** Every check's rule in words. */
+  describe(): QualityRuleWording[];
+  /** The same wording with each fact's result on one record; null if gone. */
+  explain(
+    db: Database | DrizzleTransaction,
+    id: string,
+  ): Promise<QualityRuleWording[] | null>;
   liveChecks?(
     table: T,
     visible?: PurchaseVisibility,
@@ -75,7 +96,9 @@ export function defineStoredEntityChecks<
   table: T;
   rulesVersion: number;
   load(db: Database | DrizzleTransaction, ids: readonly string[]): Promise<R[]>;
-  checks: { readonly [C in DataCheckOf<E>]: QualityCheck<R> };
+  checks: { readonly [C in DataCheckOf<E>]: QualityRule<NoInfer<R>> };
+  /** Wording for record facts whose name does not read as one. */
+  facts?: FactLabels<NoInfer<R>>;
   liveChecks?(
     table: T,
     visible?: PurchaseVisibility,
@@ -86,6 +109,20 @@ export function defineStoredEntityChecks<
   watchedColumns?: Readonly<Record<string, readonly string[]>>;
   dirtyPredicates?: Readonly<Record<string, QualityDirtyPredicate>>;
 }): StoredEntityChecks<E, T> {
+  const wording = (record?: R): QualityRuleWording[] =>
+    Object.entries<QualityRule<R>>(entry.checks).map(([key, rule]) => ({
+      // SAFETY: `checks` is keyed by exactly this entity's checks.
+      key: key as DataCheckOf<E>,
+      when: rule.when
+        ? describeCondition(rule.when, entry.facts, record)
+        : null,
+      // A pass condition may rely on `when`, so it has no result without it.
+      pass: describeCondition(
+        rule.pass,
+        entry.facts,
+        record && (!rule.when || holds(rule.when, record)) ? record : undefined,
+      ),
+    }));
   return {
     entity: entry.entity,
     table: entry.table,
@@ -101,11 +138,16 @@ export function defineStoredEntityChecks<
         id: record.id,
         shortcode: record.shortcode,
         checks: Object.fromEntries(
-          Object.entries<QualityCheck<R>>(entry.checks).map(([key, check]) => [
+          Object.entries<QualityRule<R>>(entry.checks).map(([key, rule]) => [
             key,
-            check(record),
+            evaluateRule(rule, record),
           ]),
         ),
       })),
+    describe: () => wording(),
+    explain: async (db, id) => {
+      const [record] = await entry.load(db, [id]);
+      return record ? wording(record) : null;
+    },
   };
 }

@@ -1,4 +1,4 @@
-import { runShortcode } from "@cubby/schemas/identifiers";
+import { runShortcode, type RunShortcode } from "@cubby/schemas/identifiers";
 import {
   RUN_ROW_COMMANDS,
   runCommand,
@@ -12,11 +12,17 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
+import { verbDef } from "~/entity/actions/action-verbs";
 import { entityActionRowTitle } from "~/entity/actions/entity-action-runtime";
 import type {
   EntityActionHandles,
@@ -24,13 +30,16 @@ import type {
   EntityActionRow,
 } from "~/entity/actions/entity-actions";
 import { serverActionState } from "~/entity/actions/server-action-state";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { getAppErrorDetails } from "~/lib/error-utils";
+import type { BulkActionResult } from "~/ui/data-ink/table/bulk-actions.types";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
+import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -70,39 +79,82 @@ const REVISION_CHANGED_MESSAGE =
 const BULK_REVISION_CHANGED_MESSAGE =
   "One or more selected runs changed while you were confirming. Review the current actions before trying again.";
 
+const RUN_CACHE_OPERATIONS = new Set([
+  "entity.list",
+  "entity.detail",
+  "run.work",
+]);
+
+function isRunCacheQueryKey(queryKey: readonly unknown[]): boolean {
+  if (queryKey[0] !== "operation") return false;
+  const op = queryKey[1];
+  if (typeof op !== "string" || !RUN_CACHE_OPERATIONS.has(op)) return false;
+  if (op === "run.work") return true;
+  const payload = queryKey[2] === "infinite" ? queryKey[3] : queryKey[2];
+  if (!payload || typeof payload !== "object") return false;
+  const entity =
+    (payload as { entity?: unknown; input?: { entity?: unknown } }).entity ??
+    (payload as { input?: { entity?: unknown } }).input?.entity;
+  return entity === "run";
+}
+
+function rowIdOf(row: unknown): string | null {
+  if (typeof row !== "object" || row === null || !("availableCommands" in row))
+    return null;
+  const candidate = row as { id?: unknown; publicId?: unknown };
+  if (typeof candidate.id === "string") return candidate.id;
+  if (typeof candidate.publicId === "string") return candidate.publicId;
+  return null;
+}
+
 /**
- * Looks up the freshest cached Run snapshot for `runId` across detail and list
- * queries in TanStack Query so row-menu, bulk, inspector and header confirms
- * all react when the run's revision shifts.
+ * Indexes the freshest cached Run snapshots for `wantedIds` across known Run
+ * list (paged and infinite `pages[].items`), detail, and `run.work` queries in
+ * one single pass over matching cache entries.
  */
-function findLiveRunInCache(queryClient: QueryClient, runId: string): unknown {
-  let freshest: { updatedAt: number; row: unknown } | undefined;
+function indexLiveRunsInCache(
+  queryClient: QueryClient,
+  wantedIds: ReadonlySet<string>,
+): Map<string, unknown> {
+  const freshest = new Map<string, { updatedAt: number; row: unknown }>();
+  if (wantedIds.size === 0) return new Map();
   const consider = (row: unknown, updatedAt: number) => {
-    if (
-      typeof row !== "object" ||
-      row === null ||
-      (row as { id?: unknown }).id !== runId ||
-      !("availableCommands" in row)
-    ) {
-      return;
-    }
-    if (!freshest || updatedAt >= freshest.updatedAt) {
-      freshest = { updatedAt, row };
+    const id = rowIdOf(row);
+    if (id === null || !wantedIds.has(id)) return;
+    const prev = freshest.get(id);
+    if (!prev || updatedAt >= prev.updatedAt) {
+      freshest.set(id, { updatedAt, row });
     }
   };
-  for (const query of queryClient.getQueryCache().getAll()) {
-    const data = query.state.data;
-    if (!data || typeof data !== "object") continue;
-    const updatedAt = query.state.dataUpdatedAt;
-    consider(data, updatedAt);
-    if ("item" in data) consider((data as { item?: unknown }).item, updatedAt);
-    if ("items" in data && Array.isArray((data as { items?: unknown }).items)) {
-      for (const item of (data as { items: unknown[] }).items) {
+  const considerContainer = (container: unknown, updatedAt: number) => {
+    if (!container || typeof container !== "object") return;
+    consider(container, updatedAt);
+    if ("item" in container) {
+      consider((container as { item?: unknown }).item, updatedAt);
+    }
+    if (
+      "items" in container &&
+      Array.isArray((container as { items?: unknown }).items)
+    ) {
+      for (const item of (container as { items: unknown[] }).items) {
         consider(item, updatedAt);
       }
     }
+  };
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (!isRunCacheQueryKey(query.queryKey)) continue;
+    const data = query.state.data;
+    if (!data || typeof data !== "object") continue;
+    const updatedAt = query.state.dataUpdatedAt;
+    if ("pages" in data && Array.isArray((data as { pages?: unknown }).pages)) {
+      for (const page of (data as { pages: unknown[] }).pages) {
+        considerContainer(page, updatedAt);
+      }
+    } else {
+      considerContainer(data, updatedAt);
+    }
   }
-  return freshest?.row;
+  return new Map([...freshest].map(([id, entry]) => [id, entry.row]));
 }
 
 /**
@@ -171,19 +223,76 @@ export function RunCommands({
   exclude?: readonly RunCommandId[];
   onExecuted?: (command: RunCommand) => void;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const parsedRunId = runShortcode.parse(runId);
   const visible = exclude?.length
     ? commands.filter((command) => !exclude.includes(command.id))
     : commands;
-  const { armed, revisionNotice, arm, clear } =
+  const { armed, revisionNotice, arm, clear, dismissNotice } =
     useRunCommandConfirmation(visible);
   const mutation = useRunCommandMutation({
     onSuccess: () => clear(),
   });
+  const wasArmedRef = useRef(false);
+
+  // Move focus into the inline confirm when it opens, and restore it to the
+  // trigger button when dismissed (Cancel, Escape, or revision shift).
+  useEffect(() => {
+    if (armed !== null) {
+      wasArmedRef.current = true;
+      cancelButtonRef.current?.focus();
+      return;
+    }
+    if (wasArmedRef.current) {
+      wasArmedRef.current = false;
+      const trigger = triggerRef.current;
+      if (trigger?.isConnected && !trigger.disabled) {
+        trigger.focus();
+      }
+    }
+  }, [armed]);
+
+  // When rendered inside a keepMounted popover/menu (e.g. More actions),
+  // disarm the inline confirm and clear notices when the menu closes.
+  useEffect(() => {
+    if (armed === null && revisionNotice === null) return;
+    const root = rootRef.current;
+    const menu = root?.closest<HTMLElement>(
+      '[data-slot="popover-content"], [data-slot="dropdown-menu-content"], [role="menu"]',
+    );
+    if (!menu || typeof MutationObserver === "undefined") return;
+    const isMenuClosed = () =>
+      menu.hasAttribute("data-closed") ||
+      menu.hasAttribute("hidden") ||
+      menu.getAttribute("aria-hidden") === "true" ||
+      (!menu.hasAttribute("data-open") &&
+        getComputedStyle(menu).display === "none");
+    const check = () => {
+      if (!isMenuClosed()) return;
+      wasArmedRef.current = false;
+      clear();
+      dismissNotice();
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(menu, {
+      attributes: true,
+      attributeFilter: [
+        "data-closed",
+        "data-open",
+        "hidden",
+        "aria-hidden",
+        "style",
+      ],
+    });
+    return () => observer.disconnect();
+  }, [armed, revisionNotice, clear, dismissNotice]);
 
   if (visible.length === 0 && !revisionNotice && !mutation.isError) return null;
 
   const execute = (command: RunCommand) => {
+    wasArmedRef.current = false;
     clear();
     mutation.mutate(
       {
@@ -199,6 +308,7 @@ export function RunCommands({
 
   return (
     <div
+      ref={rootRef}
       data-testid="run-commands"
       className="flex min-w-0 flex-col gap-2 empty:hidden"
     >
@@ -222,9 +332,13 @@ export function RunCommands({
                 command.confirm ? armed?.id === command.id : undefined
               }
               disabled={mutation.isPending}
-              onClick={() => {
-                if (command.confirm) arm(command);
-                else execute(command);
+              onClick={(event) => {
+                if (command.confirm) {
+                  triggerRef.current = event.currentTarget;
+                  arm(command);
+                } else {
+                  execute(command);
+                }
               }}
             >
               {command.label}
@@ -238,6 +352,12 @@ export function RunCommands({
           variant="warning"
           data-testid="run-command-confirm"
           className="px-2.5 py-2 text-xs"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              clear();
+            }
+          }}
         >
           <AlertTitle className="text-xs">Confirm {armed.label}</AlertTitle>
           <AlertDescription className="mt-1 space-y-2 text-xs">
@@ -257,6 +377,7 @@ export function RunCommands({
                   : `Confirm ${armed.label.toLowerCase()}`}
               </Button>
               <Button
+                ref={cancelButtonRef}
                 type="button"
                 size="sm"
                 variant="ghost"
@@ -300,6 +421,27 @@ interface ArmedRunCommand {
 interface PendingRunConfirmation {
   items: readonly ArmedRunCommand[];
   navigateSingle: boolean;
+  resolve?: (result: BulkActionResult) => void;
+}
+
+function BulkSuccessorLinks({
+  successors,
+}: {
+  successors: readonly RunShortcode[];
+}) {
+  if (successors.length === 0) return null;
+  const shown = successors.slice(0, 5);
+  const extra = successors.length - shown.length;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+      {shown.map((id) => (
+        <EntityRefLink key={id} entity="run" id={id} />
+      ))}
+      {extra > 0 ? (
+        <span className="text-xs text-muted-foreground">+{extra} more</span>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -307,30 +449,52 @@ interface PendingRunConfirmation {
  * Reads `availableCommands` exclusively and sends `run.command` with each
  * command's revision. Confirmable commands (single and bulk) open one
  * confirmation overlay that closes with an explanation if any armed run's
- * revision shifts in cached data.
+ * revision shifts in cached data, and resolves only when the member confirms
+ * or cancels so bulk selection never clears early.
  */
 export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   const queryClient = useQueryClient();
   const mutation = useMutation(runOperations.command.mutationOptions());
   const [pendingConfirm, setPendingConfirm] =
     useState<PendingRunConfirmation | null>(null);
+  const pendingRef = useRef<PendingRunConfirmation | null>(null);
+  pendingRef.current = pendingConfirm;
+
+  const dismissPending = useCallback(() => {
+    const current = pendingRef.current;
+    setPendingConfirm(null);
+    current?.resolve?.({ success: false });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      pendingRef.current?.resolve?.({ success: false });
+    };
+  }, []);
 
   const subscribeCache = useCallback(
     (onStoreChange: () => void) => {
       if (pendingConfirm === null) return () => {};
-      return queryClient.getQueryCache().subscribe(onStoreChange);
+      return queryClient.getQueryCache().subscribe((event) => {
+        if (isRunCacheQueryKey(event.query.queryKey)) onStoreChange();
+      });
     },
     [pendingConfirm, queryClient],
   );
 
-  // Derive whether any armed run shifted in the query cache without setting
-  // state during render. Works for header, inspector, bulk bar and row menus.
+  // Derive whether any armed run shifted in the query cache in a single
+  // indexed pass across known Run list (including infinite pages[].items) and
+  // detail queries.
   const cacheStale = useSyncExternalStore(
     subscribeCache,
     () => {
       if (pendingConfirm === null) return false;
+      const wantedIds = new Set(
+        pendingConfirm.items.map((item) => item.row.id),
+      );
+      const liveById = indexLiveRunsInCache(queryClient, wantedIds);
       for (const item of pendingConfirm.items) {
-        const liveRow = findLiveRunInCache(queryClient, item.row.id);
+        const liveRow = liveById.get(item.row.id);
         if (liveRow === undefined) continue;
         const current = findAvailableCommand(liveRow, verb);
         if (!current || current.revision !== item.command.revision) {
@@ -345,15 +509,15 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   useEffect(() => {
     if (!cacheStale || pendingConfirm === null) return;
     const bulk = pendingConfirm.items.length > 1;
-    setPendingConfirm(null);
+    dismissPending();
     toast.info(bulk ? BULK_REVISION_CHANGED_MESSAGE : REVISION_CHANGED_MESSAGE);
-  }, [cacheStale, pendingConfirm]);
+  }, [cacheStale, pendingConfirm, dismissPending]);
 
   const executeItems = async (
     items: readonly ArmedRunCommand[],
     navigateSingle: boolean,
-  ): Promise<{ success: boolean }> => {
-    if (items.length === 0) return { success: false };
+  ): Promise<BulkActionResult> => {
+    if (items.length === 0) return { success: false, succeededIds: [] };
 
     if (items.length === 1) {
       const { row, command } = items[0]!;
@@ -367,25 +531,29 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
         if (navigateSingle && result.successor) {
           window.location.assign(runHref(result.successor.publicId));
         }
-        return { success: true };
+        return { success: true, succeededIds: [row.id] };
       } catch (error) {
         showErrorToast(error);
-        return { success: false };
+        return { success: false, succeededIds: [] };
       }
     }
 
-    let succeeded = 0;
+    const succeededIds: string[] = [];
+    const createdSuccessors: RunShortcode[] = [];
     const failures: Array<{ label: string; reason: string }> = [];
     const commandLabel = items[0]!.command.label;
 
     for (const { row, command } of items) {
       try {
-        await mutation.mutateAsync({
+        const result = await mutation.mutateAsync({
           runId: runShortcode.parse(row.id),
           command: command.id,
           revision: command.revision,
         });
-        succeeded += 1;
+        succeededIds.push(row.id);
+        if (result.successor) {
+          createdSuccessors.push(result.successor.publicId);
+        }
       } catch (error) {
         failures.push({
           label: entityActionRowTitle(row, "run"),
@@ -394,13 +562,23 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
       }
     }
 
-    if (succeeded > 0) {
+    if (succeededIds.length > 0) {
       void invalidateOperationTags(queryClient, ripple.runOnly);
     }
 
+    const successorDescription =
+      createdSuccessors.length > 0 ? (
+        <BulkSuccessorLinks successors={createdSuccessors} />
+      ) : undefined;
+
     if (failures.length === 0) {
-      toast.success(`${commandLabel} ran on ${countLabel(succeeded, "run")}.`);
-      return { success: true };
+      toast.success(
+        `${commandLabel} ran on ${countLabel(succeededIds.length, "run")}.`,
+        successorDescription
+          ? { description: successorDescription }
+          : undefined,
+      );
+      return { success: true, succeededIds };
     }
 
     const detail = failures
@@ -408,16 +586,19 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
       .map((entry) => `${entry.label}: ${entry.reason}`)
       .join("; ");
     const extra = failures.length > 3 ? ` (+${failures.length - 3} more)` : "";
-    if (succeeded > 0) {
+    if (succeededIds.length > 0) {
       toast.warning(
-        `${commandLabel}: ${succeeded} of ${items.length} succeeded, ${failures.length} failed — ${detail}${extra}`,
+        `${commandLabel}: ${succeededIds.length} of ${items.length} succeeded, ${failures.length} failed — ${detail}${extra}`,
+        successorDescription
+          ? { description: successorDescription }
+          : undefined,
       );
     } else {
       toast.error(
         `Couldn't ${commandLabel.toLowerCase()} ${countLabel(failures.length, "run")} — ${detail}${extra}`,
       );
     }
-    return { success: false };
+    return { success: false, succeededIds };
   };
 
   const prepareRows = (rows: readonly EntityActionRow[]) => {
@@ -445,6 +626,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   const uniqueDescriptions = pendingConfirm
     ? [...new Set(pendingConfirm.items.map((item) => item.command.description))]
     : [];
+  const { icon: VerbIcon } = verbDef(verb);
 
   return {
     run: async (rows) => {
@@ -462,11 +644,14 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
         return { success: false };
       }
       if (armed.some((item) => item.command.confirm)) {
-        setPendingConfirm({
-          items: armed,
-          navigateSingle: rows.length === 1,
+        return new Promise<BulkActionResult>((resolve) => {
+          pendingRef.current?.resolve?.({ success: false });
+          setPendingConfirm({
+            items: armed,
+            navigateSingle: rows.length === 1,
+            resolve,
+          });
         });
-        return { success: true };
       }
       return executeItems(armed, rows.length === 1);
     },
@@ -485,11 +670,12 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
     rowMenuItem: (row) => {
       const command = findAvailableCommand(row, verb);
       return command ? (
-        <VerbMenuItem
-          verb={verb}
-          onSelect={(event) => {
+        <DropdownMenuItem
+          variant={command.tone === "destructive" ? "destructive" : "default"}
+          onClick={(event) => {
             event.stopPropagation();
             if (command.confirm) {
+              pendingRef.current?.resolve?.({ success: false });
               setPendingConfirm({
                 items: [{ row, command }],
                 navigateSingle: true,
@@ -498,7 +684,10 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
               void executeItems([{ row, command }], true);
             }
           }}
-        />
+        >
+          <VerbIcon />
+          {command.label}
+        </DropdownMenuItem>
       ) : null;
     },
     dialog:
@@ -506,7 +695,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
         <Overlay
           open
           onOpenChange={(open) => {
-            if (!open && !mutation.isPending) setPendingConfirm(null);
+            if (!open && !mutation.isPending) dismissPending();
           }}
           title={
             isBulkConfirm
@@ -520,7 +709,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
                 type="button"
                 variant="outline"
                 disabled={mutation.isPending}
-                onClick={() => setPendingConfirm(null)}
+                onClick={dismissPending}
               >
                 Cancel
               </Button>
@@ -535,7 +724,9 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
                 onClick={() => {
                   const target = pendingConfirm;
                   setPendingConfirm(null);
-                  void executeItems(target.items, target.navigateSingle);
+                  void executeItems(target.items, target.navigateSingle).then(
+                    (result) => target.resolve?.(result),
+                  );
                 }}
               >
                 {mutation.isPending
