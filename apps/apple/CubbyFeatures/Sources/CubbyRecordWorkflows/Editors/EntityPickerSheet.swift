@@ -711,7 +711,7 @@ private struct EntityPickerComparison: View {
     }
 
     private func identity(_ row: EntityRow, role: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(role).font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: CubbyTokens.Space.xs) {
                 Thumb(

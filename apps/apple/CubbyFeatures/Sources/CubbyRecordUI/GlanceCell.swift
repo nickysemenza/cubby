@@ -29,7 +29,7 @@ package struct GlanceCell<Content: View>: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             AttributeLabel(label, icon: icon)
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)

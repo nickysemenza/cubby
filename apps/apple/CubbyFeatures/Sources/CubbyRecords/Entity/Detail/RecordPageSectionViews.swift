@@ -88,7 +88,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                             Text(section.title)
                                 .font(place == .side ? .subheadline.weight(.semibold) : .headline)
@@ -276,7 +276,7 @@ struct RecordPageFiguresView: View {
     @ViewBuilder
     private func compactFigureItem(_ figure: RecordPageFigure) -> some View {
         let reading = reading(for: figure)
-        let body = VStack(alignment: .leading, spacing: 2) {
+        let body = VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(figure.title)
                 .font(.caption)
                 .foregroundStyle(
@@ -405,7 +405,7 @@ struct RecordPageFiguresView: View {
     }
 
     private func figureHeading(_ figure: RecordPageFigure, subtext: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(figure.title)
                 .font(.subheadline)
                 .foregroundStyle(
@@ -430,9 +430,10 @@ private struct SpendMiniSparkline: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
+        HStack(alignment: .bottom, spacing: CubbyTokens.Space.xs) {
             ForEach(points) { point in
                 let fraction = max(0, (point.value ?? 0) / maxValue)
+                // token-ok: micro-geometry corner radius smaller than chip token
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(fraction > 0 ? CubbyTokens.info : CubbyTokens.well)
                     .frame(maxWidth: .infinity)
@@ -720,7 +721,7 @@ struct RecordPageSectionView: View {
                                     : CubbyTokens.interaction
                             )
                             .padding(.horizontal, CubbyTokens.Space.xs)
-                            .padding(.vertical, 3)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(
                                 RoundedRectangle(
                                     cornerRadius: CubbyTokens.Radius.chip, style: .continuous
@@ -1298,7 +1299,7 @@ struct RecordPageSectionView: View {
                         Text("All \(ValueFormat.count(total)) →")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(CubbyTokens.interaction)
-                            .padding(.vertical, 2)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1334,7 +1335,7 @@ struct RecordPageSectionView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTokens.interaction)
                 .buttonStyle(.plain)
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .accessibilityIdentifier("recordPage.photos.showAll")
             }
         } content: {
@@ -1472,7 +1473,7 @@ struct RecordPageSectionView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(CubbyTokens.interaction)
             .buttonStyle(.plain)
-            .padding(.vertical, 2)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .accessibilityLabel("View all \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.viewAll.\(section.id)")
         }
@@ -1708,7 +1709,7 @@ struct RecordPhotosSheet: View {
         Button {
             selectedPhoto = Selection(id: photo.id, cutout: useCutout)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 PhotoAttachmentImage(photo: asset, renderedWidth: 120, contentMode: .fit)
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: .infinity)
@@ -1717,10 +1718,10 @@ struct RecordPhotosSheet: View {
                         if isCover {
                             Text("Cover")
                                 .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(CubbyTokens.inset, in: Capsule())
-                                .padding(3)
+                                .padding(.horizontal, CubbyTokens.Space.xs)
+                                .padding(.vertical, CubbyTokens.Space.xs)
+                                .background(CubbyTokens.well, in: Capsule())
+                                .padding(CubbyTokens.Space.xs)
                         }
                     }
                     .clipShape(

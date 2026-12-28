@@ -349,14 +349,14 @@ struct PhotoVoiceEstimateSheet: View {
     }
 
     private func compactMacroField(_ label: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             TextField("0", text: text)
                 .font(.caption.monospacedDigit())
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+                .padding(.horizontal, CubbyTokens.Space.sm)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
                 #if os(iOS)
                     .keyboardType(.decimalPad)

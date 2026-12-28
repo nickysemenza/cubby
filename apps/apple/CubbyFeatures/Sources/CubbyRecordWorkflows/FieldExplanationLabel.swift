@@ -120,7 +120,7 @@ struct ExplanationEvidenceValue: View {
     @ViewBuilder private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
         let layout =
             fullWidth
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
         if property == "checks", let outcome = CheckOutcome(published: item.stringValue) {
             CheckOutcomeRow(label: factLabel(key), outcome: outcome)
@@ -192,7 +192,11 @@ struct ExplanationEvidenceValue: View {
                     }
                     if !short.isEmpty {
                         LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 268), spacing: 16, alignment: .topLeading)],
+                            columns: [
+                                GridItem(
+                                    .adaptive(minimum: 268), spacing: CubbyTokens.Space.lg,
+                                    alignment: .topLeading)
+                            ],
                             alignment: .leading, spacing: CubbyTokens.Space.xs
                         ) {
                             ForEach(short, id: \.self) { key in

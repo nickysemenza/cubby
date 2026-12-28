@@ -122,7 +122,8 @@ private struct PhotoPreviewPage: View {
                 if let image {
                     Image(decorative: image, scale: 1).resizable().scaledToFit()
                 } else if let failure {
-                    Text(failure).font(.callout).foregroundStyle(.white.opacity(0.8)).padding()
+                    Text(failure).font(.callout).foregroundStyle(.white.opacity(0.8)).padding(
+                        CubbyTokens.Space.md)
                 } else {
                     LoadingIndicator.spinner(label: "Loading photo", controlSize: .regular).tint(.white)
                 }

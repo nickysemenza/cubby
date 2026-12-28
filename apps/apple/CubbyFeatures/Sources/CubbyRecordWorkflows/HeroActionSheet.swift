@@ -26,7 +26,7 @@ struct HeroActionSheet: View {
                 inputSection
                 previewSection
                 if let message = model.errorMessage {
-                    Section { Text(message).foregroundStyle(.red) }
+                    Section { Text(message).foregroundStyle(CubbyTokens.destructive) }
                 }
             }
             .navigationTitle(model.plan.label)
@@ -239,7 +239,7 @@ struct HeroActionSheet: View {
                     advisory.message,
                     icon: advisory.isDestructive ? .error : .warning
                 )
-                .foregroundStyle(advisory.isDestructive ? .red : .orange)
+                .foregroundStyle(advisory.isDestructive ? CubbyTokens.destructive : CubbyTokens.warning)
             }
         }
         if case .deleteImpact(let impact)? = model.preview {

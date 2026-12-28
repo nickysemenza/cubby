@@ -212,7 +212,7 @@ struct AuditEntryRow: View {
             if group.isFolded {
                 DisclosureGroup("Show \(group.entries.count) updates") {
                     ForEach(group.entries, id: \.entryKey) { update in
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             DateDisplay(date: update.createdAt)
                                 .font(.caption2).foregroundStyle(.secondary)
                             AuditChangeLines(entry: update)
@@ -271,7 +271,7 @@ struct AuditChangeLines: View {
                 effects.isEmpty || $0.field != "externalIds"
             }.prefix(2))
         let omitted = count - changes.count - (effects.isEmpty ? 0 : 1)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ForEach(changes, id: \.field) { change in
                 let field = descriptor?.field(change.field)
                 AttributeLabel(
@@ -826,8 +826,8 @@ struct TodayContent: View {
             Image(.shipment)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .cubbyIconSlot()
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
+                .padding(.top, CubbyTokens.Space.xs)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(item.itemSummary ?? item.vendorName)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -942,7 +942,7 @@ struct TodayContent: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 if let photoRun = update.photoRun {
                     NavigationLink(value: Route.entityDetail(.run, id: photoRun.shortcode)) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             HStack {
                                 Label("Photos", icon: .run)
                                     .font(.caption.weight(.semibold))
@@ -968,7 +968,7 @@ struct TodayContent: View {
                         .font(.subheadline)
                 }
                 Divider()
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Label("Calendar", icon: .calendar)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)

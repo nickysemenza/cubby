@@ -44,7 +44,7 @@ package struct FoldedProductGroupRow: View {
                     contentMode: .fit
                 )
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(row.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CubbyTokens.foreground)
@@ -93,6 +93,7 @@ package struct FoldedGroupMemberChrome<Content: View>: View {
                 Text(diff)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    // token-ok: aligns nested product variants under parent row thumbnail
                     .padding(.leading, 56)
                     .padding(.bottom, CubbyTokens.Space.xs)
                     .lineLimit(1)

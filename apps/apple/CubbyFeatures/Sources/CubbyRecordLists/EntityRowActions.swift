@@ -104,7 +104,7 @@ struct PlacedActionItem: View {
 
     private var tint: Color {
         if action.isDestructive { return CubbyTokens.destructive }
-        if case .more = action.kind { return Color.gray }
+        if case .more = action.kind { return CubbyTokens.graphiteSecondary }
         return CubbyTokens.interaction
     }
 }

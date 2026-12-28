@@ -115,7 +115,7 @@ private struct TimelineEventRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             StatusPill(text: displayKind)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(event.label).font(.cubbyBody)
                 if case .value(.some(let detail)) = event.detail, detail != displayKind {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -164,7 +164,7 @@ private struct LifecycleRowView: View {
             Canvas { context, size in
                 let track = Path(
                     roundedRect: CGRect(x: 0, y: size.height / 2 - 1, width: size.width, height: 2),
-                    cornerRadius: 1)
+                    cornerRadius: 1)  // token-ok: micro-geometry corner radius smaller than chip token
                 context.fill(track, with: .color(CubbyTokens.hairline))
                 for interval in row.intervals {
                     guard let start = interval.start.date() else { continue }
@@ -173,7 +173,7 @@ private struct LifecycleRowView: View {
                     let x1 = max(x0 + 3, position(end, in: size.width))
                     let bar = Path(
                         roundedRect: CGRect(x: x0, y: size.height / 2 - 5, width: x1 - x0, height: 10),
-                        cornerRadius: 5)
+                        cornerRadius: CubbyTokens.Radius.chip)
                     if interval.confident {
                         context.fill(bar, with: .color(CubbyTokens.interaction))
                     } else {

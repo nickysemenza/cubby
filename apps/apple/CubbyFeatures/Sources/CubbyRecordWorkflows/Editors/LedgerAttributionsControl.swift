@@ -34,7 +34,7 @@ struct LedgerAttributionsControl: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 AttributeLabel(field.label, icon: field.icon)
                     .font(.cubbyLabel.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)

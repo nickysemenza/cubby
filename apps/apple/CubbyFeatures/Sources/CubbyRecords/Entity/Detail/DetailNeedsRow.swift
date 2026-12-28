@@ -79,7 +79,7 @@ struct DetailNeedsRow: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .cubbyIconSlot(relativeTo: .footnote)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Needs you")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -116,7 +116,7 @@ struct DetailNeedsRow: View {
                 open(check)
             } label: {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Label(check.label, icon: .warning)
                             .font(.subheadline)
                         Text(check.detail)
@@ -142,7 +142,7 @@ struct DetailNeedsRow: View {
     }
 
     private func needLabel(_ item: DetailDisplayRow, linked: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(item.title).font(.subheadline)
                 .foregroundStyle(linked ? CubbyTokens.interaction : CubbyTokens.foreground)
             if let subtitle = item.subtitle, !subtitle.isEmpty {

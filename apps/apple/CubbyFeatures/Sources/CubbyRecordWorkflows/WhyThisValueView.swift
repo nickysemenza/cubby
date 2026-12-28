@@ -1095,7 +1095,7 @@ struct ReviewPredictionCard: View {
                         metadataText.fixedSize()
                         runLink.fixedSize()
                     }
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         metadataText
                         runLink
                     }
@@ -1219,7 +1219,7 @@ private struct AllocationShareSummaryWell: View {
     @ViewBuilder
     private func row(_ share: AllocationShare) -> some View {
         if typeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 shareTitle(share, singleLine: false)
                 shareMetrics(share)
             }
@@ -1231,7 +1231,7 @@ private struct AllocationShareSummaryWell: View {
                     Spacer(minLength: CubbyTokens.Space.xs)
                     shareMetrics(share).fixedSize()
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     shareTitle(share, singleLine: false)
                     shareMetrics(share)
                 }
@@ -1306,7 +1306,8 @@ private struct AllocationShareFlagBadge: View {
         Text(text)
             .font(.caption2.weight(.medium))
             .foregroundStyle(CubbyTokens.graphiteSecondary)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            // token-ok: compact 1pt vertical inset for inline explanation tag
             .padding(.vertical, 1)
             .background(
                 Capsule().fill(CubbyTokens.surface)
@@ -1418,8 +1419,8 @@ struct FieldResolutionLedgerView: View {
             Text("Mixed")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(CubbyTokens.warningInk)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+                .padding(.horizontal, CubbyTokens.Space.sm)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .background(
                     Capsule().fill(CubbyTokens.warningSurface)
                 )
@@ -1428,8 +1429,8 @@ struct FieldResolutionLedgerView: View {
             Text("Blocked")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(CubbyTokens.destructive)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+                .padding(.horizontal, CubbyTokens.Space.sm)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .background(
                     Capsule().fill(CubbyTokens.destructiveSurface)
                 )
@@ -1512,9 +1513,9 @@ struct FieldResolutionLedgerView: View {
             return lowered != "not set" && lowered != "uncategorized" && lowered != "unclassified"
                 && lowered != "none"
         }()
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     contributorSummaryTitle(summary, singleLine: false)
                     contributorSummaryTrailing(summary.trailing, positive: isResolvedTrailing)
                 }
@@ -1527,6 +1528,7 @@ struct FieldResolutionLedgerView: View {
                 }
             }
             if !summary.lines.isEmpty {
+                // token-ok: compact 1pt vertical inset for inline explanation tag
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(summary.lines.stableKeyed(by: \.text)) { entry in
                         let line = entry.value
@@ -1548,7 +1550,7 @@ struct FieldResolutionLedgerView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("field.explanation.contributor-header")
@@ -1597,7 +1599,7 @@ struct FieldResolutionLedgerView: View {
         let externalLink = row?.externalLinkURL.map { url in
             (label: row?.externalLinkLabel ?? url.absoluteString, url: url, hint: row?.externalLinkHint)
         }
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             FieldLedgerRow(
                 rank: entry.rank,
                 title: entry.title,
@@ -1614,7 +1616,7 @@ struct FieldResolutionLedgerView: View {
             ledgerFacts(entry)
                 .padding(.leading, typeSize.isAccessibilitySize ? 0 : FieldLedgerRow.indent)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     @ViewBuilder
@@ -1665,7 +1667,7 @@ struct FieldResolutionLedgerView: View {
                     coverage(entry.value.coverage, noun: "inputs")
                 }
                 if let detailText = row?.detailText {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         if let label = row?.detailLabel {
                             Text(label).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                         }
@@ -1708,7 +1710,7 @@ struct FieldResolutionLedgerView: View {
             if let object = facts.objectValue { return !object.isEmpty }
             return true
         }()
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if showHeading || (observation.entity != nil && !sameAsRowSource) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                     if showHeading {

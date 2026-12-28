@@ -428,7 +428,7 @@ private struct HealthSyncStatusBlock: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .accessibilityElement(children: .combine)
         }
     }
@@ -457,11 +457,11 @@ private struct HealthMetricsStrip: View {
                 metric(label: "Oldest sample", value: oldestSampleText)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 
     private func metric(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(label)
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -494,7 +494,7 @@ private struct HealthMeasurementRow: View {
             )
             let count = coverage.map { max(0, Int($0.count.rounded())) }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Image(HealthPresentation.measurementIcon(type))
@@ -540,7 +540,7 @@ private struct HealthMeasurementRow: View {
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, CubbyTokens.Space.xs)
         }
     }
 

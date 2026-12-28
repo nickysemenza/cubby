@@ -15,14 +15,12 @@ package enum CubbyTokens {
 
     /// The window and screen ground.
     package static let canvas = Color("Canvas")
-    /// A sidebar or edge region on the canvas (10pt radius). Never wraps inline sheets.
+    /// A sidebar or edge region on the canvas (`Radius.tray`, 14pt). Never wraps inline sheets.
     package static let tray = Color("Tray")
-    /// A flat sheet or card on the canvas, edged by a 1pt hairline (8pt radius).
+    /// A flat sheet or card on the canvas, edged by a 1pt hairline (`Radius.sheet`, 14pt).
     package static let surface = Color("Surface")
-    /// A recessed well inside a sheet, a fill with no stroke (6pt radius).
+    /// A recessed well inside a sheet, a fill with no stroke (`Radius.well`, 8pt).
     package static let well = Color("Inset")
-    /// The same well, under its older name for list and field backgrounds.
-    package static let inset = well
     package static let hairline = Color("Hairline")
     package static let hairlineStrong = Color("HairlineStrong")
     /// The resting 1pt edge of text fields, pickers and other input controls.
@@ -107,6 +105,18 @@ package enum CubbyTokens {
         package static let progressDone = Color("WorkProgressDone")
     }
 
+    /// Action outcome channel (`ActionChip`): pending create, link, and change writes.
+    package enum Action {
+        package static let create = Color("ActionCreate")
+        package static let createSurface = Color("ActionCreateSurface")
+        package static let change = Color("ActionChange")
+        package static let changeSurface = Color("ActionChangeSurface")
+        package static let slate = Color("Slate")
+    }
+
+    /// Near-white plate behind logos in dark mode so marks read as tiles rather than harsh holes.
+    package static let mediaPlate = Color(white: 0.93)
+
     /// Kinds that are not states: cycled in declaration order (`colorizeEnumOptions`).
     package static let categoryRamp: [Color] = (1...8).map { Color("Category\($0)") }
 
@@ -120,9 +130,6 @@ package enum CubbyTokens {
         package static let chip = CubbyMetrics.radiusChip
     }
 
-    package static let radiusControl = CubbyMetrics.radiusControl
-    package static let radiusPanel = CubbyMetrics.radiusPanel
-    package static let radiusChip = CubbyMetrics.radiusChip
     package static let hairlineWidth: CGFloat = 1
 
     /// The 4/8/12/16/20/24 rhythm. Density never shrinks a phone target below 44pt.

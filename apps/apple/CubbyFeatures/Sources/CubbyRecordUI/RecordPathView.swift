@@ -18,7 +18,7 @@ package struct RecordPathView: View {
         if let shortest = paths.first,
             paths.count > 1 || !ConnectedPathPresentation.intermediates(shortest).isEmpty
         {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 trail(shortest)
                 if paths.count > 1 {
                     DisclosureGroup("+\(paths.count - 1) \(paths.count == 2 ? "path" : "paths")") {
@@ -43,7 +43,7 @@ package struct RecordPathView: View {
             Text("Direct").foregroundStyle(.secondary)
         } else {
             ScrollView(.horizontal) {
-                HStack(spacing: 3) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Text("via").foregroundStyle(.secondary)
                     ForEach(middle.stableKeyed(by: \.entityId)) { entry in
                         let node = entry.value

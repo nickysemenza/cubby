@@ -256,7 +256,7 @@ struct RunChildrenListView: View {
                 .fill(dotColor)
                 .frame(width: 8, height: 8)
                 .accessibilityLabel(label)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordReferenceLink(
                     ref: RecordReference(entity: .run, id: child.id, title: child.title),
                     style: .chip
@@ -273,7 +273,7 @@ struct RunChildrenListView: View {
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(dotColor)
                 .padding(.horizontal, CubbyTokens.Space.xs)
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .background(
                     Capsule().fill(dotColor.opacity(0.12))
                 )
@@ -364,7 +364,7 @@ struct RunImageJobsFoldView: View {
                 .fill(dotColor)
                 .frame(width: 8, height: 8)
                 .accessibilityLabel(state ?? "Job")
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordReferenceLink(
                     ref: RecordReference(entity: .imageJob, id: job.id, title: title),
                     style: .chip
@@ -382,7 +382,7 @@ struct RunImageJobsFoldView: View {
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(dotColor)
                     .padding(.horizontal, CubbyTokens.Space.xs)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     .background(Capsule().fill(dotColor.opacity(0.12)))
             }
         }

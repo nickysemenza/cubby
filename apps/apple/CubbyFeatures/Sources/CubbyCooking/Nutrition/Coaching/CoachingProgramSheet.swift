@@ -497,7 +497,7 @@ package struct CoachingProgramEditorSheet: View {
                 LoadingIndicator(label: "Loading program versions")
             } else {
                 ForEach(history, id: \.effectiveFrom.rawValue) { version in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(CoachingFormat.goalLabel(version.goalKind))
                                 .font(.cubbyTitle)

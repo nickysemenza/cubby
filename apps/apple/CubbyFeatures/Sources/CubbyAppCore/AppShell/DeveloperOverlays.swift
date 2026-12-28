@@ -42,9 +42,9 @@ package struct DevOverlayText: View {
             }
             .font(.cubbyCode)
             .foregroundStyle(.white)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 2)
-            .background(.black.opacity(0.6), in: .rect(cornerRadius: 5))
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .padding(.vertical, CubbyTokens.Space.xs)
+            .background(.black.opacity(0.6), in: .rect(cornerRadius: CubbyTokens.Radius.chip))
         } else {
             Text(text)
                 .font(.cubbyCode)

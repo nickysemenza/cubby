@@ -68,7 +68,7 @@ package struct ProgressMeter: View {
         let layout =
             variant == .row
             ? AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
         layout {
             track
                 .frame(width: variant == .row ? 40 : nil, height: variant == .row ? 5 : 6)
@@ -106,11 +106,13 @@ package struct ProgressMeter: View {
         let hairline = CubbyTokens.hairline
         return Canvas { context, size in
             context.fill(
+                // token-ok: micro-geometry corner radius smaller than chip token
                 Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5),
                 with: .color(hairline))
             context.fill(
                 Path(
                     roundedRect: CGRect(x: 0, y: 0, width: size.width * fraction, height: size.height),
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     cornerRadius: 1.5),
                 with: .color(done))
         }
@@ -130,6 +132,7 @@ package struct ProgressMeter: View {
                 var x: CGFloat = 0
                 while x < size.width {
                     context.fill(
+                        // token-ok: micro-geometry corner radius smaller than chip token
                         Path(roundedRect: CGRect(x: x, y: 0, width: 4, height: size.height), cornerRadius: 1),
                         with: .color(colors[.active]!))
                     x += 8
@@ -140,6 +143,7 @@ package struct ProgressMeter: View {
                 for (index, unit) in units.enumerated() {
                     let rect = CGRect(
                         x: CGFloat(index) * (width + gap), y: 0, width: width, height: size.height)
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     let path = Path(roundedRect: rect, cornerRadius: 1.5)
                     if unit.state == .queued {
                         context.stroke(path.strokedPath(.init(lineWidth: 1)), with: .color(colors[.queued]!))
@@ -149,6 +153,7 @@ package struct ProgressMeter: View {
                 }
             case .bar(let runs):
                 context.fill(
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5),
                     with: .color(hairline))
                 var x: CGFloat = 0

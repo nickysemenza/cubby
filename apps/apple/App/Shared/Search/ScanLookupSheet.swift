@@ -81,14 +81,14 @@ import SwiftUI
         }
 
         private var viewfinder: some View {
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
-                .fill(CubbyTokens.inset)
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                .fill(CubbyTokens.well)
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: 260)
                 .overlay { ScannerSlot { raw in handleRead(raw) } }
-                .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                         .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
         }

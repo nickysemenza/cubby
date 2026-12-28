@@ -151,7 +151,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
                     Button {
                         selection.toggle(gap.id)
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(gap.label).font(.subheadline.weight(.medium))
                             if let detail = gap.detail, !detail.isEmpty {
                                 Text(detail).font(.caption).foregroundStyle(.secondary)

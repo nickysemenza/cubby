@@ -369,7 +369,7 @@ struct RecipeMatrixView: View {
             Text(RecipeSummaryModel.massLabel(grams, factor: factor))
                 .font(.caption.monospacedDigit().weight(.semibold))
         } else {
-            HStack(spacing: 2) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 let known = RecipeSummaryModel.sum(row.cells.values.flatMap { $0 }.map(\.grams))
                 if known.upper > 0 {
                     Text(RecipeSummaryModel.massLabel(known, factor: factor))

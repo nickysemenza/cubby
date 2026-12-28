@@ -13,7 +13,7 @@ struct ImageSuggestionSnapshotRows: View {
 
     var body: some View {
         if let snapshot {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(summary(snapshot))
                 DateDisplay(date: snapshot.capturedAt)
             }
@@ -56,7 +56,7 @@ struct ImageSuggestionSnapshotRows: View {
         let candidate: ImageSuggestionCandidate
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text("\(candidate.rank)").foregroundStyle(.secondary).monospacedDigit()
                     if let entity = EntityKey(rawValue: candidate.entity) {

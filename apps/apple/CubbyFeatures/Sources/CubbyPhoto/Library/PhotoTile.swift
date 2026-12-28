@@ -63,7 +63,7 @@ struct PhotoTile: View, Equatable {
         Button {
             actions?.onTap(item.id)
         } label: {
-            CubbyTokens.inset
+            CubbyTokens.well
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
                     if let image {
@@ -79,18 +79,18 @@ struct PhotoTile: View, Equatable {
                     if badge.isSuggestion {
                         Rectangle()
                             .strokeBorder(CubbyTokens.proposalBorder, lineWidth: 1)
-                            .padding(1)
+                            .padding(1)  // token-ok: 1pt selection outline inset inside photo grid tile
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    PhotoTileBadge(badge: badge).padding(4)
+                    PhotoTileBadge(badge: badge).padding(CubbyTokens.Space.xs)
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if developerOverlays, let ms = state.classifyMs {
                         DevOverlayText(
                             state.topLabel.map { "\(Int(ms))ms · \($0)" } ?? "\(Int(ms))ms", overMedia: true
                         )
-                        .padding(4)
+                        .padding(CubbyTokens.Space.xs)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -100,15 +100,15 @@ struct PhotoTile: View, Equatable {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, CubbyTokens.Space.xs)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(.black.opacity(0.68), in: .capsule)
-                            .padding(3)
+                            .padding(CubbyTokens.Space.xs)
                             .padding(.trailing, selection == nil ? 0 : 24)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    if let selection { PhotoSelectionNumber(number: selection).padding(4) }
+                    if let selection { PhotoSelectionNumber(number: selection).padding(CubbyTokens.Space.xs) }
                 }
                 .contentShape(Rectangle())
         }
@@ -210,7 +210,7 @@ struct PhotoTileBadge: View {
                 .fill(.white.opacity(0.9))
                 .overlay(Circle().strokeBorder(.black.opacity(0.25), lineWidth: 0.5))
                 .frame(width: 6, height: 6)
-                .padding(2)
+                .padding(CubbyTokens.Space.xs)
                 .accessibilityHidden(true)
         case .imported(let ownerCount):
             capsule(fill: CubbyTokens.positive) {
@@ -239,10 +239,10 @@ struct PhotoTileBadge: View {
     }
 
     private func capsule(fill: Color, @ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 2) { content() }
+        HStack(spacing: CubbyTokens.Space.xs) { content() }
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, CubbyTokens.Space.xs)
             .frame(minHeight: 18)
             .background(fill, in: .capsule)
             .accessibilityHidden(true)
@@ -306,7 +306,7 @@ private struct PhotoTileContextPreview: View {
             if let shown = image ?? placeholder {
                 Image(decorative: shown, scale: 1).resizable().scaledToFit()
             } else {
-                CubbyTokens.inset.aspectRatio(1, contentMode: .fit)
+                CubbyTokens.well.aspectRatio(1, contentMode: .fit)
             }
         }
         .frame(idealWidth: 360, idealHeight: 360)

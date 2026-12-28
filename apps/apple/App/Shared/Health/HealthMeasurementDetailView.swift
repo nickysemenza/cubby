@@ -541,7 +541,7 @@ private struct HealthSampleRow: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 }
 

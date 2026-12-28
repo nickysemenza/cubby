@@ -277,7 +277,7 @@ struct DiaryMoveCopySheet: View {
                         contentMode: .fill
                     )
                     .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(entry.food.name)
                             .font(.subheadline.weight(.medium))
                         Text(personPrefix(entry.personID) + entry.food.amountDescription)
@@ -343,7 +343,7 @@ struct DiaryMoveCopySheet: View {
             )
             .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(draft.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
@@ -362,8 +362,8 @@ struct DiaryMoveCopySheet: View {
                         .keyboardType(.decimalPad)
                     #endif
                     .frame(width: 64)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
                     .disabled(!isOn)
                     .accessibilityLabel("\(draft.name) amount in \(unit)")

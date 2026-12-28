@@ -15,7 +15,7 @@ struct ProductMatchesPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("\(rows.count) products carry this code").cubbyEyebrow()
                 Text(code).font(.cubbyCode).foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -63,7 +63,7 @@ struct UnknownCodePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("No product carries this code").cubbyEyebrow()
                 Text(code).font(.cubbyCode).foregroundStyle(.secondary).textSelection(.enabled)
             }

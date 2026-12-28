@@ -16,7 +16,7 @@ struct BothBudgetsImpactCard: View {
                     .cubbyEyebrow()
                 ForEach(impacts) { item in
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(item.personName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CubbyTokens.foreground)
@@ -29,7 +29,7 @@ struct BothBudgetsImpactCard: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
-                        VStack(alignment: .trailing, spacing: 2) {
+                        VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                             let calories = item.goalProgress(.calories)
                             metric(
                                 calories?.label(style: .calories)
@@ -584,7 +584,7 @@ struct QuickLogFoodSheet: View {
                                 HStack(spacing: CubbyTokens.Space.sm) {
                                     Image(hit.icon)
                                         .foregroundStyle(CubbyTokens.interaction)
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                         Text(hit.title)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(CubbyTokens.foreground)
@@ -620,7 +620,7 @@ struct QuickLogFoodSheet: View {
                                 HStack(spacing: CubbyTokens.Space.sm) {
                                     Image(item.icon)
                                         .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                         Text(item.name)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(CubbyTokens.foreground)
@@ -670,7 +670,7 @@ struct QuickLogFoodSheet: View {
         Section("Portion") {
             HStack(spacing: CubbyTokens.Space.sm) {
                 Image(icon).foregroundStyle(CubbyTokens.interaction)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title).font(.cubbyTitle)
                     Text(badge).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -885,7 +885,7 @@ struct QuickLogFoodSheet: View {
     private func recipeSuggestionRow(_ recipe: DiaryRecipeSuggestion) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Image(.recipe).foregroundStyle(CubbyTokens.interaction).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(recipe.name).font(.subheadline.weight(.medium))
                 if let kcal = recipe.kcalPerServing {
                     let range = MeasuredBounds(lower: kcal, upper: recipe.kcalPerServingUpper)
@@ -936,7 +936,7 @@ struct QuickLogFoodSheet: View {
             }
             .frame(width: 46, height: 34, alignment: .topLeading)
             .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(combination.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -966,7 +966,7 @@ struct QuickLogFoodSheet: View {
                         emoji: model.mark(for: item.draft.markKey)?.emoji, contentMode: .fill
                     )
                     .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(item.name)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(CubbyTokens.foreground)

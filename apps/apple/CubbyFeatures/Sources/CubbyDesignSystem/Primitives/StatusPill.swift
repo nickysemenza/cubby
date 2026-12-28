@@ -85,7 +85,7 @@ private struct ConditionPill: View {
     let isNeutral: Bool
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             if let symbol {
                 Image(symbol)
                     .imageScale(.small)
@@ -101,7 +101,7 @@ private struct ConditionPill: View {
                 : ink.mix(with: CubbyTokens.foreground, by: 0.35, in: .device)
         )
         .padding(.horizontal, CubbyTokens.Space.sm)
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .background(Capsule().fill(ink.opacity(category ? 0.12 : (isNeutral ? 0.06 : 0.1))))
         .overlay(
             Capsule().strokeBorder(
@@ -119,8 +119,8 @@ private struct StatePill: View {
     private var trailingText: String? { trailing ?? state.trailing }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 main
                 if let trailingText {
                     Text(trailingText)
@@ -157,7 +157,7 @@ private struct StatePill: View {
                 Image(.close).imageScale(.small).fontWeight(.bold)
             }
         case .running, .queued, .paused, .done, .ended:
-            HStack(spacing: 5) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 mark
                 Text(state.label).foregroundStyle(labelColor)
             }
@@ -188,7 +188,7 @@ private struct StatePill: View {
     private func pill<Mark: View>(
         fill: Color, ink: Color, font: Font, @ViewBuilder mark: () -> Mark
     ) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             mark()
             Text(state.label)
         }
@@ -205,7 +205,7 @@ private struct KindPill: View {
     let option: LabeledOption
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             if let symbol = option.glyph {
                 Image(symbol).imageScale(.small).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
@@ -213,8 +213,8 @@ private struct KindPill: View {
             Text(option.label)
         }
         .font(.caption.weight(.medium))
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
+        .padding(.horizontal, CubbyTokens.Space.sm)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .background(Capsule().fill(CubbyTokens.well))
         .overlay(Capsule().strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
         .fixedSize()
@@ -248,7 +248,7 @@ package struct KindExplanation: View {
     }
 
     private func fact(_ label: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
             Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
         }

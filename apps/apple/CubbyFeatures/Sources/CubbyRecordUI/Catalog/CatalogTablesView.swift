@@ -293,7 +293,7 @@ private struct CatalogTableSectionView: View {
         let label = countLabel(for: processed)
         if !hideHeading {
             if usesStackedLayout {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(table.title)
                         .font(.headline)
                         .foregroundStyle(CubbyTokens.foreground)
@@ -340,7 +340,7 @@ private struct CatalogTableSectionView: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Image(.sort)
                     .font(.subheadline)
                 if let sort {
@@ -432,7 +432,7 @@ private struct CatalogTableSectionView: View {
                         }
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
             .scrollIndicators(.hidden)
         } else {
@@ -487,7 +487,7 @@ private struct CatalogTableSectionView: View {
                 .font(.caption.weight(selected ? .semibold : .medium))
                 .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
                 .padding(.horizontal, CubbyTokens.Space.md)
-                .padding(.vertical, 6)
+                .padding(.vertical, CubbyTokens.Space.sm)
                 .background(
                     Capsule().fill(selected ? CubbyTokens.cta : CubbyTokens.surface)
                 )
@@ -575,7 +575,7 @@ private struct CatalogTableSectionView: View {
                                 .font(.caption2.weight(.medium).monospacedDigit())
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 .padding(.horizontal, CubbyTokens.Space.sm)
-                                .padding(.vertical, 2)
+                                .padding(.vertical, CubbyTokens.Space.xs)
                                 .background(
                                     Capsule().fill(CubbyTokens.surface)
                                 )
@@ -629,7 +629,7 @@ private struct CatalogTableSectionView: View {
                             contentMode: .fit
                         )
 
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             if dynamicTypeSize.isAccessibilitySize {
                                 Text(row.name)
                                     .font(.subheadline.weight(.semibold))
@@ -726,7 +726,7 @@ private struct CatalogTableSectionView: View {
             table.showSizeColumn ? row.size?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let hasSize = !(sizePill?.isEmpty ?? true)
         if hasSize || !promoted.isEmpty {
-            WrappingFactsLayout(spacing: 4) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                 if let sizePill, !sizePill.isEmpty {
                     specPill(text: sizePill, emphasized: true)
                 }
@@ -743,7 +743,7 @@ private struct CatalogTableSectionView: View {
                     }
                 }
             }
-            .padding(.top, 2)
+            .padding(.top, CubbyTokens.Space.xs)
         }
     }
 
@@ -751,8 +751,8 @@ private struct CatalogTableSectionView: View {
         Text(text)
             .font(.caption2.weight(.medium))
             .foregroundStyle(emphasized ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .background(
                 RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                     .fill(emphasized ? CubbyTokens.positiveSurface : CubbyTokens.well)
@@ -776,7 +776,7 @@ private struct CatalogTableSectionView: View {
         )
         return LazyVGrid(columns: columns, alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ForEach(cells) { cell in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(cell.label)
                         .font(.caption2)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -914,7 +914,7 @@ private struct CatalogTableSectionView: View {
         return Button {
             sort = CatalogSortState.toggled(sort, column: key)
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 if alignment == .trailing { Spacer(minLength: 0) }
                 Text(label)
                     .font(.caption.weight(.semibold))

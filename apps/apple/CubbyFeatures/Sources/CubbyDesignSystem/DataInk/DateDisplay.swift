@@ -43,7 +43,7 @@ public struct DateDisplay: View {
                     if relativeOnly {
                         Text(display.relative)
                     } else if stacked {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(display.absolute)
                             Text(display.relative).foregroundStyle(.secondary)
                         }

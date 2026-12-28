@@ -121,9 +121,9 @@ struct EntityHeroView<Actions: View>: View {
                 .font(.title3)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .frame(width: imageSize, height: imageSize)
-                .background(CubbyTokens.inset, in: .rect(cornerRadius: CubbyTokens.radiusControl))
+                .background(CubbyTokens.well, in: .rect(cornerRadius: CubbyTokens.Radius.control))
                 .overlay {
-                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                         .strokeBorder(CubbyTokens.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
         }
@@ -153,17 +153,17 @@ struct EntityHeroView<Actions: View>: View {
                         .frame(width: imageSize, height: imageSize)
                 }
             }
-            .background(CubbyTokens.inset)
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous))
+            .background(CubbyTokens.well)
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous))
             .clipped()
             .overlay(alignment: .topLeading) {
                 // The 56pt thumb is too small for a corner pill; its "Borrowed · …" caption says it.
                 if photo.isBorrowed && fullWidth {
-                    PhotoCornerPill(text: "Borrowed").padding(6)
+                    PhotoCornerPill(text: "Borrowed").padding(CubbyTokens.Space.sm)
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous).strokeBorder(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous).strokeBorder(
                     CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             }
         }
@@ -176,7 +176,7 @@ struct EntityHeroView<Actions: View>: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if showsTitle {
                 Text(row.title)
                     .font(media == .tile ? .title3.weight(.semibold) : .headline)
@@ -193,14 +193,14 @@ struct EntityHeroView<Actions: View>: View {
                     if let kind { StatusPill(kind: kind) }
                     if let state { StatusPill(state: state, size: .header) }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
             headerMetadata
             if explainsImage {
                 Button {
                     showingImageChain = true
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: CubbyTokens.Space.xs) {
                         Image(heroPhoto?.isBorrowed == true ? .inherited : .photos)
                             .font(.caption2)
                         Text(heroSourcePillLabel)
@@ -209,22 +209,22 @@ struct EntityHeroView<Actions: View>: View {
                             .multilineTextAlignment(.leading)
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     // A rounded rect, not a capsule, so a wrapped second line keeps its corners.
                     .background(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous).fill(
-                            CubbyTokens.inset)
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous).fill(
+                            CubbyTokens.well)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                             .strokeBorder(
                                 CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Why this cover image")
                 .accessibilityIdentifier("detail.hero.whyImage")
-                .padding(.top, 2)
+                .padding(.top, CubbyTokens.Space.xs)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1477,11 +1477,12 @@ struct EntityJournalEntryRow: View {
                             Button {
                                 selectedPhoto = Selection(id: photo.id)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     journalTile(photo)
                                         .overlay(alignment: .topLeading) {
                                             if photo.isCover {
-                                                PhotoCornerPill(text: "Cover", prominent: true).padding(5)
+                                                PhotoCornerPill(text: "Cover", prominent: true).padding(
+                                                    CubbyTokens.Space.xs)
                                             }
                                         }
                                     PhotoMetadataFooter(
@@ -1567,7 +1568,7 @@ struct DetailDisplayRows: View {
 
     private func content(_ item: DetailDisplayRow) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(item.title)
                 if let subtitle = item.subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.cubbyLabel).foregroundStyle(.secondary)

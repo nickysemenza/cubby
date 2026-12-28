@@ -85,8 +85,8 @@ package struct LiveCountBadge: View {
         Text(count, format: .number)
             .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(attention ? CubbyTokens.signalInk : CubbyTokens.graphiteSecondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 1)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, 1)  // token-ok: compact 1pt vertical inset for inline count capsule
             .background(Capsule().fill(attention ? CubbyTokens.signal : CubbyTokens.well))
             .accessibilityLabel("\(count)")
     }

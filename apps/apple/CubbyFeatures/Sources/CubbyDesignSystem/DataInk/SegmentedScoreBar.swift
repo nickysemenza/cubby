@@ -162,6 +162,7 @@ package struct SegmentedScoreBar: View {
         Canvas { context, size in
             guard !segments.isEmpty else {
                 context.fill(
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5),
                     with: .color(CubbyTokens.hairline))
                 return
@@ -181,6 +182,7 @@ package struct SegmentedScoreBar: View {
     }
 
     private func draw(_ state: ScoreSegment.State, in rect: CGRect, context: inout GraphicsContext) {
+        // token-ok: micro-geometry corner radius smaller than chip token
         let shape = Path(roundedRect: rect, cornerRadius: 1.5)
         switch state {
         case .pass, .defect, .essentialGap:
@@ -189,6 +191,7 @@ package struct SegmentedScoreBar: View {
             // Hollow always means something is still owed (`ProgressMeter`).
             context.fill(shape, with: .color(state.fill.opacity(0.22)))
             context.stroke(
+                // token-ok: micro-geometry corner radius smaller than chip token
                 Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: 1),
                 with: .color(state.fill), lineWidth: 1.5)
         case .exempt:

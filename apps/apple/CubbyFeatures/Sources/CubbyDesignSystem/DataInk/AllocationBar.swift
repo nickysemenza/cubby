@@ -51,6 +51,7 @@ package struct AllocationBar: View {
                 }
             }
         }
+        // token-ok: micro-geometry corner radius smaller than chip token
         .clipShape(RoundedRectangle(cornerRadius: 2))
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: segments)
         .frame(height: height)
@@ -118,7 +119,7 @@ package struct RankedBarRow: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(bar.label)
                     .foregroundStyle(linked ? CubbyTokens.interaction : CubbyTokens.foreground)
@@ -128,7 +129,7 @@ package struct RankedBarRow: View {
             .font(.subheadline)
             track
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .frame(minHeight: linked ? CubbyTokens.hitTarget : nil)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -147,6 +148,7 @@ package struct RankedBarRow: View {
                     .frame(height: 1)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                 if end > start {
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     RoundedRectangle(cornerRadius: 1).fill(bar.color)
                         .frame(width: max(end - start, 1))
                         .offset(x: start)

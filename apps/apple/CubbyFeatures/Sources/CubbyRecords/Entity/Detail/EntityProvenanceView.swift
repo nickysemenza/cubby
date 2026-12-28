@@ -150,7 +150,7 @@ struct EntityProvenanceView: View {
                         Button {
                             model.togglePeelLayer(chip.key)
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: CubbyTokens.Space.xs) {
                                 Circle()
                                     .fill(ProvenancePalette.color(for: chip.key))
                                     .frame(width: 7, height: 7)
@@ -161,8 +161,8 @@ struct EntityProvenanceView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, CubbyTokens.Space.sm)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(
                                 Capsule()
                                     .fill(peeled ? Color.clear : Color.secondary.opacity(0.12))
@@ -233,17 +233,17 @@ private struct SourceFilters: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 ForEach(graph.summary.tiers, id: \.tier) { ring in
                     let isSelected = selectedTier == ring.tier
                     Button {
                         onSelectTier(ring.tier)
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
                             Circle()
                                 .fill(ProvenancePalette.color(for: ring.tier))
                                 .frame(width: 8, height: 8)
-                            VStack(alignment: .leading, spacing: 1) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(ring.label)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.primary)
@@ -256,17 +256,17 @@ private struct SourceFilters: View {
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, CubbyTokens.Space.sm)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                                 .fill(
                                     isSelected
                                         ? Color.accentColor.opacity(0.12)
                                         : Color.secondary.opacity(0.06))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                                 .strokeBorder(
                                     isSelected ? Color.accentColor : Color.clear,
                                     lineWidth: 1)
@@ -288,7 +288,7 @@ private struct SourceFilters: View {
         }
         .padding(CubbyTokens.Space.sm)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                 .fill(Color.secondary.opacity(0.05))
         )
     }
@@ -303,14 +303,14 @@ private struct ProvenanceRolesStrip: View {
     let onOpenWhy: (String) -> Void
 
     private let columns = [
-        GridItem(.flexible(), spacing: 8),
-        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: CubbyTokens.Space.sm),
+        GridItem(.flexible(), spacing: CubbyTokens.Space.sm),
     ]
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ForEach(roles, id: \.role) { role in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     HStack {
                         Text(role.label.uppercased())
                             .font(.caption2.weight(.semibold))
@@ -341,9 +341,9 @@ private struct ProvenanceRolesStrip: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
+                .padding(CubbyTokens.Space.sm)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                         .fill(Color.secondary.opacity(0.06))
                 )
             }
@@ -366,9 +366,9 @@ private struct ProvenanceFactRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Button(action: onToggleExpand) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     HStack(alignment: .firstTextBaseline) {
                         AttributeLabel(
                             fact.label,
@@ -384,11 +384,11 @@ private struct ProvenanceFactRowView: View {
                             .multilineTextAlignment(.trailing)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
                             ForEach(fact.candidates, id: \.id) { candidate in
                                 let isPeeled = peeledLayers.contains(candidate.layerKey)
                                 let isWinner = peeledState.effectiveCandidate?.id == candidate.id
-                                HStack(spacing: 4) {
+                                HStack(spacing: CubbyTokens.Space.xs) {
                                     Circle()
                                         .fill(ProvenancePalette.color(for: candidate.layerKey))
                                         .frame(width: 6, height: 6)
@@ -396,26 +396,30 @@ private struct ProvenanceFactRowView: View {
                                         .lineLimit(1)
                                 }
                                 .font(.caption2)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, CubbyTokens.Space.sm)
+                                .padding(.vertical, CubbyTokens.Space.xs)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(
-                                            isWinner && !isPeeled
-                                                ? Color.accentColor.opacity(0.14)
-                                                : Color.secondary.opacity(0.08))
+                                    RoundedRectangle(
+                                        cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                    )
+                                    .fill(
+                                        isWinner && !isPeeled
+                                            ? Color.accentColor.opacity(0.14)
+                                            : Color.secondary.opacity(0.08))
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .strokeBorder(
-                                            isWinner && !isPeeled
-                                                ? Color.accentColor
-                                                : Color.secondary.opacity(0.25),
-                                            style: StrokeStyle(
-                                                lineWidth: 1,
-                                                dash: isWinner && !isPeeled ? [] : [3, 3]
-                                            )
+                                    RoundedRectangle(
+                                        cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                    )
+                                    .strokeBorder(
+                                        isWinner && !isPeeled
+                                            ? Color.accentColor
+                                            : Color.secondary.opacity(0.25),
+                                        style: StrokeStyle(
+                                            lineWidth: 1,
+                                            dash: isWinner && !isPeeled ? [] : [3, 3]
                                         )
+                                    )
                                 )
                                 .strikethrough(isPeeled)
                                 .opacity(isPeeled ? 0.3 : (isWinner ? 1 : 0.7))
@@ -429,7 +433,7 @@ private struct ProvenanceFactRowView: View {
             .accessibilityIdentifier("provenance.fact.\(fact.id)")
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     if let why = fact.whyField,
                         why == "imageChain" || descriptor.field(why)?.explanation != nil
                     {
@@ -462,14 +466,14 @@ private struct ProvenanceFactRowView: View {
                         }
                     }
                 }
-                .padding(8)
+                .padding(CubbyTokens.Space.sm)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                         .fill(Color.secondary.opacity(0.05))
                 )
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, CubbyTokens.Space.xs)
         Divider()
     }
 }
@@ -477,22 +481,22 @@ private struct ProvenanceFactRowView: View {
 private enum ProvenancePalette {
     static func color(for tier: ProvenanceLayerTier) -> Color {
         switch tier {
-        case .memberOverride: .pink
-        case .primaryEvidence: .blue
-        case .bankSettlement: .purple
-        case .derivedRule: .orange
-        case .unrecognized: .gray
+        case .memberOverride: CubbyTokens.categoryRamp[4]
+        case .primaryEvidence: CubbyTokens.categoryRamp[2]
+        case .bankSettlement: CubbyTokens.categoryRamp[0]
+        case .derivedRule: CubbyTokens.categoryRamp[1]
+        case .unrecognized: CubbyTokens.graphiteSecondary
         }
     }
 
     static func color(for layer: ProvenanceLayerKey) -> Color {
         switch layer {
-        case .manual: .pink
-        case .photo: .green
-        case .order: .blue
-        case .bank: .purple
-        case .policy: .orange
-        case .unrecognized: .gray
+        case .manual: CubbyTokens.categoryRamp[4]
+        case .photo: CubbyTokens.positive
+        case .order: CubbyTokens.categoryRamp[2]
+        case .bank: CubbyTokens.categoryRamp[0]
+        case .policy: CubbyTokens.categoryRamp[1]
+        case .unrecognized: CubbyTokens.graphiteSecondary
         }
     }
 }

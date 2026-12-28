@@ -243,7 +243,7 @@ private struct RecipeFormulaView: View {
 
     private func lineRow(_ line: RecipeSummaryModel.Line) -> some View {
         GridRow(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(line.name).font(.subheadline).foregroundStyle(CubbyTokens.foreground)
                 if let modifier = line.modifier {
                     Text(modifier).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)

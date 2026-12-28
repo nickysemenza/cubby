@@ -51,7 +51,7 @@ struct RelatedRecipes: View {
                 }
                 ForEach(matches.prefix(expanded || !search.isEmpty ? matches.count : 3)) { recipe in
                     Divider()
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         RecordReferenceLink(
                             ref: RecordReference(entity: .recipe, id: recipe.id, title: recipe.name),
                             hasMenu: false)

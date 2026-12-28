@@ -300,7 +300,7 @@ struct PhotoLibraryStagePanel: View {
     }
 
     private var summaryRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             Group {
                 statusIndicator
                 if let summaryText {
@@ -344,8 +344,8 @@ struct PhotoLibraryStagePanel: View {
     private func stageRow(_ stage: PhotoLibraryStages.Stage) -> some View {
         Group {
             if stage.isFailed {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
                         stageGlyph(stage.state)
                         Text(stage.label).font(.caption)
                     }
@@ -353,7 +353,7 @@ struct PhotoLibraryStagePanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                HStack(spacing: 6) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     stageGlyph(stage.state)
                     Text(stage.label).font(.caption)
                     Spacer(minLength: 0)
@@ -368,7 +368,7 @@ struct PhotoLibraryStagePanel: View {
     @ViewBuilder private func stageGlyph(_ state: PhotoLibraryStages.State) -> some View {
         switch state {
         case .done:
-            Image(.success).foregroundStyle(.green)
+            Image(.success).foregroundStyle(CubbyTokens.positive)
         case .running(let value, let total):
             if let value, let total, total > 0 {
                 ProgressView(value: value, total: total)

@@ -139,7 +139,7 @@ private struct ReceiptLineRow<Value: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Group {
                     if let icon = line.icon {
                         AttributeLabel(line.label, icon: icon)
@@ -157,12 +157,12 @@ private struct ReceiptLineRow<Value: View>: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.md)
-            HStack(spacing: 3) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 if line.isFloor { SummaryFloorMarker() }
                 value
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityElement(children: .combine)
     }
 }

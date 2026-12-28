@@ -689,10 +689,10 @@ private struct PhotoAssignStrip: View {
                             .resizable()
                             .scaledToFill()
                             .frame(width: side, height: side)
-                            .clipShape(.rect(cornerRadius: CubbyTokens.radiusControl))
+                            .clipShape(.rect(cornerRadius: CubbyTokens.Radius.control))
                             .opacity(locked ? 0.45 : (selected ? 1 : 0.6))
                             .overlay {
-                                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control)
                                     .strokeBorder(selected ? CubbyTokens.interaction : .clear, lineWidth: 2)
                             }
                             .overlay(alignment: .bottomTrailing) {
@@ -700,7 +700,7 @@ private struct PhotoAssignStrip: View {
                                     Image(.success)
                                         .font(.caption)
                                         .foregroundStyle(.white, CubbyTokens.positive)
-                                        .padding(3)
+                                        .padding(CubbyTokens.Space.xs)
                                 }
                             }
                     }
@@ -798,7 +798,7 @@ private struct PhotoAssignActionLabel: View {
     var body: some View {
         HStack(spacing: CubbyTokens.Space.md) {
             Image(icon).cubbyIconSlot(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(title)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }

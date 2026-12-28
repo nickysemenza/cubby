@@ -117,7 +117,7 @@ struct DiaryCompletenessSection: View {
         return Button {
             onSelectDay(date)
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: CubbyTokens.Space.xs) {
                 Text(dayNumber(date))
                     .font(.caption.weight(date == today ? .bold : .regular).monospacedDigit())
                     .foregroundStyle(date == today ? CubbyTokens.interaction : CubbyTokens.foreground)
@@ -136,7 +136,7 @@ struct DiaryCompletenessSection: View {
     }
 
     private func recordIcon(_ record: DiaryDayRecord, gaps: Bool) -> some View {
-        HStack(spacing: 1) {
+        HStack(spacing: 1) {  // token-ok: 1pt heatmap cell gutter
             if let icon = record.icon {
                 Image(icon).foregroundStyle(record.color)
             } else {
@@ -186,7 +186,7 @@ struct DiaryCompletenessSection: View {
             onSelectDay(date)
         } label: {
             HStack(spacing: CubbyTokens.Space.sm) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title(date))
                         .font(.subheadline.weight(date == today ? .semibold : .regular))
                         .foregroundStyle(CubbyTokens.foreground)

@@ -222,7 +222,7 @@ package struct DetailContentsNavigation: ViewModifier {
                             current = entry.id
                         } label: {
                             HStack {
-                                Text(entry.title).padding(.leading, 12)
+                                Text(entry.title).padding(.leading, CubbyTokens.Space.md)
                                     .foregroundStyle(emptyStates[entry.id] == true ? .secondary : .primary)
                                 if emptyStates[entry.id] == true {
                                     Text("Empty").font(.caption).foregroundStyle(.secondary)

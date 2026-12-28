@@ -338,8 +338,9 @@
 
         var body: some View {
             HStack(spacing: CubbyTokens.Space.sm) {
+                // token-ok: micro-geometry corner radius smaller than chip token
                 RoundedRectangle(cornerRadius: 1, style: .continuous).fill(tone).frame(width: 3)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(annotation.title).font(.cubbyLabel).foregroundStyle(CubbyTokens.foreground)
                         .lineLimit(1)
                     if let detail = annotation.detail {
@@ -352,10 +353,10 @@
             .frame(maxWidth: 220, alignment: .leading)
             .background(
                 CubbyTokens.surface.opacity(0.94),
-                in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
+                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
             .fixedSize()

@@ -224,7 +224,7 @@ struct FoodSourceView: View {
 
     private func ingredientRow(_ item: FoodSourceModel.Ingredient) -> some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(item.name).font(.subheadline).foregroundStyle(CubbyTokens.foreground)
                 Text(status(item))
                     .font(.caption)

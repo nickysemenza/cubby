@@ -78,7 +78,7 @@ struct DetailActionBar: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        VStack(spacing: 2) {
+                        VStack(spacing: CubbyTokens.Space.xs) {
                             Image(action.symbol)
                             Text(action.label).multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)

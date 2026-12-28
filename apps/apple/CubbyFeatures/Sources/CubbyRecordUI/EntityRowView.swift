@@ -333,7 +333,7 @@ package struct EntityRowView: View {
     /// The status word with its declared glyph; color is never its only channel.
     private func statusMark(_ status: EntityRowPresentation.Status) -> some View {
         let tint = CubbyTokens.optionColor(status.option?.color) ?? CubbyTokens.graphiteSecondary
-        return HStack(spacing: 2) {
+        return HStack(spacing: CubbyTokens.Space.xs) {
             Image(status.option?.glyph ?? .valuePresent)
                 .imageScale(.small)
                 .foregroundStyle(tint)

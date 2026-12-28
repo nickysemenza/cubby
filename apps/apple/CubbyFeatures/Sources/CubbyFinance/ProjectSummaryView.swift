@@ -303,7 +303,7 @@ private struct SubProjectRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text(cells.first ?? "").font(.subheadline).foregroundStyle(CubbyTokens.interaction)
                 Spacer(minLength: CubbyTokens.Space.sm)

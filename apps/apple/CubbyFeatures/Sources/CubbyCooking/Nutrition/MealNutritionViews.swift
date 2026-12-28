@@ -137,8 +137,8 @@ struct MealNutritionPeopleView: View {
                         Text("Est.")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, CubbyTokens.Space.sm)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(.quaternary, in: Capsule())
                     }
                 }

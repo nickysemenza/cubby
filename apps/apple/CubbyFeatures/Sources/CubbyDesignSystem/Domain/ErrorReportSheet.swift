@@ -34,7 +34,7 @@ package struct ErrorReportSheet: View {
                         }
                     }
                 }
-                .padding()
+                .padding(CubbyTokens.Space.md)
             }
             .background(CubbyTokens.canvas)
             .navigationTitle("Error report")
@@ -60,7 +60,7 @@ package struct ErrorReportSheet: View {
                         .tint(CubbyTokens.interaction)
                     }
                 }
-                .padding()
+                .padding(CubbyTokens.Space.md)
                 .background(.bar)
             }
         }
@@ -107,8 +107,10 @@ package struct ErrorReportSheet: View {
         ForEach(pills.indices, id: \.self) { index in
             Text(pills[index])
                 .font(.caption2.monospaced())
-                .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(CubbyTokens.inset, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .padding(.horizontal, CubbyTokens.Space.sm).padding(.vertical, CubbyTokens.Space.xs)
+                .background(
+                    CubbyTokens.well,
+                    in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous))
         }
     }
 
@@ -161,7 +163,7 @@ package struct ErrorReportSheet: View {
     @ViewBuilder private func metadata(_ label: String, _ value: String?) -> some View {
         if let value, !value.isEmpty {
             if value.count > 20 || value.contains("\n") {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(label).font(.caption).foregroundStyle(.secondary)
                     Text(value)
                         .font(.caption.monospaced())
@@ -245,8 +247,13 @@ package struct ErrorReportSheet: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(CubbyTokens.Space.sm)
-            .background(CubbyTokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(CubbyTokens.hairline))
+            .background(
+                CubbyTokens.well,
+                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous).strokeBorder(
+                    CubbyTokens.hairline))
     }
 }
 

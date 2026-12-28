@@ -232,7 +232,8 @@ private struct CalendarContent: View {
             periodBody(window)
                 .overlay(alignment: .top) {
                     if case .loading = model.phase {
-                        LoadingIndicator.spinner(label: "Loading calendar").padding(.top, 6)
+                        LoadingIndicator.spinner(label: "Loading calendar").padding(
+                            .top, CubbyTokens.Space.sm)
                     }
                 }
         } else if case .failed(let message) = model.phase {
@@ -556,7 +557,7 @@ private struct CalendarHeader: View {
     #endif
 
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(CalendarStyle.title(model.range, period: model.period))
                 .font(.cubbyHeadline)
                 .foregroundStyle(CubbyTokens.foreground)
@@ -776,7 +777,7 @@ private struct CalendarPeriodMenu: View {
                 ForEach(periods, id: \.self) { Text($0.title).tag($0) }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(title).font(.headline).monospacedDigit()
                 Image(.chevronDown).font(.caption.weight(.semibold))
             }

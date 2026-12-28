@@ -187,11 +187,11 @@ private struct PhotoTab: View {
         ContinuousDetailSection(title: "Compare representations") {
             if let original = detail.originalImageURL, let transparent = detail.transparentImageURL {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
                         representation(title: "Original", url: original)
                         representation(title: "Cutout", url: transparent)
                     }
-                    VStack(spacing: 12) {
+                    VStack(spacing: CubbyTokens.Space.md) {
                         representation(title: "Original", url: original)
                         representation(title: "Cutout", url: transparent)
                     }
@@ -271,7 +271,7 @@ private struct PhotoTab: View {
                     }
                 ) { item in
                     let sighting = item.value
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(
                             "\(sighting.ownerName ?? "Unknown owner") · \(sighting.deviceName ?? "Unknown device")"
                         )
@@ -294,7 +294,7 @@ private struct PhotoTab: View {
     }
 
     private func representation(title: String, url: URL) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             ZoomablePhoto(url: url, id: "\(detail.id.rawValue)-\(title)", filename: detail.filename)
                 .frame(maxHeight: 280)
@@ -387,12 +387,12 @@ private struct ImageAnalysisRow: View {
     let analysis: ImageDescriptionAnalysis
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text(analysis.result.description).lineLimit(3)
                 if analysis.preferred { Image(.verified).symbolVariant(.fill).foregroundStyle(.tint) }
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("\(analysis.provider) · \(analysis.model)")
                 DateDisplay(date: analysis.createdAt)
             }
@@ -411,9 +411,9 @@ private struct ImageAnalysisHistoryRow: View {
         case .parsed(let analysis):
             ImageAnalysisRow(analysis: analysis)
         case .unparsed(let analysis):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Unsupported historical result").font(.subheadline.weight(.medium))
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(analysis.provider ?? "Unknown provider") · \(analysis.model ?? "Unknown model")")
                     DateDisplay(date: analysis.createdAt)
                 }
@@ -577,10 +577,10 @@ private struct ProvenanceBadge: View {
         Text(text)
             .font(.cubbyLabel)
             .padding(.horizontal, CubbyTokens.Space.sm)
-            .padding(.vertical, 2)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
-                    .fill(CubbyTokens.inset)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                    .fill(CubbyTokens.well)
             )
             .foregroundStyle(CubbyTokens.graphiteSecondary)
     }
@@ -604,7 +604,7 @@ private struct ProvenanceMapRow: View {
             }
             .allowsHitTesting(false)
             .frame(height: 110)
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

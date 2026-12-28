@@ -167,7 +167,7 @@ struct DiaryEntryReviewRelinkFields: View {
                 }
             )
         ) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(row.name)
                 Text(
                     DiaryEntryReviewFormat.context(
@@ -192,7 +192,7 @@ struct DiaryEntryReviewRelinkFields: View {
     }
 
     private func targetLabel(_ hit: NutritionDiaryModel.FoodSearchHit) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(hit.title)
                 .foregroundStyle(.primary)
             Text(DiaryEntryReviewFormat.context(hit.badge, hit.subtitle))

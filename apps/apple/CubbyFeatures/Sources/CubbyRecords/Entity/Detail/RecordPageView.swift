@@ -427,7 +427,7 @@ struct RecordPageContent: View {
                         tabChip(id: current, label: "All sections", count: nil, current: current)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("recordPage.tabs")
@@ -750,7 +750,7 @@ struct RecordPageContent: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
                 ForEach(unplacedQualityGaps) { check in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Label(check.label, icon: .warning)
                             .font(.subheadline)
                             .foregroundStyle(CubbyTokens.warningInk)
@@ -787,7 +787,7 @@ struct RecordPageContent: View {
                 }
                 .padding(.top, CubbyTokens.Space.xs)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("How Cubby knows this")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CubbyTokens.foreground)

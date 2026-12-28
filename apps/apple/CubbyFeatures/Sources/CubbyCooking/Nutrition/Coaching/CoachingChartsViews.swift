@@ -162,7 +162,7 @@ struct WeightTrendChartView: View {
 
     private func selectionReadout(_ point: Point, isCarried: Bool) -> some View {
         WellInset {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     Text(CoachingFormat.weekdayDay(point.plainDate))
                         .font(.caption.weight(.semibold))
@@ -660,7 +660,7 @@ struct ExpenditureIntakeChartView: View {
 
     private func selectionReadout(_ point: DayPoint) -> some View {
         WellInset {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     Text(CoachingFormat.weekdayDay(point.plainDate))
                         .font(.caption.weight(.semibold))
@@ -945,12 +945,12 @@ private func legendItem(color: Color, label: String, style: LegendMarkStyle) -> 
             case .line:
                 Capsule().fill(color).frame(width: 14, height: 3)
             case .dashed:
-                HStack(spacing: 2) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Capsule().fill(color).frame(width: 6, height: 2)
                     Capsule().fill(color).frame(width: 6, height: 2)
                 }
             case .dotted:
-                HStack(spacing: 3) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     ForEach(0..<3) { _ in
                         Circle().fill(color).frame(width: 2, height: 2)
                     }
@@ -992,7 +992,7 @@ private func sparseNote(icon: CubbyIcon, title: String, detail: String) -> some 
             Image(icon)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)

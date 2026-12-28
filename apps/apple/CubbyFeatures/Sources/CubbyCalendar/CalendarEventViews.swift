@@ -56,7 +56,7 @@ package struct CalendarEventRow: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(entry.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)

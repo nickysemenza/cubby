@@ -359,7 +359,7 @@ private struct MealMatrixGrid: View {
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow(alignment: .center) {
                         pinnedIngredient {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(row.name).font(.subheadline)
                                 if row.cells.count > 1 {
                                     Text("×\(row.cells.count)").font(.caption2.monospacedDigit())
@@ -435,7 +435,7 @@ private struct MealMatrixGrid: View {
         return Button {
             if isChecked { checked.remove(row.id) } else { checked.insert(row.id) }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Image(.checkbox).symbolVariant(isChecked ? .fill : .none).font(.caption2)
                 Text(isChecked ? "Checked" : "Unchecked")
             }
@@ -486,7 +486,7 @@ private struct MealMenuLens: View {
             }
             ForEach(facts.recipes) { recipe in
                 NavigationLink(value: Route.entityDetail(.recipe, id: recipe.recipeID)) {
-                    VStack(spacing: 2) {
+                    VStack(spacing: CubbyTokens.Space.xs) {
                         Text(recipe.name)
                             .font(.cubbyEditorialHeadline)
                             .foregroundStyle(CubbyTokens.foreground)
@@ -526,7 +526,7 @@ private struct MealMenuLens: View {
     }
 
     private var doubleRule: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: CubbyTokens.Space.xs) {
             SummaryRule()
             SummaryRule()
         }

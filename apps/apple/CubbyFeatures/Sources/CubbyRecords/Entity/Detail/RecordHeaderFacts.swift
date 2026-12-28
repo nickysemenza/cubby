@@ -36,7 +36,7 @@ struct RecordHeaderFacts: View {
                 .labeledContentStyle(HeaderLineStyle())
             }
             if let aiSummary {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Label("AI-written summary", icon: .ai)
                         .font(.cubbyLabel).foregroundStyle(.secondary)
                     Text(aiSummary).font(.subheadline).textSelection(.enabled)
@@ -124,7 +124,7 @@ private struct HeaderLineStyle: LabeledContentStyle {
                     .frame(width: 90, alignment: .leading)
                 configuration.content.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 configuration.label
                 configuration.content.font(.subheadline)
             }

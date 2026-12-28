@@ -38,7 +38,7 @@ struct DevView: View {
             Section("Design system") {
                 NavigationLink(value: Route.designSystem(layer: nil)) {
                     Label {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text("Open Kitchen Sink")
                             Text(
                                 "Sunroom Hybrid · \(DesignSystemCatalog.allRegisteredFiles.count) catalog files"

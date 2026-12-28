@@ -19,7 +19,7 @@ package struct MonogramTile: View {
 
     package var body: some View {
         let shape = RoundedRectangle(
-            cornerRadius: min(CubbyTokens.radiusControl, size * 0.28), style: .continuous)
+            cornerRadius: min(CubbyTokens.Radius.control, size * 0.28), style: .continuous)
         Text(Self.letters(title))
             .font(
                 .system(size: min(size * 0.4 * textScale, size * 0.55), weight: .semibold, design: .rounded)

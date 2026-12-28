@@ -13,10 +13,10 @@ package struct CurrentDeviceBadge: View {
         Text(label)
             .font(.caption.weight(.semibold))
             .foregroundStyle(CubbyTokens.interaction)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                     .fill(CubbyTokens.interaction.opacity(0.14))
             )
             .fixedSize()

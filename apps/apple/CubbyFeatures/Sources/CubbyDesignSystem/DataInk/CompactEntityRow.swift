@@ -65,11 +65,11 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
             } else if imageURL != nil || emoji != nil || showsFallbackImage {
                 Thumb(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordRowColumns(
                     spacing: RecordRowMetrics.columnSpacing, minimumIdentityWidth: identityWidth
                 ) {
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(title)
                             .font(RecordRowMetrics.titleFont)
                             .foregroundStyle(CubbyTokens.foreground)
@@ -239,7 +239,7 @@ package struct RecordRailColumns: View {
         } else {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, cell in
-                    VStack(alignment: .trailing, spacing: 1) {
+                    VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                         if let value = cell.value {
                             Text(value)
                                 .font(.subheadline.weight(.medium))

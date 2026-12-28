@@ -147,7 +147,7 @@ struct QualityExplanationView: View {
         .foregroundStyle(ink)
         .padding(.horizontal, CubbyTokens.Space.sm)
         .padding(.vertical, CubbyTokens.Space.xs)
-        .background(fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(fill, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous))
     }
 
     /// The picked check's share, or the weighted total. One line either way, so picking
@@ -412,7 +412,7 @@ struct CheckOutcomeRow: View {
                     status.fixedSize()
                     contribution.fixedSize()
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     checkLabel
                     HStack(alignment: .firstTextBaseline) {
                         status
@@ -500,7 +500,7 @@ private struct QualityExceptionControl: View {
     }
 
     private func receipt(_ recorded: ExplainedQualityCheck.Receipt) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.xs) {
                 Text(recorded.state == .stale ? "Exception needs review" : "Recorded exception")
                     .fontWeight(.medium)

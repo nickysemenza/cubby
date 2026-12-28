@@ -21,12 +21,12 @@ struct DiaryWeekStrip: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: CubbyTokens.Space.xs) {
                 shiftButton(-1)
-                HStack(spacing: 2) { cells(stretch: true) }
+                HStack(spacing: CubbyTokens.Space.xs) { cells(stretch: true) }
                 shiftButton(1)
             }
             VStack(spacing: CubbyTokens.Space.xs) {
                 navigationRow
-                HStack(spacing: 2) { cells(stretch: true) }
+                HStack(spacing: CubbyTokens.Space.xs) { cells(stretch: true) }
             }
             VStack(spacing: CubbyTokens.Space.xs) {
                 navigationRow
@@ -151,7 +151,7 @@ private struct DiaryWeekDayCell: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: CubbyTokens.Space.xs) {
                 Text(weekdayText)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(isToday ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
@@ -167,7 +167,7 @@ private struct DiaryWeekDayCell: View {
                 .frame(width: ringSize, height: ringSize)
                 statusMark
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, CubbyTokens.Space.sm)
             .frame(maxWidth: stretches ? .infinity : nil)
             .frame(
                 minWidth: max(ringSize + 8, CubbyTokens.hitTarget), minHeight: CubbyTokens.hitTarget
@@ -208,7 +208,7 @@ private struct DiaryWeekDayCell: View {
                     .rotationEffect(.degrees(-90))
             }
         }
-        .padding(1.5)
+        .padding(1.5)  // token-ok: tight ring inset inside 18pt day status circle
         .accessibilityHidden(true)
     }
 
@@ -281,7 +281,7 @@ struct DiaryDayReviewBanner: View {
                         .font(.subheadline)
                         .foregroundStyle(CubbyTokens.warningInk)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(title(review))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(CubbyTokens.foreground)
@@ -364,7 +364,7 @@ struct DiaryDayReviewSheet: View {
                             choice = option
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     Text(CoachingFormat.reviewOptionLabel(option))
                                         .font(.body)
                                         .foregroundStyle(CubbyTokens.foreground)

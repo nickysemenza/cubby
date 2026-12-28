@@ -41,7 +41,7 @@ struct QualityTableCell: View {
             } else if quality.halved {
                 gateTag("×½", ink: CubbyTokens.urgency, surface: CubbyTokens.urgencySurface)
             } else if isExemptCapped {
-                gateTag("exc", ink: CubbyTokens.graphiteSecondary, surface: CubbyTokens.inset)
+                gateTag("exc", ink: CubbyTokens.graphiteSecondary, surface: CubbyTokens.well)
             } else if let label {
                 Text(label)
                     .lineLimit(1)
@@ -58,9 +58,9 @@ struct QualityTableCell: View {
         Text(text)
             .font(.caption2.weight(.medium).monospacedDigit())
             .foregroundStyle(ink)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(surface, in: RoundedRectangle(cornerRadius: 4))
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .padding(.vertical, 1)  // token-ok: compact 1pt vertical inset for dense table cell badge
+            .background(surface, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip))
             .layoutPriority(1)
     }
 }

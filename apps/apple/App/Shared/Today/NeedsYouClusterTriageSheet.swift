@@ -759,7 +759,7 @@ struct NeedsYouClusterTriageSheet: View {
                 model.show(card.id)
                 showingJumpList = false
             } label: {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title)
                         .font(.subheadline.weight(isCurrent ? .semibold : .regular))
                         .foregroundStyle(CubbyTokens.foreground)
@@ -782,8 +782,8 @@ struct NeedsYouClusterTriageSheet: View {
         }
         .buttonStyle(.plain)
         .background(
-            isCurrent ? CubbyTokens.inset : .clear,
-            in: RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+            isCurrent ? CubbyTokens.well : .clear,
+            in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
         )
         .task(id: card.id) {
             card.question.primaryRef?.recordReference?.requestTitle(in: appModel)
@@ -1034,7 +1034,7 @@ private struct NeedsYouQuestionCard: View {
     }
 
     private func actionLabel(_ action: NeedsYouAction, recommended: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             if recommended, action.id == suggestion?.actionId {
                 Image(.ai).accessibilityHidden(true)
             } else if action.kind == .acknowledgeAlert {

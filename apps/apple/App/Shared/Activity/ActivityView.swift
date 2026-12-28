@@ -382,7 +382,7 @@ private struct LocalActivityRow: View {
     let onCancel: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Group {
                 if let progress = activity.progress {
                     ProgressView(value: progress)
@@ -391,7 +391,7 @@ private struct LocalActivityRow: View {
                 }
             }
             .cubbyIconSlot(width: 22)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(activity.title).font(.headline)
                 if let detail = activity.detail {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -405,7 +405,7 @@ private struct LocalActivityRow: View {
                     .buttonStyle(.borderless)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, CubbyTokens.Space.xs)
     }
 }
 
@@ -493,7 +493,7 @@ struct LocalActivityDetailView: View {
                 .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
-            .padding(.vertical, 6)
+            .padding(.vertical, CubbyTokens.Space.sm)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }

@@ -24,7 +24,7 @@ package struct CalendarWeekStrip: View {
         return Button {
             onSelect(day)
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: CubbyTokens.Space.xs) {
                 Text(CalendarStyle.weekdaySymbols(short: true)[CalendarDays.weekday(day)])
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -95,7 +95,7 @@ struct CalendarMarks: View {
     let marks: [CalendarDayMark]
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             ForEach(marks, id: \.self) { mark in
                 switch mark {
                 case .meal: dot(CalendarStyle.color(.meal))
@@ -192,7 +192,7 @@ struct CalendarRunningStrip: View {
                     Button {
                         onOpen(entry)
                     } label: {
-                        let label = HStack(spacing: 6) {
+                        let label = HStack(spacing: CubbyTokens.Space.sm) {
                             Image(card.statusSymbol ?? CalendarStyle.symbol(entry, today: today))
                                 .foregroundStyle(CalendarStyle.color(entry.kind))
                             Text(entry.title)
@@ -331,7 +331,7 @@ struct CalendarDayRows: View {
             Button {
                 onOpen(meal, day)
             } label: {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(label.uppercased())
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -355,7 +355,7 @@ struct CalendarDayRows: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(label), \(meal.title)")
         } else {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(label.uppercased())
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -502,8 +502,8 @@ struct CalendarDayHeading: View {
                 Text("Today")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(CubbyTokens.onAccent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                    .padding(.vertical, CubbyTokens.Space.xs)
                     .background(Capsule().fill(CubbyTokens.cta))
             }
             Text(CalendarStyle.shortDay(day)).font(.cubbyTitle).foregroundStyle(CubbyTokens.foreground)
@@ -602,7 +602,7 @@ struct CalendarMonthDots: View {
         return Button {
             model.jump(to: day)
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: CubbyTokens.Space.xs) {
                 Text("\(CalendarDays.civil(day).day)")
                     .font(.title3.weight(isToday ? .semibold : .regular).monospacedDigit())
                     .foregroundStyle(

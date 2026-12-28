@@ -62,8 +62,8 @@ package struct Thumb: View {
     private var platePadding: CGFloat { plated ? min(frameWidth, frameHeight) * 0.1 : 0 }
 
     package var body: some View {
-        RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
-            .fill(plated ? Self.plate : CubbyTokens.inset)
+        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+            .fill(plated ? Self.plate : CubbyTokens.well)
             .overlay {
                 if let emoji, !emoji.isEmpty {
                     glyph
@@ -106,14 +106,14 @@ package struct Thumb: View {
                 }
             }
             .overlay(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                     .strokeBorder(
                         (url == nil && localImage == nil) || emoji?.isEmpty == false
                             ? CubbyTokens.hairline
                             : (colorScheme == .dark ? Color.white : Color.black).opacity(0.1),
                         lineWidth: 1 / displayScale)
             )
-            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous))
             .frame(width: frameWidth, height: frameHeight)
             .accessibilityHidden(true)
             .onChange(of: url) {
@@ -138,7 +138,7 @@ package struct Thumb: View {
     }
 
     /// Near-white, not white: a plate the eye reads as a tile, not a hole in the dark screen.
-    private static let plate = Color(white: 0.93)
+    private static let plate = CubbyTokens.mediaPlate
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.
     private var glyphSize: CGFloat { min(size * 0.34 * glyphScale, size * 0.6) }
