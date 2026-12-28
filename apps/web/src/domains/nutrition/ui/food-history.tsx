@@ -28,6 +28,8 @@ import { formatDateSpan } from "~/lib/date-span";
 import { householdHour, householdLocalDate } from "~/lib/household-date";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -36,7 +38,12 @@ export function FoodHistory({ subject }: { subject: DiaryHistorySubject }) {
   const [open, setOpen] = useState(false);
   return (
     <div>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+      <Button
+        variant="ghost"
+        size="xs"
+        className="text-xs text-link"
+        onClick={() => setOpen(true)}
+      >
         Food history
       </Button>
       {open && (
@@ -61,14 +68,12 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
   });
   if (history.isError)
     return (
-      <div role="alert">
-        {getErrorMessage(history.error)}{" "}
-        <Button variant="link" onClick={() => void history.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <InlineLoadFailure
+        error={history.error}
+        onRetry={() => void history.refetch()}
+      />
     );
-  if (!history.data) return <output>Loading food history…</output>;
+  if (!history.data) return <LoadingLine label="Loading food history…" />;
   const { name, people, usedInRecipes, usedInRecipeCount } = history.data;
   const usages = new Map(
     usedInRecipes.map((usage) => [

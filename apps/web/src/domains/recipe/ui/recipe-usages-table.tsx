@@ -6,6 +6,7 @@ import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
+import { formatDateSpan } from "~/lib/date-span";
 import {
   computeParseDrift,
   hasDrift,
@@ -15,6 +16,7 @@ import {
 import { wasm } from "~/lib/wasm";
 import { CountedSearch } from "~/ui/forms/search-field";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { formatAmounts } from "~/ui/primitives/format-amount";
 
 import { ParseSuggestion } from "./parse-drift-indicator";
@@ -31,6 +33,7 @@ export function RecipeUsagesTable({
   ingredientName,
   aliases,
   onReparse,
+  recipeLimit = null,
 }: {
   usages: RecipeUsage[];
   ingredientName: string;
@@ -40,6 +43,8 @@ export function RecipeUsagesTable({
    * Omitted, drift stays read-only.
    */
   onReparse?: (usage: UsageRow) => Promise<void>;
+  /** Recipes to list, without search; null lists every one. */
+  recipeLimit?: number | null;
 }) {
   const [search, setSearch] = useState("");
   const [reparsingId, setReparsingId] = useState<string | null>(null);
@@ -82,6 +87,12 @@ export function RecipeUsagesTable({
       );
   }, [usages, ingredientName, aliases]);
   const visible = useMemo(() => {
+    if (recipeLimit !== null) {
+      const shown = new Set(
+        [...new Set(rows.map((row) => row.recipe.id))].slice(0, recipeLimit),
+      );
+      return rows.filter((row) => shown.has(row.recipe.id));
+    }
     const query = search.trim().toLocaleLowerCase();
     return query
       ? rows.filter((row) =>
@@ -90,7 +101,7 @@ export function RecipeUsagesTable({
           ),
         )
       : rows;
-  }, [search, rows]);
+  }, [recipeLimit, search, rows]);
   const imageRefs = useMemo(
     () =>
       visible.map((row) => ({
@@ -101,19 +112,22 @@ export function RecipeUsagesTable({
   );
   const displayImages = useEntityDisplayImages(imageRefs);
 
-  if (rows.length === 0) return null;
+  if (rows.length === 0)
+    return <EmptyState size="inline">Not used in any recipes yet.</EmptyState>;
 
   return (
     <div className="@container min-w-0 text-sm">
-      <CountedSearch
-        label="Search recipes and lines"
-        value={search}
-        onChange={setSearch}
-        shown={new Set(visible.map((row) => row.recipe.id)).size}
-        total={new Set(rows.map((row) => row.recipe.id)).size}
-      />
+      {recipeLimit === null ? (
+        <CountedSearch
+          label="Search recipes and lines"
+          value={search}
+          onChange={setSearch}
+          shown={new Set(visible.map((row) => row.recipe.id)).size}
+          total={new Set(rows.map((row) => row.recipe.id)).size}
+        />
+      ) : null}
       {visible.length === 0 && (
-        <p className="py-2 text-muted-foreground">No matching recipes</p>
+        <EmptyState size="inline">No matching recipes.</EmptyState>
       )}
       <div
         aria-hidden="true"
@@ -147,7 +161,7 @@ export function RecipeUsagesTable({
                   />
                   {row.lastCookedAt && (
                     <div className="text-xs text-muted-foreground tabular-nums">
-                      Cooked {row.lastCookedAt}
+                      Cooked {formatDateSpan(row.lastCookedAt, null)}
                     </div>
                   )}
                   {row.sectionName && (
