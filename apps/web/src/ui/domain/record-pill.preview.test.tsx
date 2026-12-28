@@ -45,6 +45,8 @@ it("keeps default RecordPill to one truncated line and reveals the full name via
 
   // Blur then mouse hover also reveals the full name tooltip.
   link.blur();
+  // The pointer may already rest here from an earlier test, and only an arrival counts.
+  await userEvent.unhover(pill);
   await userEvent.hover(pill);
   await waitFor(() =>
     expect(screen.getByRole("tooltip")).toHaveTextContent(fullName),
