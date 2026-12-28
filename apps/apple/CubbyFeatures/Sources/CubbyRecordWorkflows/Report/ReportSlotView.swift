@@ -76,12 +76,10 @@ package struct ReportDetailSlot: View {
             // model then would orphan it: `ReportSlotContent` keeps its identity, never fires
             // `onAppear` for the new model, and the slot stays on "Loading" forever.
             if let model, model.slot == slot, model.id == id { return }
-            // The slots a page declares share one read through its store.
-            let batch =
-                batchStore.flatMap { store in
-                    store.contains(slot)
-                        ? store.batch(service: appModel.client, id: id, shownStatus: shownStatus) : nil
-                }
+            // Each report tier (`eager`, `closedEvidence`, or `loadOnOpen`) shares its own batch
+            // through the page's store.
+            let batch = batchStore?.batch(
+                for: slot, service: appModel.client, id: id, shownStatus: shownStatus)
             let next = ReportSlotModel(
                 slot: slot, id: id, shownStatus: shownStatus, batch: batch, service: appModel.client)
             next.onRecordStale = { [appModel] in appModel.recordEntityMutation(keys: [.run]) }

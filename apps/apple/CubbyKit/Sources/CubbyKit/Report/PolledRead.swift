@@ -126,9 +126,9 @@ final class PolledRead {
     }
 
     /// The first reader starts the loop and the last stops it.
-    func retain() {
+    func retain(skipInitialRefresh: Bool = false) {
         watchers += 1
-        startPolling()
+        startPolling(skipInitialRefresh: skipInitialRefresh)
     }
 
     func release() {
@@ -150,11 +150,14 @@ final class PolledRead {
 
     /// Starts the loop if a reader waits and none runs: after the record's status changes (a
     /// stopped run resumed) or an action ran.
-    func startPolling() {
+    func startPolling(skipInitialRefresh: Bool = false) {
         guard pollTask == nil, watchers > 0 else { return }
+        if skipInitialRefresh, owner?.live != true { return }
         pollTask = Task { [weak self] in
             guard let self else { return }
-            await self.owner?.refresh()
+            if !skipInitialRefresh {
+                await self.owner?.refresh()
+            }
             while !Task.isCancelled, self.owner?.live == true {
                 try? await self.waitForNextPoll()
                 if Task.isCancelled { return }

@@ -901,6 +901,131 @@ struct RecordPageReadTests {
                 for: ["report:purchase.financial-settlement"], relationSections: [],
                 connectedRecords: nil, reportBatch: store.reportBatch) == nil)
     }
+
+    @Test("loadOnOpen sections make zero reads while closed, load on open, and stay open when empty")
+    func loadOnOpenDefersUntilOpenedAndStaysVisibleWhenEmpty() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let requestedSlots = SentInputs()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            requestedSlots.append(input)
+            let slots = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let reports: [JSONValue] = slots.map { slot in
+                [
+                    "slot": .string(slot),
+                    "report": [
+                        "blocks": slot == "run.import-timeline"
+                            ? [] : [["kind": "note", "text": "Work"]],
+                        "status": "completed",
+                    ],
+                ]
+            }
+            return (200, Self.data(["reports": .array(reports)]))
+        }
+
+        let client = try makeClient()
+        let runRow = try row(
+            .run,
+            ["id": "RUN-LO1", "purpose": "mail_import", "status": "completed", "wallTime": "12s"])
+        let batches = ReportBatchStore(descriptor: EntityCatalog[.run])
+        let loadStore = RecordPageLoadStore(descriptor: EntityCatalog[.run], recordID: runRow.id)
+        let eager = batches.batch(service: client, id: runRow.id, shownStatus: "completed")
+        await eager.refresh()
+
+        // Eager batch never asked for loadOnOpen slots.
+        let eagerSent = requestedSlots.all.first?["slots"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(!eagerSent.contains("run.import-timeline"))
+        #expect(!eagerSent.contains("run.diagnostics"))
+        #expect(!eagerSent.contains("run.import-debug-log"))
+
+        // While closed, operations is pending (stays visible and folded in the plan) with no batch.
+        #expect(batches.existingBatch(for: .runImportTimeline, id: runRow.id) == nil)
+        let closedLoad = loadStore.loadOf(
+            "report:run.import-timeline", row: runRow, relationSections: [],
+            connectedRecords: nil, quality: nil, reportBatch: eager, reportBatches: batches)
+        #expect(closedLoad == .pending)
+        let closedPlan = DetailPagePlanner.plan(
+            page: EntityCatalog[.run].presentation.page,
+            actions: [],
+            loadOf: { output in
+                loadStore.loadOf(
+                    output, row: runRow, relationSections: [], connectedRecords: nil, quality: nil,
+                    reportBatch: eager, reportBatches: batches)
+            },
+            can: { _ in false })
+        #expect(closedPlan.main.first { $0.id == "operations" }?.folded == true)
+
+        // Opening operations creates its own batch and reads only its slot.
+        let opBatch = try #require(
+            batches.batch(
+                for: .runImportTimeline, service: client, id: runRow.id, shownStatus: "completed"))
+        await opBatch.refresh()
+        let opSent = requestedSlots.all.last?["slots"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(opSent == ["run.import-timeline"])
+
+        // Even when the server returns empty blocks, an opened loadOnOpen section stays `.ready()`
+        // so it remains visible and says it is empty instead of collapsing away.
+        let openedEmptyLoad = loadStore.loadOf(
+            "report:run.import-timeline", row: runRow, relationSections: [],
+            connectedRecords: nil, quality: nil, reportBatch: eager, reportBatches: batches)
+        #expect(openedEmptyLoad == .ready())
+    }
+
+    @Test("Closed evidence loads in its own batch without blocking figures, hides when empty, and exposes digest")
+    func closedEvidenceLoadsSeparatelyHidesEmptyAndShowsDigest() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let asideGate = Gate()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let slots = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            if slots.contains("product.runs") {
+                asideGate.holdBlocking()
+            }
+            let reports: [JSONValue] = slots.map { slot in
+                if slot == "product.labels" {
+                    return ["slot": .string(slot), "report": ["blocks": []]]
+                }
+                if slot == "product.runs" {
+                    return [
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [["kind": "note", "text": "Recent run"]],
+                            "digest": "3 runs · last today",
+                        ],
+                    ]
+                }
+                return [
+                    "slot": .string(slot),
+                    "report": [
+                        "blocks": [["kind": "note", "text": "In stock"]],
+                        "figure": "2",
+                    ],
+                ]
+            }
+            return (200, Self.data(["reports": .array(reports)]))
+        }
+
+        let client = try makeClient()
+        let productRow = try row(.product, ["id": "PRD-EV1", "name": "Synthetic Item"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.product], recordID: productRow.id)
+        store.attach(client: client)
+
+        // Start closed evidence behind a gate; eager figures still finish without waiting.
+        let asideTask = Task { await store.closedEvidenceBatch?.loadOnce() }
+        await asideGate.arrivals()
+        await store.reportBatch?.refresh()
+        #expect(load(store, "report:product.stock-summary", productRow) == .ready())
+        #expect(load(store, "report:product.runs", productRow) == .pending)
+
+        // Once closed evidence lands: empty labels hide, populated runs expose its digest.
+        asideGate.open()
+        await asideTask.value
+        #expect(load(store, "report:product.labels", productRow) == .empty)
+        #expect(load(store, "report:product.runs", productRow) == .ready())
+        #expect(
+            store.closedEvidenceBatch?.presentation(for: .productRuns)?.digest
+                == "3 runs · last today")
+    }
 }
 
 private nonisolated final class Switch: Sendable {

@@ -667,9 +667,9 @@ struct ReportSlotModelTests {
         let service = FakeReports([try report(live: false, status: "completed", rows: [row("a")])])
         let batch = ReportBatchModel(id: "RUN-4K7M", service: service)
         let first = ReportSlotModel(
-            slot: .runImportStats, id: "RUN-4K7M", batch: batch, service: service)
+            slot: .runSteps, id: "RUN-4K7M", batch: batch, service: service)
         let second = ReportSlotModel(
-            slot: .runImportTimeline, id: "RUN-4K7M", batch: batch, service: service)
+            slot: .runImportStats, id: "RUN-4K7M", batch: batch, service: service)
         first.retain()
         second.retain()
         // The completed record is read once and never polled.
@@ -1137,5 +1137,76 @@ struct ReportSlotModelTests {
         #expect(stepsSlot.failure == nil)
         #expect(rowIDs(resultsSlot.presentation) == ["recovered"])
         #expect(resultsSlot.failure == "Transient refresh failure")
+    }
+
+    @Test("Slot plan leaves loadOnOpen out of RunReportBatch and splits closed evidence")
+    func slotPlanPartitionsEagerClosedEvidenceAndLoadOnOpen() {
+        let runPlan = RunReportBatch.slotPlan(for: EntityCatalog[.run])
+        #expect(!runPlan.eager.contains(.runImportTimeline))
+        #expect(!runPlan.eager.contains(.runDiagnostics))
+        #expect(!runPlan.eager.contains(.runImportDebugLog))
+        #expect(!runPlan.eager.contains(.runChanges))
+        #expect(!runPlan.eager.contains(.runAiUsage))
+        #expect(!RunReportBatch.contains(.runImportTimeline))
+        #expect(!RunReportBatch.contains(.runDiagnostics))
+        #expect(!RunReportBatch.contains(.runImportDebugLog))
+        #expect(
+            runPlan.onOpening.first { $0.sectionID == "operations" }?.slots == [.runImportTimeline])
+        #expect(
+            Set(runPlan.onOpening.first { $0.sectionID == "telemetry" }?.slots ?? [])
+                == Set([.runDiagnostics, .runImportDebugLog]))
+
+        let productPlan = RunReportBatch.slotPlan(for: EntityCatalog[.product])
+        #expect(productPlan.closedEvidence.contains(.productLabels))
+        #expect(productPlan.closedEvidence.contains(.productRuns))
+        #expect(!productPlan.eager.contains(.productLabels))
+        #expect(!productPlan.eager.contains(.productRuns))
+
+        let purchasePlan = RunReportBatch.slotPlan(for: EntityCatalog[.purchase])
+        #expect(purchasePlan.closedEvidence.contains(.purchaseRuns))
+        #expect(!purchasePlan.eager.contains(.purchaseRuns))
+    }
+
+    @Test("Closed evidence batch loads once without polling while closed and skips redundant fetch on open")
+    func closedEvidenceDoesNotPollWhileClosed() async throws {
+        // Non-live closed evidence: loadOnce reads once; opening via retain skips redundant fetch.
+        let staticService = FakeReports([
+            try report(live: false, status: "completed", rows: [row("r1")])
+        ])
+        let staticStore = ReportBatchStore(descriptor: EntityCatalog[.product])
+        let aside = try #require(
+            staticStore.closedEvidenceBatch(service: staticService, id: "PRD-1"))
+        await aside.loadOnce()
+        #expect(staticService.calls.withLock { $0.reads.count } == 1)
+        #expect(aside.pollTask == nil)
+        #expect(aside.onRecordStale == nil)
+        aside.retain()
+        #expect(aside.pollTask == nil)
+        #expect(staticService.calls.withLock { $0.reads.count } == 1)
+        aside.release()
+
+        // Even when live, loadOnce never starts polling while closed; opening starts polling and
+        // closing stops it.
+        let polls = Gate()
+        let liveService = FakeReports([
+            try report(live: true, status: "running", rows: [row("live-1")]),
+            try report(live: false, status: "completed", rows: [row("live-2")]),
+        ])
+        let liveAside = ReportBatchModel(
+            id: "PRD-2", slots: [.productRuns], skipRefreshOnRetainWhenLoaded: true,
+            service: liveService, waitForNextPoll: { try await polls.pass() })
+        await liveAside.loadOnce()
+        #expect(liveAside.live)
+        #expect(liveAside.pollTask == nil)
+        #expect(liveService.calls.withLock { $0.reads.count } == 1)
+
+        liveAside.retain()
+        #expect(liveAside.pollTask != nil)
+        await polls.arrivals(1)
+        polls.open()
+        await liveAside.pollTask?.waitUnlessCancelled()
+        #expect(liveService.calls.withLock { $0.reads.count } == 2)
+        #expect(rowIDs(liveAside.presentation(for: .productRuns)) == ["live-2"])
+        liveAside.release()
     }
 }

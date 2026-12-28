@@ -119,6 +119,7 @@ struct RecordPageContent: View {
     }
 
     private var reportBatch: ReportBatchModel? { runReportBatch ?? loads.reportBatch }
+    private var effectiveReportBatches: ReportBatchStore? { runReportBatches ?? loads.reportBatches }
 
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
@@ -183,6 +184,7 @@ struct RecordPageContent: View {
             connectedRecords: connectedRecords,
             quality: quality,
             reportBatch: reportBatch,
+            reportBatches: effectiveReportBatches,
             opening: runOpening)
     }
 
@@ -268,7 +270,7 @@ struct RecordPageContent: View {
             .onChange(of: seatsColumn, initial: true) { _, _ in seatInspector() }
             .environment(dock)
             .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
-            .modifier(OptionalReportBatchStoreModifier(store: runReportBatches ?? loads.reportBatches))
+            .modifier(OptionalReportBatchStoreModifier(store: effectiveReportBatches))
             .onChange(of: menu.choice) { _, choice in
                 guard let choice else { return }
                 menu.choice = nil
@@ -311,11 +313,17 @@ struct RecordPageContent: View {
                 async let traceLoad: Void = loadTrace(replacing: true)
                 _ = await (secondary, traceLoad)
             }
-            // The page's reports load once and poll while any is live, whether or not a section that
-            // draws one is on screen: figures and folded summaries read them too.
+            // The page's eager reports load once and poll while any is live, whether or not a
+            // section that draws one is on screen: figures and open sections read them too.
             .task(id: row.id) {
                 loads.attach(client: appModel.client)
                 await loads.reportBatch?.hold()
+            }
+            // Closed evidence reports load once in their own batch beside the page: never blocking
+            // figures or main content, never polling while closed, hidden when empty.
+            .task(id: "\(row.id):closedEvidence") {
+                loads.attach(client: appModel.client)
+                await loads.closedEvidenceBatch?.loadOnce()
             }
             .onChange(of: detailRefreshToken) { _, token in
                 guard token > 0 else { return }
@@ -650,6 +658,7 @@ struct RecordPageContent: View {
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     reportBatch: reportBatch,
+                    reportBatches: effectiveReportBatches,
                     onJump: { jump(to: $0, in: plan) }
                 )
                 .id(figSection.id)
@@ -813,6 +822,7 @@ struct RecordPageContent: View {
             connectedRecords: connectedRecords,
             quality: quality,
             reportBatch: reportBatch,
+            reportBatches: effectiveReportBatches,
             runSession: runSession,
             runCommands: runCommands,
             busyRunCommandID: busyRunCommandID,

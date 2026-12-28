@@ -2,10 +2,56 @@ import CubbyAPI
 import Foundation
 import Observation
 
+/// How a record page's non-paged report slots are partitioned across request tiers, matching
+/// web's `usePageLoads`:
+/// - `eager`: open/primary sections and figures — loaded with the page and polled while live.
+/// - `closedEvidence`: closed `evidence` sections without `loadOnOpen` — loaded in their own
+///   batch beside the rest so slow or failed reports never block figures or main content, never
+///   polled while closed, and hidden when empty.
+/// - `onOpening`: `loadOnOpen` sections (e.g. a Run's operations history and telemetry) — read
+///   only once the member opens the fold or tab.
+public struct ReportSlotPlan: Equatable, Sendable {
+    public struct DeferredSection: Equatable, Sendable {
+        public let sectionID: String
+        public let slots: [ReportSlot]
+
+        public init(sectionID: String, slots: [ReportSlot]) {
+            self.sectionID = sectionID
+            self.slots = slots
+        }
+    }
+
+    public let eager: [ReportSlot]
+    public let closedEvidence: [ReportSlot]
+    public let onOpening: [DeferredSection]
+
+    public init(
+        eager: [ReportSlot],
+        closedEvidence: [ReportSlot] = [],
+        onOpening: [DeferredSection] = []
+    ) {
+        self.eager = eager
+        self.closedEvidence = closedEvidence
+        self.onOpening = onOpening
+    }
+
+    public var isEmpty: Bool {
+        eager.isEmpty && closedEvidence.isEmpty && onOpening.isEmpty
+    }
+
+    public func isOnOpening(_ slot: ReportSlot) -> Bool {
+        onOpening.contains { $0.slots.contains(slot) }
+    }
+
+    public func onOpeningSectionID(for slot: ReportSlot) -> String? {
+        onOpening.first { $0.slots.contains(slot) }?.sectionID
+    }
+}
+
 /// The Run slots one detail screen polls together as ONE batched read (`entityReport.getMany`),
 /// derived from the Run's declared `presentation.page` sections within the server's 1...16 limit.
-/// Cursor-paged reports (`run.changes`, `run.ai-usage`) stay out of the batch so each loads and
-/// pages independently and preserves later pages across polls.
+/// Cursor-paged reports (`run.changes`, `run.ai-usage`), closed evidence reports, and `loadOnOpen`
+/// sections stay out of the eager batch so each tier loads on its own clock.
 public enum RunReportBatch {
     /// The server's `entityReport.getMany` upper bound (`packages/schemas/src/entity-report.ts`).
     public static let maxBatchSize = 16
@@ -16,27 +62,50 @@ public enum RunReportBatch {
         .runChanges, .runAiUsage,
     ]
 
-    /// Derives the distinct batchable report slots from `descriptor.presentation.page.sections`,
-    /// preserving declaration order and excluding cursor-paged slots. `ReportBatchModel` splits
-    /// batches larger than `maxBatchSize` (`REPORT_BATCH_LIMIT`) into sequential chunks.
+    /// Partitions `descriptor`'s non-paged report slots into `eager`, `closedEvidence`, and
+    /// `onOpening` tiers, preserving declaration order and deduplicating slots across tiers
+    /// (matching web's `usePageLoads`).
+    public static func slotPlan(
+        for descriptor: EntityDescriptor = EntityCatalog[.run]
+    ) -> ReportSlotPlan {
+        let sections = descriptor.presentation.page.sections
+        let onOpeningSections = sections.filter { $0.loadOnOpen != nil }
+        let withPage = sections.filter { $0.loadOnOpen == nil }
+        let asideSections = withPage.filter { $0.weight == .evidence && ($0.folded || $0.tab) }
+        let firstSections = withPage.filter { !($0.weight == .evidence && ($0.folded || $0.tab)) }
+
+        var seen = Set<ReportSlot>()
+        func collect(_ group: [RecordPageSection]) -> [ReportSlot] {
+            var result: [ReportSlot] = []
+            // A figure's report counts too: a figure section does not repeat it in `draws`.
+            let outputs = group.flatMap { DetailPagePlanner.sectionShows($0) + $0.draws + $0.reads }
+            for output in outputs {
+                guard output.hasPrefix("report:") else { continue }
+                let rawSlot = String(output.dropFirst("report:".count))
+                guard !rawSlot.isEmpty else { continue }
+                let slot = ReportSlot(rawValue: rawSlot)
+                guard !pagedSlots.contains(slot), seen.insert(slot).inserted else { continue }
+                result.append(slot)
+            }
+            return result
+        }
+
+        let eager = collect(firstSections)
+        let closedEvidence = collect(asideSections)
+        let onOpening = onOpeningSections.compactMap { section -> ReportSlotPlan.DeferredSection? in
+            let slots = collect([section])
+            return slots.isEmpty ? nil : .init(sectionID: section.id, slots: slots)
+        }
+        return ReportSlotPlan(eager: eager, closedEvidence: closedEvidence, onOpening: onOpening)
+    }
+
+    /// Derives the distinct eager batchable report slots from `descriptor.presentation.page.sections`,
+    /// preserving declaration order and excluding cursor-paged, closed-evidence, and `loadOnOpen`
+    /// slots. `ReportBatchModel` splits batches larger than `maxBatchSize` into sequential chunks.
     public static func batchableSlots(
         for descriptor: EntityDescriptor = EntityCatalog[.run]
     ) -> [ReportSlot] {
-        var seen = Set<ReportSlot>()
-        var result: [ReportSlot] = []
-        // A figure's report counts too: a figure section does not repeat it in `draws`.
-        let outputs = descriptor.presentation.page.sections.flatMap {
-            DetailPagePlanner.sectionShows($0) + $0.draws + $0.reads
-        }
-        for output in outputs {
-            guard output.hasPrefix("report:") else { continue }
-            let rawSlot = String(output.dropFirst("report:".count))
-            guard !rawSlot.isEmpty else { continue }
-            let slot = ReportSlot(rawValue: rawSlot)
-            guard !pagedSlots.contains(slot), seen.insert(slot).inserted else { continue }
-            result.append(slot)
-        }
-        return result
+        slotPlan(for: descriptor).eager
     }
 
     /// Splits `slots` into chunks within the server's `REPORT_BATCH_LIMIT` (`maxBatchSize`).
@@ -86,6 +155,7 @@ public final class ReportBatchModel: PolledReadOwner {
     public private(set) var readAt: ContinuousClock.Instant?
 
     public let id: String
+    public let slots: [ReportSlot]
     /// Optional member setting (e.g. recipe scale and line choices) forwarded to `entityReport.getMany`.
     public var setting: ReportSetting?
     /// The status the detail screen currently shows; set again after the record reloads.
@@ -93,7 +163,7 @@ public final class ReportBatchModel: PolledReadOwner {
     @ObservationIgnored public var onRecordStale: (@MainActor () -> Void)?
 
     @ObservationIgnored private let service: any ReportServing
-    @ObservationIgnored private let slots: [ReportSlot]
+    @ObservationIgnored private let skipRefreshOnRetainWhenLoaded: Bool
     @ObservationIgnored private var lastRefreshedMutationRevision: Int?
     private let poll: PolledRead
     var pollTask: Task<Void, Never>? { poll.pollTask }
@@ -102,6 +172,7 @@ public final class ReportBatchModel: PolledReadOwner {
     public init(
         id: String, slots: [ReportSlot] = RunReportBatch.slots, shownStatus: String? = nil,
         setting: ReportSetting? = nil,
+        skipRefreshOnRetainWhenLoaded: Bool = false,
         service: any ReportServing,
         waitForNextPoll: (@Sendable () async throws -> Void)? = nil
     ) {
@@ -109,9 +180,19 @@ public final class ReportBatchModel: PolledReadOwner {
         self.slots = slots
         self.shownStatus = shownStatus
         self.setting = setting
+        self.skipRefreshOnRetainWhenLoaded = skipRefreshOnRetainWhenLoaded
         self.service = service
         poll = PolledRead(waitForNextPoll: waitForNextPoll ?? PolledRead.defaultPause)
         poll.owner = self
+    }
+
+    public func contains(_ slot: ReportSlot) -> Bool { slots.contains(slot) }
+
+    /// Reads the batch once without starting polling (used for closed evidence batches so they
+    /// load beside the page without polling while closed).
+    public func loadOnce() async {
+        guard !isLoaded, !isLoading else { return }
+        await refresh()
     }
 
     public func presentation(for slot: ReportSlot) -> ReportPresentation? { presentations[slot] }
@@ -249,7 +330,11 @@ public final class ReportBatchModel: PolledReadOwner {
 
     /// Keeps the batch fresh until the matching `release()`; the loop polls only while the
     /// record is `live`.
-    public func retain() { poll.retain() }
+    public func retain() {
+        let skip =
+            skipRefreshOnRetainWhenLoaded && isLoaded && loadFailure == nil && slotFailures.isEmpty
+        poll.retain(skipInitialRefresh: skip)
+    }
 
     public func release() { poll.release() }
 
@@ -261,30 +346,127 @@ public final class ReportBatchModel: PolledReadOwner {
     public func restartPolling() { poll.startPolling() }
 }
 
-/// One batch per record on a detail screen; the screen owns the store, so batches end with it.
-@MainActor
+/// Manages a record detail screen's tiered report batches (`eager`, `closedEvidence`, and
+/// per-section `loadOnOpen`); the screen owns the store, so batches end with it.
+@MainActor @Observable
 public final class ReportBatchStore {
-    /// The slots one read answers for: a Run's unless the page is another entity's.
-    public let slots: [ReportSlot]
-    private var batches: [String: ReportBatchModel] = [:]
-    /// Called when the server reports a status the screen's record does not show.
-    public var onRecordStale: (() -> Void)?
+    public let plan: ReportSlotPlan
+    /// Eager batch slots (`first`), kept for callers inspecting primary batch slots.
+    public var slots: [ReportSlot] { plan.eager }
+    private var eagerBatches: [String: ReportBatchModel] = [:]
+    private var closedEvidenceBatches: [String: ReportBatchModel] = [:]
+    /// Keyed by `"\(id)|\(sectionID)"`.
+    private var onOpeningBatches: [String: ReportBatchModel] = [:]
+    /// Called when the eager batch reports a status the screen's record does not show.
+    /// Closed evidence and `loadOnOpen` batches never trigger `onRecordStale`.
+    @ObservationIgnored public var onRecordStale: (() -> Void)?
 
-    public init(slots: [ReportSlot] = RunReportBatch.slots) { self.slots = slots }
+    public init(plan: ReportSlotPlan = RunReportBatch.slotPlan()) {
+        self.plan = plan
+    }
 
-    public func contains(_ slot: ReportSlot) -> Bool { slots.contains(slot) }
+    public convenience init(descriptor: EntityDescriptor) {
+        self.init(plan: RunReportBatch.slotPlan(for: descriptor))
+    }
 
+    public convenience init(slots: [ReportSlot]) {
+        self.init(plan: ReportSlotPlan(eager: slots))
+    }
+
+    public func contains(_ slot: ReportSlot) -> Bool {
+        plan.eager.contains(slot)
+            || plan.closedEvidence.contains(slot)
+            || plan.isOnOpening(slot)
+    }
+
+    /// The eager batch (`first`) for `id`: loads with the page, polls while live, and syncs
+    /// Run status.
     public func batch(service: any ReportServing, id: String, shownStatus: String?)
         -> ReportBatchModel
     {
-        if let existing = batches[id] {
+        if let existing = eagerBatches[id] {
             existing.shownStatus = shownStatus
             return existing
         }
         let batch = ReportBatchModel(
-            id: id, slots: slots, shownStatus: shownStatus, service: service)
+            id: id, slots: plan.eager, shownStatus: shownStatus, service: service)
         batch.onRecordStale = { [weak self] in self?.onRecordStale?() }
-        batches[id] = batch
+        eagerBatches[id] = batch
         return batch
+    }
+
+    /// The separate closed-evidence batch (`aside`) for `id`, or nil if none declared.
+    /// Loads once beside the page without polling while closed and never syncs Run status.
+    public func closedEvidenceBatch(service: any ReportServing, id: String) -> ReportBatchModel? {
+        guard !plan.closedEvidence.isEmpty else { return nil }
+        if let existing = closedEvidenceBatches[id] { return existing }
+        let batch = ReportBatchModel(
+            id: id, slots: plan.closedEvidence, skipRefreshOnRetainWhenLoaded: true,
+            service: service)
+        closedEvidenceBatches[id] = batch
+        return batch
+    }
+
+    /// The deferred `loadOnOpen` batch for one section, created only when that section opens.
+    public func onOpeningBatch(
+        for sectionID: String, service: any ReportServing, id: String
+    ) -> ReportBatchModel? {
+        guard let deferred = plan.onOpening.first(where: { $0.sectionID == sectionID }) else {
+            return nil
+        }
+        let key = "\(id)|\(sectionID)"
+        if let existing = onOpeningBatches[key] { return existing }
+        let batch = ReportBatchModel(id: id, slots: deferred.slots, service: service)
+        onOpeningBatches[key] = batch
+        return batch
+    }
+
+    /// Resolves (and lazily creates for `loadOnOpen`) the batch that owns `slot`.
+    public func batch(
+        for slot: ReportSlot, service: any ReportServing, id: String, shownStatus: String?
+    ) -> ReportBatchModel? {
+        if plan.eager.contains(slot) {
+            return batch(service: service, id: id, shownStatus: shownStatus)
+        }
+        if plan.closedEvidence.contains(slot) {
+            return closedEvidenceBatch(service: service, id: id)
+        }
+        if let sectionID = plan.onOpeningSectionID(for: slot) {
+            return onOpeningBatch(for: sectionID, service: service, id: id)
+        }
+        return nil
+    }
+
+    /// Returns the already-created batch owning `slot` without instantiating a deferred
+    /// `loadOnOpen` batch.
+    public func existingBatch(for slot: ReportSlot, id: String) -> ReportBatchModel? {
+        if plan.eager.contains(slot) { return eagerBatches[id] }
+        if plan.closedEvidence.contains(slot) { return closedEvidenceBatches[id] }
+        if let sectionID = plan.onOpeningSectionID(for: slot) {
+            return onOpeningBatches["\(id)|\(sectionID)"]
+        }
+        return nil
+    }
+
+    /// Refreshes closed-evidence and already-opened `loadOnOpen` batches for `id`, leaving
+    /// still-unopened `loadOnOpen` sections untouched.
+    public func refreshLoadedSecondary(id: String, mutationRevision: Int? = nil) async {
+        var targets: [ReportBatchModel] = []
+        if let aside = closedEvidenceBatches[id] { targets.append(aside) }
+        let prefix = "\(id)|"
+        for (key, batch) in onOpeningBatches where key.hasPrefix(prefix) {
+            targets.append(batch)
+        }
+        await withDiscardingTaskGroup { group in
+            for target in targets {
+                group.addTask {
+                    if let mutationRevision {
+                        await target.refresh(forMutationRevision: mutationRevision)
+                    } else {
+                        await target.refresh()
+                    }
+                }
+            }
+        }
     }
 }

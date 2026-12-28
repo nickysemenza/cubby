@@ -212,6 +212,16 @@ enum RecordPageFoldedSummary {
         row: EntityRow,
         fields: [String]
     ) -> String {
+        factsSummaryIfRecorded(descriptor: descriptor, row: row, fields: fields) ?? "Nothing recorded"
+    }
+
+    /// Returns up to three recorded facts joined by ` · `, or nil when none of `fields` is
+    /// recorded (matching web's `FoldedFactsSummary` with `none={null}` on `loadOnOpen` folds).
+    static func factsSummaryIfRecorded(
+        descriptor: EntityDescriptor,
+        row: EntityRow,
+        fields: [String]
+    ) -> String? {
         var parts: [String] = []
         for key in fields {
             guard let field = descriptor.field(key),
@@ -220,7 +230,7 @@ enum RecordPageFoldedSummary {
             parts.append("\(field.label) \(text)")
             if parts.count == maxFacts { break }
         }
-        return parts.isEmpty ? "Nothing recorded" : parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private static func factText(field: FieldDescriptor, row: EntityRow) -> String? {

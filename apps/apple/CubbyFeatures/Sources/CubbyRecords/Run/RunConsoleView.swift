@@ -108,6 +108,7 @@ package struct RunConsoleView: View {
             detailRefreshToken += 1
             await refreshRunRowAndSnapshot()
             await screen.batch?.refresh()
+            await screen.reportBatches.refreshLoadedSecondary(id: runID)
         }
         .task(id: runID) { await follow() }
         // A poll tick never refreshes the whole record while the run is live. It refreshes photo
@@ -130,6 +131,7 @@ package struct RunConsoleView: View {
         .reloadsForEntityChanges(of: [.run]) {
             await refreshRunRowAndSnapshot()
             await screen.batch?.refresh()
+            await screen.reportBatches.refreshLoadedSecondary(id: runID)
         }
         .confirmationDialog(
             screen.confirmingCommand?.label ?? "",
@@ -270,6 +272,9 @@ package struct RunConsoleView: View {
                 ?? screen.session.snapshot?.status.rawValue
         )
         screen.batch = batch
+        if let aside = screen.reportBatches.closedEvidenceBatch(service: appModel.client, id: runID) {
+            Task { await aside.loadOnce() }
+        }
         await batch.hold()
     }
 
