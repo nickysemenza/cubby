@@ -453,6 +453,8 @@ it("keeps Restart inputs JSON and matching token accounting folded inside Unfold
             outputTokens: 300,
             cacheReadTokens: 0,
             cacheWriteTokens: 0,
+            chargedCost: 0,
+            chargedUnpricedCount: 0,
           },
         ]}
         settled
@@ -502,6 +504,8 @@ it("keeps Restart inputs JSON and matching token accounting folded inside Unfold
             outputTokens: 300,
             cacheReadTokens: 0,
             cacheWriteTokens: 0,
+            chargedCost: 0,
+            chargedUnpricedCount: 0,
           },
         ]}
         settled

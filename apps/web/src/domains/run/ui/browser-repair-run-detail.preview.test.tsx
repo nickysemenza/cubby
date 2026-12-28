@@ -1,7 +1,7 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
-import { shortcode } from "@cubby/schemas/identifiers";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   cleanup,
@@ -30,7 +30,7 @@ const PUR_ID = testShortcode("purchase", "repair-preview-pur");
 const VACCT_ID = testShortcode("vendorAccount", "repair-preview-vacct");
 
 const baseRun: RunDetail = {
-  publicId: shortcode(RUN_ID),
+  publicId: runShortcode.parse(RUN_ID),
   status: "completed",
   purpose: "purchase_repair",
   trigger: "manual",
@@ -160,8 +160,6 @@ it("keeps one repair editor on the page, turns summary and Telemetry into jumps,
     if (operation === "entity.detail") return { ok: true, data: record };
     if (operation === "entityMedia.displayImages")
       return { ok: true, data: {} };
-    if (operation === "run.activity")
-      return { ok: true, data: { entries: [], nextCursor: null } };
     if (operation === "run.aiUsage")
       return { ok: true, data: { calls: [], tokensByModel: [], totals: null } };
     return { ok: true, data: {} };
@@ -210,7 +208,7 @@ it("keeps one repair editor on the page, turns summary and Telemetry into jumps,
 
   render(
     <FloatingInspectorLayout
-      panelTitle="Inspected repair run"
+      title="Inspected repair run"
       panel={
         <div data-testid="inspector-run-pane">
           <RunBrowserRepair record={record} />
@@ -231,7 +229,8 @@ it("keeps one repair editor on the page, turns summary and Telemetry into jumps,
             <RunConsoleSummary
               entity="run"
               record={record}
-              operations={{} as never}
+              layout="dossierBrief"
+              fullRecordLinks={[]}
               onOpenFullRecord={openFullRecord}
             />
           }
