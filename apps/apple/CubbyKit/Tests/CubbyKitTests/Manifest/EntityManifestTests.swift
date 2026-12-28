@@ -220,4 +220,50 @@ struct EntityManifestTests {
         #expect(EntityKey.run.filterParameter("purpose") == "purpose")
         #expect(EntityKey.deviceInstall.filterParameter("deviceId") == "deviceId")
     }
+
+    @Test func additiveForRecordMatchesProvenanceAndExcludesRelationDerivedMoney() throws {
+        // Direct expense cost is additive across a host record's expenses.
+        let expenseCost = try #require(EntityCatalog[.expense].field("cost"))
+        #expect(expenseCost.isMoney)
+        #expect(expenseCost.isAdditiveForRecord)
+
+        // Relation-derived totals (across another relation) must never be summed per host record.
+        let productExpenseTotal = try #require(EntityCatalog[.product].field("expenseTotal"))
+        #expect(productExpenseTotal.isMoney)
+        #expect(!productExpenseTotal.isAdditiveForRecord)
+
+        let purchaseExpenseTotal = try #require(EntityCatalog[.purchase].field("expenseTotal"))
+        #expect(!purchaseExpenseTotal.isAdditiveForRecord)
+
+        let vendorSpend = try #require(EntityCatalog[.vendor].field("spend"))
+        #expect(!vendorSpend.isAdditiveForRecord)
+
+        // Relation money helper sums additive expense cost and skips non-additive product totals.
+        #expect(
+            RelationSectionModel.relationMoneyTotal(
+                target: EntityCatalog[.expense],
+                columns: ["name", "cost"],
+                backReferenceColumn: "purchaseId",
+                sums: ["cost": 51]
+            ) == 51)
+        #expect(
+            RelationSectionModel.relationMoneyTotal(
+                target: EntityCatalog[.product],
+                columns: ["name", "expenseTotal", "cost"],
+                backReferenceColumn: nil,
+                sums: ["expenseTotal": 120, "cost": 40]
+            ) == nil)
+    }
+
+    @Test func runLoadOnOpenSectionsDecodeSummaryFieldsFromManifest() throws {
+        let sections = EntityCatalog[.run].presentation.page.sections
+        let operations = try #require(sections.first { $0.id == "operations" })
+        #expect(operations.loadOnOpen == RecordPageLoadOnOpen(summary: ["wallTime"]))
+
+        let telemetry = try #require(sections.first { $0.id == "telemetry" })
+        #expect(telemetry.loadOnOpen == RecordPageLoadOnOpen(summary: []))
+
+        let work = try #require(sections.first { $0.id == "work" })
+        #expect(work.loadOnOpen == nil)
+    }
 }

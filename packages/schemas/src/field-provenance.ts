@@ -90,3 +90,25 @@ export const gapCause = z.object({
 
 /** Canonical `<entity>:<id>` key used by `Answer.recordKey`. */
 export const recordScopeKey = (entity: string, id: string) => `${entity}:${id}`;
+
+/**
+ * Whether a table scoped to one host record may total a field with this
+ * provenance. A value derived from the row's own relations (e.g. a Product's
+ * lifetime expense total or a Vendor's spend) counts records outside that host,
+ * so summing it there overstates the host. Shared by web tables and the Swift
+ * manifest generator.
+ */
+export function isAdditiveForRecord(
+  provenance:
+    | {
+        readonly kind: string;
+        readonly sources: readonly { readonly relation: string | null }[];
+      }
+    | null
+    | undefined,
+): boolean {
+  return !(
+    provenance?.kind === "derived" &&
+    provenance.sources.some((source) => source.relation !== null)
+  );
+}

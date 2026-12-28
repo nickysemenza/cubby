@@ -755,6 +755,85 @@ struct RecordPageReadTests {
         #expect(store.activity.value?.map(\.id) == ["ACT-1"])
         #expect(store.activityCursor == "page-2")
     }
+
+    @Test("Relation heading shows money total beside count for 2+ additive rows, omitted for 1 or widened")
+    func relationHeadingMoneyTotal() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let singleRow = Switch()
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let entity = input["entity"]?.stringValue ?? ""
+            if entity == "expense" {
+                let count = singleRow.isOn ? 1 : 2
+                let items: [JSONValue] =
+                    singleRow.isOn
+                    ? [["id": "EXP-1", "name": "Line 1", "cost": 51]]
+                    : [
+                        ["id": "EXP-1", "name": "Line 1", "cost": 21],
+                        ["id": "EXP-2", "name": "Line 2", "cost": 30],
+                    ]
+                return (
+                    200,
+                    Self.data([
+                        "items": .array(items),
+                        "meta": [
+                            "pageIndex": 0, "pageSize": 25, "totalCount": .number(Double(count)),
+                            "hasNextPage": false, "sums": ["cost": 51],
+                        ],
+                    ])
+                )
+            }
+            return (
+                200,
+                Self.data([
+                    "items": [
+                        ["id": "PRD-1", "name": "Alpha", "expenseTotal": 40],
+                        ["id": "PRD-2", "name": "Beta", "expenseTotal": 60],
+                    ],
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25, "totalCount": 2,
+                        "hasNextPage": false, "sums": ["expenseTotal": 100],
+                    ],
+                ])
+            )
+        }
+        let client = try makeClient()
+
+        // Purchase expenses: 2 rows with additive cost -> "2 · $51".
+        let purchaseSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.purchase], recordID: "PUR-1", client: client)
+        let expenses = try #require(purchaseSections.first { $0.spec.relation == "expenses" })
+        await expenses.list.loadInitial()
+        #expect(expenses.moneyTotal == 51)
+        #expect(expenses.headingCountText == "2 · $51")
+
+        // Single row omits total -> "1".
+        singleRow.isOn = true
+        await expenses.list.refresh()
+        #expect(expenses.moneyTotal == nil)
+        #expect(expenses.headingCountText == "1")
+
+        // Project expenses with descendants toggled on omits total (widened table no longer matches host count).
+        singleRow.isOn = false
+        let projectSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.project], recordID: "PRJ-1", client: client)
+        let projectExpenses = try #require(
+            projectSections.first { $0.spec.relation == "expenses" && $0.spec.plan.subtree != nil })
+        await projectExpenses.list.loadInitial()
+        #expect(projectExpenses.headingCountText == "2 · $51")
+        await projectExpenses.setIncludesDescendants(true)
+        #expect(projectExpenses.moneyTotal == nil)
+        #expect(projectExpenses.headingCountText == "2")
+
+        // Non-additive relation-derived currency column (`product.expenseTotal`) never shows a total.
+        let locationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: "LOC-1", client: client)
+        if let products = locationSections.first(where: { $0.target.key == .product }) {
+            await products.list.loadInitial()
+            #expect(products.moneyTotal == nil)
+            #expect(products.headingCountText == "2")
+        }
+    }
 }
 
 private nonisolated final class Switch: Sendable {

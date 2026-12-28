@@ -106,6 +106,64 @@ public final class RelationSectionModel: Identifiable {
     /// request or display connection paths.
     public var hasIndirectConnections: Bool { spec.plan.derived }
 
+    /// The server's sum for the section's first host-additive money column, or nil when widened
+    /// with descendants, fewer than two rows match, or no additive money column is summed.
+    public var moneyTotal: Double? {
+        guard !includesDescendants,
+            let meta = list.summaryMeta,
+            (meta.totalCount ?? 0) >= 2,
+            let sums = meta.sums
+        else { return nil }
+        return Self.relationMoneyTotal(
+            target: target,
+            columns: spec.columns,
+            backReferenceColumn: spec.plan.backReferenceColumn,
+            sums: sums)
+    }
+
+    /// Heading count label (`"2"` or `"2 · $51"` when two or more rows have an additive money sum).
+    public var headingCountText: String? {
+        guard let count = list.meta?.totalCount, count > 0 else { return nil }
+        let label = ValueFormat.count(count)
+        guard let total = moneyTotal else { return label }
+        return "\(label) · \(ValueFormat.currency(total))"
+    }
+
+    /// Picks the first money column that is additive for a host-scoped relation table and present
+    /// in `sums`, matching web's `relationMoneyTotal` in `entity-relation-table.tsx`.
+    nonisolated public static func relationMoneyTotal(
+        target: EntityDescriptor,
+        columns: [String]?,
+        backReferenceColumn: String?,
+        sums: [String: Double]
+    ) -> Double? {
+        let candidates: [FieldDescriptor]
+        if let columns {
+            candidates = columns.compactMap { id in
+                target.fields.first { ($0.columnId ?? $0.key) == id || $0.key == id }
+            }
+        } else {
+            candidates = target.fields
+                .enumerated()
+                .filter { _, field in
+                    field.showInList
+                        && (backReferenceColumn == nil
+                            || (field.columnId ?? field.key) != backReferenceColumn)
+                }
+                .sorted { lhs, rhs in
+                    let lo = lhs.element.listOrder ?? Int.max
+                    let ro = rhs.element.listOrder ?? Int.max
+                    return lo == ro ? lhs.offset < rhs.offset : lo < ro
+                }
+                .map(\.element)
+        }
+        for field in candidates where field.isMoney && field.isAdditiveForRecord {
+            let sum = sums[field.columnId ?? field.key] ?? sums[field.key]
+            if let sum, sum.isFinite { return sum }
+        }
+        return nil
+    }
+
     public func loadConnectionEvidence() async {
         guard hasIndirectConnections else {
             connectionEvidence = [:]

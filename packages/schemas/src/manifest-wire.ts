@@ -227,6 +227,8 @@ export const manifestWire = {
       mobileSlot: "string~",
       mobilePriority: "integer~",
       mobileInteractive: "boolean",
+      /** False when derived from the row's own relations (`isAdditiveForRecord`); absent means true. */
+      additiveForRecord: "boolean?",
     },
     { conformances: codable },
   ),
@@ -311,6 +313,8 @@ export const manifestWire = {
     report: { slot: "string" },
     chart: { viewKey: "string" },
   }),
+  /** Declared `loadOnOpen` metadata: fields shown on the closed fold before opening. */
+  RecordPageLoadOnOpen: record({ summary: "[string]" }),
   /** `ResolvedSection` on the native surface. */
   RecordPageSection: record(
     {
@@ -324,6 +328,7 @@ export const manifestWire = {
       reads: "[string]",
       emptyKeep: "string~",
       emptyOffer: "[string]",
+      loadOnOpen: "RecordPageLoadOnOpen~",
       body: "RecordPageSection.Body",
     },
     { conformances: identifiable },

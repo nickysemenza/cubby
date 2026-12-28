@@ -47,6 +47,15 @@ extension FieldDescriptor {
     /// A table header's short form: the declared `columnLabel`, else the label. The full label
     /// stays the header's accessible name, as on web.
     public var columnHeader: String { columnLabel ?? label }
+
+    /// Whether a relation table scoped to one host record may sum this field across rows.
+    /// Absent in JSON means `true` (`ABSENT_MEANS`); only relation-derived fields emit `false`.
+    public var isAdditiveForRecord: Bool { additiveForRecord ?? true }
+
+    /// Whether this field represents a money column, matching web's `isMoneyField`.
+    public var isMoney: Bool {
+        format == "currency" || format == "signedCurrency" || controlRenderer == .money
+    }
 }
 
 extension EntityDescriptor {

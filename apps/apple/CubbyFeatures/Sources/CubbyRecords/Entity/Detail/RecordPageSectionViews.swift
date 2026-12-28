@@ -830,8 +830,7 @@ struct RecordPageSectionView: View {
         RecordPageSectionFrame(
             section: section,
             place: place,
-            countText: model?.list.meta?.totalCount.flatMap { $0 > 0 ? ValueFormat.count($0) : nil }
-                ?? countText,
+            countText: model?.headingCountText ?? countText,
             summaryLine: summaryLine,
             isExpanded: isExpanded,
             failureMessage: failureMessage,
