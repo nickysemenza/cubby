@@ -128,8 +128,8 @@ describe("ShopConnection", () => {
       expect(screen.getByText("Waiting for Shop")).toBeVisible();
       expect(screen.getByText(`Retry in ${seconds} s`)).toBeVisible();
       expect(
-        screen.getByText("40 orders · 4 pages").parentElement,
-      ).toHaveTextContent(/^40 orders · 4 pages/u);
+        screen.getByText("40 orders · 4 pages").parentElement?.textContent,
+      ).toMatch(/^40 orders · 4 pages/u);
       expect(screen.queryByText("Running")).toBeNull();
 
       await act(() => vi.advanceTimersByTimeAsync((seconds - 1) * 1_000));
