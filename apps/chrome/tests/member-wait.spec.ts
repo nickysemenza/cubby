@@ -355,9 +355,9 @@ for (const { kind, body, code, text } of [
 
 for (const { name, body, after } of [
   {
-    after: 500,
+    after: 1_500,
     name: "says it is verifying the browser",
-    body: `<title>Shop</title><p>Verifying browser capabilities</p><p>Please wait while we verify your browser. You will be forwarded automatically.</p>`,
+    body: `<title>Shop</title><p>Verifying browser capabilities</p><p>Please wait while we verify your browser. You will be forwarded automatically.</p><p>If you contact us, please quote this synthetic troubleshooting number.</p>`,
   },
   { after: 3_000, name: "names itself a check", body: CHECK },
 ])
@@ -379,6 +379,20 @@ for (const { name, body, after } of [
       await shop.cleanup();
     }
   });
+
+test("a check that turns into a sign-in asks for the sign-in", async () => {
+  const shop = await waiting(
+    `${CHECK}<script>setTimeout(() => { document.title = "Shop"; document.body.innerHTML = "<h1>Welcome back</h1><input type=password>"; }, 1500)</script>`,
+  );
+  try {
+    shop.start("RUN-AAAA");
+    expect(await shop.read("RUN-AAAA")).toMatchObject({
+      errorCode: "login_required",
+    });
+  } finally {
+    await shop.cleanup();
+  }
+});
 
 test("a check that stays is left to the member, also without a captcha", async () => {
   const shop = await waiting(

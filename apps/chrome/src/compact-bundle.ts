@@ -206,7 +206,7 @@ export function compactPageBundle(
         "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com']",
       ) ||
       // A page with nothing to read but this lets the browser through later.
-      /^.{0,80}\b(?:verify(?:ing)?|checking)\s+(?:your\s+)?browser\b.{0,400}$/iu.test(
+      /^(?!.*\d[.,]\d{2}\b).{0,80}\b(?:verifying|checking|while\s+we\s+(?:verify|check))\s+(?:your\s+)?browser\b.{0,400}$/iu.test(
         (document.body?.innerText ?? "").replace(/\s+/gu, " ").trim(),
       )
     )

@@ -1004,7 +1004,7 @@ async function openGuardedBackgroundTab(options: {
   }
   if (!loaded?.url) return { ok: false, tabId, kind: "timeout" };
 
-  const documentId =
+  let documentId =
     previous && options.command?.kind === "reread"
       ? previous.documentId
       : undefined;
@@ -1041,14 +1041,18 @@ async function openGuardedBackgroundTab(options: {
     const settleMs = Math.round(performance.now() - settleStart);
     const settled = await chrome.tabs.get(id).catch(() => null);
     if (!settled?.url) return { ok: false, tabId: id, kind: "tab_closed" };
-    const settledCheck = await checkUrl(settled.url, id);
+    let settledCheck = await checkUrl(settled.url, id);
     if (!settledCheck.ok) return settledCheck;
 
     // Pin the document that passed the challenge check, even on same-URL reloads.
     const [probe] = options.exactUrl ? [] : await probeCheck(id);
     // It went on to another page after its address was read.
-    const here = probe?.result?.url;
-    if (again && here && here !== settled.url) return settle(id, here, false);
+    const here = probe?.result?.url ?? settled.url;
+    if (here !== settled.url) {
+      if (again) return settle(id, here, false);
+      settledCheck = await checkUrl(here, id);
+      if (!settledCheck.ok) return settledCheck;
+    }
     const domHuman = probe?.result?.reason;
     if (domHuman) {
       return {
@@ -1056,7 +1060,7 @@ async function openGuardedBackgroundTab(options: {
         tabId: id,
         kind: "human",
         reason: domHuman,
-        url: settled.url,
+        url: here,
       };
     }
     return {
@@ -1065,7 +1069,7 @@ async function openGuardedBackgroundTab(options: {
       expectedHost: settledCheck.parsed.hostname,
       loadMs,
       settleMs,
-      settledTab: settled,
+      settledTab: { ...settled, url: here },
       observed:
         probe?.documentId && probe.result
           ? { documentId: probe.documentId, url: probe.result.url }
@@ -1085,14 +1089,20 @@ async function openGuardedBackgroundTab(options: {
     performance.now() - settleStart < STORE_CHECK_MS
   ) {
     await new Promise((resolve) => setTimeout(resolve, 300));
-    if (agentTab !== tabId) break;
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (!now?.url) return { ok: false, tabId, kind: "tab_closed" };
     const there = await checkUrl(now.url, tabId);
+    // The member took the tab over, or pressed Stop.
+    if (agentTab !== tabId || options.read.stopped)
+      return { ok: false, tabId, kind: "tab_closed" };
     if (!there.ok && there.reason !== "captcha") return there;
     const [probe] = there.ok ? await probeCheck(tabId) : [];
-    if (probe?.result?.url && probe.result.reason !== "captcha")
-      outcome = await settle(tabId, probe.result.url);
+    const { url, reason } = probe?.result ?? {};
+    if (!url || reason === "captcha") continue;
+    if (reason) return { ok: false, tabId, kind: "human", reason, url };
+    // What a reread was to look at again is gone. This page took its place.
+    documentId = undefined;
+    outcome = await settle(tabId, url);
   }
   return outcome;
 }
