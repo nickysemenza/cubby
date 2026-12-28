@@ -216,16 +216,18 @@
   box-shadow: var(--shadow-sheet);
 }
 .record-bands {
-  display: contents;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding-inline: var(--record-sheet-pad);
 }
 .record-bands > * {
   min-width: 0;
-  padding-inline: var(--record-sheet-pad);
+  padding-inline: 0;
 }
-/* Figures and Needs you sit flush in the sheet, ruled under. */
+/* Figures and Needs you align on the same left edge as every band, ruled under. */
 .record-figures,
 .record-needs-slot {
-  padding-inline: 0;
   border-bottom: 1px solid var(--hairline-soft);
 }
 .record-figures .record-card,
@@ -233,9 +235,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-}
-.record-needs-slot .record-card {
-  padding-inline: var(--record-sheet-pad);
+  padding-inline: 0;
 }
 
 /* One band: gutter and content. */
@@ -503,10 +503,6 @@
   .record-bands > * {
     grid-column: 1 / -1;
     padding-inline: 0;
-  }
-  .record-figures,
-  .record-needs-slot {
-    margin-inline: calc(-1 * var(--record-sheet-pad));
   }
   .record-bands > [data-span="ghost"] {
     grid-column: span 6;
