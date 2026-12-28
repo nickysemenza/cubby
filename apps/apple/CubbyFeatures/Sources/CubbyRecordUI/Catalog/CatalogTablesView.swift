@@ -111,7 +111,7 @@ package struct CatalogTablesView: View {
 
     package var body: some View {
         let caps = tableCaps
-        LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
             ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
                 if let cap = caps[index], cap == 0 {
                     EmptyView()
@@ -560,7 +560,7 @@ private struct CatalogTableSectionView: View {
 
     private func stackedSpecList(_ entries: [CatalogDisplayEntry]) -> some View {
         let chunks = chunkEntries(entries)
-        return LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             ForEach(chunks) { chunk in
                 switch chunk {
                 case .group(_, let title, let rowCount, let rows):
@@ -586,7 +586,7 @@ private struct CatalogTableSectionView: View {
 
                         SheetCardDivider(inset: 0)
 
-                        LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                 if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
                                 stackedRow(row, inGroup: true)
@@ -595,7 +595,7 @@ private struct CatalogTableSectionView: View {
                     }
                 case .standalone(_, let rows):
                     SheetCard(padding: 0, spacing: 0) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                 if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
                                 stackedRow(row, inGroup: false)
@@ -845,7 +845,7 @@ private struct CatalogTableSectionView: View {
         let thumb = photoSize.tableThumbSize
         return SheetCard(padding: 0, spacing: 0) {
             ScrollView(.horizontal) {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     tableHeaderRow(thumbWidth: thumb)
                     SheetCardDivider(inset: 0)
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in

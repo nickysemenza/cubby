@@ -287,8 +287,8 @@ struct RecordPageFiguresView: View {
                 Text(context)
                     .font(.caption2)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .combine)
