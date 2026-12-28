@@ -69,10 +69,9 @@ const worker = [
   "apps/web/.cloudflare/sourcemaps",
 ];
 const web = ["contracts", "modules"];
-// Keep oxfmt and oxlint bounded to 2 threads so concurrent local worktrees and
-// CI runners do not oversubscribe CPU cores or preempt oxlint's Node JS runner.
+// Keep oxfmt bounded to 2 threads so concurrent local worktrees and CI runners
+// do not oversubscribe CPU cores.
 const checkThreads = 2;
-const lintThreads = 2;
 const checkCache = {
   input: [
     ...source,
@@ -87,12 +86,14 @@ const lintOtherCache = {
   env: runtime,
   output: [],
 };
+/** Local lint depends on what main holds, which no cache key here sees. */
+const lintCache = <T>(cache: T) => (process.env.CI ? cache : false);
 const typecheckSchemasCache = {
   input: [
     "packages/schemas/**",
     "packages/design-tokens/**",
     "tools/tsconfig.package.json",
-    "tools/tsc.ts",
+    "tools/{tsc,lib/machine-queue,lib/run}.ts",
     "{package,tsconfig}.json",
     "pnpm-{lock,workspace}.yaml",
     ".{gitignore,nvmrc}",
@@ -107,7 +108,7 @@ const typecheckChromeCache = {
     "apps/chrome/*.{json,ts}",
     "packages/**",
     "tools/tsconfig.package.json",
-    "tools/tsc.ts",
+    "tools/{tsc,lib/machine-queue,lib/run}.ts",
     "{package,tsconfig}.json",
     "pnpm-{lock,workspace}.yaml",
     ".{gitignore,nvmrc}",
@@ -285,14 +286,14 @@ export const run: NonNullable<UserConfig["run"]> = {
       cache: checkCache,
     },
     "lint-web": {
-      command: `CUBBY_TASK=1 ./node_modules/.bin/vp lint --threads=${lintThreads} apps/web`,
+      command: "CUBBY_TASK=1 node tools/lint.ts web",
       dependsOn: web,
-      cache: checkCache,
+      cache: lintCache(checkCache),
     },
     "lint-other": {
-      command: `CUBBY_TASK=1 ./node_modules/.bin/vp lint --threads=${lintThreads} --ignore-pattern="apps/web/**" .`,
+      command: "CUBBY_TASK=1 node tools/lint.ts other",
       dependsOn: web,
-      cache: lintOtherCache,
+      cache: lintCache(lintOtherCache),
     },
     "knip-web": {
       command:

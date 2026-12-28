@@ -373,6 +373,14 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
               ...devProcessEnvironment(profile),
               CUBBY_DEV_SUPERVISOR_PID: String(process.pid),
               CUBBY_VITE_ENSURED: "1",
+              // Uncapped, Vite's heap grows past 2.4 GB. About 1.4 GB still
+              // serves the main pages, and 768 MB crashes.
+              ...(preview
+                ? {}
+                : {
+                    NODE_OPTIONS:
+                      `${process.env.NODE_OPTIONS ?? ""} --max-old-space-size=1800 --max-semi-space-size=8`.trim(),
+                  }),
             },
             stdio: ["ignore", "pipe", "pipe"],
             onSpawn: (child) => {
@@ -528,8 +536,9 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
   // Interrupting the run closes every scope, which stops each owned child.
   const interrupt = new AbortController();
   const onSignal = () => interrupt.abort();
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  // The launcher can repeat a signal; a second one must not cut cleanup short.
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   const exit = await Effect.runPromiseExit(Effect.scoped(supervise), {
     signal: interrupt.signal,
   });
