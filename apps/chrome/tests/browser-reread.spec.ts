@@ -4394,6 +4394,12 @@ for (const [name, host, href, row = itemRow(href)] of [
       'onclick="open()"',
     ),
   ],
+  [
+    "whose line prints the address's item number",
+    "account",
+    "https://www.shop.example/itm/358000000123",
+    '<ul><li><a href="https://www.shop.example/itm/358000000123">Sample Kettle</a><p>Item number: 358000000123</p><p>$10.00</p></li></ul>',
+  ],
 ] as const)
   test(`one order keeps its listing ${name}, past a long menu`, async ({
     page,
@@ -4468,6 +4474,8 @@ test("one order still refuses links that are not the store's listings", async ({
     route.fulfill({
       contentType: "text/html",
       body: `<title>Order</title><main><h1>Order #100200</h1>${refused.map((href) => itemRow(href)).join("")}
+      <ul><li><a href="https://www.shop.example/view/100000201">Sample Kettle</a><p>Order 100000201</p></li>
+      <li><a href="https://www.shop.example/view/100000202">Sample Kettle</a><p>Item number: 1000002021</p></li></ul>
       <div><a href="/products/sample-kettle" onclick="buy()">Sample Kettle</a><p>$10.00</p></div></main>`,
     }),
   );

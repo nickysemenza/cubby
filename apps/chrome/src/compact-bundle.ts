@@ -1401,8 +1401,20 @@ export function compactPageBundle(
   const readLinks = (): BundleLink[] => {
     const ACCOUNT = /(account|(order|purchase)(s|-?history))\/?$/iu;
     const here = safeUrl(location.href);
+    /** The bought line prints this address's own number as its item number. */
+    const printsItem = (anchor: HTMLAnchorElement, url: URL) => {
+      const id = /\/(\d{6,14})\/?$/u.exec(url.pathname)?.[1];
+      const line = id && anchor.closest("li,article,tr,[role=row]");
+      return (
+        !!line &&
+        new RegExp(
+          `\\b(?:item|sku|product)\\b[^\\d\\n]{0,12}${id}\\b`,
+          "iu",
+        ).test(visibleRowText(line))
+      );
+    };
     // Any other link that leaves the page's host must be in `pairedDetails`.
-    const listing = (url: URL) => {
+    const listing = (url: URL, anchor: HTMLAnchorElement) => {
       const path = decodeStrict(url.pathname)?.at(-1);
       return (
         Boolean(limits.listingDomain && path) &&
@@ -1412,7 +1424,7 @@ export function compactPageBundle(
         [...url.searchParams.keys()].every((key) =>
           /^(?:variant|sku)$/u.test(key),
         ) &&
-        PRODUCT_HREF_PATH.test(url.pathname) &&
+        (PRODUCT_HREF_PATH.test(url.pathname) || printsItem(anchor, url)) &&
         !EVIDENCE_ACTION_SEGMENT.test(path!)
       );
     };
@@ -1459,7 +1471,7 @@ export function compactPageBundle(
       if (
         parsed.origin !== location.origin &&
         !pairedDetails.has(href) &&
-        !(!menu && listing(parsed))
+        !(!menu && listing(parsed, anchor))
       )
         return null;
       if (

@@ -84,6 +84,7 @@ test("folded items open and nothing else is pressed", async ({ page }) => {
       <div><div>${button("Paper Lantern", "disabled")} ${button("Upgrade to express shipping", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       <div><div>${button("Paper Lantern with Brass Hook", 'aria-expanded="false"')}</div><p>Qty 1</p><p>$7.00</p></div>
       ${button("Show items", 'aria-expanded="false" aria-haspopup="menu"')}
+      ${button("More actions", 'aria-expanded="false"')}
       ${button("Show details", 'aria-expanded="false" disabled')}
       ${button("Show products", 'aria-expanded="false" style="display:none"')}
       ${button("Order details", 'aria-expanded="false" aria-controls="address"')}
