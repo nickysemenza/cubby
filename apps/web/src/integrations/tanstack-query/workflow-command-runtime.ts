@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { WorkflowCommandRequest } from "@cubby/schemas/workflow-command";
 import type { z } from "zod";
 type WorkflowCommandResult = z.output<z.ZodUnknown>;
@@ -29,7 +30,10 @@ export async function workflowCommandOptions(operation: string) {
     throw new Error(`Undeclared user command: ${operation}`);
   // SAFETY: each domain exports defineOperationDomain descriptors; the registry
   // admits only mutation members explicitly declaring command metadata.
-  const mutation = descriptor as MutationDescriptor<z.ZodType, z.ZodType>;
+  const mutation = descriptor as MutationDescriptor<
+    ParseableSchema,
+    ParseableSchema
+  >;
   return {
     ...mutation.mutationOptions(),
     command,

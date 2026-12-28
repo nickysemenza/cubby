@@ -10,6 +10,7 @@ import {
   ENTITY_NOT_FOUND_REASON,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -199,7 +200,7 @@ type McpEntityGetGroup = {
 };
 
 type McpEntityGetOutcome =
-  | { ok: true; result: z.output<z.ZodType> }
+  | { ok: true; result: z.output<ParseableSchema> }
   | { ok: false; error: unknown };
 
 /**
@@ -217,7 +218,7 @@ function projectGetResult(
   detail: "summary" | "compact" | "full",
   selection: ReadSelection | null,
   item: unknown,
-): z.output<z.ZodType> {
+): z.output<ParseableSchema> {
   const raw = { action: "get" as const, entity, item };
   if (selection) return projectSelection(raw, selection);
   return projectEntityResult(
@@ -231,7 +232,7 @@ function projectGetResult(
 
 function stripToRepositoryDetail(
   entity: EntityKernelEntity,
-  schema: z.ZodType,
+  schema: ParseableSchema,
   rawRecord: unknown,
 ): Record<string, unknown> {
   if (
@@ -453,7 +454,7 @@ export const executeEntityGets: McpEntityGetsExecutor = async (
 
   const foundCodes = [...new Set(resolvedCodeByRequested.values())];
   const foundRows = foundCodes.map((code) => rowsByCode.get(code)!);
-  const projectedByCode = new Map<string, z.output<z.ZodType>>();
+  const projectedByCode = new Map<string, z.output<ParseableSchema>>();
 
   if (foundRows.length > 0) {
     if (useNarrow && projection && narrowFields) {

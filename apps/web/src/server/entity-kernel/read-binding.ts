@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { z } from "zod";
 
 import type { EntityBindingSchemas, EntityKernelReadBinding } from "./adapter";
@@ -5,7 +6,7 @@ import type { EntityKernelEntity } from "./contracts";
 import * as plugins from "./plugins";
 
 type EntityReadSchemas = EntityBindingSchemas & {
-  id: z.ZodType<string>;
+  id: ParseableSchema<string>;
   filters: z.ZodObject;
   detail: z.ZodObject;
 };

@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { z } from "zod";
 
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
@@ -53,13 +54,13 @@ const productionWorkflowStreamRuntime = {
  * a result envelope; the stream ends with a failure envelope or a data-less
  * success envelope carrying the final read marker.
  */
-export function workflowStream<InputSchema extends z.ZodType, Event>(
+export function workflowStream<InputSchema extends ParseableSchema, Event>(
   options: {
     request: OperationRequest;
     input: OperationWireValue;
     operation: OperationIdOfKind<"subscription">;
     inputSchema: InputSchema;
-    eventSchema: z.ZodType<Event>;
+    eventSchema: ParseableSchema<Event>;
     workload?: Workload;
     run: (
       context: AuthenticatedOperationContext,

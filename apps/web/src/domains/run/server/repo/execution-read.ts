@@ -21,7 +21,7 @@ async function readExecutionRun(db: Database, runId: RunId, lock = false) {
     .from(run)
     .where(and(eq(run.id, runId), notDeleted(run)))
     .limit(1);
-  const [current] = await (lock ? query.for("share") : query);
+  const [current] = lock ? await query.for("share") : await query;
   return current;
 }
 

@@ -7,6 +7,7 @@ import {
   listNestingSchema,
   paginatedMetaSchema,
 } from "@cubby/schemas/pagination";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { ShortcodeType as ShortcodeEntity } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -19,7 +20,7 @@ import { compileListReadSchema } from "~/entity/model/list-read-fields";
 type Definition = {
   entity: ShortcodeEntity;
   envelopes: {
-    list: z.ZodObject<{ id: z.ZodType<string>; fields: z.ZodObject }>;
+    list: z.ZodObject<{ id: ParseableSchema<string>; fields: z.ZodObject }>;
     detail: z.ZodObject;
   };
   filterFields: z.ZodRawShape | null;
@@ -79,7 +80,7 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     ),
     meta: paginatedMetaSchema,
   });
-  const selectedListOutput: z.ZodType = z.object({
+  const selectedListOutput: ParseableSchema = z.object({
     items: z.array(
       listItem.partial().extend({
         id: listItem.shape.id,
@@ -108,7 +109,9 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
       meta: typeof paginatedMetaSchema;
     }>,
     // SAFETY: the schema preserves id and partial envelope fields.
-    selectedListOutput: selectedListOutput as z.ZodType<SelectedListOutput<D>>,
+    selectedListOutput: selectedListOutput as ParseableSchema<
+      SelectedListOutput<D>
+    >,
     listRead: compileListReadSchema(listItem),
   };
 }

@@ -299,7 +299,7 @@ async function readActorRunRow(
     })
     .from(runTable)
     .where(eq(runTable.id, runId));
-  const [row] = await (lock ? query.for(lock) : query).limit(1);
+  const [row] = lock ? await query.for(lock).limit(1) : await query.limit(1);
   return row ?? null;
 }
 

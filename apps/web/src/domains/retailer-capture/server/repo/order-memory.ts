@@ -365,7 +365,7 @@ export async function automaticOrderSource(
       ),
     )
     .limit(1);
-  const [row] = await (input.lock ? query.for("no key update") : query);
+  const [row] = input.lock ? await query.for("no key update") : await query;
   if (row?.purchaseId && row.purchaseId !== input.purchaseId)
     return { source: null, row };
   if (row?.orderId && orderMemoryKey(row.orderId) !== key)

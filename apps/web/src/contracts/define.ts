@@ -1,4 +1,5 @@
 import type { ReportCommandRequest } from "@cubby/schemas/entity-report";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   workflowCommandRequest,
   type WorkflowCommandMetadata,
@@ -80,8 +81,8 @@ export type PiRiskDeclaration = "approve" | "never";
 
 /** A client-facing wire projection for a type-only carrier operation. */
 export interface OperationWire {
-  readonly input: z.ZodTypeAny;
-  readonly output: z.ZodTypeAny;
+  readonly input: ParseableSchema;
+  readonly output: ParseableSchema;
   /** Null is a successful output value. */
   readonly nullable?: true;
 }
@@ -107,8 +108,8 @@ interface NativeOperationDeclaration {
 }
 
 export interface QueryContract<
-  Input extends z.ZodTypeAny = z.ZodTypeAny,
-  Output extends z.ZodTypeAny = z.ZodTypeAny,
+  Input extends ParseableSchema = ParseableSchema,
+  Output extends ParseableSchema = ParseableSchema,
 > {
   readonly kind: "query";
   readonly input: Input;
@@ -133,8 +134,8 @@ export interface QueryContract<
 }
 
 export interface MutationContract<
-  Input extends z.ZodTypeAny = z.ZodTypeAny,
-  Output extends z.ZodTypeAny = z.ZodTypeAny,
+  Input extends ParseableSchema = ParseableSchema,
+  Output extends ParseableSchema = ParseableSchema,
 > {
   readonly kind: "mutation";
   /** Explicit whitelist for shared user command invocation; never inferred from mutation kind. */
@@ -169,8 +170,8 @@ export interface MutationContract<
  * server tables stay separate without either one having to widen its wall.
  */
 export interface SubscriptionContract<
-  Input extends z.ZodTypeAny = z.ZodTypeAny,
-  Event extends z.ZodTypeAny = z.ZodTypeAny,
+  Input extends ParseableSchema = ParseableSchema,
+  Event extends ParseableSchema = ParseableSchema,
 > {
   readonly kind: "subscription";
   readonly input: Input;
@@ -226,20 +227,23 @@ export const declaredReadPolicy = (
       : (member.readPolicy ?? contract.readPolicy)
     : undefined;
 
-export const query = <Input extends z.ZodTypeAny, Output extends z.ZodTypeAny>(
+export const query = <
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
+>(
   member: Omit<QueryContract<Input, Output>, "kind">,
 ): QueryContract<Input, Output> => ({ ...member, kind: "query" });
 
 export const mutation = <
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 >(
   member: Omit<MutationContract<Input, Output>, "kind">,
 ): MutationContract<Input, Output> => ({ ...member, kind: "mutation" });
 
 export const subscription = <
-  Input extends z.ZodTypeAny,
-  Event extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Event extends ParseableSchema,
 >(
   member: Omit<SubscriptionContract<Input, Event>, "kind">,
 ): SubscriptionContract<Input, Event> => ({ ...member, kind: "subscription" });

@@ -8,6 +8,7 @@ import {
   normalizeSorts,
   type SortParams,
 } from "@cubby/schemas/pagination";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
@@ -112,7 +113,7 @@ export const parseGroupBy = <
  * entity's own public id.
  */
 export const parseNesting = (
-  binding: { entity: EntityKernelEntity; schemas: { id: z.ZodType } },
+  binding: { entity: EntityKernelEntity; schemas: { id: ParseableSchema } },
   value: unknown,
 ): ListNesting => {
   const nesting = listNestingSchema.optional().parse(value) ?? {

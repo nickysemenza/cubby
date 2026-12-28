@@ -1,6 +1,7 @@
 import { relationMutationOut } from "@cubby/schemas/common";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 export type SchemaOutput<S extends z.ZodType> = z.output<S>;
@@ -35,10 +36,10 @@ type RelationResultVariant<Spec extends RelationMutationSpec> = z.ZodObject<{
   result: typeof relationMutationOut;
 }>;
 
-type UnionOrNever<Schemas extends readonly z.ZodType[]> =
+type UnionOrNever<Schemas extends readonly ParseableSchema[]> =
   Schemas extends readonly []
     ? z.ZodNever
-    : Schemas extends readonly [z.ZodType, ...z.ZodType[]]
+    : Schemas extends readonly [ParseableSchema, ...ParseableSchema[]]
       ? z.ZodUnion<Schemas>
       : never;
 
@@ -56,11 +57,13 @@ type CompiledRelationResult<Specs extends readonly RelationMutationSpec[]> =
       : never;
   }>;
 
-const toUnion = (schemas: readonly z.ZodType[]): z.ZodType => {
+const toUnion = (schemas: readonly ParseableSchema[]): ParseableSchema => {
   if (schemas.length === 0) return z.never();
   if (schemas.length === 1) return schemas[0]!;
   // SAFETY: length >= 2 is checked by the two guards above.
-  return z.union(schemas as [z.ZodType, z.ZodType, ...z.ZodType[]]);
+  return z.union(
+    schemas as [ParseableSchema, ParseableSchema, ...ParseableSchema[]],
+  );
 };
 
 export function compileRelationCommandSchema<
@@ -86,7 +89,7 @@ export function compileRelationCommandSchema<
   );
   // SAFETY: every variant preserves its literal `entity`, `relation`, `target`, and `itemSchema`.
   return z.union(
-    variants as unknown as [z.ZodType, ...z.ZodType[]],
+    variants as unknown as [ParseableSchema, ...ParseableSchema[]],
   ) as unknown as CompiledRelationCommand<Specs>;
 }
 
@@ -107,11 +110,11 @@ export function compileRelationResultSchema<
   );
   // SAFETY: every variant preserves its literal `entity` and `relation`.
   return z.union(
-    variants as unknown as [z.ZodType, ...z.ZodType[]],
+    variants as unknown as [ParseableSchema, ...ParseableSchema[]],
   ) as unknown as CompiledRelationResult<Specs>;
 }
 
-type UnionOrSingle<Schemas extends readonly z.ZodType[]> =
+type UnionOrSingle<Schemas extends readonly ParseableSchema[]> =
   Schemas extends readonly []
     ? z.ZodNever
     : Schemas extends readonly [infer Only extends z.ZodType]

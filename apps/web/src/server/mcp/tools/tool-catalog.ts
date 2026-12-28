@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { ListToolsResultSchema } from "@modelcontextprotocol/core";
 import {
   type ListToolsResult,
@@ -14,8 +15,8 @@ type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 export type SdkRegisteredTool = {
   title?: string;
   description?: string;
-  inputSchema?: z.ZodType;
-  outputSchema?: z.ZodType;
+  inputSchema?: ParseableSchema;
+  outputSchema?: ParseableSchema;
   annotations?: ToolAnnotations;
   _meta?: object;
   enabled: boolean;

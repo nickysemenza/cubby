@@ -4,6 +4,7 @@ import {
   anyShortcodeSchema,
   shortcodeSchema,
 } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 export type SchemaOutput<S extends z.ZodType> = z.output<S>;
@@ -11,7 +12,7 @@ export type SchemaOutput<S extends z.ZodType> = z.output<S>;
 export type RelationListSpec = Readonly<{
   entity: ShortcodeEntity;
   relation: string;
-  rowSchema: z.ZodType;
+  rowSchema: ParseableSchema;
 }>;
 
 type RelationListCommandVariant<Spec extends RelationListSpec> = z.ZodObject<
@@ -32,7 +33,7 @@ type RelationListResultVariant<Spec extends RelationListSpec> = z.ZodObject<{
   totalCount: z.ZodNumber;
 }>;
 
-type UnionOrSingle<Schemas extends readonly z.ZodType[]> =
+type UnionOrSingle<Schemas extends readonly ParseableSchema[]> =
   Schemas extends readonly []
     ? z.ZodNever
     : Schemas extends readonly [infer Only extends z.ZodType]
@@ -53,11 +54,15 @@ type CompiledRelationListResult<Specs extends readonly RelationListSpec[]> =
       : never;
   }>;
 
-const combineSchemas = (schemas: readonly z.ZodType[]): z.ZodType => {
+const combineSchemas = (
+  schemas: readonly ParseableSchema[],
+): ParseableSchema => {
   if (schemas.length === 0) return z.never();
   if (schemas.length === 1) return schemas[0]!;
   // SAFETY: length >= 2 is checked by the two guards above.
-  return z.union(schemas as [z.ZodType, z.ZodType, ...z.ZodType[]]);
+  return z.union(
+    schemas as [ParseableSchema, ParseableSchema, ...ParseableSchema[]],
+  );
 };
 
 export function compileRelationListCommandSchema<
@@ -173,7 +178,7 @@ export function compileRelationListInputSchema<
 
 type CompiledRelationListOutput<
   Meta extends RelationListMeta,
-  RowSchemas extends readonly z.ZodType[],
+  RowSchemas extends readonly ParseableSchema[],
 > = Meta["entities"] extends readonly [ShortcodeEntity, ...ShortcodeEntity[]]
   ? Meta["relations"] extends readonly [string, ...string[]]
     ? z.ZodObject<{
@@ -192,7 +197,7 @@ type CompiledRelationListOutput<
 
 export function compileRelationListOutputSchema<
   const Meta extends RelationListMeta,
-  const RowSchemas extends readonly z.ZodType[],
+  const RowSchemas extends readonly ParseableSchema[],
 >(
   meta: Meta,
   rowSchemas: RowSchemas,
