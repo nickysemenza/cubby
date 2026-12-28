@@ -17,6 +17,7 @@ import { entityManifest } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { expenseFiltersSchema } from "@cubby/schemas/project";
+import { pageChartViews } from "@cubby/schemas/record-page";
 import {
   endOfMonth,
   // oxlint-disable-next-line cubby/no-inline-display-format -- query bounds
@@ -93,24 +94,22 @@ export async function getMonthlyExpenseSpend(
   today = householdLocalDate(),
 ): Promise<MonthlyExpenseSpend> {
   const { entityKind, entityId } = input.source;
-  const charts = entitySummary[entityKind].detail.summary.filter(
-    (slot) => slot.kind === "chart",
-  );
+  const charts = pageChartViews(entitySummary[entityKind].page);
   if (input.viewKey === undefined && charts.length > 1)
     throw new Error(
       `Ambiguous monthly expense chart for ${entityKind}; provide viewKey`,
     );
-  const chart =
+  const viewKey =
     input.viewKey === undefined
       ? charts[0]
-      : charts.find((slot) => slot.viewKey === input.viewKey);
-  if (!chart)
+      : charts.find((view) => view === input.viewKey);
+  if (viewKey === undefined)
     throw new Error(
       `No monthly expense chart declared for ${entityKind}.${input.viewKey ?? ""}`,
     );
-  if (viewTarget(entityKind, chart.viewKey) !== "expense")
+  if (viewTarget(entityKind, viewKey) !== "expense")
     throw new Error(
-      `Monthly spend must target Expense: ${entityKind}.${chart.viewKey}`,
+      `Monthly spend must target Expense: ${entityKind}.${viewKey}`,
     );
   const scopedSpend = kernelScaffold(entityKind)?.monthlySpendScope?.(entityId);
   if (scopedSpend) {
@@ -136,10 +135,10 @@ export async function getMonthlyExpenseSpend(
     );
   }
   const source = root(entityKind, entityId);
-  const routes = await compiledConnectedRoutes(entityKind, chart.viewKey);
+  const routes = await compiledConnectedRoutes(entityKind, viewKey);
   if (!routes.length)
     throw new Error(
-      `No traversable Expense paths for ${entityKind}.${chart.viewKey}`,
+      `No traversable Expense paths for ${entityKind}.${viewKey}`,
     );
   const lines = routes.map(
     (route) => sql`
