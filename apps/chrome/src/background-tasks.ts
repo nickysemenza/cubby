@@ -1079,6 +1079,8 @@ async function openGuardedBackgroundTab(options: {
     };
   };
   let outcome = await settle(tabId, loaded.url);
+  // Until the member takes the tab over or presses Stop.
+  const ours = () => agentTab === tabId && !options.read.stopped;
   // A store can check the browser by itself and then let it through. Wait for
   // that before asking the member. Cubby never answers a check.
   while (
@@ -1091,14 +1093,14 @@ async function openGuardedBackgroundTab(options: {
     await new Promise((resolve) => setTimeout(resolve, 300));
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (!now?.url) return { ok: false, tabId, kind: "tab_closed" };
-    const there = await checkUrl(now.url, tabId);
-    // The member took the tab over, or pressed Stop.
-    if (agentTab !== tabId || options.read.stopped)
-      return { ok: false, tabId, kind: "tab_closed" };
-    if (!there.ok && there.reason !== "captcha") return there;
-    const [probe] = there.ok ? await probeCheck(tabId) : [];
+    let there = await checkUrl(now.url, tabId);
+    const [probe] = there.ok && ours() ? await probeCheck(tabId) : [];
     const { url, reason } = probe?.result ?? {};
-    if (!url || reason === "captcha") continue;
+    // It may have gone on to another address in between.
+    if (url && url !== now.url) there = await checkUrl(url, tabId);
+    if (!ours()) return { ok: false, tabId, kind: "tab_closed" };
+    if (!there.ok && there.reason !== "captcha") return there;
+    if (!there.ok || !url || reason === "captcha") continue;
     if (reason) return { ok: false, tabId, kind: "human", reason, url };
     // What a reread was to look at again is gone. This page took its place.
     documentId = undefined;
