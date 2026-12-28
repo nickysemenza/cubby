@@ -1,13 +1,12 @@
 import { classificationFieldRefusal } from "@cubby/schemas/classification-field-policy";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
 import {
   FIELD_STALE_LABEL,
   fieldDefaultLabel,
 } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
@@ -35,8 +34,6 @@ import {
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { clickEditsValue } from "~/ui/data-ink/table/cell-edit-trigger";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
@@ -287,35 +284,6 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
 export const publishedValue = (record: unknown, field: Field) =>
   readPathValue(record, field.display.readPath ?? field.readKey ?? field.key);
 
-const RECIPE_SUMMARY_SLOTS: ReportSlot[] = [
-  "recipe.availability",
-  "recipe.costing-coverage",
-];
-
-/**
- * Shares the exact same `entityReport.getMany` cache entry as `RecordGlance`
- * so `Recipe → Totals` never contradicts the summary strip's `Estimated cost`.
- */
-function useLiveRecipeCostText(entity: GenericDetailEntity, id: string) {
-  const hydrated = useHydrated();
-  const query = useQuery({
-    ...entityReport.getMany.queryOptions({ id, slots: RECIPE_SUMMARY_SLOTS }),
-    enabled: hydrated && entity === "recipe",
-  });
-  const report = query.data?.reports.find(
-    (entry) => entry.slot === "recipe.costing-coverage",
-  )?.report;
-  if (!report) return null;
-  for (const block of report.blocks) {
-    if (block.kind !== "stats") continue;
-    const figure = block.figures.find((item) => item.id === "estimatedCost");
-    if (figure?.format === "text" && figure.text && figure.text !== "—") {
-      return figure.text;
-    }
-  }
-  return null;
-}
-
 /** A group folds its unrecorded fields once at least this many are empty. */
 const EMPTY_FOLD_MIN = 2;
 
@@ -383,8 +351,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   sectionTitle?: string;
 }) {
   const queryClient = useQueryClient();
-  const baseOverrides = useDetailFieldOverrides(entity, record, fields);
-  const liveRecipeCost = useLiveRecipeCostText(entity, record.id);
+  const overrides = useDetailFieldOverrides(entity, record, fields);
   const quality = useFieldQuality(entity, record.id);
   const model: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
@@ -394,33 +361,6 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     model
       .find((candidate) => candidate.key === fields[0])
       ?.label.toLocaleLowerCase() === sectionTitle.toLocaleLowerCase();
-
-  const overrides = useMemo((): Record<
-    string,
-    DetailFieldRenderer<{ id: string }>
-  > => {
-    if (entity !== "recipe" || !fields.includes("totals") || !liveRecipeCost) {
-      return baseOverrides;
-    }
-    return {
-      ...baseOverrides,
-      totals: (row: { id: string }) => {
-        const storedLabel = readPathValue(row, "totalsLabel");
-        if (typeof storedLabel === "string" && storedLabel.length > 0) {
-          // `totalsLabel` is `"<cost> · <kcal>"`; replace the stored cost
-          // portion with the live costing-coverage figure so both agree.
-          const kcalMatch = storedLabel.match(
-            /(\d[\d,.]*\s*kcal.*|N\/A|Pending)$/u,
-          );
-          const text = kcalMatch
-            ? `${liveRecipeCost} · ${kcalMatch[1]}`
-            : liveRecipeCost;
-          return { value: text };
-        }
-        return { value: liveRecipeCost };
-      },
-    };
-  }, [baseOverrides, entity, fields, liveRecipeCost]);
 
   const stickyShownRef = useRef<{
     id: string;
