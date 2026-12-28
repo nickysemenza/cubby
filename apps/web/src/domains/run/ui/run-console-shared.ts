@@ -141,31 +141,22 @@ export function unifiedRunCommands(
     run.dispatch.state !== "started" &&
     agentImportRunPurpose.safeParse(run.purpose).success
   ) {
-    commands.push(
-      {
-        id: "retry_dispatch",
-        kind: "control",
-        controlAction: "retry_dispatch",
-        label: "Retry dispatch",
-        preflight:
-          "Re-dispatches this Run to the coordinator without erasing existing inputs.",
-        tone: "primary",
-        armed: true,
-      },
-      {
-        id: "abort",
-        kind: "control",
-        controlAction: "abort",
-        label: "Abort",
-        preflight:
-          "Aborts this Run permanently before the coordinator starts. Finished writes stay recorded.",
-        tone: "destructive",
-        armed: true,
-      },
-    );
+    commands.push({
+      id: "retry_dispatch",
+      kind: "control",
+      controlAction: "retry_dispatch",
+      label: "Retry dispatch",
+      preflight:
+        "Re-dispatches this Run to the coordinator without erasing existing inputs.",
+      tone: "primary",
+      armed: true,
+    });
   }
 
-  if (ACTIVE_STATUSES.has(run.status)) {
+  if (
+    ACTIVE_STATUSES.has(run.status) ||
+    (run.status === "dispatch_failed" && !run.dispatch.coordinatorStartedAt)
+  ) {
     commands.push({
       id: "cancel",
       kind: "control",
@@ -176,7 +167,7 @@ export function unifiedRunCommands(
       tone: "destructive",
       armed: true,
     });
-    if (hasActiveAgent) {
+    if (ACTIVE_STATUSES.has(run.status) && hasActiveAgent) {
       commands.push({
         id: "abort_agent",
         kind: "abort_agent",

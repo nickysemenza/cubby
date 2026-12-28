@@ -109,11 +109,10 @@ describe("getAuditLog — channel + time window", () => {
     const actor = { ...ctx.actor, channel: "api" as const };
     await logAuditEntry(ctx.db, actor, event);
     await logAuditEntry(ctx.db, { ...actor, writeSource: "pi_repair" }, event);
-    await logAuditEntries(
-      ctx.db,
-      { ...actor, writeSource: "approved_repair" },
-      [event, event],
-    );
+    await logAuditEntries(ctx.db, { ...actor, writeSource: "capture" }, [
+      event,
+      event,
+    ]);
     await logAuditEntry(
       ctx.db,
       { ...actor, writeSource: "repair_undo" },
@@ -139,13 +138,7 @@ describe("getAuditLog — channel + time window", () => {
       list.entries
         .map((row) => row.writeSource)
         .sort((a, b) => String(a).localeCompare(String(b))),
-    ).toEqual([
-      "approved_repair",
-      "approved_repair",
-      null,
-      "pi_repair",
-      "repair_undo",
-    ]);
+    ).toEqual(["capture", "capture", null, "pi_repair", "repair_undo"]);
     expect(
       list.entries.every(
         (row) =>

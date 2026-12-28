@@ -213,7 +213,7 @@ export const purchaseContract = defineContract(
     reclassifyDocument: mutation({
       exposure: "capability",
       description:
-        "Reclassify one existing attachment on a Purchase. Primary evidence is exactly order_confirmation, sales_order, invoice, or receipt; payment receipts, credits, returns, quotes, estimates, contracts, statements, specifications, and other files stay useful but do not make the Purchase's itemization expected. Returns the Purchase with freshly computed dataQuality.",
+        "Reclassify one existing attachment on a Purchase. Primary evidence is exactly order_confirmation, invoice, or receipt; quotes, contracts, statements, and other files stay useful but do not make the Purchase's itemization expected. Returns the Purchase with freshly computed dataQuality.",
       input: reclassifyPurchaseDocumentInput,
       output: purchaseFieldEnvelopeSchemas.detail,
       invalidates: ["purchase"],

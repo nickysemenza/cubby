@@ -106,7 +106,6 @@ import {
 import {
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
-  PINNED_CHROME_EXTENSION_ORIGIN,
   type ActiveGrant,
 } from "./capture-endpoint";
 import {
@@ -130,16 +129,9 @@ import { attachStagedMedia, kernelContext, kernelCreate } from "./staged-media";
 
 const gapLog = createLogger("purchase-gap");
 
-// The browser supplies Origin. Native bearer transport alone cannot
-// establish which native app initiated the capture.
-const actorFor = (member: CaptureMember, request: Request) =>
+const actorFor = (member: CaptureMember, _request: Request) =>
   buildActorContext(member.userId, "api", {
-    writeSource:
-      request.headers.get("origin") === PINNED_CHROME_EXTENSION_ORIGIN
-        ? "chrome_capture"
-        : isNativeBearerCaptureRequest(request)
-          ? "native_capture"
-          : "capture",
+    writeSource: "capture",
   });
 
 function clipPorts(

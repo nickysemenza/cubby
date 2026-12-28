@@ -61,7 +61,7 @@ export function runControlRefusal(
   verb: RunControlAction,
   row: RunControlRow,
 ): string | null {
-  if (row.receiptRepair && verb !== "cancel" && verb !== "abort")
+  if (row.receiptRepair && verb !== "cancel")
     return "This receipt belongs to its initiating investigation. Control that Run instead.";
   if (
     verb !== "pause" &&

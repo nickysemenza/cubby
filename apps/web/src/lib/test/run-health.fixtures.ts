@@ -12,7 +12,6 @@ export const syntheticEndedRunHealth: RunHealth = {
   cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
   phases: [],
   stallReason: null,
-  lastWatchdogNudgeAt: null,
   externalGate: null,
   debug: { passes: [] },
 };

@@ -87,24 +87,17 @@ function storedRunControlActions<
   return schema;
 }
 
-// Stored CHECK lists retain historical DB values (`prompt`/`approve`).
+// Stored CHECK lists retain `prompt` (written by the agent proxy).
 const runControlActionStored = storedRunControlActions(
   z.enum([
     "prompt",
-    "abort",
     "pause",
     "resume",
     "cancel",
-    "approve",
-    "reject",
     "retry",
     "retry_dispatch",
     "wake_now",
     "retry_failed_slice",
-    "watchdog_nudge",
-    "upload_evidence",
-    "no_evidence_available",
-    "escalate_sol",
   ]),
 );
 

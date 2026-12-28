@@ -12,17 +12,11 @@ export const purchaseExpenseStatus = z.enum(["empty", "unpriced", "priced"]);
 export const pointsAmount = z.number().int().positive().max(1_000_000_000_000);
 export const purchaseDocumentKindValues = [
   "order_confirmation",
-  "sales_order",
   "invoice",
   "receipt",
-  "payment_receipt",
-  "credit_memo",
-  "return_authorization",
   "quote",
-  "estimate",
   "contract",
   "statement",
-  "specification",
   "other",
 ] as const;
 export const purchaseDocumentKind = z.enum(purchaseDocumentKindValues);

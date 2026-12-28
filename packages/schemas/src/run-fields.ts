@@ -123,13 +123,9 @@ export const runControlAction = z.enum([
   "cancel",
   "retry",
   "restart",
-  "escalate_sol",
   "retry_dispatch",
   "wake_now",
   "retry_failed_slice",
-  "abort",
-  "upload_evidence",
-  "no_evidence_available",
 ]);
 export type RunControlAction = z.infer<typeof runControlAction>;
 /** Why a new immutable attempt was admitted; historical lineage remains unknown. */

@@ -376,7 +376,6 @@ export type PurchaseDocumentKind = z.infer<typeof purchaseDocumentKind>;
 
 export const primaryPurchaseDocumentKinds = [
   "order_confirmation",
-  "sales_order",
   "invoice",
   "receipt",
 ] as const satisfies readonly PurchaseDocumentKind[];

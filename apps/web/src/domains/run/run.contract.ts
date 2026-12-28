@@ -732,7 +732,7 @@ export const runContract = defineContract(
     }),
     lifecycle: mutation({
       description:
-        "Control an owned Run with controlAction: cancel stops active work; retry/restart preserve the previous attempt and return its admitted successor; pause, resume, escalate_sol, retry_dispatch, abort, upload_evidence and no_evidence_available follow the Run page. Unsupported states refuse without changing the Run.",
+        "Control an owned Run with controlAction: cancel stops active or failed-dispatch work; retry/restart preserve the previous attempt and return its admitted successor; pause, resume, retry_dispatch, wake_now and retry_failed_slice follow the Run page. Unsupported states refuse without changing the Run.",
       destructive: true,
       openWorld: true,
       input: runControlInput

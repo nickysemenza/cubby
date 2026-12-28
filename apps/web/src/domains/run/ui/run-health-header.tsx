@@ -114,11 +114,6 @@ export function RunHealthHeader({
         ) : null}
         <RunAuthorizeAgentLink run={run} />
         <ExternalGatePill gate={health.externalGate} now={now} />
-        {health.lastWatchdogNudgeAt ? (
-          <Pill className="border-border text-muted-foreground">
-            Cubby nudged this Run at {clockTime(health.lastWatchdogNudgeAt)}
-          </Pill>
-        ) : null}
       </Row>
       <Facts
         layout="inline"

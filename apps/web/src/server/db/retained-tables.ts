@@ -65,7 +65,10 @@ import type {
 import { productImagePurpose } from "@cubby/schemas/image-summary";
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer-fields";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
-import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
+import {
+  purchaseDocumentKind,
+  purchaseDocumentKindValues,
+} from "@cubby/schemas/purchase-fields";
 import {
   embeddableEntities,
   embeddableEntitySchema,
@@ -445,6 +448,15 @@ export const entityAttachment = pgTable(
     check(
       "EntityAttachment_documentKind_kind_check",
       sql`${table.documentKind} IS NULL OR ${table.entityKind} = ${sqlEnumConstant(entitySchema, "purchase")}`,
+    ),
+    check(
+      "EntityAttachment_documentKind_value_check",
+      sql`${table.documentKind} IS NULL OR ${table.documentKind} IN (${sql.join(
+        purchaseDocumentKindValues.map((kind) =>
+          sqlEnumConstant(purchaseDocumentKind, kind),
+        ),
+        sql`, `,
+      )})`,
     ),
   ],
 );
