@@ -101,9 +101,21 @@ earlier. Then it stops.
 
 Open the Run's page on your phone or desktop. The Shelf view lists **Needs attention** first,
 then **Ready to approve**. For each proposed group you can move, split or merge
-photos, switch a photo between item and label, pick a different existing
+photos, switch a photo between item, packaging and label, pick a different existing
 Product, or fix the name. Approve groups one at a time or as a batch, or
 discard them. The Run completes when every photo is approved or discarded.
+
+Each attached photo has one of three purposes:
+
+- **Item** (`item`): the product itself, including retail packaging that is how
+  the product is normally seen (such as a food box, a bottle, or a sealed kit).
+- **Packaging** (`packaging`): a dust bag, garment bag, closed shoebox, or
+  shipping box that hides the item. Packaging photos stay in the gallery, sort
+  after every item photo, and become the cover only when no item photo exists
+  (unless you pin one as cover). Their descriptions never drive product
+  classification or identity evidence.
+- **Label** (`label`): size tags, care labels, and barcode close-ups. Labels
+  stay as evidence and never become covers.
 
 Choose **Receive** to record stock at the selected Location for the Run's owner
 or another selected person. If the Product is already stocked, say whether this
@@ -142,8 +154,8 @@ another Product requires a new identity choice before approval.
 and cover. Open **Product changes** to update specific name,
 category, Brand reference, model, notes, or tags in the same transaction; the
 review shows the old and proposed values. Review optional field changes on web;
-the native client blocks applying hidden field edits. Labels stay labels and never become
-covers. **Combine photo groups…** moves photos without changing their purposes;
+the native client blocks applying hidden field edits. Packaging photos stay in
+the gallery after item photos; labels stay labels and never become covers. **Combine photo groups…** moves photos without changing their purposes;
 the destination group's Product and stock decision survive. Product duplicate
 reconciliation remains a separate reviewed operation in the
 [product identity journey](product-identity-journey.md).

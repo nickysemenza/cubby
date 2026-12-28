@@ -12,6 +12,7 @@ import type {
   UserId,
   VendorId,
 } from "@cubby/schemas/identifiers";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import {
   apnsEnvironment,
   photoGroupProposalOrigin,
@@ -251,7 +252,7 @@ export const photoGroupProposal = pgTable(
       .default("proposed"),
     images: jsonb("images")
       .notNull()
-      .$type<{ imageId: ImageId; purpose: "item" | "label" }[]>()
+      .$type<{ imageId: ImageId; purpose: ProductImagePurpose }[]>()
       .default(sql`'[]'::jsonb`),
     skip: jsonb("skip")
       .notNull()

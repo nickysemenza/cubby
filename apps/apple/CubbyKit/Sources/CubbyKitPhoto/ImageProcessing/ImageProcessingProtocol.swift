@@ -33,7 +33,8 @@ public enum CompanionImageConcurrency {
     /// Automatic, measured per platform. Mac (M3, `cubby companion --jobs N` against the household
     /// queue, 3.5 min per N, Oct 2026): 8 slots roughly tripled throughput over 2–4; past 8 the
     /// on-device describe queue lengthened (median 14–30 s, one 2-minute stall at 12) without a
-    /// clean gain. iPhone/iPad keep the original 4 until measured.
+    /// clean gain. iPhone/iPad keep the original 4 until measured. Subject lifts are further
+    /// bounded by `PhotoVisionGate.subjectLifts`.
     public static var automatic: Int {
         #if os(macOS)
             8
@@ -79,9 +80,11 @@ extension ImageProcessingHello {
             machineKey: machineKey.map { .value($0) } ?? .absent,
             bundle: bundle.map { .value($0) } ?? .absent,
             capabilities: ImageProcessingCapabilities(
+                // The lift algorithm's own revision. The server hands current subject-lift jobs
+                // only to devices that declare it, so raise both together.
                 visionSubjectLift: .init(
                     available: subjectLiftAvailable,
-                    revision: subjectLiftAvailable ? 1 : nil),
+                    revision: subjectLiftAvailable ? 2 : nil),
                 actualImageDescription: .init(
                     available: imageDescriptionAvailable,
                     revision: imageDescriptionAvailable ? 1 : nil),
@@ -162,6 +165,10 @@ struct CompanionImageCommandClaim: Sendable, Equatable {
 }
 
 extension ImageProcessingCommand {
+    var isSubjectLift: Bool {
+        if case .subjectLift = self { true } else { false }
+    }
+
     /// What a refusal reports: the identity and revision fields the guards read, in wire shape
     /// without the signed URLs. A command this build cannot recognize is its raw JSON.
     var diagnosticJSON: JSONValue {

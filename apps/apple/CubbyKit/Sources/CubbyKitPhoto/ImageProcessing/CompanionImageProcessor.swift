@@ -96,10 +96,14 @@ public struct CompanionImageProcessor: Sendable {
         case unsupportedOutputContentType(String)
     }
 
-    static let maximumCutoutPixelSize = 2048
+    /// Decoded longer side. Twice the cutout's, so a small subject in a wide frame keeps its
+    /// detail, while a 48 MP original never expands into a full bitmap.
+    static let maximumSourcePixelSize = SubjectLift.maximumPixelSize * 2
 
     private let download: Download
     private let put: Put
+    /// Test seam: the pool that bounds how many sources are decoded and lifted at once.
+    var liftGate = PhotoVisionGate.subjectLifts
 
     public init(
         session: URLSession = .cubbyShared,
@@ -142,6 +146,40 @@ public struct CompanionImageProcessor: Sendable {
             throw Failure.sourceChecksumMismatch
         }
 
+        // A queued lift holds only the compressed original, and transfers stay concurrent.
+        let cutout: Cutout
+        switch try await liftGate.withPermit(.background, { try await Self.cutOut(data, source: source) }) {
+        case .finished(let result): return result
+        case .lifted(let lifted): cutout = lifted
+        }
+        let uploadStarted = ContinuousClock.now
+        try await put(cutout.png, output.uploadURL, output.contentType)
+        var diagnostics = cutout.diagnostics
+        diagnostics.uploadMilliseconds = Self.milliseconds(since: uploadStarted)
+        return .completed(
+            CompanionImageArtifact(
+                sha256: cutout.png.sha256Hex, contentType: output.contentType,
+                width: cutout.width, height: cutout.height,
+                diagnostics: diagnostics, maskMetrics: cutout.maskMetrics))
+    }
+
+    private struct Cutout: Sendable {
+        var png: Data
+        var width: Int
+        var height: Int
+        var diagnostics: CompanionImageDiagnostics
+        var maskMetrics: SubjectLiftMaskQuality?
+    }
+
+    private enum CutoutStep: Sendable {
+        case lifted(Cutout)
+        /// Nothing to upload.
+        case finished(CompanionCutoutResult)
+    }
+
+    private static func cutOut(
+        _ data: Data, source: CompanionImageSource
+    ) async throws -> CutoutStep {
         let decodeStarted = ContinuousClock.now
         let file: PhotoFile
         do {
@@ -149,45 +187,34 @@ public struct CompanionImageProcessor: Sendable {
                 data: data, filename: source.url.lastPathComponent,
                 contentType: source.contentType)
         } catch PhotoFile.Failure.unsupportedContentType {
-            return .unsupportedFormat
+            return .finished(.unsupportedFormat)
         }
-        let image = try file.decodeFullResolution()
-        if Self.isCutout(image) { return .alreadyTransparent }
-        let decodeMilliseconds = Self.milliseconds(since: decodeStarted)
-        let orientation = Self.orientation(in: data)
+        let image = try file.thumbnail(maxPixelSize: maximumSourcePixelSize)
+        if isCutout(image) { return .finished(.alreadyTransparent) }
+        let decodeMilliseconds = milliseconds(since: decodeStarted)
+        let orientation = orientation(in: data)
         try Task.checkCancellation()
         let processingStarted = ContinuousClock.now
-        let lifted = try await SubjectLift.lift(
-            image, background: .transparent, cropToSubject: true)
-        guard lifted.foundSubject else { return .noSubject }
+        let lifted = try await SubjectLift.lift(image)
+        guard lifted.foundSubject else { return .finished(.noSubject) }
         if let metrics = lifted.maskMetrics, metrics.rejectionReason != nil {
-            return .notSuitable(metrics)
+            return .finished(.notSuitable(metrics))
         }
         // A padded original whose subject fills its opaque rectangle lifts to that same opaque
         // rectangle, which the server rejects as a derivative; the transparent original stands.
-        guard Self.alphaCoverage(lifted.image)?.hasTransparency ?? false else {
-            return .alreadyTransparent
+        guard alphaCoverage(lifted.image)?.hasTransparency ?? false else {
+            return .finished(.alreadyTransparent)
         }
         try Task.checkCancellation()
 
-        // The server decodes the derivative to verify transparency and rejects more than 64 MB of
-        // RGBA (`image-transparency.ts`); a full-resolution 48 MP lift is ~195 MB.
-        let cutout = try ImageEncoding.downscaled(
-            lifted.image, maxPixelSize: Self.maximumCutoutPixelSize)
+        let cutout = lifted.image
         let png = try ImageEncoding.encode(cutout, as: .png)
-        let processingMilliseconds = Self.milliseconds(since: processingStarted)
-        let digest = png.sha256Hex
-        let uploadStarted = ContinuousClock.now
-        try await put(png, output.uploadURL, output.contentType)
-        let uploadMilliseconds = Self.milliseconds(since: uploadStarted)
-        return .completed(
-            CompanionImageArtifact(
-                sha256: digest, contentType: output.contentType,
-                width: cutout.width, height: cutout.height,
+        return .lifted(
+            Cutout(
+                png: png, width: cutout.width, height: cutout.height,
                 diagnostics: .init(
                     decodeMilliseconds: decodeMilliseconds,
-                    processingMilliseconds: processingMilliseconds,
-                    uploadMilliseconds: uploadMilliseconds,
+                    processingMilliseconds: milliseconds(since: processingStarted),
                     width: cutout.width, height: cutout.height,
                     orientation: orientation),
                 maskMetrics: lifted.maskMetrics))

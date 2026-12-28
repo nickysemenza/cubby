@@ -442,15 +442,11 @@ export async function prepareCompanionImageCommand(
 ) {
   if (claimed.kind === "identify_image")
     throw new Error("Image identification is server-only");
-  // Bound companion grants by the attempt lease (never exceeding default cap).
-  const leaseSecondsRemaining = Math.max(
-    1,
-    Math.ceil((claimed.leaseExpiresAt.getTime() - Date.now()) / 1000),
-  );
-  const expiresIn = Math.min(
-    PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
-    leaseSecondsRemaining,
-  );
+  // Heartbeats extend the lease but cannot extend these URLs, so they last long
+  // enough for a slow phone that first has to prepare the lift model. Each
+  // attempt has its own output key, and an abandoned key is kept past this
+  // expiry before cleanup, so a late upload never reaches a newer attempt.
+  const expiresIn = PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS;
   const sourceUrl = await generatePresignedDownloadUrl({
     key: claimed.originalKey,
     expiresIn,

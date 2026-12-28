@@ -9,6 +9,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { dateRangeSchema, storedDateRangeSchema } from "../date-range";
@@ -674,6 +675,7 @@ export const { definition, readSchemas } = defineEntityModel({
     mode: "semantic",
     inputs: [
       ...imageDescriptionInputs("planting"),
+      ...borrowedProductCoverInputs({ productIdColumn: "sourceProductId" }),
 
       { table: "Plant", match: { id: "plantId" } },
       { table: "Location", match: { id: "locationId" } },

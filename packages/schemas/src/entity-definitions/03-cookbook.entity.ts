@@ -3,6 +3,7 @@ import { borrowedImagesField } from "./image-fields";
 import { idField, readOnly, timestampField } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { cookbookReadSchemas } from "../cookbook-fields";
@@ -405,7 +406,13 @@ const { definition, readSchemas } = defineEntityModel(
 
     search: {
       mode: "semantic",
-      inputs: [...imageDescriptionInputs("cookbook")],
+      inputs: [
+        ...imageDescriptionInputs("cookbook"),
+        ...borrowedProductCoverInputs({
+          productIdColumn: "productId",
+          cutoutEligible: true,
+        }),
+      ],
     },
     capabilities: {
       images: {

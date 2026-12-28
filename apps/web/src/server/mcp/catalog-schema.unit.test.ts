@@ -237,6 +237,16 @@ describe("MCP catalog schemas", () => {
         },
       },
     });
+    accepts("entity", {
+      action: "update",
+      input: {
+        entity: "product",
+        id: "PRD-4K7M",
+        data: {
+          pendingImagePurposes: { "IMG-4K7M": "packaging" },
+        },
+      },
+    });
     accepts("image", {
       action: "attach_file",
       input: {

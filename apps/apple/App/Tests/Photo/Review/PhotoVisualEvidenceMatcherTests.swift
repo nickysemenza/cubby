@@ -73,7 +73,7 @@ struct PhotoVisualEvidenceMatcherTests {
         #expect(PhotoVisualEvidenceMatcher.clearWinner([("PLT-A", 0.8)]) == nil)
     }
 
-    @Test func ownImageEvidenceKeepsItemAndCoverPhotosButNotLabels() {
+    @Test func ownImageEvidenceKeepsItemAndCoverPhotosButNotLabelsOrPackaging() {
         let row = EntityRow(
             id: "PRD-1", title: "Jar", subtitle: nil, imageURL: nil,
             raw: [
@@ -81,6 +81,10 @@ struct PhotoVisualEvidenceMatcherTests {
                     [
                         "role": "attachment", "purpose": "item", "status": "UPLOADED",
                         "fields": ["url": field("https://gallery.example/item.jpg")],
+                    ],
+                    [
+                        "role": "attachment", "purpose": "packaging", "status": "UPLOADED",
+                        "fields": ["url": field("https://gallery.example/dustbag.jpg")],
                     ],
                     [
                         "role": "attachment", "purpose": "label", "status": "UPLOADED",

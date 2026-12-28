@@ -2,8 +2,11 @@ import CubbyKitCore
 import Foundation
 
 protocol CompanionImageBackgroundTransport: Sendable {
-    func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
-        -> PullCompanionImageProcessingOutput
+    /// `maxSubjectLifts` bounds how many of the commands may be subject lifts. A lift claimed
+    /// beyond what the device can run would keep other devices from it while its URLs expire.
+    func pull(
+        hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int, maxSubjectLifts: Int
+    ) async throws -> PullCompanionImageProcessingOutput
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool
     /// Hands a claim back; the server does not count a release as an attempt.
     func release(deviceID: String, claim: CompanionImageCommandClaim) async throws
@@ -25,11 +28,13 @@ extension CompanionImageBackgroundTransport {
 }
 
 extension CubbyClient: CompanionImageBackgroundTransport {
-    func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
-        -> PullCompanionImageProcessingOutput
-    {
+    func pull(
+        hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int, maxSubjectLifts: Int
+    ) async throws -> PullCompanionImageProcessingOutput {
         try await pullCompanionImageProcessing(
-            .init(hello: hello, maxCommands: maxCommands, leaseSeconds: leaseSeconds))
+            .init(
+                hello: hello, maxCommands: maxCommands, maxSubjectLifts: maxSubjectLifts,
+                leaseSeconds: leaseSeconds))
     }
 
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool {
@@ -81,7 +86,7 @@ enum CompanionBackgroundOutcome: Sendable {
 /// mid-command releases its unrecorded claims instead of holding long leases.
 actor CompanionImageBackgroundRunner {
     private enum WindowEvent: Sendable {
-        case computation(CompanionBackgroundOutcome, Bool, Bool)
+        case computation(CompanionBackgroundOutcome, Bool, Bool, isLift: Bool)
         case delivery(CompanionResultDelivery.Outcome)
         case renewal((any Error)?)
     }
@@ -119,6 +124,7 @@ actor CompanionImageBackgroundRunner {
         transport: any CompanionImageBackgroundTransport,
         hello: ImageProcessingHello, maximumJobs: Int = .max,
         maximumConcurrentCommands: @escaping @Sendable () async -> Int = { 1 },
+        maximumConcurrentLifts: Int = PhotoVisionGate.subjectLifts.permits,
         activity: (@Sendable (_ processed: Int, _ running: Int) async -> Void)? = nil
     ) async -> CompanionBackgroundOutcome {
         guard !isRunning, hello.participation.automaticWork else { return .settled }
@@ -127,6 +133,7 @@ actor CompanionImageBackgroundRunner {
         defer { isRunning = false }
         return await withTaskGroup(of: WindowEvent.self) { group in
             var active = 0
+            var activeLifts = 0
             var accepted = 0
             var resultsRemain = false
             var exhausted = false
@@ -153,7 +160,8 @@ actor CompanionImageBackgroundRunner {
                         let pulled = try await transport.pull(
                             hello: hello,
                             leaseSeconds: CompanionImageProcessingProtocol.residentLeaseSeconds,
-                            maxCommands: min(slots - active, maximumJobs - accepted))
+                            maxCommands: min(slots - active, maximumJobs - accepted),
+                            maxSubjectLifts: max(0, maximumConcurrentLifts - activeLifts))
                         exhausted = pulled.commands.isEmpty
                         for command in pulled.commands {
                             if Task.isCancelled || pulled.remotePaused || updateRefusal != nil {
@@ -165,10 +173,12 @@ actor CompanionImageBackgroundRunner {
                             }
                             accepted += 1
                             active += 1
+                            let isLift = command.isSubjectLift
+                            if isLift { activeLifts += 1 }
                             group.addTask {
                                 let (outcome, stop, recorded) = await self.process(
                                     command, transport: transport, hello: hello)
-                                return .computation(outcome, stop, recorded)
+                                return .computation(outcome, stop, recorded, isLift: isLift)
                             }
                         }
                         await activity?(await delivery.snapshot.completedCount, active)
@@ -180,9 +190,10 @@ actor CompanionImageBackgroundRunner {
                     }
                     if let event = await group.next() {
                         switch event {
-                        case .computation(let outcome, let stopPulling, let recorded):
+                        case .computation(let outcome, let stopPulling, let recorded, let isLift):
                             stopped = stopped || stopPulling
                             active -= 1
+                            if isLift { activeLifts -= 1 }
                             if recorded { senderRequested = true }
                             if !stopped { exhausted = false }
                             if case .resumable = outcome { resultsRemain = true }
@@ -242,7 +253,7 @@ actor CompanionImageBackgroundRunner {
             // Cancellation-aware executions release before this system task reports completion.
             for await event in group {
                 switch event {
-                case .computation(.updateRequired(let error), _, _), .delivery(.updateRequired(let error)):
+                case .computation(.updateRequired(let error), _, _, _), .delivery(.updateRequired(let error)):
                     updateError = error
                 case .renewal(let error?): updateError = error
                 default: break

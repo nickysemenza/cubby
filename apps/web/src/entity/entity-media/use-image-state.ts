@@ -1,5 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { UpdateInputImages } from "@cubby/schemas/image";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import { useState } from "react";
 
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
@@ -8,7 +9,7 @@ export function useImageState() {
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [removedImageIds, setRemovedImageIds] = useState<string[]>([]);
   const [existingImagePurposes, setExistingImagePurposes] = useState<
-    Record<string, "item" | "label">
+    Record<string, ProductImagePurpose>
   >({});
   // Documents (PDF manuals) ride the same pendingImageIds/removeImageIds
   // plumbing but are tracked separately so the image UI (cover, reorder)
@@ -25,7 +26,7 @@ export function useImageState() {
   };
 
   const handleExistingImagePurposesChange = (
-    purposes: Record<string, "item" | "label">,
+    purposes: Record<string, ProductImagePurpose>,
   ) => {
     setExistingImagePurposes(purposes);
   };
@@ -78,7 +79,7 @@ export function useImageState() {
   };
 
   /** Product is the sole gallery whose pending attachments have roles. */
-  const getPendingImagePurposes = (): Record<string, "item" | "label"> =>
+  const getPendingImagePurposes = (): Record<string, ProductImagePurpose> =>
     Object.assign(
       {},
       existingImagePurposes,

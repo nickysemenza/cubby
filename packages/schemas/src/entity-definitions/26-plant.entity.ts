@@ -8,6 +8,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
@@ -463,7 +464,15 @@ const { definition, readSchemas } = defineEntityModel({
     ],
   },
 
-  search: { mode: "semantic", inputs: [...imageDescriptionInputs("plant")] },
+  search: {
+    mode: "semantic",
+    inputs: [
+      ...imageDescriptionInputs("plant"),
+      ...borrowedProductCoverInputs({
+        path: [{ table: "Product", from: "id", to: "growsPlantId" }],
+      }),
+    ],
+  },
   capabilities: {
     images: {
       storage: "gallery",

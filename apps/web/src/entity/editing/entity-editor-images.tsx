@@ -1,5 +1,6 @@
 import { entityImageOf, type ImageEntity } from "@cubby/schemas/entity";
 import {
+  productImagePurpose,
   publicImageUrl,
   publicImageUrlSummary,
 } from "@cubby/schemas/image-summary";
@@ -35,7 +36,7 @@ const recordImagesSchema = z
         id: z.string(),
         filename: z.string(),
         key: z.string(),
-        purpose: z.enum(["item", "label"]).nullish(),
+        purpose: productImagePurpose.nullish(),
       })
       .transform(({ purpose, ...image }): PendingImage => ({
         id: image.id,

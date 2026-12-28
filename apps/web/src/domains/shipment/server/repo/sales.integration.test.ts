@@ -333,14 +333,26 @@ it("counts booked sales once and uses the same member for shipment rows and filt
       [unlinked.shortcode, null],
       [unrelated.shortcode, null],
     ]);
+    const expectedNames = new Map([
+      [one.shortcode, seller.name],
+      [two.shortcode, seller.name],
+      [incoming.shortcode, buyer.name],
+      [returned.shortcode, null],
+      [unknownDirection.shortcode, null],
+      [unlinked.shortcode, null],
+      [unrelated.shortcode, null],
+    ]);
     const { data: rows } = await shipmentScaffold.read(ctx.db, {
       filters: {},
       sorts: [],
       pagination: { pageIndex: 0, pageSize: 20 },
-      projection: ["id", "purchaserId"],
+      projection: ["id", "purchaserId", "purchaserName"],
     });
     expect(new Map(rows.map((row) => [row.id, row.purchaserId]))).toEqual(
       expected,
+    );
+    expect(new Map(rows.map((row) => [row.id, row.purchaserName]))).toEqual(
+      expectedNames,
     );
     const listed = async (
       filters: Parameters<typeof shipmentScaffold.prepareWhere>[1],

@@ -6,6 +6,7 @@
  * kept and flagged. Facts a member entered, changed or cleared stay put.
  */
 import { normalizeGtin } from "@cubby/schemas/external-id";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type {
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
@@ -23,7 +24,7 @@ import {
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 type PhotoFacts = NonNullable<PhotoGroupReview["productChanges"]>;
-type Purpose = "item" | "label";
+type Purpose = ProductImagePurpose;
 export type PhotoEvidenceText = {
   /** Legible print: OCR and label readings. */
   printed: string;
@@ -198,12 +199,18 @@ export function photoDeparture(
   const departed = [...before.keys()].filter((id) => !current.has(id));
   const departedLabels = departed.filter((id) => before.get(id) === "label");
   const relabelled = [...before].flatMap(([id, purpose]) =>
-    purpose === "label" && current.get(id) === "item" ? [id] : [],
+    purpose === "label" && current.has(id) && current.get(id) !== "label"
+      ? [id]
+      : [],
+  );
+  const lostVisual = [...before].flatMap(([id, purpose]) =>
+    purpose === "item" && current.get(id) === "packaging" ? [id] : [],
   );
   return {
     departed,
     departedLabels,
     relabelled,
+    lostVisual,
     /** What left, or the lack of any label now, could undermine any fact. */
     doubtful:
       departedLabels.length > 0 ||
@@ -212,6 +219,55 @@ export function photoDeparture(
   };
 }
 type Departure = ReturnType<typeof photoDeparture>;
+
+function stayingEvidenceText(
+  current: ReadonlyMap<string, Purpose>,
+  relabelled: readonly string[],
+  photos: ReadonlyMap<string, PhotoEvidenceText>,
+  described = false,
+): string {
+  return [...current.keys()]
+    .flatMap((id) => {
+      const photo = photos.get(id);
+      if (!photo) return [];
+      const purpose = current.get(id);
+      // Relabelled photos lose trusted printed-label authority, but a photo
+      // that is an `item` after the save still supplies visual evidence.
+      const allowPrinted = !relabelled.includes(id);
+      const allowDescription =
+        described &&
+        (purpose === "item" || (purpose !== "packaging" && allowPrinted));
+      return [
+        ...(allowPrinted ? [photo.printed] : []),
+        ...(allowDescription ? [photo.description] : []),
+      ];
+    })
+    .join("\n");
+}
+
+function nameNeedsRecheck(
+  name: string,
+  departedLabels: string,
+  lostVisualDescription: string,
+  staying: string,
+  itemRemains: boolean,
+  hasLostVisual: boolean,
+): boolean {
+  const departed = [departedLabels, lostVisualDescription]
+    .filter(Boolean)
+    .join("\n");
+  const sizes = readPrintedSizes(departedLabels);
+  const named = words(name.replace(/['’]s\b/gi, ""));
+  const stayingWords = words(staying);
+  return (
+    leanedOn(name, departed, staying) ||
+    (sizes.some((size) => named.has(size.size!)) &&
+      relateSizes(readPrintedSizes(staying), sizes) !== "same") ||
+    (!itemRemains &&
+      hasLostVisual &&
+      distinctive(name).some((token) => !stayingWords.has(token)))
+  );
+}
 
 /**
  * Drops unsupported facts from `facts` in place and returns the ones kept
@@ -233,19 +289,36 @@ export function recheckPhotoFacts(input: {
   );
   const own = sources.find((source) => source.groupKey === input.groupKey);
   const itemRemains = [...current.values()].includes("item");
+  // Packaging photos hide the item, so their visual descriptions never support
+  // garment facts (color, fit, notes, tags, name).
   const text = (ids: readonly string[], described = false) =>
     ids
       .flatMap((id) => {
         const photo = photos.get(id);
         return photo
-          ? [photo.printed, ...(described ? [photo.description] : [])]
+          ? [
+              photo.printed,
+              ...(described && current.get(id) !== "packaging"
+                ? [photo.description]
+                : []),
+            ]
           : [];
+      })
+      .join("\n");
+  // Descriptions of photos that lost `item` status (now `packaging`). Their
+  // printed text still stays in `staying`; only their visual description left.
+  const lostVisualText = (ids: readonly string[]) =>
+    ids
+      .flatMap((id) => {
+        const description = photos.get(id)?.description;
+        return description ? [description] : [];
       })
       .join("\n");
 
   /**
    * Where an unchanged value came from; null when this save asserts it, when
-   * the member holds it here, or when none of its photos left.
+   * the member holds it here, or when none of its photos left or lost visual
+   * evidence.
    */
   const originOf = (field: string, matches: (from: PhotoFacts) => boolean) => {
     if (input.memberFields.has(field)) return null;
@@ -255,11 +328,19 @@ export function recheckPhotoFacts(input: {
         : sources.find((from) => matches(from.facts));
     if (!source) return null;
     const departure = photoDeparture(source.images, current);
-    if (!departure.departed.length && !departure.relabelled.length) return null;
+    if (
+      !departure.departed.length &&
+      !departure.relabelled.length &&
+      !departure.lostVisual.length
+    )
+      return null;
     return { ...departure, heldElsewhere: source.memberFields.has(field) };
   };
   const stayingIds = (departure: Departure) =>
     [...current.keys()].filter((id) => !departure.relabelled.includes(id));
+
+  const stayingText = (departure: Departure, described = false) =>
+    stayingEvidenceText(current, departure.relabelled, photos, described);
 
   const uncertain: string[] = [];
   const flag = (label: string, value?: string | null) =>
@@ -275,17 +356,39 @@ export function recheckPhotoFacts(input: {
     const backed = (ids: readonly string[], described = false) =>
       ids.length > 0 &&
       supports(field, facts, text(ids, described), ids, input.brands);
-    if (backed(stayingIds(origin), visible)) continue;
+    const backedByStaying = supports(
+      field,
+      facts,
+      stayingText(origin, visible),
+      stayingIds(origin),
+      input.brands,
+    );
+    if (backedByStaying) continue;
+    const backedByLostVisual =
+      visible &&
+      origin.lostVisual.length > 0 &&
+      supports(
+        field,
+        facts,
+        lostVisualText(origin.lostVisual),
+        origin.lostVisual,
+        input.brands,
+      );
     const gone =
-      !backed(origin.relabelled) &&
-      backed(visible ? origin.departedLabels : origin.departed);
+      backedByLostVisual ||
+      (!backed(origin.relabelled) &&
+        backed(visible ? origin.departedLabels : origin.departed));
     if (gone && !origin.heldElsewhere) {
       delete facts[field];
       if (field === "size" && !input.memberFields.has("sizeSystem"))
         delete facts.sizeSystem;
       continue;
     }
-    if (gone || (origin.doubtful && !(visible && itemRemains))) {
+    if (
+      gone ||
+      (origin.doubtful && !(visible && itemRemains)) ||
+      (visible && origin.lostVisual.length > 0 && !itemRemains)
+    ) {
       const value = facts[field];
       flag(FACT_LABELS[field], typeof value === "string" ? value : null);
     }
@@ -312,8 +415,13 @@ export function recheckPhotoFacts(input: {
   const notesOrigin =
     facts.notes && originOf("notes", (from) => from.notes === facts.notes);
   if (facts.notes && notesOrigin) {
-    const staying = text(stayingIds(notesOrigin), true);
-    const departed = text(notesOrigin.departed);
+    const staying = stayingText(notesOrigin, true);
+    const departed = [
+      text(notesOrigin.departed),
+      lostVisualText(notesOrigin.lostVisual),
+    ]
+      .filter(Boolean)
+      .join("\n");
     const parts = facts.notes.split(/(?<=[.;!?])\s+|\n+/);
     const kept = notesOrigin.heldElsewhere
       ? parts
@@ -326,7 +434,9 @@ export function recheckPhotoFacts(input: {
       kept.length &&
       (notesOrigin.heldElsewhere
         ? leanedOn(facts.notes ?? "", departed, staying)
-        : notesOrigin.departedLabels.some((id) => !text([id]).trim()))
+        : notesOrigin.departedLabels.some((id) => !text([id]).trim()) ||
+          (!itemRemains &&
+            notesOrigin.lostVisual.some((id) => !lostVisualText([id]).trim())))
     )
       flag("notes");
   }
@@ -334,8 +444,13 @@ export function recheckPhotoFacts(input: {
   if (facts.tags?.length) {
     const origin = originOf("tags", (from) => same(from.tags, facts.tags));
     if (origin && !origin.heldElsewhere) {
-      const staying = text(stayingIds(origin), true);
-      const departed = text(origin.departed);
+      const staying = stayingText(origin, true);
+      const departed = [
+        text(origin.departed),
+        lostVisualText(origin.lostVisual),
+      ]
+        .filter(Boolean)
+        .join("\n");
       facts.tags = facts.tags.filter(
         (tag) => !leanedOn(tag, departed, staying),
       );
@@ -345,18 +460,19 @@ export function recheckPhotoFacts(input: {
 
   const nameOrigin =
     facts.name && originOf("name", (from) => from.name === facts.name);
-  if (facts.name && nameOrigin) {
-    const staying = text(stayingIds(nameOrigin), true);
-    const departed = text(nameOrigin.departedLabels);
-    const sizes = readPrintedSizes(departed);
-    const named = words(facts.name.replace(/['’]s\b/gi, ""));
-    if (
-      leanedOn(facts.name, departed, staying) ||
-      (sizes.some((size) => named.has(size.size!)) &&
-        relateSizes(readPrintedSizes(staying), sizes) !== "same")
+  if (
+    facts.name &&
+    nameOrigin &&
+    nameNeedsRecheck(
+      facts.name,
+      text(nameOrigin.departedLabels),
+      lostVisualText(nameOrigin.lostVisual),
+      stayingText(nameOrigin, true),
+      itemRemains,
+      nameOrigin.lostVisual.length > 0,
     )
-      flag("name", facts.name);
-  }
+  )
+    flag("name", facts.name);
 
   return uncertain;
 }

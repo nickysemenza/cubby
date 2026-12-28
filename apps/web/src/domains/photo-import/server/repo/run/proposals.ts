@@ -12,6 +12,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { inventoryShortcode } from "@cubby/schemas/identifiers";
 import { selectImageDescriptionEvidence } from "@cubby/schemas/image-processing";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import {
   storedPhotoRunInput,
@@ -1155,7 +1156,7 @@ export async function readPhotoRunReview(db: Database, runShortcode: string) {
 
 type ResolvedGroup = {
   group: PhotoGroupProposalGroup;
-  images: { imageId: ImageId; purpose: "item" | "label" }[];
+  images: { imageId: ImageId; purpose: ProductImagePurpose }[];
   skip: { imageId: ImageId; reason: string }[];
   productId: ProductId | null;
   locationId: LocationId | null;
@@ -1706,7 +1707,7 @@ async function conflictLostToRelabel(
     group.images
       .filter(
         (image) =>
-          image.purpose === "item" &&
+          image.purpose !== "label" &&
           input.sources.some(
             (source) => source.images.get(image.id) === "label",
           ),
@@ -1751,7 +1752,11 @@ async function conflictLostToRelabel(
     sizeConflictSettled(before, group.groupKey, group.review?.resolvedConcerns)
   )
     return null;
-  return `${before}; check the photo moved from label to item`;
+  const movedPurpose =
+    relabelled.size === 1
+      ? group.images.find((image) => relabelled.has(image.id))?.purpose
+      : null;
+  return `${before}; check the photo moved from label to ${movedPurpose ?? "non-label"}`;
 }
 
 /** Whether labels that joined the group print a barcode its Product lacks. */
@@ -1960,8 +1965,8 @@ async function recheckRegroupedPhotos(
 }
 
 /**
- * A label-only or skip-only group carries no stock change, so its first item
- * photo in a receive Run would otherwise be ready to approve with no stock.
+ * A label-only or skip-only group carries no stock change, so its first
+ * non-label photo in a receive Run would otherwise be ready to approve with no stock.
  */
 function flagStockOnFirstItemPhoto(
   run: LoadedRun,
@@ -1969,11 +1974,14 @@ function flagStockOnFirstItemPhoto(
   previous: ProposalRow | undefined,
 ): void {
   const review = group.review!;
+  const hasDisplayPhoto = (
+    images: readonly { purpose: ProductImagePurpose }[],
+  ) => images.some((entry) => entry.purpose !== "label");
   if (
     run.input?.defaults?.stockIntent !== "receive" ||
     previous?.state !== "proposed" ||
-    previous.images.some((entry) => entry.purpose === "item") ||
-    !group.images.some((entry) => entry.purpose === "item") ||
+    hasDisplayPhoto(previous.images) ||
+    !hasDisplayPhoto(group.images) ||
     review.stockIntent !== "evidence" ||
     group.inventory
   )

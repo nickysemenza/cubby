@@ -52,22 +52,160 @@ export const buildPrefixTsQuery = (query: string): string =>
     .map((term) => `${term.replace(/[':&|!()]/g, "")} :*`.replace(" ", ""))
     .join(" & ");
 
-export function buildLexicalTsQuerySql(query: string): SQL {
+/** Postgres owns the stopword list: English drops the term and simple keeps it. */
+const isStopwordSql = (term: string): SQL =>
+  sql`(length(to_tsvector('english', ${term}::text)) = 0 AND length(to_tsvector('simple', ${term}::text)) > 0)`;
+
+/**
+ * A stopword with a term after it can be part of a name ("the loom"), and
+ * English full text would drop it and match the rest alone. A trailing one
+ * ("kiehl's", a half-typed "blue an") binds nothing and changes nothing.
+ */
+function stopwordShape(terms: readonly string[]) {
+  const leading = terms.slice(0, -1);
+  const bound =
+    leading.length === 0
+      ? sql`false`
+      : sql`(${sql.join(leading.map(isStopwordSql), sql` OR `)})`;
+  const contentCount = sql.join(
+    terms.map((term) => sql`(NOT ${isStopwordSql(term)})::int`),
+    sql` + `,
+  );
+  return {
+    bound,
+    /** One content word plus its stopwords: that word alone is not the name. */
+    loneWord: sql`(${bound} AND (${contentCount}) < 2)`,
+  };
+}
+
+/**
+ * A content word after a bound stopword, plus its stem: English full text is
+ * ruled out there, so "t shirts" would otherwise miss "T-shirt". The y/ies
+ * forms undo the stemmer's "berri".
+ */
+function boundWordSql(term: string, weights: "" | "AB"): SQL {
+  const stem = sql`(tsvector_to_array(to_tsvector('english', ${term}::text)))[1]`;
+  const exact = weights && `:${weights}`;
+  return sql`'(' || ${term}::text || ${`:*${weights}`}::text
+    || CASE WHEN ${stem} <> ${term}::text THEN ' | ' || ${stem} || ${exact}::text ELSE '' END
+    || CASE WHEN ${stem} LIKE '%i' AND ${term}::text ~ '(y|ies)$'
+         THEN ' | ' || left(${stem}, -1) || ${`y${exact}`}::text || ' | ' || ${stem} || ${`es${exact}`}::text
+         ELSE '' END
+    || ')'`;
+}
+
+/**
+ * The `simple` prefix query, with every stopword adjacent to the term after it,
+ * and the looser form one name field may satisfy with its words apart, so
+ * "down jacket" still finds "Down puffer jacket".
+ */
+function boundPrefixTsQuerySql(terms: readonly string[]) {
+  const query = (weights: "" | "AB", afterStopword: string) =>
+    sql`to_tsquery('simple', ${sql.join(
+      terms.map((term, index) => {
+        const stopword = isStopwordSql(term);
+        const word = boundWordSql(term, weights);
+        return index === terms.length - 1
+          ? sql`CASE WHEN ${stopword} THEN ${term}::text || ${`:*${weights}`}::text ELSE ${word} END`
+          : sql`CASE WHEN ${stopword} THEN ${term}::text || ${afterStopword}::text ELSE ${word} || ' & ' END`;
+      }),
+      sql` || `,
+    )})`;
+  return { phrase: query("", " <-> "), names: query("AB", ":AB & ") };
+}
+
+/**
+ * One row of query columns for the `q` that the fragments below read. `query`
+ * admits from the GIN index: every term as a prefix, or the English stems, which
+ * drop a bound stopword and so count only with two content words. `phrase` is
+ * NULL unless a stopword is bound. All immutable, so the planner folds them.
+ */
+export function lexicalQuerySql(query: string): SQL {
+  const terms = searchTerms(query);
+  // Punctuation alone has no terms to build a query from, and matches no text.
+  if (terms.length === 0)
+    return sql`SELECT ''::tsquery AS query, ''::tsquery AS prefix,
+      NULL::tsquery AS phrase, ''::tsquery AS names, ''::tsquery AS english`;
   const prefix = sql`to_tsquery('simple', ${buildPrefixTsQuery(query)})`;
-  const english = sql`plainto_tsquery('english', ${normalizeSearchText(query)})`;
-  return sql`CASE WHEN numnode(${english}) = 0 THEN ${prefix} ELSE ${prefix} || ${english} END`;
+  const { bound, loneWord } = stopwordShape(terms);
+  const { phrase, names } = boundPrefixTsQuerySql(terms);
+  const english = sql`CASE WHEN ${loneWord} THEN ''::tsquery
+    ELSE plainto_tsquery('english', ${normalizeSearchText(query)}) END`;
+  return sql`SELECT
+    CASE WHEN ${bound} THEN ${phrase} || ${names} ELSE ${prefix} END || ${english} AS query,
+    ${prefix} AS prefix,
+    CASE WHEN ${bound} THEN ${phrase} END AS phrase,
+    ${names} AS names,
+    ${english} AS english`;
 }
 
 const SEARCH_VECTOR_PART_CHARS = 24_000;
+const TYPO_WORD_SIMILARITY = 0.4;
 
-export function dualSearchVector(value: SQL): SQL {
+function dualSearchVector(value: SQL): SQL {
   const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
   return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
 }
 
+/** Title is weight A, other names B, body C and photo captions D. */
+export const weightedSearchVector = (
+  value: SQL,
+  weight: "A" | "B" | "C" | "D",
+): SQL => sql`setweight(${dualSearchVector(value)}, ${weight}::"char")`;
+
+const cappedSql = (value: SQL): SQL =>
+  sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
+/** The elements of a `text[]`, under the cap they share in the stored vector. */
+const cappedElementsSql = (values: SQL): SQL =>
+  sql`string_to_array(${cappedSql(sql`array_to_string(${values}, chr(31))`)}, chr(31))`;
+
+/**
+ * The body lists values as `label: a, b` lines, so a list comma and a new label
+ * also end a phrase. A wrapped line of prose does not.
+ */
+const bodySegmentsSql = sql`to_jsonb(regexp_split_to_array(${cappedSql(sql`sd.body`)}, ${", |\\n(?=[A-Za-z][A-Za-z ]*: )"}))`;
+
+const titleNames = sql`ARRAY[${cappedSql(sql`sd.title`)}]`;
+const documentNames = sql`(${titleNames} || ${cappedElementsSql(sql`array_prepend(sd.subtitle, sd.aliases || sd.keywords)`)})`;
+
+/**
+ * Whether these fields match `q`. `vector` only admits: it joins each field's
+ * `simple` and `english` halves, then the fields, so it puts words next to each
+ * other that never were. A bound stopword is rechecked against the text, where
+ * a `jsonb` array leaves a position gap between elements.
+ */
+const fieldsMatchSql = (fields: {
+  vector: SQL;
+  names: SQL;
+  texts?: readonly SQL[];
+}): SQL =>
+  sql`(${fields.vector} @@ q.query AND CASE WHEN q.phrase IS NULL THEN true ELSE
+    ${fields.vector} @@ q.english
+    OR EXISTS (SELECT 1 FROM unnest(${fields.names}) AS name(value)
+      WHERE setweight(to_tsvector('simple', name.value), 'A') @@ q.names)
+    OR to_tsvector('simple', jsonb_build_array(${sql.join(
+      [sql`to_jsonb(${fields.names})`, ...(fields.texts ?? [])],
+      sql`, `,
+    )})) @@ q.phrase
+  END)`;
+
+export const documentMatchSql = fieldsMatchSql({
+  vector: sql`sd."searchVector"`,
+  names: documentNames,
+  texts: [bodySegmentsSql, cappedSql(sql`sd."imageText"`)],
+});
+
 const photoCaptionOnlySql = sql`(sd."imageText" <> ''
-  AND ts_filter(sd."searchVector", '{D}') @@ q.query
-  AND NOT (ts_filter(sd."searchVector", '{A,B,C}') @@ q.query))`;
+  AND ${fieldsMatchSql({
+    vector: sql`ts_filter(sd."searchVector", '{D}')`,
+    names: sql`ARRAY[]::text[]`,
+    texts: [cappedSql(sql`sd."imageText"`)],
+  })}
+  AND NOT ${fieldsMatchSql({
+    vector: sql`ts_filter(sd."searchVector", '{A,B,C}')`,
+    names: documentNames,
+    texts: [bodySegmentsSql],
+  })})`;
 
 /** Title arm of the candidate scan; LIKE wildcards keep the equality branch. */
 export const titlePrefixMatch = (normalized: string): SQL =>
@@ -101,7 +239,7 @@ export const lexicalTierSql = (normalized: string): SQL => sql`CASE
   WHEN ${nameMatch(allNames, normalized, "exact")} THEN 2
   WHEN lower(sd.title) LIKE ${`${normalized}%`}
     OR ${nameMatch(allNames, normalized, "prefix")} THEN 3
-  WHEN sd."searchVector" @@ q.query THEN ${textTierSql}
+  WHEN ${documentMatchSql} THEN ${textTierSql}
   ELSE 5 END`;
 
 /**
@@ -111,9 +249,18 @@ export const lexicalTierSql = (normalized: string): SQL => sql`CASE
 export const matchClassificationSql = (normalized: string): SQL => {
   const aliases = sql`sd.aliases`;
   const keywords = sql`sd.keywords`;
-  const titleText = sql`${dualSearchVector(sql`sd.title`)} @@ q.query`;
-  const aliasText = sql`${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query`;
-  const keywordText = sql`${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query`;
+  const titleText = fieldsMatchSql({
+    vector: weightedSearchVector(sql`sd.title`, "A"),
+    names: titleNames,
+  });
+  const aliasText = fieldsMatchSql({
+    vector: weightedSearchVector(sql`array_to_string(sd.aliases, ' ')`, "B"),
+    names: cappedElementsSql(aliases),
+  });
+  const keywordText = fieldsMatchSql({
+    vector: weightedSearchVector(sql`array_to_string(sd.keywords, ' ')`, "B"),
+    names: cappedElementsSql(keywords),
+  });
   return sql`CASE
       WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
       WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
@@ -129,7 +276,7 @@ export const matchClassificationSql = (normalized: string): SQL => {
       WHEN ${aliasText} THEN ${searchMatchFieldSql("alias")}
       WHEN ${keywordText} THEN ${searchMatchFieldSql("keyword")}
       WHEN ${photoCaptionOnlySql} THEN ${searchMatchFieldSql("imageCaption")}
-      WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
+      WHEN ${documentMatchSql} THEN ${searchMatchFieldSql("body")}
       ELSE ${searchMatchFieldSql("title")}
     END AS "matchField",
     CASE
@@ -144,7 +291,7 @@ export const matchClassificationSql = (normalized: string): SQL => {
       WHEN ${aliasText} THEN 'Alias text match'
       WHEN ${keywordText} THEN 'Identifier text match'
       WHEN ${photoCaptionOnlySql} THEN 'Photo caption match'
-      WHEN sd."searchVector" @@ q.query THEN 'Body text match'
+      WHEN ${documentMatchSql} THEN 'Body text match'
       ELSE 'Title typo match'
     END AS "matchReason"`;
 };
@@ -203,8 +350,34 @@ export function indexedSearchArrayMatch(
 export const typoMatch = (normalized: string): SQL =>
   Array.from(normalized).length >= 3 &&
   (normalized.includes(" ") || !/\p{N}/u.test(normalized))
-    ? sql`sd."normalizedText" % ${normalized}`
+    ? sql`(sd."normalizedText" % ${normalized} AND ${loneWordTypoGuard(searchTerms(normalized))})`
     : sql`false`;
+
+/**
+ * "the loom" is trigram-close to a title that is just "loom". For a lone content
+ * word the title must also hold the stopwords and something like that word.
+ */
+function loneWordTypoGuard(terms: readonly string[]): SQL {
+  if (terms.length < 2) return sql`true`;
+  const stopwords = sql.join(
+    terms.map(
+      (term) =>
+        sql`CASE WHEN ${isStopwordSql(term)} THEN to_tsquery('simple', ${term}::text) ELSE ''::tsquery END`,
+    ),
+    sql` && `,
+  );
+  const content = sql.join(
+    terms.map(
+      (term) =>
+        sql`CASE WHEN ${isStopwordSql(term)} THEN '' ELSE ${term}::text || ' ' END`,
+    ),
+    sql` || `,
+  );
+  return sql`CASE WHEN ${stopwordShape(terms).loneWord}
+    THEN to_tsvector('simple', sd."normalizedText") @@ (${stopwords})
+      AND ((${content}) = '' OR word_similarity(${content}, sd."normalizedText") >= ${TYPO_WORD_SIMILARITY})
+    ELSE true END`;
+}
 
 /**
  * The deliberately uncapped lexical eligibility used by an entity list.
@@ -224,6 +397,7 @@ export const lexicalEligibility = (
   return sql`EXISTS (
     SELECT 1
     FROM "SearchDocument" sd
+    CROSS JOIN (${lexicalQuerySql(normalized)}) q
     WHERE ${notDeleted("sd")}
       AND sd."entityKind" = ${entity}
       AND sd."entityId" = ${entityId}
@@ -233,7 +407,7 @@ export const lexicalEligibility = (
         OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })}
         OR lower(sd.title) LIKE ${`${normalized}%`}
         OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })}
-        OR sd."searchVector" @@ (${buildLexicalTsQuerySql(normalized)})
+        OR ${documentMatchSql}
         OR ${typoMatch(normalized)}
       )
   )`;
@@ -246,14 +420,13 @@ export const lexicalRelevance = (
   query: string,
 ): SQL => {
   const normalized = normalizeSearchText(query);
-  const tsQuery = buildPrefixTsQuery(query);
   return sql`(
     SELECT
       ${lexicalTierSql(normalized)} * 1000000
       - ts_rank_cd(sd."searchVector", q.query) * 1000
       - similarity(sd."normalizedText", ${normalized})
     FROM "SearchDocument" sd
-    CROSS JOIN (SELECT ${buildLexicalTsQuerySql(normalized)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix) q
+    CROSS JOIN (${lexicalQuerySql(normalized)}) q
     WHERE ${notDeleted("sd")}
       AND sd."entityKind" = ${entity}
       AND sd."entityId" = ${entityId}

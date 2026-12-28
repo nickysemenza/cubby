@@ -82,11 +82,12 @@ export const productHasDisplayableImageSql = (
       }
   )`;
 
-// Cloud eligibility no longer gates Apple subject lifting; prior skipped work can be rescheduled.
-export const IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION = 2;
-// Revision 2 changes eligibility, not the cutout format or algorithm.
+// Revision 3 removes cast shadows, opens holes and cleans edge colour.
+export const IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION = 3;
+// Earlier cutouts stay displayable until a newer one replaces them.
 export const compatibleSubjectLiftOutputs = [
   1,
+  2,
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 ];
 

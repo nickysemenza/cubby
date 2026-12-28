@@ -1,5 +1,6 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
+import { borrowedProductCoverInputs } from "./image-description-inputs";
 import { readField, readOnly, timestampField } from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import {
@@ -373,6 +374,7 @@ const { definition, readSchemas } = defineEntityModel({
             detail: false,
             columnGroup: "Purchase",
             columnLabel: "Member",
+            labelPath: "purchaserName",
             listOrder: 2,
             mobile: { slot: "meta", priority: 25 },
             preview: true,
@@ -548,6 +550,13 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         provenance: { kind: "derived", sources: [{ label: "Purchase" }] },
+        validation: readOnly(z.string().nullable()),
+      },
+      {
+        key: "purchaserName",
+        kind: "text",
+        nullable: true,
+        provenance: { kind: "derived", sources: [{ label: "Member" }] },
         validation: readOnly(z.string().nullable()),
       },
       {
@@ -1180,7 +1189,29 @@ const { definition, readSchemas } = defineEntityModel({
     ],
   },
 
-  search: "lexical",
+  search: {
+    mode: "lexical",
+    inputs: [
+      ...borrowedProductCoverInputs({
+        paths: [
+          [{ table: "ShipmentItem", from: "productId", to: "shipmentId" }],
+          [
+            { table: "Expense", from: "productId", to: "purchaseId" },
+            { table: "Shipment", from: "purchaseId", to: "id" },
+          ],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "purchaseProduct" },
+            },
+            { table: "Shipment", from: "purchaseId", to: "id" },
+          ],
+        ],
+      }),
+    ],
+  },
   capabilities: {
     backgroundResultAlert: {},
     images: {

@@ -233,8 +233,10 @@ struct PhotoVisualEvidenceMatcher: Sendable {
 
     static func ownImageAttachments(in row: EntityRow) -> [JSONValue] {
         (row.raw["attachments"]?.arrayValue ?? []).filter { attachment in
-            ["attachment", "cover"].contains(attachment["role"]?.stringValue)
-                && attachment["purpose"]?.stringValue != "label"
+            let purpose = attachment["purpose"]?.stringValue
+            return ["attachment", "cover"].contains(attachment["role"]?.stringValue)
+                && purpose != "label"
+                && purpose != "packaging"
                 && attachment["status"]?.stringValue?.uppercased() == "UPLOADED"
                 && attachmentURL(attachment) != nil
         }
@@ -249,7 +251,8 @@ struct PhotoVisualEvidenceMatcher: Sendable {
     }
 
     /// The candidate's own uploaded images (empty `relationPath`): gallery and cover media both
-    /// show what the record looks like, but a `label` photo shows packaging text, not the item.
+    /// show what the record looks like, whereas `label` and `packaging` photos show tags or a
+    /// dust bag / box that hides the item, not the item itself.
     static func ownImageURLs(in row: EntityRow) -> [URL] {
         ownImageAttachments(in: row).compactMap(attachmentURL)
     }

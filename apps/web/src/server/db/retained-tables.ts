@@ -385,7 +385,7 @@ export const entityAttachment = pgTable(
     // Display order; ties (a promoted cover also sits at 0) break on
     // createdAt, then id.
     sortOrder: integer("sortOrder").notNull().default(0),
-    purpose: text("purpose", { enum: ["item", "label"] as const }),
+    purpose: text("purpose", { enum: ["item", "packaging", "label"] as const }),
     documentKind: text("documentKind", {
       enum: purchaseDocumentKindValues,
     }).$type<PurchaseDocumentKind>(),

@@ -5,6 +5,7 @@ import {
   storedExternalIdUrl,
 } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
+import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type { UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
@@ -428,6 +429,52 @@ export async function syncProductExternalIds(
 }
 
 /**
+ * Applies explicit image purpose assignments to live Product attachments.
+ * Every requested shortcode must resolve to a live image currently attached to
+ * `productId`; missing or unattached shortcodes reject the enclosing write.
+ */
+export async function applyProductImagePurposes(
+  tx: DrizzleTransaction,
+  productId: ProductId,
+  codes: readonly string[],
+  purposes: Readonly<Record<string, ProductImagePurpose>>,
+): Promise<void> {
+  if (codes.length === 0) return;
+  const resolved = await resolveLiveShortcodes(tx, codes, "image");
+  const missingCodes = codes.filter((shortcode) => !resolved.has(shortcode));
+  if (missingCodes.length > 0) {
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      `Image ${missingCodes.join(", ")} was not found`,
+    );
+  }
+  const unattachedCodes: string[] = [];
+  for (const shortcode of codes) {
+    const imageId = resolved.get(shortcode)!;
+    const purpose = purposes[shortcode];
+    if (!purpose) continue;
+    const updated = await tx
+      .update(entityAttachment)
+      .set({ purpose })
+      .where(
+        and(
+          eq(entityAttachment.entityId, productId),
+          eq(entityAttachment.imageId, imageId),
+          notDeleted(entityAttachment),
+        ),
+      )
+      .returning({ id: entityAttachment.id });
+    if (updated.length === 0) unattachedCodes.push(shortcode);
+  }
+  if (unattachedCodes.length > 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Image ${unattachedCodes.join(", ")} is not attached to this Product`,
+    );
+  }
+}
+
+/**
  * Add newly-uploaded images, remove requested ones, and apply an explicit
  * display order (first = cover) for a product. Order is applied before the
  * append so new images always land after the reordered existing set.
@@ -446,7 +493,7 @@ export async function syncProductImages(
   tx: DrizzleTransaction,
   productId: ProductId,
   pendingImageIds: string[] | undefined,
-  pendingImagePurposes: Record<string, "item" | "label"> | undefined,
+  pendingImagePurposes: Record<string, ProductImagePurpose> | undefined,
   removeImageIds: string[] | undefined,
   imageOrder?: string[],
 ): Promise<string[]> {
@@ -542,6 +589,21 @@ export async function syncProductImages(
           ),
         );
     }
+  }
+
+  // Allow direct purpose updates on already-attached images without requiring
+  // callers (such as MCP `entity.update`) to repeat them in `pendingImageIds`.
+  if (pendingImagePurposes) {
+    const handledCodes = new Set(pendingImageIds ?? []);
+    const directCodes = Object.keys(pendingImagePurposes).filter(
+      (shortcode) => !handledCodes.has(shortcode),
+    );
+    await applyProductImagePurposes(
+      tx,
+      productId,
+      directCodes,
+      pendingImagePurposes,
+    );
   }
 
   return detachedImageKeys;

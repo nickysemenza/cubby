@@ -14,6 +14,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { labelField } from "./label-field.js";
@@ -1750,6 +1751,19 @@ const { definition, readSchemas } = defineEntityModel({
     mode: "lexical",
     inputs: [
       ...imageDescriptionInputs("purchase"),
+      ...borrowedProductCoverInputs({
+        paths: [
+          [{ table: "Expense", from: "productId", to: "purchaseId" }],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "purchaseProduct" },
+            },
+          ],
+        ],
+      }),
       { table: "Vendor", match: { id: "vendorId" } },
       // Hits show the Purchase's total.
       {

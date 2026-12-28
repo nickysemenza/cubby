@@ -14,6 +14,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import {
@@ -1619,7 +1620,67 @@ Rules:
 
   search: {
     mode: "semantic",
-    inputs: [...imageDescriptionInputs("project")],
+    inputs: [
+      ...imageDescriptionInputs("project"),
+      ...borrowedProductCoverInputs({
+        paths: [
+          // Task holding `subjectProductId` directly, plus subtasks inheriting it.
+          [
+            { table: "Task", from: "subjectProductId", to: "id" },
+            {
+              table: "Task",
+              from: "parentTaskId",
+              to: "id",
+              recursive: { maxDepth: 100 },
+            },
+            { table: "Task", from: "id", to: "projectId" },
+          ],
+          // Subtask holding `subjectProductId` whose `projectId` inherits from an ancestor.
+          [
+            { table: "Task", from: "subjectProductId", to: "parentTaskId" },
+            {
+              table: "Task",
+              from: "id",
+              to: "parentTaskId",
+              recursive: { maxDepth: 100 },
+            },
+            { table: "Task", from: "id", to: "projectId" },
+          ],
+          [{ table: "Expense", from: "productId", to: "projectId" }],
+          [
+            { table: "Expense", from: "productId", to: "purchaseId" },
+            { table: "Purchase", from: "id", to: "defaultProjectId" },
+          ],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "projectTool" },
+            },
+          ],
+        ],
+      }),
+      // Household food fallback (`PRJ-HSHD`) when a food Expense has no explicit/purchase Project.
+      {
+        table: "EntityAttachment",
+        match: { entityId: "id" },
+        where: { entityKind: "product" },
+        targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
+      },
+      {
+        table: "Image",
+        match: { id: "id" },
+        columns: [
+          "deletedAt",
+          "shortcode",
+          "renderStatus",
+          "storageStatus",
+          "detectedContentType",
+        ],
+        targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
+      },
+    ],
   },
   capabilities: {
     images: {

@@ -3554,3 +3554,116 @@ it("keeps 232 proposals in one table and resumes only the interrupted approval s
     231,
   );
 });
+
+it("lets a member switch a photo between item, packaging, and label and sorts packaging after item", async () => {
+  const closet = locationShortcode.parse("LOC-4K7M");
+  const imgBag = imageShortcode.parse("IMG-4K7M");
+  const imgItem = imageShortcode.parse("IMG-4K7N");
+  const imgLabel = imageShortcode.parse("IMG-4K7P");
+  let rows: PhotoGroupProposal[] = [
+    {
+      ...committedSweater,
+      groupKey: "tote-packaging",
+      state: "proposed",
+      committedProduct: null,
+      committedAt: null,
+      updatedAt: "2026-09-20T16:01:00.000Z",
+      images: [
+        { id: imgBag, purpose: "item" },
+        { id: imgItem, purpose: "item" },
+        { id: imgLabel, purpose: "label" },
+      ],
+      product: {
+        kind: "create",
+        create: { name: "Synthetic Canvas Tote — Tan" },
+      },
+      inventory: {
+        locationId: closet,
+        locationName: "Closet",
+        quantity: 1,
+        mode: "create",
+      },
+      review: {
+        observedName: "Synthetic Canvas Tote — Tan",
+        unresolvedReason: null,
+        stockIntent: "receive",
+      },
+    },
+  ];
+  const savedPurposes: Array<{ id: string; purpose: string }[]> = [];
+  harness.queryClient.setQueryData(
+    photoImport.review.queryKey({ runId: RUN_ID }),
+    {
+      ...review,
+      lifecycle: { ...review.lifecycle, phase: "ready_for_review" },
+      review: {
+        ...review.review,
+        runStatus: "needs_review",
+        proposals: rows,
+        unassignedImageIds: [],
+      },
+      images: [
+        photo("IMG-4K7M", 1, "pending", {
+          description: "Closed cloth dust bag",
+        }),
+        photo("IMG-4K7N", 2, "pending", { description: "Tan canvas tote" }),
+        photo("IMG-4K7P", 3, "pending", { recognizedText: "100% Cotton" }),
+      ].map((entry) => ({ ...entry, describe: "ready" })),
+    } satisfies PhotoRunReview,
+  );
+  answerWrites((_operation, input) => {
+    const group = (input as { groups?: PhotoGroupProposalGroup[] }).groups?.[0];
+    if (group) {
+      savedPurposes.push(group.images);
+      rows = rows.map((row) =>
+        row.groupKey === group.groupKey
+          ? {
+              ...row,
+              images: group.images,
+              updatedAt: "2026-09-20T16:02:00.000Z",
+            }
+          : row,
+      );
+    }
+    return reviewResult(rows);
+  });
+
+  render(<PhotoImportRunView run={{ ...run, status: "needs_review" }} />, {
+    wrapper: harness.wrapper,
+  });
+  await userEvent.click(
+    await screen.findByRole("button", { name: /Synthetic Canvas Tote — Tan/ }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Photo IMG-4K7M actions" }),
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Mark as label photo" }),
+  ).toBeInTheDocument();
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Mark as packaging photo" }),
+  );
+
+  await waitFor(() =>
+    expect(savedPurposes[0]).toEqual([
+      { id: imgBag, purpose: "packaging" },
+      { id: imgItem, purpose: "item" },
+      { id: imgLabel, purpose: "label" },
+    ]),
+  );
+  expect(await screen.findByText("Packaging")).toBeVisible();
+
+  // Re-open menu on the packaging photo: offers item and label, not packaging.
+  await userEvent.click(
+    screen.getByRole("button", { name: "Photo IMG-4K7M actions" }),
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Mark as item photo" }),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByRole("menuitem", { name: "Mark as label photo" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("menuitem", { name: "Mark as packaging photo" }),
+  ).not.toBeInTheDocument();
+});

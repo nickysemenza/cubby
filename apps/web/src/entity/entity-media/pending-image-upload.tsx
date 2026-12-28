@@ -1,5 +1,9 @@
 import type { EntityImage } from "@cubby/schemas/entity";
 import { ALLOWED_IMAGE_TYPES } from "@cubby/schemas/image";
+import {
+  productImagePurpose,
+  type ProductImagePurpose,
+} from "@cubby/schemas/image-summary";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
@@ -37,6 +41,7 @@ const SOURCE_OPTIONS: readonly PickerOption[] = [
 
 const PURPOSE_OPTIONS: readonly PickerOption[] = [
   { value: "item", label: "Item photo" },
+  { value: "packaging", label: "Packaging photo" },
   { value: "label", label: "Label photo" },
 ];
 
@@ -46,7 +51,7 @@ export interface PendingImage {
   filename: string;
   key: string;
   /** Product-only attachment role, selected before this pending image attaches. */
-  purpose?: "item" | "label";
+  purpose?: ProductImagePurpose;
 }
 
 interface UploadDraft {
@@ -106,7 +111,7 @@ interface PendingImageUploadProps {
   onExistingImagesRemove?: (removedImageIds: string[]) => void;
   /** Product-only explicit role corrections for already-attached photos. */
   onExistingImagesPurposeChange?: (
-    purposes: Record<string, "item" | "label">,
+    purposes: Record<string, ProductImagePurpose>,
   ) => void;
   // Report the full display order of the remaining existing images after a
   // reorder (first = cover). Reorder controls render only when provided.
@@ -144,7 +149,7 @@ export function PendingImageUpload({
   const [removedExistingImageIds, setRemovedExistingImageIds] = useState<
     string[]
   >([]);
-  const existingPurposeChangesRef = useRef<Record<string, "item" | "label">>(
+  const existingPurposeChangesRef = useRef<Record<string, ProductImagePurpose>>(
     {},
   );
 
@@ -154,7 +159,7 @@ export function PendingImageUpload({
   const [source, setSource] = useState<
     "own" | "catalog" | "unknown" | "screenshot"
   >("own");
-  const [purpose, setPurpose] = useState<"item" | "label">("item");
+  const [purpose, setPurpose] = useState<ProductImagePurpose>("item");
   const [importing, setImporting] = useState(false);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -457,7 +462,7 @@ export function PendingImageUpload({
   );
 
   const setExistingImagePurpose = useCallback(
-    (imageId: string, purpose: "item" | "label") => {
+    (imageId: string, purpose: ProductImagePurpose) => {
       setCurrentExistingImages((images) =>
         images.map((image) =>
           image.id === imageId ? { ...image, purpose } : image,
@@ -564,7 +569,7 @@ export function PendingImageUpload({
             options={PURPOSE_OPTIONS}
             value={purpose}
             onValueChange={(value) =>
-              setPurpose(value === "label" ? "label" : "item")
+              setPurpose(productImagePurpose.catch("item").parse(value))
             }
           />
         )}
@@ -682,7 +687,7 @@ export function PendingImageUpload({
                     onValueChange={(value) =>
                       setExistingImagePurpose(
                         image.id,
-                        value === "label" ? "label" : "item",
+                        productImagePurpose.catch("item").parse(value),
                       )
                     }
                   />

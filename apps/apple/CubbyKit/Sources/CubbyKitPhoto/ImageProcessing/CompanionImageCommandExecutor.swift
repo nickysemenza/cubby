@@ -47,7 +47,7 @@ public struct CompanionImageCommandExecutor: Sendable {
             execution = .init(
                 outcome: skipped(metadata.jobKind, reason: .unsupportedFormat),
                 diagnostics: .init(processingMilliseconds: milliseconds(since: started)))
-        } catch CompanionImageDescriptionFailure.unavailable {
+        } catch CompanionImageDescriptionFailure.unavailable, SubjectLift.Failure.modelUnavailable {
             execution = failureExecution(metadata, "model_unavailable", true, started)
         } catch CompanionImageDescriptionFailure.model(let reason, let retryable) {
             execution = failureExecution(metadata, reason, retryable, started)

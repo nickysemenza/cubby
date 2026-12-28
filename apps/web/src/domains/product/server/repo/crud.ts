@@ -227,10 +227,7 @@ import {
 } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  resolveAllPresent,
-  resolveLiveShortcodes,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 import { proposeSizeFromTitle } from "~/server/lib/title-unit-size";
@@ -271,6 +268,7 @@ import {
   externalIdsContainIsbn,
   foldGtinIntoExternalIds,
   requireCanonicalGtin,
+  applyProductImagePurposes,
   resolvePrimaryProductCodeInput,
   syncProductExternalIds,
   syncProductImages,
@@ -283,6 +281,10 @@ import { productWorkFactsSql } from "./work-facts-sql";
 const labelPurpose = sqlEnumConstant(
   productImagePurpose,
   productImagePurpose.enum.label,
+);
+const packagingPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.packaging,
 );
 
 const qb = new QueryBuilder();
@@ -1270,7 +1272,11 @@ export const getProductImagesByProductIds = async (
         notDeleted(image),
       ),
     )
-    .orderBy(asc(entityAttachment.sortOrder), asc(entityAttachment.createdAt));
+    .orderBy(
+      sql`CASE WHEN ${entityAttachment.purpose} = ${packagingPurpose} THEN 1 ELSE 0 END ASC`,
+      asc(entityAttachment.sortOrder),
+      asc(entityAttachment.createdAt),
+    );
 
   for (const row of rows) {
     const [mapped] = mapImages([row.image]);
@@ -1824,29 +1830,14 @@ export async function createProvenProduct(
       newProduct.id,
       resolvedImageIds,
     );
-    if (pendingImagePurposes) {
-      const resolvedByCode = await resolveLiveShortcodes(
-        tx,
-        pendingImageIds,
-        "image",
-      );
-      for (const [imageShortcode, purpose] of Object.entries(
-        pendingImagePurposes,
-      )) {
-        const imageId = resolvedByCode.get(imageShortcode);
-        if (!imageId) continue;
-        await tx
-          .update(entityAttachment)
-          .set({ purpose })
-          .where(
-            and(
-              eq(entityAttachment.entityId, newProduct.id),
-              eq(entityAttachment.imageId, imageId),
-              notDeleted(entityAttachment),
-            ),
-          );
-      }
-    }
+  }
+  if (pendingImagePurposes) {
+    await applyProductImagePurposes(
+      tx,
+      newProduct.id,
+      Object.keys(pendingImagePurposes),
+      pendingImagePurposes,
+    );
   }
 
   await logAuditEntry(tx, actor, {

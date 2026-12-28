@@ -413,16 +413,28 @@ export async function resolveInputTargets(
     !input.json
       ? [...write.ids]
       : null;
+  // Pre-write match values can only reach a moved, deleted, or
+  // predicate-leaving row when the write was a delete/unknown-columns event or
+  // modified the match column or a `where` predicate column. Skipping them
+  // otherwise prevents non-matching live updates (e.g. pending -> pending
+  // derivative updates) from resurrecting stale targets.
+  const previousCanApply =
+    write.created ||
+    write.columns.includes(sourceColumn) ||
+    Object.keys(input.where ?? {}).some((col) => write.columns.includes(col));
+  const previousSeeds = previousCanApply
+    ? input.json
+      ? "elements" in input.json
+        ? (write.previous?.[previousKey(input, sourceColumn)] ?? [])
+        : canonicalUuids(
+            write.previous?.[previousKey(input, sourceColumn)] ?? [],
+          )
+      : (write.previous?.[sourceColumn] ?? [])
+    : [];
   const seeds = [
     ...new Set([
       ...(direct ?? (await seedValues(db, input, sourceColumn, write.ids))),
-      ...(input.json
-        ? "elements" in input.json
-          ? (write.previous?.[previousKey(input, sourceColumn)] ?? [])
-          : canonicalUuids(
-              write.previous?.[previousKey(input, sourceColumn)] ?? [],
-            )
-        : (write.previous?.[sourceColumn] ?? [])),
+      ...previousSeeds,
     ]),
   ];
   const reached = new Set<string>();

@@ -334,4 +334,68 @@ describe("retained classification evidence", () => {
     expect(changed).not.toContain("Uncertain fabric lettering");
     expect(changed).toBe("item: Blue jacket with long sleeves");
   });
+
+  it("excludes packaging photo descriptions from classification evidence", async () => {
+    const product = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic stored bag",
+      brandId: await findOrCreateVendor(ctx.db, "Example"),
+    });
+    const packaging = await createUploadedImageRecord(ctx.db, {
+      key: "tests/packaging-dustbag.jpg",
+      filename: "dustbag.jpg",
+      contentType: "image/jpeg",
+      size: 64,
+      sha256: "c".repeat(64),
+    });
+    const item = await createUploadedImageRecord(ctx.db, {
+      key: "tests/packaging-item.jpg",
+      filename: "tote.jpg",
+      contentType: "image/jpeg",
+      size: 64,
+      sha256: "d".repeat(64),
+    });
+    await insertEntityAttachments(ctx.db, [
+      {
+        entityId: product.id,
+        imageId: packaging.id,
+        sortOrder: 0,
+        purpose: "packaging",
+      },
+      {
+        entityId: product.id,
+        imageId: item.id,
+        sortOrder: 1,
+        purpose: "item",
+      },
+    ]);
+    await getDb(ctx.db)
+      .insert(aiAnalysis)
+      .values([
+        {
+          entityKind: "image",
+          entityId: packaging.id,
+          feature: "image-description",
+          model: "synthetic",
+          promptVersion: "test",
+          inputFingerprint: JSON.stringify({
+            sourceContentHash: "c".repeat(64),
+          }),
+          result: { description: "Closed white cloth drawstring dust bag" },
+        },
+        {
+          entityKind: "image",
+          entityId: item.id,
+          feature: "image-description",
+          model: "synthetic",
+          promptVersion: "test",
+          inputFingerprint: JSON.stringify({
+            sourceContentHash: "d".repeat(64),
+          }),
+          result: { description: "Structured tan leather tote handbag" },
+        },
+      ]);
+    const evidence = await getProductClassificationEvidence(ctx.db, product.id);
+    expect(evidence).toBe("item: Structured tan leather tote handbag");
+    expect(evidence).not.toContain("dust bag");
+  });
 });

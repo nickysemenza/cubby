@@ -8,9 +8,16 @@ import {
   repositoryQueries as unwrapDb,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+const packagingPurpose = sqlEnumConstant(
+  productImagePurpose,
+  productImagePurpose.enum.packaging,
+);
 
 /** Browsing never schedules vision. Null descriptions drop out of string_agg
- * along with their purpose prefix, leaving only usable photo evidence. */
+ * along with their purpose prefix, leaving only usable photo evidence.
+ * Packaging photos hide the item and must not drive classification or identity. */
 export const productClassificationEvidenceSql = (
   productId: SQL,
 ) => sql<string>`COALESCE((
@@ -33,7 +40,7 @@ export const productClassificationEvidenceSql = (
         AND a.result->>'description' ~ '[^[:space:]]'
       ORDER BY a."createdAt" DESC, a.id DESC LIMIT 1
     ) analysis ON true
-    WHERE pi."entityKind" = ${entitySchema.enum.product} AND pi."entityId" = ${productId} AND ${notDeleted("pi")}
+    WHERE pi."entityKind" = ${entitySchema.enum.product} AND pi."entityId" = ${productId} AND ${notDeleted("pi")} AND pi."purpose" IS DISTINCT FROM ${packagingPurpose}
   ), '')`;
 
 export const getProductClassificationEvidence = async (

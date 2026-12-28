@@ -62,6 +62,7 @@ export const sourceTransactionDisplayImages = {
              ${priority}::integer AS priority,
              ${groups},
              1::integer AS "subjectMatchRank",
+             0::integer AS "purposeRank",
              candidate."sortOrder", candidate."createdAt", candidate."imageId",
              ${entitySchema.enum.vendor}::text AS "ownerKind",
              seller.id AS "ownerId",

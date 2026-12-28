@@ -3,7 +3,10 @@ import {
   type ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
-import { publicImageUrl } from "@cubby/schemas/image-summary";
+import {
+  productImagePurpose,
+  publicImageUrl,
+} from "@cubby/schemas/image-summary";
 import { lazy, Suspense } from "react";
 import { useWatch } from "react-hook-form";
 import { z } from "zod";
@@ -27,7 +30,7 @@ const ProductManualsField = lazy(() =>
 );
 
 export const attachedImageWithContentType = imageOut.extend({
-  purpose: z.enum(["item", "label"]).nullable(),
+  purpose: productImagePurpose.nullable(),
 });
 export const asPendingImage = (
   image: z.output<typeof attachedImageWithContentType>,

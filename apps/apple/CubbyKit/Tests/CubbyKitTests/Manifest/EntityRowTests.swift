@@ -265,7 +265,50 @@ struct EntityRowTests {
                 "provenanceEvidence": .null,
                 "sourceEvidence": .null,
                 "purpose": "item",
-            ]
+            ],
+            [
+                "id": "IMG-2346",
+                "fields": [
+                    "url": FieldEnvelopeFixture.envelope(
+                        result: FieldEnvelopeFixture.live(
+                            FieldEnvelopeFixture.decision(
+                                "https://images.example/dustbag.jpg", provenance: ["kind": "computed"]))),
+                    "representations": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
+                    "capturedByName": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
+                    "sightings": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
+                    "provenanceEvidenceLabel": FieldEnvelopeFixture.envelope(
+                        result: FieldEnvelopeFixture.missing),
+                ],
+                "key": "products/dustbag.jpg",
+                "filename": "dustbag.jpg",
+                "size": 124,
+                "contentType": "image/jpeg",
+                "status": "UPLOADED",
+                "source": "own",
+                "sourcePageUrl": .null,
+                "sourceAssetUrl": .null,
+                "sourceName": .null,
+                "useOriginal": true,
+                "captureAttribution": "none",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "width": .null,
+                "height": .null,
+                "detectedContentType": .null,
+                "sha256": .null,
+                "renderStatus": .null,
+                "storageStatus": .null,
+                "verifiedAt": .null,
+                "capturedAt": .null,
+                "capturedAtOffsetMinutes": .null,
+                "captureLocation": .null,
+                "capturePlaceName": .null,
+                "captureDeviceLabel": .null,
+                "capturedByPartyId": .null,
+                "provenanceEvidence": .null,
+                "sourceEvidence": .null,
+                "purpose": "packaging",
+            ],
         ]
 
         var fields = try #require(payload["fields"]?.objectValue)
@@ -285,9 +328,11 @@ struct EntityRowTests {
         let row = try #require(product.row(from: .object(payload)))
         let detail = try row.decode(ProductDetail.self)
         let value = try #require(FieldEnvelope(detail.fields.images)?.result.value)
-        let attachment = try #require(value.arrayValue?.first)
+        let attachments = try #require(value.arrayValue)
+        let attachment = try #require(attachments.first)
         #expect(attachment["source"]?.stringValue == "catalog")
         #expect(attachment["purpose"]?.stringValue == "item")
+        #expect(attachments.last?["purpose"]?.stringValue == "packaging")
     }
 
     @Test func imageIDsReadAttachmentsInOrder() {

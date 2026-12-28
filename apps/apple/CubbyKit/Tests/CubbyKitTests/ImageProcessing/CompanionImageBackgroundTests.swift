@@ -64,6 +64,39 @@ struct CompanionImageBackgroundTests {
         #expect(try await outbox.pending().isEmpty)
     }
 
+    /// The window claims a second lift only once the first has left the lift gate.
+    @Test func aWindowClaimsNoMoreLiftsThanItCanRun() async throws {
+        let transport = BackgroundTransportFixture(commands: [
+            try .syntheticLift(1), try .syntheticLift(2), try command(),
+        ])
+        let fileURL = try outboxFile()
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let outbox = CompanionResultOutbox<ImageProcessingResult>(fileURL: fileURL)
+        let lift = Gate()
+        let description = Gate()
+        let runner = CompanionImageBackgroundRunner(
+            outbox: outbox,
+            execute: { command in
+                try await (command.isSubjectLift ? lift : description).pass()
+                return try CompanionImageWorkerTests.failedResult(command)
+            })
+        let task = Task {
+            await runner.run(
+                transport: transport, hello: hello(), maximumConcurrentCommands: { 3 },
+                maximumConcurrentLifts: 1)
+        }
+        await lift.arrivals(1)
+        await description.arrivals(1)
+        #expect(await transport.requestedLifts.first == 1)
+        #expect(lift.arrived == 1)
+        description.open()
+        lift.open()
+        _ = await task.value
+        #expect(lift.arrived == 2)
+        #expect(await transport.requestedLifts.contains(0))
+        #expect(await transport.completionCount == 3)
+    }
+
     /// A response already in flight can return its whole batch after expiration cancels the task.
     @Test func cancellationWhileABatchPullReturnsReleasesEveryClaim() async throws {
         let commands = [
@@ -494,9 +527,9 @@ private actor SignOutCleanupFixture: CompanionImageBackgroundTransport {
     let started = Gate()
     let cancelled = Gate()
     private var cleanup: CheckedContinuation<Void, Never>?
-    func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
-        -> PullCompanionImageProcessingOutput
-    {
+    func pull(
+        hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int, maxSubjectLifts: Int
+    ) async throws -> PullCompanionImageProcessingOutput {
         try JSONValue.object(["command": .null, "commands": [], "remotePaused": false]).decoded()
     }
     func complete(deviceID: String, result: ImageProcessingResult) async throws -> Bool {
@@ -540,6 +573,7 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
     private(set) var releaseCount = 0
     private(set) var renewCount = 0
     private(set) var leaseSeconds: [Int] = []
+    private(set) var requestedLifts: [Int] = []
     /// Holds a completion while `waitDuringCompletion`; it ends only by cancellation.
     let completion = Gate()
     init(
@@ -561,13 +595,13 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
         self.renewError = renewError
         self.rejectedJobs = rejectedJobs
     }
-    func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
-        -> PullCompanionImageProcessingOutput
-    {
+    func pull(
+        hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int, maxSubjectLifts: Int
+    ) async throws -> PullCompanionImageProcessingOutput {
         self.leaseSeconds.append(leaseSeconds)
         pullCount += 1
-        let batch = Array(commands.prefix(maxCommands))
-        commands.removeFirst(batch.count)
+        requestedLifts.append(maxSubjectLifts)
+        let batch = commands.takeBatch(maxCommands: maxCommands, maxSubjectLifts: maxSubjectLifts)
         await pullGate?.hold()
         var output: PullCompanionImageProcessingOutput = try JSONValue.object([
             "command": .null, "commands": [], "remotePaused": false,

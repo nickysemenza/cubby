@@ -19,6 +19,7 @@ import {
 } from "./beneficiary-inputs";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { spendingCategoryAllocationsSchema } from "@cubby/schemas/spending-classification";
@@ -1470,6 +1471,7 @@ Rules:
         ],
       },
       { table: "Purchase", match: { id: "purchaseId" } },
+      ...borrowedProductCoverInputs({ productIdColumn: "productId" }),
     ],
   },
   capabilities: {

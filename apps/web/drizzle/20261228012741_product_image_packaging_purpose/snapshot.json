@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "fd785bb2-973e-41dd-9784-68ec9fd1dfdc",
+  "prevIds": [
+    "4f28358a-d1bf-4296-824b-63072316ca7e"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityAttachment"
+      ],
+      "writes": [
+        "s|ck|public.EntityAttachment.EntityAttachment_purpose_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityAttachment",
+        "n|sch|public",
+        "n|col|public.EntityAttachment.purpose",
+        "e|col|public.EntityAttachment.purpose"
+      ],
+      "sqlHash": "7f8e222774e10771"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityAttachment\",\"EntityAttachment_purpose_check\"]",
+      "set": {
+        "value": "\"purpose\" IS NULL OR \"purpose\" IN ('item', 'packaging', 'label')"
+      }
+    }
+  ]
+}

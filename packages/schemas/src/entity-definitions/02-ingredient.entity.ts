@@ -14,6 +14,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { ingredientReadSchemas } from "../ingredient-read-fields";
@@ -860,6 +861,10 @@ const { definition, readSchemas } = defineEntityModel(
       mode: "semantic",
       inputs: [
         ...imageDescriptionInputs("ingredient"),
+        ...borrowedProductCoverInputs({
+          path: [{ table: "Product", from: "id", to: "ingredientId" }],
+          cutoutEligible: true,
+        }),
         // Search facts show the calories its products give it, or its source's.
         {
           table: "Product",

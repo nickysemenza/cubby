@@ -11,6 +11,7 @@ import {
 } from "./field-policy";
 import {
   attachedImageInputs,
+  borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { financialTransactionReadSchemas } from "../financial-transaction-fields";
@@ -1037,6 +1038,31 @@ const { definition, readSchemas } = defineEntityModel(
           match: { acceptedTransactionId: "id" },
         },
         { table: "FinancialAccount", match: { id: "accountId" } },
+        ...borrowedProductCoverInputs({
+          paths: [
+            [
+              { table: "Expense", from: "productId", to: "purchaseId" },
+              {
+                table: "FinancialTransactionAllocation",
+                from: "purchaseId",
+                to: "transactionId",
+              },
+            ],
+            [
+              {
+                table: "EntityLink",
+                from: "toEntityId",
+                to: "fromEntityId",
+                where: { kind: "purchaseProduct" },
+              },
+              {
+                table: "FinancialTransactionAllocation",
+                from: "purchaseId",
+                to: "transactionId",
+              },
+            ],
+          ],
+        }),
       ],
     },
     capabilities: {

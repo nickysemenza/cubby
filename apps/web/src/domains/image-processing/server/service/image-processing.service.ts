@@ -21,6 +21,7 @@ import {
   lockDevicePulls,
   readClaimedImageRequester,
   releaseImageProcessingLease,
+  replaceOutdatedSubjectLifts,
   retireCancelledImageProcessingJobs,
   retireObsoleteImageProcessingJobs,
   SERVER_FAILURE_RETRYABLE,
@@ -370,9 +371,11 @@ function companionClaimCapabilities(
 ) {
   const revisions: number[] = [];
   const kinds: CompanionWorkKind[] = [];
+  // Clients declaring lift revision 1 run the algorithm behind job revisions 1
+  // and 2, so their output must not be stored as the current revision.
   if (
     hello.capabilities.visionSubjectLift.available &&
-    hello.capabilities.visionSubjectLift.revision === 1
+    hello.capabilities.visionSubjectLift.revision === 2
   ) {
     kinds.push("subject_lift");
     revisions.push(IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION);
@@ -400,6 +403,11 @@ export async function pullCompanionImageProcessing(
   const hello = input.hello;
   const automaticWork = hello.participation.automaticWork;
   const capabilities = companionClaimCapabilities(hello);
+  // A device whose lifts are all running can still take other work, and says
+  // nothing about whether lifts are left.
+  const claimableKinds = capabilities.kinds.filter(
+    (kind) => kind !== "subject_lift" || input.maxSubjectLifts !== 0,
+  );
   // Everything the Device/DeviceInstall row and the claim read from a hello,
   // except the name, which a household edit owns after creation.
   const fingerprint = JSON.stringify([
@@ -417,7 +425,7 @@ export async function pullCompanionImageProcessing(
       installationId: hello.deviceId,
       fingerprint,
       automaticWork,
-      capableKinds: capabilities.kinds,
+      capableKinds: claimableKinds,
     }),
   );
   if (idle?.skip)
@@ -457,13 +465,14 @@ export async function pullCompanionImageProcessing(
     userId,
     leaseMs: input.leaseSeconds * 1000,
     maxCommands: input.maxCommands ?? 1,
+    maxSubjectLifts: input.maxSubjectLifts,
   });
   // Only an empty claim proves nothing was claimable; a ring since `idle`
   // was read keeps its kinds open.
   if (idle && drained && !commands.length)
     await callCompanionDoorbell("markKindsDrained", (doorbell) =>
       doorbell.markKindsDrained({
-        kinds: capabilities.kinds,
+        kinds: claimableKinds,
         expectedEpoch: idle.workEpoch,
       }),
     );
@@ -474,6 +483,8 @@ export async function pullCompanionImageProcessing(
 const COMPANION_CLAIM_TRIES = 3;
 /** A hand-off that failed waits this long, so a persistent storage error cannot spin. */
 const HANDOFF_RETRY_MS = 60_000;
+/** Unfinished lifts from an earlier processor that one pull moves to the current one. */
+const OUTDATED_LIFT_BATCH = 100;
 
 type CompanionImageClaimInput = {
   device: CompanionDevice;
@@ -489,14 +500,23 @@ type CompanionImageClaimInput = {
  */
 export async function claimCompanionImageCommands(
   db: Database,
-  input: CompanionImageClaimInput & { maxCommands: number },
+  input: CompanionImageClaimInput & {
+    maxCommands: number;
+    maxSubjectLifts?: number;
+  },
 ): Promise<{ commands: ImageProcessingCommand[]; drained: boolean }> {
   const { device } = input;
-  const { revisions, kinds } = companionClaimCapabilities(device);
+  const { maxSubjectLifts = input.maxCommands } = input;
+  const { revisions, kinds: capableKinds } = companionClaimCapabilities(device);
+  const kinds = capableKinds.filter(
+    (kind) => kind !== "subject_lift" || maxSubjectLifts > 0,
+  );
   if (!kinds.length) return { commands: [], drained: true };
   const batch = await withImageProcessingTransaction(db, async (tx) => {
     await lockDevicePulls(tx);
     await retireCancelledImageProcessingJobs(tx, { lane: "device" });
+    if (kinds.includes("subject_lift"))
+      await replaceOutdatedSubjectLifts(tx, { limit: OUTDATED_LIFT_BATCH });
     const claimBatch: DeviceImageClaimBatch = {
       handedOffIds: [],
       refusedIds: [],
@@ -580,6 +600,15 @@ export async function claimCompanionImageCommands(
         }
         commands.push(command);
         claimBatch.handedOffIds.push(claimed.id);
+        if (
+          command.kind === "subject_lift" &&
+          commands.filter(({ kind }) => kind === "subject_lift").length >=
+            maxSubjectLifts
+        ) {
+          // Rank again without lifts: the ranked page may hold nothing else.
+          claimBatch.subjectLiftFull = true;
+          claimBatch.candidateIds = undefined;
+        }
         tries = 0;
       } catch (error) {
         await release(safeImageProcessingError(error), HANDOFF_RETRY_MS);
