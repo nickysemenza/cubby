@@ -8,13 +8,6 @@ import CubbyRecordUI
 import CubbyRecordWorkflows
 import SwiftUI
 
-/// Keeps the last applied spending-classification undo receipt per Product Category so closing
-/// and reopening the review sheet still offers Undo.
-@MainActor
-private enum CategorySpendingUndoCache {
-    static var receipts: [String: SpendingClassificationReviewApplyInputRequest] = [:]
-}
-
 /// Native Spending section for an Item category (`productCategory.spending-classification`),
 /// matching web's `CategorySpending` + `Change…` reviewed preview-then-apply dialog.
 struct CategorySpendingSection: View {
@@ -152,41 +145,15 @@ private struct CategorySpendingReviewSheet: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var mode: SpendingCategoryMappingMode
-    @State private var selectedCategory: EntityPick?
-    /// Tracks whether the member explicitly changed the parent category; untouched stays `.absent`.
-    @State private var parentChange: ParentChange = .untouched
+    @State private var draft: CategorySpendingDraft
     @State private var pickingCategory = false
     @State private var pickingParent = false
-    @State private var dirty = false
     @State private var confirmingDiscard = false
-    @State private var review: SpendingClassificationReviewPreview?
-    @State private var busy = false
-    @State private var failure: String?
-    @State private var savedMessage: String?
-    @State private var undoReceipt: SpendingClassificationReviewApplyInputRequest?
-
-    private enum ParentChange: Equatable {
-        case untouched
-        case root
-        case parent(EntityPick)
-    }
 
     init(row: EntityRow, onChanged: @escaping () -> Void) {
         self.row = row
         self.onChanged = onChanged
-        let rawMode = row.raw.recordValue("spendingCategoryMode")?.stringValue ?? "inherit"
-        let parsedMode = SpendingCategoryMappingMode(rawValue: rawMode)
-        _mode = State(initialValue: parsedMode)
-        let mappedID = row.raw.recordValue("spendingCategoryId")?.stringValue
-        let mappedName = row.raw.recordValue("spendingCategoryName")?.stringValue
-        if parsedMode == .mapped, let mappedID {
-            _selectedCategory = State(
-                initialValue: EntityPick(id: mappedID, title: mappedName ?? mappedID))
-        } else {
-            _selectedCategory = State(initialValue: nil)
-        }
-        _undoReceipt = State(initialValue: CategorySpendingUndoCache.receipts[row.id])
+        _draft = State(initialValue: CategorySpendingDraft(row: row))
     }
 
     private var currentParentName: String? {
@@ -198,57 +165,27 @@ private struct CategorySpendingReviewSheet: View {
         row.raw.recordValue("parentId")?.stringValue
     }
 
-    private var parentFieldValue: NativeField<ProductCategoryShortcode?> {
-        switch parentChange {
-        case .untouched: .absent
-        case .root: .value(nil)
-        case .parent(let pick): .value(ProductCategoryShortcode(pick.id))
-        }
-    }
-
-    private var canPreview: Bool {
-        if mode == .mapped && selectedCategory == nil { return false }
-        return true
-    }
-
-    private var request: SpendingClassificationReviewInputRequest {
-        .productCategory(
-            SpendingClassificationReviewInputProductCategoryInput(
-                productCategoryId: ProductCategoryShortcode(row.id),
-                parentId: parentFieldValue,
-                spendingCategoryMode: mode,
-                spendingCategoryId: mode == .mapped
-                    ? .value(selectedCategory.map { SpendingCategoryShortcode($0.id) })
-                    : .value(nil)
-            ))
-    }
-
-    private var hasUnsavedDraft: Bool {
-        savedMessage == nil && (dirty || review != nil)
-    }
-
     var body: some View {
         NavigationStack {
             Form {
                 Section("Spending mapping") {
-                    Picker("Rule", selection: $mode) {
+                    Picker(
+                        "Rule",
+                        selection: Binding(get: { draft.mode }, set: { draft.setMode($0) })
+                    ) {
                         Text("Inherit from parent").tag(SpendingCategoryMappingMode.inherit)
                         Text("Set spending category").tag(SpendingCategoryMappingMode.mapped)
                         Text("Keep unresolved").tag(SpendingCategoryMappingMode.blocked)
                     }
-                    .onChange(of: mode) { _, next in
-                        if next != .mapped { selectedCategory = nil }
-                        markDraftChanged()
-                    }
 
-                    if mode == .mapped {
+                    if draft.mode == .mapped {
                         Button {
                             pickingCategory = true
                         } label: {
                             LabeledContent("Spending category") {
-                                Text(selectedCategory?.title ?? "Choose…")
+                                Text(draft.selectedCategory?.title ?? "Choose…")
                                     .foregroundStyle(
-                                        selectedCategory == nil
+                                        draft.selectedCategory == nil
                                             ? CubbyTokens.graphiteSecondary
                                             : CubbyTokens.interaction)
                             }
@@ -263,6 +200,7 @@ private struct CategorySpendingReviewSheet: View {
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
+                .disabled(draft.busy)
 
                 Section("Parent category") {
                     LabeledContent("Parent") {
@@ -274,61 +212,59 @@ private struct CategorySpendingReviewSheet: View {
                             pickingParent = true
                         }
                         .buttonStyle(.borderless)
-                        if currentParentID != nil || parentChange != .untouched {
-                            Button("Make root") {
-                                parentChange = .root
-                                markDraftChanged()
-                            }
-                            .buttonStyle(.borderless)
+                        if currentParentID != nil || draft.parentChange != .untouched {
+                            Button("Make root") { draft.setParent(.root) }
+                                .buttonStyle(.borderless)
                         }
-                        if parentChange != .untouched {
-                            Button("Keep current") {
-                                parentChange = .untouched
-                                markDraftChanged()
-                            }
-                            .buttonStyle(.borderless)
+                        if draft.parentChange != .untouched {
+                            Button("Keep current") { draft.setParent(.untouched) }
+                                .buttonStyle(.borderless)
                         }
                     }
                     .font(.footnote)
                 }
+                .disabled(draft.busy)
 
                 Section {
                     Button {
-                        Task { await loadPreview() }
+                        Task { await draft.loadPreview(client: appModel.client) }
                     } label: {
                         HStack {
                             Text("Preview impact")
-                            if busy {
+                            if draft.work == .previewing {
                                 Spacer()
                                 LoadingIndicator(label: "Previewing")
                             }
                         }
                     }
-                    .disabled(busy || !canPreview)
+                    .disabled(!draft.canPreview)
                     .accessibilityIdentifier("spendingReview.preview")
 
-                    if let failure {
+                    if let failure = draft.failure {
                         ActionFailureNotice(title: "Couldn’t update spending", message: failure)
                     }
 
-                    if let savedMessage {
+                    if let savedMessage = draft.savedMessage {
                         Label(savedMessage, icon: .approve)
                             .font(.subheadline)
                             .foregroundStyle(CubbyTokens.positive)
                     }
                 }
 
-                if let review {
-                    previewSections(review)
-                }
-
-                if let undoReceipt, review == nil {
+                if let review = draft.review {
+                    previewSections(review.preview)
+                } else if draft.undoReceipt != nil {
                     Section("Last saved change") {
                         Button("Undo last category change") {
-                            Task { await applyChange(undoReceipt, isUndo: true) }
+                            Task { await finish(draft.undo(client: appModel.client)) }
                         }
-                        .disabled(busy)
+                        .disabled(!draft.canUndo)
                         .accessibilityIdentifier("spendingReview.undo")
+                        if draft.dirty {
+                            Text("Save or discard your edits before undoing the last change.")
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
                     }
                 }
             }
@@ -337,17 +273,17 @@ private struct CategorySpendingReviewSheet: View {
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
-            .interactiveDismissDisabled(hasUnsavedDraft || busy)
+            .interactiveDismissDisabled(draft.hasUnsavedEdits || draft.busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") {
-                        if hasUnsavedDraft {
+                        if draft.hasUnsavedEdits {
                             confirmingDiscard = true
                         } else {
                             dismiss()
                         }
                     }
-                    .disabled(busy)
+                    .disabled(draft.busy)
                 }
             }
             .confirmationDialog(
@@ -365,10 +301,9 @@ private struct CategorySpendingReviewSheet: View {
             .sheet(isPresented: $pickingCategory) {
                 EntityPickerSheet(
                     target: .spendingCategory,
-                    selected: selectedCategory.map { [$0.id] } ?? []
+                    selected: draft.selectedCategory.map { [$0.id] } ?? []
                 ) { picks in
-                    selectedCategory = picks.first
-                    markDraftChanged()
+                    draft.setCategory(picks.first)
                 }
             }
             .sheet(isPresented: $pickingParent) {
@@ -376,10 +311,7 @@ private struct CategorySpendingReviewSheet: View {
                     target: .productCategory,
                     selected: currentParentSelection
                 ) { picks in
-                    if let picked = picks.first, picked.id != row.id {
-                        parentChange = .parent(picked)
-                        markDraftChanged()
-                    }
+                    if let picked = picks.first { draft.setParent(.parent(picked)) }
                 }
             }
         }
@@ -389,7 +321,7 @@ private struct CategorySpendingReviewSheet: View {
     }
 
     private var currentParentSelection: [String] {
-        switch parentChange {
+        switch draft.parentChange {
         case .untouched: currentParentID.map { [$0] } ?? []
         case .root: []
         case .parent(let pick): [pick.id]
@@ -397,24 +329,17 @@ private struct CategorySpendingReviewSheet: View {
     }
 
     private var parentLabel: String {
-        switch parentChange {
+        switch draft.parentChange {
         case .untouched: currentParentName ?? "Root category"
         case .root: "Root category (will move)"
         case .parent(let pick): "\(pick.title) (will move)"
         }
     }
 
-    private func markDraftChanged() {
-        dirty = true
-        review = nil
-        savedMessage = nil
-        failure = nil
-    }
-
     @ViewBuilder
     private func previewSections(_ preview: SpendingClassificationReviewPreview) -> some View {
         Section("Impact preview") {
-            if parentChange != .untouched {
+            if draft.parentChange != .untouched {
                 Text("Requested parent: \(parentLabel). This move applies with the reviewed mapping.")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -480,11 +405,7 @@ private struct CategorySpendingReviewSheet: View {
             }
 
             Button {
-                Task {
-                    await applyChange(
-                        .init(request: request, fingerprint: preview.fingerprint),
-                        isUndo: false)
-                }
+                Task { await finish(draft.save(client: appModel.client)) }
             } label: {
                 Text("Save reviewed change")
                     .fontWeight(.semibold)
@@ -493,71 +414,16 @@ private struct CategorySpendingReviewSheet: View {
             .buttonStyle(.borderedProminent)
             .tint(CubbyTokens.cta)
             .foregroundStyle(CubbyTokens.onAccent)
-            .disabled(busy)
+            .disabled(draft.busy)
             .accessibilityIdentifier("spendingReview.apply")
         }
     }
 
-    private func loadPreview() async {
-        guard !busy, canPreview else { return }
-        busy = true
-        failure = nil
-        savedMessage = nil
-        defer { busy = false }
-        do {
-            review = try await appModel.client.previewSpendingClassification(.init(request: request))
-        } catch {
-            if !Task.isCancelled { failure = error.userMessage }
-        }
-    }
-
-    private func applyChange(
-        _ input: SpendingClassificationReviewApplyInputRequest,
-        isUndo: Bool
-    ) async {
-        guard !busy else { return }
-        busy = true
-        failure = nil
-        defer { busy = false }
-        do {
-            let result = try await appModel.client.applySpendingClassification(input)
-            review = nil
-            dirty = false
-            if isUndo {
-                CategorySpendingUndoCache.receipts[row.id] = nil
-                undoReceipt = nil
-                savedMessage = result.applied ? "Change undone" : "No changes"
-            } else {
-                let inverse = result.undo.flatMap(Self.reverse)
-                CategorySpendingUndoCache.receipts[row.id] = inverse
-                undoReceipt = inverse
-                savedMessage = result.applied ? "Saved" : "No changes"
-            }
-            appModel.recordEntityMutation(keys: [
-                .productCategory, .expense, .purchase, .financialTransaction, .spendingCategory,
-            ])
-            onChanged()
-        } catch {
-            if !Task.isCancelled { failure = error.userMessage }
-        }
-    }
-
-    private static func reverse(_ input: SpendingClassificationReviewApplyInput)
-        -> SpendingClassificationReviewApplyInputRequest?
-    {
-        switch input.request {
-        case .productCategory(let value):
-            .init(
-                request: .productCategory(
-                    SpendingClassificationReviewInputProductCategoryInput(
-                        productCategoryId: value.productCategoryId,
-                        parentId: value.parentId,
-                        spendingCategoryMode: value.spendingCategoryMode,
-                        spendingCategoryId: .value(value.spendingCategoryId)
-                    )),
-                fingerprint: input.fingerprint)
-        default:
-            nil
-        }
+    private func finish(_ accepted: Bool) {
+        guard accepted else { return }
+        appModel.recordEntityMutation(keys: [
+            .productCategory, .expense, .purchase, .financialTransaction, .spendingCategory,
+        ])
+        onChanged()
     }
 }

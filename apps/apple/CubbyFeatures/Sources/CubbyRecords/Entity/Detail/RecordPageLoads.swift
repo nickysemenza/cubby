@@ -8,240 +8,254 @@ import CubbyRecordWorkflows
 import Foundation
 import Observation
 
-/// Tracks how far every read behind a planner-driven record page has got, in the exact terms
-/// `DetailPagePlanner.plan` consumes (`pending`, `error`, `empty`, `ready(count:)`), and holds
-/// retry closures for failed reads.
+/// One read's last answer and its latest error. A failed refresh keeps the answer.
+struct RecordPageRead<Value> {
+    private(set) var value: Value?
+    private(set) var error: String?
+
+    /// Nil is a cancelled read, which changes nothing.
+    mutating func settle(_ result: Result<Value, any Error>?) {
+        switch result {
+        case .success(let next):
+            value = next
+            error = nil
+        case .failure(let failure): error = failure.userMessage
+        case nil: break
+        }
+    }
+
+    func load(_ settled: (Value) -> DetailPagePlanner.ReadLoad) -> DetailPagePlanner.ReadLoad {
+        .resolved(value.map(settled), failed: error != nil)
+    }
+}
+
+/// Owns every read a planner-driven record page's sections and figures declare, says how far each
+/// has got in the terms `DetailPagePlanner.plan` consumes, and retries the ones that failed.
+///
+/// Three reads belong to someone else: relation tables (`RelationSectionModel`), the Connected
+/// preview, and a Run's polled reports, which its screen shares with its header and commands.
 @MainActor
 @Observable
 final class RecordPageLoadStore {
+    typealias ReadLoad = DetailPagePlanner.ReadLoad
+
     let descriptor: EntityDescriptor
     let recordID: String
 
-    private(set) var chartLoads: [String: ChartState] = [:]
-    private(set) var recordViewLoads: [String: RecordsViewState] = [:]
-    private(set) var runRelationLoads: [String: RunRelationState] = [:]
-    private(set) var customLoads: [String: DetailPagePlanner.ReadLoad] = [:]
-    private(set) var timeline: EntityTimelineOut?
-    private(set) var timelineError: String?
-    private(set) var timelineLoaded = false
-    private(set) var activityEvents: [DetailActivityEvent] = []
+    private(set) var charts: [String: RecordPageRead<[PeriodPoint]>] = [:]
+    private(set) var recordViews: [String: RecordPageRead<ConnectedRecordsOutput>] = [:]
+    /// Counts of relations the page names without drawing their table.
+    private(set) var relationCounts: [String: RecordPageRead<Int>] = [:]
+    /// A Run's child runs and image jobs, drawn by its own sections and paged like any list.
+    private(set) var runRelations: [String: GenericEntityListModel] = [:]
+    /// What a section that reads for itself last reported (`relation:products` from the catalog).
+    private(set) var customLoads: [String: ReadLoad] = [:]
+    private(set) var timeline = RecordPageRead<EntityTimelineOut>()
+    private(set) var activity = RecordPageRead<[DetailActivityEvent]>()
     private(set) var activityCursor: String?
-    private(set) var activityError: String?
-    private(set) var activityLoaded = false
+    private(set) var olderActivityError: String?
     private(set) var loadingOlderActivity = false
-
-    struct ChartState {
-        var points: [PeriodPoint]?
-        var error: String?
-        var load: DetailPagePlanner.ReadLoad {
-            if let points { return points.isEmpty ? .empty : .ready(count: points.count) }
-            if error != nil { return .error }
-            return .pending
-        }
-    }
-
-    struct RecordsViewState {
-        var page: ConnectedRecordsOutput?
-        var error: String?
-        var load: DetailPagePlanner.ReadLoad {
-            if let page { return page.totalCount == 0 ? .empty : .ready(count: page.totalCount) }
-            if error != nil { return .error }
-            return .pending
-        }
-    }
-
-    struct RunRelationState {
-        var rows: [EntityRow] = []
-        var totalCount: Int = 0
-        var loaded = false
-        var error: String?
-        var load: DetailPagePlanner.ReadLoad {
-            if loaded { return totalCount == 0 ? .empty : .ready(count: totalCount) }
-            if error != nil { return .error }
-            return .pending
-        }
-    }
+    /// The page's one report read. Nil on a Run, whose screen polls its own.
+    private(set) var reportBatch: ReportBatchModel?
+    /// The store the page's report slots share with its figures. Nil on a Run.
+    let reportBatches: ReportBatchStore?
 
     private static let bookkeepingFields: Set<String> = ["createdAt", "updatedAt"]
+    /// Custom sections that read their first output themselves and report it back.
+    private static let selfReporting: Set<String> = ["productCategory.catalog"]
+    private static let runRelationTargets: [String: (entity: EntityKey, filter: String)] = [
+        "children": (.run, "parentRunId"), "image-jobs": (.imageJob, "runId"),
+    ]
 
     init(descriptor: EntityDescriptor, recordID: String) {
         self.descriptor = descriptor
         self.recordID = recordID
+        let slots = RunReportBatch.batchableSlots(for: descriptor)
+        reportBatches = descriptor.key == .run || slots.isEmpty ? nil : ReportBatchStore(slots: slots)
+    }
+
+    static func reportsItself(_ section: RecordPageSection) -> Bool {
+        if case .custom(let id, _, _) = section.body { return selfReporting.contains(id) }
+        return false
+    }
+
+    // MARK: What the page declares
+
+    private var sections: [RecordPageSection] { descriptor.presentation.page.sections }
+
+    /// Everything a section shows or declares in `reads` is loaded, drawn or not.
+    private var declared: Set<String> {
+        Set(sections.flatMap { DetailPagePlanner.sectionShows($0) + $0.reads })
+    }
+
+    /// One preview answers for all of Connected, its direct relations included.
+    private var viaPreview: Set<String> {
+        Set(
+            sections.first { if case .connected = $0.body { true } else { false } }
+                .map(DetailPagePlanner.sectionShows) ?? [])
+    }
+
+    private func keys(_ prefix: String) -> [String] {
+        declared.subtracting(viaPreview).compactMap {
+            $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil
+        }
+    }
+
+    /// Relations with neither a table, a Run list nor a section that reports them: the page counts
+    /// these itself.
+    private var countedRelations: [String] {
+        var owned = Set<String>()
+        for section in sections {
+            if case .relation(let spec) = section.body { owned.insert(spec.relation) }
+            if Self.reportsItself(section), let output = section.draws.first {
+                owned.insert(String(output.dropFirst("relation:".count)))
+            }
+        }
+        if descriptor.key == .run { owned.formUnion(Self.runRelationTargets.keys) }
+        return keys("relation:").filter { !owned.contains($0) }
+    }
+
+    private func declaresBody(_ matches: (RecordPageSection.Body) -> Bool) -> Bool {
+        sections.contains { matches($0.body) }
     }
 
     /// Updates a custom section's self-reported load state (e.g. `relation:products` from
     /// `CategoryCatalogView`).
-    func setCustomLoad(_ output: String, _ load: DetailPagePlanner.ReadLoad) {
-        if customLoads[output] != load {
-            customLoads[output] = load
+    func setCustomLoad(_ output: String, _ load: ReadLoad) {
+        if customLoads[output] != load { customLoads[output] = load }
+    }
+
+    // MARK: Reading
+
+    /// Creates the models that need a client. Safe to call again.
+    func attach(client: CubbyClient) {
+        if let reportBatches, reportBatch == nil {
+            reportBatch = reportBatches.batch(service: client, id: recordID, shownStatus: nil)
+        }
+        guard descriptor.key == .run, runRelations.isEmpty else { return }
+        for relation in keys("relation:") {
+            guard let target = Self.runRelationTargets[relation] else { continue }
+            let list = EntityCatalog[target.entity]
+            let filters = EntityFilterState([target.filter: [recordID]])
+            runRelations[relation] = GenericEntityListModel(
+                descriptor: list, client: client,
+                source: EntityListPageSource(id: "\(recordID):\(relation)") { page in
+                    try await client.list(
+                        list, page: page, pageSize: 25, filters: filters, includeTotals: page == 1)
+                })
         }
     }
 
-    /// Loads every chart, standalone connected-records figure, timeline, and activity declared on
-    /// `descriptor.presentation.page`.
+    /// Loads everything the page declares. `replacing` is the first load, when the page's report
+    /// read is started by whoever holds `reportBatch`; a refresh reads that again too.
     func loadSecondary(
         client: CubbyClient,
         relationSections: [RelationSectionModel],
         replacing: Bool
     ) async {
-        let page = descriptor.presentation.page
-        let outputs = Set(page.sections.flatMap { DetailPagePlanner.sectionShows($0) + $0.reads })
-        let chartViews = outputs.compactMap {
-            $0.hasPrefix("chart:") ? String($0.dropFirst("chart:".count)) : nil
+        attach(client: client)
+        if !replacing {
+            // Hidden while empty, such a section has no view to read it again: draw it so it can.
+            customLoads = customLoads.filter { $0.value.state == .ready && $0.value.count != 0 }
         }
-        let connectedSectionDraws = Set(
-            page.sections.first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
-        let recordViews = outputs.compactMap { output -> String? in
-            guard output.hasPrefix("records:"), !connectedSectionDraws.contains(output) else {
-                return nil
-            }
-            return String(output.dropFirst("records:".count))
-        }
-        let hasTimeline = page.sections.contains {
-            if case .timeline = $0.body { true } else { false }
-        }
-        let hasActivity = page.sections.contains {
-            if case .activity = $0.body { true } else { false }
-        }
-
         await withDiscardingTaskGroup { group in
             for section in relationSections {
                 group.addTask {
-                    if replacing {
-                        await section.list.loadInitial()
-                    } else {
-                        await section.list.refresh()
-                    }
+                    await Self.read(section.list, again: !replacing)
                     await section.loadConnectionEvidence()
                 }
             }
-            for viewKey in chartViews {
+            for list in runRelations.values {
+                group.addTask { await Self.read(list, again: !replacing) }
+            }
+            for relation in countedRelations {
+                group.addTask { await self.loadRelationCount(relation, client: client) }
+            }
+            for viewKey in keys("chart:") {
                 group.addTask { await self.loadChart(viewKey: viewKey, client: client) }
             }
-            for viewKey in recordViews {
+            for viewKey in keys("records:") {
                 group.addTask { await self.loadRecordsView(viewKey: viewKey, client: client) }
             }
-            if hasTimeline {
+            if declaresBody({ if case .timeline = $0 { true } else { false } }) {
                 group.addTask { await self.loadTimeline(client: client) }
             }
-            if hasActivity {
-                group.addTask { await self.loadActivity(client: client, replacing: replacing) }
+            if declaresBody({ if case .activity = $0 { true } else { false } }) {
+                group.addTask { await self.loadActivity(client: client) }
             }
-            if self.descriptor.key == .run {
-                for rel in ["children", "image-jobs"]
-                where outputs.contains("relation:\(rel)") {
-                    group.addTask { await self.loadRunRelation(rel, client: client) }
-                }
+            if !replacing, let reportBatch {
+                group.addTask { await reportBatch.refresh() }
             }
         }
     }
 
-    func loadRunRelation(_ relationKey: String, client: CubbyClient) async {
-        let target: (EntityDescriptor, String)? =
-            switch relationKey {
-            case "children": (EntityCatalog[.run], "parentRunId")
-            case "image-jobs": (EntityCatalog[.imageJob], "runId")
-            default: nil
-            }
-        guard let (targetDescriptor, filterKey) = target else { return }
+    private static func read(_ list: GenericEntityListModel, again: Bool) async {
+        if again { await list.refresh() } else { await list.loadInitial() }
+    }
+
+    private func attempt<Value>(
+        _ context: String, _ fetch: () async throws -> Value
+    ) async -> Result<Value, any Error>? {
         do {
-            let page = try await client.list(
-                targetDescriptor,
-                page: 1,
-                pageSize: 25,
-                filters: EntityFilterState([filterKey: [recordID]])
-            )
+            let value = try await fetch()
             try Task.checkCancellation()
-            runRelationLoads[relationKey] = RunRelationState(
-                rows: page.items,
-                totalCount: page.meta.totalCount ?? page.items.count,
-                loaded: true,
-                error: nil
-            )
+            return .success(value)
         } catch  where Task.isCancelled || error.isCancellation {
+            return nil
         } catch {
-            Diagnostics.report(error, context: "recordPage.runRelation.\(relationKey)")
-            var existing = runRelationLoads[relationKey] ?? RunRelationState()
-            existing.error = error.userMessage
-            runRelationLoads[relationKey] = existing
+            Diagnostics.report(error, context: "recordPage.\(context)")
+            return .failure(error)
         }
+    }
+
+    private var source: EntityRef { EntityRef(entity: descriptor.key, id: recordID) }
+    private var graphRoot: EntityGraphRootInput {
+        EntityGraphRootInput(entityKind: descriptor.key, entityId: recordID)
     }
 
     func loadChart(viewKey: String, client: CubbyClient) async {
-        do {
-            let items = try await client.monthlyExpenseSpend(
-                .init(
-                    source: EntityGraphRootInput(entityKind: descriptor.key, entityId: recordID),
-                    viewKey: viewKey))
-            try Task.checkCancellation()
-            chartLoads[viewKey] = ChartState(points: items.map(SpendMonth.point), error: nil)
-        } catch  where Task.isCancelled || error.isCancellation {
-        } catch {
-            Diagnostics.report(error, context: "recordPage.chart")
-            var existing = chartLoads[viewKey] ?? ChartState()
-            existing.error = error.userMessage
-            chartLoads[viewKey] = existing
+        let result = await attempt("chart") {
+            try await client.monthlyExpenseSpend(.init(source: graphRoot, viewKey: viewKey))
+                .map(SpendMonth.point)
         }
+        charts[viewKey, default: .init()].settle(result)
     }
 
     func loadRecordsView(viewKey: String, client: CubbyClient) async {
-        do {
-            let page = try await client.connectedRecords(
-                source: EntityRef(entity: descriptor.key, id: recordID),
-                viewKey: viewKey,
-                limit: 3)
-            try Task.checkCancellation()
-            recordViewLoads[viewKey] = RecordsViewState(page: page, error: nil)
-        } catch  where Task.isCancelled || error.isCancellation {
-        } catch {
-            Diagnostics.report(error, context: "recordPage.records")
-            var existing = recordViewLoads[viewKey] ?? RecordsViewState()
-            existing.error = error.userMessage
-            recordViewLoads[viewKey] = existing
+        let result = await attempt("records") {
+            try await client.connectedRecords(source: source, viewKey: viewKey, limit: 3)
         }
+        recordViews[viewKey, default: .init()].settle(result)
+    }
+
+    /// The server counts the whole relation whatever the page size, so one row is enough.
+    func loadRelationCount(_ relation: String, client: CubbyClient) async {
+        let result = await attempt("relationCount") {
+            try await client.connectedRecords(
+                source: source, viewKey: "relation:\(relation)", limit: 1
+            ).totalCount
+        }
+        relationCounts[relation, default: .init()].settle(result)
     }
 
     func loadTimeline(client: CubbyClient) async {
-        guard descriptor.key.nativeActions.contains(.timeline) else {
-            timelineLoaded = true
-            return
-        }
-        timelineError = nil
-        do {
-            timeline = try await client.timeline(
-                descriptor, filters: EntityFilterState(["ids": [recordID]]))
-            timelineLoaded = true
-        } catch  where Task.isCancelled || error.isCancellation {
-        } catch {
-            timelineError = error.userMessage
-            timelineLoaded = true
-            Diagnostics.report(error, context: "recordPage.timeline")
-        }
+        guard descriptor.key.nativeActions.contains(.timeline) else { return }
+        timeline.settle(
+            await attempt("timeline") {
+                try await client.timeline(descriptor, filters: EntityFilterState(["ids": [recordID]]))
+            })
     }
 
-    func loadActivity(client: CubbyClient, replacing: Bool) async {
-        guard !descriptor.presentation.activityRelations.isEmpty else {
-            activityLoaded = true
-            return
+    func loadActivity(client: CubbyClient) async {
+        guard !descriptor.presentation.activityRelations.isEmpty else { return }
+        let result = await attempt("activity") {
+            try await client.detailActivity(.init(source: graphRoot, limit: 30))
         }
-        if replacing {
-            activityError = nil
-            activityLoaded = false
+        if case .success(let page) = result {
+            activityCursor = page.nextCursor
+            olderActivityError = nil
         }
-        do {
-            let output = try await client.detailActivity(
-                .init(
-                    source: EntityGraphRootInput(entityKind: descriptor.key, entityId: recordID),
-                    limit: 30))
-            activityEvents = output.items
-            activityCursor = output.nextCursor
-            activityLoaded = true
-            activityError = nil
-        } catch  where Task.isCancelled || error.isCancellation {
-        } catch {
-            activityError = error.userMessage
-            activityLoaded = true
-        }
+        activity.settle(result?.map(\.items))
     }
 
     func loadOlderActivity(client: CubbyClient) async {
@@ -250,16 +264,19 @@ final class RecordPageLoadStore {
         defer { loadingOlderActivity = false }
         do {
             let output = try await client.detailActivity(
-                .init(
-                    source: EntityGraphRootInput(entityKind: descriptor.key, entityId: recordID),
-                    limit: 30, cursor: cursor))
-            activityEvents.append(contentsOf: output.items)
+                .init(source: graphRoot, limit: 30, cursor: cursor))
+            // A refresh that landed meanwhile replaced the pages this one follows.
+            guard cursor == activityCursor else { return }
+            activity.settle(.success((activity.value ?? []) + output.items))
             activityCursor = output.nextCursor
+            olderActivityError = nil
         } catch  where Task.isCancelled || error.isCancellation {
         } catch {
-            activityError = error.userMessage
+            olderActivityError = error.userMessage
         }
     }
+
+    // MARK: What the planner hears
 
     /// Resolves `output` to a `DetailPagePlanner.ReadLoad` matching web's `usePageLoads`.
     func loadOf(
@@ -270,7 +287,7 @@ final class RecordPageLoadStore {
         quality: DetailQualityModel?,
         reportBatch: ReportBatchModel?,
         opening: DetailPagePlanner.Opening? = nil
-    ) -> DetailPagePlanner.ReadLoad? {
+    ) -> ReadLoad? {
         let base = rawLoad(
             output,
             row: row,
@@ -289,6 +306,13 @@ final class RecordPageLoadStore {
         }
     }
 
+    /// The list a page draws for `relation`, whoever owns it.
+    private func list(
+        for relation: String, in relationSections: [RelationSectionModel]
+    ) -> GenericEntityListModel? {
+        relationSections.first { $0.spec.relation == relation }?.list ?? runRelations[relation]
+    }
+
     /// Retries every failed read named in `outputs`.
     func retry(
         outputs: [String],
@@ -297,84 +321,69 @@ final class RecordPageLoadStore {
         connectedRecords: ConnectedRecordsPreviewModel?,
         reportBatch: ReportBatchModel?
     ) async {
-        let connectedDraws = Set(
-            descriptor.presentation.page.sections
-                .first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
-        var retriedConnected = false
-        var retriedBatch = false
-        for output in outputs {
-            if connectedDraws.contains(output) {
-                if !retriedConnected {
-                    retriedConnected = true
-                    await connectedRecords?.refresh()
-                }
-            } else if output.hasPrefix("relation:") {
-                let rel = String(output.dropFirst("relation:".count))
-                if let model = relationSections.first(where: { $0.spec.relation == rel }) {
-                    await model.list.loadInitial()
-                    await model.loadConnectionEvidence()
-                } else if descriptor.key == .run {
-                    await loadRunRelation(rel, client: client)
+        let viaPreview = viaPreview
+        if outputs.contains(where: viaPreview.contains) { await connectedRecords?.refresh() }
+        if outputs.contains(where: { $0.hasPrefix("report:") }) { await reportBatch?.refresh() }
+        for output in outputs where !viaPreview.contains(output) {
+            let key = output.firstIndex(of: ":").map { String(output[output.index(after: $0)...]) } ?? ""
+            if output.hasPrefix("relation:") {
+                if let list = list(for: key, in: relationSections) {
+                    await list.refresh()
+                    await relationSections.first { $0.spec.relation == key }?.loadConnectionEvidence()
+                } else if relationCounts[key] != nil {
+                    await loadRelationCount(key, client: client)
                 }
             } else if output.hasPrefix("chart:") {
-                await loadChart(viewKey: String(output.dropFirst("chart:".count)), client: client)
+                await loadChart(viewKey: key, client: client)
             } else if output.hasPrefix("records:") {
-                await loadRecordsView(
-                    viewKey: String(output.dropFirst("records:".count)), client: client)
-            } else if output.hasPrefix("report:") {
-                if !retriedBatch {
-                    retriedBatch = true
-                    await reportBatch?.refresh()
-                }
+                await loadRecordsView(viewKey: key, client: client)
             } else if output == "timeline" {
                 await loadTimeline(client: client)
             } else if output == "activity" {
-                await loadActivity(client: client, replacing: false)
+                await loadActivity(client: client)
             }
         }
     }
 
-    /// The first user-facing error message among `outputs`, or nil when none failed.
+    /// The first user-facing error message among `outputs`, or nil when none failed. A list's
+    /// failed next page is not one: the list draws that beside its Load more.
     func failureMessage(
         for outputs: [String],
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         reportBatch: ReportBatchModel?
     ) -> String? {
-        let connectedDraws = Set(
-            descriptor.presentation.page.sections
-                .first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
+        let viaPreview = viaPreview
         for output in outputs {
-            if connectedDraws.contains(output), let error = connectedRecords?.error {
-                return error
-            }
-            if output.hasPrefix("relation:") {
-                let rel = String(output.dropFirst("relation:".count))
-                if let model = relationSections.first(where: { $0.spec.relation == rel }) {
-                    switch model.list.phase {
-                    case .failed(let message), .unavailable(let message): return message
-                    default: break
-                    }
-                } else if let error = runRelationLoads[rel]?.error {
-                    return error
+            let key = output.firstIndex(of: ":").map { String(output[output.index(after: $0)...]) } ?? ""
+            let error: String? =
+                if viaPreview.contains(output) {
+                    connectedRecords?.error
+                } else if output.hasPrefix("relation:") {
+                    list(for: key, in: relationSections).map(Self.failure) ?? relationCounts[key]?.error
+                } else if output.hasPrefix("chart:") {
+                    charts[key]?.error
+                } else if output.hasPrefix("records:") {
+                    recordViews[key]?.error
+                } else if output.hasPrefix("report:") {
+                    reportBatch?.loadError
+                } else if output == "timeline" {
+                    timeline.error
+                } else if output == "activity" {
+                    activity.error
+                } else {
+                    nil
                 }
-            } else if output.hasPrefix("chart:") {
-                if let error = chartLoads[String(output.dropFirst("chart:".count))]?.error {
-                    return error
-                }
-            } else if output.hasPrefix("records:") {
-                if let error = recordViewLoads[String(output.dropFirst("records:".count))]?.error {
-                    return error
-                }
-            } else if output.hasPrefix("report:"), let error = reportBatch?.loadError {
-                return error
-            } else if output == "timeline", let error = timelineError {
-                return error
-            } else if output == "activity", let error = activityError {
-                return error
-            }
+            if let error { return error }
         }
         return nil
+    }
+
+    private static func failure(of list: GenericEntityListModel) -> String? {
+        switch list.phase {
+        case .failed(let message), .unavailable(let message): message
+        default: list.refreshError
+        }
     }
 
     private func rawLoad(
@@ -384,18 +393,15 @@ final class RecordPageLoadStore {
         connectedRecords: ConnectedRecordsPreviewModel?,
         reportBatch: ReportBatchModel?,
         opening: DetailPagePlanner.Opening?
-    ) -> DetailPagePlanner.ReadLoad? {
+    ) -> ReadLoad? {
         if let custom = customLoads[output] { return custom }
-        let connectedDraws = Set(
-            descriptor.presentation.page.sections
-                .first { if case .connected = $0.body { true } else { false } }?.draws ?? [])
-        if connectedDraws.contains(output) {
-            if let preview = connectedRecords?.preview {
-                let total = preview.views.filter { $0.totalCount > 0 }.reduce(0) { $0 + $1.totalCount }
-                return total == 0 ? .empty : .ready(count: total)
-            }
-            if connectedRecords?.error != nil { return .error }
-            return connectedRecords == nil ? .empty : .pending
+        if viaPreview.contains(output) {
+            guard let connectedRecords else { return .empty }
+            return .resolved(
+                connectedRecords.preview.map { preview in
+                    .ready(count: preview.views.reduce(0) { $0 + $1.totalCount })
+                },
+                failed: connectedRecords.error != nil)
         }
         if output.hasPrefix("field:") {
             let key = String(output.dropFirst("field:".count))
@@ -406,71 +412,55 @@ final class RecordPageLoadStore {
             return fieldRecorded(key: key, row: row) ? .ready() : .empty
         }
         if output.hasPrefix("relation:") {
-            let rel = String(output.dropFirst("relation:".count))
-            if let model = relationSections.first(where: { $0.spec.relation == rel }) {
-                switch model.list.phase {
-                case .idle, .loading: return .pending
-                case .failed, .unavailable: return .error
-                case .loaded:
-                    let count = model.list.meta?.totalCount ?? model.list.rows.count
-                    return count == 0 ? .empty : .ready(count: count)
-                }
-            }
-            if descriptor.key == .run, ["children", "image-jobs"].contains(rel) {
-                return runRelationLoads[rel]?.load ?? .pending
-            }
-            // Custom sections that draw a relation without a RelationSectionModel (e.g.
-            // productCategory.catalog drawing `relation:products`, or run.work owning
-            // `relation:purchases` via `report:run.import-purchases`) report via `customLoads`
-            // or their companion report slot.
-            return .ready()
+            let relation = String(output.dropFirst("relation:".count))
+            if let list = list(for: relation, in: relationSections) { return .of(list) }
+            // A table whose model has not arrived, or a section that has not reported yet, waits.
+            return relationCounts[relation]?.load { .ready(count: $0) } ?? .pending
         }
         if output.hasPrefix("records:") {
-            let key = String(output.dropFirst("records:".count))
-            return recordViewLoads[key]?.load ?? .pending
+            return recordViews[String(output.dropFirst("records:".count))]?
+                .load { .ready(count: $0.totalCount) } ?? .pending
         }
         if output.hasPrefix("chart:") {
-            let key = String(output.dropFirst("chart:".count))
-            return chartLoads[key]?.load ?? .pending
+            return charts[String(output.dropFirst("chart:".count))]?
+                .load { $0.isEmpty ? .empty : .ready() } ?? .pending
         }
         if output.hasPrefix("report:") {
             let rawSlot = String(output.dropFirst("report:".count))
             guard !rawSlot.isEmpty else { return .empty }
             let slot = ReportSlot(rawValue: rawSlot)
-            if RunReportBatch.pagedSlots.contains(slot) {
-                // Cursor-paged slots load on their own `ReportSlotModel`; keep them mounted.
-                return .ready()
-            }
-            if let reportBatch {
+            // A cursor-paged report reads and pages on its own `ReportSlotModel`; keep it mounted.
+            if RunReportBatch.pagedSlots.contains(slot) { return .ready() }
+            guard let reportBatch else { return .pending }
+            let answer: ReadLoad? =
                 if let presentation = reportBatch.presentation(for: slot) {
-                    guard presentation.isEmpty else { return .ready() }
-                    return presentation.glance?.figure == nil ? .empty : .emptyWithFigure
+                    !presentation.isEmpty
+                        ? .ready() : presentation.glance?.figure == nil ? .empty : .emptyWithFigure
+                } else {
+                    reportBatch.isLoaded ? .empty : nil
                 }
-                if reportBatch.loadError != nil { return .error }
-                return reportBatch.isLoaded ? .empty : .pending
-            }
-            return .ready()
+            return .resolved(answer, failed: reportBatch.loadFailure != nil)
         }
         if output == "photos" {
-            let count = DetailHeroMedia.gallery(descriptor: descriptor, row: row).count
-            return count == 0 ? .empty : .ready(count: count)
+            return .ready(count: DetailHeroMedia.gallery(descriptor: descriptor, row: row).count)
         }
         if output == "documents" {
-            let count = documentAttachments(in: row).count
-            return count == 0 ? .empty : .ready(count: count)
+            return .ready(count: documentAttachments(in: row).count)
         }
         if output == "activity" {
             guard !descriptor.presentation.activityRelations.isEmpty else { return .empty }
-            if activityError != nil { return .error }
-            if !activityLoaded { return .pending }
-            return activityEvents.isEmpty && activityCursor == nil
-                ? .empty : .ready(count: activityEvents.count)
+            return .resolved(
+                activity.value.map { events in
+                    // Another page means nobody has counted them all.
+                    activityCursor == nil ? .ready(count: events.count) : .ready(hasMore: true)
+                },
+                failed: activity.error != nil)
         }
         if output == "timeline" {
-            if timelineError != nil { return .error }
-            if !timelineLoaded { return .pending }
-            let empty = (timeline?.groups.isEmpty ?? true) && (timeline?.rows?.isEmpty ?? true)
-            return empty ? .empty : .ready()
+            guard descriptor.key.nativeActions.contains(.timeline) else { return .empty }
+            return timeline.load {
+                $0.groups.isEmpty && ($0.rows ?? []).isEmpty ? .empty : .ready()
+            }
         }
         if output == "view:repair-evidence" {
             return row.raw["purpose"]?.stringValue == "purchase_repair" ? .ready() : .empty

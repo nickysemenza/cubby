@@ -21,13 +21,14 @@ struct RecordPageContent: View {
     let relationSections: [RelationSectionModel]
     let connectedRecords: ConnectedRecordsPreviewModel?
     let quality: DetailQualityModel?
-    /// Optional screen-owned Run batch & session when rendering a Run.
-    var reportBatch: ReportBatchModel? = nil
-    var reportBatchStore: ReportBatchStore? = nil
+    /// The Run screen's own polled batch and session. Any other page reads its own reports.
+    var runReportBatch: ReportBatchModel? = nil
+    var runReportBatches: ReportBatchStore? = nil
     var runSession: RunConsoleSession? = nil
     var runCommands: [RunCommand] = []
     var busyRunCommandID: String? = nil
     var runCommandError: String? = nil
+    var runLoadError: String? = nil
     var runOpening: DetailPagePlanner.Opening? = nil
     var onRunCommand: ((RunCommand) -> Void)? = nil
     var onChanged: () -> Void = {}
@@ -35,15 +36,10 @@ struct RecordPageContent: View {
     var actionsBusy = false
     var onAddPhoto: (() -> Void)? = nil
     var onEdit: (() -> Void)? = nil
-    var onCreateRelation: (RelationSectionModel) -> Void = { _ in }
     var onOpenConnections: () -> Void = {}
-    var onMoreItemsChanged: ([DetailPagePlanner.MoreItem]) -> Void = { _ in }
-    @Binding var externalRevealSectionID: String?
-    @Binding var externalOpenTabID: String?
+    let menu: RecordPageMenu
 
     nonisolated static let wideMinimumWidth: CGFloat = 700
-    private static let overviewTab = "__overview__"
-    private static let allTab = "__all__"
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
@@ -55,7 +51,7 @@ struct RecordPageContent: View {
     @State private var loads: RecordPageLoadStore
     @State private var dock = InspectorDock()
     @State private var wide = false
-    @State private var activeTab = RecordPageContent.overviewTab
+    @State private var activeTab = RecordPageTabs.overview
     @State private var detailsExpanded = false
     @State private var expandedFolds: Set<String> = []
     @State private var machineryExpanded = false
@@ -64,8 +60,7 @@ struct RecordPageContent: View {
     @State private var scrollTargetID: String?
     @State private var scrollRevision = 0
     @State private var showingPhotosSheet = false
-    @State private var creatingProductInCategory = false
-    @State private var confirmingRunCommand: RunCommand?
+    @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
 
     init(
@@ -75,12 +70,13 @@ struct RecordPageContent: View {
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
-        reportBatch: ReportBatchModel? = nil,
-        reportBatchStore: ReportBatchStore? = nil,
+        runReportBatch: ReportBatchModel? = nil,
+        runReportBatches: ReportBatchStore? = nil,
         runSession: RunConsoleSession? = nil,
         runCommands: [RunCommand] = [],
         busyRunCommandID: String? = nil,
         runCommandError: String? = nil,
+        runLoadError: String? = nil,
         runOpening: DetailPagePlanner.Opening? = nil,
         onRunCommand: ((RunCommand) -> Void)? = nil,
         onChanged: @escaping () -> Void = {},
@@ -88,11 +84,8 @@ struct RecordPageContent: View {
         actionsBusy: Bool = false,
         onAddPhoto: (() -> Void)? = nil,
         onEdit: (() -> Void)? = nil,
-        onCreateRelation: @escaping (RelationSectionModel) -> Void = { _ in },
         onOpenConnections: @escaping () -> Void = {},
-        onMoreItemsChanged: @escaping ([DetailPagePlanner.MoreItem]) -> Void = { _ in },
-        externalRevealSectionID: Binding<String?> = .constant(nil),
-        externalOpenTabID: Binding<String?> = .constant(nil)
+        menu: RecordPageMenu
     ) {
         self.descriptor = descriptor
         self.row = row
@@ -100,12 +93,13 @@ struct RecordPageContent: View {
         self.relationSections = relationSections
         self.connectedRecords = connectedRecords
         self.quality = quality
-        self.reportBatch = reportBatch
-        self.reportBatchStore = reportBatchStore
+        self.runReportBatch = runReportBatch
+        self.runReportBatches = runReportBatches
         self.runSession = runSession
         self.runCommands = runCommands
         self.busyRunCommandID = busyRunCommandID
         self.runCommandError = runCommandError
+        self.runLoadError = runLoadError
         self.runOpening = runOpening
         self.onRunCommand = onRunCommand
         self.onChanged = onChanged
@@ -113,13 +107,12 @@ struct RecordPageContent: View {
         self.actionsBusy = actionsBusy
         self.onAddPhoto = onAddPhoto
         self.onEdit = onEdit
-        self.onCreateRelation = onCreateRelation
         self.onOpenConnections = onOpenConnections
-        self.onMoreItemsChanged = onMoreItemsChanged
-        self._externalRevealSectionID = externalRevealSectionID
-        self._externalOpenTabID = externalOpenTabID
+        self.menu = menu
         _loads = State(initialValue: RecordPageLoadStore(descriptor: descriptor, recordID: row.id))
     }
+
+    private var reportBatch: ReportBatchModel? { runReportBatch ?? loads.reportBatch }
 
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
@@ -158,9 +151,7 @@ struct RecordPageContent: View {
             actions: descriptor.presentation.heroActions.map(\.rawValue),
             loadOf: load,
             can: { action in
-                Self.allows(
-                    action, row: row, canEdit: onEdit != nil,
-                    pageActions: descriptor.presentation.heroActions.map(\.rawValue))
+                RecordPageAdd.allows(action, row: row, canEdit: onEdit != nil)
             },
             opening: runOpening,
             reveal: revealedSectionID
@@ -229,58 +220,35 @@ struct RecordPageContent: View {
         }
         .environment(dock)
         .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
-        .modifier(OptionalReportBatchStoreModifier(store: reportBatchStore))
-        .onChange(of: externalRevealSectionID) { _, sectionID in
-            guard let sectionID else { return }
-            externalRevealSectionID = nil
-            jump(to: sectionID, in: plan)
-        }
-        .onChange(of: externalOpenTabID) { _, tabID in
-            guard let tabID else { return }
-            externalOpenTabID = nil
-            if tabID == "__all__" {
-                activeTab = Self.allTab
-            } else {
-                activeTab = tabID
+        .modifier(OptionalReportBatchStoreModifier(store: runReportBatches ?? loads.reportBatches))
+        .onChange(of: menu.choice) { _, choice in
+            guard let choice else { return }
+            menu.choice = nil
+            switch choice {
+            case .tab(let id): activeTab = id
+            case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
             }
         }
-        .onChange(of: currentPlan.more) { _, items in
-            onMoreItemsChanged(items)
-        }
-        .onAppear {
-            onMoreItemsChanged(currentPlan.more)
-        }
-        .onChange(of: runCommands) { _, updated in
-            if RunCommandRunner.shouldCloseConfirmation(confirming: confirmingRunCommand, available: updated)
-            {
-                confirmingRunCommand = nil
-            }
-        }
-        .confirmationDialog(
-            confirmingRunCommand?.label ?? "",
-            isPresented: Binding(
-                get: { confirmingRunCommand != nil },
-                set: { if !$0 { confirmingRunCommand = nil } }),
-            titleVisibility: .visible,
-            presenting: confirmingRunCommand
-        ) { command in
-            Button(command.label, role: command.tone == .destructive ? .destructive : nil) {
-                confirmingRunCommand = nil
-                onRunCommand?(command)
-            }
-        } message: { command in
-            Text(command.description)
+        .onChange(of: currentPlan.more, initial: true) { _, items in
+            menu.items = items
         }
         .sheet(isPresented: $showingPhotosSheet) {
             RecordPhotosSheet(descriptor: descriptor, row: row)
         }
-        .sheet(isPresented: $creatingProductInCategory) {
+        .sheet(item: $creating) { draft in
             EntityEditorSheet(
-                key: .product,
-                mode: .create(prefill: ["categoryId": .string(row.id)]),
-                createFields: nil
+                key: draft.target,
+                mode: .create(prefill: draft.prefill),
+                createFields: draft.createFields
             ) { _ in
-                onChanged()
+                if let relation = relationSections.first(where: { $0.id == draft.sectionID }) {
+                    Task {
+                        await relation.list.refresh()
+                        await relation.loadConnectionEvidence()
+                    }
+                } else {
+                    onChanged()
+                }
             }
             .environment(appModel)
         }
@@ -291,6 +259,12 @@ struct RecordPageContent: View {
                 replacing: true)
             async let traceLoad: Void = loadTrace(replacing: true)
             _ = await (secondary, traceLoad)
+        }
+        // The page's reports load once and poll while any is live, whether or not a section that
+        // draws one is on screen: figures and folded summaries read them too.
+        .task(id: row.id) {
+            loads.attach(client: appModel.client)
+            await loads.reportBatch?.hold()
         }
         .onChange(of: detailRefreshToken) { _, token in
             guard token > 0 else { return }
@@ -304,21 +278,6 @@ struct RecordPageContent: View {
             }
         }
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
-    }
-
-    /// Whether this member may run `action`, matching web's `resolvePageActionAllowed`. Without the
-    /// server's word on a create, a member who may edit the record may add to it; unknown is no.
-    static func allows(_ action: String, row: EntityRow, canEdit: Bool, pageActions: [String]) -> Bool {
-        let states = row.actionAvailability
-        let mayEdit = canEdit && states?.first { $0.id == "edit" }?.enabled != false
-        if action == "edit" { return mayEdit }
-        if action.hasPrefix("create:") {
-            let target = EntityKey(rawValue: String(action.dropFirst("create:".count)))
-            guard target?.nativeActions.contains(.create) == true else { return false }
-            return states?.first { $0.id == action }?.enabled
-                ?? (pageActions.contains("edit") && mayEdit)
-        }
-        return true
     }
 
     /// Identifies one page load. The row can arrive before its relation sections, so a section that
@@ -405,7 +364,7 @@ struct RecordPageContent: View {
                     perform: onAction
                 )
             }
-            if let error = runSession?.error {
+            if let error = runSession?.error ?? runLoadError {
                 InlineLoadFailure(message: error) { onChanged() }
             }
             if let error = runCommandError ?? runSession?.actionError {
@@ -424,11 +383,7 @@ struct RecordPageContent: View {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(barCommands) { command in
                     Button {
-                        if command.confirm {
-                            confirmingRunCommand = command
-                        } else {
-                            onRunCommand?(command)
-                        }
+                        onRunCommand?(command)
                     } label: {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             Text(command.label)
@@ -458,23 +413,18 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private func tabBar(plan: DetailPagePlanner.Plan) -> some View {
-        let fullViews = Dictionary(
-            uniqueKeysWithValues: (plan.tabs + plan.moreTabs).map { ($0.id, $0) })
-        if !plan.tabs.isEmpty || activeTab != Self.overviewTab {
+        let current = RecordPageTabs.current(activeTab, in: plan)
+        if !plan.tabs.isEmpty || current != RecordPageTabs.overview {
             ScrollView(.horizontal) {
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    tabChip(id: Self.overviewTab, label: "Overview", count: nil)
+                    tabChip(id: RecordPageTabs.overview, label: "Overview", count: nil, current: current)
                     ForEach(plan.tabs) { tab in
-                        tabChip(id: tab.id, label: tab.title, count: tab.count)
+                        tabChip(id: tab.id, label: tab.title, count: tab.count, current: current)
                     }
-                    if activeTab != Self.overviewTab,
-                        !plan.tabs.contains(where: { $0.id == activeTab })
-                    {
-                        if let extra = fullViews[activeTab] {
-                            tabChip(id: extra.id, label: extra.title, count: extra.count)
-                        } else if activeTab == Self.allTab {
-                            tabChip(id: Self.allTab, label: "All sections", count: nil)
-                        }
+                    if let extra = plan.moreTabs.first(where: { $0.id == current }) {
+                        tabChip(id: extra.id, label: extra.title, count: extra.count, current: current)
+                    } else if current == RecordPageTabs.all {
+                        tabChip(id: current, label: "All sections", count: nil, current: current)
                     }
                 }
                 .padding(.vertical, 2)
@@ -484,8 +434,8 @@ struct RecordPageContent: View {
         }
     }
 
-    private func tabChip(id: String, label: String, count: Int?) -> some View {
-        let selected = activeTab == id
+    private func tabChip(id: String, label: String, count: Int?, current: String) -> some View {
+        let selected = current == id
         return Button {
             activeTab = id
         } label: {
@@ -563,9 +513,12 @@ struct RecordPageContent: View {
                     descriptor: descriptor,
                     row: row,
                     title: figSection.title,
+                    retry: figSection.retry,
                     figures: items,
                     loads: loads,
                     loadOf: load,
+                    relationSections: relationSections,
+                    connectedRecords: connectedRecords,
                     reportBatch: reportBatch,
                     onJump: { jump(to: $0, in: plan) }
                 )
@@ -588,6 +541,7 @@ struct RecordPageContent: View {
                 sectionView(
                     section,
                     place: .side,
+                    plan: plan,
                     factSlice: isFactBody && allowed < total ? (0..<allowed) : nil,
                     showsUnrecordedSummary: allowed >= total
                 )
@@ -628,12 +582,13 @@ struct RecordPageContent: View {
                     let allowed = allotted[index]
                     let total = counts[index]
                     if allowed == 0 {
-                        sectionView(section, place: .side)
+                        sectionView(section, place: .side, plan: plan)
                             .id(section.id)
                     } else if allowed < total {
                         sectionView(
                             section,
                             place: .side,
+                            plan: plan,
                             factSlice: allowed..<total,
                             showsUnrecordedSummary: true
                         )
@@ -655,9 +610,12 @@ struct RecordPageContent: View {
                         descriptor: descriptor,
                         row: row,
                         title: section.title,
+                        retry: section.retry,
                         figures: items,
                         loads: loads,
                         loadOf: load,
+                        relationSections: relationSections,
+                        connectedRecords: connectedRecords,
                         reportBatch: reportBatch,
                         onJump: { jump(to: $0, in: plan) }
                     )
@@ -669,7 +627,7 @@ struct RecordPageContent: View {
                 if case .figures = section.body {
                     EmptyView()
                 } else {
-                    sectionView(section, place: .side)
+                    sectionView(section, place: .side, plan: plan)
                         .id(section.id)
                 }
             }
@@ -680,32 +638,17 @@ struct RecordPageContent: View {
 
     // MARK: Main Column
 
-    @ViewBuilder
+    /// One list whatever the tab: a kept section stays the same view, only hidden, so what a member
+    /// typed in it survives.
     private func mainColumnSections(plan: DetailPagePlanner.Plan) -> some View {
-        let fullViews = Dictionary(
-            uniqueKeysWithValues: (plan.tabs + plan.moreTabs).map { ($0.id, $0) })
-
-        if activeTab == Self.overviewTab {
-            ForEach(plan.main) { section in
-                sectionView(section, place: .main)
-                    .id(section.id)
-            }
-        } else if activeTab == Self.allTab {
-            let extraTabs = (plan.tabs + plan.moreTabs).filter { tab in
-                !plan.main.contains(where: { $0.id == tab.id })
-            }
-            ForEach(plan.main + extraTabs) { section in
-                let full = fullViews[section.id] ?? section
-                sectionView(full, place: .main, forceOpen: true)
-                    .id(section.id)
-            }
-        } else if let solo = fullViews[activeTab] {
-            sectionView(solo, place: .main, forceOpen: true)
-                .id(solo.id)
-        } else {
-            ForEach(plan.main) { section in
-                sectionView(section, place: .main)
-                    .id(section.id)
+        let drawn = RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
+        let first = drawn.first { !$0.hidden }?.id
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(drawn) { item in
+                sectionView(item.section, place: .main, plan: plan, forceOpen: item.full)
+                    .padding(.top, item.hidden || item.id == first ? 0 : CubbyTokens.Space.md)
+                    .keptMounted(hidden: item.hidden)
+                    .id(item.id)
             }
         }
     }
@@ -715,6 +658,7 @@ struct RecordPageContent: View {
     private func sectionView(
         _ section: DetailPagePlanner.PlannedSection,
         place: RecordPagePlace,
+        plan: DetailPagePlanner.Plan,
         factSlice: Range<Int>? = nil,
         showsUnrecordedSummary: Bool = true,
         forceOpen: Bool = false
@@ -742,8 +686,7 @@ struct RecordPageContent: View {
             showsUnrecordedSummary: showsUnrecordedSummary,
             isExpanded: foldBinding,
             onChanged: onChanged,
-            onCreateRelation: onCreateRelation,
-            onCreateProductInCategory: { creatingProductInCategory = true },
+            onAdd: { add($0, to: section.id, in: plan) },
             onOpenFullSection: { sectionID in
                 activeTab = sectionID
                 scrollTargetID = sectionID
@@ -752,6 +695,10 @@ struct RecordPageContent: View {
             onOpenPhotosSheet: { showingPhotosSheet = true },
             onOpenConnections: onOpenConnections
         )
+        .environment(
+            \.keepsFoldedContent,
+            descriptor.presentation.page.sections.first { $0.id == section.id }
+                .map(RecordPageTabs.staysMounted) ?? false)
     }
 
     // MARK: Needs, Gaps & Machinery
@@ -867,33 +814,40 @@ struct RecordPageContent: View {
             scrollRevision += 1
             return
         }
-        guard let target = plan.linkTargets[sectionID] else { return }
-        switch target.place {
-        case .hidden:
-            revealedSectionID = sectionID
-            if descriptor.presentation.page.sections.first(where: { $0.id == sectionID })?.weight
-                == .reference
-            {
-                detailsExpanded = true
-                showsInspector = true
-            }
-        case .side:
+        guard let target = plan.linkTargets[sectionID],
+            let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
+        else { return }
+        if target.place == .hidden { revealedSectionID = sectionID }
+        activeTab = RecordPageTabs.tab(
+            showing: section, from: RecordPageTabs.current(activeTab, in: plan))
+        if section.weight == .reference && !section.tab {
             detailsExpanded = true
             showsInspector = true
-        case .tab:
-            activeTab = sectionID
-        case .main:
-            if activeTab != Self.overviewTab && activeTab != Self.allTab {
-                activeTab = Self.overviewTab
-            }
-        case .header, .record:
-            break
         }
         if target.folded {
             expandedFolds.insert(sectionID)
         }
         scrollTargetID = sectionID
         scrollRevision += 1
+    }
+
+    // MARK: Add
+
+    private func add(_ actions: [String], to sectionID: String, in plan: DetailPagePlanner.Plan) {
+        guard let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
+        else { return }
+        switch RecordPageAdd.resolve(
+            actions: actions, section: section, recordID: row.id, relationSections: relationSections)
+        {
+        case .edit: onEdit?()
+        case .create(let draft): creating = draft
+        case .includeDescendants(let sectionID):
+            jump(to: sectionID, in: plan)
+            Task {
+                await relationSections.first { $0.id == sectionID }?.setIncludesDescendants(true)
+            }
+        case .open(let sectionID): jump(to: sectionID, in: plan)
+        }
     }
 
     private func loadTrace(replacing: Bool) async {

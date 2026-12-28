@@ -388,8 +388,13 @@ struct RecordPageTests {
         #expect(notice.detail == "Synthetic failure")
         #expect(RunWorkPresentation.shouldShowPhotoProgress(in: failedRaw, review: nil) == false)
         #expect(
-            RunWorkPresentation.emptyPhotoBatchMessage(in: failedRaw, review: nil)
+            RunWorkPresentation.emptyPhotoBatchMessage(
+                in: failedRaw, photos: .loaded(hasPhotos: false))
                 == "No photos have been uploaded for this batch.")
+        // Only an answer can say there are none.
+        for photos in [RunPhotoReview.pending, .failed, .loaded(hasPhotos: true)] {
+            #expect(RunWorkPresentation.emptyPhotoBatchMessage(in: failedRaw, photos: photos) == nil)
+        }
 
         let unknownCodeRaw: JSONValue = [
             "id": "RUN-FAIL2",
@@ -406,7 +411,9 @@ struct RecordPageTests {
             "status": "running",
         ]
         #expect(RunWorkPresentation.shouldShowPhotoProgress(in: activePhotoRaw, review: nil) == true)
-        #expect(RunWorkPresentation.emptyPhotoBatchMessage(in: activePhotoRaw, review: nil) == nil)
+        #expect(
+            RunWorkPresentation.emptyPhotoBatchMessage(
+                in: activePhotoRaw, photos: .loaded(hasPhotos: false)) == nil)
     }
 
     @Test("Run commands appear in exactly one place: action bar first, overflow and cancel in More")
@@ -482,26 +489,30 @@ struct RecordPageTests {
         #expect(after == RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: sections))
     }
 
-    @Test("Add follows the server's word, then edit permission, and is refused when unknown")
-    func createPermissionFollowsServerThenEdit() throws {
-        func allows(
-            _ action: String, _ states: JSONValue?, canEdit: Bool = true, pageActions: [String] = ["edit"]
-        ) throws -> Bool {
+    @Test("Add needs the server's explicit yes; edit is the server's word over what native can edit")
+    func createPermissionNeedsAnExplicitYes() throws {
+        func allows(_ action: String, _ states: JSONValue?, canEdit: Bool = true) throws -> Bool {
             var raw: [String: JSONValue] = ["id": "CAT-2222", "name": "Synthetic"]
             raw["actions"] = states
             let row = try #require(EntityCatalog[.productCategory].row(from: .object(raw)))
-            return RecordPageContent.allows(action, row: row, canEdit: canEdit, pageActions: pageActions)
+            return RecordPageAdd.allows(action, row: row, canEdit: canEdit)
         }
         let noEdit: JSONValue = [["id": "edit", "enabled": false]]
-        #expect(try allows("create:product", nil))
-        #expect(try allows("create:product", nil, canEdit: false) == false)
-        #expect(try allows("create:product", nil, pageActions: []) == false)
-        #expect(try allows("create:product", noEdit) == false)
-        #expect(try allows("edit", noEdit) == false)
-        #expect(
-            try allows("create:product", [["id": "create:product", "enabled": true]], canEdit: false))
+        let yes: JSONValue = [["id": "create:product", "enabled": true]]
+        // Edit permission never stands in for a missing create verdict.
+        #expect(try allows("create:product", nil) == false)
+        #expect(try allows("create:product", [["id": "edit", "enabled": true]]) == false)
+        #expect(try allows("create:product", yes, canEdit: false))
         #expect(try allows("create:product", [["id": "create:product", "enabled": false]]) == false)
-        #expect(try allows("create:no-such-entity", nil) == false)
+        #expect(try allows("create:productCategory", yes) == false)
+        #expect(
+            try allows("create:no-such-entity", [["id": "create:no-such-entity", "enabled": true]])
+                == false)
+        #expect(try allows("edit", nil))
+        #expect(try allows("edit", nil, canEdit: false) == false)
+        #expect(try allows("edit", noEdit) == false)
+        #expect(try allows("include-descendants", nil, canEdit: false))
+        #expect(try allows("no-such-action", nil) == false)
     }
 
     @Test("Run poll tick does not refetch the whole record when status is unchanged")

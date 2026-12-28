@@ -1,0 +1,552 @@
+import CubbyAPI
+import CubbyAPISupport
+import CubbyKit
+import CubbyRecordUI
+import CubbyRecordWorkflows
+import CubbyTestSupport
+import Foundation
+import Synchronization
+import Testing
+
+@testable import CubbyRecords
+
+private typealias PageStub = StubURLProtocol<RecordPageReadTests>
+
+/// The page's real loader, list and draft models over a stubbed server.
+@Suite("Record page reads, drafts and Add", .timeLimit(.minutes(1)), .serialized)
+@MainActor
+struct RecordPageReadTests {
+    private typealias ReadLoad = DetailPagePlanner.ReadLoad
+
+    private func makeClient() throws -> CubbyClient {
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("tok"), for: "localhost:3000")
+        return CubbyClient(
+            baseURL: URL(string: "http://localhost:3000")!,
+            credentials: CredentialProvider(host: "localhost:3000", store: store),
+            session: PageStub.session(parking: true))
+    }
+
+    private func answer(_ handler: @escaping StubNetworking.Handler) {
+        PageStub.handler.withLock { $0 = handler }
+    }
+
+    private nonisolated static func data(_ value: JSONValue) -> Data {
+        try! JSONEncoder().encode(value)
+    }
+
+    private nonisolated static func operation(_ request: URLRequest) -> String {
+        request.url?.lastPathComponent ?? ""
+    }
+
+    private func row(_ key: EntityKey, _ raw: JSONValue) throws -> EntityRow {
+        try #require(EntityCatalog[key].row(from: raw))
+    }
+
+    private func load(
+        _ store: RecordPageLoadStore, _ output: String, _ row: EntityRow,
+        relations: [RelationSectionModel] = []
+    ) -> ReadLoad? {
+        store.loadOf(
+            output, row: row, relationSections: relations, connectedRecords: nil, quality: nil,
+            reportBatch: store.reportBatch)
+    }
+
+    // MARK: Spending draft
+
+    private nonisolated static func preview(_ request: JSONValue, fingerprint: String) -> JSONValue {
+        [
+            "request": request, "fingerprint": .string(fingerprint), "policyRevision": "p1",
+            "expenseCount": 1, "changedExpenseCount": 1, "unpricedExpenseCount": 0,
+            "beforeUncategorizedExpenseCount": 0, "afterUncategorizedExpenseCount": 0,
+            "categoryDeltas": [],
+        ]
+    }
+
+    private nonisolated static let inherit: JSONValue = [
+        "action": "productCategory", "productCategoryId": "CAT-2222",
+        "spendingCategoryMode": "inherit", "spendingCategoryId": nil,
+    ]
+
+    /// Previews and saves succeed; `gate` holds the operation named `held` until it is opened.
+    private func answerSpending(
+        holding held: String, _ gate: Gate, recording sent: SentInputs? = nil
+    ) {
+        answer { request in
+            let name = Self.operation(request)
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            if name == "spendingClassification.apply" { sent?.append(input) }
+            if name == held { gate.holdBlocking() }
+            // The wire's answer names the category even when the request left it out.
+            var asked = input["request"]?.objectValue ?? [:]
+            if asked["spendingCategoryId"] == nil { asked["spendingCategoryId"] = .null }
+            let preview = Self.preview(.object(asked), fingerprint: "f1")
+            guard name == "spendingClassification.apply" else { return (200, Self.data(preview)) }
+            return (
+                200,
+                Self.data([
+                    "applied": true, "updatedRecords": 1, "impact": preview,
+                    "undo": ["request": Self.inherit, "fingerprint": "undo-1"],
+                ])
+            )
+        }
+    }
+
+    private func draft() throws -> CategorySpendingDraft {
+        CategorySpendingUndoCache.receipts["CAT-2222"] = nil
+        return CategorySpendingDraft(
+            row: try row(
+                .productCategory,
+                ["id": "CAT-2222", "name": "Synthetic", "spendingCategoryMode": "inherit"]))
+    }
+
+    @Test("A preview that lands after a newer edit neither shows nor clears the draft")
+    func latePreviewIsDropped() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let gate = Gate()
+        answerSpending(holding: "spendingClassification.preview", gate)
+        let client = try makeClient()
+        let draft = try draft()
+        draft.setCategory(EntityPick(id: "SPC-2222", title: "First"))
+        draft.setMode(.mapped)
+
+        let read = Task { await draft.loadPreview(client: client) }
+        await gate.arrivals()
+        #expect(draft.work == .previewing)
+        #expect(draft.busy)
+        draft.setCategory(EntityPick(id: "SPC-3333", title: "Second"))
+        gate.open()
+        await read.value
+
+        #expect(draft.review == nil)
+        #expect(draft.dirty)
+        #expect(draft.selectedCategory?.id == "SPC-3333")
+        #expect(!draft.busy)
+
+        // The same read, unedited, is shown.
+        await draft.loadPreview(client: client)
+        #expect(draft.failure == nil)
+        #expect(draft.review?.preview.fingerprint == "f1")
+    }
+
+    @Test("A save that lands after a newer edit keeps the edit unsaved, and Undo waits for it")
+    func lateSaveKeepsNewerEdit() async throws {
+        defer {
+            PageStub.handler.withLock { $0 = nil }
+            CategorySpendingUndoCache.receipts["CAT-2222"] = nil
+        }
+        let gate = Gate()
+        let sent = SentInputs()
+        answerSpending(holding: "spendingClassification.apply", gate, recording: sent)
+        let client = try makeClient()
+        let draft = try draft()
+        draft.setMode(.mapped)
+        draft.setCategory(EntityPick(id: "SPC-2222", title: "First"))
+        await draft.loadPreview(client: client)
+        #expect(draft.review != nil)
+
+        let save = Task { await draft.save(client: client) }
+        await gate.arrivals()
+        #expect(draft.work == .saving)
+        draft.setCategory(EntityPick(id: "SPC-3333", title: "Second"))
+        gate.open()
+        #expect(await save.value)
+
+        // The server saved the previewed request; the newer pick is still the member's to save.
+        #expect(
+            sent.all.map { $0["request"]?["spendingCategoryId"]?.stringValue } == ["SPC-2222"])
+        #expect(draft.dirty)
+        #expect(draft.savedMessage == nil)
+        #expect(draft.selectedCategory?.id == "SPC-3333")
+        #expect(draft.undoReceipt?.fingerprint == "undo-1")
+
+        // Undo would replace the pick, so it is refused and sends nothing.
+        #expect(!draft.canUndo)
+        #expect(await draft.undo(client: client) == false)
+        #expect(sent.all.count == 1)
+
+        // Saved and settled, it is offered.
+        await draft.loadPreview(client: client)
+        #expect(await draft.save(client: client))
+        #expect(!draft.dirty)
+        #expect(draft.savedMessage == "Saved")
+        #expect(draft.canUndo)
+        #expect(await draft.undo(client: client))
+        #expect(sent.all.last?["fingerprint"]?.stringValue == "undo-1")
+        #expect(draft.undoReceipt == nil)
+    }
+
+    // MARK: Failed refreshes
+
+    @Test("A refresh that fails keeps the chart, counts and reports it has, and says it failed")
+    func failedRefreshKeepsContentAndSaysSo() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let down = Switch()
+        answer { request in
+            if down.isOn { return (400, Data()) }
+            switch Self.operation(request) {
+            case "entity.monthlyExpenseSpend":
+                return (200, Self.data([["month": "2026-01", "cents": 100]]))
+            case "entity.connectedRecords":
+                return (200, Self.data(["targetEntity": "purchase", "totalCount": 7, "items": []]))
+            default: return (400, Data())
+            }
+        }
+        let client = try makeClient()
+        let vendor = try row(.vendor, ["id": "VEN-2222", "name": "Synthetic"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
+        await store.loadChart(viewKey: "relation:expenses", client: client)
+        await store.loadRecordsView(viewKey: "purchases", client: client)
+        #expect(load(store, "chart:relation:expenses", vendor) == .ready())
+        #expect(load(store, "records:purchases", vendor) == .ready(count: 7))
+
+        down.isOn = true
+        await store.loadChart(viewKey: "relation:expenses", client: client)
+        await store.loadRecordsView(viewKey: "purchases", client: client)
+        #expect(load(store, "chart:relation:expenses", vendor) == .ready(failed: true))
+        #expect(load(store, "records:purchases", vendor) == .ready(count: 7, failed: true))
+        #expect(
+            store.failureMessage(
+                for: ["chart:relation:expenses"], relationSections: [], connectedRecords: nil,
+                reportBatch: nil) != nil)
+
+        // Nothing to keep: the failure is the only thing to draw.
+        await store.loadChart(viewKey: "never-read", client: client)
+        #expect(load(store, "chart:never-read", vendor) == .error)
+
+        down.isOn = false
+        await store.retry(
+            outputs: ["chart:relation:expenses"], client: client, relationSections: [],
+            connectedRecords: nil, reportBatch: nil)
+        #expect(load(store, "chart:relation:expenses", vendor) == .ready())
+    }
+
+    @Test("An empty section whose refresh failed stays on the page with its Retry")
+    func emptyThenFailedSectionStays() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let down = Switch()
+        answer { _ in
+            down.isOn ? (400, Data()) : (200, Self.data([]))
+        }
+        let client = try makeClient()
+        let vendor = try row(.vendor, ["id": "VEN-2222", "name": "Synthetic"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
+        func spend() -> DetailPagePlanner.PlannedSection? {
+            DetailPagePlanner.plan(
+                page: EntityCatalog[.vendor].presentation.page, actions: [],
+                loadOf: { load(store, $0, vendor) }, can: { _ in false }
+            ).main.first { $0.id == "monthly-spend" }
+        }
+        await store.loadChart(viewKey: "relation:expenses", client: client)
+        #expect(spend() == nil)
+        down.isOn = true
+        await store.loadChart(viewKey: "relation:expenses", client: client)
+        let failed = try #require(spend())
+        #expect(failed.state == .error)
+        #expect(failed.retry == ["chart:relation:expenses"])
+    }
+
+    // MARK: Every declared read has an owner
+
+    @Test("A page that is not a Run's reads its own reports, figures included")
+    func pageOwnsItsReportBatch() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let down = Switch()
+        answer { request in
+            guard Self.operation(request) == "entityReport.getMany", !down.isOn else {
+                return (400, Data())
+            }
+            let slots = StubNetworking.operationInput(of: request)?["slots"]?.arrayValue ?? []
+            return (
+                200,
+                Self.data([
+                    "reports": .array(
+                        slots.map {
+                            [
+                                "slot": $0,
+                                "report": [
+                                    "blocks": [["kind": "note", "text": "Synthetic"]], "live": false,
+                                ],
+                            ]
+                        })
+                ])
+            )
+        }
+        let client = try makeClient()
+        let vendor = try row(.vendor, ["id": "VEN-2222", "name": "Synthetic"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
+        #expect(load(store, "report:vendor.frequent-products", vendor) == .pending)
+
+        store.attach(client: client)
+        let batch = try #require(store.reportBatch)
+        for slot in ["vendor.frequent-products", "vendor.email-summary", "vendor.mail-search"] {
+            #expect(try #require(store.reportBatches).contains(ReportSlot(rawValue: slot)))
+        }
+        await batch.refresh()
+        #expect(batch.loadError == nil)
+        #expect(load(store, "report:vendor.frequent-products", vendor) == .ready())
+        #expect(load(store, "report:vendor.email-summary", vendor) == .ready())
+
+        down.isOn = true
+        await batch.refresh()
+        #expect(load(store, "report:vendor.frequent-products", vendor) == .ready(failed: true))
+
+        // A Run's screen polls its own.
+        let run = RecordPageLoadStore(descriptor: EntityCatalog[.run], recordID: "RUN-2222")
+        run.attach(client: client)
+        #expect(run.reportBatch == nil)
+    }
+
+    @Test("A relation figure with no table reads its own count")
+    func relationFigureCountsItself() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let asked = SentInputs()
+        answer { request in
+            guard Self.operation(request) == "entity.connectedRecords" else { return (400, Data()) }
+            asked.append(StubNetworking.operationInput(of: request) ?? [:])
+            return (200, Self.data(["targetEntity": "product", "totalCount": 3, "items": []]))
+        }
+        let client = try makeClient()
+        let device = try row(.device, ["id": "DEV-2222", "name": "Synthetic"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.device], recordID: device.id)
+        #expect(load(store, "relation:installs", device) == .pending)
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        for relation in ["owner", "hardware", "installs"] {
+            #expect(load(store, "relation:\(relation)", device) == .ready(count: 3))
+            #expect(asked.all.contains { $0["viewKey"] == .string("relation:\(relation)") })
+        }
+    }
+
+    // MARK: A Run's child runs
+
+    @Test("Child runs page past the first read, and only an answer can say there are none")
+    func childRunsPage() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let down = Switch()
+        down.isOn = true
+        let asked = SentInputs()
+        answer { request in
+            guard Self.operation(request) == "entity.list", !down.isOn else { return (400, Data()) }
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            guard input["entity"] == "run" else {
+                return (
+                    200,
+                    Self.data([
+                        "items": [],
+                        "meta": [
+                            "pageIndex": 0, "pageSize": 25, "totalCount": 0, "hasNextPage": false,
+                        ],
+                    ])
+                )
+            }
+            asked.append(input)
+            let text = String(decoding: Self.data(input), as: UTF8.self)
+            let second = text.contains("\"pageIndex\":1") || text.contains("\"page\":2")
+            let ids = second ? 26...30 : 1...25
+            return (
+                200,
+                Self.data([
+                    "items": .array(
+                        ids.map {
+                            [
+                                "id": .string("RUN-C\($0)"), "purpose": "mail_import",
+                                "status": "completed",
+                            ]
+                        }),
+                    "meta": [
+                        "pageIndex": second ? 1 : 0, "pageSize": 25, "totalCount": 30,
+                        "hasNextPage": .bool(!second),
+                    ],
+                ])
+            )
+        }
+        let client = try makeClient()
+        let run = try row(.run, ["id": "RUN-2222", "purpose": "mail_import", "status": "running"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.run], recordID: run.id)
+        // Not read yet, then failed: neither is "no child runs".
+        #expect(load(store, "relation:children", run) == .pending)
+        store.attach(client: client)
+        let children = try #require(store.runRelations["children"])
+        #expect(RecordPageList<Never>.placeholder(for: children) == .loading)
+        await children.loadInitial()
+        #expect(load(store, "relation:children", run) == .error)
+        #expect(RecordPageList<Never>.placeholder(for: children) == nil)
+
+        down.isOn = false
+        await store.retry(
+            outputs: ["relation:children"], client: client, relationSections: [],
+            connectedRecords: nil, reportBatch: nil)
+        #expect(children.rows.count == 25)
+        #expect(load(store, "relation:children", run) == .ready(count: 30, hasMore: true))
+        #expect(
+            String(decoding: Self.data(try #require(asked.all.first)), as: UTF8.self)
+                .contains("RUN-2222"))
+
+        await children.loadNextPage()
+        #expect(children.rows.count == 30)
+        #expect(!children.hasMore)
+
+        // What was read stays beside a failed refresh.
+        down.isOn = true
+        await children.refresh()
+        #expect(!children.rows.isEmpty)
+        #expect(RecordPageList<Never>.placeholder(for: children) == nil)
+        #expect(load(store, "relation:children", run)?.state == .ready)
+        #expect(
+            store.failureMessage(
+                for: ["relation:children"], relationSections: [], connectedRecords: nil,
+                reportBatch: nil) != nil)
+
+        // An empty answer is the one that says so.
+        let jobs = try #require(store.runRelations["image-jobs"])
+        down.isOn = false
+        await jobs.loadInitial()
+        #expect(RecordPageList<Never>.placeholder(for: jobs) == .empty)
+    }
+
+    // MARK: Add
+
+    private func section(_ key: EntityKey, _ id: String) throws -> RecordPageSection {
+        try #require(EntityCatalog[key].presentation.page.sections.first { $0.id == id })
+    }
+
+    @Test("Add opens an editor only for the action the planner permitted")
+    func addOpensOnlyWhatIsPermitted() throws {
+        let relations = RelationSectionModel.pageSections(
+            of: EntityCatalog[.productCategory], recordID: "CAT-2222", client: try makeClient())
+        func add(_ actions: [String], _ id: String) throws -> RecordPageAdd {
+            RecordPageAdd.resolve(
+                actions: actions, section: try section(.productCategory, id), recordID: "CAT-2222",
+                relationSections: relations)
+        }
+        guard
+            case .create(let child) = try add(
+                ["create:productCategory", "include-descendants"], "subcategories")
+        else {
+            Issue.record("A permitted create opens its editor")
+            return
+        }
+        #expect(child.target == .productCategory)
+        #expect(child.prefill["parentId"] != nil)
+        // The seed could draft a subcategory, but only descendants were permitted.
+        #expect(
+            try add(["include-descendants"], "subcategories")
+                == .includeDescendants(sectionID: "subcategories"))
+        // Another entity's create is not this section's.
+        #expect(try add(["create:product"], "subcategories") == .open(sectionID: "subcategories"))
+        #expect(try add([], "subcategories") == .open(sectionID: "subcategories"))
+        #expect(try add(["edit"], "about") == .edit)
+        guard case .create(let product) = try add(["create:product"], "catalog") else {
+            Issue.record("The catalog drafts a product")
+            return
+        }
+        #expect(product.target == .product)
+        #expect(product.prefill == ["categoryId": "CAT-2222"])
+    }
+
+    @Test("More offers exactly the Adds the planner permitted, on a category and on a Run")
+    func moreOffersPlannedAdds() throws {
+        func menu(_ key: EntityKey, _ raw: JSONValue, empty: Set<String>) throws -> RecordPageMenu {
+            let row = try row(key, raw)
+            let menu = RecordPageMenu()
+            menu.items =
+                DetailPagePlanner.plan(
+                    page: EntityCatalog[key].presentation.page, actions: [],
+                    loadOf: { empty.contains($0) ? .empty : .ready() },
+                    can: { RecordPageAdd.allows($0, row: row, canEdit: false) }
+                ).more
+            return menu
+        }
+        let denied = try menu(
+            .productCategory,
+            [
+                "id": "CAT-2222", "name": "Synthetic",
+                "actions": [["id": "create:productCategory", "enabled": false, "reason": "No"]],
+            ], empty: ["relation:children"])
+        #expect(
+            denied.adds.map(\.choice)
+                == [.add(sectionID: "subcategories", actions: ["include-descendants"])])
+        #expect(denied.adds.first?.label == "Show subcategories (descendants)")
+
+        let allowed = try menu(
+            .productCategory,
+            [
+                "id": "CAT-2222", "name": "Synthetic",
+                "actions": [["id": "create:productCategory", "enabled": true]],
+            ], empty: ["relation:children"])
+        #expect(
+            allowed.adds.map(\.choice) == [
+                .add(
+                    sectionID: "subcategories",
+                    actions: ["create:productCategory", "include-descendants"])
+            ])
+        #expect(allowed.adds.first?.label == "Add subcategories")
+
+        let run = try menu(
+            .run, ["id": "RUN-2222", "purpose": "mail_import", "status": "completed"],
+            empty: ["relation:emails"])
+        #expect(
+            run.adds.map(\.choice)
+                == [.add(sectionID: "emails", actions: ["include-descendants"])])
+    }
+
+    // MARK: Tabs
+
+    private func runPlan(opening: DetailPagePlanner.Opening = .live) -> DetailPagePlanner.Plan {
+        DetailPagePlanner.plan(
+            page: EntityCatalog[.run].presentation.page, actions: [],
+            loadOf: { _ in .ready() }, can: { _ in true }, opening: opening)
+    }
+
+    @Test("Work stays mounted under every tab, drawn or not")
+    func workflowSectionSurvivesTabs() throws {
+        let page = EntityCatalog[.run].presentation.page
+        let plan = runPlan()
+        let other = try #require((plan.tabs + plan.moreTabs).first { $0.id != "work" }).id
+        for tab in [RecordPageTabs.overview, RecordPageTabs.all, other] {
+            let work = try #require(
+                RecordPageTabs.drawn(plan, page: page, tab: tab).first { $0.id == "work" })
+            #expect(work.hidden == (tab == other))
+        }
+        // Nothing else is kept behind the open tab.
+        let drawn = RecordPageTabs.drawn(plan, page: page, tab: other)
+        #expect(Set(drawn.map(\.id)) == ["work", other])
+        // A tab the plan dropped falls back to Overview.
+        #expect(RecordPageTabs.current("gone", in: plan) == RecordPageTabs.overview)
+    }
+
+    @Test("A jump opens the tab its section is drawn on")
+    func jumpSwitchesTab() throws {
+        let page = EntityCatalog[.run].presentation.page
+        let plan = runPlan()
+        for section in page.sections where section.weight != .reference {
+            for from in [RecordPageTabs.overview, RecordPageTabs.all, "changes", "telemetry"] {
+                let tab = RecordPageTabs.tab(showing: section, from: from)
+                let shown = RecordPageTabs.drawn(plan, page: page, tab: tab)
+                #expect(
+                    shown.contains { $0.id == section.id && !$0.hidden },
+                    "\(section.id) from \(from) landed on \(tab)")
+            }
+        }
+        let work = try section(.run, "work")
+        #expect(RecordPageTabs.tab(showing: work, from: "changes") == RecordPageTabs.overview)
+        #expect(RecordPageTabs.tab(showing: work, from: RecordPageTabs.all) == RecordPageTabs.all)
+        // The side column stands beside every tab.
+        let about = try section(.run, "about")
+        #expect(RecordPageTabs.tab(showing: about, from: "changes") == "changes")
+    }
+}
+
+private nonisolated final class Switch: Sendable {
+    private let state = Mutex(false)
+    var isOn: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+
+private nonisolated final class SentInputs: Sendable {
+    private let inputs = Mutex<[JSONValue]>([])
+    var all: [JSONValue] { inputs.withLock { $0 } }
+    func append(_ input: JSONValue) { inputs.withLock { $0.append(input) } }
+}

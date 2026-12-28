@@ -230,17 +230,10 @@ struct RunChildrenListView: View {
     let rows: [EntityRow]
 
     var body: some View {
-        if rows.isEmpty {
-            Text("No child runs were started by this run.")
-                .font(.subheadline)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, child in
-                    if index > 0 { SheetCardDivider(inset: 0) }
-                    childRow(child)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, child in
+                if index > 0 { SheetCardDivider(inset: 0) }
+                childRow(child)
             }
         }
     }
@@ -319,17 +312,21 @@ struct RunChildrenListView: View {
 
 /// Folded "Image jobs" disclosure owned by Run Telemetry (`relation:image-jobs`).
 struct RunImageJobsFoldView: View {
-    let rows: [EntityRow]
-    let totalCount: Int
+    let list: GenericEntityListModel
     @State private var expanded = false
 
     var body: some View {
-        if totalCount > 0 {
+        let totalCount = list.meta?.totalCount ?? list.rows.count
+        if RecordPageList<EmptyView>.placeholder(for: list) == .loading {
+            LoadingIndicator(label: "Loading image jobs")
+        } else if !list.rows.isEmpty {
             DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, job in
-                        if index > 0 { SheetCardDivider(inset: 0) }
-                        jobRow(job)
+                RecordPageList(list: list, limit: nil, noun: "image jobs", empty: "") { rows in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, job in
+                            if index > 0 { SheetCardDivider(inset: 0) }
+                            jobRow(job)
+                        }
                     }
                 }
                 .padding(.top, CubbyTokens.Space.xs)

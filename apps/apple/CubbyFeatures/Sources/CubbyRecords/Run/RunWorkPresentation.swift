@@ -116,17 +116,18 @@ enum RunWorkPresentation {
         return true
     }
 
+    /// Whether what a photo run says about its photos waits for its review: it will not continue, so
+    /// "none yet" would read as "none".
+    static func awaitsPhotoReview(in raw: JSONValue) -> Bool {
+        raw.recordValue("purpose")?.stringValue == "photo_inventory"
+            && (isFailedOrStopped(in: raw) || isEnded(in: raw))
+    }
+
     /// Message shown below the failure notice on a photo run that ended/failed before any photo
-    /// arrived. Matches web's wording; pairs with suppressing zero counts and progress blocks.
-    static func emptyPhotoBatchMessage(
-        in raw: JSONValue,
-        review: PhotoRunReviewResponse?
-    ) -> String? {
-        guard raw.recordValue("purpose")?.stringValue == "photo_inventory" else { return nil }
-        guard isFailedOrStopped(in: raw) || isEnded(in: raw) else { return nil }
-        let hasPhotosOrProposals =
-            review.map { !$0.images.isEmpty || !$0.review.proposals.isEmpty } ?? false
-        guard !hasPhotosOrProposals else { return nil }
+    /// arrived, once its review has said so. Matches web's wording; pairs with suppressing zero
+    /// counts and progress blocks.
+    static func emptyPhotoBatchMessage(in raw: JSONValue, photos: RunPhotoReview) -> String? {
+        guard awaitsPhotoReview(in: raw), photos == .loaded(hasPhotos: false) else { return nil }
         return "No photos have been uploaded for this batch."
     }
 
@@ -311,6 +312,28 @@ enum RunWorkPresentation {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = words.first else { return "" }
         return first.uppercased() + words.dropFirst().lowercased()
+    }
+}
+
+/// What a Run's photo review has answered so far. An earlier "no photos" does not outlast a failed
+/// refresh; earlier photos do.
+enum RunPhotoReview: Equatable {
+    case pending
+    case failed
+    case loaded(hasPhotos: Bool)
+
+    init(session: RunConsoleSession) {
+        let hasPhotos =
+            session.review.map { !$0.images.isEmpty || !$0.review.proposals.isEmpty } ?? false
+        self =
+            if hasPhotos {
+                .loaded(hasPhotos: true)
+            } else if session.error != nil {
+                .failed
+            } else {
+                // The session stores a snapshot only together with its review.
+                session.snapshot == nil ? .pending : .loaded(hasPhotos: false)
+            }
     }
 }
 

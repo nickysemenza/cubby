@@ -73,6 +73,20 @@ public enum DetailPagePlanner {
             if case .ready(_, _, _, let failed) = self { return failed }
             return state == .error
         }
+
+        /// What a read's last answer and its latest error say together (web's `resolveQueryLoad`).
+        /// Content stays beside a failed refresh; an earlier "nothing" does not, because the
+        /// failure is then the only thing worth drawing.
+        public static func resolved(_ answer: ReadLoad?, failed: Bool) -> ReadLoad {
+            guard let answer else { return failed ? .error : .pending }
+            guard failed else { return answer }
+            switch answer {
+            case .empty, .emptyWithFigure, .ready(0, _, _, _): return .error
+            case .ready(let count, let kept, let hasMore, _):
+                return .ready(count: count, kept: kept, hasMore: hasMore, failed: true)
+            case .pending, .error, .errorWithMore: return answer
+            }
+        }
     }
 
     /// Opening order for a workflow section, fixed when the page opens.
@@ -105,7 +119,8 @@ public enum DetailPagePlanner {
         /// Set on a workflow section only.
         public let opening: Opening?
 
-        fileprivate var asFullTab: PlannedSection {
+        /// The section as its own tab or All draws it: every row, unfolded.
+        public var asFullTab: PlannedSection {
             PlannedSection(
                 id: id, title: title, state: state, body: body, retry: retry, count: count,
                 rows: nil, viewAll: nil, folded: false, emptyActions: emptyActions,

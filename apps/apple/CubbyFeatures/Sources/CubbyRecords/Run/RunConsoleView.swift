@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
@@ -5,79 +6,6 @@ import CubbyKit
 import CubbyRecordUI
 import CubbyRecordWorkflows
 import SwiftUI
-
-/// Screen-owned Run session state so switching runs cleanly drops the previous run's polling
-/// batch, photo grouping session, cached row, opening order, and open confirmations, while
-/// scrolling sections off screen never interrupts progress.
-@MainActor @Observable
-final class RunScreenState {
-    private(set) var activeRunID: String
-    var session: RunConsoleSession
-    var reportBatches = ReportBatchStore()
-    var batch: ReportBatchModel?
-    var detail: EntityRow?
-    var relationSections: [RelationSectionModel] = []
-    var connectedRecords: ConnectedRecordsPreviewModel?
-    var quality: DetailQualityModel?
-    /// Opening order fixed once per run so finishing does not reorder the page mid-visit.
-    var opening: DetailPagePlanner.Opening?
-    var busyCommandID: String?
-    var commandError: String?
-    var confirmingCommand: RunCommand?
-
-    @ObservationIgnored private let makeSession: @MainActor () -> RunConsoleSession
-
-    init(
-        runID: String,
-        previewSession: RunConsoleSession? = nil,
-        makeSession: @escaping @MainActor () -> RunConsoleSession = {
-            RunConsoleSession(reportDiagnostic: { error, context in
-                Diagnostics.report(error, context: context)
-            })
-        }
-    ) {
-        self.activeRunID = runID
-        self.makeSession = makeSession
-        self.session = previewSession ?? makeSession()
-    }
-
-    /// Drops the old run's session, batch store, cached row, sidecars, opening order, and any
-    /// open confirmation whenever the screen switches to another run.
-    func switchRun(to nextRunID: String) {
-        guard nextRunID != activeRunID else { return }
-        activeRunID = nextRunID
-        batch = nil
-        reportBatches = ReportBatchStore()
-        session = makeSession()
-        detail = nil
-        relationSections = []
-        connectedRecords = nil
-        quality = nil
-        opening = nil
-        busyCommandID = nil
-        commandError = nil
-        confirmingCommand = nil
-    }
-
-    /// Lightweight poll handler: never invalidates relations, connected records, quality, or
-    /// activity. Reloads only the lightweight Run row if status changed so `availableCommands`
-    /// and its revision stay current.
-    func handlePollTick(
-        refreshPhoto: () async -> Void,
-        refreshRowOnly: () async -> Void
-    ) async {
-        let shown = detail?.raw["status"]?.stringValue
-        let polledStatus = batch?.status
-        if session.snapshot?.purpose == .photoInventory {
-            await refreshPhoto()
-            guard !Task.isCancelled else { return }
-        }
-        if let polledStatus, polledStatus != shown {
-            await refreshRowOnly()
-            batch?.shownStatus = detail?.raw["status"]?.stringValue ?? polledStatus
-        }
-    }
-}
 
 /// A Run's detail screen, drawn through the shared planner-driven `RecordPageContent` shell so
 /// Runs gain the Action bar, More menu, fields, and responsive iPhone / iPad / Mac layout.
@@ -95,10 +23,7 @@ package struct RunConsoleView: View {
     @State private var screen: RunScreenState
     @State private var detailRefreshToken = 0
     @State private var showingRunEvidence = false
-    @State private var pageMoreItems: [DetailPagePlanner.MoreItem] = []
-    @State private var revealSectionID: String?
-    @State private var openTabID: String?
-    @State private var creatingRelation: RelationSectionModel?
+    @State private var pageMenu = RecordPageMenu()
     #if os(iOS)
         @State private var showingConnections = false
     #endif
@@ -113,47 +38,10 @@ package struct RunConsoleView: View {
 
     private var descriptor: EntityDescriptor { EntityCatalog[.run] }
 
-    /// Composes the Run row from the generic detail read, live snapshot, and polled batch status
-    /// without mutating or dropping `availableCommands`.
-    private func composedRow() -> EntityRow? {
-        guard screen.activeRunID == runID else { return nil }
-        guard screen.detail != nil || screen.session.snapshot != nil else { return nil }
-        var values = screen.detail?.raw.objectValue ?? [:]
-        if let snapshot = screen.session.snapshot {
-            for (key, value) in snapshot.raw.objectValue ?? [:] {
-                if key == "availableCommands", value == .null { continue }
-                values[key] = value
-            }
-            values["purpose"] = .string(snapshot.purpose.rawValue)
-            values["status"] = .string(screen.batch?.status ?? snapshot.status.rawValue)
-        } else if let liveStatus = screen.batch?.status {
-            values["status"] = .string(liveStatus)
-        }
-        values["id"] = .string(runID)
-        let raw = JSONValue.object(values)
-        let title =
-            screen.detail?.title
-            ?? descriptor.field("purpose").flatMap {
-                EntityFieldValue.text(in: raw, field: $0, surface: "detail")
-            }
-            ?? descriptor.singular
-        return EntityRow(
-            id: runID,
-            title: title,
-            subtitle: screen.detail?.subtitle,
-            imageURL: screen.detail?.imageURL,
-            raw: raw)
-    }
-
-    private func availableCommands(in row: EntityRow) -> [RunCommand] {
-        let fromDetail = screen.detail.map { RunCommand.decodeList(from: $0.raw) } ?? []
-        if !fromDetail.isEmpty { return fromDetail }
-        return RunCommand.decodeList(from: row.raw)
-    }
-
     package var body: some View {
-        let row = composedRow()
-        let commands = row.map(availableCommands(in:)) ?? []
+        // Switching runs draws nothing of the old one while the new one loads.
+        let row = screen.activeRunID == runID ? screen.composedRow() : nil
+        let commands = row.map { RunCommand.decodeList(from: $0.raw) } ?? []
         Group {
             if let row {
                 RecordPageContent(
@@ -163,16 +51,15 @@ package struct RunConsoleView: View {
                     relationSections: screen.relationSections,
                     connectedRecords: screen.connectedRecords,
                     quality: screen.quality,
-                    reportBatch: screen.batch,
-                    reportBatchStore: screen.reportBatches,
+                    runReportBatch: screen.batch,
+                    runReportBatches: screen.reportBatches,
                     runSession: screen.session,
                     runCommands: commands,
                     busyRunCommandID: screen.busyCommandID,
                     runCommandError: screen.commandError,
+                    runLoadError: screen.detailError,
                     runOpening: screen.opening,
-                    onRunCommand: { command in
-                        Task { await runCommand(command) }
-                    },
+                    onRunCommand: trigger,
                     onChanged: {
                         Task { await refreshRunRowAndSnapshot() }
                     },
@@ -180,12 +67,11 @@ package struct RunConsoleView: View {
                     actionsBusy: screen.busyCommandID != nil,
                     onAddPhoto: nil,
                     onEdit: nil,
-                    onCreateRelation: { creatingRelation = $0 },
                     onOpenConnections: { openConnections() },
-                    onMoreItemsChanged: { pageMoreItems = $0 },
-                    externalRevealSectionID: $revealSectionID,
-                    externalOpenTabID: $openTabID
+                    menu: pageMenu
                 )
+                // The page's loads and open tab belong to one run.
+                .id(runID)
             } else if let error = screen.session.error {
                 LoadFailureView(title: "Couldn’t load run", message: error) {
                     await initialLoad()
@@ -224,20 +110,14 @@ package struct RunConsoleView: View {
             await screen.batch?.refresh()
         }
         .task(id: runID) { await follow() }
-        // A poll tick never refreshes the whole record (relations/quality/activity). It refreshes
-        // photo processing on photo runs and reloads only the lightweight Run row if status moved
-        // so `availableCommands` and its revision stay current.
+        // A poll tick never refreshes the whole record while the run is live. It refreshes photo
+        // processing on photo runs, and the lightweight Run row when its commands could have moved.
+        // The first batch counts: the run may have ended since the row was read.
         .onChange(of: screen.batch?.revision) { _, revision in
-            guard (revision ?? 0) > 1 else { return }
+            guard let revision, revision > 0 else { return }
             Task { await handlePollTick() }
         }
-        .onChange(of: commands) { _, updated in
-            if RunCommandRunner.shouldCloseConfirmation(
-                confirming: screen.confirmingCommand, available: updated)
-            {
-                screen.confirmingCommand = nil
-            }
-        }
+        .onChange(of: commands) { _, updated in screen.closeOutdatedConfirmation(offered: updated) }
         // Ordinary session refreshes leave actionRevision unchanged, so photo refreshes never loop
         // back into batch refreshes. Starting grouping makes the Run live again, resuming polling.
         .task(id: screen.session.actionRevision) {
@@ -281,19 +161,6 @@ package struct RunConsoleView: View {
                 }
             }
         #endif
-        .sheet(item: $creatingRelation) { section in
-            EntityEditorSheet(
-                key: section.target.key,
-                mode: .create(prefill: section.createPrefill),
-                createFields: section.createFields
-            ) { _ in
-                Task {
-                    await section.list.refresh()
-                    await section.loadConnectionEvidence()
-                }
-            }
-            .environment(appModel)
-        }
     }
 
     // MARK: More Menu (no Edit on runs)
@@ -308,7 +175,7 @@ package struct RunConsoleView: View {
             Section {
                 ForEach(nonDestructive) { command in
                     Button {
-                        triggerMoreCommand(command)
+                        trigger(command)
                     } label: {
                         Text(command.label)
                     }
@@ -352,26 +219,13 @@ package struct RunConsoleView: View {
             }
         }
 
-        let sections = pageMoreItems.compactMap { item -> (String, String)? in
-            if case .section(let id, let title) = item { return (id, title) }
-            return nil
-        }
-        if !sections.isEmpty || pageMoreItems.contains(.all) {
-            Section("Sections") {
-                ForEach(sections, id: \.0) { id, title in
-                    Button(title) { openTabID = id }
-                }
-                if pageMoreItems.contains(.all) {
-                    Button("All sections") { openTabID = "__all__" }
-                }
-            }
-        }
+        RecordPageMenuItems(menu: pageMenu)
 
         if !destructive.isEmpty {
             Section {
                 ForEach(destructive) { command in
                     Button(role: .destructive) {
-                        triggerMoreCommand(command)
+                        trigger(command)
                     } label: {
                         Text(command.label)
                     }
@@ -382,7 +236,7 @@ package struct RunConsoleView: View {
         }
     }
 
-    private func triggerMoreCommand(_ command: RunCommand) {
+    private func trigger(_ command: RunCommand) {
         if command.confirm {
             screen.confirmingCommand = command
         } else {
@@ -453,7 +307,6 @@ package struct RunConsoleView: View {
         }
     }
 
-    /// Lightweight poll handler: never invalidates relations, quality, or activity.
     private func handlePollTick() async {
         await screen.handlePollTick(
             refreshPhoto: {
@@ -464,19 +317,17 @@ package struct RunConsoleView: View {
             },
             refreshRowOnly: {
                 await refreshRunRowOnly()
+            },
+            refreshFinished: {
+                detailRefreshToken += 1
+                await screen.connectedRecords?.refresh()
+                if let detail = screen.detail { await screen.quality?.load(row: detail) }
             }
         )
     }
 
     private func refreshRunRowOnly() async {
-        do {
-            let row = try await appModel.client.row(descriptor, id: runID)
-            try Task.checkCancellation()
-            if let row, screen.activeRunID == runID { screen.detail = row }
-        } catch  where Task.isCancelled || error.isCancellation {
-        } catch {
-            Diagnostics.report(error, context: "run.console.detail")
-        }
+        await screen.refreshDetail { try await appModel.client.row(descriptor, id: runID) }
     }
 
     private func refreshRunRowAndSnapshot() async {
