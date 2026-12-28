@@ -39,6 +39,7 @@ import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import { UsdaFoodActions } from "./usda-food-actions";
 
+import "~/ui/data-ink/table/record-workspace.css";
 import "~/entity/entity-detail/page/record-page.css";
 
 // USDA fact glyphs outside the eager core and entity sets.
