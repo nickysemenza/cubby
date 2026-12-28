@@ -79,7 +79,6 @@ const FACTS: Omit<RecordPageFacts, "sections"> = {
   photos: null,
   timeline: false,
   checks: [],
-  strict: true,
 };
 
 export const syntheticPage = (

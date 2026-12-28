@@ -11,10 +11,6 @@ import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDe
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { runPlanBlocks } from "~/lib/run-plan";
-import {
-  useSectionCount,
-  useSectionEmpty,
-} from "~/ui/data-ink/table/detail-section-state";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
@@ -165,7 +161,6 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
   const runIsActive = ACTIVE_RUN_STATUSES.some(
     (status) => status === record.status,
   );
-  useSectionCount(steps.data?.steps.length);
 
   if (steps.isPending)
     return <RecordList state={{ status: "pending", rows: 4 }} />;
@@ -320,8 +315,6 @@ export function RunDecisions({ record }: { record: RunOut }) {
   const { decisions, presenter, rows, family, families, setFamily } =
     useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);
-  useSectionCount(presenter ? decisions.data?.total : undefined);
-  useSectionEmpty(!presenter);
   if (!presenter) return null;
   return (
     <div

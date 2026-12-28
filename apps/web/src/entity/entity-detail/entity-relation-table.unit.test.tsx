@@ -26,16 +26,16 @@ import { entityList } from "~/integrations/tanstack-query/generated/domains/enti
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
-import { SectionIndexRegistryContext } from "~/ui/data-ink/table/detail-section-state";
-import { SectionBands } from "~/ui/data-ink/table/indexed-sections";
 const productListItem = getEntityListItemSchema("product");
 const purchaseListItem = getEntityListItemSchema("purchase");
 const taskListItem = getEntityListItemSchema("task");
 
+import type { SectionLoadReport } from "./detail-slots";
 import {
   EntityRelationTable,
   planRelationSection,
 } from "./entity-relation-table";
+import { PageSectionReporterProvider } from "./page/page-loads-context";
 
 installFeatures();
 await ensureAllEntityWebPlugins();
@@ -382,16 +382,15 @@ describe("EntityRelationTable", () => {
     expect(input).toMatchObject({ groupBy: [{ key: "status" }] });
   });
 
-  it("expands a solo location relation without changing its direct count or anchor", async () => {
+  it("expands a location relation on its own tab without changing its direct count", async () => {
     harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
     const plan = planFor("location", "inventory");
     const inputs: EntityListInputByEntity["inventory"][] = [];
     const counts: (number | undefined)[] = [];
-    const reportCount = (
-      _id: string,
-      state: { count: number | undefined } | undefined,
-    ) => {
-      counts.push(state?.count);
+    const reporter = {
+      sectionId: "inventory",
+      reportLoad: ({ count }: SectionLoadReport) => void counts.push(count),
+      handledFailure: false,
     };
     const list = entityList.list.withTransport(async ({ input }) => {
       const request = input as EntityListInputByEntity["inventory"];
@@ -409,29 +408,15 @@ describe("EntityRelationTable", () => {
       };
     });
     const relation = (id: string) => (
-      <SectionIndexRegistryContext value={reportCount}>
-        <SectionBands
-          states={new Map()}
-          soloId="inventory"
-          sections={[
-            {
-              id: "inventory",
-              title: "Inventory",
-              knownCount: 0,
-              workbench: true,
-              headerAction: <button type="button">Add item</button>,
-              content: (
-                <EntityRelationTable
-                  plan={plan}
-                  recordId={id}
-                  title="Inventory"
-                  operations={{ list }}
-                />
-              ),
-            },
-          ]}
+      <PageSectionReporterProvider value={reporter}>
+        <EntityRelationTable
+          plan={plan}
+          recordId={id}
+          title="Inventory"
+          fillViewport
+          operations={{ list }}
         />
-      </SectionIndexRegistryContext>
+      </PageSectionReporterProvider>
     );
     const root = testShortcode("location", "LOC-ROOT");
     const child = testShortcode("location", "LOC-CHLD");
@@ -447,11 +432,6 @@ describe("EntityRelationTable", () => {
       includeSubLocations: false,
     });
     const tools = within(screen.getByRole("toolbar", { name: "Table tools" }));
-    expect(toggle.closest("[data-detail-section]")).toHaveAttribute(
-      "data-span",
-      "full",
-    );
-    expect(tools.getByRole("button", { name: "Add item" })).toBeVisible();
     expect(tools.getByRole("button", { name: "Filters" })).toBeVisible();
     fireEvent.click(tools.getByRole("button", { name: "Display" }));
     expect(

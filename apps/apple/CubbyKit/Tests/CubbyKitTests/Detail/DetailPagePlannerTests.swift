@@ -61,7 +61,7 @@ struct DetailPagePlannerTests {
             let jump: String?
 
             var native: RecordPageFigure {
-                let kind: DetailSummarySlot.Kind
+                let kind: RecordPageFigure.Kind
                 if output.hasPrefix("field:") {
                     kind = .fields(fields: [String(output.dropFirst("field:".count))])
                 } else if output.hasPrefix("relation:") {

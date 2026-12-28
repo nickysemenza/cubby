@@ -1,16 +1,10 @@
 import type { AuditLogListOut } from "@cubby/schemas/audit";
 import { writeSourceLabels } from "@cubby/schemas/context";
-import { entitySchema } from "@cubby/schemas/entity";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   type AuditableEntity,
   isAuditableEntity,
 } from "@cubby/schemas/entity-manifest";
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useId, useState } from "react";
@@ -18,11 +12,12 @@ import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
-import { isBrowserRoutedEntity } from "~/entity/entities";
 import { readRecordField } from "~/entity/entity-references";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import { RecordNeedsYouQuestion } from "~/entity/machinery/record-needs-you";
-import { entityMetadata } from "~/entity/metadata";
+import {
+  RecordNeedsYouQuestion,
+  useRecordNeedsYou,
+} from "~/entity/machinery/record-needs-you";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -37,23 +32,17 @@ import {
 } from "~/ui/domain/attribute-icon";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
-import { StateBadge } from "~/ui/domain/state-badge";
 import { IntegrationIcon } from "~/ui/icons/integration.gen";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 
-import { DetailActivity } from "./detail-activity";
-import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { recordStateOf } from "./record-header";
+import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import {
   QualityIssueLink,
   QualityResult,
   QualityTally,
   useQualityAssessment,
-} from "./record-quality";
-import { RecordConnectedPills } from "./record-relations";
-import { declaredNeedsOf, useNeedsYou } from "./record-signals";
-import { RecordTraceStrip } from "./record-trace-strip";
+} from "../record-quality";
+import { RecordTraceStrip } from "../record-trace-strip";
 
 // Machinery fact glyphs outside the eager core and entity sets.
 registerAttributeIcons({
@@ -74,47 +63,6 @@ const writerOf = (entry: AuditEntry) =>
 
 const heading =
   "flex items-baseline justify-between gap-2 text-xs font-semibold text-foreground-strong";
-
-/**
- * The record's declared `presentation.state`, under its own heading. A reason
- * the Needs you items already state is not repeated.
- */
-function RailState<E extends GenericDetailEntity>({
-  entity,
-  record,
-}: {
-  entity: E;
-  record: DetailRecordOf<E>;
-}) {
-  const queryClient = useQueryClient();
-  const headingId = useId();
-  const state = recordStateOf(queryClient, entity, record);
-  if (!state) return null;
-  const stated = declaredNeedsOf(queryClient, entity, record).some(
-    (item) => item.title === state.reason || item.subtitle === state.reason,
-  );
-  return (
-    <section
-      aria-labelledby={headingId}
-      data-record-state
-      className="grid min-w-0 gap-1.5"
-    >
-      <h3 id={headingId} className={heading}>
-        State
-      </h3>
-      <div className="min-w-0">
-        <StateBadge
-          size="header"
-          option={state.option}
-          phase={state.phase}
-          reason={stated ? null : state.reason}
-          wait={state.wait}
-          stalled={state.stalled}
-        />
-      </div>
-    </section>
-  );
-}
 
 /** "3 min ago by Alex": the record's latest change, linked to Activity. */
 function ChangedLink({ entry }: { entry: AuditEntry }) {
@@ -317,20 +265,13 @@ function ItemNumber({ index }: { index: number }) {
 }
 
 /**
- * What waits on the member, first in the rail: the declared `side.needs`
- * items, else the record's open Needs you questions, each numbered for the
- * page's 1-9 keys. Null when nothing waits.
+ * The record's open Needs you questions, each numbered for the page's 1-9
+ * keys. Null when nothing waits.
  */
-export function RailNeeds<E extends GenericDetailEntity>({
-  entity,
-  record,
-}: {
-  entity: E;
-  record: DetailRecordOf<E>;
-}) {
+export function RailNeeds({ record }: { record: { id: string } }) {
   const headingId = useId();
-  const needs = useNeedsYou(entity, record);
-  const count = needs.items.length + needs.rows.length;
+  const needs = useRecordNeedsYou(record.id);
+  const count = needs.questions.length;
   if (count === 0 && !needs.error) return null;
   return (
     <section
@@ -351,49 +292,14 @@ export function RailNeeds<E extends GenericDetailEntity>({
       ) : null}
       {count > 0 ? (
         <ol className="grid min-w-0 gap-1.5">
-          {needs.items.map((item, index) => {
-            const parsed = entitySchema.safeParse(item.entity);
-            return (
-              <li
-                key={`${item.entity}:${item.id}:${item.title}`}
-                data-needs-item
-                tabIndex={-1}
-                className={railItemClass}
-              >
-                <ItemNumber index={index} />
-                <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-                  {parsed.success &&
-                  item.id &&
-                  isBrowserRoutedEntity(parsed.data) ? (
-                    <EntityRefLink
-                      entity={parsed.data}
-                      id={item.id}
-                      name={item.title}
-                      bare
-                      className="min-w-0 text-link hover:underline"
-                    />
-                  ) : (
-                    <span className="min-w-0 text-foreground">
-                      {item.title}
-                    </span>
-                  )}
-                  {item.subtitle ? (
-                    <span className="min-w-0 text-muted-foreground">
-                      {item.subtitle}
-                    </span>
-                  ) : null}
-                </span>
-              </li>
-            );
-          })}
-          {needs.rows.map((row, index) => (
+          {needs.questions.map((row, index) => (
             <li
               key={row.id}
               data-needs-item
               tabIndex={-1}
               className={railItemClass}
             >
-              <ItemNumber index={needs.items.length + index} />
+              <ItemNumber index={index} />
               <span className="min-w-0 flex-1">
                 <RecordNeedsYouQuestion item={row} recordId={record.id} />
               </span>
@@ -565,29 +471,22 @@ function TechnicalFacts<E extends GenericDetailEntity>({
   );
 }
 
-/** How the record came to be: state, quality, provenance, trace and bookkeeping. */
+/** How the record came to be: quality, provenance, trace and bookkeeping. */
 export function RecordMachineryDetails<E extends GenericDetailEntity>({
   entity,
   record,
   diagnostics,
   onOpenTrace,
-  showState = true,
-  children,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
-  /** Drawn before the technical details: the compact Activity of an old page. */
-  children?: ReactNode;
   /** Composition & quality and the operator view. */
   diagnostics?: ReactNode;
   /** Opens the record's Trace lens. */
   onOpenTrace?: () => void;
-  /** False when the page header already displays the record's state. */
-  showState?: boolean;
 }) {
   return (
     <div className="grid min-w-0 gap-4 pt-2">
-      {showState ? <RailState entity={entity} record={record} /> : null}
       <QualityTally />
       <QualityBreakdown />
       {diagnostics}
@@ -597,150 +496,7 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
         id={record.id}
         onSeeValues={onOpenTrace}
       />
-      {children}
       <TechnicalFacts record={record} />
-    </div>
-  );
-}
-
-/** The machinery needs a look: the record failed (when not shown in the header), or its questions did not load. */
-export function useMachineryAlert<E extends GenericDetailEntity>(
-  entity: E,
-  record: DetailRecordOf<E>,
-  { includeRecordState = true }: { includeRecordState?: boolean } = {},
-) {
-  const queryClient = useQueryClient();
-  const needs = useNeedsYou(entity, record);
-  return (
-    (includeRecordState &&
-      recordStateOf(queryClient, entity, record)?.failed === true) ||
-    needs.error != null
-  );
-}
-
-/**
- * The flat 260px hairline rail, in the order a member reads it: Needs you
- * (full dossier pages), State, the top Gaps, Connected, then one "Record
- * machinery" disclosure holding the quality breakdown, provenance, trace,
- * the compact Activity (when the page has no Activity tab) and technical
- * details. The disclosure opens on its own only while the record is failing
- * or its Needs you read errored. Warm hairlines between sections, no nested
- * cards.
- */
-export function RecordMachineryColumn<E extends GenericDetailEntity>({
-  entity,
-  record,
-  activity = true,
-  includeNeeds = false,
-  diagnostics,
-  onOpenTrace,
-}: {
-  entity: E;
-  record: DetailRecordOf<E>;
-  /** False when the page draws the record's Activity as its own tab. */
-  activity?: boolean;
-  /** True on full dossier pages, where the rail leads with Needs you. */
-  includeNeeds?: boolean;
-  diagnostics?: ReactNode;
-  /** Opens the record's Trace lens from the rail strip. */
-  onOpenTrace?: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const activityHeading = useId();
-  const detail: CompiledEntityPresentation["detail"] = entityMetadata(
-    queryClient,
-    entity,
-  ).summary.detail;
-  // Change history plus declared dated relations, merged into one timeline.
-  const timeline =
-    activity &&
-    (entityMetadata(queryClient, entity).descriptor.auditable ||
-      detail.activityRelations.length > 0);
-  const alert = useMachineryAlert(entity, record);
-  const [open, setOpen] = useState(alert);
-  useEffect(() => {
-    const reveal = () => {
-      const id = window.location.hash.slice(1);
-      if (id !== "operator" && id !== "provenance") return;
-      setOpen(true);
-      requestAnimationFrame(() =>
-        document.getElementById(id)?.scrollIntoView(),
-      );
-    };
-    reveal();
-    window.addEventListener("hashchange", reveal);
-    return () => window.removeEventListener("hashchange", reveal);
-  }, []);
-  return (
-    <div
-      data-machinery-column
-      className="flex min-w-0 flex-col divide-y divide-hairline-soft *:py-4 *:first:pt-0 *:last:pb-0"
-    >
-      {includeNeeds ? <RailNeeds entity={entity} record={record} /> : null}
-      <RecordGapsSection />
-      <RecordConnectedPills entity={entity} recordId={record.id} />
-      <div data-record-machinery-disclosure className="min-w-0">
-        <Disclosure
-          trace
-          open={open}
-          onOpenChange={setOpen}
-          summary={
-            <span className="text-xs font-semibold">How Cubby knows this</span>
-          }
-        >
-          <RecordMachineryDetails
-            entity={entity}
-            record={record}
-            diagnostics={diagnostics}
-            onOpenTrace={onOpenTrace}
-          >
-            {timeline ? (
-              <section
-                id="activity"
-                tabIndex={-1}
-                aria-labelledby={activityHeading}
-                className="grid min-w-0 gap-1.5 outline-none"
-              >
-                <h4 id={activityHeading} className={heading}>
-                  Activity
-                </h4>
-                <DetailActivity entity={entity} id={record.id} />
-              </section>
-            ) : null}
-          </RecordMachineryDetails>
-        </Disclosure>
-      </div>
-    </div>
-  );
-}
-
-/**
- * The narrow pane's status line: the declared state and the quality tally,
- * wrapping at most once. Null when there is nothing to say.
- */
-export function RecordMachineryStrip<E extends GenericDetailEntity>({
-  entity,
-  record,
-}: {
-  entity: E;
-  record: DetailRecordOf<E>;
-}) {
-  const queryClient = useQueryClient();
-  const declared = recordStateOf(queryClient, entity, record);
-  if (!declared) return null;
-  return (
-    <div
-      data-machinery-strip
-      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5"
-    >
-      {declared ? (
-        <StateBadge
-          option={declared.option}
-          phase={declared.phase}
-          wait={declared.wait}
-          stalled={declared.stalled}
-        />
-      ) : null}
     </div>
   );
 }

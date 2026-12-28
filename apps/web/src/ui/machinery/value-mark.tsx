@@ -68,13 +68,18 @@ export function FieldValueMark({
   const stale =
     envelope?.result.kind === "cached" && envelope.result.freshness === "stale";
   const missing = envelope?.result.kind === "missing" && !editor;
-  if (!inherited && !stale && !missing) return children;
+  const plain = !inherited && !stale && !missing;
+  // An editor keeps its place in one tree, so a save that turns its value
+  // inherited does not close what the member has open.
+  if (plain && !editor) return children;
 
   return (
     <span
-      data-slot="derived-value"
+      data-slot={plain ? undefined : "derived-value"}
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1",
+        plain
+          ? "contents"
+          : "inline-flex max-w-full min-w-0 items-center gap-1",
         inherited && "text-muted-foreground",
       )}
     >
@@ -90,7 +95,7 @@ export function FieldValueMark({
           <span className="sr-only">Inherited, </span>
         </>
       ) : null}
-      <span className="min-w-0 truncate">
+      <span className={plain ? "contents" : "min-w-0 truncate"}>
         {missing
           ? dense
             ? DENSE_WAITING_VALUE_NODE

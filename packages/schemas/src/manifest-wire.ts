@@ -255,10 +255,6 @@ export const manifestWire = {
     },
     { conformances: codable },
   ),
-  SectionGroup: raw({
-    card: "card",
-    standalone: "standalone",
-  }),
   SectionSort: record({ field: "string", direction: "SectionSort.Direction" }),
   "SectionSort.Direction": raw({ asc: "asc", desc: "desc" }),
   RelationSectionSpec: record({
@@ -296,23 +292,6 @@ export const manifestWire = {
   }),
   RelationSectionPrefill: record({ field: "string" }),
   TimelineSectionMode: raw({ events: "events", lifecycles: "lifecycles" }),
-  DetailSection: record(
-    {
-      id: "string",
-      title: "string~",
-      group: "SectionGroup",
-      explanationField: "string~",
-      leadsRunConsole: "boolean",
-      kind: "DetailSection.Kind",
-    },
-    { conformances: identifiable },
-  ),
-  "DetailSection.Kind": tagged({
-    fields: { _0: "[string]" },
-    relation: { _0: "RelationSectionSpec" },
-    timeline: { mode: "TimelineSectionMode" },
-    slot: {},
-  }),
   SectionWeight: raw({
     answer: "answer",
     content: "content",
@@ -324,7 +303,13 @@ export const manifestWire = {
     title: "string",
     qualifier: "string~",
     jump: "string~",
-    kind: "DetailSummarySlot.Kind",
+    kind: "RecordPageFigure.Kind",
+  }),
+  "RecordPageFigure.Kind": tagged({
+    fields: { fields: "[string]" },
+    records: { viewKey: "string" },
+    report: { slot: "string" },
+    chart: { viewKey: "string" },
   }),
   /** `ResolvedSection` on the native surface. */
   RecordPageSection: record(
@@ -364,20 +349,6 @@ export const manifestWire = {
     headerDraws: "[string]",
     sections: "[RecordPageSection]",
     quality: "[string:RecordPageQuality]",
-  }),
-  DetailVariant: raw({ standard: "standard", journal: "journal" }),
-  DetailLens: raw({ summary: "summary", record: "record" }),
-  DetailSummaryLayout: raw({
-    editorial: "editorial",
-    passport: "passport",
-    receipt: "receipt",
-    atlas: "atlas",
-    fieldNote: "fieldNote",
-    shelf: "shelf",
-    dossierBrief: "dossierBrief",
-    recipe: "recipe",
-    project: "project",
-    meal: "meal",
   }),
   BoardCap: record({
     field: "string",
@@ -442,16 +413,6 @@ export const manifestWire = {
     label: "string~",
     futureLabel: "string~",
   }),
-  DetailSummarySlot: record(
-    { id: "string", title: "string", kind: "DetailSummarySlot.Kind" },
-    { conformances: identifiable },
-  ),
-  "DetailSummarySlot.Kind": tagged({
-    fields: { fields: "[string]" },
-    records: { viewKey: "string" },
-    report: { slot: "string" },
-    chart: { viewKey: "string" },
-  }),
   ActivityRelation: record({ relation: "string", dateField: "string" }),
   /** `presentation.state`: the record's one state badge and its phase inputs. */
   RecordStateSpec: record({
@@ -475,11 +436,7 @@ export const manifestWire = {
   ListSwipe: record({ leading: "[string]?", trailing: "[string]?" }),
   EntityPresentation: record({
     page: "RecordPageSpec",
-    detailVariant: "DetailVariant",
-    detailDefaultLens: "DetailLens",
-    detailSummaryLayout: "DetailSummaryLayout",
     heroChip: "string~",
-    summarySlots: "[DetailSummarySlot]",
     heroBreadcrumb: "string~",
     heroWhen: "HeroWhen~",
     heroImages: "boolean",
@@ -492,9 +449,7 @@ export const manifestWire = {
     recordKind: "string~",
     detailLines: "[DetailLine]",
     detailAISummary: "string~",
-    detailNeeds: "string~",
     activityRelations: "[ActivityRelation]",
-    detailSections: "[DetailSection]",
     connectedViews: "[ConnectedViewSpec]",
     listViews: "[ListView]",
     listTotals: "[ListTotalDescriptor]",

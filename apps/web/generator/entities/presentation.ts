@@ -1,4 +1,3 @@
-import { DETAIL_BAND_ANCHORS } from "@cubby/schemas/entity-detail-summary";
 import { displayItems } from "@cubby/schemas/entity-definitions/label-field";
 import { z } from "zod";
 import {
@@ -18,38 +17,17 @@ import { relationSectionPlanSchema } from "@cubby/schemas/entity-definitions/rel
 import type {
   CompiledEditSection,
   CompiledRecordGlyph,
-  DetailLens,
-  DetailSummaryLayout,
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { EntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { EntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { EntityDeclarationError } from "./declaration-types.ts";
 import { entityEmoji } from "../icons.ts";
-import {
-  oldSectionsWithIdentity,
-  sectionsFromOldDetail,
-} from "./sections-shim.ts";
 import type {
   CompiledEntity,
   CompiledPresentation,
   EntityField,
   EntityFieldModel,
 } from "./declaration-types.ts";
-
-/**
- * Section ids the renderers derive, never declared: capability sections and
- * the record page's band anchors (`#evidence`, `#relations`, `#activity`).
- */
-const RESERVED_SECTION_IDS = new Set<string>([
-  "history",
-  "relationships",
-  "images",
-  "documents",
-  "record-facts",
-  "record-notes",
-  "similar",
-  ...DETAIL_BAND_ANCHORS,
-]);
 
 type PresentationFacts = Readonly<{
   entityKey: string;
@@ -60,55 +38,6 @@ type PresentationFacts = Readonly<{
   hasUpdate: boolean;
   readSchemas: RawReadSchemas;
 }>;
-
-/** Human-facing household entities open in the curated Summary lens by default;
- * operational, forensic, and evidence entities open in Full Record by default. */
-const SUMMARY_DEFAULT_ENTITIES = new Set<string>([
-  "recipe",
-  "meal",
-  "project",
-  "product",
-  "purchase",
-  "cookbook",
-  "plant",
-  "planting",
-  "location",
-  "vendor",
-  "inventory",
-  "task",
-  "expense",
-  "financialAccount",
-  "ledgerParty",
-]);
-
-const DEFAULT_SUMMARY_LAYOUT_BY_ENTITY: Readonly<
-  Record<string, DetailSummaryLayout>
-> = {
-  recipe: "recipe",
-  project: "project",
-  meal: "meal",
-  product: "passport",
-  inventory: "passport",
-  purchase: "receipt",
-  expense: "receipt",
-  shipment: "receipt",
-  shopOrder: "receipt",
-  cookbook: "shelf",
-  planting: "fieldNote",
-  plant: "fieldNote",
-  gardenEntry: "fieldNote",
-  location: "atlas",
-  vendor: "editorial",
-  task: "editorial",
-};
-
-const defaultLensForEntity = (entityKey: string): DetailLens =>
-  SUMMARY_DEFAULT_ENTITIES.has(entityKey) ? "summary" : "record";
-
-const defaultSummaryLayoutForEntity = (
-  entityKey: string,
-): DetailSummaryLayout =>
-  DEFAULT_SUMMARY_LAYOUT_BY_ENTITY[entityKey] ?? "dossierBrief";
 
 type Surface = "list" | "detail";
 const PATH =
@@ -699,7 +628,6 @@ const headerDraws = (
     progress?.note,
     ...detail.lines.map((line) => line.field),
     detail.aiSummary,
-    detail.side?.needs,
   ];
   return [
     ...new Set(fields.flatMap((key) => (key ? [`field:${key}` as const] : []))),
@@ -712,7 +640,6 @@ const headerDraws = (
 /** What one entity can check about its sections; ownership waits for the graph. */
 const checkPageSections = (
   sections: readonly DeclaredSection[],
-  detail: EntityPresentation["detail"],
   relations: EntityDeclarationMetadata["relations"],
   lookup: FieldLookup,
 ) => {
@@ -721,16 +648,6 @@ const checkPageSections = (
       `${lookup.context}.sections[${id}] ${message}`,
     );
   };
-  // SECTIONS-SHIM: these keys exist only for old declarations.
-  for (const key of ["primarySection", "defaultLens", "summaryLayout"] as const)
-    if (detail[key] !== undefined)
-      throw new EntityDeclarationError(
-        `${lookup.context}.detail.${key} has no effect beside \`sections\`. Delete it; \`weight\` decides what leads.`,
-      );
-  if (detail.summary.length > 0 || detail.variant !== "standard" || detail.side)
-    throw new EntityDeclarationError(
-      `${lookup.context}.detail.summary, variantOverride and side belong to the old page. Declare figures and section order in \`sections\`.`,
-    );
   for (const section of sections) {
     const fields =
       section.kind === "relation"
@@ -770,116 +687,11 @@ const checkPageSections = (
   }
 };
 
-/** SECTIONS-SHIM: checks old sections. Returns whether a timeline is declared. */
-const checkSections = (
-  sections: EntityPresentation["detail"]["sections"],
-  summary: EntityPresentation["detail"]["summary"],
-  headerFields: ReadonlySet<string>,
-  fieldModel: EntityFieldModel,
-  relations: EntityDeclarationMetadata["relations"],
-  lookup: FieldLookup,
-): boolean => {
-  const { context } = lookup;
-  const detailFieldKeys = new Set(
-    fieldModel.fields
-      .filter((field) => field.display.detail)
-      .map((field) => field.key),
-  );
-  const sectionIds = new Set<string>();
-  const namedDetailFields = new Map<string, string>();
-  const manyRelations = new Set(
-    relations
-      .filter((relation) => relation.cardinality === "many")
-      .map((relation) => relation.key),
-  );
-  let timelineSection = false;
-  for (const section of sections) {
-    const where = `detail.sections[${section.id}]`;
-    if (RESERVED_SECTION_IDS.has(section.id))
-      throw new EntityDeclarationError(
-        `${context}.${where} uses a reserved id (${[...RESERVED_SECTION_IDS].join(", ")} are derived).`,
-      );
-    if (sectionIds.has(section.id))
-      throw new EntityDeclarationError(
-        `${context}.detail.sections repeats the id ${section.id}.`,
-      );
-    sectionIds.add(section.id);
-    switch (section.kind) {
-      case "fields":
-        for (const key of section.fields) {
-          lookup.read(key, where);
-          if (!detailFieldKeys.has(key))
-            throw new EntityDeclarationError(
-              `${context}.${where} names ${key}, which is not a display.detail field.`,
-            );
-          const owner = namedDetailFields.get(key);
-          if (owner !== undefined)
-            throw new EntityDeclarationError(
-              `${context}.${where} names ${key}, already placed in ${owner}.`,
-            );
-          namedDetailFields.set(key, section.id);
-        }
-        break;
-      case "relation":
-        for (const key of section.contextFields) {
-          lookup.read(key, where);
-          if (!detailFieldKeys.has(key) || namedDetailFields.has(key))
-            throw new EntityDeclarationError(
-              `${context}.${where} context field ${key} must be a unique display.detail field.`,
-            );
-          namedDetailFields.set(key, section.id);
-        }
-        if (!manyRelations.has(section.relation))
-          throw new EntityDeclarationError(
-            `${context}.${where} relation ${section.relation} is not a many-cardinality relation.`,
-          );
-        break;
-      case "timeline":
-        timelineSection = true;
-        break;
-      case "slot":
-        if (section.explanationField !== null) {
-          const field = lookup.read(section.explanationField, where);
-          if (field.explanation === null)
-            throw new EntityDeclarationError(
-              `${context}.${where} explanationField ${section.explanationField} has no declared explanation.`,
-            );
-        }
-        break;
-    }
-  }
-  // A summary slot is a placement too: both clients omit its fields from
-  // later field sections. So are the header lines, AI summary and side-column
-  // needs. A listHidden field may stay off the page.
-  const summarized = new Set(
-    summary.flatMap((slot) => (slot.kind === "fields" ? slot.fields : [])),
-  );
-  const orphans = fieldModel.fields
-    .filter(
-      (field) =>
-        field.display.detail &&
-        !field.display.listHidden &&
-        !namedDetailFields.has(field.key) &&
-        !summarized.has(field.key) &&
-        !headerFields.has(field.key),
-    )
-    .map((field) => field.key);
-  if (orphans.length > 0)
-    throw new EntityDeclarationError(
-      `${context}.detail.sections leave display.detail fields unplaced: ${orphans.join(", ")}.`,
-    );
-  return timelineSection;
-};
-
-/**
- * The detail header: `lines` and `aiSummary` name readable fields once each
- * and `side.needs` reads. Returns the fields the header and side column
- * place.
- */
+/** The header's `lines` and `aiSummary` name readable fields, once each. */
 const checkDetailLayout = (
   detail: EntityPresentation["detail"],
   lookup: FieldLookup,
-): Set<string> => {
+): void => {
   const { context } = lookup;
   const placed = new Set<string>();
   const place = (key: string, where: string) => {
@@ -892,9 +704,6 @@ const checkDetailLayout = (
   };
   for (const line of detail.lines) place(line.field, "detail.lines");
   if (detail.aiSummary !== null) place(detail.aiSummary, "detail.aiSummary");
-  if (detail.side?.needs !== undefined)
-    place(detail.side.needs, "detail.side.needs");
-  return placed;
 };
 
 /** A field's option roster: its select options, else its display options. */
@@ -1201,51 +1010,6 @@ function compileRecordGlyph(
   return { field: declared.field, glyphs };
 }
 
-/** SECTIONS-SHIM: `primarySection` becomes `weight: "answer"`. */
-function checkPrimarySection(
-  detail: EntityPresentation["detail"],
-  context: string,
-) {
-  if (
-    detail.primarySection &&
-    !detail.sections.some(
-      (section) =>
-        section.kind === "relation" && section.id === detail.primarySection,
-    )
-  )
-    throw new EntityDeclarationError(
-      `${context}.detail.primarySection must name a declared relation section.`,
-    );
-}
-
-/** SECTIONS-SHIM: keep only the `presentation.sections` branch. */
-const compilePageSections = (
-  { sections: declared, detail }: EntityPresentation,
-  oldSections: EntityPresentation["detail"]["sections"],
-  headerFields: Parameters<typeof checkSections>[2],
-  headerOutputs: ReturnType<typeof headerDraws>,
-  { fieldModel, relations, entityKey }: PresentationFacts,
-  lookup: FieldLookup,
-) => {
-  if (declared) {
-    checkPageSections(declared, detail, relations, lookup);
-    return declared;
-  }
-  checkSections(
-    oldSections,
-    detail.summary,
-    headerFields,
-    fieldModel,
-    relations,
-    lookup,
-  );
-  return sectionsFromOldDetail(
-    entityKey,
-    { ...detail, sections: oldSections },
-    headerOutputs,
-  );
-};
-
 export const compilePresentation = (
   presentation: EntityPresentation,
   facts: PresentationFacts,
@@ -1260,7 +1024,6 @@ export const compilePresentation = (
     "list",
   );
   const { detail, list } = presentation;
-  const emojiField = presentation.recordEmojiField;
   checkRecordEmoji(presentation, facts, context);
   if (presentation.recordIconEntityField) {
     const field = lookup.read(
@@ -1290,11 +1053,6 @@ export const compilePresentation = (
       lookup,
     ),
   };
-  checkPrimarySection(detail, context);
-  // SECTIONS-SHIM: a new page shows the emoji in its header.
-  const sections = presentation.sections
-    ? []
-    : oldSectionsWithIdentity(detail.sections, emojiField);
   checkHero(detail.hero, lookup, {
     detail: detail.quickActions,
     list: list.quickActions,
@@ -1347,16 +1105,6 @@ export const compilePresentation = (
         `${lookup.context}.list action ${verb} is not in list.extraActions.`,
       );
   }
-  const summaryIds = new Set<string>();
-  for (const slot of detail.summary) {
-    if (summaryIds.has(slot.id))
-      throw new EntityDeclarationError(
-        `${lookup.context}.detail.summary repeats ${slot.id}`,
-      );
-    summaryIds.add(slot.id);
-    if (slot.kind === "fields")
-      for (const key of slot.fields) lookup.read(key, "detail.summary.fields");
-  }
   const readable = readableFields(
     fieldModel,
     facts.readSchemas.detail,
@@ -1398,16 +1146,14 @@ export const compilePresentation = (
       );
   }
   checkRecordState(presentation, [listLookup, lookup]);
-  const headerFields = checkDetailLayout(detail, lookup);
-  const drawnByHeader = headerDraws(presentation, capabilities.images);
-  const pageSections = compilePageSections(
-    presentation,
-    sections,
-    headerFields,
-    drawnByHeader,
-    facts,
-    lookup,
-  );
+  checkDetailLayout(detail, lookup);
+  const {
+    sections: pageSections,
+    sameOutput,
+    leftOut,
+    ...shared
+  } = presentation;
+  checkPageSections(pageSections, facts.relations, lookup);
   const timelineSection = pageSections.some(({ kind }) => kind === "timeline");
   checkList(
     list,
@@ -1433,7 +1179,6 @@ export const compilePresentation = (
     )
     .map((field) => field.key);
   const shelfSubtitle = list.shelf?.subtitle ?? mobileSubtitle;
-  const { sections: _sections, sameOutput, leftOut, ...shared } = presentation;
   const shown = fieldModel.fields.filter(
     (field) => field.display.detail && readable.has(field.key),
   );
@@ -1444,7 +1189,7 @@ export const compilePresentation = (
     pageFacts: {
       sameOutput,
       leftOut,
-      headerDraws: drawnByHeader,
+      headerDraws: headerDraws(presentation, capabilities.images),
       detailFields: shown
         .filter((field) => !field.display.listHidden)
         .map((field) => field.key),
@@ -1456,20 +1201,11 @@ export const compilePresentation = (
             fieldModel.storage.some(({ key }) => key === field.key),
         )
         .map((field) => field.key),
-      strict: presentation.sections !== undefined,
     },
     icons: { emoji: entityEmoji(facts.entityKey) },
     recordGlyph: compileRecordGlyph(presentation, lookup, context),
     edit,
     detail: {
-      // SECTIONS-SHIM: `summary`, `variant`, `primarySection`, `defaultLens`,
-      // `summaryLayout`, `sections` and `side` serve the old renderers only.
-      summary: detail.summary,
-      variant: detail.variant,
-      primarySection: detail.primarySection,
-      defaultLens: detail.defaultLens ?? defaultLensForEntity(facts.entityKey),
-      summaryLayout:
-        detail.summaryLayout ?? defaultSummaryLayoutForEntity(facts.entityKey),
       hero: {
         ...detail.hero,
         images: capabilities.images.storage === "gallery",
@@ -1488,11 +1224,9 @@ export const compilePresentation = (
       quickActions: detail.quickActions,
       quickFields: detail.quickFields,
       heroMedia: detail.heroMedia,
-      sections,
       activityRelations: detail.activityRelations,
       lines: detail.lines,
       aiSummary: detail.aiSummary,
-      side: detail.side,
       preview,
       omitRelations: detail.omitRelations,
       relationFilterOverrides: detail.relationFilterOverrides,

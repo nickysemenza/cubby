@@ -3,7 +3,6 @@ import {
   type SectionLoadReport,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import {
@@ -73,24 +72,8 @@ export const RunEvidenceSection: DetailSlotComponent<"run"> = ({
 
   if (load.state === "pending")
     return <LoadingLine label="Loading evidence…" />;
-  // On a page the section's frame shows the failure and its Retry.
-  const failure =
-    load.error !== undefined && !place?.reportLoad ? (
-      <ErrorDisplay
-        error={load.error}
-        title="evidence"
-        onRetry={() => load.retry?.()}
-      />
-    ) : null;
-  return (
-    <>
-      {failure}
-      {load.state === "ready" && browserState ? (
-        <RepairEvidenceBody
-          runPublicId={record.id}
-          browserState={browserState}
-        />
-      ) : null}
-    </>
-  );
+  // The section's frame shows a failure and its Retry.
+  return load.state === "ready" && browserState ? (
+    <RepairEvidenceBody runPublicId={record.id} browserState={browserState} />
+  ) : null;
 };

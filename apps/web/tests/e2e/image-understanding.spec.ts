@@ -103,9 +103,18 @@ test("image results compare descriptions and require explicit attachment confirm
       .filter({ visible: true })
       .first(),
   ).toBeVisible();
+  await description
+    .getByRole("button", {
+      name: "Compare Apple and cloud descriptions",
+      exact: true,
+    })
+    .click();
   await expect(
     description.getByText("Short Apple observation.", { exact: true }),
   ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Correct description…", exact: true })
+    .click();
   await page
     .getByRole("textbox", { name: "Corrected image description" })
     .fill("Confirmed synthetic blue utility jacket.");

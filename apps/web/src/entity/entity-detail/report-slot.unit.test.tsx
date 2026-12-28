@@ -1,4 +1,3 @@
-import { entityDisplayImagesInput } from "@cubby/schemas/entity-media";
 import type {
   EntityReportOut,
   ReportCommand,
@@ -27,7 +26,6 @@ import {
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 
 import { DetailActionProvider } from "./detail-action-bar";
-import { CompactSummaryReport } from "./detail-summary";
 import { RecordsFigure, ReportFigure } from "./record-signals";
 import { EntityReportSlot, ReportDetailActions } from "./report-slot";
 
@@ -132,12 +130,7 @@ describe("EntityReportSlot records", () => {
       <RecordsFigure
         entity="location"
         id={source.entityId}
-        slot={{
-          kind: "records",
-          id: "contents",
-          title: "Contents",
-          viewKey: "contents",
-        }}
+        viewKey="contents"
         part="context"
       />,
       { wrapper: harness.wrapper },
@@ -194,16 +187,11 @@ describe("EntityReportSlot records", () => {
     });
     const { container } = render(
       <>
-        {slots.map((slot, i) => (
+        {slots.map((slot) => (
           <ReportFigure
             key={slot}
             id="PRD-4K7M"
-            slot={{
-              kind: "report",
-              slot,
-              id: i === 0 ? "stock" : "bought-from",
-              title: "Test",
-            }}
+            slot={slot}
             slots={[...slots]}
             part="context"
           />
@@ -218,93 +206,6 @@ describe("EntityReportSlot records", () => {
         container.querySelector(`a[href$="/${record.id}"] img[src="${cover}"]`),
       ).not.toBeNull();
     }
-  });
-
-  it("batches summary target, path and line covers through the shared media resolver", async () => {
-    const cover =
-      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-    restoreDispatch();
-    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
-      calls.push({ operation, input });
-      if (operation !== "entityMedia.displayImages")
-        throw new Error(`Unexpected summary operation ${operation}`);
-      const { refs } = entityDisplayImagesInput.parse(input);
-      return {
-        ok: true,
-        data: Object.fromEntries(
-          refs.map((ref) => [
-            `${ref.entityKind}:${ref.entityId}`,
-            { url: cover },
-          ]),
-        ),
-      };
-    });
-    const { container } = render(
-      <CompactSummaryReport
-        blocks={[
-          {
-            kind: "records",
-            empty: "No related records",
-            rows: [
-              {
-                entity: "expense",
-                id: "EXP-4K7M",
-                title: "Synthetic line item",
-                trailing: null,
-                paths: [
-                  [
-                    {
-                      entityKind: "product",
-                      entityId: "PRD-4K7M",
-                      label: "Synthetic lamp",
-                    },
-                    {
-                      entityKind: "purchase",
-                      entityId: "PUR-4K7M",
-                      label: "Synthetic order",
-                    },
-                    {
-                      entityKind: "expense",
-                      entityId: "EXP-4K7M",
-                      label: "Synthetic line item",
-                    },
-                  ],
-                ],
-                lines: [
-                  {
-                    text: "Synthetic seller",
-                    ref: { entity: "vendor", id: "VEN-4K7M" },
-                  },
-                ],
-              },
-            ],
-          },
-        ]}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    await waitFor(() => {
-      for (const href of [
-        "/finance/expenses/EXP-4K7M",
-        "/purchases/PUR-4K7M",
-        "/vendors/VEN-4K7M",
-      ]) {
-        expect(
-          container.querySelector(`a[href="${href}"] img[src="${cover}"]`),
-        ).not.toBeNull();
-      }
-    });
-    const media = calls.filter(
-      (call) => call.operation === "entityMedia.displayImages",
-    );
-    expect(media).toHaveLength(1);
-    expect(entityDisplayImagesInput.parse(media[0]!.input).refs).toEqual(
-      expect.arrayContaining([
-        { entityKind: "expense", entityId: "EXP-4K7M" },
-        { entityKind: "purchase", entityId: "PUR-4K7M" },
-        { entityKind: "vendor", entityId: "VEN-4K7M" },
-      ]),
-    );
   });
 
   // Header promotion must not duplicate a diagnostic link or move operation-row commands.

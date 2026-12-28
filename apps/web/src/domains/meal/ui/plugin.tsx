@@ -19,7 +19,6 @@ export const plugin = defineEntityWebPlugin("meal")({
     composition: detailSlot<"meal">(
       () => named(slots(), "MealComposition"),
       undefined,
-      undefined,
       () => named(slots(), "AddLeftovers"),
     ),
     nutrition: detailSlot(() => named(slots(), "MealNutrition")),

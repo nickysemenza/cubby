@@ -245,7 +245,7 @@ function proposedChange(action: BrowserRepairAction): string | null {
   return null;
 }
 
-export function RunMediaThumb({
+function RunMediaThumb({
   src,
   alt,
   className,
@@ -888,7 +888,7 @@ export function RepairInterventionAlert({
 }
 
 /** One unified findings list, gaps and warnings first, built on `RecordList` + `RecordRow`. */
-export function RepairFindingsList({
+function RepairFindingsList({
   findings,
   visitedPages,
   canImportBoundOrder,

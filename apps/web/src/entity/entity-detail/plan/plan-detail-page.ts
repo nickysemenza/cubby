@@ -148,7 +148,6 @@ const combine = (loads: readonly ReadLoad[]): ReadLoad["state"] =>
 export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
   const { page, surface, can } = input;
   const sections = sectionsOn(page, surface);
-  const onSurface = new Set(sections.map(({ id }) => id));
   const load = (output: OutputKey) => settle(input.loadOf(output));
   /** A figure is its report's number, which can outlast the report's rows. */
   const figureLoad = (output: OutputKey): ReadLoad => {
@@ -169,16 +168,9 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       case "figures":
         return {
           kind: "figures",
-          figures: body.figures
-            .filter(({ output }) => figureLoad(output).state !== "empty")
-            .map((figure) => ({
-              ...figure,
-              // SECTIONS-SHIM: the generator proves a migrated page's jumps.
-              jump:
-                figure.jump !== null && onSurface.has(figure.jump)
-                  ? figure.jump
-                  : null,
-            })),
+          figures: body.figures.filter(
+            ({ output }) => figureLoad(output).state !== "empty",
+          ),
         };
       default:
         return body;

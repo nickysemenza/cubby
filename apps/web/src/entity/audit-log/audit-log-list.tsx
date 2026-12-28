@@ -14,7 +14,6 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   RecordDot,
   RecordHeading,
@@ -56,7 +55,7 @@ const productionOperations: AuditLogListOperations = {
 };
 
 /** A dated row from another source, merged into the timeline by time. */
-export interface ActivityExtraRow {
+interface ActivityExtraRow {
   id: string;
   at: Date;
   node: ReactNode;
@@ -318,16 +317,6 @@ export function AuditLogList({
       ? result.map((day) => ({ ...day, items: foldCubbyRuns(day.items) }))
       : result;
   }, [entries, extraRows, hasNextPage, peopleShown, cubbyFolded]);
-  useSectionEmpty(
-    data !== undefined &&
-      !isError &&
-      !isLoading &&
-      !session.isPending &&
-      entries.length === 0 &&
-      !extraPending &&
-      !extraRows?.length &&
-      !filtered,
-  );
 
   // Pre-hydration renders the empty state on both sides; isPending only
   // matters after hydration, where it avoids flashing "No activity yet"

@@ -51,20 +51,6 @@ export const sectionOut = (parts: Partial<Section>): Section => ({
   ...parts,
 });
 
-/**
- * The colour a declared enum option carries (`var(--positive)`), so a verdict pill is the one the
- * list and detail already draw.
- */
-export const optionColor = (
-  entity: Entity,
-  field: string,
-  value: string,
-): string | null =>
-  entityFieldModels[entity].fields
-    .find((candidate) => candidate.key === field)
-    ?.display.valueOptions?.find((option) => option.value === value)?.color ??
-  null;
-
 /** The words a member reads for an option of an editable enum field. */
 export const controlOptionLabel = (
   entity: Entity,

@@ -23,7 +23,6 @@ import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { formatPlainDate } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import { BandContext } from "~/ui/data-ink/table/detail-section-state";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsDensityProvider } from "~/ui/domain/facts";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -256,7 +255,9 @@ function RelationPageSection<E extends GenericDetailEntity>(
             section={section}
             request={relationCreateRequest(plan, record.id)}
             text={body.createLabel}
-            label={`${body.createLabel ?? "Add"} ${section.title.toLocaleLowerCase()}`}
+            label={
+              body.createLabel ?? `Add ${section.title.toLocaleLowerCase()}`
+            }
             adding={adding}
             onAdding={onAdding}
           />
@@ -272,6 +273,7 @@ function RelationPageSection<E extends GenericDetailEntity>(
         />
       ) : null}
       <EntityRelationTable
+        fillViewport={solo}
         plan={plan}
         recordId={record.id}
         title={section.title}
@@ -299,7 +301,6 @@ function Frame<E extends GenericDetailEntity>({
   fold,
   failure,
   reportLoad,
-  solo = false,
   untitled = false,
   statedChecks,
   summary,
@@ -313,10 +314,6 @@ function Frame<E extends GenericDetailEntity>({
   children: ReactNode;
 }) {
   const { id, state, body, count } = section;
-  const band = useMemo(
-    () => ({ empty: false, count: count ?? undefined, solo }),
-    [count, solo],
-  );
   const reporter = useMemo(
     () =>
       reportLoad
@@ -337,7 +334,7 @@ function Frame<E extends GenericDetailEntity>({
   // A custom body reads its own data, so only its count may have failed.
   const failed = state === "error" && body.kind !== "custom";
   const inner = (
-    <BandContext.Provider value={band}>
+    <>
       {rows ? null : (
         <QualityOwnedChecks checks={checks} stated={statedChecks} />
       )}
@@ -346,7 +343,7 @@ function Frame<E extends GenericDetailEntity>({
       ) : (
         <div className={failed ? "hidden" : "contents"}>{children}</div>
       )}
-    </BandContext.Provider>
+    </>
   );
   return (
     <SectionFrame
@@ -618,14 +615,14 @@ export function PageSection<E extends GenericDetailEntity>(
       );
     }
     case "chart": {
-      const slot = {
-        kind: "chart" as const,
-        id: section.id,
-        title: section.title,
-        viewKey: body.view,
-      };
       const part = (name: "figure" | "spark" | "context") => (
-        <SpendFigure entity={entity} id={id} slot={slot} part={name} />
+        <SpendFigure
+          entity={entity}
+          id={id}
+          title={section.title}
+          viewKey={body.view}
+          part={name}
+        />
       );
       return (
         <Frame {...props}>

@@ -34,7 +34,6 @@ import { parsePlainDate } from "~/lib/plain-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import {
@@ -877,7 +876,6 @@ export function EntityTimeline<E extends TimelineEntity>({
     empty: isEmptyTimeline(data),
     onRetry: () => void query.refetch(),
   });
-  useSectionEmpty(isEmptyTimeline(data));
   const inBand = controlsPlacement === "band";
   const band = (hasRows: boolean, meta?: EntityTimelineMeta) =>
     inBand ? (

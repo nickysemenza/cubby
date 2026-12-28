@@ -20,7 +20,6 @@ import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
@@ -244,9 +243,6 @@ function useEntityRelationsModel({
         ...pages.values(),
       ]),
     [initial.data, pages],
-  );
-  useSectionEmpty(
-    initial.isSuccess && !initial.isError && data.edges.length === 0,
   );
   const selected =
     data.nodes.find((node) => graphRefKey(node) === selectedKey) ??

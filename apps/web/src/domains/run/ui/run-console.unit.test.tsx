@@ -22,6 +22,7 @@ import {
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { RunDetail } from "~/domains/run/run.contract";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -367,13 +368,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     });
 
     const record = makeRunRecord({ status: "running", purpose: "mail_import" });
-    const place = {
-      surface: "page" as const,
-      rows: null,
-      opening: "live" as const,
-      anchor: (part: string) => part,
-      onOpenAll: () => {},
-    };
+    const place = sectionPlace({ opening: "live" as const });
 
     const { rerender } = render(<RunWorkflow record={record} place={place} />, {
       wrapper: harness.wrapper,
@@ -461,13 +456,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     });
 
     const record = makeRunRecord({ status: "running", purpose: "mail_import" });
-    const place = {
-      surface: "page" as const,
-      rows: null,
-      opening: "live" as const,
-      anchor: (part: string) => part,
-      onOpenAll: () => {},
-    };
+    const place = sectionPlace({ opening: "live" as const });
 
     const { rerender } = render(
       <div data-testid="tab-shell">
@@ -534,13 +523,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
       },
     });
 
-    const place = {
-      surface: "page" as const,
-      rows: null,
-      opening: "finished" as const,
-      anchor: (part: string) => part,
-      onOpenAll: () => {},
-    };
+    const place = sectionPlace();
 
     const { rerender } = render(
       <RunWorkflow
@@ -677,13 +660,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     render(
       <RunWorkflow
         record={photoRecord}
-        place={{
-          surface: "page",
-          rows: null,
-          opening: "live",
-          anchor: (part) => part,
-          onOpenAll: () => {},
-        }}
+        place={sectionPlace({ opening: "live" })}
       />,
       { wrapper: harness.wrapper },
     );
@@ -720,16 +697,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     });
 
     render(
-      <RunWorkflow
-        record={record}
-        place={{
-          surface: "page",
-          rows: null,
-          opening: "live",
-          anchor: (part) => part,
-          onOpenAll: () => {},
-        }}
-      />,
+      <RunWorkflow record={record} place={sectionPlace({ opening: "live" })} />,
       { wrapper: harness.wrapper },
     );
 
@@ -801,13 +769,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     render(
       <RunWorkflow
         record={repairRecord}
-        place={{
-          surface: "page",
-          rows: null,
-          opening: "live",
-          anchor: (part) => part,
-          onOpenAll: () => {},
-        }}
+        place={sectionPlace({ opening: "live" })}
       />,
       { wrapper: harness.wrapper },
     );
@@ -886,13 +848,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
   });
 });
 
-const pagePlace = (opening: "live" | "finished") => ({
-  surface: "page" as const,
-  rows: null,
-  opening,
-  anchor: (part: string) => part,
-  onOpenAll: () => {},
-});
+const pagePlace = (opening: "live" | "finished") => sectionPlace({ opening });
 
 describe("Repair question authority in the mounted workflow", () => {
   function renderRepair() {
@@ -1155,7 +1111,9 @@ describe("RunTelemetryDeck", () => {
     currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
     const record = makeRunRecord({ status: "completed" });
 
-    render(<RunTelemetryDeck record={record} />, { wrapper: harness.wrapper });
+    render(<RunTelemetryDeck record={record} place={sectionPlace()} />, {
+      wrapper: harness.wrapper,
+    });
 
     const deck = await screen.findByTestId("run-telemetry-deck");
     expect(within(deck).getByTestId("run-annunciator-band")).toBeTruthy();

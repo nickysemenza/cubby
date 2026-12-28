@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
@@ -81,7 +82,7 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
       return fail("Unexpected operation");
     });
 
-    render(<ProjectAnalyticsSlot record={record} />, {
+    render(<ProjectAnalyticsSlot record={record} place={sectionPlace()} />, {
       wrapper: harness.wrapper,
     });
 
@@ -137,7 +138,7 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
       return fail("Unexpected operation");
     });
 
-    render(<ProjectReportSlot record={record} />, {
+    render(<ProjectReportSlot record={record} place={sectionPlace()} />, {
       wrapper: harness.wrapper,
     });
 

@@ -1,5 +1,4 @@
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
-import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { mealShortcode } from "@cubby/schemas/identifiers";
 import {
@@ -40,15 +39,7 @@ export function countedDetailRelations(
   const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return [];
   const { detail, page } = metadata.summary;
-  // SECTIONS-SHIM: keep only the resolved page's relations.
-  const shown = isMigratedPage(metadata.summary)
-    ? pageRelations(page)
-    : detail.sections.flatMap((section) =>
-        section.kind === "relation" && onDetailSurface(section, "web")
-          ? [section.relation]
-          : [],
-      );
-  return shown.filter((relation) => {
+  return pageRelations(page).filter((relation) => {
     const declared = metadata.descriptor.relationships.find(
       (candidate) => candidate.key === relation,
     );
@@ -64,15 +55,6 @@ export function countedDetailRelations(
     );
   });
 }
-
-/**
- * SECTIONS-SHIM: whether an entity declares its page as `sections`. Until the
- * last one does, this picks the renderer, once per entity.
- */
-export const isMigratedPage = (summary: {
-  detail: { sections: readonly unknown[]; summary: readonly unknown[] };
-}) =>
-  summary.detail.sections.length === 0 && summary.detail.summary.length === 0;
 
 /**
  * Every relation the record page or its inspector draws, counts or reads.

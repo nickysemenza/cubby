@@ -507,7 +507,7 @@ export const IngredientRecipeUsages: DetailSlotComponent<"ingredient"> = ({
       ingredientName={ingredient.name}
       aliases={ingredient.aliases}
       onReparse={reparse}
-      recipeLimit={place?.rows ?? null}
+      recipeLimit={place.rows}
     />
   );
 };

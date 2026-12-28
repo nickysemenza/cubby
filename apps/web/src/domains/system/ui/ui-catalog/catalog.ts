@@ -321,16 +321,6 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/indexed-sections.tsx"] },
     ],
-    [
-      "record-workspace",
-      undefined,
-      {
-        files: [
-          "ui/data-ink/table/record-workspace.tsx",
-          "ui/data-ink/table/record-chrome.tsx",
-        ],
-      },
-    ],
     ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
@@ -680,11 +670,6 @@ export const NON_VISUAL_UI_FILES = [
     file: "ui/primitives/browser-only-lazy.tsx",
     reason:
       "Lazy-loader factory; it draws whatever component it wraps (the dependency graph uses it).",
-  },
-  {
-    file: "ui/data-ink/table/detail-section-state.tsx",
-    reason:
-      "React contexts for section counts, totals and band state; no markup.",
   },
   {
     file: "ui/data-ink/table/row-activity.tsx",

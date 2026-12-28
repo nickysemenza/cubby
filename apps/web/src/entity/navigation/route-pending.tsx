@@ -88,7 +88,7 @@ export function DetailPagePending() {
               )}
             </div>
           </header>
-          <Panel tone="record" className="record-glance">
+          <Panel tone="record" className="record-card-flush">
             <DetailSpecPlateLoading
               label={`Loading ${title} details…`}
               showHeading={false}

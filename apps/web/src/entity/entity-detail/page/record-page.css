@@ -28,7 +28,7 @@
   align-items: center;
   padding-inline: 0.5rem;
 }
-.record-page-tabs [data-dossier-tabs] {
+.record-page-tabs [data-record-tabs] {
   flex: 0 1 auto;
 }
 .record-page-tabs .record-tab {
@@ -43,6 +43,11 @@
 }
 .record-page-summary {
   padding: 0.875rem 1rem 0;
+}
+.record-page-empty {
+  padding: var(--section-frame-pad);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
 }
 
 .record-page-side {

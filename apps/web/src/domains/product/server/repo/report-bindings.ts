@@ -8,6 +8,7 @@ import {
 import {
   productId,
   reportMember,
+  RUNS_NEED_A_PERSON,
 } from "~/server/generic/entity-report/repo/record-dependencies";
 import {
   productCookbooksReport,
@@ -16,21 +17,9 @@ import {
   recordRunsReport,
 } from "~/server/generic/entity-report/repo/records";
 import {
-  readProductSummaryRow,
-  productPricingSummary,
   productSellersReport,
   productStockSummary,
-  productContextSummary,
 } from "~/server/generic/entity-report/repo/summary";
-
-/** The stock and pricing slots of one request share a single Product read. */
-const productSummaryRow = reportDependency(async (execution) =>
-  readProductSummaryRow(
-    execution.request.db,
-    execution.request.id,
-    execution.request.slots,
-  ),
-);
 
 export const reportBindings = {
   "product.sellers": reportDependency(async (execution) => ({
@@ -39,35 +28,10 @@ export const reportBindings = {
       await execution.read(productId),
     ),
   })),
-  "product.pricing-summary": reportDependency(async (execution) => ({
-    blocks: await productPricingSummary(
-      execution.request.db,
-      execution.request.id,
-      await execution.read(productId),
-      await execution.read(productSummaryRow),
-    ),
-  })),
   "product.stock-summary": reportDependency(async (execution) => ({
     blocks: await productStockSummary(
       execution.request.db,
       execution.request.id,
-      await execution.read(productId),
-      await execution.read(productSummaryRow),
-    ),
-  })),
-  "product.use-summary": reportDependency(async (execution) => ({
-    blocks: await productContextSummary(
-      execution.request.db,
-      execution.request.id,
-      "uses",
-      await execution.read(productId),
-    ),
-  })),
-  "product.evidence-summary": reportDependency(async (execution) => ({
-    blocks: await productContextSummary(
-      execution.request.db,
-      execution.request.id,
-      "evidence",
       await execution.read(productId),
     ),
   })),
@@ -79,6 +43,7 @@ export const reportBindings = {
   ),
   "product.runs": reportDependency(async (execution) => {
     const party = await execution.read(reportMember);
+    if (!party) return RUNS_NEED_A_PERSON;
     const { db } = execution.request;
     const id = await execution.read(productId);
     return {

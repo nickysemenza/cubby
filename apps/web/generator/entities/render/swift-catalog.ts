@@ -1,11 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import {
-  activeSwiftWireFields,
-  assertManifestWire,
-  renderManifestWire,
-  RETIRED_SWIFT_WIRE_TYPES,
-} from "./manifest-wire.ts";
+import { assertManifestWire, renderManifestWire } from "./manifest-wire.ts";
 import {
   assertAppleIcon,
   assertCrossPlatformIcon,
@@ -537,7 +532,7 @@ const checkedField = (checks: EntityChecks, id: string) => {
 
 const figureKind = (
   output: OutputKey,
-): ManifestWire<"DetailSummarySlot.Kind"> => {
+): ManifestWire<"RecordPageFigure.Kind"> => {
   const colon = output.indexOf(":");
   const kind = output.slice(0, colon);
   const key = output.slice(colon + 1);
@@ -810,7 +805,6 @@ const presentationJSON = (
     recordKind: presentation.kind?.field ?? null,
     detailLines: detail.lines.map(({ label, field }) => ({ label, field })),
     detailAISummary: detail.aiSummary,
-    detailNeeds: detail.side?.needs ?? null,
     activityRelations: detail.activityRelations.map((entry) => ({
       relation: entry.relation,
       dateField: entry.dateField,
@@ -890,19 +884,12 @@ const presentationJSON = (
   };
 };
 
-type SwiftEntityDescriptor = Omit<
-  ManifestWire<"EntityDescriptor">,
-  "presentation"
-> & {
-  presentation: ReturnType<typeof presentationJSON>;
-};
-
 const entityJSON = (
   entity: CompiledEntity,
   entityKey: EntityKeyLookup,
   entityForPrefix: EntityForPrefix,
   connections: ConnectionCatalog,
-): SwiftEntityDescriptor => {
+): ManifestWire<"EntityDescriptor"> => {
   if (entity.route === null) {
     throw new Error(
       `${entity.key} has no route; EntityCatalog needs a basePath.`,
@@ -1112,7 +1099,7 @@ const checkCatalogKeys = (entities: readonly CompiledEntity[]) => {
 
 const descriptorsByRoster = new WeakMap<
   readonly CompiledEntity[],
-  readonly SwiftEntityDescriptor[]
+  readonly ManifestWire<"EntityDescriptor">[]
 >();
 
 /**
@@ -1123,7 +1110,7 @@ const descriptorsByRoster = new WeakMap<
  */
 const manifestDescriptors = (
   entities: readonly CompiledEntity[],
-): readonly SwiftEntityDescriptor[] => {
+): readonly ManifestWire<"EntityDescriptor">[] => {
   const cached = descriptorsByRoster.get(entities);
   if (cached !== undefined) return cached;
   // SAFETY: compilation validates entity keys, targets, provenance and sources
@@ -1198,7 +1185,7 @@ const compactWire = (type: string, value: unknown): unknown => {
   if (definition.kind === "raw") return value;
   if (definition.kind === "struct") {
     const members: Readonly<Record<string, string>> = {
-      ...activeSwiftWireFields(type, definition.fields),
+      ...definition.fields,
       ...definition.wireOnly,
     };
     return compactMembers(type, members, value, true);
@@ -1248,10 +1235,9 @@ const renderManifestWireDecoders = (): string => {
     value === false ? "false" : Array.isArray(value) ? "[]" : "[:]";
   const decoders = Object.entries(manifestWire).flatMap(
     ([name, definition]) => {
-      if (RETIRED_SWIFT_WIRE_TYPES.has(name) || definition.kind !== "struct")
-        return [];
+      if (definition.kind !== "struct") return [];
       const members: readonly (readonly [string, string])[] = Object.entries(
-        activeSwiftWireFields(name, definition.fields),
+        definition.fields,
       );
       if (!members.some(([, type]) => wireDefault(type) !== undefined))
         return [];

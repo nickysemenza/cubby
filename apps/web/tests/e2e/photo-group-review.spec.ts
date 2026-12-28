@@ -311,10 +311,10 @@ test("a member creates a Product from own item and label photos without an impor
     .where(eq(schema.product.name, name))
     .limit(1);
   expect(saved).toBeDefined();
-  await gotoAuthenticatedPage(page, `/products/${saved!.shortcode}#images`);
+  await gotoAuthenticatedPage(page, `/products/${saved!.shortcode}#photos`);
   await expect(
     page
-      .locator("#images")
+      .locator("#photos")
       .getByRole("img", { name: "synthetic-wardrobe-shirt.png" }),
   ).toBeVisible({ timeout: 15_000 });
   await expect(

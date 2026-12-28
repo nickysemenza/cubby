@@ -49,7 +49,7 @@ export function IngredientUsageList({
   place,
 }: {
   cookbookId: CookbookShortcode;
-  place: CustomSectionPlace | undefined;
+  place: CustomSectionPlace;
 }) {
   const { data, isPending, error, refetch } = useQuery(
     recipe.getIngredientUsage.queryOptions({ cookbookId }),
@@ -70,7 +70,7 @@ export function IngredientUsageList({
   if (isPending) return <LoadingLine label="Loading ingredients…" />;
   // The section says what failed and offers the retry.
   if (data === undefined) return null;
-  const rows = place?.rows ?? null;
+  const rows = place.rows;
   if (rows !== null) return <UsageTable rows={data.rows.slice(0, rows)} />;
   return (
     <Stack gap="lg">

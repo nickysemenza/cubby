@@ -14,7 +14,7 @@ import { z } from "zod";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type { DetailHeaderAction } from "~/entity/entity-detail/detail-slots";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
@@ -391,9 +391,9 @@ function useImageProcessingStatus(id: ReturnType<typeof imageShortcode.parse>) {
   return useQuery(imageProcessing.status.queryOptions({ id }));
 }
 
-export const ImageDetailActions: DetailSlotComponent<"image"> = ({
-  record,
-}) => <ImageProcessingActions image={record} />;
+export const ImageDetailActions: DetailHeaderAction<"image"> = ({ record }) => (
+  <ImageProcessingActions image={record} />
+);
 
 function ImageProcessingActions({ image }: { image: ImageWithEntity }) {
   const id = imageShortcode.parse(image.id);

@@ -397,7 +397,6 @@ struct RecordPageContent: View {
                 EntityHeroView(
                     descriptor: descriptor,
                     row: row,
-                    showsNeeds: false,
                     hidesStateReason: suppressesHeaderStateReason,
                     requestedID: requestedID,
                     onAddPhoto: onAddPhoto
@@ -804,8 +803,7 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private var needsCard: some View {
-        let declaredNeeds = descriptor.declaredNeeds(in: row.raw)
-        if !declaredNeeds.isEmpty || !(quality?.failing ?? []).isEmpty || quality?.error != nil {
+        if !(quality?.failing ?? []).isEmpty || quality?.error != nil {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
                 DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
             }

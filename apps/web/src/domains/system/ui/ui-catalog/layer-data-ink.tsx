@@ -110,7 +110,6 @@ import {
   type IndexedSection,
   IndexedSections,
 } from "~/ui/data-ink/table/indexed-sections";
-import { RecordWorkspace } from "~/ui/data-ink/table/record-workspace";
 import {
   SectionHeader,
   SectionPhaseMark,
@@ -659,24 +658,6 @@ function IndexedSectionsSpecimen() {
           sections: sampleSections(f, id),
         },
       ]}
-    />
-  );
-}
-
-function RecordWorkspaceSpecimen() {
-  const f = useFixture();
-  const id = useId();
-  const sections = sampleSections(f, `${id}-ws`);
-  return (
-    <RecordWorkspace
-      title={<p className="text-lg font-semibold">{f.productName}</p>}
-      figures={
-        <p className="font-mono text-sm tabular-nums">
-          <CurrencyValue value={f.amount} /> · {f.count} on hand
-        </p>
-      }
-      facts={sections.slice(0, 1)}
-      sections={sections.slice(1)}
     />
   );
 }
@@ -1845,7 +1826,6 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "bulk-action-bar": BulkActionBarSpecimen,
   "filter-bar": FilterBarSpecimen,
   "indexed-sections": IndexedSectionsSpecimen,
-  "record-workspace": RecordWorkspaceSpecimen,
   "chart-card": ChartCardSpecimen,
   "chart-kit": ChartKitSpecimen,
   "waffle-chart": WaffleChartSpecimen,

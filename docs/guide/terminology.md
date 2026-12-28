@@ -228,7 +228,7 @@ House  →  Room  →  Shelf  →  Bin
   product-linked raised bed still carries `type: "bed"`; the product supplies
   identity and price, `type` states the form factor. There is no separate
   "growing area" concept in code — whether a location shows
-  Plantings/Garden-entries sections is derived from whether it has any, not
+  Plantings and Garden entries is derived from whether it has any, not
   from a stored kind.
 - No garden-specific strings module exists on either platform; labels come
   straight from the manifest declaration like every other entity.
@@ -258,7 +258,7 @@ The household project tracker is a self-contained module:
   consumption. Its scope is separate from
   [automatic Expense project routing](#inheritance-and-explicit-choices), which
   decides which Expenses default to it.
-- **Project report** — a Project's default Summary on the web: live ledger
+- **Project report** — the first section of a Project's page on web: live ledger
   figures for the Project and its sub-projects, drawn as one printable page.
   It works from recorded spend alone. Two saved drafts add to it, each a
   numbered revision in `ProjectReportDraft` that can be undone:

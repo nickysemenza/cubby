@@ -462,7 +462,7 @@ export function RecordDetail({
 }: {
   summary: ReactNode;
   defaultOpen?: boolean;
-  /** Stay collapsed inside an `Unfolded` record dossier (secondary audit evidence). */
+  /** Stay collapsed inside an `Unfolded` page (secondary audit evidence). */
   keepFolded?: boolean;
   children: ReactNode;
 }) {

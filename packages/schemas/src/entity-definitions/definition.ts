@@ -106,7 +106,7 @@ const buildMetadataSchemas = () => {
       extensions: entityExtensionsMetadataSchema,
     })
     .transform(({ extensions, ...declaration }, ctx) => {
-      const { model, identifiers, table, presentation } = declaration;
+      const { model, identifiers, table } = declaration;
       if (model && table) {
         const brand = identifiers.storageBrandOverride ?? identifiers.brand;
         if (!brand) {
@@ -126,41 +126,6 @@ const buildMetadataSchemas = () => {
           storageColumn("deletedAt"),
         ];
       }
-      const { sections: page, detail } = presentation;
-      const updatable = () =>
-        model?.fields
-          .filter(
-            (field) =>
-              field.column &&
-              field.output &&
-              field.validation.update !== null &&
-              field.display.detail !== false,
-          )
-          .map((field) => field.key) ?? [];
-      // SECTIONS-SHIM: `pageDeclared` guards the one-shape rule for old
-      // declarations; afterwards `presentation.sections` is required.
-      const pageDeclared = page !== undefined;
-      if (pageDeclared === (detail.sections !== undefined)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["presentation", "sections"],
-          message: pageDeclared
-            ? "replaces detail.sections; delete the old list"
-            : "must declare the record page",
-        });
-      }
-      const sections = (detail.sections ?? []).map((section, index) => {
-        if (section.kind !== "fields") return section;
-        const fields =
-          section.fields === "stored-updates" ? updatable() : section.fields;
-        if (!fields.length)
-          ctx.addIssue({
-            code: "custom",
-            path: ["presentation", "detail", "sections", index, "fields"],
-            message: "needs at least one stored update field visible in detail",
-          });
-        return { ...section, fields };
-      });
       const { repository, reports, ...ports } = extensions.ports;
       if (
         repository === "stored" &&
@@ -178,10 +143,6 @@ const buildMetadataSchemas = () => {
       }
       return {
         ...declaration,
-        presentation: {
-          ...presentation,
-          detail: { ...detail, sections },
-        },
         extensions: {
           ...extensions,
           ports: {

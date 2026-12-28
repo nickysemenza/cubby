@@ -66,7 +66,7 @@ export function SpendingCategorySummaryValue({
       />
     );
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" className="min-w-0">
       <span className="text-sm font-medium">
         {spendingCategorySummaryLabels[summary.state]}
       </span>

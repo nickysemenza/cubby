@@ -25,14 +25,13 @@ struct EntityHeroView<Actions: View>: View {
     private var presentation: EntityPresentation { descriptor.presentation }
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
     let showsTitle: Bool
-    let showsNeeds: Bool
     /// True when a notice directly under the hero already gives the header's state reason in full.
     let hidesStateReason: Bool
     /// When set, a record with no image shows an add-photo tile where its photo would be.
     let onAddPhoto: (() -> Void)?
 
     init(
-        descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
+        descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil,
         hidesStateReason: Bool = false, requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil,
         @ViewBuilder actions: () -> Actions
     ) {
@@ -40,7 +39,6 @@ struct EntityHeroView<Actions: View>: View {
         self.row = row
         self.requestedID = requestedID
         self.showsTitle = showsTitle ?? true
-        self.showsNeeds = showsNeeds
         self.hidesStateReason = hidesStateReason
         self.onAddPhoto = onAddPhoto
         self.actions = actions()
@@ -91,7 +89,7 @@ struct EntityHeroView<Actions: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            let facts = RecordHeaderFacts(descriptor: descriptor, row: row, showsNeeds: showsNeeds)
+            let facts = RecordHeaderFacts(descriptor: descriptor, row: row)
             if facts.hasContent { facts }
             actions
         }

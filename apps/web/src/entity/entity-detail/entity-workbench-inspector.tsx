@@ -105,7 +105,7 @@ function EntityWorkbenchInspectorContent({
   const [resolvedRecord, setResolvedRecord] = useState<
     EntityActionRow | undefined
   >();
-  // A record with a sheet carries its Relations and Activity bands itself.
+  // A record with a page carries its own Connected and Activity sections.
   const sheet = isDetailEntity(entity);
   const hasRelations = !sheet && supportsEntityGraph(entity);
   const hasActivity = !sheet && isAuditableEntity(entity);

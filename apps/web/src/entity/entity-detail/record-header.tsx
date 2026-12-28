@@ -202,7 +202,7 @@ function lineValue<E extends GenericDetailEntity>(
  * field's line is a figure: lines carrying figures draw as key facts. A line
  * with nothing recorded is left out; the header never prints "Not recorded".
  */
-export function headerLinesOf<E extends GenericDetailEntity>(
+function headerLinesOf<E extends GenericDetailEntity>(
   queryClient: QueryClient,
   entity: E,
   record: DetailRecordOf<E>,

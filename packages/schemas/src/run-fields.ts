@@ -101,9 +101,8 @@ export const runDisplayStatus = z.enum([
   "retried",
   "waiting_for_funding",
 ]);
-export type RunStatus = z.infer<typeof runStatus>;
-export type RunDisplayStatus = z.infer<typeof runDisplayStatus>;
-export const RUN_STATUS_LABEL = {
+type RunDisplayStatus = z.infer<typeof runDisplayStatus>;
+const RUN_STATUS_LABEL = {
   running: "Running",
   paused: "Paused",
   paused_auth: "Agent authorization needed",

@@ -376,7 +376,7 @@ export function ShipmentTrackingSlot({
   place,
 }: {
   record: DetailRecordOf<"shipment">;
-  place?: CustomSectionPlace;
+  place: CustomSectionPlace;
 }) {
   const commands = useReportCommands();
   const query = useInfiniteQuery(

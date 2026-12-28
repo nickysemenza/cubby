@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 
 import { AddToMeal } from "~/domains/meal/ui/add-to-meal";
 import { CopyRecipeParseButton } from "~/domains/recipe/ui/copy-corpus-button";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type { DetailHeaderAction } from "~/entity/entity-detail/detail-slots";
 import { PrintIcon } from "~/ui/icons/print.gen";
 import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
@@ -13,7 +13,7 @@ export { RecipeFoodHistory, RecipeNutrition } from "./recipe-nutrition";
 export { RecipeWorkflow } from "./recipe-workflow";
 
 /** Plans and prints the recipe as the workflow shows it: same scale, same choices. */
-export const RecipeActions: DetailSlotComponent<"recipe"> = ({
+export const RecipeActions: DetailHeaderAction<"recipe"> = ({
   record: recipe,
 }) => {
   const { scale, nutritionBasis, decisions } = useRecipeWorkflow(recipe);

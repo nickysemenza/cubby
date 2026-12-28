@@ -5,15 +5,7 @@ import CubbyRecordUI
 import CubbyRecordWorkflows
 import SwiftUI
 
-extension EntityDescriptor {
-    /// What the record declares as waiting on a member (`detail.side.needs`), in the server's words.
-    func declaredNeeds(in raw: JSONValue) -> [DetailDisplayRow] {
-        presentation.detailNeeds.flatMap(field)?.detailItems(in: raw) ?? []
-    }
-}
-
-/// Needs you for one record: its declared needs and its failing checks,
-/// the same membership web's Needs you bar reads. One collapsed row names what waits; opening it
+/// Needs you for one record: its failing checks, the same ones web's Gaps card lists. One collapsed row names what waits; opening it
 /// lists each item with its own action. Nothing waiting draws nothing.
 struct DetailNeedsRow: View {
     let descriptor: EntityDescriptor
@@ -23,14 +15,13 @@ struct DetailNeedsRow: View {
     @State private var expanded = false
     @State private var opened: InspectionTrail?
 
-    private var needs: [DetailDisplayRow] { descriptor.declaredNeeds(in: row.raw) }
     private var failing: [DetailQualityModel.Check] { quality?.failing ?? [] }
-    private var count: Int { needs.count + failing.count }
+    private var count: Int { failing.count }
     private var errors: [String] { [quality?.error].compactMap { $0 } }
 
     /// The first things waiting, by name, so the closed row already says what it holds.
     private var summary: String {
-        let names = needs.map(\.title) + failing.map(\.label)
+        let names = failing.map(\.label)
         let shown = names.prefix(2).joined(separator: ", ")
         return names.count > 2 ? "\(shown), +\(names.count - 2)" : shown
     }
@@ -101,17 +92,6 @@ struct DetailNeedsRow: View {
     }
 
     @ViewBuilder private var items: some View {
-        ForEach(needs.stableKeyed { "\($0.entity?.rawValue ?? ""):\($0.id ?? ""):\($0.title)" }) { entry in
-            let item = entry.value
-            if let entity = item.entity, let id = item.id {
-                let ref = RecordReference(entity: entity, id: id, title: item.title)
-                NavigationLink(value: ref.route) { needLabel(item, linked: true) }
-                    .buttonStyle(.plain)
-                    .modifier(RecordReferenceMenu(ref: ref))
-            } else {
-                needLabel(item)
-            }
-        }
         ForEach(failing) { check in
             Button {
                 open(check)
@@ -140,17 +120,6 @@ struct DetailNeedsRow: View {
                 .foregroundStyle(CubbyTokens.destructive)
                 .textSelection(.enabled)
         }
-    }
-
-    private func needLabel(_ item: DetailDisplayRow, linked: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Text(item.title).font(.subheadline)
-                .foregroundStyle(linked ? CubbyTokens.interaction : CubbyTokens.foreground)
-            if let subtitle = item.subtitle, !subtitle.isEmpty {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 

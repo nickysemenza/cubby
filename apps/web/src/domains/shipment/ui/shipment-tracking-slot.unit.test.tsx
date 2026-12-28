@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
@@ -208,7 +209,7 @@ describe("ShipmentTrackingSlot", () => {
   it("renders the Transit Spine header, conflict strip, day-grouped local times, and folded disclosures", async () => {
     render(
       <Unfolded>
-        <ShipmentTrackingSlot record={makeRecord()} />
+        <ShipmentTrackingSlot record={makeRecord()} place={sectionPlace()} />
       </Unfolded>,
       {
         wrapper: harness.wrapper,

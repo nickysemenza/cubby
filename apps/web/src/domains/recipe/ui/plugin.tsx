@@ -56,7 +56,6 @@ export const plugin = defineEntityWebPlugin("recipe")({
     nutrition: detailSlot<"recipe">(
       () => named(slots(), "RecipeNutrition"),
       undefined,
-      undefined,
       () => named(slots(), "RecipeFoodHistory"),
     ),
   },

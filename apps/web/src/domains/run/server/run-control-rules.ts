@@ -177,7 +177,7 @@ export function runControlRefusal(
 }
 
 /** Who is asking, relative to one Run. */
-export type RunCommandAccess = {
+type RunCommandAccess = {
   /** The login's own member party, or null when it has none. */
   member: boolean;
   /** The Run's purpose policy lets this member control it. */

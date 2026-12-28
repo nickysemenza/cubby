@@ -17,6 +17,8 @@ import {
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { RunDetail } from "~/domains/run/run.contract";
+import type { CustomSectionPlace } from "~/entity/entity-detail/detail-slots";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
@@ -36,8 +38,10 @@ let harness: ReturnType<typeof createEditorBrowserTestHarness>;
 let restoreDispatch: () => void;
 let currentRun: RunDetail;
 let runError: Error | null;
+const reportLoad = vi.fn<CustomSectionPlace["reportLoad"]>();
 
 beforeEach(() => {
+  reportLoad.mockClear();
   harness = createEditorBrowserTestHarness();
   runError = null;
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
@@ -59,9 +63,15 @@ afterEach(() => {
 
 const renderDeck = (run: RunDetail) => {
   currentRun = run;
-  return render(<RunTelemetryDeck record={runPageRecord(run)} />, {
-    wrapper: harness.wrapper,
-  });
+  return render(
+    <RunTelemetryDeck
+      record={runPageRecord(run)}
+      place={sectionPlace({ reportLoad })}
+    />,
+    {
+      wrapper: harness.wrapper,
+    },
+  );
 };
 
 describe("Telemetry clock", () => {
@@ -232,26 +242,30 @@ describe("Telemetry health", () => {
 });
 
 describe("Telemetry load failures", () => {
-  it("shows a first load failure with Retry, then the deck once it loads", async () => {
+  /** The section's frame shows a failed read; the deck only reports it. */
+  const failure = () => {
+    const reported = reportLoad.mock.lastCall?.[0];
+    return reported?.error === undefined ? undefined : reported;
+  };
+
+  it("reports a first load failure, then draws the deck once a retry loads it", async () => {
     const run = makeRunDetail({ status: "completed", endedAt: at(0) });
     syntheticAgent(run.publicId).answerReadsWith(() =>
       agentSnapshot("Synthetic history", null, "idle"),
     );
     runError = new Error("Synthetic telemetry error");
     renderDeck(run);
-    expect(
-      await screen.findByText(/Couldn't load run telemetry/u),
-    ).toBeVisible();
-    expect(screen.getByText("Synthetic telemetry error")).toBeVisible();
+    await waitFor(() => expect(failure()?.error).toBe(runError));
     expect(screen.queryByTestId("run-telemetry-deck")).toBeNull();
 
+    const retry = failure()?.retry;
     runError = null;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    retry?.();
     expect(await screen.findByTestId("run-telemetry-deck")).toBeVisible();
-    expect(screen.queryByText("Synthetic telemetry error")).toBeNull();
+    await waitFor(() => expect(failure()).toBeUndefined());
   });
 
-  it("keeps cached telemetry on a failed refresh and clears the failure on Retry", async () => {
+  it("keeps cached telemetry on a failed refresh and clears the failure on retry", async () => {
     const run = makeRunDetail({ status: "completed", endedAt: at(0) });
     syntheticAgent(run.publicId).answerReadsWith(() =>
       agentSnapshot("Synthetic history", null, "idle"),
@@ -260,19 +274,14 @@ describe("Telemetry load failures", () => {
     const deck = await screen.findByTestId("run-telemetry-deck");
     runError = new Error("Synthetic refresh error");
     await invalidateOperationTags(harness.queryClient, ripple.runOnly);
-    expect(
-      await within(deck).findByText("Couldn't refresh run telemetry"),
-    ).toBeVisible();
+    await waitFor(() => expect(failure()?.error).toBe(runError));
     expect(within(deck).getByTestId("run-annunciator-band")).toBeVisible();
     expect(await within(deck).findByText("Synthetic history")).toBeVisible();
 
+    const retry = failure()?.retry;
     runError = null;
-    fireEvent.click(within(deck).getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(
-        within(deck).queryByText("Couldn't refresh run telemetry"),
-      ).toBeNull(),
-    );
+    retry?.();
+    await waitFor(() => expect(failure()).toBeUndefined());
     expect(screen.getByTestId("run-telemetry-deck")).toBe(deck);
   });
 });

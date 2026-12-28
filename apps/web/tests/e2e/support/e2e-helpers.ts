@@ -180,9 +180,9 @@ export async function inlineExplanation(page: Page, control: Locator) {
 }
 
 /**
- * The record or Settings band with this id (or declared title), scrolled into
- * view. Every band is on the page; an empty one is a ghost cell holding its
- * title and commands.
+ * The record or Settings section with this id (or declared title), unfolded
+ * and scrolled into view. An empty section is not on a record page; its Add
+ * command is in More.
  */
 export async function showDetailSection(
   page: Page,
@@ -196,22 +196,27 @@ export async function showDetailSection(
     )
     .first();
   await expect(section).toBeAttached();
-  // A tabbed dossier keeps non-active relation bands mounted with `hidden`;
-  // switch to the band's counted tab (or All when folded into More) before
+  // A record page keeps the sections of other tabs mounted with `hidden`;
+  // switch to the section's own tab (or All) before
   // scrolling it into view.
   if ((await section.getAttribute("hidden")) !== null) {
     const id = await section.getAttribute("id");
     const tab = id
-      ? page.locator(`[data-dossier-tab="${id}"]`).first()
-      : page.locator('[data-dossier-tab="all"]').first();
+      ? page.locator(`[data-record-tab="${id}"]`).first()
+      : page.locator('[data-record-tab="all"]').first();
     if ((await tab.count()) > 0) await tab.click();
     else {
-      const allTab = page.locator('[data-dossier-tab="all"]').first();
+      const allTab = page.locator('[data-record-tab="all"]').first();
       if ((await allTab.count()) > 0) await allTab.click();
     }
   }
-  // A band still waiting on its batched count is busy until it resolves.
+  // A section still waiting on its batched count is busy until it resolves.
   await expect(section).not.toHaveAttribute("aria-busy", "true");
+  // A folded section's title opens it.
+  const folded = section.locator(
+    '[data-slot="section-frame-heading"] > :is(h2, h3) > button[aria-expanded="false"]',
+  );
+  if ((await folded.count()) > 0) await folded.first().click();
   await section.scrollIntoViewIfNeeded();
   await expect(section).toBeVisible();
   return section;

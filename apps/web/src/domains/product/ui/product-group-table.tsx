@@ -49,7 +49,6 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatCount } from "~/lib/number-format";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -316,7 +315,7 @@ export function ProductGroupSection({
   productId: ProductShortcode;
   brandId: VendorShortcode | null;
   brandName?: string | null;
-  place?: CustomSectionPlace;
+  place: CustomSectionPlace;
 }) {
   const queryClient = useQueryClient();
   const groupQuery = useQuery(
@@ -328,7 +327,6 @@ export function ProductGroupSection({
       : undefined;
   const members = groupData?.members ?? EMPTY_MEMBERS;
   const isEmpty = members.length < 2;
-  useSectionEmpty(isEmpty);
   useReportSectionLoad(
     place,
     groupQuery.isPending

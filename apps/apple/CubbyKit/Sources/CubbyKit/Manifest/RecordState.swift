@@ -127,7 +127,7 @@ extension EntityDescriptor {
     }
 
     /// Every field the record header already shows (state and its inputs, progress, kind, the
-    /// declared lines, the AI summary and the needs list), which later detail sections omit.
+    /// declared lines and the AI summary), which later detail sections omit.
     public var headerFieldKeys: Set<String> {
         var keys = Set<String>()
         if let state = presentation.recordState {
@@ -138,7 +138,7 @@ extension EntityDescriptor {
         }
         if let kind = presentation.recordKind { keys.insert(kind) }
         keys.formUnion(presentation.detailLines.map(\.field))
-        keys.formUnion([presentation.detailAISummary, presentation.detailNeeds].compactMap { $0 })
+        if let summary = presentation.detailAISummary { keys.insert(summary) }
         return keys
     }
 }

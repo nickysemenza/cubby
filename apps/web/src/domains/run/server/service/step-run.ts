@@ -43,7 +43,6 @@ import {
   plannedStepKeysForRun,
   readStepRunOwner,
   recordRunStepPage,
-  reopenFailedRunSteps,
   reopenRunStep,
   startRunStep,
   type RunStepRow,
@@ -62,8 +61,6 @@ export { type StepDriver, type StepPage, type StepPlan } from "./step-driver";
 
 type RunRow = StepRunOwner;
 type Tallies = Record<string, number>;
-
-export { reopenFailedRunSteps };
 
 /** A Sweep runs the declared steps of the families its input chose, in declared order. */
 async function planForRun(

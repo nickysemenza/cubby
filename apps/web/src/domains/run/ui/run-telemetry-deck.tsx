@@ -33,10 +33,7 @@ import {
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
-import {
-  ActionFailureNotice,
-  ErrorDisplay,
-} from "~/ui/primitives/error-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -616,7 +613,7 @@ function TelemetryContent({
 }: {
   record: RunOut;
   prefix: string;
-  place?: CustomSectionPlace;
+  place: CustomSectionPlace;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [streamPaused, setStreamPaused] = useState(false);
@@ -639,8 +636,6 @@ function TelemetryContent({
         ? { state: "error", error: loadError, retry: retryRun }
         : { state: "pending" },
   );
-  // On a page the section's frame shows a failed read and its Retry.
-  const framed = place?.reportLoad !== undefined;
 
   const runStartMs = data.run ? Date.parse(data.run.startedAt) : data.now;
   const telemetry = useDeckTelemetry(data, runStartMs);
@@ -707,11 +702,12 @@ function TelemetryContent({
   }
 
   if (!data.run || !data.annunciator) {
-    if (framed && loadError) return null;
+    // The section's frame shows a failed read and its Retry.
+    if (loadError) return null;
     return (
       <div className="grid w-full min-w-0 gap-3">
         <ErrorDisplay
-          error={data.runQuery.error ?? new Error("Run telemetry unavailable")}
+          error={new Error("Run telemetry unavailable")}
           title="run telemetry"
           onRetry={retryRun}
         />
@@ -731,13 +727,6 @@ function TelemetryContent({
       data-testid="run-telemetry-deck"
       className="@container/telemetry flex w-full min-w-0 flex-col gap-4 text-foreground"
     >
-      {loadError && !framed ? (
-        <ActionFailureNotice
-          title="Couldn't refresh run telemetry"
-          error={loadError}
-          onRetry={retryRun}
-        />
-      ) : null}
       {/* Health & live/history clock */}
       <div className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

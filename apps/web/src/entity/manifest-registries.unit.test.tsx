@@ -1,5 +1,6 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { summaryFactGroups } from "@cubby/schemas/summary-fact-groups";
 import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
@@ -112,8 +113,8 @@ describe("manifest registries", () => {
           );
         }
       }
-      for (const section of entitySummary[entity].detail.sections) {
-        if (section.kind === "slot") {
+      for (const section of entitySummary[entity].page.sections) {
+        if (section.body.kind === "custom") {
           inspect(
             `detail-slot:${entity}.${section.id}`,
             nested(detailSlots, entity, section.id),
@@ -240,9 +241,7 @@ describe("manifest registries", () => {
     ];
     const unclaimed = generic.flatMap((entity) => {
       const placed = new Set<string>(
-        entitySummary[entity].detail.sections.flatMap((section) =>
-          section.kind === "fields" ? section.fields : [],
-        ),
+        summaryFactGroups(entitySummary[entity]).groups.flat(),
       );
       return entityFieldModels[entity].fields
         .filter(

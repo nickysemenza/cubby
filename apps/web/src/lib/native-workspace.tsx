@@ -300,12 +300,9 @@ export function NativeWorkspaceBridge() {
         next.searchParams.get("nativeWorkspace") === surface
       )
         return false;
+      // The hash names the record's own tab or section, so it stays inside.
       const insideEvidence =
-        next.pathname === current.pathname &&
-        next.search === current.search &&
-        (!next.hash ||
-          next.hash === "#evidence" ||
-          document.getElementById(next.hash.slice(1)) !== null);
+        next.pathname === current.pathname && next.search === current.search;
       return !insideEvidence;
     };
     const click = (event: MouseEvent) => {

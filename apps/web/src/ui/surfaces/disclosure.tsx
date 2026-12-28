@@ -17,10 +17,10 @@ export interface DisclosureState {
 }
 
 /**
- * A record sheet is a dossier: nothing on it folds. Inside `Unfolded`, every
+ * Settings, Account and the analytical pages fold nothing. Inside `Unfolded`, every
  * `Disclosure` but a trace (raw diagnostics, technical details, transcripts)
  * prints its summary as a label above its open body. Overlays opened from the
- * sheet (dialogs, popovers, sheets) reset it, so editors keep their folds.
+ * page (dialogs, popovers, sheets) reset it, so editors keep their folds.
  */
 const UnfoldedContext = createContext(false);
 
@@ -126,7 +126,7 @@ export function Disclosure({
   aside?: ReactNode;
   /** Raw diagnostics, technical details or a transcript: it folds even on a record sheet. */
   trace?: boolean;
-  /** Keep this auxiliary drawer folded even inside an `Unfolded` record dossier. */
+  /** Keep this auxiliary drawer folded even inside an `Unfolded` page. */
   keepFolded?: boolean;
   className?: string;
   children: ReactNode;

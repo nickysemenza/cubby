@@ -16,6 +16,7 @@ import {
   type RawCatalogRow,
 } from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import {
   ListDisplaySections,
   ListViewSwitcher,
@@ -667,6 +668,7 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
     >
       <div className="mx-auto max-w-6xl">
         <ProductCategoryCatalogSlot
+          place={sectionPlace()}
           record={makeCategoryRecord(
             CAT_FITTINGS,
             "Copper fittings",
@@ -733,6 +735,7 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
     >
       <div className="mx-auto max-w-6xl">
         <ProductCategoryCatalogSlot
+          place={sectionPlace()}
           record={makeCategoryRecord(
             CAT_PLAIN_OTHER,
             "Unorganized hardware",

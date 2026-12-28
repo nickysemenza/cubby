@@ -1,12 +1,12 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useContext, useState } from "react";
+import { useState } from "react";
 
 import { verbDef } from "~/entity/actions/action-verbs";
 import { useEntityRowQuickAction } from "~/entity/actions/entity-action-runtime";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
-import { SectionIndexRegistryContext } from "~/ui/data-ink/table/detail-section-state";
+import { usePageSectionReporter } from "~/entity/entity-detail/page/page-loads-context";
 import { useRowActive } from "~/ui/data-ink/table/row-activity";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -28,7 +28,7 @@ export function RowQuickAction<TRow extends { id: string | number }>({
 }) {
   const queryClient = useQueryClient();
   const quick = useEntityRowQuickAction(entity, row);
-  const inRecord = useContext(SectionIndexRegistryContext) !== null;
+  const inRecord = usePageSectionReporter() !== null;
   const rowActive = useRowActive();
   const [pending, setPending] = useState(false);
   if (!quick || inRecord) return null;

@@ -1,6 +1,6 @@
 # Declaring a record page
 
-`presentation.sections` lists what a record's page shows, in order. The generator gives every field, relation and report one owner and writes the result to `presentation.page`. Web, Swift, data-quality placement, link targets and the server's reads all use that result.
+Every entity declares `presentation.sections`: what a record's page shows, in order. The generator gives every field, relation and report one owner and writes the result to `presentation.page`. Web, Swift, data-quality placement, link targets and the server's reads all use that result.
 
 - Schema: `sections-schema.ts`
 - Resolver: `apps/web/generator/entities/record-page.ts`
@@ -174,15 +174,8 @@ You get these without declaring anything. Don't rebuild them in a component.
 - **Checks.** Gaps lists a check only while the section that owns it is folded, in another tab or drawing nothing.
 - **Facts.** A fact's filter link shows on hover. On touch, tapping the label names it and tapping anywhere else on the row edits the value.
 - **Zero figures.** A context line of nothing but zeros is dropped under a 0.
-
-## Migrating an entity
-
-1. Replace `detail.sections` with `presentation.sections`. Delete `detail.summary`, `variantOverride`, `defaultLens`, `primarySection`, `summaryLayout` and `side`.
-2. Keep `detail.hero`, `lines`, `aiSummary`, `quickActions`, `quickFields`, `activityRelations` and `omitRelations`.
-3. Turn each old `slot` into a `report` or `custom` section, and list its real outputs in `draws`.
-4. Run `pnpm generate` and fix what it names.
-
-A migrated entity has an empty `detail.sections`, so switch its page to the planner in the same change.
+- **Folded lines.** A folded facts section names its first three recorded facts and skips unset ones. A folded report shows the report's digest. A custom section passes `summary` to `useReportSectionLoad`.
+- **An empty overview.** When nothing fills the main column, the page says so in one line.
 
 ## Errors you will meet
 
@@ -207,7 +200,3 @@ Each starts with `<entity>.presentation.sections:`.
 | `… names field …, which is not a readable field`        | Check the key against the model                                                                          |
 
 The resolver checks declared outputs only. If a custom component quietly repeats a number, review has to catch it.
-
-## Removing the shim
-
-`sections-shim.ts` reads old declarations as new sections until every entity has moved. `rg SECTIONS-SHIM` finds each piece to delete.

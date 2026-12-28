@@ -76,7 +76,7 @@ product concept or workflow. Include only the parts it uses.
   `problems/`, `hooks/`, the entity-aware `table/`, `picker/`, `navigation/`,
   `preview/`, and `suggestions/`, and the developer screens in `platform/`);
   `src/ui/` is the entity-free kit. Per-entity slot fills (list columns,
-  actions, renderers, detail sections) live in their `domains/<domain>/ui/`
+  actions, renderers, custom page sections) live in their `domains/<domain>/ui/`
   folder; `domains/registry.tsx` composes them into the registry typed in
   `entity/feature-registry.ts`, and `installFeatures()` runs from the
   code-split `_authenticated` layout, the home route, and the command menu so

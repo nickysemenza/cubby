@@ -4,19 +4,16 @@ import CubbyRecordUI
 import SwiftUI
 
 /// The record header under the title, from the declarations: progress, the declared
-/// `detail.lines`, the AI summary, what waits on a member (`detail.side.needs`), and the kind's
-/// explanation folded behind one line. Each field shows here once; later sections omit it.
+/// `detail.lines`, the AI summary, and the kind's explanation folded behind one line. Each field shows here once; later sections omit it.
 struct RecordHeaderFacts: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
-    /// A host with its own Needs you row (the generic record detail) leaves the needs to it.
-    var showsNeeds = true
 
     private var presentation: EntityPresentation { descriptor.presentation }
 
     var hasContent: Bool {
         descriptor.recordProgress(in: row.raw) != nil || !lines.isEmpty || aiSummary != nil
-            || !needs.isEmpty || kindExplanation != nil
+            || kindExplanation != nil
     }
 
     var body: some View {
@@ -43,9 +40,6 @@ struct RecordHeaderFacts: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
-            }
-            if let field = presentation.detailNeeds.flatMap(descriptor.field), !needs.isEmpty {
-                DetailDisplayRows(field: field, rows: needs)
             }
             if let (option, explanation) = kindExplanation {
                 KindExplanation(option: option, explanation: explanation)
@@ -83,10 +77,6 @@ struct RecordHeaderFacts: View {
     }
 
     private var aiSummary: String? { presentation.detailAISummary.flatMap(text) }
-
-    private var needs: [DetailDisplayRow] {
-        showsNeeds ? descriptor.declaredNeeds(in: row.raw) : []
-    }
 
     private var kindExplanation: (LabeledOption, OptionExplanation)? {
         guard let option = descriptor.recordKind(in: row.raw), let explanation = option.explanation else {

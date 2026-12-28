@@ -66,7 +66,6 @@ import { validateClassificationPolicies } from "./classification-policies.ts";
 import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
 import { isCountedRelation } from "@cubby/schemas/record-page";
 import { resolveRecordPage } from "./record-page.ts";
-import { linkOldFigures, oldDetailSections } from "./sections-shim.ts";
 import { inEntityGraph } from "./declaration-types.ts";
 import { isOperatorSlot, reportSlot } from "@cubby/schemas/entity-report-slots";
 import {
@@ -3672,8 +3671,7 @@ const resolveRecordPages = (
     const page = resolveRecordPage({
       ...pageFacts,
       entity: entity.key,
-      // SECTIONS-SHIM: pass `pageSections`.
-      sections: pageFacts.strict ? pageSections : linkOldFigures(pageSections),
+      sections: pageSections,
       actions: detail.hero.actions,
       relations: entity.relations.map((relation) => {
         const provenance = [
@@ -3709,18 +3707,7 @@ const resolveRecordPages = (
       timeline: entity.timeline !== null,
       checks: entity.dataQuality?.checks ?? [],
     });
-    const resolved = {
-      ...entity,
-      inspector: { ...entity.inspector, page },
-    };
-    // SECTIONS-SHIM: return `resolved` as it is.
-    return {
-      ...resolved,
-      inspector: {
-        ...resolved.inspector,
-        detail: { ...detail, sections: oldDetailSections(resolved) },
-      },
-    };
+    return { ...entity, inspector: { ...entity.inspector, page } };
   });
 };
 
