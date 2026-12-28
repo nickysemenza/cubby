@@ -1,13 +1,16 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import type { CurrentParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { markNeedsYouAnswered } from "~/domains/needs-you/server/repo/needs-you";
+import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import { lockManualStarts } from "~/domains/run/server/repo/active-manual-run";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { purchase } from "~/server/db/schema";
 import {
   needsYouQuestion,
   type NeedsYouQuestionRow,
@@ -36,8 +39,8 @@ import { writeOrderPage } from "./save-order-page";
  * write its Run could not make, on the page it read, with a receipt of its
  * own. What was not answered stays open. Every part is looked at again before
  * anything is written. If one is not what the member saw, nothing is, and the
- * question is brought up to date. A saved order starts one Run with the answer,
- * because its items are still to be read. An item's answer leaves nothing open.
+ * question is brought up to date. A saved order without its items starts one Run
+ * with the answer. An item's answer leaves nothing open.
  */
 export async function answerRepairQuestion(
   tx: Database,
@@ -57,6 +60,12 @@ export async function answerRepairQuestion(
       })
       .where(eq(needsYouQuestion.id, row.id));
 
+  // Each part locks the Run that asked, and saving an order starts another.
+  await lockManualStarts(
+    repositoryQueries(tx),
+    { userId: actor.userId, ledgerPartyId: party.id },
+    "purchase_repair",
+  );
   const refused: string[] = [];
   const picks = new Map<RepairAsk, RepairChoice>();
   const slots = new Set<string>();
@@ -112,15 +121,24 @@ export async function answerRepairQuestion(
   };
 }
 
-/** Read the saved order. The answer stands also when no Run can start. */
+/** Start reading the saved order if the purchase lists no items. The answer stands
+ * also when no Run can start. */
 async function readOrder(
   tx: Database,
   { userId }: ActorContext,
   party: CurrentParty,
   { purchaseShortcode }: RepairAsk,
 ) {
+  const missing = await repositoryQueries(tx).$count(
+    purchase,
+    and(
+      eq(purchase.shortcode, purchaseShortcode),
+      sql`NOT ${purchaseListsItemsSql("Purchase")}`,
+    ),
+  );
+  if (!missing) return false;
   try {
-    await withTransactionDatabase(tx, (inner) =>
+    const { created } = await withTransactionDatabase(tx, (inner) =>
       startPurchaseRepairRun(
         inner,
         { userId, name: party.name, email: null },
@@ -128,7 +146,7 @@ async function readOrder(
         { purchaseShortcode, mode: "repair" },
       ),
     );
-    return true;
+    return created;
   } catch (error) {
     if (error instanceof AppError) return false;
     throw error;

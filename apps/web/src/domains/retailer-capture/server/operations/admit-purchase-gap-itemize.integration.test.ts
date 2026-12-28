@@ -1019,7 +1019,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
       await expect(save()).rejects.toThrow(/no longer active/);
       const yes = part!.choices[0]!.id;
-      await answerNeedsYouQuestion(
+      const answered = await answerNeedsYouQuestion(
         ctx.db,
         ctx.actor,
         { questionId: asked!.id, actionId: yes },
@@ -1029,6 +1029,9 @@ describe("a repair Run that Cubby starts by itself", () => {
             answerRepairQuestion(tx, ctx.actor, partyOf(home), row, [yes]),
         },
       );
+      // It has its items, so nothing is left to read.
+      expect(answered).toMatchObject({ notice: "Saved 1 answer." });
+      expect(await q().$count(run, eq(run.trigger, "manual"))).toBe(0);
       expect(await questions()).toEqual([]);
       expect(await q().select().from(browserOrderLocator)).toMatchObject([
         {

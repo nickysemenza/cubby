@@ -9,24 +9,33 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { DrizzleTransaction, DrizzleClient } from "~/server/db";
 import { run as runTable } from "~/server/db/schema";
 
+type Starter = { userId: UserId; ledgerPartyId: LedgerPartyId };
+
+/** Serialize starts per member and purpose. Take it before the lock on a Run. */
+export const lockManualStarts = (
+  tx: Pick<DrizzleTransaction, "execute">,
+  member: Starter,
+  purpose: "purchase_repair" | "sweep",
+) =>
+  tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${[
+      "cubby:manual",
+      member.userId,
+      member.ledgerPartyId,
+      purpose,
+    ].join(":")},0))`,
+  );
+
 // Call inside the creation transaction, after checking current authority.
-// Serialize starts per member and purpose. JSONB equality compares the complete
-// request, including its grant and scope, without depending on object key order.
+// JSONB equality compares the complete request, including its grant and scope,
+// without depending on object key order.
 export async function joinActiveManualRun(
   tx: DrizzleTransaction | DrizzleClient,
-  member: { userId: UserId; ledgerPartyId: LedgerPartyId },
+  member: Starter,
   input: RunInput & { kind: "purchase_repair" | "sweep" },
 ) {
   const payload = JSON.stringify(input);
-  const key = [
-    "cubby:manual",
-    member.userId,
-    member.ledgerPartyId,
-    input.kind,
-  ].join(":");
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`,
-  );
+  await lockManualStarts(tx, member, input.kind);
   const [active] = await tx
     .select({ id: runTable.id, shortcode: runTable.shortcode })
     .from(runTable)
