@@ -7,11 +7,16 @@
  * requests from the Cubby web app to the service worker. Never reads storage or
  * tokens directly.
  */
+import {
+  BROWSER_BRIDGE_CHANNEL,
+  BROWSER_BRIDGE_PROTOCOL,
+} from "@cubby/schemas/values/browser-bridge";
+
 declare const __CUBBY_EXTENSION_VERSION__: string | undefined;
 
 (() => {
-  const BRIDGE_CHANNEL = "cubby-capture-bridge";
-  const BRIDGE_PROTOCOL = 2;
+  const BRIDGE_CHANNEL = BROWSER_BRIDGE_CHANNEL;
+  const BRIDGE_PROTOCOL = BROWSER_BRIDGE_PROTOCOL;
   const CLEANUP_KEY = "__cubbyCaptureBridgeCleanup";
 
   type BridgeEnvelope = {

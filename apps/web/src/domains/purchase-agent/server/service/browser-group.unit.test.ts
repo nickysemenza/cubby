@@ -106,6 +106,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
                 }))
               : [],
             images: [],
+            tables: [],
             text:
               url === third && complete
                 ? "Confirmed from order #SYN-OLD"
@@ -248,12 +249,14 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         details && { opened: 0, total: 2 },
       );
       expect(transcript.includes("View receipt")).toBe(complete);
-      expect(transcript.includes("omittedLinks")).toBe(complete);
+      expect(JSON.stringify(output).includes("omittedTextChars")).toBe(
+        mode !== "full",
+      );
       expect(transcript.includes("SYN-FIRST")).toBe(complete);
-      expect(transcript).not.toContain("SYN-LAST");
+      expect(transcript.includes("SYN-LAST")).toBe(complete);
       expect(transcript).not.toContain("/long-link-");
       expect(transcript).toContain("Listing 1");
-      expect(transcript).not.toContain("Synthetic".repeat(200));
+      expect(transcript).not.toContain("Synthetic".repeat(1_400));
       expect(transcript).toContain(
         mode === "full"
           ? "Listing 8"
@@ -293,6 +296,7 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
                 kind: "order",
                 links: [],
                 images: [],
+                tables: [],
                 text: "Synthetic",
                 identifiers: {},
                 challenge: { detected: false },
@@ -332,26 +336,31 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
                       href: second,
                       ref: "details",
                       label: "Details",
-                      textOffset: "Alpha ".length,
                       kind: "other",
                     },
                     {
                       href: third,
                       ref: "more",
                       label: "Details",
-                      textOffset: "Alpha Details\n---\nBeta ".length,
                       kind: "other",
                     },
                     {
                       href: third + "/missing",
                       ref: "absent",
                       label: "Details",
-                      textOffset: 1,
                       kind: "other",
                     },
                   ],
                   images: [],
+                  tables: [],
                   text: "Alpha Details\n---\nBeta Details",
+                  positions: [
+                    { offset: "Alpha ".length, ref: "details" },
+                    {
+                      offset: "Alpha Details\n---\nBeta ".length,
+                      ref: "more",
+                    },
+                  ],
                   identifiers: {},
                   challenge: { detected: false },
                 }),
@@ -456,9 +465,9 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
       const presentation = seen[0]!.replaceAll("\\", "");
       expect(presentation).toContain('"receiptProductRepair"');
       expect(presentation).toContain('"expenseShortcode":"EXP-TEST1"');
-      expect(presentation).toContain('"precedingText":"Alpha"');
-      expect(presentation).toContain('"precedingText":"Beta"');
-      expect(presentation.match(/precedingText/g)).toHaveLength(2);
+      expect(presentation).toContain("Alpha [details] Details");
+      expect(presentation).toContain("Beta [more] Details");
+      expect(presentation).toContain('"otherLinks":"[absent Details]"');
       expect(seen[0]).not.toContain("internal-seed-id");
       expect(enqueue.mock.calls.map(([call]) => call.url)).toEqual(
         tool === "group" ? [second, third] : [second],
@@ -890,7 +899,7 @@ it("settles a resumed read and reuses its authorized section without another vis
   const enqueueBrowserCommand = vi
     .fn()
     .mockResolvedValue({ status: "refused", reason: "Visit limit" });
-  let generation = "fixture";
+  const generation = "fixture";
   const tools = browserRepairExtension({
     services: () => fromPartial({ readBrowserCommand, enqueueBrowserCommand }),
     generationFor: async () => generation,
@@ -930,32 +939,16 @@ it("settles a resumed read and reuses its authorized section without another vis
     await browserPageReference(commandId),
   );
 
-  const section = (sectionHint?: string) =>
-    reread.execute(
-      { pageRef: "p1", sectionHint, reason: "Check capacity" },
-      fromPartial<ToolExecutionApi>({
-        taskId: 2,
-        snapshot: vi.fn().mockResolvedValue(doc),
-        memo: vi.fn().mockResolvedValueOnce({ commandId: crypto.randomUUID() }),
-      }),
-      context,
-    );
   readBrowserCommand.mockClear();
-  const result = await section("Specifications");
-  expect(readBrowserCommand).toHaveBeenCalledWith({ commandId });
-  expect(JSON.stringify(result)).toContain("Capacity: 1.2L");
-  expect(doc.pageOrder).toEqual(["p1"]);
-  readBrowserCommand.mockResolvedValueOnce({
-    status: "cancelled",
-    observation: null,
-  });
-  expect(await section("Specifications")).toMatchObject({ isError: true });
-  expect(enqueueBrowserCommand).not.toHaveBeenCalled();
-
-  await section("Warranty");
-  await section();
-  generation = "next";
-  await section("Specifications");
-  expect(readBrowserCommand).toHaveBeenCalledTimes(3);
-  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(3);
+  await reread.execute(
+    { pageRef: "p1", reason: "Check capacity" },
+    fromPartial<ToolExecutionApi>({
+      taskId: 2,
+      snapshot: vi.fn().mockResolvedValue(doc),
+      memo: vi.fn().mockResolvedValueOnce({ commandId: crypto.randomUUID() }),
+    }),
+    context,
+  );
+  expect(readBrowserCommand).not.toHaveBeenCalled();
+  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });

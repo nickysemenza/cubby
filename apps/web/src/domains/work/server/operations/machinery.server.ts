@@ -86,7 +86,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
             context.actorContext,
             party,
             row,
-            input.actionIds ?? [input.actionId],
+            input.actionId,
           ),
       },
     );

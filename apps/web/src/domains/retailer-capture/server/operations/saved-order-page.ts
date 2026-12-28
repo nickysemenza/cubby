@@ -5,7 +5,6 @@ import type {
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import {
   BROWSER_COMMAND_MAX_IMAGES,
-  BROWSER_COMMAND_MAX_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
@@ -145,7 +144,7 @@ export async function savedOrderPage(
         ? [{ id: link.id, link, href: url.href }]
         : [];
     })
-    .slice(0, BROWSER_COMMAND_MAX_LINKS);
+    .slice(0, 80);
   // An upload the clip attaches itself is not the Run's.
   const attached = new Set<string>(input.stagedMediaKeys ?? []);
   const images = byRow(input.evidenceDoc?.images ?? [])

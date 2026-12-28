@@ -9,6 +9,10 @@ import { attachedImageInputs } from "./image-description-inputs";
 import { fkEdge } from "./edges";
 
 import {
+  EFFECTIVE_DELIVERY_STATUS_OPTIONS,
+  effectiveDeliveryStatus,
+} from "../shipment-fields";
+import {
   SHOP_DELIVERY_STATUS_OPTIONS,
   SHOP_ORDER_SOURCE_OPTIONS,
   SHOP_ORDER_STATUS_OPTIONS,
@@ -366,21 +370,26 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       // Cubby's cross-source projection from linked Shipments; `deliveryStatus`
       // above stays Shop's raw upstream snapshot.
-      readField("effectiveDeliveryStatus", "text", z.string().nullable(), {
-        nullable: true,
-        label: "Delivery",
-        provenance: {
-          kind: "derived",
-          sources: [{ label: "Linked Shipments" }],
+      readField(
+        "effectiveDeliveryStatus",
+        "text",
+        effectiveDeliveryStatus.nullable(),
+        {
+          nullable: true,
+          label: "Delivery",
+          provenance: {
+            kind: "derived",
+            sources: [{ label: "Linked Shipments" }],
+          },
+          display: {
+            listOrder: 6,
+            columnLabel: "Tracked",
+            optionRole: "status",
+            optionColor: "neutral-status",
+            valueOptions: [...EFFECTIVE_DELIVERY_STATUS_OPTIONS],
+          },
         },
-        display: {
-          listOrder: 6,
-          columnLabel: "Tracked",
-          optionRole: "status",
-          optionColor: "neutral-status",
-          valueOptions: deliveryStatusOptions,
-        },
-      }),
+      ),
       nullableText(
         "paymentStatus",
         {

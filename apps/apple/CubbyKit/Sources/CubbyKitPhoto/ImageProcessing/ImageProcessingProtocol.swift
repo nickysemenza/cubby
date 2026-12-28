@@ -67,9 +67,9 @@ extension ImageProcessingHello {
         automaticWork: Bool
     ) -> Self {
         #if os(macOS)
-            let platform: ImageProcessingHelloPlatform = .macos
+            let platform: CubbyAPI.DevicePlatform = .macos
         #else
-            let platform: ImageProcessingHelloPlatform = .ios
+            let platform: CubbyAPI.DevicePlatform = .ios
         #endif
         return ImageProcessingHello(
             deviceId: deviceID.uuidString.lowercased(),

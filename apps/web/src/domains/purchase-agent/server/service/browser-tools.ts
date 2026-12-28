@@ -44,7 +44,6 @@ import { z } from "zod";
 
 import {
   PAGE_PREVIEW_BYTES,
-  savedSection,
   summarizeObservationForModel,
 } from "./browser-preview";
 import type { RunServices } from "./environment";
@@ -501,10 +500,8 @@ async function recordFailedBrowserCommand(args: {
 
 async function executeParkedBrowserCommand(args: {
   kind: "read" | "reread" | "follow";
-  compact?: boolean | "auto";
+  compact?: boolean;
   url: string;
-  sectionHint?: string;
-  page?: StoredPageRecord;
   label: string;
   services: () => RunServices;
   generation: string | undefined;
@@ -613,17 +610,10 @@ async function executeParkedBrowserCommand(args: {
   // A cache hit uses the source command's ID. Persist that receipt before
   // recording its page so a replay after expiry cannot queue a second visit.
   const receipt = await api.memo<string>("browser-page-receipt", context);
-  // A section request can use its original command without opening another
-  // tab. Both paths recheck the current grant, generation and URL scope.
-  const page =
-    args.sectionHint && args.page?.generation === generation
-      ? args.page
-      : undefined;
-  const savedId = receipt ?? page?.commandId;
-  if (savedId) {
+  if (receipt) {
     const saved = await args
       .services()
-      .readBrowserCommand({ commandId: savedId });
+      .readBrowserCommand({ commandId: receipt });
     if (saved.status !== "completed" || !saved.observation) {
       return jsonResult(
         {
@@ -633,15 +623,7 @@ async function executeParkedBrowserCommand(args: {
         { isError: true },
       );
     }
-    if (receipt) return present(saved.observation, receipt);
-    if (page && args.sectionHint) {
-      const excerpt = savedSection(
-        page.pageRef,
-        saved.observation,
-        args.sectionHint,
-      );
-      if (excerpt) return jsonResult(excerpt);
-    }
+    return present(saved.observation, receipt);
   }
 
   const enqueued = await args.services().enqueueBrowserCommand({
@@ -653,7 +635,6 @@ async function executeParkedBrowserCommand(args: {
       ? { preferStart: true as const }
       : {}),
     url: args.url,
-    ...(args.sectionHint ? { sectionHint: args.sectionHint } : {}),
   });
 
   if (enqueued.status === "refused") {
@@ -730,7 +711,7 @@ const readInput = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return a listing preview with page reference and staged images. History flow interleaves text with [ref, label] or [ref] in page order. l refs are links, i refs are photos. A prior ref in the label slot repeats its label only.",
+      "Return a shorter preview, as grouped pages do. A cut page says so with omittedTextChars.",
     ),
   reason: z
     .string()
@@ -824,14 +805,6 @@ const rereadInput = z.object({
   pageRef: followInput.shape.pageRef.describe(
     "Page reference to re-read (e.g. after sign-in or SPA load).",
   ),
-  sectionHint: z
-    .string()
-    .trim()
-    .max(200)
-    .optional()
-    .describe(
-      "Exact heading. Read saved text there first, even after the page budget is spent. Otherwise ask Chrome. Omit for a fresh visit.",
-    ),
   reason: readInput.shape.reason,
 });
 
@@ -1208,7 +1181,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. To read several known pages, send their approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Large histories can return flow. Pass one url with compact:false for full text, tables or omitted links. Table rowAssets use zero-based rows and page-local references. A Purchase's items are linked from its order page alone. Open their listings only for a missing cover.",
+          "Read an approved HTTPS page through connected Chrome. text is the page in reading order: [l3] stands before the words link l3 covers, [l4 Name] is a link and [i2 Name] a photo with no printed name, and otherLinks are its menus. Follow a link with browser_follow, its pageRef and l ref. Send several known pages together in urls for shorter previews. A Purchase's items are linked from its order page alone. Open their listings only for a missing cover.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.
@@ -1285,7 +1258,7 @@ export function browserRepairExtension(input: {
           return executeParkedBrowserCommand({
             kind: "read",
             url: targetUrl,
-            compact: parsed.compact ?? "auto",
+            compact: parsed.compact,
             label: parsed.reason,
             services,
             generation: await generationFor(api, context),
@@ -1298,7 +1271,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_follow",
         description:
-          "Follow verified links from a saved pageRef. Group independent order links by passing their flow or links refs together in linkRef.",
+          "Follow verified links from a saved pageRef. Group independent order links by passing their refs together in linkRef.",
         parameters: z.toJSONSchema(followInput),
         outputLimits: pageOutputLimits,
         replay: "safe",
@@ -1372,11 +1345,9 @@ export function browserRepairExtension(input: {
           return executeParkedBrowserCommand({
             kind: "reread",
             url: page.url,
-            sectionHint: parsed.sectionHint,
             label: parsed.reason,
             services,
             generation: await generationFor(api, context),
-            page,
             api,
             context,
           });

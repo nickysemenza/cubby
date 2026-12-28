@@ -1,7 +1,6 @@
-import {
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
-  type BrowserCompanionGrantSummary,
-  type BrowserCompanionOverview,
+import type {
+  BrowserCompanionGrantSummary,
+  BrowserCompanionOverview,
 } from "@cubby/schemas/browser-companion";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -29,7 +28,6 @@ export const grant = (
 export const overview = (
   overrides: Partial<BrowserCompanionOverview> = {},
 ): BrowserCompanionOverview => ({
-  settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
   grants: [],
   ...overrides,
 });

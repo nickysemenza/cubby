@@ -435,7 +435,6 @@ export async function readCaptureExchange(
         kind: command.kind,
         url: command.url,
         expectedHost: command.expectedHost,
-        sectionHint: command.sectionHint,
         task: command.piTaskId,
         createdAt: command.createdAt,
         completedAt: command.completedAt,
@@ -452,7 +451,6 @@ export async function readCaptureExchange(
       kind,
       url,
       expectedHost,
-      sectionHint,
       task,
       createdAt,
       completedAt,
@@ -466,7 +464,7 @@ export async function readCaptureExchange(
       seed,
       request: seed
         ? null
-        : { id, runShortcode: shortcode, kind, url, expectedHost, sectionHint },
+        : { id, runShortcode: shortcode, kind, url, expectedHost },
       response:
         response.observation || response.errorCode || response.errorMessage
           ? response

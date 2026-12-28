@@ -33,7 +33,6 @@ import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
   markNeedsYouAnswered,
-  needsYouQuestionNow,
   openNeedsYouInScope,
   type NeedsYouScope,
 } from "~/domains/needs-you/server/repo/needs-you";
@@ -143,7 +142,7 @@ const DEFAULT_IGNORE_NOTE = "Ignored from Needs you.";
 export type AnswerNeedsYouResult = {
   questionId: string;
   actionId: string;
-  kind: NeedsYouQuestionAction["kind"] | "repair_choice";
+  kind: NeedsYouQuestionAction["kind"];
   notice?: string;
 };
 
@@ -1153,7 +1152,7 @@ export async function answerNeedsYouQuestion(
     async (tx) => {
       const q = repositoryQueries(tx);
       const [row] = await q
-        .select(needsYouQuestionNow())
+        .select()
         .from(needsYouQuestion)
         .where(
           and(
@@ -1170,20 +1169,6 @@ export async function answerNeedsYouQuestion(
         );
       }
 
-      if (row.metadata?.repairAsks) {
-        if (!member?.answer)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Answer this question on its own.",
-          );
-        return {
-          questionId: row.id,
-          actionId: input.actionId,
-          kind: "repair_choice",
-          ...(await member.answer(tx, row)),
-        };
-      }
-
       const action = row.actions.find(
         (candidate) => candidate.id === input.actionId,
       );
@@ -1192,6 +1177,20 @@ export async function answerNeedsYouQuestion(
           "CONSTRAINT_VIOLATION",
           "Selected action is no longer offered on this question.",
         );
+      }
+
+      if (action.kind === "repair_choice") {
+        if (!member?.answer)
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Answer this question on its own.",
+          );
+        return {
+          questionId: row.id,
+          actionId: action.id,
+          kind: action.kind,
+          ...(await member.answer(tx, row)),
+        };
       }
 
       if (action.kind === "dismiss") {

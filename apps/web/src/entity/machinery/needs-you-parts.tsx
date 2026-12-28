@@ -110,19 +110,13 @@ function orderBySuggestion(
 export const isNeedsYouAlert = (item: NeedsYouQuestionWire) =>
   item.urgency === "alert" || item.kind === "world_anomaly";
 
-/** What a question asks about, when it asks several things at once. */
-export const questionParts = (item: NeedsYouQuestionWire) =>
-  (item.kind === "triage_decision" && item.parts) || [];
-
 /**
  * A card's answers in the order it offers them: the AI recommendation first,
- * else an alert's Acknowledge first; the rest keep their offered order. A
- * question with parts is answered in `NeedsYouAnswers` instead.
+ * else an alert's Acknowledge first; the rest keep their offered order.
  */
 export function orderedActions(
   item: NeedsYouQuestionWire,
 ): NeedsYouActionWire[] {
-  if (questionParts(item).length) return [];
   const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
   if (item.aiSuggestion || !isNeedsYouAlert(item)) return ordered;
   const acknowledge = ordered.find(
@@ -254,7 +248,7 @@ function MissingFactNote({
 
 /**
  * A card's band detail below its records: the anomaly on an alert, the
- * missing fact on a card that names one.
+ * missing fact on a card that names one, or a plain-words reason.
  */
 export function NeedsYouDetail({
   item,
@@ -268,6 +262,15 @@ export function NeedsYouDetail({
   if (item.missingFact)
     return (
       <MissingFactNote missingFact={item.missingFact} className={className} />
+    );
+  if (item.reason)
+    return (
+      <p
+        data-testid="needs-you-reason"
+        className={cn("min-w-0 text-xs text-muted-foreground", className)}
+      >
+        {item.reason}
+      </p>
     );
   return null;
 }

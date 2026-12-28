@@ -1,3 +1,4 @@
+import { suggestionStatus } from "@cubby/schemas/ai";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { sweepRunInput } from "@cubby/schemas/run-fields";
 import { runStepErrors, runStepState } from "@cubby/schemas/run-step";
@@ -39,19 +40,11 @@ const runDetailStepsOut = z.object({
 });
 export type RunDetailStepsOut = z.infer<typeof runDetailStepsOut>;
 
-/** A Suggestion's stored statuses (`resolved`: answered without applying). */
-const runDecisionStatus = z.enum([
-  "pending",
-  "applied",
-  "rejected",
-  "superseded",
-  "resolved",
-]);
-export type RunDecisionStatus = z.infer<typeof runDecisionStatus>;
+export type RunDecisionStatus = z.infer<typeof suggestionStatus>;
 const runDecision = z.object({
   id: z.uuid(),
   family: suggestionFamily,
-  status: runDecisionStatus,
+  status: suggestionStatus,
   /** False once a later publication replaced it. */
   active: z.boolean(),
   /** The family's stored judgment; the family's presenter parses it. */

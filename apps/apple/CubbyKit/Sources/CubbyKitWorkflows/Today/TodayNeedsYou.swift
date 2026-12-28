@@ -242,9 +242,9 @@ extension NeedsYouQuestionWire {
             actions.filter { $0.kind == .keepDistinct || $0.kind == .dismiss }
         case .worldAnomaly:
             actions.filter { $0.kind == .acknowledgeAlert || $0.kind == .dismiss }
-        case .triageDecision(let question) where question.parts?.isEmpty == false: []
         default:
-            actions.filter { $0.kind != .mergeSame && $0.kind != .repairChoice }
+            actions.contains { $0.kind == .repairChoice }
+                ? [] : actions.filter { $0.kind != .mergeSame }
         }
     }
 

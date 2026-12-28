@@ -1,22 +1,17 @@
 import {
   BROWSER_READ_BATCH_SIZE,
-  type BrowserCommandLink,
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
 import type { JsonValue } from "@earendil-works/chord/json";
 
-export const PAGE_PREVIEW_BYTES = 8000;
+export const PAGE_PREVIEW_BYTES = 12_000;
 
 const encoder = new TextEncoder();
 const bytes = (value: unknown) =>
   encoder.encode(JSON.stringify(value)).byteLength;
 
 // Measure the actual JSON, including UTF-8 and escaped characters.
-function fit<T>(
-  max: number,
-  render: (n: number) => T,
-  limit = PAGE_PREVIEW_BYTES,
-) {
+function fit<T>(max: number, render: (n: number) => T, limit: number) {
   let lo = 0,
     hi = max;
   while (lo < hi) {
@@ -27,349 +22,151 @@ function fit<T>(
   return render(lo);
 }
 
-// A grouped preview can omit text that Chrome already sent. A saved
-// excerpt identifies its original observation and grants no new links.
-export function savedSection(
-  pageRef: string,
-  page: BrowserCommandObservation,
-  hint: string,
-) {
-  if (page.challenge.detected || page.incomplete || page.truncated) return;
-  const heading = hint.trim().toLowerCase();
-  const matches = (line: string) => line.trim().toLowerCase() === heading;
-  if (page.headings.filter(matches).length !== 1) return;
-  const lines = page.text.split("\n");
-  const start = lines.findIndex(matches);
-  if (start < 0 || lines.findLastIndex(matches) !== start) return;
-  const headings = new Set(page.headings);
-  const end = lines.findIndex(
-    (line, i) => i > start && headings.has(line.trim()),
+/** A page cannot print a reference of its own. */
+const plain = (words: string) => words.replace(/\[(?=[li]\d)/gu, "(");
+
+/**
+ * The page's text with a reference wherever a link or photo stands: `[l3]`
+ * before the words it links, `[l4 Blue kettle]` when the page prints no name
+ * there, `[i2 Blue kettle]` for a photo. The saved text itself never changes.
+ */
+function readingOrder({
+  text,
+  links,
+  images,
+  positions = [],
+}: BrowserCommandObservation) {
+  const labels = new Map(
+    [
+      ...links.map(({ ref, label }) => [ref, label] as const),
+      ...images.map(({ ref, alt }) => [ref, alt] as const),
+    ].map(([ref, label]) => [ref, label.trim().slice(0, 160)]),
   );
-  const section = lines.slice(start, end < 0 ? undefined : end);
-  if (!section.slice(1).some((line) => line.trim())) return;
-  const text = section.join("\n");
-  const result = {
-    pageRef,
-    source: "saved",
-    observedAt: page.observedAt,
-    text,
-    truncated: false,
-  };
-  const limit = BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES;
-  if (bytes(result) <= limit) return result;
-  const chars = Array.from(text);
-  return fit(
-    chars.length,
-    (n) => ({ ...result, text: chars.slice(0, n).join(""), truncated: true }),
-    limit,
+  const printed = (from: number, to?: number) => plain(text.slice(from, to));
+  const isPlaced = positions.every(
+    ({ offset, ref }, i) =>
+      labels.has(ref) &&
+      offset <= text.length &&
+      offset >= (positions[i - 1]?.offset ?? 0),
   );
+  const placed = new Set<string>();
+  if (!isPlaced) return { flow: printed(0), labels, placed };
+  const named = new Set<string>();
+  // A photo and its name often share one link.
+  const here = new Set<string>();
+  let flow = "";
+  let at = 0;
+  for (const { offset, ref } of positions) {
+    let start = Math.max(offset, at);
+    while (/\s/u.test(text.charAt(start))) start++;
+    if (start > at) here.clear();
+    flow += printed(at, start);
+    at = start;
+    if (here.has(ref)) continue;
+    here.add(ref);
+    const label = labels.get(ref)!;
+    const isPrinted =
+      text.startsWith(label, at) || (ref.startsWith("i") && named.has(label));
+    flow += label && !isPrinted ? `[${ref} ${plain(label)}] ` : `[${ref}] `;
+    named.add(label);
+    placed.add(ref);
+  }
+  return { flow: flow + printed(at), labels, placed };
 }
 
+/** What Pi sees of a page Chrome read. Refs resolve against the saved page. */
 export function summarizeObservationForModel(
   pageRef: string,
   obs: BrowserCommandObservation,
-  compact: boolean | "auto" = false,
+  compact = false,
 ): JsonValue {
-  // Repeated labels need their printed context. Never infer a position
-  // from link order or use the excerpt as authority to follow a URL.
-  const contextChars = 160;
-  const labelCounts = new Map<string, number>();
-  for (const { label } of obs.links)
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-  const nearbyText = (link: BrowserCommandLink) => {
-    const offset = link.textOffset;
-    if (
-      offset === undefined ||
-      labelCounts.get(link.label) === 1 ||
-      !obs.text.startsWith(link.label, offset)
-    )
-      return;
-    const before = obs.text
-      .slice(Math.max(0, offset - contextChars), offset)
-      .split("\n---\n")
-      .at(-1)
-      ?.trim();
-    return before ? { precedingText: before } : undefined;
-  };
-  // Mounted collapsed items are untrusted order-page text kept separate from
-  // visible text, proof and navigation.
-  const collapsedItems =
-    obs.kind === "order" &&
-    !obs.challenge.detected &&
-    obs.collapsedItems?.length
-      ? obs.collapsedItems
-      : [];
-  const orders = (obs.visibleOrders ?? []).map(({ orderId, linkRef }) => ({
-    orderId,
-    linkRef,
-  }));
-  const full = {
-    pageRef,
-    url: obs.finalUrl,
-    title: obs.title,
-    kind: obs.kind,
-    challenge: obs.challenge,
-    headings: obs.headings,
-    identifiers: obs.identifiers,
-    ...(obs.jsonLdSummary ? { jsonLdSummary: obs.jsonLdSummary } : {}),
-    tables: obs.tables,
-    ...(collapsedItems.length ? { collapsedItems } : {}),
-    links: obs.links.map((l) => ({
-      ref: l.ref,
-      kind: l.kind,
-      label: l.label,
-      ...nearbyText(l),
-      href: l.href,
-    })),
-    images: obs.images.map((img) => ({
-      ref: img.ref,
-      alt: img.alt,
-      width: img.width,
-      height: img.height,
-      ...(img.stagedMediaKey ? { stagedMediaKey: img.stagedMediaKey } : {}),
-    })),
-    ...(orders.length ? { visibleOrders: orders } : {}),
-    ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
-    text: obs.text,
-    truncated: obs.truncated,
-  };
-  // Only expose offsets that still describe the scoped observation.
-  // Order lists require every ref because compact flow drops the full lists.
-  function renderedOrder() {
-    const { positions } = obs;
-    if (
-      (obs.kind !== "order_list" &&
-        obs.kind !== "order" &&
-        obs.kind !== "page") ||
-      obs.challenge.detected ||
-      obs.incomplete ||
-      !positions?.length
-    )
-      return;
-    const labels = new Map<string, string>();
-    for (const link of obs.links) labels.set(link.ref, link.label);
-    for (const image of obs.images) labels.set(image.ref, image.alt);
-    if (
-      labels.size !== obs.links.length + obs.images.length ||
-      (obs.kind === "order_list" &&
-        new Set(positions.map((p) => p.ref)).size !== labels.size)
-    )
-      return;
-    let previous = 0;
-    for (const { offset, ref } of positions) {
-      if (
-        !labels.has(ref) ||
-        !Number.isInteger(offset) ||
-        offset < previous ||
-        offset > obs.text.length ||
-        /[\uDC00-\uDFFF]/u.test(obs.text.charAt(offset))
-      )
-        return;
-      previous = offset;
-    }
-    return { positions, labels };
-  }
-  const order = renderedOrder();
-  const listOrder = obs.kind === "order_list" ? order : undefined;
-  const original = order ? { ...full, positions: order.positions } : full;
-
-  function withRows<T extends object>(page: T, limit: number) {
-    if (!collapsedItems.length) return page;
-    const complete = { ...page, collapsedItems };
-    if (bytes(complete) <= limit) return complete;
-    return fit(
-      collapsedItems.length - 1,
-      (n) => ({
-        ...page,
-        truncated: true,
-        ...(n ? { collapsedItems: collapsedItems.slice(0, n) } : {}),
-        omittedCollapsedItems: collapsedItems.length - n,
-      }),
-      limit,
-    );
-  }
-  if (!compact || (compact === "auto" && obs.kind !== "order_list")) {
-    if (!collapsedItems.length) return original;
-    const { collapsedItems: _rows, ...page } = original;
-    return withRows(page, BROWSER_READ_BATCH_SIZE * PAGE_PREVIEW_BYTES);
-  }
-
-  // Separate lists lose repeated photos when reading order is available.
-  const fits = bytes(full) <= PAGE_PREVIEW_BYTES;
-  if (order && !listOrder && bytes(original) <= PAGE_PREVIEW_BYTES)
-    return original;
-  if (fits && !listOrder) return full;
-  const stagedImages = full.images.filter((image) => image.stagedMediaKey);
-  const preview = {
-    pageRef,
-    url: obs.finalUrl,
-    kind: obs.kind,
-    challenge: obs.challenge,
-    title: obs.title,
-    truncated: true,
-    ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
-    images: stagedImages.map(({ ref, stagedMediaKey }) => ({
-      ref,
-      stagedMediaKey: stagedMediaKey ?? null,
-    })),
-  };
-  function orderedPreview({ positions, labels }: NonNullable<typeof order>) {
-    if (obs.tables?.length || !obs.images.length || !obs.links.length) return;
-    const seen = new Map<string, string>();
-    const blocks = positions.map(({ offset, ref }, i) => {
-      const label = labels.get(ref)!;
-      const prior = seen.get(label);
-      if (label && !prior) seen.set(label, ref);
-      const rest = obs.text.slice(offset, positions[i + 1]?.offset).trim();
-      return {
-        token: label ? [ref, prior ?? label] : [ref],
-        text: Array.from(
-          label && rest.startsWith(label)
-            ? rest.slice(label.length).trim()
-            : rest,
-        ),
-      };
-    });
-    const intro = Array.from(obs.text.slice(0, positions[0]!.offset).trim());
-    const render = (radius: number) => {
-      const flow: (string | string[])[] = [];
-      if (intro.length) flow.push(radius ? intro.slice(-radius).join("") : "…");
-      for (const { token, text } of blocks) {
-        flow.push(token);
-        if (text.length)
-          flow.push(
-            !radius
-              ? "…"
-              : text.length <= 2 * radius
-                ? text.join("")
-                : text.slice(0, radius).join("") +
-                  "…" +
-                  text.slice(-radius).join(""),
-          );
-      }
-      return {
-        ...preview,
-        identifiers: obs.identifiers,
-        flow,
-        truncated:
-          obs.truncated ||
-          intro.length > radius ||
-          blocks.some(({ text }) => text.length > 2 * radius),
-      };
-    };
-    // Shrink prose only. Keep every occurrence or fall back to the list preview.
-    const result = fit(obs.text.length, render);
-    const printed = result.flow
-      .map((item) => (typeof item === "string" ? item : labels.get(item[0]!)))
-      .join("\n");
-    if (
-      bytes(result) <= PAGE_PREVIEW_BYTES &&
-      orders.every(({ orderId }) => printed.includes(orderId))
-    )
-      return result;
-  }
-  if (listOrder) {
-    const ordered = orderedPreview(listOrder);
-    if (ordered && fits) {
-      const complete = { ...full, flow: ordered.flow };
-      if (bytes(complete) <= PAGE_PREVIEW_BYTES) return complete;
-    }
-    if (ordered) return ordered;
-  }
-  if (compact === "auto") return original;
-  if (fits) return full;
-  const excerpt = Array.from(
-    obs.text.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, ""),
+  const limit = PAGE_PREVIEW_BYTES * (compact ? 1 : BROWSER_READ_BATCH_SIZE);
+  const { flow, labels, placed } = readingOrder(obs);
+  const chars = Array.from(flow);
+  const menus = obs.links.flatMap(({ ref }) =>
+    placed.has(ref) ? [] : [`[${ref} ${plain(labels.get(ref)!)}]`],
   );
-  const listing = {
-    ...preview,
-    identifiers: obs.identifiers,
-    text: excerpt.join(""),
+  const products = obs.links.filter(({ kind }) => kind === "product");
+  const images = obs.images.flatMap(({ ref, alt, stagedMediaKey }) =>
+    placed.has(ref) && !stagedMediaKey
+      ? []
+      : [
+          {
+            ref,
+            ...(!placed.has(ref) && alt && { alt }),
+            ...(stagedMediaKey && { stagedMediaKey }),
+          },
+        ],
+  );
+  // Mounted but closed items: page text that is neither proof nor navigation.
+  const collapsedItems =
+    obs.kind === "order" && !obs.challenge.detected
+      ? (obs.collapsedItems ?? [])
+      : [];
+  const base = {
+    pageRef,
+    url: obs.finalUrl,
+    title: obs.title,
+    kind: obs.kind,
+    challenge: obs.challenge,
+    ...(obs.incomplete && { incomplete: obs.incomplete }),
+    ...(Object.keys(obs.identifiers).length && {
+      identifiers: obs.identifiers,
+    }),
   };
-  if (full.tables?.length && !obs.challenge.detected) {
-    const { collapsedItems: _rows, ...rest } = full;
-    const structured = withRows(
-      { ...rest, text: listing.text, truncated: true },
-      PAGE_PREVIEW_BYTES,
-    );
-    if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
+  const orders = obs.visibleOrders?.length && {
+    visibleOrders: obs.visibleOrders.map(({ orderId, linkRef }) => ({
+      orderId,
+      linkRef,
+    })),
+  };
+  // What a page too long for its preview gives up, in this order. Its text
+  // shrinks before anything else is lost, and always says that it did.
+  const extras = [
+    { ...(menus.length && { otherLinks: menus.join(" ") }) },
+    { ...(obs.jsonLdSummary && { jsonLdSummary: obs.jsonLdSummary }) },
+    {
+      ...(products.length && {
+        productLinks: products.map(({ ref, href }) => ({ ref, href })),
+      }),
+    },
+    {
+      ...(obs.tables.length && {
+        tables: obs.tables.map(({ caption, rows }) => ({
+          ...(caption && { caption }),
+          rows,
+        })),
+      }),
+    },
+    { ...(collapsedItems.length && { collapsedItems }) },
+    { ...(images.length && { images }) },
+    { ...orders },
+  ];
+  const render = (dropped: number) => (n: number) => ({
+    ...base,
+    ...Object.assign({}, ...extras.slice(dropped)),
+    text: chars
+      .slice(0, n)
+      .join("")
+      .replace(n < chars.length ? /\s*\[[^\]\n]*$/u : /$^/u, ""),
+    ...(n < chars.length && { omittedTextChars: chars.length - n }),
+    ...(dropped > 4 &&
+      collapsedItems.length && {
+        omittedCollapsedItems: collapsedItems.length,
+      }),
+    truncated: obs.truncated || n < chars.length || dropped > 0,
+  });
+  const enough = Math.min(chars.length, 1_200);
+  const someItems = (n: number) => ({
+    ...render(5)(enough),
+    ...(n && { collapsedItems: collapsedItems.slice(0, n) }),
+    omittedCollapsedItems: collapsedItems.length - n,
+  });
+  for (let dropped = 0; dropped < extras.length; dropped++) {
+    if (dropped === 5 && collapsedItems.length && bytes(someItems(1)) <= limit)
+      return fit(collapsedItems.length, someItems, limit);
+    if (bytes(render(dropped)(enough)) <= limit)
+      return fit(chars.length, render(dropped), limit);
   }
-  const fallback = withRows(preview, PAGE_PREVIEW_BYTES);
-  if (bytes(fallback) > PAGE_PREVIEW_BYTES)
-    return {
-      pageRef,
-      kind: obs.kind,
-      challenge: { detected: obs.challenge.detected },
-      truncated: true,
-      ...(collapsedItems.length
-        ? { omittedCollapsedItems: collapsedItems.length }
-        : {}),
-    };
-  function previewWithExcerpt() {
-    const listed = withRows(listing, PAGE_PREVIEW_BYTES);
-    if (bytes(listed) <= PAGE_PREVIEW_BYTES) return listed;
-    if (!collapsedItems.length) return fallback;
-    const shorter = fit(excerpt.length, (n) => ({
-      ...listing,
-      collapsedItems,
-      text: excerpt.slice(0, n).join(""),
-    }));
-    return bytes(shorter) <= PAGE_PREVIEW_BYTES ? shorter : fallback;
-  }
-  const base = previewWithExcerpt();
-  if (obs.challenge.detected) return base;
-
-  const links = full.links.map(({ href: _href, ...link }) => link);
-  // Keep whole links and their orders together so every reference resolves.
-  function pack(
-    count: number,
-    images: typeof full.images | typeof preview.images,
-    candidates = links,
-  ) {
-    const prefix = candidates.slice(0, count);
-    const included = new Set(prefix.map((l) => l.ref));
-    const visibleOrders = orders.filter((row) => included.has(row.linkRef));
-    return {
-      ...base,
-      images,
-      links: prefix,
-      ...(visibleOrders.length ? { visibleOrders } : {}),
-      ...(count < links.length ? { omittedLinks: links.length - count } : {}),
-    };
-  }
-  const all = pack(links.length, full.images);
-  // All row references still resolve before we start dropping links or photos.
-  if (full.tables?.length) {
-    const structured = { ...all, tables: full.tables };
-    if (bytes(structured) <= PAGE_PREVIEW_BYTES) return structured;
-  }
-  if (bytes(all) <= PAGE_PREVIEW_BYTES) return all;
-  if (orders.length && full.images.length) {
-    const verified = new Set(orders.map((row) => row.linkRef));
-    const prioritized = links
-      .toSorted(
-        (a, b) => Number(verified.has(b.ref)) - Number(verified.has(a.ref)),
-      )
-      .map((link) =>
-        verified.has(link.ref)
-          ? { ref: link.ref, label: link.label, kind: link.kind }
-          : link,
-      );
-    const text = excerpt.slice(0, contextChars).join("");
-    const gallery = fit(links.length, (n) => ({
-      ...pack(n, full.images, prioritized),
-      text,
-    }));
-    if (gallery.visibleOrders?.length === orders.length) return gallery;
-  }
-  const minimal = fit(links.length, (n) => pack(n, preview.images));
-  if (bytes(minimal) > PAGE_PREVIEW_BYTES) return base;
-  const detailed = pack(minimal.links.length, full.images);
-  if (bytes(detailed) <= PAGE_PREVIEW_BYTES) return detailed;
-  const staged = pack(minimal.links.length, stagedImages);
-  const labeled = fit(excerpt.length, (n) => ({
-    ...staged,
-    text: excerpt.slice(0, n).join(""),
-  }));
-  return bytes(labeled) <= PAGE_PREVIEW_BYTES ? labeled : minimal;
+  return fit(chars.length, render(extras.length), limit);
 }

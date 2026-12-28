@@ -6,7 +6,7 @@ import { standingRuleDraftSchema } from "./standing-rule";
 
 export const shortcodeEntitySchema = z.enum(shortcodeEntities);
 
-const needsYouKindSchema = z.enum([
+export const needsYouKindSchema = z.enum([
   "unmapped_account",
   "duplicate_or_conflict",
   "ambiguous_purchaser",
@@ -29,7 +29,7 @@ export type NeedsYouUrgency = z.infer<typeof needsYouUrgencySchema>;
 export const needsYouDomainSchema = z.enum(["finance"]);
 export type NeedsYouDomain = z.infer<typeof needsYouDomainSchema>;
 
-const needsYouActionKindSchema = z.enum([
+export const needsYouActionKindSchema = z.enum([
   "map_account",
   "merge_same",
   "keep_distinct",
@@ -63,6 +63,8 @@ const needsYouActionWireSchema = z.strictObject({
   kind: needsYouActionKindSchema,
   label: z.string().min(1),
   standing: z.boolean().default(false),
+  /** Optional record the choice refers to (for example, an existing Product on a repair choice). */
+  ref: needsYouEntityRefSchema.optional(),
 });
 export type NeedsYouActionWire = z.infer<typeof needsYouActionWireSchema>;
 
@@ -118,29 +120,13 @@ export const NEEDS_YOU_ANOMALY_LABELS: Record<NeedsYouAnomaly["code"], string> =
     large_assumed_charge: "Large unexplained charge",
   };
 
-/** One thing a repair Run could not decide, on a question that asks several. */
-const needsYouPartSchema = z
-  .strictObject({
-    title: z.string().min(1),
-    reason: z.string().min(1),
-    /** Each is also one of the question's `actions`. */
-    choices: z
-      .array(
-        z.strictObject({
-          id: z.string().min(1),
-          label: z.string().min(1),
-          product: needsYouEntityRefSchema.optional(),
-        }),
-      )
-      .min(1),
-  })
-  .meta({ id: "NeedsYouPart" });
-
 const questionBase = {
   id: z.uuid(),
   clusterKey: z.string().min(1),
   clusterCount: z.number().int().positive(),
   prompt: z.string().min(1),
+  /** Plain-words explanation of why Cubby is asking (when not already in `missingFact` or `anomaly`). */
+  reason: z.string().min(1).optional(),
   createdAt: z.iso.datetime(),
   primaryRef: needsYouEntityRefSchema,
   aiSuggestion: needsYouAiSuggestionSchema.optional(),
@@ -185,7 +171,6 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
     ...questionBase,
     kind: z.literal("triage_decision"),
     secondaryRef: z.null(),
-    parts: z.array(needsYouPartSchema).min(1).optional(),
     actions: z.array(needsYouActionWireSchema).min(1),
   }),
   z.strictObject({

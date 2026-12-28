@@ -130,7 +130,7 @@ public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable
 
 /// A meal's slot in the day, from its declared meal type.
 public enum CalendarMealSlot: Hashable, Sendable {
-    case breakfast, lunch, dinner, snack, other
+    case breakfast, brunch, lunch, dinner, snack, dessert, other
     /// No meal type: it may or may not be the day's dinner.
     case unslotted
 }
@@ -229,9 +229,11 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
             let slot: CalendarMealSlot =
                 switch type {
                 case "breakfast": .breakfast
+                case "brunch": .brunch
                 case "lunch": .lunch
                 case "dinner": .dinner
                 case "snack": .snack
+                case "dessert": .dessert
                 case nil: .unslotted
                 default: .other
                 }

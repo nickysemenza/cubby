@@ -1,6 +1,5 @@
 import {
   BROWSER_COMPANION_CONFIG_VERSION,
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
@@ -680,8 +679,6 @@ export function captureDepsForDatabase(
         labelReview: true as const,
         member: { name: grant.memberName },
         grant: { id: grant.grantId, deviceLabel: grant.deviceLabel },
-        settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
-        effectiveDeniedDomains: [],
         knownIndex: {
           version,
           build: () => buildKnownIndex(db, grant.member),

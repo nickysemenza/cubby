@@ -1,7 +1,4 @@
-import {
-  DEFAULT_BROWSER_COMPANION_SETTINGS,
-  type BrowserClipOut,
-} from "@cubby/schemas/browser-companion";
+import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -84,8 +81,6 @@ const config: Awaited<ReturnType<CaptureEndpointDeps["config"]>> = {
   version: 2,
   member: { name: "Synthetic member" },
   grant: { id: GRANT_ID, deviceLabel: grantRow.deviceLabel },
-  settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
-  effectiveDeniedDomains: [],
   knownIndex: { version: "1", build: buildIndex },
   quietHours: { timeZone: "America/Los_Angeles", startHour: 23, endHour: 7 },
 };

@@ -16,9 +16,9 @@
 import {
   BROWSER_COMMAND_MAX_IMAGES,
   BROWSER_COMMAND_MAX_LINKS,
-  BROWSER_COMMAND_NAVIGATION_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
+import type { BrowserAgentCommandClaimResponse } from "@cubby/schemas/browser-companion";
 import type {
   BrowserAgentCommandClaimOut,
   BrowserAgentCommandReport,
@@ -63,6 +63,7 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import { loadLinkedPhotos } from "./linked-photos.ts";
+import { openPanels } from "./open-panels.ts";
 import {
   carrierEligibility,
   hasHostPermission,
@@ -844,15 +845,25 @@ export async function waitForTabDom(
   tabId: number,
   options: Parameters<typeof waitForStableDom>[0],
   documentId?: string,
+  hidden = false,
 ) {
-  const [wait] = await chrome.scripting
-    .executeScript({
-      target: { tabId, ...(documentId && { documentIds: [documentId] }) },
-      func: waitForStableDom,
-      args: [options],
-    })
-    .catch(() => []);
-  return wait?.result;
+  const target = { tabId, ...(documentId && { documentIds: [documentId] }) };
+  const tick = () => (globalThis as { cubbyTick?: () => void }).cubbyTick?.();
+  const clock = hidden
+    ? setInterval(() => {
+        void chrome.scripting
+          .executeScript({ target, func: tick })
+          .catch(() => {});
+      }, 75)
+    : undefined;
+  try {
+    const [wait] = await chrome.scripting
+      .executeScript({ target, func: waitForStableDom, args: [options] })
+      .catch(() => []);
+    return wait?.result;
+  } finally {
+    clearInterval(clock);
+  }
 }
 
 /**
@@ -1003,6 +1014,7 @@ async function openGuardedBackgroundTab(options: {
       {
         quietMs: 350,
         maxWaitMs: options.maxWaitMs ?? 8_500,
+        ...(options.command && { stillMs: 3_000 }),
         navigationOnly:
           options.homepageDiscovery === true &&
           requestedIsRoot &&
@@ -1011,6 +1023,7 @@ async function openGuardedBackgroundTab(options: {
           !loadedCheck.parsed.hash,
       },
       documentId,
+      true,
     );
 
   const settleMs = Math.round(performance.now() - settleStart);
@@ -1055,7 +1068,6 @@ async function openGuardedBackgroundTab(options: {
 async function readReadyBundle(
   tabId: number,
   remainingMs: number,
-  sectionHint: string | null,
   documentId: string | undefined,
   requestedPage?: string,
   listingDomain?: string,
@@ -1064,7 +1076,6 @@ async function readReadyBundle(
     readBundle(
       tabId,
       "investigation",
-      sectionHint,
       documentId,
       requestedPage,
       listingDomain,
@@ -1085,16 +1096,18 @@ async function readReadyBundle(
       {
         quietMs: 350,
         maxWaitMs,
+        stillMs: 1_500,
         waitForMutation: true,
         previousSignature: bundle.domSignature,
       },
       documentId,
+      true,
     );
     if (!wait) break;
     const next = await read();
     if (!next) break;
     bundle = next;
-    if (wait.ready) break;
+    if (wait.ready || !wait.mutated) break;
   }
   return bundle;
 }
@@ -1302,9 +1315,7 @@ export async function captureUrlInBackground(options: {
 
 type ClaimedAgentCommand = NonNullable<BrowserAgentCommandClaimOut["command"]>;
 
-type AgentCommandClaimResponse = BrowserAgentCommandClaimOut & {
-  evidence?: unknown;
-};
+type AgentCommandClaimResponse = BrowserAgentCommandClaimResponse;
 
 async function reportAgentCommandResult(
   connection: Connection,
@@ -1348,8 +1359,6 @@ function agentLinksFromBundle(bundle: PageBundle, listingDomain?: string) {
   const links: BrowserCommandLink[] = [];
   const linkRefs = new Map<number, string>();
   for (const [index, link] of (bundle.links ?? []).entries()) {
-    if (links.length >= BROWSER_COMMAND_NAVIGATION_LINKS && !link.photo)
-      continue;
     const cleanHref = canonicalAgentHref(
       link.href,
       bundle.pageUrl,
@@ -1364,12 +1373,11 @@ function agentLinksFromBundle(bundle: PageBundle, listingDomain?: string) {
     const label = (link.text || parsed.pathname).slice(0, 240);
     if (AGENT_UNSAFE_LINK_LABEL.test(label)) continue;
     const ref = `l${links.length + 1}`;
-    // Keep the reader's landmark order. Pi interprets the label. The
+    // Keep the page's own order. Pi interprets the label. The
     // repair writer still distinguishes product links for URL evidence.
     links.push({
       ref,
       label,
-      ...(link.textOffset !== undefined && { textOffset: link.textOffset }),
       href: cleanHref,
       kind: link.product ? "product" : "other",
     });
@@ -1450,23 +1458,17 @@ function observationContent(
     bundle.readiness?.ready === true &&
     !bundle.textCut &&
     text.length === bundle.compactText.length;
-  const positions =
-    kind === "order" || kind === "order_list" || kind === "page"
-      ? bundle.positions?.flatMap((point) => {
-          const { offset } = point;
-          if (
-            offset > text.length ||
-            /[\uDC00-\uDFFF]/u.test(text.charAt(offset))
-          )
-            return [];
-          const ref =
-            "link" in point
-              ? linkRefs.get(point.link)
-              : imageRefs.get(bundle.candidateImageUrls[point.image] ?? "");
-          const end = hasEnds ? point.end : undefined;
-          return ref ? [{ offset, end, ref }] : [];
-        })
-      : undefined;
+  const positions = bundle.positions?.flatMap((point) => {
+    const { offset } = point;
+    if (offset > text.length || /[\uDC00-\uDFFF]/u.test(text.charAt(offset)))
+      return [];
+    const ref =
+      "link" in point
+        ? linkRefs.get(point.link)
+        : imageRefs.get(bundle.candidateImageUrls[point.image] ?? "");
+    const end = hasEnds ? point.end : undefined;
+    return ref ? [{ offset, end, ref }] : [];
+  });
   return {
     kind,
     ...(positions?.length ? { positions } : {}),
@@ -1660,7 +1662,62 @@ async function executeClaimedAgentCommand(
       `${BROWSER_NAME} does not have host permission for ${displayDomain(command.url)}.`,
     );
 
-  return observeAgentPage(connection, command, initiatingGrantId);
+  const observe = (pressed?: string[]) =>
+    observeAgentPage(connection, command, initiatingGrantId, pressed);
+  const outcome = await observe();
+  // A button led to another page. Load this one again and press nothing.
+  return typeof outcome === "boolean"
+    ? outcome
+    : (await observe(outcome.pressed)) === true;
+}
+
+/** The most panels one read opens, and names in its record. */
+const MAX_OPENED = 40;
+
+/**
+ * Opens the page's closed item panels, waits for what they show and names
+ * them. `left` says that a button led to another page. Ends once the member
+ * has the tab or presses Stop.
+ */
+async function showPanels(
+  tabId: number,
+  documentId: string,
+  url: string,
+  stillOurs: () => Promise<boolean>,
+) {
+  const opened: string[] = [];
+  // A panel can hold another, and a long list can load in parts.
+  for (let round = 0; round < 4 && (await stillOurs()); round++) {
+    const left = MAX_OPENED - opened.length;
+    const [panels] = await chrome.scripting
+      .executeScript({
+        target: { tabId, documentIds: [documentId] },
+        func: openPanels,
+        args: [url, left],
+      })
+      .catch(() => []);
+    if (!panels?.result?.opened.length) break;
+    opened.push(...panels.result.opened);
+    await waitForTabDom(
+      tabId,
+      {
+        quietMs: 350,
+        maxWaitMs: 2_500,
+        waitForMutation: panels.result.waiting,
+      },
+      documentId,
+      true,
+    );
+  }
+  if (!opened.length) return { opened, left: false };
+  const [now] = await chrome.scripting
+    .executeScript({
+      target: { tabId, documentIds: [documentId] },
+      func: () => location.href,
+    })
+    .catch(() => []);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  return { opened, left: now?.result !== url || !!tab?.pendingUrl };
 }
 
 // Resolve only declared image candidates in the worker under the same
@@ -1706,10 +1763,46 @@ async function permittedGallery(
     : read.result.filter((src) => !isDenied(src, state));
 }
 
+/**
+ * Opens the panels and linked gallery photos of an inactive, leased document.
+ * Never scrolls the member's page or broadens the budget. Names the panels it
+ * opened, or takes those that an earlier try already `pressed`.
+ */
+async function prepareHiddenPage(
+  { tabId, settledTab }: Extract<GuardedTabOutcome, { ok: true }>,
+  documentId: string,
+  command: ClaimedAgentCommand,
+  pressed: string[] | undefined,
+  stillOurs: () => Promise<boolean>,
+) {
+  const { url } = settledTab;
+  if (!url || settledTab.active) return undefined;
+  const panels = pressed
+    ? { opened: pressed, left: false }
+    : await showPanels(tabId, documentId, url, stillOurs);
+  if (panels.left) return panels;
+  const permitted = await permittedGallery(
+    tabId,
+    documentId,
+    url,
+    command.skipImages,
+  ).catch(() => []);
+  if (permitted.length && (await stillOurs()))
+    await chrome.scripting
+      .executeScript({
+        target: { tabId, documentIds: [documentId] },
+        func: loadLinkedPhotos,
+        args: [url, permitted],
+      })
+      .catch(() => undefined);
+  return panels;
+}
+
 async function observeAgentPage(
   connection: Connection,
   command: ClaimedAgentCommand,
   initiatingGrantId: string,
+  pressed?: string[],
 ) {
   const { claimToken } = command;
   const fail = async (
@@ -1772,37 +1865,28 @@ async function observeAgentPage(
         : (guarded.observed ?? (await currentDocument(guarded.tabId)));
     const readStart = performance.now();
     const documentId = guarded.documentId ?? observed?.documentId;
-    // Only an inactive, leased document may resolve linked gallery photos.
-    // Never scroll the member's page or broaden the upload budget.
-    if (
-      documentId &&
-      guarded.settledTab.url &&
-      !guarded.settledTab.active &&
-      !guarded.documentId
-    ) {
-      const permitted = await permittedGallery(
-        guarded.tabId,
-        documentId,
-        guarded.settledTab.url,
-        command.skipImages,
-      ).catch(() => []);
-      if (
-        permitted.length &&
-        (await stillBound(command.url)) &&
-        agentTab === guarded.tabId
-      )
-        await chrome.scripting
-          .executeScript({
-            target: { tabId: guarded.tabId, documentIds: [documentId] },
-            func: loadLinkedPhotos,
-            args: [guarded.settledTab.url, permitted],
-          })
-          .catch(() => undefined);
+    const panels =
+      documentId && !guarded.documentId
+        ? await prepareHiddenPage(
+            guarded,
+            documentId,
+            command,
+            pressed,
+            async () =>
+              (await stillBound(command.url)) &&
+              !read.stopped &&
+              agentTab === guarded.tabId,
+          )
+        : undefined;
+    if (panels?.left && agentTab === guarded.tabId) {
+      await read.end();
+      return read.stopped
+        ? await fail("tab_closed")
+        : { pressed: panels.opened };
     }
     const bundle = await readReadyBundle(
       guarded.tabId,
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
-      command.kind === "reread" ? command.sectionHint : null,
       documentId,
       command.url,
       command.listingDomain,
@@ -1900,8 +1984,8 @@ async function observeAgentPage(
           ...page,
           images,
           ...(incomplete ? { incomplete } : {}),
+          ...(panels?.opened.length && { opened: panels.opened }),
           challenge: { detected: false },
-          truncated: Boolean(command.sectionHint) || page.truncated,
           observedAt: new Date().toISOString(),
         },
       },
@@ -1979,7 +2063,6 @@ export async function buildSeedObservationForTab(
   const bundle = await readBundle(
     tabId,
     "investigation",
-    null,
     undefined,
     history,
     listingDomain,

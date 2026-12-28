@@ -132,6 +132,38 @@ export const shipmentStatusSchema = z.enum([
   "created",
 ]);
 
+/** Normalized delivery state for one Shipment. */
+const shipmentDeliveryStatus = z.enum([
+  "delivered",
+  "out_for_delivery",
+  "in_transit",
+  "delayed",
+  "exception",
+  "pending",
+]);
+export type ShipmentDeliveryStatus = z.infer<typeof shipmentDeliveryStatus>;
+
+/** Cross-source order delivery progress across linked Shipments. */
+export const effectiveDeliveryStatus = z.enum([
+  ...shipmentDeliveryStatus.options,
+  "delivered_partially",
+]);
+export type EffectiveDeliveryStatus = z.infer<typeof effectiveDeliveryStatus>;
+
+export const EFFECTIVE_DELIVERY_STATUS_OPTIONS = [
+  { value: "delivered", label: "Delivered", color: "positive" },
+  { value: "delivered_partially", label: "Partially delivered", color: "info" },
+  { value: "out_for_delivery", label: "Out for delivery", color: "info" },
+  { value: "in_transit", label: "In transit", color: "info" },
+  { value: "delayed", label: "Delayed", color: "warning" },
+  { value: "exception", label: "Exception", color: "destructive" },
+  { value: "pending", label: "Pending", color: "neutral-status" },
+] as const satisfies readonly {
+  value: EffectiveDeliveryStatus;
+  label: string;
+  color: string;
+}[];
+
 export const SHIPMENT_STATUS_LABELS = {
   label_created: "Label created",
   vendor_shipped: "Shipped",

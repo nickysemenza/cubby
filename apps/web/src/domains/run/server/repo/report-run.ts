@@ -836,7 +836,7 @@ function workflowBlocks(
     records(
       [
         row("workflow", {
-          title: `Attempt ${workflow.attempt} · ${workflow.instanceId}`,
+          title: `Attempt ${workflow.attempt}`,
           body: `Execution ${state}${workflow.instance?.error ? `: ${sanitizeRunErrorText(workflow.instance.error)}` : ""}`,
           actions,
         }),

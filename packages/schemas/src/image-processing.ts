@@ -16,7 +16,8 @@ import {
 export { imageProcessingJobKind } from "./activity-fields";
 export type { ImageProcessingJobKind } from "./activity-fields";
 import { productLabelNutrition } from "./nutrition";
-import { deviceInstallBundle } from "./device-fields";
+import { deviceInstallBundle, devicePlatform } from "./device-fields";
+import { ALLOWED_IMAGE_TYPES } from "./values/image-types";
 
 /**
  * A derivative belongs to an Image; it is never another gallery attachment.
@@ -155,7 +156,7 @@ export const imageProcessingHello = z.object({
   protocolVersion: z.literal(IMAGE_PROCESSING_PROTOCOL_VERSION),
   type: z.literal("hello"),
   deviceId: entityIdSchema("device"),
-  platform: z.enum(["macos", "ios"]),
+  platform: devicePlatform,
   appVersion: z.string().trim().min(1).max(100),
   deviceName: z.string().max(200).optional(),
   osVersion: z.string().max(100).optional(),
@@ -168,14 +169,8 @@ export const imageProcessingHello = z.object({
 export const imageProcessingSource = z.object({
   url: z.url(),
   sha256,
-  contentType: z.enum([
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "image/avif",
-    "image/heic",
-    "image/heif",
-  ]),
+  // On-device image processing does not accept GIFs; those settle as skipped.
+  contentType: z.enum(ALLOWED_IMAGE_TYPES).exclude(["image/gif"]),
 });
 
 const commandBase = z.object({

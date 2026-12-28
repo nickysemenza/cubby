@@ -965,7 +965,6 @@ export async function browserWaiters(db: Database, runId: RunId) {
 function reusableObservation(
   command: typeof browserAgentCommand.$inferSelect | undefined,
   url: string,
-  sectionHint?: string,
 ) {
   const page = command?.observation;
   if (command?.status !== "completed" || !command.completedAt || !page) return;
@@ -975,8 +974,7 @@ function reusableObservation(
     page.challenge.detected
   )
     return;
-  if (command.sectionHint !== (sectionHint ?? null) || page.finalUrl !== url)
-    return;
+  if (page.finalUrl !== url) return;
   const cutoff = Date.now() - BROWSER_COMMAND_TTL_MS;
   if (!(
     command.completedAt.getTime() > cutoff &&
@@ -1002,8 +1000,7 @@ function repeatedCommand(
     existing.generation !== input.generation ||
     taskId !== input.piTaskId ||
     existing.url !== url ||
-    existing.kind !== input.kind ||
-    existing.sectionHint !== (input.sectionHint ?? null)
+    existing.kind !== input.kind
   )
     return {
       status: "refused" as const,
@@ -1220,7 +1217,6 @@ export async function enqueueBrowserCommand(
         latest.expiresAt.getTime() > Date.now() &&
         latest.url === parsedUrl.href &&
         latest.kind === input.kind &&
-        latest.sectionHint === (input.sectionHint ?? null) &&
         latest.targetGrantId === targetGrantId &&
         latest.userId === loaded.member.userId &&
         latest.ledgerPartyId === loaded.member.ledgerPartyId
@@ -1241,11 +1237,7 @@ export async function enqueueBrowserCommand(
           expiresAt: latest.expiresAt.toISOString(),
         };
       }
-      const hit = reusableObservation(
-        latest,
-        parsedUrl.href,
-        input.sectionHint,
-      );
+      const hit = reusableObservation(latest, parsedUrl.href);
       if (
         hit &&
         latest &&
@@ -1331,7 +1323,6 @@ export async function enqueueBrowserCommand(
       kind: input.kind,
       url: parsedUrl.toString(),
       expectedHost: parsedUrl.hostname.toLowerCase(),
-      sectionHint: input.sectionHint ?? null,
       status: "pending",
       targetGrantId,
       expiresAt,
@@ -1804,7 +1795,7 @@ export async function claimNextBrowserCommand(
         storeDomain: isUnattended(run) ? undefined : storeDomain,
         listingDomain:
           storeDomain && holdsManyStores(storeDomain) ? undefined : storeDomain,
-        sectionHint: chosen.command.sectionHint,
+        sectionHint: null,
         claimExpiresAt: claimExpiresAt.toISOString(),
         ...(isUnattended(run) &&
           !isUnattendedListing(run, runInput, chosen.command.url) && {

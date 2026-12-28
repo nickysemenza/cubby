@@ -213,15 +213,23 @@ describe("Needs you scope", () => {
       ...row,
       ...PANTRY,
       actions: [],
+      metadata: { repairAsk: { slot: "order" } },
+    };
+    const legacyRepair = {
+      ...row,
+      ...PANTRY,
+      actions: [],
       metadata: { repairAsks: [] },
     };
-    const [shared, own, hidden, myRepair, ownerless] = await seed([
+    const [shared, own, hidden, myRepair, ownerless, legacyOwn] = await seed([
       row,
       { ...row, memberPartyId: mine },
       { ...row, memberPartyId: other, urgency: "alert" },
       // Nothing it asked is still open.
       { ...repair, memberPartyId: mine },
       { ...repair },
+      // Legacy deploy-window row stays hidden from ordinary questions too.
+      { ...legacyRepair, memberPartyId: mine },
     ]);
 
     for (const [memberPartyId, visible] of [
@@ -263,7 +271,7 @@ describe("Needs you scope", () => {
       }),
     ).toMatchObject({ items: [], groups: [] });
 
-    const all = [shared!, own!, hidden!, myRepair!, ownerless!];
+    const all = [shared!, own!, hidden!, myRepair!, ownerless!, legacyOwn!];
     const before = await snapshot(all);
     const answer = (questionId: string, memberPartyId?: string) =>
       answerNeedsYouQuestion(
@@ -284,6 +292,7 @@ describe("Needs you scope", () => {
       [own!, other],
       [own!, undefined],
       [myRepair!, mine],
+      [legacyOwn!, mine],
       [ownerless!, mine],
       [ownerless!, undefined],
     ] as const)
@@ -297,6 +306,7 @@ describe("Needs you scope", () => {
     expect((await snapshot(all)).map(({ status }) => status)).toEqual([
       "dismissed",
       "dismissed",
+      "open",
       "open",
       "open",
       "open",
