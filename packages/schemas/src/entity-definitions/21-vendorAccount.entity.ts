@@ -175,79 +175,70 @@ const { definition, readSchemas } = defineEntityModel({
         "Connect a member to their purchases, including guest checkout and in-store purchases.",
       actionLabel: "Add vendor account",
     },
+    sections: [
+      {
+        kind: "relation",
+        id: "purchases",
+        title: "Purchases",
+        relation: "purchases",
+        weight: "answer",
+        filter: { descriptor: "vendorAccountId" },
+        columns: ["products", "date", "statedTotal"],
+      },
+      {
+        kind: "relation",
+        id: "emails",
+        title: "Emails",
+        relation: "emails",
+        filter: { descriptor: "vendorAccountId" },
+        columns: ["receivedAt", "sender", "linkState", "purchaseLinks"],
+        // Linked, then suggestions to act on, then dismissals, newest first.
+        sort: { field: "linkState", direction: "asc" },
+      },
+      {
+        kind: "relation",
+        id: "runs",
+        title: "Runs",
+        relation: "runs",
+        filter: { descriptor: "vendorAccountId" },
+        columns: ["purpose", "status", "outcomeLine", "startedAt"],
+        weight: "evidence",
+      },
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Purchases",
+            show: "field:purchaseCount",
+            jump: "purchases",
+          },
+          { title: "Spend over 12 months", show: "chart:expenses" },
+        ],
+      },
+      {
+        kind: "facts",
+        id: "account",
+        title: "Account",
+        fields: [
+          "vendorId",
+          "ledgerPartyId",
+          "inventoryOwnerDefaultEnabled",
+          "standingMailPurchaser",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "checks",
+        title: "Order checks",
+        fields: ["lastRunAt", "lastSuccessAt"],
+      },
+    ],
+    // The summary lists the newest of the same mail.
+    sameOutput: [["relation:emails", "report:vendorAccount.email-summary"]],
     detail: {
-      summary: [
-        {
-          kind: "records",
-          id: "seller",
-          title: "Seller",
-          viewKey: "relation:vendor",
-        },
-        {
-          kind: "records",
-          id: "member",
-          title: "Member",
-          viewKey: "relation:ledger-party",
-        },
-        {
-          kind: "fields",
-          id: "purchase-count",
-          title: "Purchase count",
-          fields: ["purchaseCount"],
-        },
-        {
-          kind: "records",
-          id: "purchases",
-          title: "Purchases",
-          viewKey: "relation:purchases",
-        },
-        {
-          kind: "chart",
-          id: "monthly-spend",
-          title: "Spend over 12 months",
-          viewKey: "expenses",
-        },
-        {
-          kind: "report",
-          id: "emails",
-          title: "Emails",
-          slot: "vendorAccount.email-summary",
-        },
-      ],
-
       activityRelations: [{ relation: "purchases", dateField: "date" }],
-
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: "stored-updates",
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: [
-            "displayName",
-            "lastRunAt",
-            "lastSuccessAt",
-            "purchaseCount",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-        {
-          kind: "relation",
-          id: "emails",
-          title: "Emails",
-          relation: "emails",
-          filter: { descriptor: "vendorAccountId" },
-          columns: ["receivedAt", "sender", "linkState", "purchaseLinks"],
-          // Linked, then suggestions to act on, then dismissals, newest first.
-          sort: { field: "linkState", direction: "asc" },
-        },
-      ],
     },
   },
   model: {
