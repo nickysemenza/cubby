@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   extractTitleEvidenceTokens,
   matchesProductTitles,
+  statesMore,
   titleEvidenceTokenSet,
   tokenSetCorroboratesTitle,
 } from "./repair-title-proof";
@@ -262,4 +263,27 @@ it("holds accessory, bundle and underspecified catalog names in either direction
   expect(matchesProductTitles(listing, [mug, "The Ceramic-Mug (Violet)"])).toBe(
     true,
   );
+});
+
+it.each([
+  ["Color: Blue", true],
+  ["Color: White", false],
+  ["Color: White Size: 16 oz", false],
+  ["Size: 16oz", false],
+  ["Size: 16 fl oz (Pack of 1)", false],
+  ["Size: 8 oz", true],
+  ["Size: 16 oz (Pack of 6)", true],
+  ["Model Number: BL-200", true],
+  ["Scent: Lavender", true],
+  ["Large", true],
+  ["XL", true],
+  ["2L", false],
+  ["12-Pack: $6.99", false],
+  ["Pack: $6.99", false],
+  ["Price per pack: $4.99", false],
+  ["Qty: 2", false],
+  ["1.42 lb", false],
+  ["$3.99/lb", false],
+])("%s says more than a white 16 oz mug: %s", (line, more) => {
+  expect(statesMore(line, "Pine mug White 16 oz")).toBe(more);
 });

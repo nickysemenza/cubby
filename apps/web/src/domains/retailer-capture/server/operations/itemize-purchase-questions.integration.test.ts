@@ -1882,6 +1882,15 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         it("saves the listing when the Product has none at the store", async () => {
           const { home, known, buy, linked } = await bought();
           await linked("TEST-1002");
+          // A name of only dots could be the start of any title.
+          const { code } = await linked(
+            "TEST-1005",
+            await stocked(home, "Oak mug"),
+          );
+          await q()
+            .update(expense)
+            .set({ name: "..." })
+            .where(eq(expense.shortcode, code));
           const next = await buy("TEST-1003", "", LISTING);
           expect(await link(next, { existing: known })).toMatchObject({
             status: "applied",
@@ -1944,13 +1953,29 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               }),
             { listing: LISTING },
           ],
-          ...["Color: Blue", "Model Number: BL-200", "Large"].map(
-            (more): [string, () => Promise<void>, object] => [
-              `the page adds "${more}", which the Product lacks`,
-              async () => {},
-              { more: `\n${more}` },
-            ],
-          ),
+          [
+            "a sister store has another listing of the Product",
+            async ({ home, known }) => {
+              const { id } = await storeBeside(home, true);
+              await keepAddress(
+                home,
+                known,
+                "https://wholefoodsmarket.com/items/old-mug",
+                { seen: id },
+              );
+            },
+            { listing: LISTING },
+          ],
+          ...[
+            "Color: Blue",
+            "Model Number: BL-200",
+            "Scent\nLavender",
+            "Large",
+          ].map((more): [string, () => Promise<void>, object] => [
+            `the page adds "${more}", which the Product lacks`,
+            async () => {},
+            { more: `\n${more}` },
+          ]),
           [
             "another item of the order has that title, also a linked one",
             async () => {},

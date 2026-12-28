@@ -72,20 +72,19 @@ import {
 } from "../policy/order-item-evidence";
 import {
   amountsDiffer,
-  extractTitleEvidenceTokens,
   hasFirstWord,
   isCut,
   isFullName,
   sameWords,
   sharesTitleWord,
-  titleEvidenceTokenSet,
+  statesMore,
   titleHasProduct,
 } from "../policy/repair-title-proof";
 import { isUnattended } from "../policy/unattended-repair";
 import type { CaptureMember } from "../repo/grants";
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import { printedCounts } from "../repo/printed-counts";
-import { recordProductEvidence } from "../repo/product-evidence";
+import { listingHeldBy, recordProductEvidence } from "../repo/product-evidence";
 import {
   captureProductExpectedSql,
   captureReceiptProductEligibleSql,
@@ -426,7 +425,7 @@ async function linkLine(
   // The Product an item already has only gains the store page it lacks.
   if (
     item.linked &&
-    (!listing || doubts.length || !found.lacksPage(item.linked))
+    (!listing || doubts.length || !(await found.lacksPage(item.linked)))
   )
     refuse("already_linked", "This item already has a Product.");
   if (mustAsk(scope, doubts.join(" "))) {
@@ -751,12 +750,13 @@ export async function openLine(
 async function weighListing(
   tx: Database,
   member: CaptureMember,
-  { vendor: { vendorId } }: Cited,
+  { vendor }: Cited,
   target: RepairScope["target"],
   item: Awaited<ReturnType<typeof openLine>>,
   evidence: OrderItemEvidence,
   proposed: readonly string[],
 ) {
+  const { vendorId } = vendor;
   const { destinations, own, lines, mine, shared } = evidence;
   const url = destinations > 1 ? null : evidence.listing;
   const store = url && (await resolveStoreVendor(tx, member, url));
@@ -774,11 +774,12 @@ async function weighListing(
     .join("");
   const folded = (name: SQL) =>
     sql`regexp_replace(lower(${name}), '[^[:alnum:]]+', '', 'g')`;
-  const title = item.name.toLowerCase();
+  const title = item.name.trim().toLowerCase();
   const named = sql`${folded(sql`item.name`)} = ${folded(sql`${lineProductName(item.name)}::text`)}`;
   // Every code this store may have issued, and this member's own sightings.
   // A stored address may be spelled otherwise, so each is read as the page's.
   const { rows } = await repositoryQueries(tx).execute<{
+    id: string;
     shortcode: string;
     name: string;
     size: string | null;
@@ -788,7 +789,6 @@ async function weighListing(
     url: string | null;
     barcode: boolean | null;
     issued: boolean | null;
-    atStore: boolean | null;
     words: string | null;
     digits: string | null;
     named: boolean;
@@ -811,26 +811,25 @@ async function weighListing(
     ), code AS (
       SELECT x."entityId" AS id, x."externalId" AS code, x.url,
         x.kind = ${externalIdKind.enum.gtin_14} AS barcode,
-        source."vendorId" IS NOT NULL AS issued,
-        source."vendorId" IS NOT NULL AS "atStore"
+        source."vendorId" IS NOT NULL AS issued
       FROM "EntityExternalId" x
       LEFT JOIN "ExternalSource" source ON source.slug = x.source
       WHERE ${notDeleted("x")}
         AND (source."vendorId" IS NULL OR source."vendorId" = ${vendorId})
       UNION ALL
-      SELECT "productId", sku, url, false, sku IS NOT NULL, true
+      SELECT "productId", sku, url, false, sku IS NOT NULL
       FROM "BrowserProductEvidence"
       WHERE "vendorId" = ${vendorId} AND "ledgerPartyId" = ${member.ledgerPartyId}
       -- Saved under any other store, the same address is the same listing.
       -- Its codes say nothing here.
       UNION ALL
-      SELECT x."entityId", NULL, x.url, false, false, false
+      SELECT x."entityId", NULL, x.url, false, false
       FROM "EntityExternalId" x
       JOIN "ExternalSource" source ON source.slug = x.source
       WHERE ${notDeleted("x")} AND x.url IS NOT NULL
         AND source."vendorId" <> ${vendorId}
       UNION ALL
-      SELECT "productId", NULL, url, false, false, false
+      SELECT "productId", NULL, url, false, false
       FROM "BrowserProductEvidence"
       WHERE "vendorId" <> ${vendorId} AND "ledgerPartyId" = ${member.ledgerPartyId}
     ), held AS (
@@ -848,15 +847,15 @@ async function weighListing(
           AND bought."vendorId" = ${target.vendorId} AND bought.id <> ${target.id}) past
       WHERE past.name = ${title}::text
         OR (past.name ~ '([.]{2}|\u2026)$'
-          AND starts_with(${title}::text, rtrim(past.name, '.\u2026 ')))
+          AND starts_with(${title}::text, nullif(rtrim(past.name, '.\u2026 '), '')))
     ), title AS (
       SELECT min("productId"::text) AS id FROM past
       HAVING count(DISTINCT "productId") = 1
         AND bool_or(same AND "productId" IS NOT NULL)
         AND NOT bool_or("productId" IS NULL AND ${productLinkHeld(sql`past.id`)})
     ), item AS (
-      SELECT item.shortcode, item.name, item.size, item."sizeSystem",
-        item.color, item.model, held.url, held.barcode, held.issued, held."atStore",
+      SELECT item.id, item.shortcode, item.name, item.size, item."sizeSystem",
+        item.color, item.model, held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
         item.id::text IN (SELECT id FROM title) AS remembered,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
@@ -1013,58 +1012,44 @@ async function weighListing(
     !contradicts(existing);
   /** Whether a Product has no page at this store, and this one is its own.
    * An old link can be wrong, so their names have to share a word. */
-  const lacksPage = (shortcode: string) =>
-    !contradicts(shortcode) &&
-    rows.some(
-      (row) =>
-        row.shortcode === shortcode && sharesTitleWord(item.name, row.name),
-    ) &&
-    !rows.some(
-      (row) =>
-        row.shortcode === shortcode &&
-        row.url &&
-        (row.atStore ||
-          URL.parse(row.url)?.host === URL.parse(listing ?? "")?.host),
-    );
-  /** Whether the page states a size, color or model of the item that neither
-   * its title nor this Product has, so another one may have been bought. */
-  const statesMore = (known: (typeof rows)[number]) => {
-    const has = titleEvidenceTokenSet(
-      [item.name, known.name, known.size, known.color, known.model].join(" "),
-    );
-    return partsOf(lines.join("\n").replaceAll(item.name, "\n")).some(
-      (part) => {
-        const labelled =
-          /\b(?:size|colou?r|flavou?r|scent|pack|model|style)\b[^:#]{0,10}[:#](.+)/iu.exec(
-            part,
-          )?.[1];
-        const isLetterSize = /^(?:\d?x*[sl]|m|small|medium|large)$/iu.test(
-          part,
-        );
-        return extractTitleEvidenceTokens(
-          labelled ?? (isLetterSize ? part : ""),
-        ).some((word) => !has.has(word));
-      },
+  const lacksPage = async (shortcode: string) => {
+    const known = rows.find((row) => row.shortcode === shortcode);
+    return (
+      known !== undefined &&
+      listing !== null &&
+      sharesTitleWord(item.name, known.name) &&
+      !contradicts(shortcode) &&
+      (await listingHeldBy(tx, member, vendor, known.id, listing)) === "free"
     );
   };
   /** The one Product the item's whole title always meant at this store, unless
    * another item, listing or Product's name, or the page, says otherwise. */
-  const remembered = rows.find(
-    (row) =>
-      row.remembered &&
-      evidence.standsAlone &&
-      isFullName(item.name) &&
-      item.others.every(
-        ({ name }) => foldTitle(name) !== foldTitle(item.name),
-      ) &&
-      namesakes.every(([code]) => code === row.shortcode) &&
-      sharesTitleWord(item.name, row.name) &&
-      !contradicts(row.shortcode) &&
-      !statesMore(row) &&
-      (unlisted || (listing && !holder && lacksPage(row.shortcode))),
-  );
+  const sameTitle = rows.find((row) => row.remembered);
+  const remembered =
+    sameTitle &&
+    evidence.standsAlone &&
+    isFullName(item.name) &&
+    item.others.every(({ name }) => foldTitle(name) !== foldTitle(item.name)) &&
+    namesakes.every(([code]) => code === sameTitle.shortcode) &&
+    sharesTitleWord(item.name, sameTitle.name) &&
+    !contradicts(sameTitle.shortcode) &&
+    !partsOf(lines.join("\n")).some((part) =>
+      statesMore(
+        part,
+        [
+          item.name,
+          sameTitle.name,
+          sameTitle.size,
+          sameTitle.color,
+          sameTitle.model,
+        ].join(" "),
+      ),
+    ) &&
+    (unlisted || (!holder && (await lacksPage(sameTitle.shortcode))))
+      ? sameTitle.shortcode
+      : null;
   const isRemembered = (existing: string | null) =>
-    existing !== null && remembered?.shortcode === existing;
+    existing !== null && remembered === existing;
   /** What speaks against one choice. A Product the member is offered needs no
    * word that it lacks the listing: choosing it is what says so. */
   const doubtsOf = (existing: string | null, isOffer = false) => {
@@ -1164,7 +1149,7 @@ async function weighListing(
     /** The one Product that is this item by name, or by what its title meant. */
     namesake:
       (unlisted && namesakes.map(([code]) => code).find(isNamed)) ||
-      remembered?.shortcode ||
+      remembered ||
       null,
     lacksPage,
     /** Whether the listing, or its code, leaves only this Product. */
@@ -1185,7 +1170,7 @@ async function weighListing(
     rows,
     likely: [
       ...holders.map(([code]) => code),
-      ...(remembered ? [remembered.shortcode] : []),
+      ...(remembered ? [remembered] : []),
       ...[...coded, ...below].map(([code]) => code),
     ],
   };
