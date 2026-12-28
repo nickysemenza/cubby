@@ -1,3 +1,8 @@
+import {
+  needsYouActionKindSchema,
+  needsYouKindSchema,
+  needsYouUrgencySchema,
+} from "@cubby/schemas/needs-you";
 import { and, eq, isNull, not, or, type SQL, sql } from "drizzle-orm";
 import {
   check,
@@ -15,20 +20,14 @@ import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 
 import { sqlEnumConstant } from "../sql-enum";
 
-const needsYouQuestionKind = z.enum([
-  "unmapped_account",
-  "duplicate_or_conflict",
-  "ambiguous_purchaser",
-  "triage_decision",
-  "world_anomaly",
-]);
+const needsYouQuestionKind = needsYouKindSchema;
 export type NeedsYouQuestionKind = z.infer<typeof needsYouQuestionKind>;
 
 /**
  * `alert` drives badges; `missing_fact` stays quiet until the member looks.
- * Mirrors `needsYouUrgencySchema` in `@cubby/schemas/needs-you`.
+ * Re-exported from `@cubby/schemas/needs-you`.
  */
-export const needsYouQuestionUrgency = z.enum(["alert", "missing_fact"]);
+export const needsYouQuestionUrgency = needsYouUrgencySchema;
 export type NeedsYouQuestionUrgency = z.infer<typeof needsYouQuestionUrgency>;
 
 export const needsYouQuestionStatus = z.enum(["open", "answered", "dismissed"]);
@@ -37,17 +36,7 @@ export type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
 const needsYouQuestionActionSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
-  kind: z.enum([
-    "map_account",
-    "merge_same",
-    "keep_distinct",
-    "set_purchaser",
-    "classify_kind",
-    "approve_rule",
-    "acknowledge_alert",
-    "upload_evidence",
-    "dismiss",
-  ]),
+  kind: needsYouActionKindSchema.exclude(["repair_choice"]),
   payload: z.record(z.string(), z.unknown()).default({}),
 });
 export type NeedsYouQuestionAction = z.infer<

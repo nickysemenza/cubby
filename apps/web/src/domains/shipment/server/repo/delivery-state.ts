@@ -5,6 +5,10 @@ import {
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
+import type {
+  EffectiveDeliveryStatus,
+  ShipmentDeliveryStatus,
+} from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -22,31 +26,7 @@ import { formatDeliveryEstimateBounds } from "./estimate";
  * One Shipment's delivery progress derived from its current observations.
  * `null` means the parcel was cancelled or returned and no longer counts.
  */
-const shipmentDeliveryStatus = z.enum([
-  "delivered",
-  "out_for_delivery",
-  "in_transit",
-  "delayed",
-  "exception",
-  "pending",
-]);
-type ShipmentDeliveryStatus = z.infer<typeof shipmentDeliveryStatus>;
-
-/**
- * An order's delivery progress across its Shipments. Shop's raw
- * `ShopOrder.deliveryStatus` stays the upstream snapshot; this is Cubby's
- * cross-source projection.
- */
-const effectiveDeliveryStatus = z.enum([
-  "delivered",
-  "delivered_partially",
-  "out_for_delivery",
-  "in_transit",
-  "delayed",
-  "exception",
-  "pending",
-]);
-export type EffectiveDeliveryStatus = z.infer<typeof effectiveDeliveryStatus>;
+export type { EffectiveDeliveryStatus };
 
 /** A parcel with no scan this long past its creation, last event and ETA is stale. */
 const STALE_SHIPMENT_DAYS = 30;

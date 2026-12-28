@@ -6,9 +6,15 @@ import {
 import { z } from "zod";
 
 import {
-  browserCommandObservation,
-  reconciliationRequest,
   accountReconciliationRequest,
+  browserAgentCommandClaimOut,
+  browserCommandObservation,
+  browserEvidenceResponse,
+  browserInterventionAction,
+  browserInterventionKind,
+  evidenceClaimRequest,
+  purchaseRepairMode,
+  reconciliationRequest,
   savedOrderProgress,
 } from "./browser-repair";
 import {
@@ -42,15 +48,6 @@ export {
   browserHostMatchesDomain,
   normalizeBrowserDomain,
 };
-
-/** Always empty. Installed extensions and Apple apps refuse an answer without
- * the list of blocked sites that Cubby once kept. */
-export const browserCompanionSettings = z.object({
-  deniedDomains: z.array(z.string()),
-});
-export const DEFAULT_BROWSER_COMPANION_SETTINGS: z.infer<
-  typeof browserCompanionSettings
-> = { deniedDomains: [] };
 
 // ---------------------------------------------------------------------------
 // Grants
@@ -109,7 +106,6 @@ export type ReleaseHeldReceiptOut = z.infer<typeof releaseHeldReceiptOut>;
 
 /** `browserCompanion.overview`: everything the settings screen shows. */
 export const browserCompanionOverview = z.object({
-  settings: browserCompanionSettings,
   grants: z.array(browserCompanionGrantSummary),
 });
 export type BrowserCompanionOverview = z.infer<typeof browserCompanionOverview>;
@@ -128,9 +124,6 @@ export const browserCompanionConfig = z.object({
   version: z.literal(BROWSER_COMPANION_CONFIG_VERSION),
   member: z.object({ name: z.string().nullable() }),
   grant: z.object({ id: z.uuid(), deviceLabel: z.string() }),
-  settings: browserCompanionSettings,
-  /** Always empty, as in `settings`. */
-  effectiveDeniedDomains: z.array(z.string()),
   /**
    * Compact offline lookup index of 16-hex-char SHA-256 prefixes for the
    * member's known Products (URLs, ASINs), Recipes (source URLs) and order
@@ -430,12 +423,13 @@ const browserRecommendedAction = z.enum([
 ]);
 export type BrowserRecommendedAction = z.infer<typeof browserRecommendedAction>;
 
-const browserClipStage = z.enum([
+export const browserClipStage = z.enum([
   ...browserOrderStage.options,
   "created",
   "updated",
   "attached",
 ]);
+export type BrowserClipStage = z.infer<typeof browserClipStage>;
 
 const browserClipEntityKind = z.enum([
   "purchase",
@@ -520,7 +514,7 @@ export type BrowserClipOut = z.infer<typeof browserClipOut>;
 // Live Cubby memory
 // ---------------------------------------------------------------------------
 
-const browserProductIdentifier = z.strictObject({
+export const browserProductIdentifier = z.strictObject({
   /**
    * Barcodes (gtin/upc/ean/isbn) and ASINs compare across stores; `sku`,
    * `variant_id` and `mpn` compare only within the page's Vendor.
@@ -690,7 +684,6 @@ export const browserContextOut = z.object({
   /** Signed-in member's own LedgerParty shortcode, used to preselect the wishlist picker. */
   currentPartyId: ledgerPartyShortcode.nullable().optional(),
 });
-/** What Cubby fills in; the schema adds the retired fields. */
 export type BrowserContextOut = z.input<typeof browserContextOut>;
 
 // ---------------------------------------------------------------------------
@@ -703,7 +696,7 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     targetKind: z.literal("purchase"),
     shortcode: purchaseShortcode,
     url: httpsUrl.optional(),
-    mode: z.enum(["investigate", "repair"]).default("repair"),
+    mode: purchaseRepairMode.default("repair"),
     includedOnly: z.literal(true).optional(),
     reconciliation: reconciliationRequest.optional(),
     initialObservation: browserCommandObservation.optional(),
@@ -712,7 +705,7 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     targetKind: z.literal("vendor_account"),
     shortcode: vendorAccountShortcode,
     url: httpsUrl.optional(),
-    mode: z.enum(["investigate", "repair"]).default("repair"),
+    mode: purchaseRepairMode.default("repair"),
     focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
     includedOnly: z.literal(true).optional(),
@@ -723,7 +716,7 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     targetKind: z.literal("product"),
     shortcode: productShortcode,
     url: httpsUrl.optional(),
-    mode: z.enum(["investigate", "repair"]).default("repair"),
+    mode: purchaseRepairMode.default("repair"),
     initialObservation: browserCommandObservation.optional(),
   }),
 ]);
@@ -755,7 +748,7 @@ export const browserRunStatusOut = z.object({
     .object({
       interventionId: z.string().nullable(),
       taskId: z.string().nullable(),
-      kind: z.enum(["sign_in", "captcha", "missing_url", "clarification"]),
+      kind: browserInterventionKind,
       prompt: z.string(),
       openUrl: z.string().nullable(),
     })
@@ -776,11 +769,11 @@ export type BrowserRunUndoOut = {
 
 /** `POST /api/capture/runs/:shortcode/intervention`: Side Panel sign-in/captcha handoff. */
 export const browserRunInterventionInput = z.strictObject({
-  interventionId: z.string().trim().min(1).max(120),
+  interventionId: z.string().trim().min(1).max(128),
   taskId: z.string().trim().min(1).max(64),
-  action: z.enum(["continue", "cancel"]),
+  action: browserInterventionAction,
   url: httpsUrl.optional(),
-  note: z.string().trim().max(500).optional(),
+  note: z.string().trim().max(1_000).optional(),
 });
 export type BrowserRunInterventionInput = z.infer<
   typeof browserRunInterventionInput
@@ -788,10 +781,28 @@ export type BrowserRunInterventionInput = z.infer<
 
 export const browserRunInterventionOut = z.object({
   accepted: z.boolean(),
-  action: z.enum(["continue", "cancel"]),
+  action: browserInterventionAction,
 });
 export type BrowserRunInterventionOut = z.infer<
   typeof browserRunInterventionOut
+>;
+
+/** `POST /api/capture/commands/next`: claim one browser agent command or evidence task. */
+export const browserAgentCommandClaimInput = z
+  .object({
+    trackingOrigins: evidenceClaimRequest.shape.trackingOrigins,
+    evidence: evidenceClaimRequest.optional(),
+    /** This build leaves pictures alone when a command says so. */
+    skipImages: z.literal(true).optional(),
+  })
+  .optional();
+
+export const browserAgentCommandClaimResponse =
+  browserAgentCommandClaimOut.extend({
+    evidence: browserEvidenceResponse.optional(),
+  });
+export type BrowserAgentCommandClaimResponse = z.infer<
+  typeof browserAgentCommandClaimResponse
 >;
 
 /** `POST /api/capture/search`: instant `⌘⇧Y` household search from the popup. */

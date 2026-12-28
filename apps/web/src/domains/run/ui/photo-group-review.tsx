@@ -2582,10 +2582,7 @@ type ExistingStockEntry = NonNullable<
 >[number];
 
 type StockChoiceValue =
-  | "evidence"
-  | "counted"
-  | "historical"
-  | "receive"
+  | PhotoGroupDecision["stockIntent"]
   | "move"
   | "another_copy";
 

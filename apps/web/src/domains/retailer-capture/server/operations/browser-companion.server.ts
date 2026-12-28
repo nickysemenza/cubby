@@ -1,5 +1,3 @@
-import { DEFAULT_BROWSER_COMPANION_SETTINGS } from "@cubby/schemas/browser-companion";
-
 import { browserCompanionContract } from "~/domains/browser-companion/browser-companion.contract";
 import { createAppError } from "~/server/errors/app-error";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -18,7 +16,6 @@ export const browserCompanionHandlers = implementOperationDomain(
       const member = await readCaptureMember(context);
       const grants = await listMemberGrants(context.db, member.userId);
       return {
-        settings: DEFAULT_BROWSER_COMPANION_SETTINGS,
         grants: await Promise.all(grants.map(grantSummary)),
       };
     },

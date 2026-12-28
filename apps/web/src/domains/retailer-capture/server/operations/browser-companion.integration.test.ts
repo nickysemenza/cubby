@@ -225,7 +225,7 @@ describe("Browser Companion", () => {
     expect((await t.getConfig()).status).toBe(401);
   });
 
-  it("serves config with an ETag and knownIndex, and still the empty lists older clients need", async () => {
+  it("serves config with an ETag and knownIndex", async () => {
     const t = await setup();
     const first = await t.getConfig();
     expect(first.status).toBe(200);
@@ -234,10 +234,6 @@ describe("Browser Companion", () => {
     expect((await t.getConfig(etag)).status).toBe(304);
     const firstBody = (await first.json()) as BrowserCompanionConfig;
     expect(firstBody.version).toBe(2);
-    expect(firstBody).toMatchObject({
-      settings: { deniedDomains: [] },
-      effectiveDeniedDomains: [],
-    });
     expect(Array.isArray(firstBody.knownIndex.hashes)).toBe(true);
   });
 
@@ -417,8 +413,6 @@ describe("Browser Companion operations", () => {
     expect(read).toMatchObject({
       ok: true,
       data: {
-        // Apple apps already installed refuse an overview without it.
-        settings: { deniedDomains: [] },
         grants: [{ id: issued.grant.id, revokedAt: null }],
       },
     });

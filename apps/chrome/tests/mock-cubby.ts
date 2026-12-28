@@ -180,10 +180,6 @@ export function defaultConfig(): MockConfig {
       deviceLabel: "Test Chrome",
     },
     member: { name: "Example Member" },
-    settings: {
-      deniedDomains: [],
-    },
-    effectiveDeniedDomains: [],
     knownIndex: { hashes: [] },
     quietHours: { timeZone: "UTC", startHour: 0, endHour: 0 },
   };

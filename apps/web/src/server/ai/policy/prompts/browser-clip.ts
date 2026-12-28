@@ -1,3 +1,4 @@
+import { browserProductIdentifier } from "@cubby/schemas/browser-companion";
 import {
   CUT_NAME_RULE,
   ITEM_OPTION_RULE,
@@ -140,7 +141,7 @@ export const browserExtractedProductSchema = z.object({
   currency: z.string().nullable(),
   identifiers: z.array(
     z.object({
-      kind: z.enum(["asin", "gtin", "upc", "ean", "isbn", "mpn", "sku"]),
+      kind: browserProductIdentifier.shape.kind,
       value: z.string(),
     }),
   ),
