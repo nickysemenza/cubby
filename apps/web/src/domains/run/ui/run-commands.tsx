@@ -479,8 +479,10 @@ function BulkSuccessorLinks({
  * Reads `availableCommands` exclusively and sends `run.command` with each
  * command's revision. Confirmable commands (single and bulk) open one
  * confirmation overlay that closes with an explanation if a later read shows
- * any armed run's revision changed, and resolves only when the member confirms
- * or cancels so bulk selection never clears early.
+ * any armed run's revision changed. Once confirmed it stays open and locked
+ * until the command settles, and a command that failed says why there. It
+ * resolves only when the command ran or the member cancels, so bulk selection
+ * never clears early.
  */
 export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   const queryClient = useQueryClient();
@@ -491,6 +493,11 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   // a promise settles once even when its dialog never renders.
   const pendingRef = useRef<PendingRunConfirmation | null>(null);
   const mountedRef = useRef(false);
+  // One command at a time: a second click before the first answers is dropped.
+  const runningRef = useRef(false);
+  const [attempt, setAttempt] = useState<"waiting" | "working" | "failed">(
+    "waiting",
+  );
 
   /** Takes the open confirmation, so only one caller can answer it. */
   const takePending = useCallback(() => {
@@ -515,6 +522,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
       baseline: cachedRunRows(queryClient, armedIds(next.items)),
     };
     pendingRef.current = pending;
+    setAttempt("waiting");
     setPendingConfirm(pending);
   };
 
@@ -546,19 +554,20 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
 
   useEffect(() => {
     if (!cacheStale || pendingConfirm === null) return;
+    // The command itself moves the revision, and a failure stays to be read.
+    if (attempt !== "waiting") return;
     // A replaced confirmation was already settled by the one that replaced it.
     if (pendingRef.current !== pendingConfirm) return;
     const bulk = pendingConfirm.items.length > 1;
     dismissPending();
     toast.info(bulk ? BULK_REVISION_CHANGED_MESSAGE : REVISION_CHANGED_MESSAGE);
-  }, [cacheStale, pendingConfirm, dismissPending]);
+  }, [attempt, cacheStale, pendingConfirm, dismissPending]);
 
-  const executeItems = async (
+  /** `failure` when nothing ran; a partly finished batch reports itself. */
+  const sendItems = async (
     items: readonly ArmedRunCommand[],
     navigateSingle: boolean,
-  ): Promise<BulkActionResult> => {
-    if (items.length === 0) return { success: false, succeededIds: [] };
-
+  ): Promise<{ result: BulkActionResult; failure?: Error }> => {
     if (items.length === 1) {
       const { row, command } = items[0]!;
       try {
@@ -571,10 +580,15 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
         if (navigateSingle && result.successor) {
           window.location.assign(runHref(result.successor.publicId));
         }
-        return { success: true, succeededIds: [row.id] };
+        return { result: { success: true, succeededIds: [row.id] } };
       } catch (error) {
-        showErrorToast(error);
-        return { success: false, succeededIds: [] };
+        return {
+          result: { success: false, succeededIds: [] },
+          failure:
+            error instanceof Error
+              ? error
+              : new Error(getAppErrorDetails(error).message),
+        };
       }
     }
 
@@ -618,7 +632,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
           ? { description: successorDescription }
           : undefined,
       );
-      return { success: true, succeededIds };
+      return { result: { success: true, succeededIds } };
     }
 
     const detail = failures
@@ -626,6 +640,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
       .map((entry) => `${entry.label}: ${entry.reason}`)
       .join("; ");
     const extra = failures.length > 3 ? ` (+${failures.length - 3} more)` : "";
+    const result = { success: false, succeededIds };
     if (succeededIds.length > 0) {
       toast.warning(
         `${commandLabel}: ${succeededIds.length} of ${items.length} succeeded, ${failures.length} failed — ${detail}${extra}`,
@@ -633,12 +648,59 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
           ? { description: successorDescription }
           : undefined,
       );
-    } else {
-      toast.error(
-        `Couldn't ${commandLabel.toLowerCase()} ${countLabel(failures.length, "run")} — ${detail}${extra}`,
-      );
+      return { result };
     }
-    return { success: false, succeededIds };
+    return {
+      result,
+      failure: new Error(
+        `Couldn't ${commandLabel.toLowerCase()} ${countLabel(failures.length, "run")} — ${detail}${extra}`,
+      ),
+    };
+  };
+
+  const executeItems = async (
+    items: readonly ArmedRunCommand[],
+    navigateSingle: boolean,
+  ): Promise<{ result: BulkActionResult; failure?: Error }> => {
+    if (runningRef.current || items.length === 0)
+      return { result: { success: false, succeededIds: [] } };
+    runningRef.current = true;
+    try {
+      return await sendItems(items, navigateSingle);
+    } finally {
+      runningRef.current = false;
+    }
+  };
+
+  /** A command that needs no confirmation has only the toast to fail in. */
+  const executeNow = async (
+    items: readonly ArmedRunCommand[],
+    navigateSingle: boolean,
+  ) => {
+    const { result, failure } = await executeItems(items, navigateSingle);
+    if (failure) showErrorToast(failure);
+    return result;
+  };
+
+  /** Throws a failure for the dialog to show, unless the page has moved on. */
+  const confirmPending = async () => {
+    const target = pendingRef.current;
+    if (!target) return;
+    setAttempt("working");
+    const { result, failure } = await executeItems(
+      target.items,
+      target.navigateSingle,
+    );
+    const stillOpen = pendingRef.current === target;
+    if (failure) {
+      if (!stillOpen) {
+        showErrorToast(failure);
+        return;
+      }
+      setAttempt("failed");
+      throw failure;
+    }
+    if (stillOpen) takePending()?.resolve?.(result);
   };
 
   const prepareRows = (rows: readonly EntityActionRow[]) => {
@@ -666,6 +728,9 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
   const uniqueDescriptions = pendingConfirm
     ? [...new Set(pendingConfirm.items.map((item) => item.command.description))]
     : [];
+  const confirmTitle = isBulkConfirm
+    ? `${primaryCommand?.label} ${countLabel(confirmCount, "run")}`
+    : `Confirm ${primaryCommand?.label}`;
   const { icon: VerbIcon } = verbDef(verb);
 
   return {
@@ -692,7 +757,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
           });
         });
       }
-      return executeItems(armed, rows.length === 1);
+      return executeNow(armed, rows.length === 1);
     },
     availability: ({ rows }: EntityActionResolutionContext) => {
       if (rows.length === 0) return { status: "available" };
@@ -719,7 +784,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
                 navigateSingle: true,
               });
             } else {
-              void executeItems([{ row, command }], true);
+              void executeNow([{ row, command }], true);
             }
           }}
         >
@@ -733,48 +798,21 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
         <Overlay
           open
           onOpenChange={(open) => {
-            if (!open && !mutation.isPending) dismissPending();
+            if (!open) dismissPending();
           }}
-          title={
-            isBulkConfirm
-              ? `${primaryCommand.label} ${countLabel(confirmCount, "run")}`
-              : `Confirm ${primaryCommand.label}`
-          }
+          title={confirmTitle}
           size="sm"
-          footer={
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={mutation.isPending}
-                onClick={dismissPending}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant={
-                  primaryCommand.tone === "destructive"
-                    ? "destructive"
-                    : "default"
-                }
-                disabled={mutation.isPending}
-                onClick={() => {
-                  const target = takePending();
-                  if (!target) return;
-                  void executeItems(target.items, target.navigateSingle).then(
-                    (result) => target.resolve?.(result),
-                  );
-                }}
-              >
-                {mutation.isPending
-                  ? "Working…"
-                  : isBulkConfirm
-                    ? `${primaryCommand.label} ${countLabel(confirmCount, "run")}`
-                    : primaryCommand.label}
-              </Button>
-            </div>
-          }
+          primary={{
+            label: isBulkConfirm
+              ? `${primaryCommand.label} ${countLabel(confirmCount, "run")}`
+              : primaryCommand.label,
+            pendingLabel: "Working…",
+            variant:
+              primaryCommand.tone === "destructive" ? "destructive" : "default",
+            // A failed command whose Run has since moved on cannot be repeated.
+            disabled: attempt === "failed" && cacheStale,
+            onClick: confirmPending,
+          }}
         >
           <div className="space-y-2 text-sm text-foreground">
             {uniqueDescriptions.map((description) => (
@@ -796,6 +834,13 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
                   <li>+{pendingConfirm.items.length - 5} more runs</li>
                 ) : null}
               </ul>
+            ) : null}
+            {attempt === "failed" && cacheStale ? (
+              <p>
+                {isBulkConfirm
+                  ? BULK_REVISION_CHANGED_MESSAGE
+                  : REVISION_CHANGED_MESSAGE}
+              </p>
             ) : null}
           </div>
         </Overlay>

@@ -1470,6 +1470,57 @@ describe("useRunVerbAction", () => {
     );
   });
 
+  it("stays open and locked until the command settles, and shows a failure in place", async () => {
+    const errorSpy = vi.spyOn(toast, "error");
+    errorSpy.mockClear();
+    const answers: Array<(answer: "refuse" | "accept") => void> = [];
+    restoreDispatch();
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation !== "run.command") return { ok: true, data: null };
+      const answer = await new Promise((resolve) => answers.push(resolve));
+      if (answer === "refuse") throw new Error("Synthetic refusal");
+      return { ok: true, data: { run: currentRun, successor: null } };
+    });
+    const { handles } = renderVerb();
+    let confirmation!: Promise<unknown>;
+    act(() => {
+      confirmation = Promise.resolve(
+        handles().run!([restartable("in-place", "rev-1")]),
+      );
+    });
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", {
+      name: "Start new run",
+    });
+    // A double click sends the command once.
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    const working = await within(dialog).findByRole("button", {
+      name: "Working…",
+    });
+    expect(working).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(await settled(confirmation)).toBe("unsettled");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(answers).toHaveLength(1);
+
+    act(() => answers[0]!("refuse"));
+    expect(await within(dialog).findByText(/Synthetic refusal/u)).toBeTruthy();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(await settled(confirmation)).toBe("unsettled");
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Start new run" }),
+    );
+    await waitFor(() => expect(answers).toHaveLength(2));
+    act(() => answers[1]!("accept"));
+    await expect(confirmation).resolves.toMatchObject({ success: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("dismisses when the run changes between arming and the dialog's first render", async () => {
     const selected = restartable("race", "rev-1");
     harness.queryClient.setQueryData(detailKey(selected.id), selected);
