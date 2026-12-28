@@ -1225,6 +1225,24 @@ describe("round 2 containment", () => {
         ).toEqual([none, none, all("2"), none]);
       });
 
+      it("keeps the total beside a dollar-marked unit price when checking namesakes", () => {
+        const lines = [
+          { ...item("Crew tee", 1, 20), quantity: 2, unitPrice: 10 },
+          item("Crew tee", 1, 10),
+        ];
+        for (const total of ["20 USD", "20.00 USD", "USD 20", "$20 USD"])
+          for (const each of ["$10", "$10.00"])
+            for (const gap of [" ", "\n"]) {
+              const blocks = [
+                row(
+                  1,
+                  `Crew tee Navy Line total ${total}${gap}${each} each SKU-1`,
+                ),
+              ];
+              expect(boundRows(blocks, lines)).toEqual([none, none]);
+            }
+      });
+
       it("never chooses a namesake by its percentage off", () => {
         const blocks = [row(1, "Crew tee Navy Currency: USD\n20% off SKU-1")];
         expect(

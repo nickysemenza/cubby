@@ -114,6 +114,7 @@ it.each([
   ["in a spaced currency range", "20", "USD 10 – 20", undefined],
   ["in a currency range", "20", "USD 10–20", undefined],
   ["before a decimal price", "10", "Size: 10 USD 20.00", "10"],
+  ["in the line total", "20", "Line total 20 USD\n$10.00 each", undefined],
   ["in a percentage", "20", "Currency: USD\n20% off", undefined],
   ["above a marked price", "9.5", "Size: 9.5\nUSD $20.00", "9.5"],
   ["after a decimal size", "20", "Size: 10.00 USD 20", undefined],

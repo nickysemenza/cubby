@@ -578,7 +578,7 @@ export const printedAmounts = (text: string, options?: { signed?: boolean }) =>
 // Keep bare whole dollars and grouped prices. An ungrouped single decimal
 // beside USD can be a size or weight. MONEY handles ordinary cents and $.
 const USD_NUMBER = String.raw`(?:\d+(?:,\d{3})+(?:\.\d{1,2})?|\d+)`;
-const USD_SUFFIX = String.raw`\s+USD\b(?!\s+[\d$])`;
+const USD_SUFFIX = String.raw`\s+USD\b(?!\s+\d)`;
 const ROW_PRICE = new RegExp(
   String.raw`(?:(?:\bUSD\s+)?${MONEY.source}(?:${USD_SUFFIX})?|(?<![\p{L}\p{N}.,-])${USD_NUMBER}${USD_SUFFIX}|\bUSD\s+${USD_NUMBER}(?![\p{L}\p{N}]|[.,]\d))(?!\s*%)`,
   "giu",
