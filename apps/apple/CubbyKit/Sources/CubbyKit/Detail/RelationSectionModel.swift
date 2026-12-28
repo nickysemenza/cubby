@@ -17,6 +17,9 @@ public final class RelationSectionModel: Identifiable {
     public let list: GenericEntityListModel
     /// Whether this relation currently includes descendant records via `spec.plan.subtree`.
     public private(set) var includesDescendants = false
+    /// Last direct (non-widened) total count, preserved while `includesDescendants` is on so
+    /// descendant rows never overwrite the host record's own count.
+    private var savedDirectCount: Int?
     public private(set) var connectionEvidence: [String: ConnectedRecord] = [:]
     public private(set) var connectionError: String?
     private let client: CubbyClient
@@ -65,9 +68,18 @@ public final class RelationSectionModel: Identifiable {
         )
     }
 
+    /// The host record's own row count (excluding descendants). While `includesDescendants` is
+    /// active, this stays at the last direct count rather than adopting the widened total.
+    public var effectiveDirectCount: Int? {
+        includesDescendants ? savedDirectCount : list.meta?.totalCount
+    }
+
     /// Toggles `spec.plan.subtree` ("Include descendants") and reloads the relation rows.
     public func setIncludesDescendants(_ include: Bool) async {
         guard let subtree = spec.plan.subtree, include != includesDescendants else { return }
+        if include {
+            savedDirectCount = list.meta?.totalCount ?? savedDirectCount
+        }
         includesDescendants = include
         var next = list.filters
         next.set([include ? "true" : "false"], for: subtree)
@@ -123,7 +135,7 @@ public final class RelationSectionModel: Identifiable {
 
     /// Heading count label (`"2"` or `"2 · $51"` when two or more rows have an additive money sum).
     public var headingCountText: String? {
-        guard let count = list.meta?.totalCount, count > 0 else { return nil }
+        guard let count = effectiveDirectCount, count > 0 else { return nil }
         let label = ValueFormat.count(count)
         guard let total = moneyTotal else { return label }
         return "\(label) · \(ValueFormat.currency(total))"

@@ -496,6 +496,9 @@ struct RecordsBlockView: View {
     let host: ReportHost?
     /// Runs row commands and shows their outcome; nil where the slot has none.
     var model: ReportSlotModel?
+    /// Overview row cap for plain `records` blocks; timelines, filmstrips, forms, choice rows and
+    /// disclosed blocks stay whole (`ReportPresentation.Block.isCutTo`).
+    var rowLimit: Int? = nil
 
     @Environment(AppModel.self) private var appModel
     @State private var action: HeroActionModel?
@@ -580,6 +583,13 @@ struct RecordsBlockView: View {
         }
     }
 
+    private var visibleRows: [ReportPresentation.RecordRow] {
+        if let rowLimit, ReportPresentation.Block.records(records).isCutTo(rowLimit) {
+            return Array(records.rows.prefix(rowLimit))
+        }
+        return records.rows
+    }
+
     private var content: some View {
         VStack(
             alignment: .leading,
@@ -598,12 +608,12 @@ struct RecordsBlockView: View {
                 CubbyEmptyState(records.empty.isEmpty ? "No items" : records.empty, style: .inline)
             }
             if records.filmstrip { captureFilmstrip }
-            ForEach(records.filmstrip ? [] : records.rows) { row in
+            ForEach(records.filmstrip ? [] : visibleRows) { row in
                 if records.timeline {
                     HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                         TimelineRail(
-                            state: row.stateKind, isFirst: row.id == records.rows.first?.id,
-                            isLast: row.id == records.rows.last?.id)
+                            state: row.stateKind, isFirst: row.id == visibleRows.first?.id,
+                            isLast: row.id == visibleRows.last?.id)
                         recordRow(row)
                     }
                     .fixedSize(horizontal: false, vertical: true)

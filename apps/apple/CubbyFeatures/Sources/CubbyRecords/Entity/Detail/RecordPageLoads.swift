@@ -541,6 +541,21 @@ final class RecordPageLoadStore {
         }
     }
 
+    /// Overview row limit declared on a `.report` section owning `output`.
+    private func reportLimit(for output: String) -> Int? {
+        sections.first {
+            if case .report = $0.body { return $0.draws.contains(output) }
+            return false
+        }?.limit
+    }
+
+    private func relationLimit(for relation: String) -> Int? {
+        sections.first {
+            if case .relation(let spec) = $0.body { return spec.relation == relation }
+            return false
+        }?.limit
+    }
+
     private func rawLoad(
         _ output: String,
         row: EntityRow,
@@ -569,7 +584,10 @@ final class RecordPageLoadStore {
         }
         if output.hasPrefix("relation:") {
             let relation = String(output.dropFirst("relation:".count))
-            if let list = list(for: relation, in: relationSections) { return .of(list) }
+            if let section = relationSections.first(where: { $0.spec.relation == relation }) {
+                return .of(section, overviewLimit: relationLimit(for: relation))
+            }
+            if let list = runRelations[relation] { return .of(list) }
             // A table whose model has not arrived, or a section that has not reported yet, waits.
             return relationCounts[relation]?.load { .ready(count: $0) } ?? .pending
         }
@@ -595,10 +613,11 @@ final class RecordPageLoadStore {
                 return .pending
             }
             let slotFailed = owning.failure(for: slot) != nil
+            let limit = reportLimit(for: output)
             let answer: ReadLoad? =
                 if let presentation = owning.presentation(for: slot) {
                     if !presentation.isEmpty {
-                        .ready()
+                        .ready(hasMore: presentation.blocks.contains { $0.isCutTo(limit) })
                     } else if isOnOpening {
                         // Opened on demand: keep the section open so it says it is empty.
                         .ready()

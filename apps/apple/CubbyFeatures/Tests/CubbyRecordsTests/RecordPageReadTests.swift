@@ -1026,6 +1026,155 @@ struct RecordPageReadTests {
             store.closedEvidenceBatch?.presentation(for: .productRuns)?.digest
                 == "3 runs · last today")
     }
+
+    @Test("Report sections made of records cap at section limit with View all while timelines stay whole")
+    func reportSectionRecordLimitAndViewAll() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let eightRows: [JSONValue] = (1...8).map { i in
+            [
+                "entity": "product", "id": .string("PRD-\(i)"),
+                "title": .string("Item \(i)"), "trailing": .null,
+            ]
+        }
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let slots = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let reports: [JSONValue] = slots.map { slot in
+                if slot == "vendor.frequent-products" {
+                    return [
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [
+                                [
+                                    "kind": "records",
+                                    "rows": .array(eightRows),
+                                    "empty": "None",
+                                ]
+                            ]
+                        ],
+                    ]
+                }
+                if slot == "run.import-timeline" {
+                    return [
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [
+                                [
+                                    "kind": "records",
+                                    "presentation": "timeline",
+                                    "rows": .array(eightRows),
+                                    "empty": "None",
+                                ]
+                            ]
+                        ],
+                    ]
+                }
+                return ["slot": .string(slot), "report": ["blocks": []]]
+            }
+            return (200, Self.data(["reports": .array(reports)]))
+        }
+
+        let client = try makeClient()
+        let vendor = try row(.vendor, ["id": "VEN-LIM1", "name": "Synthetic Vendor"])
+        let vendorStore = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
+        vendorStore.attach(client: client)
+        await vendorStore.reportBatch?.refresh()
+
+        #expect(load(vendorStore, "report:vendor.frequent-products", vendor) == .ready(hasMore: true))
+        let vendorPlan = DetailPagePlanner.plan(
+            page: EntityCatalog[.vendor].presentation.page,
+            actions: [],
+            loadOf: { load(vendorStore, $0, vendor) },
+            can: { _ in false })
+        let frequent = try #require(vendorPlan.main.first { $0.id == "frequent-products" })
+        #expect(frequent.rows == 6)
+        #expect(frequent.viewAll == .tab)
+        #expect(vendorPlan.tabs.contains { $0.id == "frequent-products" && $0.rows == nil })
+
+        // Timeline report keeps all rows whole and does not offer View all.
+        let run = try row(.run, ["id": "RUN-LIM1", "purpose": "mail_import", "status": "completed"])
+        let runBatches = ReportBatchStore(descriptor: EntityCatalog[.run])
+        let runStore = RecordPageLoadStore(descriptor: EntityCatalog[.run], recordID: run.id)
+        let opBatch = try #require(
+            runBatches.batch(
+                for: .runImportTimeline, service: client, id: run.id, shownStatus: "completed"))
+        await opBatch.refresh()
+        #expect(
+            runStore.loadOf(
+                "report:run.import-timeline", row: run, relationSections: [],
+                connectedRecords: nil, quality: nil, reportBatch: nil, reportBatches: runBatches)
+                == .ready(hasMore: false))
+    }
+
+    @Test("View all stays visible when own count is 0 with descendant rows and shares one descendants toggle")
+    func zeroOwnCountWithDescendantsKeepsViewAllAndSharesToggle() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            let filters = input["filters"]?.objectValue ?? [:]
+            let includeDescendants = filters["includeSubLocations"]?.boolValue == true
+            let rows: [JSONValue] =
+                includeDescendants
+                ? (1...10).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
+                : []
+            return (
+                200,
+                Self.data([
+                    "items": .array(rows),
+                    "meta": [
+                        "pageIndex": 0, "pageSize": 25,
+                        "totalCount": .number(Double(rows.count)),
+                        "hasNextPage": false,
+                    ],
+                ])
+            )
+        }
+
+        let client = try makeClient()
+        let locationRow = try row(.location, ["id": "LOC-ROOT", "name": "Synthetic House"])
+        let relationSections = RelationSectionModel.pageSections(
+            of: EntityCatalog[.location], recordID: locationRow.id, client: client)
+        let inventory = try #require(
+            relationSections.first { $0.spec.plan.subtree != nil })
+        let store = RecordPageLoadStore(
+            descriptor: EntityCatalog[.location], recordID: locationRow.id)
+
+        // Direct load: 0 own rows.
+        await inventory.list.loadInitial()
+        #expect(inventory.effectiveDirectCount == 0)
+        #expect(
+            load(store, "relation:\(inventory.spec.relation)", locationRow, relations: relationSections)
+                == .empty)
+
+        // Toggle Include descendants ON: 0 own rows, 10 descendant rows (> 6 overview limit).
+        await inventory.setIncludesDescendants(true)
+        #expect(inventory.includesDescendants)
+        #expect(inventory.effectiveDirectCount == 0)
+        let widenedLoad = load(
+            store, "relation:\(inventory.spec.relation)", locationRow, relations: relationSections)
+        #expect(widenedLoad == .ready(count: 0, kept: true, hasMore: true))
+
+        let plan = DetailPagePlanner.plan(
+            page: EntityCatalog[.location].presentation.page,
+            actions: [],
+            loadOf: { load(store, $0, locationRow, relations: relationSections) },
+            can: { _ in false })
+        let overviewSection = try #require(plan.main.first { $0.id == inventory.id })
+        #expect(overviewSection.viewAll == .tab)
+        #expect(plan.tabs.contains { $0.id == inventory.id })
+
+        // Overview and full tab reference the exact same RelationSectionModel (one shared toggle).
+        let drawnTab = RecordPageTabs.drawn(
+            plan, page: EntityCatalog[.location].presentation.page, tab: inventory.id)
+        let fullTab = try #require(drawnTab.first { $0.id == inventory.id && $0.full })
+        let fullTabModel = relationSections.first { $0.id == fullTab.id }
+        #expect(fullTabModel === inventory)
+        #expect(fullTabModel?.includesDescendants == true)
+
+        // Toggling off from the full tab updates the shared model back to false.
+        await fullTabModel?.setIncludesDescendants(false)
+        #expect(!inventory.includesDescendants)
+    }
 }
 
 private nonisolated final class Switch: Sendable {

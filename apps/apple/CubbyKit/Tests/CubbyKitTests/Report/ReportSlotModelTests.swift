@@ -1209,4 +1209,42 @@ struct ReportSlotModelTests {
         #expect(rowIDs(liveAside.presentation(for: .productRuns)) == ["live-2"])
         liveAside.release()
     }
+
+    @Test("ReportPresentation.Block.isCutTo caps plain records blocks and keeps special blocks whole")
+    func reportBlockIsCutToMatchesWebRule() throws {
+        let sevenRows = (1...7).map { row("r\($0)") }
+        let sixRows = (1...6).map { row("r\($0)") }
+
+        let plainSeven = ReportPresentation(try report(live: false, rows: sevenRows)).blocks[0]
+        let plainSix = ReportPresentation(try report(live: false, rows: sixRows)).blocks[0]
+        #expect(plainSeven.isCutTo(6))
+        #expect(!plainSeven.isCutTo(nil))
+        #expect(!plainSix.isCutTo(6))
+
+        // Timeline, filmstrip, disclosure, form, and choice rows stay whole.
+        guard case .records(let base) = plainSeven else {
+            Issue.record("expected records block")
+            return
+        }
+        var timeline = base
+        timeline.timeline = true
+        #expect(!ReportPresentation.Block.records(timeline).isCutTo(6))
+
+        var filmstrip = base
+        filmstrip.filmstrip = true
+        #expect(!ReportPresentation.Block.records(filmstrip).isCutTo(6))
+
+        var disclosed = base
+        disclosed.disclosureLabel = "More items"
+        #expect(!ReportPresentation.Block.records(disclosed).isCutTo(6))
+
+        let choiceJSON = """
+            {"blocks":[{"kind":"records","rows":[{"entity":"product","id":"c1","title":"Row 1","trailing":null,"choice":{"id":"ch1","label":"Pick","required":true,"options":[{"id":"o1","label":"Yes"}]}},{"entity":"product","id":"c2","title":"Row 2","trailing":null},{"entity":"product","id":"c3","title":"Row 3","trailing":null}],"empty":"None"}]}
+            """
+        let withChoice = ReportPresentation(try decode(choiceJSON)).blocks[0]
+        #expect(!withChoice.isCutTo(2))
+
+        let noteBlock = ReportPresentation.Block.note("Summary", tone: nil, strong: false)
+        #expect(!noteBlock.isCutTo(1))
+    }
 }

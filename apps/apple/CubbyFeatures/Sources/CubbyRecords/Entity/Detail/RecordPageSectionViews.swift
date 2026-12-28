@@ -762,7 +762,7 @@ struct RecordPageSectionView: View {
                 viewAllButton
             } content: {
                 if !rawSlot.isEmpty {
-                    reportSlot(ReportSlot(rawValue: rawSlot))
+                    reportSlot(ReportSlot(rawValue: rawSlot), rowLimit: section.rows)
                 } else {
                     emptyLine("Unsupported report: \(rawSlot)")
                 }
@@ -834,6 +834,7 @@ struct RecordPageSectionView: View {
     /// report reads on its own and draws its own.
     private func reportSlot(
         _ slot: ReportSlot, hidesWhenEmpty: Bool = false,
+        rowLimit: Int? = nil,
         transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) -> ReportDetailSlot {
         ReportDetailSlot(
@@ -843,6 +844,7 @@ struct RecordPageSectionView: View {
             shownStatus: row.raw["status"]?.stringValue,
             hidesWhenEmpty: hidesWhenEmpty,
             showsFailure: RunReportBatch.pagedSlots.contains(slot),
+            rowLimit: rowLimit,
             transform: transform
         )
     }
