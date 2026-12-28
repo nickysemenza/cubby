@@ -7,7 +7,7 @@ import type {
 } from "@cubby/schemas/record-page";
 import type { SpendingClassificationReviewPreview } from "@cubby/schemas/spending-classification-review";
 import { testShortcode } from "@cubby/schemas/testing";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { lazy, useEffect, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -574,6 +574,85 @@ it("lands links on the section they name, every time they are followed", async (
   await waitFor(() => expect(document.activeElement?.id).toBe("photos"));
   await harness.router.navigate({ to: ".", hash: "operator" });
   await waitFor(() => expect(document.activeElement?.id).toBe("operator"));
+});
+
+it("opens a widened list in full from its link when the record has no rows of its own", async () => {
+  // Every row sits in a sub-location: its own count of 0 leaves no full view.
+  const id = testShortcode("location", "page-shelving");
+  const record = {
+    ...mock(getEntityDetailOutputSchema("location"), {
+      seed: 3,
+      overrides: { id, name: "Synthetic shelving" },
+    }),
+    actions: [],
+  };
+  answers["entity.graph"] = () => ({
+    nodes: [],
+    edges: [],
+    branches: [
+      {
+        root: { entityKind: "location", entityId: id },
+        relationshipKey: "inventory",
+        label: "Inventory",
+        target: "inventory",
+        totalCount: 0,
+        nextOffset: null,
+        items: [],
+        edgeIds: [],
+      },
+    ],
+    truncated: false,
+  });
+  answers["entity.list"] = (input) => {
+    const { entity, fields, filters, pagination } = input as {
+      entity: string;
+      fields?: string[];
+      filters?: { includeSubLocations?: boolean };
+      pagination: { pageSize: number };
+    };
+    if (entity !== "inventory") return never();
+    const deep = filters?.includeSubLocations === true;
+    return {
+      selectedFields: fields,
+      items: [],
+      meta: {
+        hasNextPage: false,
+        pageIndex: 0,
+        pageSize: pagination.pageSize,
+        totalCount: deep ? 40 : 0,
+        sums: {},
+      },
+    };
+  };
+  await harness.router.navigate({
+    to: ".",
+    hash: "tab:inventory:descendants",
+  });
+  // The location's own commands load with the page.
+  await act(async () => {
+    render(
+      <RecordPageBody
+        entity="location"
+        record={record}
+        onEdit={() => {}}
+        surface="page"
+      />,
+      { wrapper: harness.wrapper },
+    );
+  });
+  await waitFor(
+    () =>
+      expect(
+        calls.some(
+          ({ operation, input }) =>
+            operation === "entity.list" &&
+            (input as { filters?: { includeSubLocations?: boolean } }).filters
+              ?.includeSubLocations === true,
+        ),
+      ).toBe(true),
+    { timeout: 10_000 },
+  );
+  await waitFor(() => expect(selected()).toMatch(/^(Inventory|Stock)/u));
 });
 
 it("edits a fact where it is read, on click and by keyboard", async () => {

@@ -3,6 +3,7 @@ import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 
 import { verbDef } from "~/entity/actions/action-verbs";
 import {
+  type EntityActionAvailability,
   type EntityActionRow,
   useEntityActions,
 } from "~/entity/actions/entity-actions";
@@ -10,6 +11,7 @@ import { CommandGroup, CommandItem } from "~/ui/primitives/command";
 
 export interface PaletteAction {
   verb: Parameters<typeof verbDef>[0];
+  availability: (row: EntityActionRow) => EntityActionAvailability;
   run: (row: EntityActionRow) => void;
 }
 
@@ -41,6 +43,8 @@ function ResolvedHost({
       entity,
       actions: latest.current.map((action, index) => ({
         verb: action.verb,
+        availability: (row) =>
+          latest.current[index]?.availability(row) ?? { status: "hidden" },
         run: (row) => latest.current[index]?.run(row),
       })),
     });
@@ -100,31 +104,48 @@ export function EntityPaletteActionsHost({
 export function EntityPaletteActionGroup({
   actions,
   shortcode,
-  name,
+  record,
+  isPending,
   onRun,
 }: {
   actions: PaletteAction[];
   shortcode: string;
-  name?: string | null;
+  record?: EntityActionRow;
+  /** The record is on its way, and may not take every action. */
+  isPending: boolean;
   onRun: () => void;
 }) {
-  if (actions.length === 0) return null;
+  const row = record ?? { id: shortcode };
+  const offered = isPending
+    ? []
+    : actions.flatMap((action) => {
+        const availability = action.availability(row);
+        return availability.status === "hidden"
+          ? []
+          : [{ action, availability }];
+      });
+  if (offered.length === 0) return null;
   return (
     <CommandGroup heading="Actions">
-      {actions.map((action) => {
+      {offered.map(({ action, availability }) => {
         const { label, icon: Icon } = verbDef(action.verb);
         return (
           <CommandItem
             key={action.verb}
             value={`entity-action:${shortcode}:${action.verb}`}
+            disabled={availability.status !== "available"}
             onSelect={() => {
-              action.run({ id: shortcode, name });
+              action.run(row);
               onRun();
             }}
             className="flex items-center gap-2"
           >
             <Icon className="size-4" />
-            <span>{label}</span>
+            <span>
+              {"reason" in availability && availability.reason
+                ? `${label}: ${availability.reason}`
+                : label}
+            </span>
             <span className="ml-auto font-mono text-xs text-muted-foreground">
               {/* oxlint-disable-next-line cubby/no-raw-entity-shortcode -- the row is already the record's navigation target. */}
               {shortcode}

@@ -480,9 +480,8 @@ function RunNeedsYou({
     "retry",
     "restart",
   ]);
-  const availableCommands = run.availableCommands?.length
-    ? run.availableCommands
-    : record.availableCommands;
+  // An empty answer is an answer: the commands were withdrawn.
+  const availableCommands = run.availableCommands ?? record.availableCommands;
   const stallCommands = isStalled
     ? availableCommands.filter((command) => stallCommandIds.has(command.id))
     : [];

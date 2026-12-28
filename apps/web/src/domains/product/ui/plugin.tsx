@@ -39,6 +39,10 @@ import { implemented } from "~/entity/presentation-coverage";
 
 import { ProductArtistsField } from "./product-artists-editor";
 import { productMedia } from "./product-editor-media";
+import {
+  rowCategoryFeature,
+  useRowCategoryFeature,
+} from "./product-row-feature";
 
 const ProductExternalIdsField = lazy(() =>
   named(import("./product-editor-fields"), "ProductExternalIdsField"),
@@ -143,6 +147,36 @@ function useSameItemAsAction(): EntityActionHandles {
   };
 }
 
+/** Music, or anything that already names an artist. */
+const takesArtists = (
+  row: EntityActionRow,
+  feature: ReturnType<typeof rowCategoryFeature>,
+) =>
+  feature === "music" ||
+  ("linkedArtists" in row &&
+    Array.isArray(row.linkedArtists) &&
+    row.linkedArtists.length > 0);
+
+function LinkArtistsMenuItem({
+  row,
+  onSelect,
+}: {
+  row: EntityActionRow;
+  onSelect: () => void;
+}) {
+  const { feature } = useRowCategoryFeature(row);
+  if (!takesArtists(row, feature)) return null;
+  return (
+    <VerbMenuItem
+      verb="linkArtists"
+      onSelect={(event) => {
+        event.stopPropagation();
+        onSelect();
+      }}
+    />
+  );
+}
+
 function useLinkArtistsAction(): EntityActionHandles {
   const [target, setTarget] = useState<{
     id: z.infer<typeof productShortcode>;
@@ -171,20 +205,7 @@ function useLinkArtistsAction(): EntityActionHandles {
   return {
     availability: ({ rows }: EntityActionResolutionContext) => {
       const row = singleRow(rows);
-      if (!row) return { status: "hidden" };
-      const feature =
-        productDetailOut.shape.fields.shape.categoryFeature.safeParse(
-          "fields" in row &&
-            row.fields &&
-            typeof row.fields === "object" &&
-            "categoryFeature" in row.fields
-            ? row.fields.categoryFeature
-            : undefined,
-        );
-      return (feature.success && fieldValueOf(feature.data) === "music") ||
-        ("linkedArtists" in row &&
-          Array.isArray(row.linkedArtists) &&
-          row.linkedArtists.length > 0)
+      return row && takesArtists(row, rowCategoryFeature(row))
         ? { status: "available" }
         : { status: "hidden" };
     },
@@ -193,13 +214,7 @@ function useLinkArtistsAction(): EntityActionHandles {
       return { success: row !== undefined && stage(row) };
     },
     rowMenuItem: (row) => (
-      <VerbMenuItem
-        verb="linkArtists"
-        onSelect={(event) => {
-          event.stopPropagation();
-          stage(row);
-        }}
-      />
+      <LinkArtistsMenuItem row={row} onSelect={() => stage(row)} />
     ),
     dialog: target !== null && (
       <Suspense fallback={null}>
@@ -412,6 +427,7 @@ export const plugin = defineEntityWebPlugin("product")({
     ...receiptInvestigationActions("product"),
     defineEntityAction({
       verb: "addToInventory",
+      readFields: ["categoryFeature"],
       entities: ["product"],
       arity: "both",
       preserveSelection: true,
@@ -433,6 +449,7 @@ export const plugin = defineEntityWebPlugin("product")({
     }),
     defineEntityAction({
       verb: "linkArtists",
+      readFields: ["categoryFeature"],
       entities: ["product"],
       arity: "single",
       surfaces: ["row", "inspector", "detail"],

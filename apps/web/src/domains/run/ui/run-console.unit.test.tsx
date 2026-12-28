@@ -706,6 +706,17 @@ describe("RunWorkflow draft survival and fixed order", () => {
       within(alert).getByRole("button", { name: "Wake now" }),
     ).toBeTruthy();
     expect(alert.textContent).not.toMatch(/Wake now in the header/i);
+
+    // The page's record is older than this answer, which withdrew every command.
+    currentRun = { ...currentRun, availableCommands: [] };
+    await act(() => harness.queryClient.refetchQueries());
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("run-wait-alert")).queryByRole("button", {
+          name: "Wake now",
+        }),
+      ).toBeNull(),
+    );
   });
 
   it("withdraws repair approvals on observation error or unconfirmed send while keeping the draft", async () => {

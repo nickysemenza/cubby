@@ -1,10 +1,6 @@
-import type {
-  ReportBlock,
-  ReportRecordRow,
-} from "@cubby/schemas/entity-report";
+import type { ReportRecordRow } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 
 import { ReceiveArrival } from "~/domains/home/ui/arriving";
@@ -15,6 +11,7 @@ import {
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
 import { PageNotice } from "~/entity/entity-detail/page/page-notice";
+import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import {
   RecordsBlockView,
   type RecordsBlock,
@@ -27,8 +24,6 @@ import {
 } from "~/entity/entity-detail/records-ledger";
 import { useReportCommands } from "~/entity/entity-detail/report-commands";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
-import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { relativeDay } from "~/lib/date-span";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -345,27 +340,6 @@ function ShipmentStatusHeader({
   );
 }
 
-/** Merge paged report blocks using the same convention as `EntityReportSlot`. */
-function mergeShipmentReportPages(
-  pages: ReadonlyArray<{ blocks: readonly ReportBlock[] }>,
-): ReportBlock[] {
-  const merged: ReportBlock[] = (pages[0]?.blocks ?? []).map((block) =>
-    block.kind === "records" ? { ...block } : block,
-  );
-  for (const page of pages.slice(1)) {
-    for (const block of page.blocks) {
-      if (block.kind !== "records") continue;
-      const earlier = merged.find(
-        (candidate): candidate is RecordsBlock =>
-          candidate.kind === "records" && candidate.title === block.title,
-      );
-      if (earlier) earlier.rows = [...earlier.rows, ...block.rows];
-      else merged.push({ ...block });
-    }
-  }
-  return merged;
-}
-
 /**
  * The Shipment's Transit Spine tracking workspace: arrival & progress band,
  * newest-first day-grouped scan timeline, and collapsed mail digests / raw observations.
@@ -378,14 +352,8 @@ export function ShipmentTrackingSlot({
   place: CustomSectionPlace;
 }) {
   const commands = useReportCommands();
-  const query = useInfiniteQuery(
-    cursorQueryOptions(entityReport.get, {
-      slot: "shipment.tracking",
-      scope: { kind: "record", id: record.id },
-    }),
-  );
-
-  const blocks = mergeShipmentReportPages(query.data?.pages ?? []);
+  const report = useRecordReport("shipment.tracking", record.id);
+  const { blocks } = report;
   const estimatesBlock = blocks.find(
     (block): block is RecordsBlock =>
       block.kind === "records" && block.title === "Delivery estimates",
@@ -411,8 +379,8 @@ export function ShipmentTrackingSlot({
   const expectedDeliveryWindow =
     fieldValueOf(record.fields.expectedDeliveryWindow) ?? null;
   const isEmpty =
-    query.isSuccess &&
-    !query.isError &&
+    report.loaded &&
+    !report.error &&
     !deliveryStatus &&
     !expectedDeliveryWindow &&
     !record.trackingNumber &&
@@ -421,27 +389,26 @@ export function ShipmentTrackingSlot({
         (block.kind === "records" || block.kind === "table") &&
         block.rows.length === 0,
     );
-  const retry = () => void query.refetch();
   useReportSectionLoad(
     place,
-    query.isPending
+    report.isPending
       ? { state: "pending" }
-      : query.data === undefined
-        ? { state: "error", error: query.error, retry }
+      : !report.loaded
+        ? { state: "error", error: report.error, retry: report.refetch }
         : {
             state: isEmpty ? "empty" : "ready",
-            error: query.error ?? undefined,
-            retry: query.isError ? retry : undefined,
+            error: report.error ?? undefined,
+            retry: report.error ? report.refetch : undefined,
           },
   );
 
   const status = parseDeliveryStatus(deliveryStatus);
 
-  if (query.isPending) {
+  if (report.isPending) {
     return <LoadingLine label="Loading tracking…" />;
   }
   // The section's frame shows the failure and its Retry.
-  if (query.data === undefined) return null;
+  if (!report.loaded) return null;
 
   return (
     <Stack gap="sm" className="min-w-0">

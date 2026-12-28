@@ -20,8 +20,15 @@ import { landOn } from "~/ui/data-ink/table/indexed-sections";
 
 import type { GenericDetailEntity } from "../detail-record";
 
-/** A section's full view has its own fragment: `#tab:products`. */
-export const TAB_PREFIX = "tab:";
+/**
+ * A section's full view has its own fragment: `#tab:products`. A list widened
+ * to deeper levels says so, `#tab:products:descendants`, because the record's
+ * own rows alone may leave no full view to open.
+ */
+const TAB_PREFIX = "tab:";
+const WITH_DESCENDANTS = ":descendants";
+export const fullViewTarget = (section: string, descendants = false) =>
+  `${TAB_PREFIX}${section}${descendants ? WITH_DESCENDANTS : ""}`;
 
 /** Fragments written before the generic sections took their own ids. */
 const RENAMED: Readonly<Record<string, string>> = RETAINED_SECTION_ALIASES;
@@ -32,7 +39,8 @@ const MACHINERY_IDS: ReadonlySet<string> = new Set(PAGE_MACHINERY_IDS);
 /** What a fragment asks for. `section` waits for the plan to say which tab. */
 export type PageVisit =
   | { kind: "overview" | "all" | "machinery" | "gaps" }
-  | { kind: "full" | "section"; id: string };
+  | { kind: "full"; id: string; descendants: boolean }
+  | { kind: "section"; id: string };
 
 interface PageLink {
   visit: PageVisit;
@@ -127,8 +135,12 @@ export function usePageLinks({
     if (MACHINERY_IDS.has(target))
       return { visit: { kind: "machinery" }, land: [domId(target)] };
     if (target.startsWith(TAB_PREFIX)) {
-      const id = target.slice(TAB_PREFIX.length);
-      return { visit: { kind: "full", id }, land: [domId(id)] };
+      const descendants = target.endsWith(WITH_DESCENDANTS);
+      const id = target.slice(
+        TAB_PREFIX.length,
+        descendants ? -WITH_DESCENDANTS.length : undefined,
+      );
+      return { visit: { kind: "full", id, descendants }, land: [domId(id)] };
     }
     const id = RENAMED[target] ?? target;
     if (id === extra || page.sections.some((section) => section.id === id))

@@ -286,6 +286,8 @@ export interface UseEntityActionsReturn<TRow extends EntityActionRow> {
   dialogs: ReactNode;
   singleRecordActions: {
     verb: ActionVerbId;
+    /** Judged on the record itself: a typed code says nothing about it. */
+    availability: (row: EntityActionRow) => EntityActionAvailability;
     run: (row: EntityActionRow) => void;
   }[];
   detailActions: ResolvedEntityRecordAction[];
@@ -452,7 +454,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
     const { run } = handles;
     if (!run) return [];
     return [
-      { verb: definition.verb, run: (row: EntityActionRow) => void run([row]) },
+      {
+        verb: definition.verb,
+        availability: (row: EntityActionRow) =>
+          actionAvailability(definition, handles, "palette-quick", [row]),
+        run: (row: EntityActionRow) => void run([row]),
+      },
     ];
   });
 
