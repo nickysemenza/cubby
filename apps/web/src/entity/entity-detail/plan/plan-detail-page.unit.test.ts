@@ -132,6 +132,7 @@ describe("planDetailPage", () => {
     expect(native.side.find(({ id }) => id === "connected")?.body).toEqual({
       kind: "connected",
       relations: ["children", "products"],
+      views: [],
     });
   });
 
@@ -202,6 +203,7 @@ describe("planDetailPage", () => {
     expect(side.find(({ id }) => id === "connected")?.body).toEqual({
       kind: "connected",
       relations: ["seller", "brand"],
+      views: [],
     });
   });
 

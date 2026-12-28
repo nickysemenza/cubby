@@ -61,6 +61,11 @@ export const connectedRecordsPreviewInputSchema = z.object({
    * the server before sampling and counting; multi-hop indirect routes stay.
    */
   allowedDirectRelations: z.array(z.string().min(1)).optional(),
+  /**
+   * When provided, drop the multi-hop routes of every curated view not named
+   * here, because another section of the page already draws that view.
+   */
+  allowedIndirectViews: z.array(z.string().min(1)).optional(),
 });
 export type ConnectedRecordsPreviewInput = z.input<
   typeof connectedRecordsPreviewInputSchema

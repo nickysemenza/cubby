@@ -43,7 +43,7 @@ import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import type { SectionLoadReport } from "../detail-slots";
 import { fieldRecorded } from "../entity-record-fields";
 import { detailFiles } from "../generic-entity-summary";
-import type { ReadLoad } from "../plan/plan-detail-page";
+import { connectedViews, type ReadLoad } from "../plan/plan-detail-page";
 import { recordPhotos } from "../record-photos";
 import { connectionsPreviewOptions } from "../record-relations";
 import { reportIsEmpty } from "../report-empty";
@@ -258,7 +258,12 @@ export function usePageLoads<E extends GenericDetailEntity>({
     enabled: hydrated && counted.length > 0 && supportsEntityGraph(entity),
   });
   const preview = useQuery({
-    ...connectionsPreviewOptions(entity, id, page.remainder[surface].relations),
+    ...connectionsPreviewOptions(
+      entity,
+      id,
+      page.remainder[surface].relations,
+      connectedViews(page, surface),
+    ),
     enabled: hydrated && viaPreview.size > 0 && supportsEntityGraph(entity),
   });
   const source = { entityKind: entity, entityId: id };

@@ -557,6 +557,7 @@ export function PageSection<E extends GenericDetailEntity>(
               entity={entity}
               recordId={id}
               allowedRelations={body.relations}
+              allowedViews={body.views}
             />
           ) : (
             EMPTY

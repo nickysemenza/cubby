@@ -61,7 +61,20 @@ export interface DetailPageInput {
 type PlannedBody =
   | Exclude<SectionBody, { kind: "details" | "connected" }>
   | { kind: "details"; fields: readonly string[] }
-  | { kind: "connected"; relations: readonly string[] };
+  | {
+      kind: "connected";
+      relations: readonly string[];
+      views: readonly string[];
+    };
+
+/** The curated connection views no other section of this surface draws. */
+export const connectedViews = (
+  page: ResolvedRecordPage,
+  surface: PageSurface,
+): string[] =>
+  (page.remainder[surface].indirect ?? []).map((output) =>
+    output.slice("records:".length),
+  );
 
 export interface PlannedSection {
   id: string;
@@ -149,6 +162,7 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
         return {
           kind: "connected",
           relations: page.remainder[surface].relations,
+          views: connectedViews(page, surface),
         };
       case "figures":
         return {

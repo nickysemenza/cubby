@@ -62,6 +62,7 @@ export const connectionsPreviewOptions = (
   entity: GenericDetailEntity,
   recordId: string,
   allowedDirectRelations?: readonly string[],
+  allowedIndirectViews?: readonly string[],
 ) =>
   entityGraph.connectedRecordsPreview.queryOptions({
     source: { entityKind: entity, entityId: recordId },
@@ -69,6 +70,9 @@ export const connectionsPreviewOptions = (
     ...(allowedDirectRelations === undefined
       ? {}
       : { allowedDirectRelations: [...allowedDirectRelations].sort() }),
+    ...(allowedIndirectViews === undefined
+      ? {}
+      : { allowedIndirectViews: [...allowedIndirectViews].sort() }),
   });
 
 /** A view's distinct routes over its loaded records, shortest first. */
@@ -478,15 +482,23 @@ export function RecordConnectedPills({
   entity,
   recordId,
   allowedRelations,
+  allowedViews,
 }: {
   entity: GenericDetailEntity;
   recordId: string;
   /** Direct relationship keys left to Connected; filtered on the server before sampling. */
   allowedRelations?: readonly string[];
+  /** Curated indirect views left to Connected; other sections draw the rest. */
+  allowedViews?: readonly string[];
 }) {
   const headingId = useId();
   const query = useQuery({
-    ...connectionsPreviewOptions(entity, recordId, allowedRelations),
+    ...connectionsPreviewOptions(
+      entity,
+      recordId,
+      allowedRelations,
+      allowedViews,
+    ),
     enabled: supportsEntityGraph(entity),
   });
   const views = (query.data?.views ?? []).filter((view) => view.totalCount > 0);
