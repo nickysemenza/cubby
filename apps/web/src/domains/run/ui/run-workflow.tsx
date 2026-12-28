@@ -42,6 +42,7 @@ import {
 } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -56,6 +57,7 @@ import {
 import { MemberSessionPanel } from "./member-session-panel";
 import { PhotoImportRunView } from "./photo-run-detail";
 import { RunAnchorPrefix } from "./run-anchor";
+import { RunCommands } from "./run-commands";
 import { useRunConsoleData, type RunOut } from "./run-console-shared";
 import { RunDecisions, RunStepsDetail } from "./run-detail";
 import { RunEvaluations } from "./run-evaluations";
@@ -391,6 +393,19 @@ function LiveAgentWork({
           error={data.promptMutation.error}
         />
       ) : null}
+
+      {run.operations.length > 0 ? (
+        <Disclosure trace summary="Durable operations history">
+          <div className="pt-2">
+            <EntityReportSlot
+              slot="run.import-timeline"
+              id={run.publicId}
+              status={run.status}
+              nested
+            />
+          </div>
+        </Disclosure>
+      ) : null}
     </section>
   );
 }
@@ -464,19 +479,47 @@ function RunNeedsYou({
       : run.dispatch.eventId
         ? "No progress has been recorded from the agent for more than 15 minutes."
         : "This run has not reported progress for more than 15 minutes.");
-  const commandLabels = record.availableCommands
-    .filter((command) =>
-      ["restart", "retry", "resume", "pause", "wake_now"].includes(command.id),
-    )
-    .map((command) => command.label);
+  const stallCommandIds = new Set([
+    "wake_now",
+    "retry_failed_slice",
+    "resume",
+    "retry",
+    "restart",
+  ]);
+  const availableCommands = run.availableCommands?.length
+    ? run.availableCommands
+    : record.availableCommands;
+  const stallCommands = isStalled
+    ? availableCommands.filter((command) => stallCommandIds.has(command.id))
+    : [];
   const stallNextStep = isStalled
-    ? commandLabels.length > 0
-      ? `Use ${commandLabels.join(" or ")} in the header, or open Telemetry to inspect the last recorded step.`
-      : "Open Telemetry to inspect the last recorded step."
+    ? "Open Telemetry to inspect the last recorded step."
     : null;
+
+  const hasOpenWork =
+    run.reportedWork.length > 0 ||
+    run.operations.some(
+      (op) =>
+        op.state !== "completed" &&
+        op.state !== "failed" &&
+        op.state !== "cancelled",
+    ) ||
+    Boolean(
+      data.steps.data?.steps.some(
+        (step) => step.state !== "done" && step.state !== "failed",
+      ),
+    );
 
   return (
     <Stack gap="sm" className="empty:hidden">
+      {data.runQuery.isError ? (
+        <ActionFailureNotice
+          title="Couldn't refresh run status"
+          error={data.runQuery.error}
+          onRetry={() => void data.runQuery.refetch()}
+        />
+      ) : null}
+
       {hasFailure ? (
         <Alert variant="destructive" data-testid="run-failure-alert">
           <ErrorIcon aria-hidden="true" />
@@ -496,6 +539,9 @@ function RunNeedsYou({
           <AlertDescription className="space-y-1.5">
             {stallWaitReason ? (
               <p className="text-foreground">{stallWaitReason}</p>
+            ) : null}
+            {stallCommands.length > 0 ? (
+              <RunCommands runId={record.id} commands={stallCommands} />
             ) : null}
             {stallNextStep ? (
               <p className="text-xs text-muted-foreground">{stallNextStep}</p>
@@ -531,6 +577,29 @@ function RunNeedsYou({
         </Alert>
       ) : null}
 
+      {isRepair && repair.unconfirmedDelivery ? (
+        <Alert variant="warning" data-testid="repair-send-unconfirmed">
+          <WarningIcon aria-hidden="true" />
+          <AlertTitle className="text-xs">
+            Response delivery wasn't confirmed
+          </AlertTitle>
+          <AlertDescription className="mt-1 space-y-2 text-xs">
+            <p className="text-foreground">
+              Check the run status before answering again. Your draft is kept if
+              the question is still open.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => data.refreshConversation()}
+            >
+              Check run status
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {isRepair && repair.intervention && repair.replyKey ? (
         <RepairInterventionAlert
           key={repair.replyKey}
@@ -540,6 +609,7 @@ function RunNeedsYou({
           draft={repair.draft}
           onDraftChange={repair.setDraft}
           onSubmitted={repair.clearSubmittedDraft}
+          onSendResult={repair.recordSendResult}
           chromeConnected={repair.chromeConnected}
           submitting={repair.submitting}
           setSubmitting={repair.setSubmitting}
@@ -567,7 +637,7 @@ function RunNeedsYou({
         </section>
       ) : null}
 
-      {!isPhotoRun && !isRepair && run.reportedWork.length > 0 ? (
+      {hasOpenWork ? (
         <EntityReportSlot
           slot="run.open-work"
           id={record.id}
@@ -594,10 +664,11 @@ function RunOutcomeAndChanges({
   run,
   data,
   isRepair,
+  isImportRun,
   isStepRun,
   isMemberSession,
   isOwnedAiWork,
-  liveBrowserState,
+  lastGoodBrowserState,
   repair,
   highlightedEntityIds,
   onHoverEntityIds,
@@ -606,10 +677,11 @@ function RunOutcomeAndChanges({
   run: RunDetail;
   data: ReturnType<typeof useRunConsoleData>;
   isRepair: boolean;
+  isImportRun: boolean;
   isStepRun: boolean;
   isMemberSession: boolean;
   isOwnedAiWork: boolean;
-  liveBrowserState: BrowserLiveState | undefined;
+  lastGoodBrowserState: BrowserLiveState | undefined;
   repair: ReturnType<typeof useBrowserRepairController>;
   highlightedEntityIds: ReadonlySet<string>;
   onHoverEntityIds: (ids: ReadonlySet<string>) => void;
@@ -626,16 +698,16 @@ function RunOutcomeAndChanges({
   return (
     <Stack gap="md" className="empty:hidden">
       {isRepair ? (
-        liveBrowserState ? (
+        lastGoodBrowserState ? (
           <div data-repair-run-view="">
             <Stack gap="md">
               <RepairOutcomeSection
-                browserState={liveBrowserState}
+                browserState={lastGoodBrowserState}
                 controller={repair}
               />
               <RepairChangesSection
                 run={run}
-                browserState={liveBrowserState}
+                browserState={lastGoodBrowserState}
                 controller={repair}
                 highlightedEntityIds={highlightedEntityIds}
                 onHoverEntityIds={onHoverEntityIds}
@@ -667,6 +739,15 @@ function RunOutcomeAndChanges({
         )
       ) : null}
 
+      {isImportRun ? (
+        <EntityReportSlot
+          slot="run.import-stats"
+          id={record.id}
+          status={record.status}
+          nested
+        />
+      ) : null}
+
       {isStepRun ? <RunDecisions record={record} /> : null}
 
       {!isRepair && run.targets.length > 0 ? (
@@ -691,8 +772,30 @@ function RunOutcomeAndChanges({
         />
       ) : null}
 
+      {isImportRun ? (
+        <Disclosure trace summary="Progress & control history">
+          <div className="pt-2">
+            <EntityReportSlot
+              slot={
+                data.active
+                  ? "run.import-progress-live"
+                  : "run.import-progress-stopped"
+              }
+              id={record.id}
+              status={record.status}
+              nested
+            />
+          </div>
+        </Disclosure>
+      ) : null}
+
       {!hasExplicitOutcome ? (
-        <PlainRunResults record={record} run={run} hasFailure={hasFailure} />
+        <PlainRunResults
+          record={record}
+          run={run}
+          hasFailure={hasFailure}
+          hideCounts={isImportRun}
+        />
       ) : null}
     </Stack>
   );
@@ -705,16 +808,7 @@ function RunWorkflowBody({
   record: RunOut;
   opening: "live" | "finished";
 }) {
-  const data = useRunConsoleData(record);
-  const [traceFilter, setTraceFilter] = useState<TraceFilter>("all");
-  const [highlightedEntityIds, setHighlightedEntityIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const [messageJump, setMessageJump] = useState<{ id: string } | null>(null);
-  const [cursorMs, setCursorMs] = useState<number | null>(null);
-  const [timelineOpen, setTimelineOpen] = useState(false);
-
-  const run = data.run;
+  const rootRef = useRef<HTMLDivElement>(null);
   const isRepair = record.purpose === "purchase_repair";
   const isPhotoRun = record.purpose === "photo_inventory";
   const isMemberSession = record.purpose === "member_session";
@@ -724,14 +818,37 @@ function RunWorkflowBody({
   const isStepRun = isStepRunPurpose(record.purpose);
   const isImportRun = hasImportRunReports(record.purpose);
 
-  // Live conversation only (never stale fallback) for repair state & approvals.
-  const liveBrowserState = isRepair
-    ? data.conversation?.browserState
+  // Only load finished agent history inside the workflow when it renders
+  // repair state or opened live; finished non-repair traces load on unfold.
+  const data = useRunConsoleData(record, {
+    loadHistory: isRepair || opening === "live",
+  });
+  const [traceFilter, setTraceFilter] = useState<TraceFilter>("all");
+  const [highlightedEntityIds, setHighlightedEntityIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [messageJump, setMessageJump] = useState<{ id: string } | null>(null);
+  const [cursorMs, setCursorMs] = useState<number | null>(null);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+
+  const run = data.run;
+
+  // Last-good trace renders read-only outcome/changes; only fresh observation
+  // supplies actionable approval/intervention controls.
+  const lastGoodBrowserState = isRepair
+    ? data.traceConversation?.browserState
     : undefined;
+  const authoritativeIntervention = isRepair
+    ? (data.authoritativeConversation?.browserState?.pendingIntervention ??
+      null)
+    : null;
   const repair = useBrowserRepairController({
     run,
     runId: record.id,
-    browserState: liveBrowserState,
+    browserState: lastGoodBrowserState,
+    authoritativeIntervention,
+    observationFresh: data.observationFresh,
+    observationSeq: data.observationSeq,
     onRefresh: data.refreshConversation,
   });
 
@@ -742,16 +859,28 @@ function RunWorkflowBody({
       data.waterfallMarkers.length > 0),
   );
 
-  useScopedHotkeys((event) => {
-    if (!canToggleTimeline || (event.key !== "t" && event.key !== "T"))
-      return false;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
-      return false;
-    setTimelineOpen((open) => !open);
-    return true;
-  });
+  useScopedHotkeys(
+    (event) => {
+      const root = rootRef.current;
+      if (
+        !root ||
+        root.closest("[hidden], [aria-hidden='true'], [inert]") !== null
+      )
+        return false;
+      const style = getComputedStyle(root);
+      if (style.display === "none" || style.visibility === "hidden")
+        return false;
+      if (!canToggleTimeline || (event.key !== "t" && event.key !== "T"))
+        return false;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
+        return false;
+      setTimelineOpen((open) => !open);
+      return true;
+    },
+    { ownerRef: rootRef },
+  );
 
-  if (data.runQuery.isPending) {
+  if (data.runQuery.isPending && !run) {
     return (
       <Stack gap="md">
         <Skeleton className="h-16 w-full" />
@@ -760,7 +889,7 @@ function RunWorkflowBody({
     );
   }
 
-  if (data.runQuery.isError || !run) {
+  if (!run) {
     return (
       <ErrorDisplay
         error={data.runQuery.error ?? new Error("Run data unavailable")}
@@ -769,6 +898,16 @@ function RunWorkflowBody({
       />
     );
   }
+
+  const showLiveAgent = data.hasAgent && (opening === "live" || data.active);
+  const showLiveStatusStrip = opening === "live" || data.active;
+  const showLiveProgress =
+    !data.hasAgent &&
+    !isStepRun &&
+    !isMemberSession &&
+    !isOwnedAiWork &&
+    !isPhotoRun &&
+    !isImportRun;
 
   const needsYou = (
     <RunNeedsYou
@@ -782,22 +921,24 @@ function RunWorkflowBody({
     />
   );
 
-  // ── Photo inventory: photo review FIRST at full width ────────────────────
-  if (isPhotoRun) {
-    return (
-      <div data-testid="run-workflow" data-opening={opening}>
-        <Stack gap="lg">
-          {needsYou}
-          <PhotoImportRunView run={run} />
-        </Stack>
-      </div>
-    );
-  }
+  const liveAgentSection = showLiveAgent ? (
+    <LiveAgentWork
+      run={run}
+      data={data}
+      isPhotoRun={isPhotoRun}
+      isRepair={isRepair}
+      traceFilter={traceFilter}
+      onTraceFilterChange={setTraceFilter}
+      highlightedEntityIds={highlightedEntityIds}
+      onHoverEntityIds={setHighlightedEntityIds}
+      messageJump={messageJump}
+    />
+  ) : null;
 
-  // ── 2. Current work (live runs lead with this) ───────────────────────────
+  // ── 2. Current work (live runs lead with this; `opening` orders only) ───
   const currentWork = (
     <Stack gap="md" className="empty:hidden">
-      {opening === "live" ? (
+      {showLiveStatusStrip ? (
         <LiveStatusStrip
           run={run}
           workPhase={data.workPhase}
@@ -831,25 +972,9 @@ function RunWorkflowBody({
 
       {isStepRun ? <RunStepsDetail record={record} /> : null}
 
-      {opening === "live" && data.hasAgent ? (
-        <LiveAgentWork
-          run={run}
-          data={data}
-          isPhotoRun={isPhotoRun}
-          isRepair={isRepair}
-          traceFilter={traceFilter}
-          onTraceFilterChange={setTraceFilter}
-          highlightedEntityIds={highlightedEntityIds}
-          onHoverEntityIds={setHighlightedEntityIds}
-          messageJump={messageJump}
-        />
-      ) : null}
+      {liveAgentSection}
 
-      {opening === "live" &&
-      !data.hasAgent &&
-      !isStepRun &&
-      !isMemberSession &&
-      !isOwnedAiWork ? (
+      {showLiveProgress ? (
         <EntityReportSlot
           slot="run.live-progress"
           id={record.id}
@@ -867,24 +992,31 @@ function RunWorkflowBody({
       run={run}
       data={data}
       isRepair={isRepair}
+      isImportRun={isImportRun}
       isStepRun={isStepRun}
       isMemberSession={isMemberSession}
       isOwnedAiWork={isOwnedAiWork}
-      liveBrowserState={liveBrowserState}
+      lastGoodBrowserState={lastGoodBrowserState}
       repair={repair}
       highlightedEntityIds={highlightedEntityIds}
       onHoverEntityIds={setHighlightedEntityIds}
     />
   );
 
-  // Order is fixed when the page opens:
+  // Order is fixed when the page opens (`opening` controls ordering only):
+  // Photo runs: photo review first at full width, followed by live agent work when present.
   // Live: needs you -> current work & prompt -> outcome & what changed
-  // Finished: needs you -> outcome & findings -> what changed (and current work for step/session/eval runs)
+  // Finished: needs you -> outcome & findings -> what changed -> current work (including live agent if resumed/re-dispatched)
   return (
-    <div data-testid="run-workflow" data-opening={opening}>
+    <div ref={rootRef} data-testid="run-workflow" data-opening={opening}>
       <Stack gap="lg">
         {needsYou}
-        {opening === "live" ? (
+        {isPhotoRun ? (
+          <>
+            <PhotoImportRunView run={run} />
+            {liveAgentSection}
+          </>
+        ) : opening === "live" ? (
           <>
             {currentWork}
             {outcomeAndChanges}
@@ -892,9 +1024,7 @@ function RunWorkflowBody({
         ) : (
           <>
             {outcomeAndChanges}
-            {!isRepair && (isMemberSession || isOwnedAiWork || isStepRun)
-              ? currentWork
-              : null}
+            {currentWork}
           </>
         )}
       </Stack>
@@ -906,16 +1036,19 @@ function PlainRunResults({
   record,
   run,
   hasFailure,
+  hideCounts = false,
 }: {
   record: RunOut;
   run: RunDetail;
   hasFailure: boolean;
+  hideCounts?: boolean;
 }) {
   const counts =
-    run.ordersSeen > 0 ||
-    run.imported > 0 ||
-    run.updated > 0 ||
-    run.skipped > 0;
+    !hideCounts &&
+    (run.ordersSeen > 0 ||
+      run.imported > 0 ||
+      run.updated > 0 ||
+      run.skipped > 0);
   return (
     <Stack gap="sm">
       {counts ? (

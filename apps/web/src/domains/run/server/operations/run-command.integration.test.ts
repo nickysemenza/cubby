@@ -33,6 +33,8 @@ import { z } from "zod";
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
+import { mailRunLifecycle } from "~/domains/purchase-import/server/repo/mail-run-lifecycle";
+import { readMailRunRoster } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import {
   loadRunCommandStates,
   readRunCommands,
@@ -45,6 +47,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   photoRunImage,
   runControlEvent,
+  runStep,
   run as runTable,
 } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
@@ -63,12 +66,15 @@ class Rollback extends Error {}
 describe("run.command", () => {
   const ctx = withTestDb();
   const agentFetch = vi.fn(async (_request: Request) => new Response("{}"));
+  const queueSend = vi.fn(async (_message: unknown) => {});
 
   beforeEach(() => {
     agentFetch.mockClear();
+    queueSend.mockClear();
     setCfEnv(
       fromPartial<Env>({
         PURCHASE_IMPORT_RUN: { getByName: () => ({ fetch: agentFetch }) },
+        BACKGROUND_QUEUE: { send: queueSend },
       }),
     );
   });
@@ -587,5 +593,194 @@ describe("run.command", () => {
     for (const id of [running, finished, foreign])
       for (const verb of ["resume", "retry", "restart"])
         expect(await verdict(id, verb)).toMatchObject({ enabled: false });
+  });
+
+  const runStepJobs = () =>
+    queueSend.mock.calls
+      .map(
+        ([message]) =>
+          message as {
+            kind?: string;
+            runId?: string;
+            purpose?: string;
+            reason?: string;
+          },
+      )
+      .filter((message) => message?.kind === "run_step");
+
+  it("reopens failed steps on retry_failed_slice, guards its revision, and refuses replay", async () => {
+    const people = await members();
+    const id = await plainRun(people, "maintenance");
+    const { shortcode } = await rowOf(id);
+    await set(id, { status: "running" });
+
+    // A non-executable retained step or running step with failures is not offered.
+    await getDb(ctx.db)
+      .insert(runStep)
+      .values([
+        {
+          runId: id,
+          key: "retired_legacy_step",
+          label: "Legacy step",
+          position: 0,
+          state: "failed",
+          failed: 2,
+          errors: [{ at: new Date().toISOString(), message: "legacy error" }],
+        },
+        {
+          runId: id,
+          key: "exif",
+          label: "EXIF backfill",
+          position: 1,
+          state: "running",
+          failed: 1,
+          errors: [{ at: new Date().toISOString(), message: "in-flight" }],
+        },
+      ]);
+    expect((await offered(id)).map((item) => item.id)).not.toContain(
+      "retry_failed_slice",
+    );
+
+    // Once a planned step finishes with failures, retry_failed_slice is offered.
+    await getDb(ctx.db)
+      .update(runStep)
+      .set({
+        state: "failed",
+        failed: 2,
+        meta: { failedRefs: ["img-1", "img-2"] },
+      })
+      .where(eq(runStep.key, "exif"));
+    const firstOffer = await offer(id, "retry_failed_slice");
+
+    // Changing failed count invalidates the armed revision.
+    await getDb(ctx.db)
+      .update(runStep)
+      .set({ failed: 3 })
+      .where(eq(runStep.key, "exif"));
+    queueSend.mockClear();
+    await expect(
+      command(ctx.db, shortcode, "retry_failed_slice", firstOffer.revision),
+    ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+    expect(runStepJobs()).toEqual([]);
+
+    // Fresh offer reopens the planned failed step, preserves the retained step,
+    // queues one retry_failed_slice wake, and refuses replay.
+    const freshOffer = await offer(id, "retry_failed_slice");
+    expect(freshOffer.revision).not.toBe(firstOffer.revision);
+    await command(ctx.db, shortcode, "retry_failed_slice", freshOffer.revision);
+
+    const stepsAfter = await getDb(ctx.db)
+      .select()
+      .from(runStep)
+      .where(eq(runStep.runId, id));
+    const exifAfter = stepsAfter.find((step) => step.key === "exif")!;
+    const legacyAfter = stepsAfter.find(
+      (step) => step.key === "retired_legacy_step",
+    )!;
+    expect(exifAfter.state).toBe("queued");
+    expect(exifAfter.failed).toBe(0);
+    expect(exifAfter.errors).toEqual([]);
+    expect(exifAfter.meta?.retriedFailures).toBe(3);
+    expect(exifAfter.meta?.retryRefs).toEqual(["img-1", "img-2"]);
+    expect(legacyAfter.state).toBe("failed");
+    expect(legacyAfter.failed).toBe(2);
+
+    expect(runStepJobs()).toEqual([
+      expect.objectContaining({
+        kind: "run_step",
+        runId: id,
+        purpose: "maintenance",
+        reason: "retry_failed_slice",
+      }),
+    ]);
+
+    // Replaying the submitted confirmation queues nothing and is refused.
+    await expect(
+      command(ctx.db, shortcode, "retry_failed_slice", freshOffer.revision),
+    ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+    expect(runStepJobs()).toHaveLength(1);
+    expect((await offered(id)).map((item) => item.id)).not.toContain(
+      "retry_failed_slice",
+    );
+  });
+
+  it("invalidates wake_now confirmation when waiting state changes or after a wake fires", async () => {
+    const people = await members();
+    const id = await plainRun(people, "maintenance");
+    const { shortcode } = await rowOf(id);
+    await set(id, { status: "running" });
+    await getDb(ctx.db)
+      .insert(runStep)
+      .values({
+        runId: id,
+        key: "exif",
+        label: "EXIF backfill",
+        position: 0,
+        state: "waiting",
+        pausedUntil: new Date(Date.now() + 120_000),
+        pausedReason: "synthetic timer",
+      });
+    const wake = await offer(id, "wake_now");
+
+    // Changing the wait timer invalidates the armed wake confirmation.
+    await getDb(ctx.db)
+      .update(runStep)
+      .set({ pausedUntil: new Date(Date.now() + 240_000) })
+      .where(eq(runStep.runId, id));
+    queueSend.mockClear();
+    await expect(
+      command(ctx.db, shortcode, "wake_now", wake.revision),
+    ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+    expect(runStepJobs()).toEqual([]);
+
+    // Firing wake_now once queues one wake and invalidates replay.
+    const freshWake = await offer(id, "wake_now");
+    await command(ctx.db, shortcode, "wake_now", freshWake.revision);
+    expect(runStepJobs()).toHaveLength(1);
+    await expect(
+      command(ctx.db, shortcode, "wake_now", freshWake.revision),
+    ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+    expect(runStepJobs()).toHaveLength(1);
+  });
+
+  it("treats a deleted successor as transferred work without offering it as a page to open", async () => {
+    const people = await members();
+    const id = await mailRun(people);
+    const { shortcode } = await rowOf(id);
+    await set(id, { status: "needs_review", failureCode: "execution_limit" });
+
+    const created = await command(
+      ctx.db,
+      shortcode,
+      "retry",
+      (await offer(id, "retry")).revision,
+    );
+    expect(created.successor?.created).toBe(true);
+    const [successorRow] = await successorsOf(id);
+    expect(successorRow).toBeDefined();
+
+    // Soft-delete the successor: work still moved (resume stays unavailable),
+    // but retry must NOT offer "Open the retry" for a deleted page.
+    await set(successorRow!.id, { deletedAt: new Date() });
+    const afterDelete = await offered(id);
+    expect(afterDelete.map((item) => item.id)).not.toContain("retry");
+    expect(afterDelete.map((item) => item.id)).not.toContain("resume");
+
+    const state = (await loadRunCommandStates(ctx.db, [id], ctx.actor)).get(
+      id,
+    )!;
+    await expect(
+      command(ctx.db, shortcode, "retry", await state.revision("retry")),
+    ).rejects.toThrow("retry was deleted");
+  });
+
+  it("handles legacy mail_import rows with null input without throwing a ZodError", async () => {
+    const people = await members();
+    const id = await mailRun(people);
+    await set(id, { status: "completed", input: null, retirementReason: null });
+
+    expect(await readMailRunRoster(getDb(ctx.db), id)).toEqual([]);
+    expect(await mailRunLifecycle.targets(getDb(ctx.db), id)).toEqual([]);
+    expect(await offered(id)).toEqual([]);
   });
 });

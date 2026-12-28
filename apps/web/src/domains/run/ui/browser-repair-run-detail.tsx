@@ -8,7 +8,7 @@ import { runShortcode } from "@cubby/schemas/identifiers";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -38,12 +38,11 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { RepairOrderReview } from "./repair-order-review";
-import { RunAnchorPrefix, useRunAnchorPrefix } from "./run-anchor";
+import { useRunAnchorPrefix } from "./run-anchor";
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
@@ -429,6 +428,65 @@ export function summarizeRepairEvidence(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+function resolveChromeWakeTarget(
+  run: RunDetail | undefined,
+  effectiveRunId: string,
+  browserState: BrowserLiveState | undefined,
+  chromeConnected: boolean,
+): string | undefined {
+  if (run?.status !== "running" || !chromeConnected) return undefined;
+  const stage = browserState?.stage;
+  const pendingPage = browserState?.browserCommands?.find(
+    (command) => command.status === "pending",
+  )?.pageRef;
+  const waitingForCommand =
+    (stage === "waiting_for_chrome" &&
+      !browserState?.browserCommands?.some(
+        (command) => command.status === "claimed",
+      )) ||
+    (pendingPage &&
+      (stage === "analyzing" || stage === "inspecting_cubby" || !stage));
+  return waitingForCommand ? (pendingPage ?? effectiveRunId) : undefined;
+}
+
+function resolveInterventionViewState({
+  effectiveRunId,
+  runIsActive,
+  observationFresh,
+  rawIntervention,
+  sendState,
+}: {
+  effectiveRunId: string;
+  runIsActive: boolean;
+  observationFresh: boolean;
+  rawIntervention: BrowserLiveState["pendingIntervention"] | null;
+  sendState: { key: string; seq: number; kind: "sent" | "unconfirmed" } | null;
+}) {
+  const liveIntervention =
+    runIsActive && observationFresh ? rawIntervention : null;
+  const rawReplyKey = liveIntervention
+    ? JSON.stringify([
+        effectiveRunId,
+        liveIntervention.taskId,
+        liveIntervention.interventionId,
+      ])
+    : null;
+  const sendLocked = Boolean(
+    rawReplyKey !== null && sendState !== null && sendState.key === rawReplyKey,
+  );
+  const unconfirmedDelivery = Boolean(
+    sendState !== null &&
+    sendState.kind === "unconfirmed" &&
+    runIsActive &&
+    (rawReplyKey === null || sendState.key === rawReplyKey),
+  );
+  return {
+    intervention: sendLocked ? null : liveIntervention,
+    replyKey: sendLocked ? null : rawReplyKey,
+    unconfirmedDelivery,
+  };
+}
+
 /**
  * Shared interactive controller for a purchase repair run: owns Chrome wake,
  * undo (with partial-undo `undoneActionIds`), bound-order import, and the
@@ -438,11 +496,20 @@ export function useBrowserRepairController({
   run,
   runId,
   browserState,
+  authoritativeIntervention,
+  observationFresh = true,
+  observationSeq = 0,
   onRefresh,
 }: {
   run: RunDetail | undefined;
   runId?: string;
   browserState: BrowserLiveState | undefined;
+  /** Authoritative question from a fresh observation (undefined falls back to `browserState`). */
+  authoritativeIntervention?: BrowserLiveState["pendingIntervention"] | null;
+  /** False after a stream or refresh failure: withdraws approval controls while keeping the draft. */
+  observationFresh?: boolean;
+  /** Monotonic observation counter; clears unconfirmed/sent locks once a fresher snapshot arrives. */
+  observationSeq?: number;
   onRefresh?: () => void;
 }) {
   const effectiveRunId = run?.publicId ?? runId ?? "";
@@ -456,47 +523,54 @@ export function useBrowserRepairController({
   const [localOutcomesOverride, setLocalOutcomesOverride] = useState<
     Map<string, BrowserRepairActionOutcome["status"]>
   >(() => new Map());
+  const [sendState, setSendState] = useState<{
+    key: string;
+    seq: number;
+    kind: "sent" | "unconfirmed";
+  } | null>(null);
+
+  // Clear a pending/unconfirmed send lock once a newer authoritative snapshot arrives.
+  if (
+    observationFresh &&
+    sendState !== null &&
+    observationSeq > sendState.seq
+  ) {
+    setSendState(null);
+  }
 
   const proposal = browserState?.latestProposal ?? null;
   const runIsActive = Boolean(run && ACTIVE_STATUSES.has(run.status));
-  const intervention = runIsActive
-    ? (browserState?.pendingIntervention ?? null)
-    : null;
+  const rawIntervention =
+    authoritativeIntervention !== undefined
+      ? authoritativeIntervention
+      : (browserState?.pendingIntervention ?? null);
 
-  // Key drafts by run + task + intervention so transient missing snapshots keep
-  // the reply, text typed during a send survives, and a replaced question never
-  // inherits the previous reply.
+  // Key drafts by run + task + intervention so transient missing snapshots,
+  // observation errors, or unconfirmed sends keep the reply, text typed during
+  // a send survives, and a replaced question never inherits the previous reply.
   const [reply, setReply] = useState<{
     key: string;
     draft: InterventionDraft;
   } | null>(null);
-  const replyKey = intervention
-    ? JSON.stringify([
-        effectiveRunId,
-        intervention.taskId,
-        intervention.interventionId,
-      ])
-    : null;
+  const { intervention, replyKey, unconfirmedDelivery } =
+    resolveInterventionViewState({
+      effectiveRunId,
+      runIsActive,
+      observationFresh,
+      rawIntervention,
+      sendState,
+    });
 
   useEffect(() => {
     setLocalOutcomesOverride(new Map());
   }, [proposal?.proposalId]);
 
-  const stage = browserState?.stage;
-  const pendingPage = browserState?.browserCommands?.find(
-    (command) => command.status === "pending",
-  )?.pageRef;
-  const waitingForCommand =
-    (stage === "waiting_for_chrome" &&
-      !browserState?.browserCommands?.some(
-        (command) => command.status === "claimed",
-      )) ||
-    (pendingPage &&
-      (stage === "analyzing" || stage === "inspecting_cubby" || !stage));
-  const wakeTarget =
-    waitingForCommand && run?.status === "running" && chromeStatus?.connected
-      ? (pendingPage ?? effectiveRunId)
-      : undefined;
+  const wakeTarget = resolveChromeWakeTarget(
+    run,
+    effectiveRunId,
+    browserState,
+    Boolean(chromeStatus?.connected),
+  );
   useEffect(() => {
     if (wakeTarget) void wakeChromeAgentCommands();
   }, [wakeTarget]);
@@ -619,6 +693,10 @@ export function useBrowserRepairController({
     );
   };
 
+  const recordSendResult = (key: string, kind: "sent" | "unconfirmed") => {
+    setSendState({ key, seq: observationSeq, kind });
+  };
+
   const model =
     run && browserState
       ? deriveBrowserRepairModel(run, browserState, localOutcomesOverride)
@@ -629,6 +707,8 @@ export function useBrowserRepairController({
     proposal,
     intervention,
     replyKey,
+    unconfirmedDelivery,
+    recordSendResult,
     draft,
     setDraft,
     clearSubmittedDraft,
@@ -657,6 +737,7 @@ export function RepairInterventionAlert({
   draft,
   onDraftChange,
   onSubmitted,
+  onSendResult,
   chromeConnected,
   submitting,
   setSubmitting,
@@ -669,6 +750,7 @@ export function RepairInterventionAlert({
   draft: InterventionDraft;
   onDraftChange: (draft: InterventionDraft) => void;
   onSubmitted: (key: string, submitted: InterventionDraft) => void;
+  onSendResult?: (key: string, kind: "sent" | "unconfirmed") => void;
   chromeConnected: boolean;
   submitting: boolean;
   setSubmitting: (busy: boolean) => void;
@@ -705,10 +787,14 @@ export function RepairInterventionAlert({
         const err = (await response.json().catch(() => null)) as {
           error?: string;
         } | null;
+        if (response.status >= 500) {
+          onSendResult?.(replyKey, "unconfirmed");
+        }
         toast.error(err?.error ?? "Could not submit response.");
         return;
       }
       onSubmitted(replyKey, submitted);
+      onSendResult?.(replyKey, "sent");
       toast.success(
         action === "continue"
           ? "Resuming investigation…"
@@ -716,6 +802,7 @@ export function RepairInterventionAlert({
       );
       onRefresh?.();
     } catch (error) {
+      onSendResult?.(replyKey, "unconfirmed");
       showErrorToast(
         error,
         "Could not confirm delivery. Check the Run before trying again.",
@@ -1549,82 +1636,5 @@ export function RepairBrowserCommands({
         </div>
       ))}
     </Stack>
-  );
-}
-
-/**
- * Standalone composed view for purchase repair (used by unit/preview tests and
- * inspector contexts). On the Run page, `RunWorkflow` and `RunEvidenceSection`
- * mount the individual sections directly in their resolved slots.
- */
-export function BrowserRepairRunView({
-  run,
-  browserState,
-  onRefresh,
-  highlightedEntityIds,
-  onHoverEntityIds,
-}: {
-  run: RunDetail;
-  browserState: BrowserLiveState | undefined;
-  onRefresh?: () => void;
-  highlightedEntityIds?: ReadonlySet<string>;
-  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
-}) {
-  const inheritedPrefix = useRunAnchorPrefix();
-  const inspector = useInspectorLevel();
-  const instanceId = useId();
-  const prefix =
-    inheritedPrefix || (inspector ? `inspector-${instanceId}-` : "");
-  const controller = useBrowserRepairController({
-    run,
-    browserState,
-    onRefresh,
-  });
-
-  if (!browserState) {
-    return (
-      <div className="flex items-center gap-2 rounded-control border border-border bg-sheet px-3 py-2 text-xs text-muted-foreground">
-        <Spinner aria-hidden="true" />
-        <span>Starting investigation…</span>
-      </div>
-    );
-  }
-
-  return (
-    <RunAnchorPrefix value={prefix}>
-      <div data-repair-run-view="">
-        <Stack gap="md">
-          {controller.intervention && controller.replyKey ? (
-            <RepairInterventionAlert
-              key={controller.replyKey}
-              runId={run.publicId}
-              intervention={controller.intervention}
-              replyKey={controller.replyKey}
-              draft={controller.draft}
-              onDraftChange={controller.setDraft}
-              onSubmitted={controller.clearSubmittedDraft}
-              chromeConnected={controller.chromeConnected}
-              submitting={controller.submitting}
-              setSubmitting={controller.setSubmitting}
-              onOpenInChrome={(url) => void controller.handleOpenInChrome(url)}
-              onRefresh={onRefresh}
-            />
-          ) : null}
-
-          <RepairOutcomeSection
-            browserState={browserState}
-            controller={controller}
-          />
-
-          <RepairChangesSection
-            run={run}
-            browserState={browserState}
-            controller={controller}
-            highlightedEntityIds={highlightedEntityIds}
-            onHoverEntityIds={onHoverEntityIds}
-          />
-        </Stack>
-      </div>
-    </RunAnchorPrefix>
   );
 }

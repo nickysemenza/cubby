@@ -3,7 +3,7 @@ import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
 import type { RunDetail } from "~/domains/run/run.contract";
@@ -29,7 +29,10 @@ import {
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  ErrorDisplay,
+} from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -70,6 +73,7 @@ import {
   operationSamples,
   telemetrySamples,
 } from "./run-telemetry-series";
+import { RunTracing } from "./run-tracing";
 
 type PassRow = RunHealth["debug"]["passes"][number];
 type InspectorTab = "details" | "payload" | "context";
@@ -603,6 +607,7 @@ function TelemetryContent({
   record: RunOut;
   prefix: string;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [streamPaused, setStreamPaused] = useState(false);
   const data = useRunConsoleData(record, {
     includeTimeline: true,
@@ -615,13 +620,26 @@ function TelemetryContent({
   const [selection, setSelection] = useState<DeckSelection>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
 
-  useScopedHotkeys((event) => {
-    if (!data.active || (event.key !== "l" && event.key !== "L")) return false;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
-      return false;
-    telemetry.toggleClock();
-    return true;
-  });
+  useScopedHotkeys(
+    (event) => {
+      const root = rootRef.current;
+      if (
+        !root ||
+        root.closest("[hidden], [aria-hidden='true'], [inert]") !== null
+      )
+        return false;
+      const style = getComputedStyle(root);
+      if (style.display === "none" || style.visibility === "hidden")
+        return false;
+      if (!data.active || (event.key !== "l" && event.key !== "L"))
+        return false;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
+        return false;
+      telemetry.toggleClock();
+      return true;
+    },
+    { ownerRef: rootRef },
+  );
 
   const liveCalls = data.active && data.conversation?.status === "running";
   const {
@@ -647,7 +665,7 @@ function TelemetryContent({
     }
   };
 
-  if (data.runQuery.isPending) {
+  if (data.runQuery.isPending && !data.run) {
     return (
       <div className="@container/telemetry grid w-full min-w-0 gap-3">
         <Skeleton className="h-24 w-full rounded-sheet" />
@@ -660,7 +678,7 @@ function TelemetryContent({
     );
   }
 
-  if (data.runQuery.isError || !data.run || !data.annunciator) {
+  if (!data.run || !data.annunciator) {
     return (
       <div className="grid w-full min-w-0 gap-3">
         <ErrorDisplay
@@ -672,17 +690,25 @@ function TelemetryContent({
     );
   }
 
-  const { run, annunciator, conversation, messages, settlements } = data;
+  const { run, annunciator, traceConversation, messages, settlements } = data;
   const { health } = run;
   const timedSteps = health.debug.passes.filter((pass) => "source" in pass);
   const browserCommandCount =
-    conversation?.browserState?.browserCommands?.length ?? 0;
+    traceConversation?.browserState?.browserCommands?.length ?? 0;
 
   return (
     <div
+      ref={rootRef}
       data-testid="run-telemetry-deck"
       className="@container/telemetry flex w-full min-w-0 flex-col gap-4 text-foreground"
     >
+      {data.runQuery.isError ? (
+        <ActionFailureNotice
+          title="Couldn't refresh run telemetry"
+          error={data.runQuery.error}
+          onRetry={() => void data.runQuery.refetch()}
+        />
+      ) : null}
       {/* Health & live/history clock */}
       <div className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -835,18 +861,19 @@ function TelemetryContent({
 
           {messages.length > 0 || settlements.length > 0 ? (
             <AgentTranscript
-              tracing={conversation?.tracing}
+              tracing={data.tracing}
               runId={run.publicId}
               messages={messages}
               settlements={settlements}
               live={liveCalls}
-              generating={Boolean(conversation?.generating)}
+              generating={Boolean(data.conversation?.generating)}
               staleHeartbeat={annunciator.staleHeartbeat}
               now={data.now}
               runStartedAtMs={runStartMs}
               contained
               density="dense"
               hideHeader
+              showTracing
               filter={filter}
               onInspectPart={(target) => {
                 setSelection(target);
@@ -865,7 +892,7 @@ function TelemetryContent({
           tab={inspectorTab}
           onTabChange={setInspectorTab}
           messages={messages}
-          conversation={conversation}
+          conversation={traceConversation}
           aiUsage={data.aiUsage}
           usageSettled={data.usageSettled}
         />
@@ -927,6 +954,15 @@ function TelemetryContent({
       <Stack gap="sm" className="border-t border-border pt-3">
         <RunSetupFold record={record} run={run} />
 
+        {messages.length === 0 &&
+        settlements.length === 0 &&
+        (data.tracing || data.hasAgent) ? (
+          <RunTracing
+            runId={run.publicId}
+            tracing={data.tracing ?? { agents: [], workers: [] }}
+          />
+        ) : null}
+
         {browserCommandCount > 0 ? (
           <Disclosure
             trace
@@ -936,7 +972,7 @@ function TelemetryContent({
             <div className="pt-2">
               <RepairBrowserCommands
                 runPublicId={run.publicId}
-                browserState={conversation?.browserState}
+                browserState={traceConversation?.browserState}
               />
             </div>
           </Disclosure>

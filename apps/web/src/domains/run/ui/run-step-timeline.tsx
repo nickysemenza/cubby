@@ -430,10 +430,12 @@ export function RunStepTimeline({
   steps,
   breakdownOf,
   linksOf,
+  actionsOf,
 }: {
   steps: readonly RunStepView[];
   breakdownOf?: (step: RunStepView) => ReactNode;
   linksOf?: (step: RunStepView) => ReactNode;
+  actionsOf?: (step: RunStepView) => ReactNode;
 }) {
   const initial = steps.find((step) =>
     ["running", "waiting", "paused", "failed"].includes(step.phase),
@@ -579,6 +581,7 @@ export function RunStepTimeline({
                     />
                   ) : null
                 }
+                actions={actionsOf?.(step)}
               />
             );
           })}

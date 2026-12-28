@@ -1,4 +1,5 @@
 import { hasImportRunReports } from "@cubby/schemas/run-fields";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { lazy } from "react";
 
 import { headerAction, named } from "~/domains/plugin-helpers";
@@ -48,8 +49,10 @@ export const plugin = defineEntityWebPlugin("run")({
       component: lazy(() => named(import("./run-trace"), "RunTraceSection")),
       applies: (run, opening) =>
         opening !== "live" &&
+        !ACTIVE_RUN_STATUSES.some((status) => status === run.status) &&
         (hasImportRunReports(run.purpose) ||
           run.purpose === "purchase_repair" ||
+          run.purpose === "photo_inventory" ||
           run.purpose === "agent_work"),
       headerAction: lazy(() => named(import("./run-trace"), "RunTraceSummary")),
     }),
