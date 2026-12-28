@@ -110,7 +110,7 @@ export async function loadRecordPartyHooks() {
 export async function loadQuestionHooks() {
   const [
     { needsYouQuestionNow, openNeedsYouInScope },
-    { readRunAsks, repairQuestionView },
+    { openRepairAsks, readRunAsks, repairQuestionView },
   ] = await Promise.all([
     import("~/domains/needs-you/server/repo/needs-you"),
     import("~/domains/retailer-capture/server/repo/repair-ask"),
@@ -118,6 +118,7 @@ export async function loadQuestionHooks() {
   return {
     needsYouQuestionNow,
     openNeedsYouInScope,
+    openRepairAsks,
     readRunAsks,
     repairQuestionView,
   };

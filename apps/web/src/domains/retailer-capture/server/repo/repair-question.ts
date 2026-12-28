@@ -4,7 +4,11 @@ import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { repairLineSubject } from "~/domains/expense/server/repo/product-link-hold";
-import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  dismissNeedsYouByDedupeKey,
+  needsYouQuestionNow,
+  upsertNeedsYouQuestion,
+} from "~/domains/needs-you/server/repo/needs-you";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -103,7 +107,7 @@ export async function askMember(
   );
   const clusterKey = `repair:${purchase.id}`;
   const [open] = await q
-    .select()
+    .select(needsYouQuestionNow())
     .from(needsYouQuestion)
     .where(
       and(
@@ -111,11 +115,11 @@ export async function askMember(
         eq(needsYouQuestion.status, "open"),
       ),
     );
-  // What another owner was asked cannot be answered by this one.
-  const older =
-    open?.memberPartyId === memberPartyId
-      ? (readRepairAsks(open.metadata)?.repairAsks ?? [])
-      : [];
+  // What another owner was asked cannot be answered by this one. Neither that
+  // nor a settled question is reopened: a new one is news to who is told.
+  const stands =
+    open?.memberPartyId === memberPartyId && open.metadata?.open ? open : null;
+  const older = readRepairAsks(stands?.metadata ?? null)?.repairAsks ?? [];
   const before = older.find(({ slot }) => slot === ask.slot);
   if (held && !before) return false;
   // This Run did ask, also when the question already says so.
@@ -126,8 +130,9 @@ export async function askMember(
   const all = markShared([...older, ask]);
   const bySlot = new Map(all.map((one) => [one.slot, one]));
   if (held) bySlot.delete(ask.slot);
+  if (open && !stands) await dismissNeedsYouByDedupeKey(tx, open.dedupeKey);
   await upsertNeedsYouQuestion(tx, {
-    dedupeKey: open?.dedupeKey ?? `${clusterKey}:${crypto.randomUUID()}`,
+    dedupeKey: stands?.dedupeKey ?? `${clusterKey}:${crypto.randomUUID()}`,
     clusterKey,
     kind: "triage_decision",
     primaryEntity: "purchase",

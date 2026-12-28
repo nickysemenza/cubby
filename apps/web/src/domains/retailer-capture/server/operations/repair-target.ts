@@ -131,7 +131,8 @@ export async function askAfter(tx: Database, error: RepairRefused) {
         await runAfterCommit(tx, async () => {
           await enqueueBackgroundJob(
             { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
-            { delaySeconds: 120 },
+            // A little after it is due.
+            { delaySeconds: 125 },
           );
         });
     } else {

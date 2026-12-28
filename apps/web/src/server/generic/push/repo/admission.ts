@@ -25,6 +25,7 @@ import {
   isRepairQuestion,
   needsYouQuestion,
 } from "~/server/db/tables/needs-you";
+import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import {
   device,
   deviceInstall,
@@ -149,7 +150,6 @@ export async function admitShipmentMilestoneAlerts(
  * member started, and one for each day. */
 export const RUN_QUESTIONS_KEY_PREFIX = "questions-run:";
 export const DAILY_QUESTIONS_KEY_PREFIX = "questions-day:";
-const QUESTIONS_DELAY_MS = 2 * 60_000;
 
 /**
  * Tell a member once what a Run they started has asked, when it has had time to ask the rest. In
@@ -159,11 +159,10 @@ export async function admitRunQuestions(
   db: RepositoryQueryInput,
   { runId, memberPartyId }: { runId: string; memberPartyId: string },
 ): Promise<boolean> {
-  const at = new Date(Date.now() + QUESTIONS_DELAY_MS);
-  if (quietHoursEndAt(at.getTime())) return false;
+  if (quietHoursEndAt(Date.now())) return false;
   const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
-    SELECT install.id, ${runId}::uuid, ${RUN_QUESTIONS_KEY_PREFIX + runId}, install.registration, gen_random_uuid(), ${at.toISOString()}::timestamp
+    SELECT install.id, ${runId}::uuid, ${RUN_QUESTIONS_KEY_PREFIX + runId}, install.registration, gen_random_uuid(), now() + interval '2 minutes'
     FROM ${alertInstalls} install WHERE install."ledgerPartyId" = ${memberPartyId}::uuid
     ON CONFLICT DO NOTHING RETURNING id`);
   return admitted.rows.length > 0;
@@ -176,12 +175,15 @@ export async function admitRunQuestions(
 export async function admitDailyQuestions(
   db: RepositoryQueryInput,
 ): Promise<boolean> {
+  if (quietHoursEndAt(Date.now())) return false;
+  const { openRepairAsks } = await loadQuestionHooks();
   const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
     SELECT DISTINCT ON (install.id) install.id, ${needsYouQuestion.id}, ${DAILY_QUESTIONS_KEY_PREFIX + householdLocalDate()}, install.registration, gen_random_uuid(), now()
     FROM ${alertInstalls} install
     JOIN ${needsYouQuestion} ON ${needsYouQuestion.memberPartyId} = install."ledgerPartyId"
       AND ${eq(needsYouQuestion.status, "open")} AND ${isRepairQuestion}
+      AND ${openRepairAsks()} IS NOT NULL
       AND ${needsYouQuestion.updatedAt} > coalesce((SELECT max(told."createdAt") FROM "DeviceAlertDelivery" told
         WHERE told."deviceId" = install.id AND starts_with(told."creationKey", ${DAILY_QUESTIONS_KEY_PREFIX})), '-infinity')
     ORDER BY install.id, ${needsYouQuestion.updatedAt} DESC

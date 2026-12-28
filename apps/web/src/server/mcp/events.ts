@@ -330,12 +330,12 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.needs_you.opened");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
+      // A cursor keeps no microseconds, so neither does what it is compared to.
+      const openedAt = sql`date_trunc('milliseconds', ${needsYouQuestion.createdAt})`;
+      const since = sql.param(decoded.timestamp, needsYouQuestion.createdAt);
       const cursorPredicate = or(
-        gt(needsYouQuestion.createdAt, decoded.timestamp),
-        and(
-          eq(needsYouQuestion.createdAt, decoded.timestamp),
-          gt(needsYouQuestion.dedupeKey, decoded.key),
-        ),
+        gt(openedAt, since),
+        and(eq(openedAt, since), gt(needsYouQuestion.dedupeKey, decoded.key)),
       );
       const [rows, skipped] = await Promise.all([
         db
@@ -359,10 +359,7 @@ export function createCubbyEventsExtension(): EventsExtension {
               ...(floor ? [gte(needsYouQuestion.createdAt, floor)] : []),
             ),
           )
-          .orderBy(
-            asc(needsYouQuestion.createdAt),
-            asc(needsYouQuestion.dedupeKey),
-          )
+          .orderBy(asc(openedAt), asc(needsYouQuestion.dedupeKey))
           .limit(limit + 1),
         floor && floor.getTime() > decoded.timestamp.getTime()
           ? db

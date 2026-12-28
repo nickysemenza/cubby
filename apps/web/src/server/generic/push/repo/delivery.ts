@@ -482,13 +482,14 @@ async function shipmentMilestoneContent(
 /**
  * What repair Runs still ask a member: what one Run asked, or all of it. A tap on a single question
  * opens its Purchase, which shows it. Several open the app, whose first page lists them. Null once
- * each is settled.
+ * each is settled, and in the quiet hours, after which the daily notice tells it.
  */
 async function questionContent(
   db: Database,
   creationKey: string,
   memberPartyId: LedgerPartyId,
 ) {
+  if (quietHoursEnd()) return null;
   const questions = await loadQuestionHooks();
   const asked = creationKey.startsWith(RUN_QUESTIONS_KEY_PREFIX)
     ? await questions.readRunAsks(

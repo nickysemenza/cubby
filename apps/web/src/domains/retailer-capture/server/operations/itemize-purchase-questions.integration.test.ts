@@ -421,8 +421,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         });
 
         it("names several purchases in one notice, and tells an MCP client of each", async () => {
-          const first = await itemized(["Pine mug"], {
-            page: transactionPage(),
+          const first = await itemized(["Pine mug", "Oak tray"], {
+            page: orderPage("Pine mug\nOak tray", { links: [] }),
           });
           const { home } = first;
           const second = await itemized(["Pine mug"], {
@@ -444,7 +444,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             },
           ]);
 
-          const poll = async (id: string | null) => {
+          let cursor = encodeEventCursor(
+            "cubby.needs_you.opened",
+            new Date(0),
+            "",
+          );
+          const poll = async (id: string) => {
             const server = new McpServer(
               { name: "synthetic", version: "1.0.0" },
               { extensions: [createCubbyEventsExtension()] },
@@ -474,23 +479,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               context: {
                 db: ctx.db,
                 actorContext: ctx.actor,
-                currentParty: async () => (id ? { id } : null),
+                currentParty: async () => ({ id }),
               },
             });
-            const { events } = await withMcpPrincipal(principal, () =>
+            const read = await withMcpPrincipal(principal, () =>
               client.request(
                 {
                   method: "events/poll",
                   params: {
                     name: "cubby.needs_you.opened",
-                    cursor: encodeEventCursor(
-                      "cubby.needs_you.opened",
-                      new Date(0),
-                      "",
-                    ),
+                    cursor,
                   },
                 },
                 z.looseObject({
+                  cursor: z.string(),
                   events: z.array(
                     z.looseObject({
                       data: z.object({
@@ -503,15 +505,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               ),
             );
             await client.close();
-            return events.map(({ data }) => data);
+            cursor = read.cursor;
+            return read.events.map(({ data }) => data);
           };
+          expect(await poll(crypto.randomUUID())).toEqual([]);
           expect(await poll(home.party.id)).toEqual(
             [first, second].map(({ target }) => ({
               prompt: "Which Product is \u201CPine mug\u201D?",
               primaryShortcode: target.shortcode,
             })),
           );
-          expect(await poll(crypto.randomUUID())).toEqual([]);
+          // Each comes once, and a purchase asked about again is news.
+          expect(await poll(home.party.id)).toEqual([]);
+          const { codes, code, link, target } = first;
+          await updateExpense(ctx.db, code, { productId: existing }, ctx.actor);
+          const tray = await stocked(home, "Oak tray tall");
+          await link([
+            { expenseShortcode: codes[1]!, choices: [{ existing: tray }] },
+          ]);
+          expect(await poll(home.party.id)).toEqual([
+            {
+              prompt: "Which Product is \u201COak tray\u201D?",
+              primaryShortcode: target.shortcode,
+            },
+          ]);
         });
 
         it("says nothing about a question that was answered meanwhile", async () => {
