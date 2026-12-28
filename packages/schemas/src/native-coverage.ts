@@ -400,6 +400,14 @@ export const nativeCoverage = {
       { section: "notifications", label: "Test notifications on web" },
       "Notification preferences live in Settings; web can send a test to this install.",
     ),
+    "image.media": handoff(
+      { section: "media", label: "Open image processing on web" },
+      "ImageEntityDetailView draws the image natively; description corrections and processing actions open on web.",
+    ),
+    "image.suggestions": handoff(
+      { section: "suggestions", label: "Open assignment suggestions on web" },
+      "Assignment suggestion rankings are inspected on web.",
+    ),
     ...implemented([
       "device.installs",
       "meal.nutrition",
@@ -440,7 +448,6 @@ export const nativeCoverage = {
       "product.labels",
       "product.cookbooks",
       "product.recipe-appearances",
-      "image.associations",
       "shipment.tracking",
       "purchase.runs",
       "location.ai-description",

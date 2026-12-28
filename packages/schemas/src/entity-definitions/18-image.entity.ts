@@ -411,6 +411,105 @@ const { definition, readSchemas } = defineEntityModel(
         description:
           "Add photos to attach them to recipes, products, and places.",
       },
+      sections: [
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            {
+              title: "Linked records",
+              show: "report:image.associations",
+              jump: "associations",
+            },
+            { title: "Size", show: "field:size" },
+            { title: "Processing", show: "field:status" },
+          ],
+        },
+        {
+          kind: "custom",
+          id: "media",
+          title: "Image",
+          weight: "answer",
+          draws: ["photos", "view:image-processing"],
+        },
+        {
+          kind: "report",
+          id: "associations",
+          title: "Used by",
+          weight: "answer",
+          report: "image.associations",
+        },
+        {
+          kind: "custom",
+          id: "suggestions",
+          title: "Suggestions when assigned",
+          weight: "evidence",
+          selfReporting: false,
+          draws: ["view:image-suggestions"],
+        },
+        {
+          kind: "relation",
+          id: "image-jobs",
+          title: "Image jobs",
+          relation: "image-jobs",
+          weight: "evidence",
+          filter: { descriptor: "imageId" },
+        },
+        {
+          kind: "facts",
+          id: "capture",
+          title: "Capture",
+          fields: [
+            "capturedByPartyId",
+            "captureAttribution",
+            "capturePlaceName",
+            "captureDeviceLabel",
+            "captureLocation",
+            "sightings",
+          ],
+        },
+        {
+          kind: "facts",
+          id: "source",
+          title: "Source",
+          fields: [
+            "source",
+            "sourceName",
+            "sourcePageUrl",
+            "sourceAssetUrl",
+            "useOriginal",
+          ],
+        },
+        {
+          kind: "facts",
+          id: "file",
+          title: "File",
+          fields: [
+            "contentType",
+            "width",
+            "height",
+            "renderStatus",
+            "storageStatus",
+            "verifiedAt",
+          ],
+        },
+        {
+          kind: "facts",
+          id: "technical",
+          title: "Storage and hashes",
+          weight: "evidence",
+          fields: [
+            "url",
+            "key",
+            "sha256",
+            "detectedContentType",
+            "capturedAtOffsetMinutes",
+            "provenanceEvidence",
+            "sourceEvidence",
+          ],
+        },
+      ],
       detail: {
         omitRelations: {
           "sighting-devices":
@@ -418,80 +517,9 @@ const { definition, readSchemas } = defineEntityModel(
           "sighting-members":
             "Connected records distinguishes observers from the Captured by photographer.",
         },
-        summary: [
-          {
-            kind: "report",
-            id: "linked-records",
-            title: "Linked records",
-            slot: "image.associations",
-          },
-          {
-            kind: "fields",
-            id: "captured",
-            title: "Captured",
-            fields: ["capturedAt"],
-          },
-          {
-            kind: "fields",
-            id: "filename",
-            title: "File",
-            fields: ["filename"],
-          },
-          {
-            kind: "fields",
-            id: "size",
-            title: "Size",
-            fields: ["size"],
-          },
-          {
-            kind: "fields",
-            id: "processing",
-            title: "Processing",
-            fields: ["status"],
-          },
-        ],
-
         hero: {
           when: { field: "capturedAt", label: "Taken" },
         },
-        sections: [
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Record",
-            fields: "stored-updates",
-          },
-          {
-            kind: "fields",
-            id: "coverage",
-            title: "Coverage and summaries",
-            fields: [
-              "url",
-              "key",
-              "size",
-              "contentType",
-              "status",
-              "width",
-              "height",
-              "detectedContentType",
-              "sha256",
-              "renderStatus",
-              "storageStatus",
-              "verifiedAt",
-              "capturedAtOffsetMinutes",
-              "captureLocation",
-              "capturePlaceName",
-              "captureDeviceLabel",
-              "captureAttribution",
-              "provenanceEvidence",
-              "sourceEvidence",
-              "sightings",
-              "createdAt",
-              "updatedAt",
-            ],
-          },
-          { kind: "slot", id: "associations", title: "Used by" },
-        ],
       },
       // An uploaded image displays itself; it loads as list media.
       list: {
@@ -1454,7 +1482,7 @@ const { definition, readSchemas } = defineEntityModel(
           {
             id: "image_unattached",
             satisfiedLabel: "Attached to a record",
-            placement: null,
+            placement: { section: "associations" },
             facet: "content",
             label: "Unattached",
             message: "This image is not attached to any record yet.",

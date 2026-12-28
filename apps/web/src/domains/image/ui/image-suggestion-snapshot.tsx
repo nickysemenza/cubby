@@ -16,23 +16,29 @@ const SHOWN_AT_ASSIGN = 5;
 
 type Candidate = ImageSuggestionSnapshot["candidates"][number];
 
+/** One-line summary for the folded suggestions section. */
+export function imageSuggestionSummary(snapshot: ImageSuggestionSnapshot) {
+  return [
+    snapshot.scope === "batch"
+      ? `Batch of ${snapshot.photoCount}`
+      : "Single photo",
+    snapshot.state === "ranked"
+      ? `${countLabel(snapshot.candidateCount, "record")} scored`
+      : "Not ranked",
+  ].join(" · ");
+}
+
 /** What the importing device's suggestion engine ranked for this photo when it was assigned. */
 export function ImageSuggestionSnapshotSection({
   snapshot,
 }: {
   snapshot: ImageSuggestionSnapshot | null | undefined;
 }) {
+  if (!snapshot) return null;
   return (
-    <section className="space-y-2" aria-label="Suggestions when assigned">
-      <h3 className="text-sm font-medium">Suggestions when assigned</h3>
-      {snapshot ? (
-        <SnapshotBody snapshot={snapshot} />
-      ) : (
-        <EmptyState size="inline">
-          No suggestions were recorded for this photo.
-        </EmptyState>
-      )}
-    </section>
+    <div className="space-y-2">
+      <SnapshotBody snapshot={snapshot} />
+    </div>
   );
 }
 
