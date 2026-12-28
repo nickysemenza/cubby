@@ -29,7 +29,12 @@ import {
 } from "./agent-observation";
 import { traceTool } from "./agent-tool-renderers";
 import { buildAnnunciatorTiles } from "./run-annunciator";
-import { clockTime, failedPasses, useSecondClock } from "./run-health-model";
+import {
+  canWakeRunNow,
+  clockTime,
+  failedPasses,
+  useSecondClock,
+} from "./run-health-model";
 import { useRun } from "./run-lineage";
 import type { WaterfallMarker } from "./run-phase-waterfall";
 import { runHealthPollInterval, runPollInterval } from "./run-polling";
@@ -101,11 +106,7 @@ export function unifiedRunCommands(
     });
   }
 
-  if (
-    health.verdict === "held" ||
-    health.verdict === "waiting" ||
-    health.verdict === "stalled"
-  ) {
+  if (canWakeRunNow(health)) {
     commands.push({
       id: "wake_now",
       kind: "control",

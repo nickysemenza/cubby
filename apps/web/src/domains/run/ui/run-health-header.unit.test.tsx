@@ -23,7 +23,9 @@ import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
+import { unifiedRunCommands } from "./run-console-shared";
 import { RunDiagnostics } from "./run-detail";
+import { RunHealthHeader } from "./run-health-header";
 import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { runHealthPollInterval } from "./run-polling";
 
@@ -185,6 +187,53 @@ afterEach(() => {
 });
 
 describe("Run health header", () => {
+  it("counts down a Shop backfill retry without offering Wake now", () => {
+    const health: RunHealth = {
+      ...syntheticEndedRunHealth,
+      verdict: "waiting",
+      waitingOn: {
+        cause: "shop_rate_limited",
+        until: at(12),
+        detail: "Waiting for Shop",
+      },
+    };
+    const run: RunDetail = {
+      ...detailRun,
+      purpose: "shop_sync",
+      failureCode: "rate_limited",
+      health,
+    };
+    const { rerender } = render(
+      <RunHealthHeader run={run} workPhase={null} now={NOW} />,
+      { wrapper: harness.wrapper },
+    );
+    const header = screen.getByTestId("run-health-header");
+    expect(within(header).getByText("Waiting for Shop")).toBeInTheDocument();
+    expect(header.textContent).toMatch(/Retry at .+ \(\+12 s\)/);
+    expect(
+      within(header).queryByRole("button", { name: "Wake now" }),
+    ).toBeNull();
+    expect(
+      unifiedRunCommands(run, false).map((command) => command.id),
+    ).not.toContain("wake_now");
+    expect(runHealthPollInterval(health)).toBe(12_000);
+
+    rerender(<RunHealthHeader run={run} workPhase={null} now={NOW + 5_000} />);
+    expect(header.textContent).toMatch(/Retry at .+ \(\+7 s\)/);
+    rerender(
+      <RunHealthHeader
+        run={{
+          ...run,
+          health: { ...health, verdict: "progressing", waitingOn: null },
+        }}
+        workPhase={null}
+        now={NOW + 12_000}
+      />,
+    );
+    expect(header).toHaveTextContent("Progressing");
+    expect(header).not.toHaveTextContent("Waiting for Shop");
+  });
+
   it("states the exact hold, liveness, cost and preflighted recovery", async () => {
     render(<RunDiagnostics record={record} />, { wrapper: harness.wrapper });
     const header = await screen.findByTestId("run-health-header");
