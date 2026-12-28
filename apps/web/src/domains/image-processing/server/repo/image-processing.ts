@@ -852,9 +852,12 @@ export async function replaceOutdatedSubjectLifts(
       )
       .orderBy(asc(imageProcessingJob.createdAt), asc(imageProcessingJob.id));
     const lock = { of: [imageProcessingJob, image] };
-    const jobs = await ("limit" in scope
-      ? outdated.limit(scope.limit).for("update", { ...lock, skipLocked: true })
-      : outdated.for("update", lock));
+    const jobs =
+      "limit" in scope
+        ? await outdated
+            .limit(scope.limit)
+            .for("update", { ...lock, skipLocked: true })
+        : await outdated.for("update", lock);
     if (!jobs.length) return new Map();
     for (const job of jobs)
       if (job.attemptId && job.leaseUntil)
@@ -1358,7 +1361,7 @@ export async function assertImageLeaseHeld(
         sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
       ),
     );
-  const [held] = await (lockForSend ? lease.for("update") : lease);
+  const [held] = lockForSend ? await lease.for("update") : await lease;
   if (!held) throw new WorkSupersededError();
 }
 

@@ -2721,7 +2721,7 @@ without a saved order page, so skipping such stores would lose real orders.
 
 The search now ends at the first sign-in or bot check, or 90 seconds after the homepage
 was requested. Reading an order page lifts the limit. In such a Run `ask_member` does not
-wait, and the report names what stopped it. Account Runs, Runs that investigate and Runs
+wait, and the report names what stopped it. Once it ended, Cubby asks for the sign-in. Account Runs, Runs that investigate and Runs
 with a start page or a receipt's order link keep their waits.
 
 Replayed over the saved Runs, both limits together cut the search time by about 70%. Most

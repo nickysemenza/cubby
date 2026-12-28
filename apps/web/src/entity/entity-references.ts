@@ -4,6 +4,7 @@ import {
   fieldValueOf,
   fieldDecisionOf,
 } from "@cubby/schemas/field-envelope";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import { readPathValue } from "./read-path";
@@ -45,7 +46,7 @@ export interface ReferenceFieldValue {
 export const readRecordField = <TRecord extends object, TValue>(
   record: TRecord,
   key: string,
-  schema: z.ZodType<TValue>,
+  schema: ParseableSchema<TValue>,
 ): TValue => {
   if (Array.isArray(record))
     throw new TypeError(`Cannot read "${key}" off an array as a record`);

@@ -150,19 +150,23 @@ export async function admitShipmentMilestoneAlerts(
  * member started, and one for each day. */
 export const RUN_QUESTIONS_KEY_PREFIX = "questions-run:";
 export const DAILY_QUESTIONS_KEY_PREFIX = "questions-day:";
+/** And the key of the sign-in or bot check at which such a Run ended. */
+export const SIGN_IN_KEY_PREFIX = "sign-in-run:";
 
 /**
- * Tell a member once what a Run they started has asked, when it has had time to ask the rest. In
- * the quiet hours nothing is admitted, and the next daily notice tells it.
+ * Tell a member once, at `at`, what a Run they started needs from them. In the quiet hours nothing
+ * is admitted. The next daily notice tells what it asked, and Work where to sign in.
  */
-export async function admitRunQuestions(
+export async function admitRunNotice(
   db: RepositoryQueryInput,
+  about: typeof RUN_QUESTIONS_KEY_PREFIX | typeof SIGN_IN_KEY_PREFIX,
   { runId, memberPartyId }: { runId: string; memberPartyId: string },
+  at: Date,
 ): Promise<boolean> {
   if (quietHoursEndAt(Date.now())) return false;
   const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
-    SELECT install.id, ${runId}::uuid, ${RUN_QUESTIONS_KEY_PREFIX + runId}, install.registration, gen_random_uuid(), now() + interval '2 minutes'
+    SELECT install.id, ${runId}::uuid, ${about + runId}, install.registration, gen_random_uuid(), ${at.toISOString()}::timestamptz AT TIME ZONE 'UTC'
     FROM ${alertInstalls} install WHERE install."ledgerPartyId" = ${memberPartyId}::uuid
     ON CONFLICT DO NOTHING RETURNING id`);
   return admitted.rows.length > 0;

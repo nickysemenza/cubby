@@ -382,7 +382,9 @@ identifiers. Recipe and PDF clips go to recipes and documents.
 the member’s connected Chrome browsers. Capture requests work through
 `/api/capture/commands/next` with its browser grant and
 posts each result to `/api/capture/commands/{id}/result`. If the store asks
-for sign-in, the member handles it in Chrome. In **Investigate** mode the
+for sign-in, the Run waits a minute for the member and then ends. By day Cubby
+asks for the sign-in on their phone, and it starts one more Run once Chrome is
+past that page. In **Investigate** mode the
 Run keeps the findings. In **Investigate & repair**, Cubby can also add the
 order's items, save its order page, link items to Products and fill a missing
 cover. Each change passes [its own checks](work-queue.md#session-authority)

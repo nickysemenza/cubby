@@ -1,4 +1,5 @@
 import { operationReceiptKey } from "@cubby/schemas/base-entity";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
@@ -638,13 +639,13 @@ const READ_TRANSIENT_ATTEMPTS = 3;
 const READ_TRANSIENT_BASE_DELAY_MS = 250;
 
 type OutputSchemaResolver<
-  InputSchema extends z.ZodType,
-  OutputSchema extends z.ZodType,
+  InputSchema extends ParseableSchema,
+  OutputSchema extends ParseableSchema,
 > = (input: z.output<InputSchema>) => OutputSchema;
 
 function isOutputSchemaResolver<
-  InputSchema extends z.ZodType,
-  OutputSchema extends z.ZodType,
+  InputSchema extends ParseableSchema,
+  OutputSchema extends ParseableSchema,
 >(
   schema: OutputSchema | OutputSchemaResolver<InputSchema, OutputSchema>,
 ): schema is OutputSchemaResolver<InputSchema, OutputSchema> {
@@ -671,8 +672,8 @@ export type AdHocOperation = {
 };
 
 export type RunOperationOptions<
-  InputSchema extends z.ZodType,
-  OutputSchema extends z.ZodType,
+  InputSchema extends ParseableSchema,
+  OutputSchema extends ParseableSchema,
 > = {
   operation: OperationId | AdHocOperation;
   type: "query" | "mutation" | "subscription";
@@ -810,7 +811,7 @@ function shouldWrapExternalFailureAsUncertain(
   );
 }
 
-function parseValidatedOutput<OutputSchema extends z.ZodType>(
+function parseValidatedOutput<OutputSchema extends ParseableSchema>(
   outputSchema: OutputSchema,
   value: unknown,
   uncertainOnFailure: boolean,
@@ -830,8 +831,8 @@ function parseValidatedOutput<OutputSchema extends z.ZodType>(
 export function createOperationExecutor(runtime: OperationExecutorRuntime) {
   const recordWrite = runtime.recordDatabaseWrite ?? recordDatabaseWrite;
   return async function executeOperation<
-    InputSchema extends z.ZodType,
-    OutputSchema extends z.ZodType,
+    InputSchema extends ParseableSchema,
+    OutputSchema extends ParseableSchema,
   >(
     options: RunOperationOptions<InputSchema, OutputSchema>,
   ): Promise<OperationResult<z.output<OutputSchema>>> {

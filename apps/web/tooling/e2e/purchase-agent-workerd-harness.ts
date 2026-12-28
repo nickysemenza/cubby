@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { RunPurpose } from "@cubby/schemas/run-fields";
 import type { TestHarness } from "../test/test-runtime";
 import { z } from "zod";
@@ -54,7 +55,7 @@ export function scenarioControls(harness: TestHarness) {
   const toModel: Sender = (path, init) => model.fetch(path, init);
   const toGateway: Sender = (path, init) => gateway.fetch(path, init);
   const readJson = async <T>(
-    schema: z.ZodType<T>,
+    schema: ParseableSchema<T>,
     send: () => Promise<{ json(): Promise<unknown> }>,
   ): Promise<T> => schema.parse(await (await send()).json());
   return {

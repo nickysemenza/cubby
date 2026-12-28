@@ -7,7 +7,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Column, Header, RowData } from "@tanstack/react-table";
+import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
 import {
@@ -35,7 +35,8 @@ import {
   FieldPresentationMark,
 } from "~/ui/data-ink/table/column-presentation";
 import type {
-  cubbyTableFeatures,
+  CubbyColumn as Column,
+  CubbyHeader as Header,
   CubbyTable as Table,
 } from "~/ui/data-ink/table/table-features";
 import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
@@ -190,9 +191,7 @@ function isStringHeader(value: unknown): value is string {
   return typeof value === "string";
 }
 
-function sortableHeaderLabel<TData extends RowData>(
-  header: Header<typeof cubbyTableFeatures, TData, unknown>,
-) {
+function sortableHeaderLabel<TData extends RowData>(header: Header<TData>) {
   const definition = header.column.columnDef.header;
   return isStringHeader(definition)
     ? definition
@@ -218,9 +217,7 @@ export function HeaderLabel({
 }
 
 /** The label a column paints when nothing else competes for it. */
-function paintedShort<TData extends RowData>(
-  column: Column<typeof cubbyTableFeatures, TData, unknown>,
-) {
+function paintedShort<TData extends RowData>(column: Column<TData>) {
   const header = column.columnDef.header;
   return (
     column.columnDef.meta?.shortHeader ??
@@ -235,9 +232,7 @@ function paintedShort<TData extends RowData>(
  * when every cell links to one entity). A short label another visible column also paints ("Products" for
  * both a count and a relation) falls back to the full label.
  */
-function headerContent<TData extends RowData>(
-  header: Header<typeof cubbyTableFeatures, TData, unknown>,
-) {
+function headerContent<TData extends RowData>(header: Header<TData>) {
   if (header.isPlaceholder) return null;
   const meta = header.column.columnDef.meta;
   const countOf = meta?.countOf;
@@ -295,7 +290,7 @@ function HeaderMenu<TData extends RowData>({
   label,
   numeric,
 }: {
-  header: Header<typeof cubbyTableFeatures, TData, unknown>;
+  header: Header<TData>;
   table: Table<TData>;
   label: string;
   numeric: boolean;
@@ -431,7 +426,7 @@ function ColumnFilterMenuItems<TData extends RowData>({
   anchor,
 }: {
   table: Table<TData>;
-  column: Header<typeof cubbyTableFeatures, TData, unknown>["column"];
+  column: Header<TData>["column"];
   /** The header cell, read at click time. */
   anchor: () => Element | null;
 }) {
@@ -520,7 +515,7 @@ function HeaderTitle<TData extends RowData>({
   numeric,
   sortDirection,
 }: {
-  header: Header<typeof cubbyTableFeatures, TData, unknown>;
+  header: Header<TData>;
   table: Table<TData>;
   styles: HeaderStyles;
   headerLabel: string;
@@ -574,7 +569,7 @@ function StaticHeader<TData extends RowData>({
   table,
   styles,
 }: {
-  header: Header<typeof cubbyTableFeatures, TData, unknown>;
+  header: Header<TData>;
   table: Table<TData>;
   styles: HeaderStyles;
 }) {
@@ -631,7 +626,7 @@ function SortableHeader<TData extends RowData>({
   table,
   styles,
 }: {
-  header: Header<typeof cubbyTableFeatures, TData, unknown>;
+  header: Header<TData>;
   table: Table<TData>;
   styles: HeaderStyles;
 }) {

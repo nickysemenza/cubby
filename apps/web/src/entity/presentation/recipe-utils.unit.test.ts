@@ -101,9 +101,7 @@ it("reads the serving envelope without recomputing a fallback from yield", () =>
     getEffectiveServings({
       fields: {
         servings: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-            "servings"
-          ],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.servings,
           null,
         ),
       },
@@ -144,13 +142,12 @@ it("recipe utils", () => {
     {
       fields: {
         images: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["images"],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.images,
           [],
         ),
         dataQuality: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-            "dataQuality"
-          ],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape
+            .dataQuality,
           testCompleteDataQuality(),
         ),
       },
@@ -236,9 +233,8 @@ it("nutrition basis requires a serving count and preserves one serving", () => {
       {
         fields: {
           servings: fieldValueFixture(
-            entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-              "servings"
-            ],
+            entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape
+              .servings,
             1,
           ),
         },
@@ -258,9 +254,8 @@ it("nutrition basis requires a serving count and preserves one serving", () => {
       {
         fields: {
           servings: fieldValueFixture(
-            entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-              "servings"
-            ],
+            entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape
+              .servings,
             4,
           ),
         },
@@ -279,9 +274,7 @@ it("keeps per-serving nutrition independent of fractional display rounding", () 
     {
       fields: {
         servings: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-            "servings"
-          ],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.servings,
           2,
         ),
       },
@@ -309,13 +302,12 @@ it("getServingBasis prefers servings and labels yield units", () => {
     {
       fields: {
         images: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["images"],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.images,
           [],
         ),
         dataQuality: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-            "dataQuality"
-          ],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape
+            .dataQuality,
           testCompleteDataQuality(),
         ),
       },
@@ -338,9 +330,7 @@ it("getServingBasis prefers servings and labels yield units", () => {
       fields: {
         ...base.fields,
         servings: fieldValueFixture(
-          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-            "servings"
-          ],
+          entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.servings,
           4,
         ),
       },

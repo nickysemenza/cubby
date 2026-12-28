@@ -2,6 +2,7 @@ import {
   LEGACY_SHORTCODE_PREFIX,
   SHORTCODE_PREFIX,
 } from "@cubby/schemas/values/shortcode";
+import type { ParseableSchema } from "./parseable-schema";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { type Entity } from "./entity";
@@ -88,7 +89,7 @@ describe("entity manifest", () => {
     // SAFETY: `titleField` is dynamic per entity (looped from
     // `entitySummary` across every entity), so it can't be a literal key of
     // this one entity's own shape type; index a `Record`-typed view instead.
-    const inventoryReadSchemas: Record<string, z.ZodTypeAny> =
+    const inventoryReadSchemas: Record<string, ParseableSchema> =
       inventoryWithLocationAndProductOut.shape;
     const titleSchema = inventoryReadSchemas[titleField];
     expect(titleSchema).toBeDefined();

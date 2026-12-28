@@ -41,13 +41,12 @@ describe("garden schedule", () => {
           null,
         ),
         status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
           "planned",
         ),
         expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
-            "expectedHarvestStart"
-          ],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvestStart,
           null,
         ),
       },
@@ -79,13 +78,12 @@ describe("garden schedule", () => {
           null,
         ),
         status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
           "growing",
         ),
         expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
-            "expectedHarvestStart"
-          ],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvestStart,
           null,
         ),
       },
@@ -124,13 +122,12 @@ describe("garden schedule", () => {
           null,
         ),
         status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
           "growing",
         ),
         expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
-            "expectedHarvestStart"
-          ],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvestStart,
           null,
         ),
       },
@@ -151,13 +148,12 @@ describe("garden schedule", () => {
           null,
         ),
         status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
           "planned",
         ),
         expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
-            "expectedHarvestStart"
-          ],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvestStart,
           null,
         ),
       },
@@ -178,13 +174,12 @@ describe("garden schedule", () => {
           null,
         ),
         status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape["status"],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
           "finished",
         ),
         expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape[
-            "expectedHarvestStart"
-          ],
+          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+            .expectedHarvestStart,
           null,
         ),
       },

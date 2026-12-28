@@ -773,10 +773,16 @@ function compileAction(
 
   const operation = memberSchemas.parse(spec.op);
   const operationId = binding.operation;
-  const effectiveInput = spec.input ?? operation.input;
+  const rawEffectiveInput = spec.input ?? operation.input;
+  if (!(rawEffectiveInput instanceof z.ZodType))
+    throw new Error(`Expected ZodType input schema for ${toolAction}`);
+  const effectiveInput = rawEffectiveInput;
   const { object, toMember } = memberInput(toolAction, effectiveInput);
   const published = strictSchema(toolAction, object);
-  const memberOutput = spec.output ?? operation.output;
+  const rawMemberOutput = spec.output ?? operation.output;
+  if (!(rawMemberOutput instanceof z.ZodType))
+    throw new Error(`Expected ZodType output schema for ${toolAction}`);
+  const memberOutput = rawMemberOutput;
   // The runner parses the member's own input and output from the raw tool
   // arguments; the published parse here only names fields, refuses unknown
   // keys, and feeds telemetry and the purchase-agent fingerprint.

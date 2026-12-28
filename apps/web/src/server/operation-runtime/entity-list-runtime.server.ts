@@ -89,14 +89,17 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         parsed.data,
       );
       if (input.fields !== undefined) {
+        if (
+          !(schemas.listItem instanceof z.ZodObject) ||
+          !(schemas.listItem.shape.fields instanceof z.ZodObject)
+        )
+          throw new Error(`Expected ZodObject listItem for ${input.entity}`);
         const shape = schemas.listItem.shape;
+        const fieldsShape = schemas.listItem.shape.fields.shape;
         for (const field of input.fields) {
           if (
             field === "fields" ||
-            !(
-              Object.hasOwn(shape, field) ||
-              Object.hasOwn(shape.fields.shape, field)
-            )
+            !(Object.hasOwn(shape, field) || Object.hasOwn(fieldsShape, field))
           )
             throw createAppError(
               "INVALID_LIST_INPUT",

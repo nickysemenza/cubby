@@ -49,6 +49,7 @@ import {
   type BrowserAgentCommandResultOut,
 } from "@cubby/schemas/browser-repair";
 import { runShortcode, type UserId } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -395,7 +396,7 @@ type Parsed<T> = { ok: true; value: T } | { ok: false; response: Response };
 
 async function parseBody<T>(
   request: Request,
-  schema: z.ZodType<T>,
+  schema: ParseableSchema<T>,
   headers: Headers,
   limit = MAX_CAPTURE_BODY_BYTES,
 ): Promise<Parsed<T>> {
@@ -572,8 +573,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
 
   /** One session-authenticated JSON POST. */
   function tokenPost<T, Out>(
-    schema: z.ZodType<T>,
-    out: z.ZodType<Out>,
+    schema: ParseableSchema<T>,
+    out: ParseableSchema<Out>,
     run: (
       grant: ActiveGrant,
       input: T,

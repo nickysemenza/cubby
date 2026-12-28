@@ -8,6 +8,9 @@ const SIGN_IN = `<title>Sign in</title><main><h1>Sign in</h1><p>${"Sign in to se
 const CHECK = `<title>Just a moment...</title><main><h1>Verify you are human</h1><p>${"Complete the security check to go on. ".repeat(30)}</p><div class="g-recaptcha"></div></main>`;
 const ACCOUNT = `<title>Your orders</title><main><h1>Your orders</h1><p>${"Synthetic order history. ".repeat(30)}</p></main>`;
 
+const HOME = `<title>Synthetic shop</title><main><h1>Welcome</h1><p>${"Synthetic things for the home. ".repeat(30)}</p></main>`;
+const ORDERS = `<title>Order history</title><main><h1>Order history</h1>${[1, 2, 3].map((id) => `<article><h2>Order #SYN-100${id}</h2><p>Placed December ${id}, 2026</p><p>Total $1${id}.00</p><a href="/orders/SYN-100${id}">View order details</a></article>`).join("")}</main>`;
+
 type Run = Harness["mock"]["commands"][number]["runShortcode"];
 type Kind = "sign_in" | "captcha";
 type Listener = { dispatch(id: string): void };
@@ -321,6 +324,14 @@ for (const { kind, body, code, text } of [
       expect(shop.answers()).toEqual([]);
       expect(await shop.open()).toHaveLength(1);
 
+      // Orders elsewhere show a sign-in, but not that a check was passed.
+      if (kind === "captcha") {
+        shop.pages.set("/account/orders", ORDERS);
+        await other.goto(`${SHOP}/account/orders`);
+        await quiet();
+        expect(shop.answers()).toEqual([]);
+      }
+
       shop.pages.set("/orders/1", ACCOUNT);
       await tab.goto(ORDER);
       await expect.poll(() => shop.answers().length).toBe(1);
@@ -359,23 +370,63 @@ test("a member who is faster than the question is not asked", async () => {
   }
 });
 
-test("a store that answers with its homepage starts no wait, and keeps its tab", async () => {
+test("a store that answers with its homepage waits until orders show, in any tab", async () => {
   const shop = await waiting(SIGN_IN);
   try {
     shop.pages.set("/orders/1", `<script>location.replace("/")</script>`);
+    shop.pages.set("/", HOME);
     const run = shop.start("RUN-AAAA");
     expect(await shop.read("RUN-AAAA")).toMatchObject({
       errorCode: "login_required",
     });
     await expect.poll(shop.tabs).toEqual([{ url: `${SHOP}/`, active: false }]);
-    await quiet();
     run.pendingIntervention = shop.asks("sign_in", "ask-1");
     await shop.check();
+    await says(shop.shopTab, "Sign in and Cubby will continue");
     await shop.shopTab().reload();
     await quiet();
     expect(shop.answers()).toEqual([]);
-    expect(await shop.created()).toEqual([]);
-    expect(await pill(shop.shopTab())).toBeNull();
+
+    const other = await shop.context.newPage();
+    await other.goto(`${SHOP}/about`);
+    await quiet();
+    expect(shop.answers()).toEqual([]);
+    shop.pages.set("/account/orders", ORDERS);
+    await other.goto(`${SHOP}/account/orders`);
+    await expect.poll(() => shop.answers().length).toBe(1);
+    await expect.poll(shop.open).toEqual([]);
+  } finally {
+    await shop.cleanup();
+  }
+});
+
+test("Cubby goes on for a Run that ended before its member signed in", async () => {
+  const shop = await waiting(SIGN_IN);
+  try {
+    const run = shop.start("RUN-AAAA");
+    await shop.read("RUN-AAAA");
+    run.pendingIntervention = shop.asks("sign_in", "ask-1");
+    await shop.check();
+    await says(shop.shopTab, "Sign in and Cubby will continue");
+
+    // The Run stops waiting. Its member signs in while it still finishes.
+    run.pendingIntervention = null;
+    await shop.check();
+    await saysNothing(shop.shopTab());
+    shop.pages.set("/orders/1", ACCOUNT);
+    await shop.shopTab().reload();
+    await quiet();
+    expect(shop.answers()).toEqual([]);
+    run.status = "completed";
+    run.pendingIntervention = shop.asks("sign_in", "stop-1");
+    await shop.check();
+    await expect.poll(() => shop.answers().length).toBe(1);
+    expect(shop.answers()[0]!.body).toMatchObject({
+      interventionId: "stop-1",
+      action: "continue",
+    });
+    await expect.poll(shop.waits).toEqual([]);
+    expect(await shop.created()).toHaveLength(1);
   } finally {
     await shop.cleanup();
   }

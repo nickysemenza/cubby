@@ -1,5 +1,6 @@
 import { withEntityListMedia } from "@cubby/schemas/entity-read-media";
 import { listChildCountSchema } from "@cubby/schemas/pagination";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 export const listReadRowSchema = z
@@ -57,9 +58,11 @@ export function compileRepositoryReadSchema<const E extends string>(spec: {
   readonly entity: E;
   readonly list: z.ZodObject;
   readonly detail: z.ZodObject;
-  readonly envelopeList: z.ZodObject;
+  readonly envelopeList: ParseableSchema;
   readonly tree: boolean;
 }) {
+  if (!(spec.envelopeList instanceof z.ZodObject))
+    throw new Error(`${spec.entity} envelopeList must be a ZodObject`);
   const envelope = spec.tree
     ? spec.envelopeList.extend({ childCount: listChildCountSchema })
     : spec.envelopeList;

@@ -1,7 +1,8 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 /** Fixture values enter through the exact public field schema used by the read. */
-export function fieldValueFixture<S extends z.ZodType>(
+export function fieldValueFixture<S extends ParseableSchema>(
   schema: S,
   value: unknown,
 ): z.output<S> {
@@ -46,7 +47,9 @@ export function fieldValueFixture<S extends z.ZodType>(
       });
 }
 
-function missingFieldFixture<S extends z.ZodType>(schema: S): z.output<S> {
+function missingFieldFixture<S extends ParseableSchema>(
+  schema: S,
+): z.output<S> {
   return schema.parse({
     current: {
       assignment: null,
@@ -57,11 +60,13 @@ function missingFieldFixture<S extends z.ZodType>(schema: S): z.output<S> {
 }
 
 /** Missing fields stay missing; only explicitly provided outcomes are successful. */
-export function entityReadFixture<S extends z.ZodObject>(
+export function entityReadFixture<S extends ParseableSchema>(
   schema: S,
   input: unknown,
 ): z.output<S> {
   const record = z.record(z.string(), z.unknown()).parse(input);
+  if (!(schema instanceof z.ZodObject))
+    throw new Error("A public read fixture requires a ZodObject schema");
   const declaredFields = schema.shape.fields;
   if (!(declaredFields instanceof z.ZodObject))
     throw new Error("A public read fixture requires canonical fields");

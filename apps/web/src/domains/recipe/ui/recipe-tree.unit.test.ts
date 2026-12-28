@@ -162,21 +162,19 @@ const recipe = (
   entityReadFixture(recipeOut, {
     fields: {
       servings: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["servings"],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.servings,
         null,
       ),
       images: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["images"],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.images,
         [],
       ),
       tags: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape["tags"],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.tags,
         [],
       ),
       dataQuality: fieldValueFixture(
-        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape[
-          "dataQuality"
-        ],
+        entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.dataQuality,
         testCompleteDataQuality(),
       ),
     },

@@ -1,5 +1,9 @@
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
-import { useVirtualizer, type Range } from "@tanstack/react-virtual";
+import {
+  observeElementOffset,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
 import {
   useCallback,
   useEffect,
@@ -178,6 +182,21 @@ function tableVirtualItemKey(
   }
   return `row:${rowKeys[index] ?? index}`;
 }
+
+/**
+ * A hidden pane reads as scrolled to 0, and the browser puts its offset back
+ * without a scroll event when it shows again. Keep the last offset meanwhile,
+ * or the returning pane shows a blank gap where its rows were.
+ */
+const observeShownOffset: typeof observeElementOffset = (instance, report) =>
+  observeElementOffset(instance, (offset, isScrolling) =>
+    report(
+      instance.scrollElement?.clientHeight
+        ? offset
+        : (instance.scrollOffset ?? offset),
+      isScrolling,
+    ),
+  );
 
 interface UseTableVirtualizerArgs {
   tableContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -370,6 +389,7 @@ export function useTableVirtualizer({
         scrollElement?.toggleAttribute("data-table-scrolling", isScrolling);
     },
     getScrollElement: () => tableContainerRef.current,
+    observeElementOffset: observeShownOffset,
     initialRect: FIRST_PAINT_PANE,
     // The router restores a tracked element's scrollTop on `onRendered`, which
     // lands before the virtualizer has measured — on a virtualized pane that

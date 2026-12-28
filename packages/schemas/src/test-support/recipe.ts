@@ -72,6 +72,21 @@ export const testIngredientLine = (line: {
     ...STAMP,
   });
 
+const subRecipeFieldSchemas = (): z.ZodRawShape => {
+  if (!(sectionIngredientOut instanceof z.ZodDiscriminatedUnion))
+    throw new Error("Expected sectionIngredientOut discriminated union");
+  const option = sectionIngredientOut.options[1];
+  if (!(option instanceof z.ZodObject))
+    throw new Error("Expected recipe line option ZodObject");
+  const recipe = option.shape.recipe;
+  if (!(recipe instanceof z.ZodObject))
+    throw new Error("Expected recipe line sub-recipe ZodObject");
+  const fields = recipe.shape.fields;
+  if (!(fields instanceof z.ZodObject))
+    throw new Error("Expected sub-recipe fields ZodObject");
+  return fields.shape;
+};
+
 /** A recipe section line pointing at another Recipe, with an optional written amount. */
 export const testSubRecipeLine = (line: {
   id: LineInput["id"];
@@ -87,10 +102,11 @@ export const testSubRecipeLine = (line: {
     rawLine: null,
     ingredient: null,
     recipe: {
-      fields: readFields(
-        sectionIngredientOut.options[1].shape.recipe.shape.fields.shape,
-        { source: null, servings: null, tags: [] },
-      ),
+      fields: readFields(subRecipeFieldSchemas(), {
+        source: null,
+        servings: null,
+        tags: [],
+      }),
       id: line.recipeId,
       name: line.name,
       meta: null,

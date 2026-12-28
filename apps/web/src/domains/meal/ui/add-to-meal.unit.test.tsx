@@ -37,23 +37,23 @@ const emptyTotals = withMacros({
 const tuesdayDinner = entityReadFixture(mealOut, {
   fields: {
     mealType: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["mealType"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.mealType,
       "dinner",
     ),
     mealKind: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["mealKind"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.mealKind,
       "cooked",
     ),
     images: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["images"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.images,
       [],
     ),
     recipeNames: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["recipeNames"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.recipeNames,
       [],
     ),
     dataQuality: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["dataQuality"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.dataQuality,
       testCompleteDataQuality(),
     ),
   },
@@ -75,23 +75,23 @@ const tuesdayDinner = entityReadFixture(mealOut, {
 const cornerDeli = entityReadFixture(mealOut, {
   fields: {
     mealType: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["mealType"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.mealType,
       "lunch",
     ),
     mealKind: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["mealKind"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.mealKind,
       "eating_out",
     ),
     images: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["images"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.images,
       [],
     ),
     recipeNames: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["recipeNames"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.recipeNames,
       [],
     ),
     dataQuality: fieldValueFixture(
-      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape["dataQuality"],
+      entityFieldEnvelopeSchemas.meal.detail.shape.fields.shape.dataQuality,
       testCompleteDataQuality(),
     ),
   },

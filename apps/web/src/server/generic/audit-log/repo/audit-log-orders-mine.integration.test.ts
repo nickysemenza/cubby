@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/audit";
 import { auditChannelSchema } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { eq, sql, type SQL } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -450,7 +451,7 @@ describe("getAuditLog — orders: mine", () => {
     `);
     await db.execute(sql`ANALYZE "AuditLog"`);
 
-    const planNodeSchema: z.ZodType<{
+    const planNodeSchema: ParseableSchema<{
       "Node Type": string;
       "Relation Name"?: string;
       "Index Name"?: string;

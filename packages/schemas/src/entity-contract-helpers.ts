@@ -15,8 +15,9 @@ import {
   presenceFilter,
   tokenFilterList,
 } from "./pagination";
+import type { ParseableSchema } from "./parseable-schema";
 
-export type SchemaOutput<S extends z.ZodType> = z.output<S>;
+export type SchemaOutput<S extends ParseableSchema> = z.output<S>;
 
 export const objectSchema = <const Shape extends z.ZodRawShape>(
   shape: Shape,

@@ -358,9 +358,11 @@ type DiscriminableZodSchema<Output, Input> = z.ZodType<Output, Input> & {
   };
 };
 
-const runtimeEnvelopeSchemas: Readonly<
-  Record<EnvelopeEntity, Readonly<Record<string, z.ZodObject>>>
-> = entityFieldEnvelopeSchemas;
+// SAFETY: generated envelope maps hold runtime z.ZodObject instances behind narrow EnvelopeObjectSchema types.
+const runtimeEnvelopeSchemas =
+  entityFieldEnvelopeSchemas as unknown as Readonly<
+    Record<EnvelopeEntity, Readonly<Record<string, z.ZodObject>>>
+  >;
 
 export function buildMutationResultSchema<
   const Spec extends Readonly<{

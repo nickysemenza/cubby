@@ -313,7 +313,7 @@ export function createNameColumn<T extends BaseRow>(
       const count = population ?? info.table.getFilteredRowModel().rows.length;
       return `${count} ${population === undefined ? "loaded " : ""}${count === 1 ? singularLabel : pluralLabel}`;
     },
-    cell: (info: CellContext<T, string>) => {
+    cell: (info: CellContext<T, string | null>) => {
       // NOT `String(info.getValue())` — that renders a null name as the literal
       // text "null", in the cell, the tooltip, AND the link. `stored` and
       // `value` must stay distinct; see nameLabel's doc.

@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   shopDeliveryStatusLabel,
   shopDeliveryStatusTone,
@@ -80,7 +81,7 @@ const expectationSchema = z.object({
   estimated_fulfillment_time: z.string().nullish(),
   line_items: z.array(lineItemRefSchema).nullish(),
 });
-const rows = <T,>(schema: z.ZodType<T>) =>
+const rows = <T,>(schema: ParseableSchema<T>) =>
   z
     .array(z.unknown())
     .transform((entries) =>

@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import type { QueryDescriptor } from "./operation-catalog";
@@ -18,8 +19,8 @@ type NextCursor<Page> = (page: Page) => string | null | undefined;
  * `nextCursor` (run attempts) passes `nextCursor`.
  */
 export function cursorQueryOptions<
-  Input extends z.ZodType<unknown, CursorInput>,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema<unknown, CursorInput>,
+  Output extends ParseableSchema,
 >(
   operation: QueryDescriptor<Input, Output>,
   input: z.input<Input>,

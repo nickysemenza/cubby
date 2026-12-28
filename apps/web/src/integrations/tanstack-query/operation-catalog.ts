@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   type GetNextPageParamFunction,
   hashKey,
@@ -61,7 +62,10 @@ type OperationTransport<Input, Output> = (request: {
   signal?: AbortSignal;
 }) => Promise<Output>;
 
-type SharedPolicy<Input extends z.ZodTypeAny, Output extends z.ZodTypeAny> = {
+type SharedPolicy<
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
+> = {
   /** May load schemas lazily; the call awaits it before caching the result. */
   parse?: {
     bivarianceHack(
@@ -72,16 +76,16 @@ type SharedPolicy<Input extends z.ZodTypeAny, Output extends z.ZodTypeAny> = {
 };
 
 export type QueryPolicy<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 > = SharedPolicy<Input, Output> & {
   tags?: readonly OperationCacheTag[];
   cache?: OperationCacheProfile;
 };
 
 export type MutationPolicy<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 > = SharedPolicy<Input, Output> & {
   invalidates?:
     | InvalidationTagSet
@@ -97,13 +101,13 @@ export type MutationPolicy<
  * not intersected.
  */
 export type QueryDefinition<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 > = Omit<QueryContract<Input, Output>, "cache"> & QueryPolicy<Input, Output>;
 
 export type MutationDefinition<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 > = Omit<MutationContract<Input, Output>, "invalidates"> &
   MutationPolicy<Input, Output>;
 
@@ -113,16 +117,16 @@ export type MutationDefinition<
  * site decides when the run is far enough along to re-read (usually `onDone`).
  */
 export type SubscriptionDefinition<
-  Input extends z.ZodTypeAny,
-  Event extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Event extends ParseableSchema,
 > = SubscriptionContract<Input, Event>;
 
 type AnyOperationDefinition =
-  | QueryDefinition<z.ZodTypeAny, z.ZodTypeAny>
-  | MutationDefinition<z.ZodTypeAny, z.ZodTypeAny>;
+  | QueryDefinition<ParseableSchema, ParseableSchema>
+  | MutationDefinition<ParseableSchema, ParseableSchema>;
 type AnyDefinition =
   | AnyOperationDefinition
-  | SubscriptionDefinition<z.ZodTypeAny, z.ZodTypeAny>;
+  | SubscriptionDefinition<ParseableSchema, ParseableSchema>;
 
 type PolicyFor<Member extends OperationContractMember> =
   Member extends QueryContract<infer Input, infer Output>
@@ -193,8 +197,8 @@ const invalidationPolicies = new Map<
   (input: RawOperationValue) => InvalidationTagSet
 >();
 
-function isInvalidationResolver<Input extends z.ZodTypeAny>(
-  policy: MutationDefinition<Input, z.ZodTypeAny>["invalidates"],
+function isInvalidationResolver<Input extends ParseableSchema>(
+  policy: MutationDefinition<Input, ParseableSchema>["invalidates"],
 ): policy is (input: z.output<Input>) => InvalidationTagSet {
   return typeof policy === "function";
 }
@@ -211,8 +215,8 @@ export const operationInvalidationTags = (
 };
 
 export type QueryDescriptor<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 > = {
   readonly id: OperationId;
   readonly definition: QueryDefinition<Input, Output>;
@@ -237,7 +241,7 @@ export type QueryDescriptor<
     z.output<Output>,
     OperationQueryKey<z.output<Input>>
   > & { queryKey: OperationQueryKey<z.output<Input>> };
-  infiniteQueryOptions<PageParamSchema extends z.ZodTypeAny>(
+  infiniteQueryOptions<PageParamSchema extends ParseableSchema>(
     input: z.input<Input>,
     options: {
       pageParamSchema: PageParamSchema;
@@ -268,8 +272,8 @@ export type QueryDescriptor<
 };
 
 export type MutationDescriptor<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 > = {
   readonly id: OperationId;
   readonly definition: MutationDefinition<Input, Output>;
@@ -293,8 +297,8 @@ export type MutationDescriptor<
 };
 
 type SubscriptionDescriptor<
-  Input extends z.ZodTypeAny,
-  Event extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Event extends ParseableSchema,
 > = {
   readonly id: OperationIdOfKind<"subscription">;
   readonly definition: SubscriptionDefinition<Input, Event>;
@@ -318,14 +322,14 @@ export type OperationDescriptorFor<
   Definition extends AnyDefinition | OperationContractMember,
 > = Definition extends {
   kind: "query";
-  input: infer Input extends z.ZodTypeAny;
-  output: infer Output extends z.ZodTypeAny;
+  input: infer Input extends ParseableSchema;
+  output: infer Output extends ParseableSchema;
 }
   ? QueryDescriptor<Input, Output>
   : Definition extends {
         kind: "mutation";
-        input: infer Input extends z.ZodTypeAny;
-        output: infer Output extends z.ZodTypeAny;
+        input: infer Input extends ParseableSchema;
+        output: infer Output extends ParseableSchema;
       }
     ? MutationDescriptor<Input, Output>
     : Definition extends SubscriptionDefinition<infer Input, infer Event>
@@ -333,8 +337,8 @@ export type OperationDescriptorFor<
       : never;
 
 const descriptorMeta = <
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 >(
   id: OperationId,
   definition:
@@ -380,8 +384,8 @@ function isSubscriptionOperationId(
 }
 
 type OperationBuildOptions<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
   Definition extends
     | QueryDefinition<Input, Output>
     | MutationDefinition<Input, Output>,
@@ -393,8 +397,8 @@ type OperationBuildOptions<
 };
 
 function catalogOperation<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 >(
   options: OperationBuildOptions<
     Input,
@@ -423,8 +427,8 @@ function catalogOperation<
 }
 
 function buildSubscriptionDescriptor<
-  Input extends z.ZodTypeAny,
-  Event extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Event extends ParseableSchema,
 >(
   id: OperationId,
   definition: SubscriptionDefinition<Input, Event>,
@@ -454,8 +458,8 @@ function buildSubscriptionDescriptor<
 }
 
 function buildMutationDescriptor<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 >(
   options: OperationBuildOptions<
     Input,
@@ -507,8 +511,8 @@ function buildMutationDescriptor<
 }
 
 function buildQueryDescriptor<
-  Input extends z.ZodTypeAny,
-  Output extends z.ZodTypeAny,
+  Input extends ParseableSchema,
+  Output extends ParseableSchema,
 >(
   options: OperationBuildOptions<Input, Output, QueryDefinition<Input, Output>>,
 ): QueryDescriptor<Input, Output> {
@@ -575,7 +579,7 @@ function buildQueryDescriptor<
         ...policy.freshness,
       });
     },
-    infiniteQueryOptions: <PageParamSchema extends z.ZodTypeAny>(
+    infiniteQueryOptions: <PageParamSchema extends ParseableSchema>(
       input: z.input<Input>,
       infiniteOptions: {
         pageParamSchema: PageParamSchema;

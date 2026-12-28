@@ -1,5 +1,6 @@
 import type { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 export type EntityDetailByEntity = {
   [E in DetailEntity]: z.output<
@@ -51,7 +52,8 @@ export function parseEntityDetailInput(
 
 // SAFETY: the discriminator and its shortcode validation are built together
 // from each tuple member; TypeScript's array map loses that correlation.
-export const entityDetailInputSchema = rawEntityDetailInputSchema as z.ZodType<
-  ParsedEntityDetailInputByEntity[DetailEntity],
-  EntityDetailInputByEntity[DetailEntity]
->;
+export const entityDetailInputSchema =
+  rawEntityDetailInputSchema as ParseableSchema<
+    ParsedEntityDetailInputByEntity[DetailEntity],
+    EntityDetailInputByEntity[DetailEntity]
+  >;

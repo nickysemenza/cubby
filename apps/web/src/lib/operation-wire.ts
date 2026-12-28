@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { nativeSchemaRegistry } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 
@@ -307,16 +308,18 @@ function walk(schema: z.ZodType, io: WireIo, path: string[]): z.ZodType {
  * response body carries (Dates as ISO strings); inputs describe what a JSON
  * request body carries and still parse into the domain input type.
  */
-export function toWire<S extends z.ZodType>(
+export function toWire<S extends ParseableSchema>(
   schema: S,
   io: "output",
 ): z.ZodType<Json<z.output<S>>>;
-export function toWire<S extends z.ZodType>(
+export function toWire<S extends ParseableSchema>(
   schema: S,
   io: "input",
 ): z.ZodType<Json<z.input<S>>, Json<z.input<S>>>;
-export function toWire(schema: z.ZodType, io: WireIo): z.ZodType;
-export function toWire(schema: z.ZodType, io: WireIo): z.ZodType {
+export function toWire(schema: ParseableSchema, io: WireIo): z.ZodType;
+export function toWire(schema: ParseableSchema, io: WireIo): z.ZodType {
+  if (!(schema instanceof z.ZodType))
+    throw new WireSchemaError("toWire requires a ZodType schema", []);
   // SAFETY: the walker maps exactly the node types the `Json<T>` type maps —
   // Date -> ISO string and nothing else changes shape — so the overloads are
   // the truthful static view of the returned runtime schema.

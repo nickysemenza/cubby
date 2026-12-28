@@ -186,7 +186,7 @@ export function USDAFoodList({
           }),
         );
         add(
-          columnHelper.accessor("foodInfo.data_type", {
+          columnHelper.accessor((row) => row.foodInfo.data_type, {
             meta: {
               className: "w-32 max-w-32",
             },

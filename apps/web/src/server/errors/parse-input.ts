@@ -1,3 +1,4 @@
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { z } from "zod";
 
 import { createAppError } from "./app-error";
@@ -11,7 +12,7 @@ const formatValidationMessage = (error: z.ZodError): string =>
     )
     .join(", ");
 
-export const parseInput = <S extends z.ZodType, TInput>(
+export const parseInput = <S extends ParseableSchema, TInput>(
   schema: S,
   input: TInput,
 ): z.output<S> => {

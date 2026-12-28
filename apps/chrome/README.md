@@ -201,9 +201,11 @@ repeated failures it tries again every 15 minutes, including overnight.
 When a store asks a Run for a sign-in or a check, Capture leaves that page open
 in the background, one per site, and stops using the tab. **Open the site**
 shows it, with a note that says what Cubby needs. Once the tab is past the
-sign-in or check, the Run goes on by itself. **Continue** still works if it
-doesn't. A store that answers with its homepage shows no sign-in to wait for, so
-sign in there and choose **Continue**.
+sign-in or check, or any tab shows your orders there, Cubby goes on by itself.
+The Run waits a minute, and **Continue** works that long. After it ended, Cubby
+starts one more Run when you are past the page within a day, unless you restarted
+Chrome. A store that answers with its homepage shows no sign-in to wait for, so
+there only your orders tell.
 
 In Chrome, turn on **Notify me when a site needs me** in Settings to get one
 desktop notification per Run and store. Chrome asks for the permission then. Safari has

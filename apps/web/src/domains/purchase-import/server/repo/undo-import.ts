@@ -281,8 +281,8 @@ async function repairGraph(
         AND peer."purchaseId"<>${purchaseId} AND ${notDeleted("peer")}
       LIMIT 1`)
       .then(({ rows }) => rows),
-    lock ? accountRow.for("no key update") : accountRow,
-    lock ? vendorRow.for("update") : vendorRow,
+    lock ? accountRow.for("no key update").execute() : accountRow.execute(),
+    lock ? vendorRow.for("update").execute() : vendorRow.execute(),
     findRepairWrites(db, { purchaseId }),
   ]);
   const { orderId, vendorId } = z

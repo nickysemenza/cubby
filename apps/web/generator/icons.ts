@@ -1,6 +1,4 @@
-import logosIcons from "@iconify-json/logos/icons.json" with { type: "json" };
-import phIcons from "@iconify-json/ph/icons.json" with { type: "json" };
-import simpleIcons from "@iconify-json/simple-icons/icons.json" with { type: "json" };
+import { readFileSync } from "node:fs";
 import { getIconData, iconToSVG, stringToIcon } from "@iconify/utils";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import {
@@ -28,11 +26,18 @@ const entries = Object.entries(ICONS) as [IconName, IconSpec][];
 
 type IconifySet = Parameters<typeof getIconData>[0];
 
+/** Read at run time: importing ~18 MB of JSON makes the checker build a type for every icon. */
+const readSet = (resolvedUrl: string): IconifySet =>
+  // SAFETY: each installed `@iconify-json` package ships one IconifyJSON document.
+  JSON.parse(readFileSync(new URL(resolvedUrl), "utf8")) as IconifySet;
+
 /** Installed Iconify JSON sets compiled at codegen time into `.gen.tsx` modules. */
 const ICONIFY_SETS: Record<"ph" | "simple-icons" | "logos", IconifySet> = {
-  ph: phIcons,
-  "simple-icons": simpleIcons,
-  logos: logosIcons,
+  ph: readSet(import.meta.resolve("@iconify-json/ph/icons.json")),
+  "simple-icons": readSet(
+    import.meta.resolve("@iconify-json/simple-icons/icons.json"),
+  ),
+  logos: readSet(import.meta.resolve("@iconify-json/logos/icons.json")),
 };
 
 /** `cashFlow` → `cash-flow`: the module file name. */

@@ -660,9 +660,12 @@ async function onPageSettled(
 
   const probe = await readBundle(tabId, "probe").catch(() => null);
   if (!probe) return null;
-  if (!probe.challenge && probe.readiness?.ready !== false && !humanUrl(url))
-    followWaits(passWaits(tabId, url));
   const probeInspection = await inspectBundle(probe);
+  const { kind } = probeInspection;
+  if (!probe.challenge && probe.readiness?.ready !== false && !humanUrl(url))
+    followWaits(
+      passWaits(tabId, url, kind === "order" || kind === "order_list"),
+    );
   const decision = probeInspection.passiveDecision;
 
   if (decision.action !== "capture") {

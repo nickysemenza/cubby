@@ -4,6 +4,7 @@ import {
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { eq, inArray, sql } from "drizzle-orm";
 import { Client } from "pg";
@@ -530,7 +531,7 @@ describe("purchase discovery sweep", () => {
     const reads = statements.filter(({ text }) =>
       /^\s*(?:select|with)\b[\s\S]*"(?:Email|Run)"/iu.test(text),
     );
-    const node: z.ZodType<PlanNode> = z.object({
+    const node: ParseableSchema<PlanNode> = z.object({
       "Node Type": z.string(),
       "Relation Name": z.string().optional(),
       "Actual Loops": z.number(),

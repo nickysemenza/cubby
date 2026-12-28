@@ -3,6 +3,7 @@ import {
   parseEntityId,
   type ImageId,
 } from "@cubby/schemas/identifiers";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { RunStepError, RunStepMeta } from "@cubby/schemas/run-step";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
@@ -348,7 +349,7 @@ const retentionCursor = z.object({
     "emailClassificationObservations",
     "shipmentSourceCaptures",
   ] satisfies MachineryRetentionPhase[]),
-}) satisfies z.ZodType<MachineryRetentionCursor>;
+}) satisfies ParseableSchema<MachineryRetentionCursor>;
 
 const runsStepCursor = z
   .object({

@@ -2,7 +2,8 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { OperationDisposition } from "@cubby/schemas/entity-integrity";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
-import { type output as ZodOutput, type ZodSchema, z } from "zod";
+import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
+import { type output as ZodOutput, z } from "zod";
 
 import type { ListReadRow } from "~/entity/model/list-read-fields";
 import type { USDAClient } from "~/server/clients/usda";
@@ -105,21 +106,21 @@ export interface EntityKernelDeleteResult {
   }>;
 }
 
-type SchemaOutput<S> = S extends ZodSchema ? ZodOutput<S> : never;
-type UnparsedEntityOutput = Parameters<ZodSchema["parse"]>[0];
+type SchemaOutput<S> = S extends ParseableSchema ? ZodOutput<S> : never;
+type UnparsedEntityOutput = Parameters<ParseableSchema["parse"]>[0];
 type SchemasFor<E extends EntitySchemaBindingEntity> =
   EntitySchemaBindingMap[E];
 export interface EntityBindingSchemas {
-  id: ZodSchema;
-  filters: ZodSchema;
-  createInput: ZodSchema | null;
-  updateInput: ZodSchema | null;
-  bulkUpdateInput: ZodSchema | null;
-  output: ZodSchema;
-  detail: ZodSchema;
-  list: ZodSchema;
-  repositoryDetail: ZodSchema;
-  repositoryList: ZodSchema;
+  id: ParseableSchema;
+  filters: ParseableSchema;
+  createInput: ParseableSchema | null;
+  updateInput: ParseableSchema | null;
+  bulkUpdateInput: ParseableSchema | null;
+  output: ParseableSchema;
+  detail: ParseableSchema;
+  list: ParseableSchema;
+  repositoryDetail: ParseableSchema;
+  repositoryList: ParseableSchema;
 }
 
 export type EntityCreateInput<E extends EntitySchemaBindingEntity> =
@@ -173,7 +174,7 @@ interface EntityRepositoryUpdateManyResult<
   warnings?: readonly string[];
 }
 
-type PresentSchemaOutput<S> = ZodOutput<Extract<S, ZodSchema>>;
+type PresentSchemaOutput<S> = ZodOutput<Extract<S, ParseableSchema>>;
 
 /**
  * The kernel's view of a repository (`defineRepository` in
@@ -269,8 +270,8 @@ export type EntityRepository<
 
 export interface EntityMergePort<
   E extends EntitySchemaBindingEntity,
-  SInput extends ZodSchema,
-  SOutput extends ZodSchema,
+  SInput extends ParseableSchema,
+  SOutput extends ParseableSchema,
   TItem,
   TSummary,
 > {
