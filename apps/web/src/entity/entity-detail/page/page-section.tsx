@@ -1,7 +1,5 @@
-import {
-  reportSlot,
-  type ReportSlot,
-} from "@cubby/schemas/entity-report-slots";
+import type { ReportSlot } from "@cubby/schemas/entity-report";
+import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { ENTITY_TIMELINE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/entity-timeline";
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
@@ -21,6 +19,7 @@ import {
 import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { entityTimelineFor } from "~/entity/entity-timeline";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
+import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { formatPlainDate } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -494,7 +493,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
     ...entityTimelineFor(
       // SAFETY: the compiler only admits a timeline section on an
       // entity with `capabilities.timeline`.
-      entity as never,
+      entity as TimelineEntity,
       operations?.timeline,
     ).queryOptions({
       filters: {},
