@@ -115,7 +115,6 @@
     "./entity-link-catalog": "./src/entity-link-catalog.ts",
     "./entity-detail-data": "./src/entity-detail-data.ts",
     "./entity-graph": "./src/entity-graph.ts",
-    "./entity-recommendations": "./src/entity-recommendations.ts",
     "./related-view": "./src/related-view.ts",
     "./relatedness": "./src/relatedness.ts",
     "./related-record-signals": "./src/related-record-signals.ts",

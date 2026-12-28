@@ -289,7 +289,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it("needs the order page for a Product without a listing", async () => {
         const item = await photographed({ seen: null });
         const { save, orderPageRef, productShortcode } = item;
-        await refusedAs(item, save, "wrong_store");
+        await refusedAs(item, save, "wrong_target");
         saved(await save({ orderPageRef }));
         expect(await covers(productShortcode)).toHaveLength(1);
       });
@@ -344,7 +344,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await refusedAs(
           item,
           () => item.save({ orderPageRef: item.orderPageRef }),
-          "wrong_store",
+          "wrong_target",
         );
         expect(verifier).not.toHaveBeenCalled();
       });
@@ -352,7 +352,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       it("refuses a listing two Products have", async () => {
         const item = await photographed();
         await stocked(item.home, "Red cup", { seen: LISTING });
-        await refusedAs(item, item.save, "wrong_store");
+        await refusedAs(item, item.save, "wrong_target");
         expect(verifier).not.toHaveBeenCalled();
       });
 
@@ -403,7 +403,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await change(item);
         expect(await item.save({ orderPageRef })).toMatchObject({
           status: "refused",
-          reason: "wrong_store",
+          reason: "wrong_target",
           detail: expect.stringContaining(detail),
         });
         expect(await covers(productShortcode)).toEqual([]);
@@ -530,7 +530,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         [
           "another Product claims the listing",
           ({ home }) => stocked(home, "Red cup", { seen: LISTING }),
-          "wrong_store",
+          "wrong_target",
         ],
         [
           "the household stops changes",

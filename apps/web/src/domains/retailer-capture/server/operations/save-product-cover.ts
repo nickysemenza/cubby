@@ -319,7 +319,7 @@ async function checkCover(
   ]);
   if (other)
     refuse(
-      "wrong_store",
+      "wrong_target",
       `The listing, the item and ${item.name} do not all name the same ${other}.`,
     );
   return { ...scope, item, commandId, requestDigest };
@@ -342,7 +342,7 @@ async function proveListing(
   const url = verifiedPageUrl(pageUrl);
   if (!url)
     return refuse(
-      "wrong_store",
+      "wrong_target",
       "This page's address cannot be saved as a listing.",
     );
   const held = await listingHeldBy(
@@ -354,14 +354,14 @@ async function proveListing(
   );
   if (held === "own") return;
   if (held === "other_product")
-    refuse("wrong_store", "Another Product has this page as its listing.");
+    refuse("wrong_target", "Another Product has this page as its listing.");
   if (held === "other_listing")
-    refuse("wrong_store", "This Product has another listing at this store.");
+    refuse("wrong_target", "This Product has another listing at this store.");
 
   const { orderId } = scope.target;
   if (!orderPageRef || !orderId)
     return refuse(
-      "wrong_store",
+      "wrong_target",
       "No listing is saved for this Product. Give the order page that links it.",
     );
   const order = await readOrderPage(tx, scope, orderPageRef, orderId);
@@ -372,7 +372,7 @@ async function proveListing(
   );
   if (!links)
     refuse(
-      "wrong_store",
+      "wrong_target",
       "The order page does not link this item to this listing alone.",
     );
 }

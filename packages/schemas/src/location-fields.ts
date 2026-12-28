@@ -19,10 +19,12 @@ export const locationType = withNativeMeta(
 );
 
 /** Location identity for stock, scan, and recommendation responses. */
-export const locationRefOut = z.object({
-  id: locationShortcode,
-  name: z.string(),
-});
+export const locationRefOut = z
+  .object({
+    id: locationShortcode,
+    name: z.string(),
+  })
+  .meta({ id: "RecommendationLocationTarget" });
 export const locationListRefOut = locationRefOut.extend({
   type: locationType.nullable(),
 });

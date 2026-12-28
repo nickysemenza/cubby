@@ -1,6 +1,10 @@
 import type { UserConfig } from "vite-plus";
 
-const rayonThreads = process.env.RAYON_NUM_THREADS || "2";
+const configuredRayonThreads = process.env.RAYON_NUM_THREADS;
+const rayonThreads =
+  configuredRayonThreads && /^[1-9]\d*$/u.test(configuredRayonThreads)
+    ? configuredRayonThreads
+    : "2";
 
 export const staged: NonNullable<UserConfig["staged"]> = {
   "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}": `env RAYON_NUM_THREADS=${rayonThreads} vp lint --fix --threads=2 --no-error-on-unmatched-pattern`,

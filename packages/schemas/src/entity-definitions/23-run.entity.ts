@@ -88,7 +88,7 @@ const RUN_STATUS_OPTIONS = [
   },
   {
     value: "paused_offline",
-    label: "Paused offline (historical)",
+    label: "Paused offline",
     color: "warning",
     phase: "active",
     stage: "waiting",

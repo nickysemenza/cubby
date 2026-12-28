@@ -4614,5 +4614,4 @@ export const purchaseRepairLifecycle: RunPurposeLifecycle = {
   beforeCoordinatorAdmission: carrySavedPage,
   cancelled: (tx, { runId }) => closeOpenRepairWork(tx, runId),
   failed: (tx, { runId }) => closeOpenRepairWork(tx, runId),
-  dispatchFailed: closeOpenRepairWork,
 };

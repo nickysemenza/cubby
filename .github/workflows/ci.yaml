@@ -82,6 +82,9 @@ jobs:
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
               - '{vite.config.ts,tools/{ensure,apple-ffi,rust-fingerprint,vite/tasks}.ts}'
+              - 'package.json'
+              - 'pnpm-workspace.yaml'
+              - 'pnpm-lock.yaml'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
             rust:

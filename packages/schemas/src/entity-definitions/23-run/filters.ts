@@ -31,7 +31,7 @@ export const runFilters = defineEntityFilters({
         },
         {
           value: "paused_offline",
-          label: "Paused offline (historical)",
+          label: "Paused offline",
           color: "var(--warning)",
         },
         {

@@ -110,10 +110,12 @@ const relatednessItemSchema = z
   .meta({ id: "RelatednessItem" });
 
 export const relatednessOutSchema = withNativeMeta(
-  z.object({
-    status: embeddingReadinessSchema,
-    items: z.array(relatednessItemSchema),
-  }),
+  z
+    .object({
+      status: embeddingReadinessSchema,
+      items: z.array(relatednessItemSchema),
+    })
+    .meta({ id: "RecommendationWorkbenchOut" }),
   { nativeConstructible: true },
 );
 export type RelatednessOut = z.infer<typeof relatednessOutSchema>;

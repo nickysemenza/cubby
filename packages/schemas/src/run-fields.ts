@@ -106,7 +106,7 @@ const RUN_STATUS_LABEL = {
   running: "Running",
   paused: "Paused",
   paused_auth: "Agent authorization needed",
-  paused_offline: "Paused offline (historical)",
+  paused_offline: "Paused offline",
   needs_review: "Needs review",
   completed: "Completed",
   cancelled: "Cancelled",

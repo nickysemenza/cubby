@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { shortcodeSchema } from "./identifier-fields";
+import type { ColorToken } from "./values/enum-palette";
 
 export const SHIPMENT_IDENTITY_PERIOD_DAYS = 60;
 
@@ -161,7 +162,7 @@ export const EFFECTIVE_DELIVERY_STATUS_OPTIONS = [
 ] as const satisfies readonly {
   value: EffectiveDeliveryStatus;
   label: string;
-  color: string;
+  color: ColorToken;
 }[];
 
 export const SHIPMENT_STATUS_LABELS = {

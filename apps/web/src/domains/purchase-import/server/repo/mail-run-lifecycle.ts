@@ -320,14 +320,6 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
       await releaseUnsettledMailRunSources(tx, runId),
     );
   },
-  // Its coordinator never started, so nothing else would ever admit these Emails.
-  dispatchFailed: async (tx, runId) => {
-    await reconcileReleasedMail(
-      tx,
-      runId,
-      await releaseUnsettledMailRunSources(tx, runId),
-    );
-  },
   beforeCoordinatorAdmission: async (db, runId, eventId) => {
     await finishEmptyMailRun(db, runId, eventId);
     await waitForMailImportPermission(db, runId);
