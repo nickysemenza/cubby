@@ -74,9 +74,9 @@ enum DetailSlotRegistry {
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
         case .productCategoryCatalog:
             return AnyView(ProductCategoryCatalogDetailSlot(row: row))
-        // Run commands come exclusively from server-projected `availableCommands` via `run.command`,
-        // rendered in the shared page shell's Action bar and More menu (no status rules in Swift).
-        case .runImportControls:
+        // Run custom sections (`work`, `trace`, `changes`, `telemetry`) render directly inside
+        // `RecordPageSectionViews` through the shared planner-driven page shell.
+        case .runWork, .runTrace, .runChanges, .runTelemetry:
             return nil
         default:
             return reportSlot(ReportSlot(rawValue: slot.rawValue), row)
@@ -162,25 +162,8 @@ enum DetailSlotRegistry {
     static func handoff(slot: String, row: EntityRow) -> NativeWebHandoff? {
         guard let handoff = NativePresentationCoverage.detailSlot(slot).handoff else { return nil }
         switch slot {
-        // Import runs only; live and stopped split on whether the run is still moving, as the
-        // import progress slots do.
-        case "run.import-agent-live", "run.import-agent-stopped":
-            guard SharedConstants.importReportRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
-            else { return nil }
-            let live = SharedConstants.activeRunStatuses.contains(row.raw["status"]?.stringValue ?? "")
-            return live == (slot == "run.import-agent-live") ? handoff : nil
-        // Photo Runs only; the Run console keeps their processing and recovery native.
-        case "run.photo-batch":
-            return row.raw["purpose"]?.stringValue == "photo_inventory" ? handoff : nil
-        case "run.browser-repair":
+        case "run.evidence":
             return row.raw["purpose"]?.stringValue == "purchase_repair" ? handoff : nil
-        // Only Runs that own AI evaluations, and only step Runs publish decisions.
-        case "run.evaluations":
-            return SharedConstants.ownedAiWorkRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
-                ? handoff : nil
-        case "run.decisions":
-            return SharedConstants.stepRunPurposes.contains(row.raw["purpose"]?.stringValue ?? "")
-                ? handoff : nil
         default:
             return handoff
         }

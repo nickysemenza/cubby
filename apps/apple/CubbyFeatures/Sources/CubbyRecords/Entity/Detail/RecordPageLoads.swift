@@ -218,14 +218,16 @@ final class RecordPageLoadStore {
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
-        reportBatch: ReportBatchModel?
+        reportBatch: ReportBatchModel?,
+        opening: DetailPagePlanner.Opening? = nil
     ) -> DetailPagePlanner.ReadLoad? {
         let base = rawLoad(
             output,
             row: row,
             relationSections: relationSections,
             connectedRecords: connectedRecords,
-            reportBatch: reportBatch)
+            reportBatch: reportBatch,
+            opening: opening)
         let isEmpty: Bool =
             switch base {
             case .empty: true
@@ -327,7 +329,8 @@ final class RecordPageLoadStore {
         row: EntityRow,
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
-        reportBatch: ReportBatchModel?
+        reportBatch: ReportBatchModel?,
+        opening: DetailPagePlanner.Opening?
     ) -> DetailPagePlanner.ReadLoad? {
         if let custom = customLoads[output] { return custom }
         let connectedDraws = Set(
@@ -373,6 +376,10 @@ final class RecordPageLoadStore {
             let rawSlot = String(output.dropFirst("report:".count))
             guard !rawSlot.isEmpty else { return .empty }
             let slot = ReportSlot(rawValue: rawSlot)
+            if slot == .runImportTimeline, opening == .live {
+                // Folded Agent trace hides on live runs so the trace is never mounted twice.
+                return .empty
+            }
             if RunReportBatch.pagedSlots.contains(slot) {
                 // Cursor-paged slots load on their own `ReportSlotModel`; keep them mounted.
                 return .ready()
@@ -407,15 +414,19 @@ final class RecordPageLoadStore {
             let empty = (timeline?.groups.isEmpty ?? true) && (timeline?.rows?.isEmpty ?? true)
             return empty ? .empty : .ready()
         }
-        if output == "view:run.import-controls" {
-            // Run commands live in the Action bar and More from `availableCommands`.
-            return .empty
+        if output == "view:repair-evidence" {
+            return row.raw["purpose"]?.stringValue == "purchase_repair" ? .ready() : .empty
         }
-        if output == "view:run.photo-batch"
-            || output == "view:run.photo-progress"
-            || output == "view:run.photo-review"
-        {
-            return row.raw["purpose"]?.stringValue == "photo_inventory" ? .ready() : .empty
+        if output == "view:agent-transcript" {
+            guard opening != .live else { return .empty }
+            let purpose = row.raw["purpose"]?.stringValue ?? ""
+            let takesTrace =
+                SharedConstants.importReportRunPurposes.contains(purpose)
+                || purpose == "agent_work"
+            return takesTrace ? .ready() : .empty
+        }
+        if output == "view:run-detail" || output == "view:agent-stream" {
+            return .ready()
         }
         // Other `view:` outputs load inside their own custom component.
         return nil

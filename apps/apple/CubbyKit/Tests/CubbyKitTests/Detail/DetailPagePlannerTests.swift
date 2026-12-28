@@ -306,7 +306,8 @@ struct DetailPagePlannerTests {
 
     @Test func generatedRecordSectionKeysValidateCoverageHandoffs() {
         #expect(RecordSectionKey.ProductCategory.spendingClassification.rawValue == "spending-classification")
-        #expect(RecordSectionKey.Run.photoBatch.rawValue == "photo-batch")
+        #expect(RecordSectionKey.Run.work.rawValue == "work")
+        #expect(RecordSectionKey.Run.evidence.rawValue == "evidence")
         #expect(RecordSectionKey(entity: .productCategory, rawValue: "no-such-section") == nil)
         for (id, status) in NativeCoverageManifest.shared.detailSlot {
             guard let section = status.handoff?.section,

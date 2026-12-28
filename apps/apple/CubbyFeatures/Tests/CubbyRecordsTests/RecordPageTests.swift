@@ -16,7 +16,7 @@ struct RecordPageTests {
         #expect(!EntityDetailView.usesRecordPage(.location))
     }
 
-    @Test("Load store suppresses unused Run custom views and marks photo batch ready only on photo runs")
+    @Test("Load store gates Run evidence to purchase repair and hides folded Agent trace while live")
     func loadStoreMapsStatesAndRunCustomViews() throws {
         let runDescriptor = EntityCatalog[.run]
         let importRow = try #require(
@@ -25,40 +25,52 @@ struct RecordPageTests {
                 "purpose": "mail_import",
                 "status": "completed",
             ]))
-        let photoRow = try #require(
+        let repairRow = try #require(
             runDescriptor.row(from: [
                 "id": "RUN-TEST2",
-                "purpose": "photo_inventory",
-                "status": "running",
+                "purpose": "purchase_repair",
+                "status": "completed",
             ]))
 
         let importStore = RecordPageLoadStore(descriptor: runDescriptor, recordID: "RUN-TEST1")
         #expect(
             importStore.loadOf(
-                "view:run.import-controls",
+                "view:repair-evidence",
                 row: importRow,
                 relationSections: [],
                 connectedRecords: nil,
                 quality: nil,
-                reportBatch: nil) == .empty)
+                reportBatch: nil,
+                opening: .finished) == .empty)
         #expect(
             importStore.loadOf(
-                "view:run.photo-batch",
+                "view:agent-transcript",
                 row: importRow,
                 relationSections: [],
                 connectedRecords: nil,
                 quality: nil,
-                reportBatch: nil) == .empty)
-
-        let photoStore = RecordPageLoadStore(descriptor: runDescriptor, recordID: "RUN-TEST2")
+                reportBatch: nil,
+                opening: .live) == .empty)
         #expect(
-            photoStore.loadOf(
-                "view:run.photo-batch",
-                row: photoRow,
+            importStore.loadOf(
+                "view:agent-transcript",
+                row: importRow,
                 relationSections: [],
                 connectedRecords: nil,
                 quality: nil,
-                reportBatch: nil) == .ready())
+                reportBatch: nil,
+                opening: .finished) == .ready())
+
+        let repairStore = RecordPageLoadStore(descriptor: runDescriptor, recordID: "RUN-TEST2")
+        #expect(
+            repairStore.loadOf(
+                "view:repair-evidence",
+                row: repairRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil,
+                opening: .finished) == .ready())
     }
 
     @Test("Sparse and full synthetic categories plan expected visible sections, previews, and More actions")

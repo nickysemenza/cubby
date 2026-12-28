@@ -28,7 +28,7 @@ private final class FakeReports: ReportServing {
     let calls = Mutex(Calls())
     /// The import call (1-based) that reports a failure; 0 means none do.
     let importFailsOnCall = Mutex(0)
-    /// When set, `run.control` answers with a server error.
+    /// When set, `run.command` answers with a server error.
     let controlFails = Mutex(false)
     let controlOutput = Mutex<JSONValue?>(nil)
     let pages: Mutex<[EntityReportOut]>
@@ -79,7 +79,7 @@ private final class FakeReports: ReportServing {
     }
     func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue {
         switch operation {
-        case "run.control":
+        case "run.command":
             if let output = controlOutput.withLock({ $0 }) { return output }
             let successor = try await controlRun(body)
             return successor.map { ["successor": ["publicId": .string($0)]] } ?? [:]
@@ -161,7 +161,7 @@ private func report(
 private let cancel = #"""
     {"id": "cancel-run", "label": "Cancel Run", "prominent": true,
      "confirm": "Cancel this Run?",
-     "request": {"kind": "operation", "operation": "run.control", "body": {"runId": "RUN-4K7M", "action": "cancel"}}}
+     "request": {"kind": "operation", "operation": "run.command", "body": {"runId": "RUN-4K7M", "command": "cancel", "revision": "rev-1"}}}
     """#
 
 private let dismiss = #"""
@@ -272,7 +272,8 @@ struct ReportSlotModelTests {
         #expect(await model.run(action, confirmed: true) != nil)
         let sent = try #require(service.calls.withLock { $0.controls.first })
         #expect(sent["runId"] == "RUN-4K7M")
-        #expect(sent["action"] == "cancel")
+        #expect(sent["command"] == "cancel")
+        #expect(sent["revision"] == "rev-1")
         #expect(service.calls.withLock { $0.controls.count } == 1)
     }
 
@@ -553,7 +554,7 @@ struct ReportSlotModelTests {
         let retry: ReportCommand = try decode(
             #"""
             {"id": "r", "label": "Retry", "prominent": false, "confirm": null,
-             "request": {"kind": "operation", "operation": "run.control", "body": {"runId": "RUN-4K7M", "action": "retry"}}}
+             "request": {"kind": "operation", "operation": "run.command", "body": {"runId": "RUN-4K7M", "command": "retry", "revision": "rev-1"}}}
             """#)
         let service = FakeReports([try report(live: false, status: "completed")])
         service.controlFails.withLock { $0 = true }

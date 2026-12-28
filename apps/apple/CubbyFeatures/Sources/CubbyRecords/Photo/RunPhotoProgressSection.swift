@@ -6,8 +6,8 @@ import SwiftUI
 
 /// A photo-inventory Run's processing: upload and description progress, the lifecycle status,
 /// per-photo recovery and the start of grouping. List content, so the Run console places it
-/// among its own sections. Reviewing the proposed groups is web's: the console's `photo-batch`
-/// slot is a handoff row to `run/<id>#photo-batch`.
+/// among its own sections. Reviewing the proposed groups is web's: the Run's `work` section
+/// leads with photo progress and a handoff row to `run/<id>#work`.
 struct RunPhotoProgressSection: View {
     let runID: String
     let session: RunConsoleSession

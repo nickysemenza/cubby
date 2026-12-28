@@ -286,7 +286,7 @@ private struct RunningView: View {
     @Environment(AppModel.self) private var appModel
 
     private func webReviewURL(_ runID: String) -> URL {
-        appModel.webHandoff.url(.record(id: runID, section: RecordSectionKey.Run.photoBatch))
+        appModel.webHandoff.url(.record(id: runID, section: RecordSectionKey.Run.work))
     }
 
     private func runDestination(_ runID: String) -> RouteDestinationView {

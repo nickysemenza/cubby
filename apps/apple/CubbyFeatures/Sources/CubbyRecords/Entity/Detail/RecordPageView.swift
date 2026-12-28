@@ -152,7 +152,8 @@ struct RecordPageContent: View {
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     quality: quality,
-                    reportBatch: reportBatch)
+                    reportBatch: reportBatch,
+                    opening: runOpening)
             },
             can: { action in
                 if action == "edit" { return onEdit != nil }

@@ -749,36 +749,53 @@ struct RecordPageSectionView: View {
                 CategorySpendingSection(row: row, onChanged: onChanged)
             }
 
-        case "run.photo-batch", "run.photo-progress", "run.photo-review":
-            if row.raw["purpose"]?.stringValue == "photo_inventory" {
+        case "run.work":
+            runWorkSection
+
+        case "run.evidence":
+            if row.raw["purpose"]?.stringValue == "purchase_repair" {
                 RecordPageSectionFrame(
                     section: section,
                     place: place,
-                    countText: countText,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    failureMessage: failureMessage,
-                    onRetry: retryAction,
-                    loadsItself: true
+                    countText: nil,
+                    summaryLine: "Visited pages and staged evidence",
+                    isExpanded: isExpanded
                 ) {
                     EmptyView()
                 } content: {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        if let runSession {
-                            RunPhotoProgressContent(runID: row.id, session: runSession)
-                        }
-                        handoffRow(
-                            label: "Review photo groups on web",
-                            sectionKey: RecordSectionKey(entity: .run, rawValue: section.id)
-                                ?? RecordSectionKey.Run.photoBatch
-                        )
-                    }
+                    handoffRow(
+                        label: "Review repair evidence on web",
+                        sectionKey: RecordSectionKey.Run.evidence
+                    )
                 }
             }
 
-        case "run.import-controls":
-            // Run commands are projected from `availableCommands` in the Action bar and More.
-            EmptyView()
+        case "run.trace":
+            runTraceSection
+
+        case "run.changes":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                EmptyView()
+            } content: {
+                ReportDetailSlot(
+                    slot: .runChanges,
+                    id: row.id,
+                    host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                    shownStatus: row.raw["status"]?.stringValue
+                )
+            }
+
+        case "run.telemetry":
+            runTelemetrySection
 
         default:
             // Any manifest section drawing a report renders through `ReportDetailSlot` without
@@ -838,6 +855,226 @@ struct RecordPageSectionView: View {
                 }
             }
         }
+    }
+
+    // MARK: Run custom sections
+
+    @ViewBuilder
+    private var runWorkSection: some View {
+        let purpose = row.raw["purpose"]?.stringValue ?? ""
+        let failureCode = row.raw["failureCode"]?.stringValue
+        let dispatchError = row.raw["dispatchError"]?.stringValue
+        let slots = orderedRunWorkSlots()
+        let visibleSlots = slots.filter { slot in
+            guard let presentation = reportBatch?.presentation(for: slot) else { return false }
+            return !presentation.blocks.isEmpty
+        }
+
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countText,
+            summaryLine: summaryLine,
+            isExpanded: isExpanded,
+            failureMessage: failureMessage,
+            onRetry: retryAction,
+            loadsItself: true
+        ) {
+            EmptyView()
+        } content: {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if purpose == "photo_inventory" {
+                    if let runSession {
+                        RunPhotoProgressContent(runID: row.id, session: runSession)
+                    }
+                    handoffRow(
+                        label: "Review photo groups on web",
+                        sectionKey: RecordSectionKey.Run.work
+                    )
+                }
+
+                if (failureCode != nil && !(failureCode?.isEmpty ?? true))
+                    || (dispatchError != nil && !(dispatchError?.isEmpty ?? true))
+                {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        if let failureCode, !failureCode.isEmpty {
+                            Label(
+                                failureCode.replacingOccurrences(of: "_", with: " ").capitalized,
+                                icon: .warning
+                            )
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(CubbyTokens.destructive)
+                        }
+                        if let dispatchError, !dispatchError.isEmpty {
+                            Text(dispatchError)
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(CubbyTokens.Space.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                            .fill(CubbyTokens.destructiveSurface)
+                    )
+                }
+
+                if purpose == "purchase_repair" {
+                    handoffRow(
+                        label: "Open browser repair on web",
+                        sectionKey: RecordSectionKey.Run.work
+                    )
+                }
+
+                if !visibleSlots.isEmpty {
+                    ForEach(visibleSlots, id: \.self) { slot in
+                        ReportDetailSlot(
+                            slot: slot,
+                            id: row.id,
+                            host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                            shownStatus: row.raw["status"]?.stringValue
+                        )
+                    }
+                } else if let reportBatch, !reportBatch.isLoaded && reportBatch.loadError == nil {
+                    LoadingIndicator(label: "Loading run work")
+                } else if purpose != "photo_inventory"
+                    && purpose != "purchase_repair"
+                    && (failureCode?.isEmpty ?? true)
+                    && (dispatchError?.isEmpty ?? true)
+                {
+                    emptyLine("No work recorded for this run yet.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var runTraceSection: some View {
+        let timelineHasBlocks =
+            reportBatch?.presentation(for: .runImportTimeline)?.blocks.isEmpty == false
+        let traceSummary =
+            reportBatch?.presentation(for: .runImportTimeline)?.glance?.figure
+            ?? "Timeline and agent transcript"
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countText,
+            summaryLine: traceSummary,
+            isExpanded: isExpanded,
+            failureMessage: failureMessage,
+            onRetry: retryAction,
+            loadsItself: true
+        ) {
+            EmptyView()
+        } content: {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                if timelineHasBlocks || reportBatch?.isLoaded == false {
+                    ReportDetailSlot(
+                        slot: .runImportTimeline,
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue
+                    )
+                }
+                handoffRow(
+                    label: "Open agent trace on web",
+                    sectionKey: RecordSectionKey.Run.trace
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var runTelemetrySection: some View {
+        let declaredDraws =
+            descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
+        let fieldKeys = declaredDraws.compactMap { output -> String? in
+            guard output.hasPrefix("field:") else { return nil }
+            return String(output.dropFirst("field:".count))
+        }
+        let hasDiagnostics =
+            reportBatch?.presentation(for: .runDiagnostics)?.blocks.isEmpty == false
+        let hasDebugLog =
+            reportBatch?.presentation(for: .runImportDebugLog)?.blocks.isEmpty == false
+
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countText,
+            summaryLine: summaryLine,
+            isExpanded: isExpanded,
+            failureMessage: failureMessage,
+            onRetry: retryAction,
+            loadsItself: true
+        ) {
+            EmptyView()
+        } content: {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                if hasDiagnostics || reportBatch?.isLoaded == false {
+                    ReportDetailSlot(
+                        slot: .runDiagnostics,
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue
+                    )
+                }
+                ReportDetailSlot(
+                    slot: .runAiUsage,
+                    id: row.id,
+                    host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                    shownStatus: row.raw["status"]?.stringValue
+                )
+                if hasDebugLog {
+                    ReportDetailSlot(
+                        slot: .runImportDebugLog,
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue
+                    )
+                }
+                if !fieldKeys.isEmpty {
+                    FieldsSectionView(
+                        descriptor: descriptor,
+                        row: row,
+                        keys: fieldKeys,
+                        exactKeys: true,
+                        showsUnrecordedSummary: false
+                    )
+                }
+            }
+        }
+    }
+
+    private func orderedRunWorkSlots() -> [ReportSlot] {
+        let declared =
+            descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
+        let declaredSlots = declared.compactMap { output -> ReportSlot? in
+            guard output.hasPrefix("report:") else { return nil }
+            let raw = String(output.dropFirst("report:".count))
+            guard !raw.isEmpty else { return nil }
+            return ReportSlot(rawValue: raw)
+        }
+        let preferredOrder: [ReportSlot] =
+            if section.opening == .live {
+                [
+                    .runOpenWork, .runLiveProgress, .runImportProgressLive, .runSteps,
+                    .runResults, .runImportStats, .runImportPurchases, .runImportPreparedOrders,
+                    .runImportTargets,
+                ]
+            } else {
+                [
+                    .runResults, .runOpenWork, .runImportStats, .runImportPurchases,
+                    .runImportPreparedOrders, .runImportTargets, .runImportProgressStopped,
+                    .runSteps, .runLiveProgress,
+                ]
+            }
+        let declaredSet = Set(declaredSlots)
+        var ordered = preferredOrder.filter { declaredSet.contains($0) }
+        for slot in declaredSlots where !ordered.contains(slot) {
+            ordered.append(slot)
+        }
+        return ordered
     }
 
     private func firstReportSlot(in section: DetailPagePlanner.PlannedSection) -> ReportSlot? {
