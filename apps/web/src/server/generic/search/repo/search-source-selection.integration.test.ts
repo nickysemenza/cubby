@@ -1,4 +1,6 @@
-import { sql } from "drizzle-orm";
+import type { ProductCategoryId } from "@cubby/schemas/identifiers";
+import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
@@ -12,6 +14,7 @@ import {
 import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
@@ -19,8 +22,10 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import {
   cookbook as cookbookTable,
+  image,
   imageDerivative,
   location,
+  project,
   shipmentItem,
 } from "~/server/db/schema";
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/entity-kernel/repo/image-media-sql";
@@ -39,6 +44,7 @@ import {
   createLocationFixture,
   createProductIdentityFixture,
   insertEntityAttachments,
+  insertEntityFixtures,
   makeCookbookExtraction,
   makeLocationInput,
   makeProductInput,
@@ -930,5 +936,61 @@ describe("search source selection", () => {
     expect(afterFlip.get(`task:${childTask.id}`)).toBe(totePhoto.key);
     expect(afterFlip.get(`project:${purchaseProject.id}`)).toBe(totePhoto.key);
     expect(afterFlip.get(`project:${taskProject.id}`)).toBe(totePhoto.key);
+  });
+
+  it("refreshes the household Project cover when a food item photo goes missing and comes back", async () => {
+    const [household] = await insertEntityFixtures(ctx.db, project, "project", [
+      { shortcode: "PRJ-HSHD", name: "Synthetic household" },
+    ]);
+    const food = await unwrapDb(ctx.db).execute<{ id: ProductCategoryId }>(
+      sql`SELECT id FROM "ProductCategory" WHERE feature = ${productCategoryFeature.enum.food} AND "deletedAt" IS NULL LIMIT 1`,
+    );
+    const oats = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic oats",
+      brandId: await findOrCreateVendor(ctx.db, "Synthetic mill"),
+      categoryId: food.rows[0]!.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic oats line",
+      cost: 100n,
+      productId: oats.id,
+      date: "2026-03-01",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "item_line",
+    });
+    const photo = (name: string, sha: string) =>
+      createUploadedImageRecord(ctx.db, {
+        key: `uploads/synthetic-${name}.jpg`,
+        filename: `synthetic-${name}.jpg`,
+        contentType: "image/jpeg",
+        size: 1024,
+        sha256: sha.repeat(64),
+      });
+    const box = await photo("oats-box", "1");
+    const item = await photo("oats", "2");
+    await insertEntityAttachments(ctx.db, [
+      { entityId: oats.id, imageId: box.id, purpose: "packaging" },
+      { entityId: oats.id, imageId: item.id, sortOrder: 1, purpose: "item" },
+    ]);
+    const cover = async () => {
+      await drainFixtureDerivedWrites(ctx.db);
+      const { rows } = await unwrapDb(ctx.db).execute<{ key: string | null }>(
+        sql`SELECT "coverImageKey" AS key FROM "SearchDocument" WHERE "entityId" = ${household!.id}`,
+      );
+      return rows[0]?.key;
+    };
+    const setStorage = (status: "missing" | "available") =>
+      getDb(ctx.db)
+        .update(image)
+        .set({ storageStatus: status })
+        .where(eq(image.id, item.id));
+
+    expect(await cover()).toBe(item.key);
+    await setStorage("missing");
+    expect(await cover()).toBe(box.key);
+    await setStorage("available");
+    expect(await cover()).toBe(item.key);
   });
 });

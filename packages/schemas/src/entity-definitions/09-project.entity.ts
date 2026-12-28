@@ -1668,6 +1668,18 @@ Rules:
         where: { entityKind: "product" },
         targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
       },
+      {
+        table: "Image",
+        match: { id: "id" },
+        columns: [
+          "deletedAt",
+          "shortcode",
+          "renderStatus",
+          "storageStatus",
+          "detectedContentType",
+        ],
+        targetWhere: { shortcode: HOUSEHOLD_PROJECT_SHORTCODE },
+      },
     ],
   },
   capabilities: {
