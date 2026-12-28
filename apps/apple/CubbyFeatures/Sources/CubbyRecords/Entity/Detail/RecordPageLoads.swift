@@ -163,8 +163,14 @@ final class RecordPageLoadStore {
     }
 
     /// Creates the models that need a client. Safe to call again.
-    func attach(client: CubbyClient) {
+    func attach(
+        client: CubbyClient,
+        currentMutationRevision: (@MainActor () -> Int)? = nil
+    ) {
         if let reportBatches {
+            if let currentMutationRevision {
+                reportBatches.currentMutationRevision = currentMutationRevision
+            }
             if !slotPlan.eager.isEmpty, reportBatch == nil {
                 reportBatch = reportBatches.batch(service: client, id: recordID, shownStatus: nil)
             }

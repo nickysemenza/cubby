@@ -161,6 +161,11 @@ public final class ReportBatchModel: PolledReadOwner {
     public var setting: ReportSetting?
     /// The status the detail screen currently shows; set again after the record reloads.
     public var shownStatus: String?
+    /// Supplies the app's current `entityMutationRevision` so a closed-evidence batch knows
+    /// whether its loaded data is still current when opened or revisited.
+    @ObservationIgnored public var currentMutationRevision: (@MainActor () -> Int?)?
+    /// The mutation revision that was current when the last successful full load started.
+    public private(set) var loadedMutationRevision: Int?
     @ObservationIgnored public var onRecordStale: (@MainActor () -> Void)?
 
     @ObservationIgnored private let service: any ReportServing
@@ -189,10 +194,25 @@ public final class ReportBatchModel: PolledReadOwner {
 
     public func contains(_ slot: ReportSlot) -> Bool { slots.contains(slot) }
 
-    /// Reads the batch once without starting polling (used for closed evidence batches so they
-    /// load beside the page without polling while closed).
+    /// Whether the batch's last successful full load matches the app's latest mutation revision.
+    public var isCurrentForLatestMutation: Bool {
+        guard let current = currentMutationRevision?() else { return true }
+        return loadedMutationRevision == current
+    }
+
+    /// Reads the batch once without starting polling, or catches up if an entity mutation happened
+    /// since the last load (used for closed-evidence batches on initial load and on return).
     public func loadOnce() async {
-        guard !isLoaded, !isLoading else { return }
+        if isLoaded {
+            guard !isCurrentForLatestMutation else { return }
+            if let current = currentMutationRevision?() {
+                await refresh(forMutationRevision: current)
+            } else {
+                await refresh()
+            }
+            return
+        }
+        guard !isLoading else { return }
         await refresh()
     }
 
@@ -231,14 +251,19 @@ public final class ReportBatchModel: PolledReadOwner {
     /// triggers the one batch read and the rest skip redundant reads.
     public func refresh(forMutationRevision revision: Int) async {
         if let last = lastRefreshedMutationRevision, revision <= last { return }
+        let previous = lastRefreshedMutationRevision
         lastRefreshedMutationRevision = revision
         await refresh()
+        if loadFailure != nil, lastRefreshedMutationRevision == revision {
+            lastRefreshedMutationRevision = previous
+        }
     }
 
     public func refresh() async {
         await poll.refresh { [self] in
             let sentAt = ContinuousClock.now
             let requestSetting = setting
+            let requestMutationRevision = currentMutationRevision?()
             do {
                 var next: [ReportSlot: ReportPresentation] = [:]
                 var nextSettings: [ReportSlot: ReportSetting?] = [:]
@@ -277,6 +302,12 @@ public final class ReportBatchModel: PolledReadOwner {
                     readAt = sentAt
                 }
                 loadFailure = nil
+                if let requestMutationRevision {
+                    loadedMutationRevision = requestMutationRevision
+                    lastRefreshedMutationRevision = max(
+                        lastRefreshedMutationRevision ?? requestMutationRevision,
+                        requestMutationRevision)
+                }
                 isLoaded = true
                 revision += 1
                 if live {
@@ -348,10 +379,15 @@ public final class ReportBatchModel: PolledReadOwner {
     // MARK: Polling
 
     /// Keeps the batch fresh until the matching `release()`; the loop polls only while the
-    /// record is `live`.
+    /// record is `live`. Skips an initial reread on open only when already loaded, healthy, and
+    /// current for the latest mutation revision.
     public func retain() {
         let skip =
-            skipRefreshOnRetainWhenLoaded && isLoaded && loadFailure == nil && slotFailures.isEmpty
+            skipRefreshOnRetainWhenLoaded
+            && isLoaded
+            && loadFailure == nil
+            && slotFailures.isEmpty
+            && isCurrentForLatestMutation
         poll.retain(skipInitialRefresh: skip)
     }
 
@@ -376,6 +412,8 @@ public final class ReportBatchStore {
     private var closedEvidenceBatches: [String: ReportBatchModel] = [:]
     /// Keyed by `"\(id)|\(sectionID)"`.
     private var onOpeningBatches: [String: ReportBatchModel] = [:]
+    /// Supplies the app's current `entityMutationRevision` to every batch created by this store.
+    @ObservationIgnored public var currentMutationRevision: (@MainActor () -> Int)?
     /// Called when the eager batch reports a status the screen's record does not show.
     /// Closed evidence and `loadOnOpen` batches never trigger `onRecordStale`.
     @ObservationIgnored public var onRecordStale: (() -> Void)?
@@ -409,6 +447,7 @@ public final class ReportBatchStore {
         }
         let batch = ReportBatchModel(
             id: id, slots: plan.eager, shownStatus: shownStatus, service: service)
+        batch.currentMutationRevision = { [weak self] in self?.currentMutationRevision?() }
         batch.onRecordStale = { [weak self] in self?.onRecordStale?() }
         eagerBatches[id] = batch
         return batch
@@ -422,6 +461,7 @@ public final class ReportBatchStore {
         let batch = ReportBatchModel(
             id: id, slots: plan.closedEvidence, skipRefreshOnRetainWhenLoaded: true,
             service: service)
+        batch.currentMutationRevision = { [weak self] in self?.currentMutationRevision?() }
         closedEvidenceBatches[id] = batch
         return batch
     }
@@ -436,6 +476,7 @@ public final class ReportBatchStore {
         let key = "\(id)|\(sectionID)"
         if let existing = onOpeningBatches[key] { return existing }
         let batch = ReportBatchModel(id: id, slots: deferred.slots, service: service)
+        batch.currentMutationRevision = { [weak self] in self?.currentMutationRevision?() }
         onOpeningBatches[key] = batch
         return batch
     }

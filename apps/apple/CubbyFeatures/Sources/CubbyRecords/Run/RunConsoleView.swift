@@ -265,6 +265,9 @@ package struct RunConsoleView: View {
         screen.switchRun(to: runID)
         await initialLoad()
         guard !Task.isCancelled else { return }
+        screen.reportBatches.currentMutationRevision = { [appModel] in
+            appModel.entityMutationRevision
+        }
         let batch = screen.reportBatches.batch(
             service: appModel.client,
             id: runID,

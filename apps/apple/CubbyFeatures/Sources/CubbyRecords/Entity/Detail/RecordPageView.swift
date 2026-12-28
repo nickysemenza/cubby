@@ -316,14 +316,23 @@ struct RecordPageContent: View {
             // The page's eager reports load once and poll while any is live, whether or not a
             // section that draws one is on screen: figures and open sections read them too.
             .task(id: row.id) {
-                loads.attach(client: appModel.client)
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
                 await loads.reportBatch?.hold()
             }
             // Closed evidence reports load once in their own batch beside the page: never blocking
-            // figures or main content, never polling while closed, hidden when empty.
+            // figures or main content, never polling while closed, hidden when empty, catching up
+            // on return if another record mutated while away.
             .task(id: "\(row.id):closedEvidence") {
-                loads.attach(client: appModel.client)
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
                 await loads.closedEvidenceBatch?.loadOnce()
+            }
+            // Closed evidence spans other record types (e.g. a Product's Runs fold); refresh loaded
+            // closed evidence on each new mutation revision and catch up on return.
+            .task(id: appModel.entityMutationRevision) {
+                let revision = appModel.entityMutationRevision
+                loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+                guard let aside = loads.closedEvidenceBatch, aside.isLoaded else { return }
+                await aside.refresh(forMutationRevision: revision)
             }
             .onChange(of: detailRefreshToken) { _, token in
                 guard token > 0 else { return }

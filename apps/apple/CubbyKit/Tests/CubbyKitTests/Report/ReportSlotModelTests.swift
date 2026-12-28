@@ -1340,4 +1340,47 @@ struct ReportSlotModelTests {
         #expect((err as? URLError)?.code == .notConnectedToInternet)
         #expect(DiagnosticGrouping.isExpected(err))
     }
+
+    @Test("Closed evidence refreshes after a cross-entity mutation and skips open read only when current")
+    func closedEvidenceRefreshesAfterCrossEntityMutationAndCatchesUpOnReturn() async throws {
+        let mutationRevision = Mutex(1)
+        let service = FakeReports([
+            try report(live: false, status: "running", rows: [row("run-running")]),
+            try report(live: false, status: "cancelled", rows: [row("run-cancelled")]),
+            try report(live: false, status: "completed", rows: [row("run-completed")]),
+        ])
+        let store = ReportBatchStore(descriptor: EntityCatalog[.product])
+        store.currentMutationRevision = { mutationRevision.withLock { $0 } }
+        let aside = try #require(store.closedEvidenceBatch(service: service, id: "PRD-1"))
+
+        // Initial closed load at revision 1.
+        await aside.loadOnce()
+        #expect(rowIDs(aside.presentation(for: .productRuns)) == ["run-running"])
+        #expect(service.calls.withLock { $0.reads.count } == 1)
+
+        // Opening the fold while still at revision 1 skips a redundant read.
+        aside.retain()
+        #expect(service.calls.withLock { $0.reads.count } == 1)
+        aside.release()
+
+        // Another record type (a Run) mutates -> revision advances to 2.
+        // Opening the fold before background refresh lands must NOT skip the stale read.
+        mutationRevision.withLock { $0 = 2 }
+        aside.retain()
+        await aside.pollTask?.waitUnlessCancelled()
+        #expect(service.calls.withLock { $0.reads.count } == 2)
+        #expect(rowIDs(aside.presentation(for: .productRuns)) == ["run-cancelled"])
+        aside.release()
+
+        // Another mutation happens while away -> revision advances to 3.
+        // Returning to the page (`loadOnce`) catches up once; opening afterwards skips redundant read.
+        mutationRevision.withLock { $0 = 3 }
+        await aside.loadOnce()
+        #expect(service.calls.withLock { $0.reads.count } == 3)
+        #expect(rowIDs(aside.presentation(for: .productRuns)) == ["run-completed"])
+
+        aside.retain()
+        #expect(service.calls.withLock { $0.reads.count } == 3)
+        aside.release()
+    }
 }
