@@ -1,3 +1,11 @@
+import type { Entity } from "@cubby/schemas/entity";
+import type { EntityRelationship } from "@cubby/schemas/entity-integrity";
+import {
+  entityManifest,
+  imageDisplayBindings,
+} from "@cubby/schemas/entity-manifest";
+import { CUTOUT_ELIGIBLE_ENTITY_KINDS } from "@cubby/schemas/image-summary";
+import { searchableEntities } from "@cubby/schemas/search";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { is } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -299,5 +307,232 @@ describe("resolveInputTargets path + targetWhere scoping", () => {
     expect(ids).toEqual([HOUSEHOLD_PROJECT_ID]);
     expect(queries).toHaveLength(1);
     expect(queries[0]!.text).toContain('FROM "Project"');
+  });
+
+  it("ignores previous match values when neither the match column nor any where column changed on a live update", async () => {
+    const productSearch = storedDerived("product", "searchDocument")!;
+    const derivativeInput = productSearch.inputs.find(
+      (input) => input.table === "ImageDerivative",
+    )!;
+    const DERIVATIVE_ID = "00000000-0000-4000-8000-000000000021";
+    const IMAGE_ID = "00000000-0000-4000-8000-000000000022";
+    const PRODUCT_ID = "00000000-0000-4000-8000-000000000023";
+
+    // pending -> pending update on `key` (neither `imageId` nor `status`/`purpose` changed):
+    // seedValues returns [] because status <> 'ready', and previous must not resurrect IMAGE_ID.
+    const pendingMock = recordingMockDb((text) => {
+      if (text.includes('FROM "ImageDerivative"')) return [];
+      throw new Error(
+        `Should not traverse attachments for non-matching pending update: ${text}`,
+      );
+    });
+    expect(
+      await resolveInputTargets(
+        pendingMock.db,
+        productSearch,
+        derivativeInput,
+        {
+          table: "ImageDerivative",
+          ids: [DERIVATIVE_ID],
+          columns: ["key"],
+          created: false,
+          previous: { imageId: [IMAGE_ID] },
+        },
+        250,
+      ),
+    ).toEqual([]);
+    expect(pendingMock.queries).toHaveLength(1);
+
+    // DELETE (created: true) still uses previous.imageId so removing a ready cutout refreshes.
+    const deleteMock = recordingMockDb((text) => {
+      if (text.includes('FROM "ImageDerivative"')) return [];
+      if (text.includes('FROM "EntityAttachment"'))
+        return [{ value: PRODUCT_ID }];
+      if (text.includes('FROM "Product"')) return [{ value: PRODUCT_ID }];
+      throw new Error(`Unexpected query: ${text}`);
+    });
+    expect(
+      await resolveInputTargets(
+        deleteMock.db,
+        productSearch,
+        derivativeInput,
+        {
+          table: "ImageDerivative",
+          ids: [DERIVATIVE_ID],
+          columns: [],
+          created: true,
+          previous: { imageId: [IMAGE_ID] },
+        },
+        250,
+      ),
+    ).toEqual([PRODUCT_ID]);
+  });
+});
+
+describe("borrowed Product cover search dependencies", () => {
+  const stepTablesOf = (
+    inputs: EntityStoredDerivedDeclaration["inputs"],
+    table: string,
+    whereKind?: string,
+  ) =>
+    inputs
+      .filter(
+        (input) =>
+          input.table === table &&
+          (whereKind === undefined || input.where?.entityKind === whereKind),
+      )
+      .flatMap((input) => {
+        const paths = input.paths?.length ? input.paths : [input.path ?? []];
+        return paths.map((steps) => ({
+          match: input.match,
+          steps,
+        }));
+      });
+
+  it("covers every searchable entity's Product display-source paths, inherited edges, and cutout eligibility", () => {
+    for (const entity of searchableEntities) {
+      const searchDecl = storedDerived(entity, "searchDocument")!;
+      expect(searchDecl, `${entity} missing searchDocument`).toBeDefined();
+
+      const productBindings = imageDisplayBindings[entity].filter(
+        (binding) => binding.targetEntity === "product",
+      );
+      const borrowsProduct =
+        productBindings.length > 0 ||
+        entity === "shipment" ||
+        entity === "sourceTransactionRecord";
+
+      const attachmentPaths = stepTablesOf(
+        searchDecl.inputs,
+        "EntityAttachment",
+        "product",
+      );
+      const hasDerivativeInput = searchDecl.inputs.some(
+        (input) =>
+          input.table === "ImageDerivative" &&
+          input.where?.purpose === "transparent" &&
+          input.where?.status === "ready",
+      );
+
+      // Cutout-eligible searchable entities with own or borrowed Product covers
+      // must declare ready transparent ImageDerivative inputs; others must not.
+      const shouldWatchCutouts =
+        CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity) &&
+        (borrowsProduct || entityManifest[entity].images.storage !== false);
+      expect(hasDerivativeInput, `${entity} ImageDerivative input`).toBe(
+        shouldWatchCutouts,
+      );
+
+      if (!borrowsProduct) continue;
+
+      expect(
+        attachmentPaths.length,
+        `${entity} must declare Product EntityAttachment search inputs`,
+      ).toBeGreaterThan(0);
+
+      // Every declared display-source edge's intermediate table must appear in
+      // at least one Product EntityAttachment dependency path.
+      for (const binding of productBindings) {
+        let current: Entity = entity;
+        for (const key of binding.relationPath) {
+          const relationships: readonly EntityRelationship[] =
+            entityManifest[current].relationships;
+          const relation = relationships.find(
+            (candidate) => candidate.key === key,
+          )!;
+          if (!("steps" in relation.provenance)) {
+            throw new Error(
+              `Expected local-path provenance for ${current}.${key}`,
+            );
+          }
+          for (const step of relation.provenance.steps) {
+            const [edgeTable] = step.edge.split(".");
+            if (!edgeTable || edgeTable === "Product") continue;
+            const tableName = edgeTable.startsWith("EntityLink[")
+              ? "EntityLink"
+              : edgeTable;
+            const covered =
+              tableName === entityManifest[entity].dbTable
+                ? attachmentPaths.some(
+                    ({ match, steps }) =>
+                      (steps.length === 0 &&
+                        Object.values(match).some((col) => col !== "id")) ||
+                      steps.some((s) => s.table === tableName),
+                  )
+                : attachmentPaths.some(({ steps }) =>
+                    steps.some((s) => s.table === tableName),
+                  );
+            expect(
+              covered,
+              `${entity} searchDocument missing ${tableName} for ${binding.ruleId}`,
+            ).toBe(true);
+          }
+          current = relation.target;
+        }
+      }
+    }
+
+    // Specific resolver-only and inherited paths beyond plain FK edges:
+    const shipmentAttachments = stepTablesOf(
+      storedDerived("shipment", "searchDocument")!.inputs,
+      "EntityAttachment",
+      "product",
+    );
+    expect(
+      shipmentAttachments.some(({ steps }) =>
+        steps.some(
+          (step) =>
+            step.table === "ShipmentItem" &&
+            step.from === "productId" &&
+            step.to === "shipmentId",
+        ),
+      ),
+    ).toBe(true);
+
+    const taskAttachments = stepTablesOf(
+      storedDerived("task", "searchDocument")!.inputs,
+      "EntityAttachment",
+      "product",
+    );
+    expect(
+      taskAttachments.some(({ steps }) =>
+        steps.some(
+          (step) =>
+            step.table === "Task" &&
+            step.from === "parentTaskId" &&
+            step.to === "id",
+        ),
+      ),
+    ).toBe(true);
+
+    const projectAttachments = stepTablesOf(
+      storedDerived("project", "searchDocument")!.inputs,
+      "EntityAttachment",
+      "product",
+    );
+    expect(
+      projectAttachments.some(({ steps }) =>
+        steps.some(
+          (step) =>
+            step.table === "Purchase" &&
+            step.from === "id" &&
+            step.to === "defaultProjectId",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      projectAttachments.some(({ steps }) =>
+        steps.some(
+          (step) => step.table === "Task" && step.to === "parentTaskId",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      projectAttachments.some(({ steps }) =>
+        steps.some(
+          (step) => step.table === "Task" && step.from === "parentTaskId",
+        ),
+      ),
+    ).toBe(true);
   });
 });

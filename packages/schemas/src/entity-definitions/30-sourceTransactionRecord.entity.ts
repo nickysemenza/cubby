@@ -1,5 +1,6 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
+import { borrowedProductCoverInputs } from "./image-description-inputs";
 import {
   sourceIdentityResolution,
   sourceOccurrenceIdentityKind,
@@ -1428,7 +1429,87 @@ const { definition, readSchemas } = defineEntityModel({
     ],
   },
 
-  search: "lexical",
+  search: {
+    mode: "lexical",
+    inputs: [
+      ...borrowedProductCoverInputs({
+        paths: [
+          [
+            { table: "Expense", from: "productId", to: "purchaseId" },
+            {
+              table: "FinancialTransactionAllocation",
+              from: "purchaseId",
+              to: "transactionId",
+            },
+            {
+              table: "SourceTransactionRecord",
+              from: "acceptedTransactionId",
+              to: "id",
+            },
+            {
+              table: "SourceTransactionRecord",
+              from: "eventId",
+              to: "id",
+            },
+          ],
+          [
+            { table: "Expense", from: "productId", to: "purchaseId" },
+            {
+              table: "FinancialTransactionAllocation",
+              from: "purchaseId",
+              to: "transactionId",
+            },
+            {
+              table: "SourceTransactionRecord",
+              from: "acceptedTransactionId",
+              to: "id",
+            },
+          ],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "purchaseProduct" },
+            },
+            {
+              table: "FinancialTransactionAllocation",
+              from: "purchaseId",
+              to: "transactionId",
+            },
+            {
+              table: "SourceTransactionRecord",
+              from: "acceptedTransactionId",
+              to: "id",
+            },
+            {
+              table: "SourceTransactionRecord",
+              from: "eventId",
+              to: "id",
+            },
+          ],
+          [
+            {
+              table: "EntityLink",
+              from: "toEntityId",
+              to: "fromEntityId",
+              where: { kind: "purchaseProduct" },
+            },
+            {
+              table: "FinancialTransactionAllocation",
+              from: "purchaseId",
+              to: "transactionId",
+            },
+            {
+              table: "SourceTransactionRecord",
+              from: "acceptedTransactionId",
+              to: "id",
+            },
+          ],
+        ],
+      }),
+    ],
+  },
   capabilities: {
     images: { storage: false },
     dataQuality: {

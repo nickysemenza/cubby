@@ -374,6 +374,7 @@ const { definition, readSchemas } = defineEntityModel({
             detail: false,
             columnGroup: "Purchase",
             columnLabel: "Member",
+            labelPath: "purchaserName",
             listOrder: 2,
             mobile: { slot: "meta", priority: 25 },
             preview: true,
@@ -549,6 +550,13 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         provenance: { kind: "derived", sources: [{ label: "Purchase" }] },
+        validation: readOnly(z.string().nullable()),
+      },
+      {
+        key: "purchaserName",
+        kind: "text",
+        nullable: true,
+        provenance: { kind: "derived", sources: [{ label: "Member" }] },
         validation: readOnly(z.string().nullable()),
       },
       {
@@ -1186,6 +1194,7 @@ const { definition, readSchemas } = defineEntityModel({
     inputs: [
       ...borrowedProductCoverInputs({
         paths: [
+          [{ table: "ShipmentItem", from: "productId", to: "shipmentId" }],
           [
             { table: "Expense", from: "productId", to: "purchaseId" },
             { table: "Shipment", from: "purchaseId", to: "id" },

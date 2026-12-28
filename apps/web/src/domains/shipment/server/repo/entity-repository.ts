@@ -137,6 +137,12 @@ FROM (SELECT
 
 const shipmentMember = shipmentListMemberField(sql`${shipment.id}`);
 
+const shipmentPurchaserNameSql = sql<string | null>`(
+  SELECT party.name FROM "LedgerParty" party
+  WHERE party.shortcode = (${shipmentMember.value})
+  LIMIT 1
+)`;
+
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
   derived: {
@@ -154,6 +160,7 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
       vendorName: shipmentVendorNameSql,
       displayName: shipmentTitleSql,
       purchaserId: shipmentMember.value,
+      purchaserName: shipmentPurchaserNameSql,
     },
     search: shipmentSearch,
     media: true,

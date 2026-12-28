@@ -1060,7 +1060,12 @@ const { definition, readSchemas } = defineEntityModel({
     // Subtasks (one level) inherit their parent's project and subject.
     inputs: [
       ...imageDescriptionInputs("task"),
-      ...borrowedProductCoverInputs({ productIdColumn: "subjectProductId" }),
+      ...borrowedProductCoverInputs({
+        path: [
+          { table: "Task", from: "subjectProductId", to: "id" },
+          { ...SUBTASKS, recursive: { maxDepth: 100 } },
+        ],
+      }),
 
       { table: "Task", match: { id: "id" }, path: [SUBTASKS] },
       { table: "Project", match: { id: "projectId" } },

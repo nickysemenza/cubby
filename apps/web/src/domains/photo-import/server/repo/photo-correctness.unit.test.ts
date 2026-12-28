@@ -588,6 +588,170 @@ it("rechecks visual facts when an item photo becomes packaging, keeping member-e
   expect(supportedUncertain).toEqual([]);
 });
 
+it("keeps visual facts backed by photos promoted to item in simultaneous role swaps while keeping strict label rules", () => {
+  const dustBag = imageShortcode.parse("IMG-2222");
+  const tote = imageShortcode.parse("IMG-4444");
+
+  // 1. dustBag goes item -> packaging while tote goes label -> item in one save.
+  // Tote's description supports color/notes/tags/name; printed-only size still
+  // obeys strict label recheck because tote left label status.
+  const swapFacts = {
+    name: "Tan tote",
+    color: "tan",
+    size: "L",
+    notes: "Tan pebbled leather tote.\nModel K-400 stamped inside.",
+    tags: ["tan", "everyday"],
+  };
+  const swapUncertain = recheckPhotoFacts({
+    groupKey: "tote",
+    facts: swapFacts,
+    images: [
+      { id: dustBag, purpose: "packaging" },
+      { id: tote, purpose: "item" },
+    ],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "tote",
+        existing: false,
+        facts: { ...swapFacts, tags: [...swapFacts.tags] },
+        memberFields: new Set(),
+        images: new Map([
+          [dustBag, "item"],
+          [tote, "label"],
+        ]),
+      },
+    ],
+    photos: new Map([
+      [
+        dustBag,
+        {
+          printed: "",
+          description: "Tan cotton drawstring dust bag",
+        },
+      ],
+      [
+        tote,
+        {
+          printed: "Size L\nModel K-400",
+          description: "Tan pebbled leather tote bag",
+        },
+      ],
+    ]),
+    brands: [],
+  });
+  expect(swapFacts.color).toBe("tan");
+  expect(swapFacts.notes).toContain("Tan pebbled leather tote.");
+  expect(swapFacts.tags).toEqual(["tan", "everyday"]);
+  expect(swapUncertain).not.toContain("name Tan tote");
+  expect(swapUncertain).not.toContain("color tan");
+  expect(swapUncertain).toContain("size L");
+
+  // 2. Same swap, but the newly promoted item photo shows a different color:
+  // visual-only tan is dropped because neither staying item nor print backs it.
+  const unsupportedSwapFacts = {
+    name: "Tan tote",
+    color: "tan",
+    notes: "Tan cotton drawstring cover.",
+    tags: ["tan", "everyday"],
+  };
+  const unsupportedSwapUncertain = recheckPhotoFacts({
+    groupKey: "tote",
+    facts: unsupportedSwapFacts,
+    images: [
+      { id: dustBag, purpose: "packaging" },
+      { id: tote, purpose: "item" },
+    ],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "tote",
+        existing: false,
+        facts: {
+          ...unsupportedSwapFacts,
+          tags: [...unsupportedSwapFacts.tags],
+        },
+        memberFields: new Set(),
+        images: new Map([
+          [dustBag, "item"],
+          [tote, "label"],
+        ]),
+      },
+    ],
+    photos: new Map([
+      [
+        dustBag,
+        {
+          printed: "",
+          description: "Tan cotton drawstring cover",
+        },
+      ],
+      [
+        tote,
+        {
+          printed: "",
+          description: "Black canvas satchel",
+        },
+      ],
+    ]),
+    brands: [],
+  });
+  expect(unsupportedSwapFacts.color).toBeUndefined();
+  expect(unsupportedSwapFacts.notes).toBeUndefined();
+  expect(unsupportedSwapFacts.tags).toEqual(["everyday"]);
+  expect(unsupportedSwapUncertain).toContain("name Tan tote");
+
+  // 3. packaging -> item paired with item -> packaging in one save.
+  const flipFacts = {
+    name: "Navy wool coat",
+    color: "navy",
+    notes: "Navy wool coat with horn buttons.\nBrown garment bag.",
+    tags: ["navy", "brown"],
+  };
+  const flipUncertain = recheckPhotoFacts({
+    groupKey: "coat",
+    facts: flipFacts,
+    images: [
+      { id: dustBag, purpose: "packaging" },
+      { id: tote, purpose: "item" },
+    ],
+    memberFields: new Set(),
+    sources: [
+      {
+        groupKey: "coat",
+        existing: false,
+        facts: { ...flipFacts, tags: [...flipFacts.tags] },
+        memberFields: new Set(),
+        images: new Map([
+          [dustBag, "item"],
+          [tote, "packaging"],
+        ]),
+      },
+    ],
+    photos: new Map([
+      [
+        dustBag,
+        {
+          printed: "",
+          description: "Brown garment bag",
+        },
+      ],
+      [
+        tote,
+        {
+          printed: "",
+          description: "Navy wool coat with horn buttons",
+        },
+      ],
+    ]),
+    brands: [],
+  });
+  expect(flipFacts.color).toBe("navy");
+  expect(flipFacts.notes).toBe("Navy wool coat with horn buttons.");
+  expect(flipFacts.tags).toEqual(["navy"]);
+  expect(flipUncertain).toEqual([]);
+});
+
 it("blocks a chosen entry that moved or belongs to someone else", () => {
   const household = { ownershipMode: "explicit", ownerLedgerPartyId: null };
   const member = { ownershipMode: "explicit", ownerLedgerPartyId: "member" };

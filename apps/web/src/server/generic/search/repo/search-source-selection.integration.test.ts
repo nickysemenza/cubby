@@ -21,6 +21,7 @@ import {
   cookbook as cookbookTable,
   imageDerivative,
   location,
+  shipmentItem,
 } from "~/server/db/schema";
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/entity-kernel/repo/image-media-sql";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
@@ -780,5 +781,154 @@ describe("search source selection", () => {
     );
     expect(afterCutout.get(`expense:${expenseRow.id}`)).toBe(totePhoto.key);
     expect(afterCutout.get(`task:${taskRow.id}`)).toBe(totePhoto.key);
+  });
+
+  it("refreshes borrowed SearchDocument covers through ShipmentItem, inherited subtasks, Purchase.defaultProjectId, and inherited project tasks on purpose-only flips", async () => {
+    const drainAll = async () => {
+      await drainFixtureDerivedWrites(ctx.db);
+      queue.messages.length = 0;
+    };
+    const readCovers = async (ids: readonly string[]) => {
+      const { rows } = await unwrapDb(ctx.db).execute<{
+        entityKind: string;
+        entityId: string;
+        coverImageKey: string | null;
+      }>(sql`
+        SELECT "entityKind", "entityId"::text AS "entityId", "coverImageKey"
+        FROM "SearchDocument"
+        WHERE "entityId" = ANY(${uuidArrayParam(ids)})
+          AND "deletedAt" IS NULL`);
+      return new Map(
+        rows.map((row) => [
+          `${row.entityKind}:${row.entityId}`,
+          row.coverImageKey,
+        ]),
+      );
+    };
+
+    const tote = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Inherited Cover Tote" }),
+      ctx.actor,
+    );
+    // 1. Shipment linked only via ShipmentItem (no purchaseId).
+    const parcel = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic Parcel Only",
+      purpose: "incoming",
+    });
+    await getDb(ctx.db).insert(shipmentItem).values({
+      shipmentId: parcel.id,
+      productId: tote.entityId,
+    });
+
+    // 2. Child Task inheriting subjectProductId from its parent Task.
+    const parentTask = await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic Parent Subject Task",
+      subjectProductId: tote.entityId,
+      status: "not_started",
+    });
+    const childTask = await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic Child Inherited Task",
+      parentTaskId: parentTask.id,
+      status: "not_started",
+    });
+
+    // 3. Project borrowing product cover only through Purchase.defaultProjectId.
+    const purchaseProject = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic Default Project",
+    });
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Leather Goods",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-03-01",
+      vendorId: seller.id,
+      defaultProjectId: purchaseProject.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic Default Project Expense",
+      cost: 4200n,
+      productId: tote.entityId,
+      purchaseId: purchase.id,
+      date: "2026-03-01",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "item_line",
+    });
+
+    // 4. Project borrowing product cover only through a subtask inheriting projectId.
+    const taskProject = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic Inherited Task Project",
+    });
+    const projectParentTask = await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic Project Parent Task",
+      projectId: taskProject.id,
+      status: "not_started",
+    });
+    await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic Project Child Subject Task",
+      parentTaskId: projectParentTask.id,
+      subjectProductId: tote.entityId,
+      status: "not_started",
+    });
+
+    const dustBag = await createUploadedImageRecord(ctx.db, {
+      key: "uploads/synthetic-round3-dust-bag.jpg",
+      filename: "synthetic-round3-dust-bag.jpg",
+      contentType: "image/jpeg",
+      size: 1024,
+      sha256: "d".repeat(64),
+    });
+    const totePhoto = await createUploadedImageRecord(ctx.db, {
+      key: "uploads/synthetic-round3-tote.jpg",
+      filename: "synthetic-round3-tote.jpg",
+      contentType: "image/jpeg",
+      size: 2048,
+      sha256: "e".repeat(64),
+    });
+    await insertEntityAttachments(ctx.db, [
+      {
+        entityId: tote.entityId,
+        imageId: dustBag.id,
+        sortOrder: 0,
+        purpose: "item",
+      },
+      {
+        entityId: tote.entityId,
+        imageId: totePhoto.id,
+        sortOrder: 1,
+        purpose: "item",
+      },
+    ]);
+
+    const trackedIds = [
+      parcel.id,
+      childTask.id,
+      purchaseProject.id,
+      taskProject.id,
+    ];
+    await drainAll();
+
+    const beforeFlip = await readCovers(trackedIds);
+    expect(beforeFlip.get(`shipment:${parcel.id}`)).toBe(dustBag.key);
+    expect(beforeFlip.get(`task:${childTask.id}`)).toBe(dustBag.key);
+    expect(beforeFlip.get(`project:${purchaseProject.id}`)).toBe(dustBag.key);
+    expect(beforeFlip.get(`project:${taskProject.id}`)).toBe(dustBag.key);
+
+    // Purpose-only update: every borrowed path above must refresh to totePhoto.key.
+    await updateProduct(
+      ctx.db,
+      tote.entityId,
+      { pendingImagePurposes: { [dustBag.shortcode]: "packaging" } },
+      ctx.actor,
+    );
+    await drainAll();
+
+    const afterFlip = await readCovers(trackedIds);
+    expect(afterFlip.get(`shipment:${parcel.id}`)).toBe(totePhoto.key);
+    expect(afterFlip.get(`task:${childTask.id}`)).toBe(totePhoto.key);
+    expect(afterFlip.get(`project:${purchaseProject.id}`)).toBe(totePhoto.key);
+    expect(afterFlip.get(`project:${taskProject.id}`)).toBe(totePhoto.key);
   });
 });

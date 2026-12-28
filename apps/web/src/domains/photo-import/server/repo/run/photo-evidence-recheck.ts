@@ -220,6 +220,31 @@ export function photoDeparture(
 }
 type Departure = ReturnType<typeof photoDeparture>;
 
+function stayingEvidenceText(
+  current: ReadonlyMap<string, Purpose>,
+  relabelled: readonly string[],
+  photos: ReadonlyMap<string, PhotoEvidenceText>,
+  described = false,
+): string {
+  return [...current.keys()]
+    .flatMap((id) => {
+      const photo = photos.get(id);
+      if (!photo) return [];
+      const purpose = current.get(id);
+      // Relabelled photos lose trusted printed-label authority, but a photo
+      // that is an `item` after the save still supplies visual evidence.
+      const allowPrinted = !relabelled.includes(id);
+      const allowDescription =
+        described &&
+        (purpose === "item" || (purpose !== "packaging" && allowPrinted));
+      return [
+        ...(allowPrinted ? [photo.printed] : []),
+        ...(allowDescription ? [photo.description] : []),
+      ];
+    })
+    .join("\n");
+}
+
 function nameNeedsRecheck(
   name: string,
   departedLabels: string,
@@ -314,6 +339,9 @@ export function recheckPhotoFacts(input: {
   const stayingIds = (departure: Departure) =>
     [...current.keys()].filter((id) => !departure.relabelled.includes(id));
 
+  const stayingText = (departure: Departure, described = false) =>
+    stayingEvidenceText(current, departure.relabelled, photos, described);
+
   const uncertain: string[] = [];
   const flag = (label: string, value?: string | null) =>
     uncertain.push(
@@ -328,7 +356,14 @@ export function recheckPhotoFacts(input: {
     const backed = (ids: readonly string[], described = false) =>
       ids.length > 0 &&
       supports(field, facts, text(ids, described), ids, input.brands);
-    if (backed(stayingIds(origin), visible)) continue;
+    const backedByStaying = supports(
+      field,
+      facts,
+      stayingText(origin, visible),
+      stayingIds(origin),
+      input.brands,
+    );
+    if (backedByStaying) continue;
     const backedByLostVisual =
       visible &&
       origin.lostVisual.length > 0 &&
@@ -380,7 +415,7 @@ export function recheckPhotoFacts(input: {
   const notesOrigin =
     facts.notes && originOf("notes", (from) => from.notes === facts.notes);
   if (facts.notes && notesOrigin) {
-    const staying = text(stayingIds(notesOrigin), true);
+    const staying = stayingText(notesOrigin, true);
     const departed = [
       text(notesOrigin.departed),
       lostVisualText(notesOrigin.lostVisual),
@@ -409,7 +444,7 @@ export function recheckPhotoFacts(input: {
   if (facts.tags?.length) {
     const origin = originOf("tags", (from) => same(from.tags, facts.tags));
     if (origin && !origin.heldElsewhere) {
-      const staying = text(stayingIds(origin), true);
+      const staying = stayingText(origin, true);
       const departed = [
         text(origin.departed),
         lostVisualText(origin.lostVisual),
@@ -432,7 +467,7 @@ export function recheckPhotoFacts(input: {
       facts.name,
       text(nameOrigin.departedLabels),
       lostVisualText(nameOrigin.lostVisual),
-      text(stayingIds(nameOrigin), true),
+      stayingText(nameOrigin, true),
       itemRemains,
       nameOrigin.lostVisual.length > 0,
     )
