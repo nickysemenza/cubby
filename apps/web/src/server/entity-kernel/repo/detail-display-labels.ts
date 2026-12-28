@@ -17,6 +17,7 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
+import { purchaseLabel, type PurchaseLabelInput } from "~/lib/purchase-label";
 import { wasm } from "~/lib/wasm";
 import { estimateLabel } from "~/server/generic/list/repo/list-display-labels";
 
@@ -75,12 +76,15 @@ export const sourceRefsLabel = (
 
 /** One row per confirmed allocation, opening its Purchase and preserving the allocated amount. */
 export const financialAllocationItems = (
-  allocations: readonly { purchaseId: string; amount: number }[],
+  allocations: readonly (PurchaseLabelInput & {
+    purchaseId: string;
+    amount: number;
+  })[],
 ): DisplayItem[] =>
   allocations.map((allocation) => ({
     entity: "purchase",
     id: allocation.purchaseId,
-    title: allocation.purchaseId,
+    title: purchaseLabel(allocation),
     subtitle: null,
     trailing: formatCurrency(allocation.amount),
   }));

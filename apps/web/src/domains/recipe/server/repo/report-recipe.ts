@@ -333,14 +333,22 @@ export async function recipeCostingCoverageReport(
           format: "text",
           text: weight > 0 ? `${formatCount(Math.round(weight))} g` : "—",
         },
-        {
-          label: "Totals",
-          icon: "calories",
-          value: gaps.length,
-          format: "text",
-          text: gaps.length === 0 ? "Complete" : `${gaps.length} missing`,
-          tone: gaps.length === 0 ? "positive" : "warning",
-        },
+        // A recipe without ingredients has no totals to call complete.
+        ...(costing.totals.totalIngredients > 0
+          ? [
+              {
+                label: "Totals",
+                icon: "calories",
+                value: gaps.length,
+                format: "text" as const,
+                text: gaps.length === 0 ? "Complete" : `${gaps.length} missing`,
+                tone:
+                  gaps.length === 0
+                    ? ("positive" as const)
+                    : ("warning" as const),
+              },
+            ]
+          : []),
         ...counts.map((entry) => ({
           label: `Missing ${entry.label}`,
           icon: "warning",

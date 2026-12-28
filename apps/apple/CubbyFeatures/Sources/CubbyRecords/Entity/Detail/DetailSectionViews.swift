@@ -837,6 +837,11 @@ struct FieldsSectionView: View {
             if field.itemsPath != nil {
                 return !field.detailItems(in: row.raw).isEmpty
             }
+            if field.reference?.multiple == true,
+                field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue?.isEmpty == true
+            {
+                return false
+            }
             return EntityFieldValue.reference(in: row.raw, field: field) != nil || displayText(field) != nil
         }
     }

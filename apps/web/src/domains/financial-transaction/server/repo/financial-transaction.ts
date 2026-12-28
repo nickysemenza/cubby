@@ -255,11 +255,20 @@ export const financialTransactionScaffold = listScaffold(
         // The settlement history keeps codes for soft-deleted Purchases.
         // Order by shortcode so plan changes cannot reorder the public rows.
         allocationRows: sql<
-          { purchaseId: string; amount: number; confirmsMerchant: boolean }[]
+          {
+            purchaseId: string;
+            amount: number;
+            confirmsMerchant: boolean;
+            vendorName: string | null;
+            displayLabel: string | null;
+            orderId: string | null;
+            date: string | null;
+          }[]
         >`COALESCE((
-          SELECT jsonb_agg(jsonb_build_object('purchaseId', ap.shortcode, 'amount', (${minorToDollarsSql(sql`aa."amountMinor"`, "numeric")}), 'confirmsMerchant', aa."confirmsMerchant") ORDER BY ap.shortcode)
+          SELECT jsonb_agg(jsonb_build_object('purchaseId', ap.shortcode, 'amount', (${minorToDollarsSql(sql`aa."amountMinor"`, "numeric")}), 'confirmsMerchant', aa."confirmsMerchant", 'vendorName', av."name", 'displayLabel', ap."displayLabel", 'orderId', ap."orderId", 'date', ap."date"::date::text) ORDER BY ap.shortcode)
           FROM "FinancialTransactionAllocation" aa
           JOIN "Purchase" ap ON ap."id" = aa."purchaseId"
+          LEFT JOIN "Vendor" av ON av."id" = ap."vendorId"
           WHERE aa."transactionId" = "FinancialTransaction"."id" AND ${notDeleted("aa")}
         ), '[]'::jsonb)`,
       },
@@ -275,6 +284,10 @@ export const financialTransactionScaffold = listScaffold(
               purchaseId: z.string(),
               amount: z.coerce.number(),
               confirmsMerchant: z.boolean(),
+              vendorName: z.string().nullable(),
+              displayLabel: z.string().nullable(),
+              orderId: z.string().nullable(),
+              date: z.string().nullable(),
             }),
           ),
         });
@@ -383,7 +396,9 @@ export const financialTransactionScaffold = listScaffold(
               }));
               return {
                 allocations,
-                allocationItems: financialAllocationItems(allocations),
+                allocationItems: financialAllocationItems(
+                  values.allocationRows,
+                ),
                 ledgerTransferId: values.ledgerTransferShortcode
                   ? parseShortcodeFor(
                       "ledgerTransfer",

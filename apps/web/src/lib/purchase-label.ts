@@ -8,7 +8,7 @@ import { formatCalendarDay } from "~/lib/date-format";
  * values in their own qualifier/identifier slot instead of burying the vendor
  * behind an opaque order number.
  */
-type PurchaseLabelInput = {
+export type PurchaseLabelInput = {
   orderId: string | null;
   displayLabel?: string | null;
   vendorName?: string | null;

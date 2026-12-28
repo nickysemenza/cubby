@@ -1,4 +1,7 @@
-import type { EntityReportInput } from "@cubby/schemas/entity-report";
+import type {
+  EntityReportInput,
+  ReportBlock,
+} from "@cubby/schemas/entity-report";
 
 import { projectPortfolioReport } from "~/domains/project/server/repo/report-portfolio";
 import {
@@ -16,6 +19,12 @@ import {
 import type { Database } from "~/server/db";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
 
+/** With nothing priced the report is one sentence, too long for the figure slot. */
+const withBudgetFigure = (blocks: ReportBlock[]) =>
+  blocks.every((block) => block.kind === "note")
+    ? { blocks, figure: "None" }
+    : { blocks };
+
 export const reportBindings = {
   collection: {
     "project.analytics": async (db: Database, input: EntityReportInput) =>
@@ -28,23 +37,23 @@ export const reportBindings = {
     const hasSubProjects =
       (context.tree.childrenByParent.get(context.id)?.length ?? 0) > 0;
     if (!hasSubProjects)
-      return {
-        blocks: await projectBudgetReport(
+      return withBudgetFigure(
+        await projectBudgetReport(
           context,
           await execution.read(projectSpend),
           undefined,
           rateEstimated,
         ),
-      };
+      );
     const analytics = await execution.read(projectAnalytics);
-    return {
-      blocks: await projectBudgetReport(
+    return withBudgetFigure(
+      await projectBudgetReport(
         context,
         analytics.summary,
         analytics.byProject,
         rateEstimated,
       ),
-    };
+    );
   }),
   "project.contribution": reportDependency(async (execution) => ({
     blocks: await projectContributionReport(
