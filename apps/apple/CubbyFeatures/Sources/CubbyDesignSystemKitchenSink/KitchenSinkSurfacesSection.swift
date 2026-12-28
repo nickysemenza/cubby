@@ -31,12 +31,20 @@ enum KitchenSinkSurfacesSection {
                 "Recessed 6pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
         ) { WellInsetSpecimen(config: $0) },
         .rendered(
+            "cubbyEmptyState",
+            layer: .surfaces,
+            title: "CubbyEmptyState",
+            files: ["Surfaces/CubbyEmptyState.swift"],
+            summary:
+                "Shared empty state: one quiet muted line inline, or a ContentUnavailableView wrapper for full pages."
+        ) { CubbyEmptyStateSpecimen(config: $0) },
+        .rendered(
             "screenStyle",
             layer: .surfaces,
-            title: "ScreenStyle: Tiles, Loading & Failure States",
+            title: "ScreenStyle: Loading & Failure States",
             files: ["Surfaces/ScreenStyle.swift"],
             summary:
-                "ActionTile, LoadingIndicator, InlineLoadFailure, ActionFailureNotice, DiagnosticMessage, LoadFailureView, and previewAppearance(_:)."
+                "LoadingIndicator, InlineLoadFailure, ActionFailureNotice, DiagnosticMessage, LoadFailureView, and previewAppearance(_:)."
         ) { ScreenStyleSpecimen(config: $0) },
     ]
 }
@@ -160,6 +168,33 @@ private struct WellInsetSpecimen: View {
     }
 }
 
+private struct CubbyEmptyStateSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            Text("Inline empty state").cubbyEyebrow()
+            WellInset {
+                CubbyEmptyState(
+                    config.pick("Nothing recorded.", "No matching items recorded for this period."),
+                    style: .inline
+                )
+            }
+            Text("Page empty state").cubbyEyebrow()
+            CubbyEmptyState(
+                config.pick("No records yet", "No pantry records match these filters"),
+                icon: .product,
+                description: "Add an item or clear the active filter to browse everything.",
+                style: .page
+            ) {
+                CubbyButton("Clear filters", role: .secondary) {}
+            }
+            .frame(maxWidth: .infinity, minHeight: 180)
+            .sunroomSurface(.well)
+        }
+    }
+}
+
 private struct ScreenStyleSpecimen: View {
     let config: KitchenSinkConfig
     @State private var isRetrying = false
@@ -167,20 +202,6 @@ private struct ScreenStyleSpecimen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            Text("ActionTile in cubbyTwoColumns").cubbyEyebrow()
-            LazyVGrid(columns: cubbyTwoColumns, spacing: CubbyTokens.Space.md) {
-                ActionTile(
-                    title: config.worstCase ? "Scan shelf barcode or handwritten code" : "Scan code",
-                    symbol: .scanBarcode,
-                    detail: config.worstCase ? "Pantry, garage bins, and freezer shelves" : "Code & count"
-                )
-                ActionTile(
-                    title: "Add photo",
-                    symbol: .camera,
-                    detail: "Receipts & stock"
-                )
-            }
-
             Text("LoadingIndicator").cubbyEyebrow()
             LoadingIndicator(
                 label: config.worstCase ? "Reconciling 142 household records…" : "Loading records")

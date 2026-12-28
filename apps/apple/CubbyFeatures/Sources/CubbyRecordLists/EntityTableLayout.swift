@@ -71,7 +71,7 @@ struct EntityTableTitleCell: View {
             } else {
                 Thumb(url: imageURL, size: EntityTableLayout.thumbnailSize, symbol: symbol, emoji: emoji)
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(title)
                     .font(.body.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)

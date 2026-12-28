@@ -242,7 +242,8 @@ struct CalendarWeekGrid: View {
 
     private var weekdayHeader: some View {
         HStack(spacing: 0) {
-            ForEach(Array(CalendarStyle.weekdaySymbols(short: false).enumerated()), id: \.offset) { _, name in
+            ForEach(CalendarStyle.weekdaySymbols(short: false).stableKeyed { $0 }) { entry in
+                let name = entry.value
                 Text(name.uppercased())
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -368,7 +369,7 @@ struct CalendarWeekGrid: View {
     private func gutterView(_ row: CalendarGridLayout.Row) -> some View {
         let days = row.days.compactMap(\.day)
         let totals = window.totals(DayRange(start: days.first ?? 0, end: (days.last ?? 0) + 1))
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if totals.actualSpend != 0 {
                 Text(CalendarStyle.money(totals.actualSpend)).foregroundStyle(CubbyTokens.foreground)
             }
@@ -427,14 +428,14 @@ struct CalendarSpanBar: View {
             topLeadingRadius: bar.clippedStart ? 0 : 4, bottomLeadingRadius: bar.clippedStart ? 0 : 4,
             bottomTrailingRadius: bar.clippedEnd ? 0 : 4, topTrailingRadius: bar.clippedEnd ? 0 : 4)
         let entry = bar.entry.flatMap { $0.kind == .event ? $0 : nil }
-        let label = HStack(spacing: 4) {
+        let label = HStack(spacing: CubbyTokens.Space.xs) {
             if bar.clippedStart { Image(.chevronLeft).font(.system(size: 7, weight: .bold)) }
             Text(bar.title).font(.caption2.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
             if bar.clippedEnd { Image(.chevronRight).font(.system(size: 7, weight: .bold)) }
         }
         .foregroundStyle(entry == nil ? CubbyTokens.foreground : Color.primary)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, CubbyTokens.Space.sm)
         .frame(maxHeight: .infinity)
 
         Group {
@@ -467,11 +468,11 @@ struct CalendarChip: View {
                     .font(.caption2)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .padding(.leading, 8)
-                    .padding(.trailing, 2)
+                    .padding(.leading, CubbyTokens.Space.sm)
+                    .padding(.trailing, CubbyTokens.Space.xs)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .calendarEventSurface(entry)
-                    .clipShape(.rect(cornerRadius: 3))
+                    .clipShape(.rect(cornerRadius: CubbyTokens.Radius.chip))
             } else {
                 entityChip(entry)
             }
@@ -481,7 +482,7 @@ struct CalendarChip: View {
     }
 
     private func entityChip(_ entry: CalendarEntry) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             Image(CalendarStyle.symbol(entry, today: today))
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(

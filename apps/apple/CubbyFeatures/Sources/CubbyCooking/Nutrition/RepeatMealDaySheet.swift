@@ -127,7 +127,7 @@ struct RepeatMealDaySheet: View {
                                         mealType: row.raw.recordValue("mealType")?.stringValue)
                                     Image(slot.icon)
                                         .foregroundStyle(AppDomain.cook.color)
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                         Text(row.title)
                                             .font(.subheadline.weight(.medium))
                                         let foodCount = row.raw["foodEntries"]?.arrayValue?.count ?? 0

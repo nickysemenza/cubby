@@ -38,22 +38,19 @@ private struct DetailContentsJump: Equatable {
     let revision = UUID()
 }
 
-private struct DetailContentsCompletionKey: EnvironmentKey {
-    static let defaultValue: @MainActor @Sendable (UUID) -> Void = { _ in }
-}
+/// Observable jump coordinator so headers consume one-shot scroll destinations without storing
+/// closures in `EnvironmentValues`.
+@MainActor @Observable
+private final class DetailContentsCoordinator {
+    var destination: DetailContentsJump?
 
-private struct DetailContentsDestinationKey: EnvironmentKey {
-    static let defaultValue: DetailContentsJump? = nil
-}
-
-private extension EnvironmentValues {
-    var completeDetailContentsJump: @MainActor @Sendable (UUID) -> Void {
-        get { self[DetailContentsCompletionKey.self] }
-        set { self[DetailContentsCompletionKey.self] = newValue }
+    func jump(to id: String) {
+        destination = DetailContentsJump(id: id)
     }
-    var detailContentsDestination: DetailContentsJump? {
-        get { self[DetailContentsDestinationKey.self] }
-        set { self[DetailContentsDestinationKey.self] = newValue }
+
+    func complete(_ revision: UUID) {
+        guard destination?.revision == revision else { return }
+        destination = nil
     }
 }
 
@@ -73,8 +70,7 @@ private extension EnvironmentValues {
 private struct DetailContentsHeader: ViewModifier {
     var empty: Bool
     @Environment(\.detailContentsSectionID) private var id
-    @Environment(\.detailContentsDestination) private var destination
-    @Environment(\.completeDetailContentsJump) private var completeJump
+    @Environment(DetailContentsCoordinator.self) private var coordinator: DetailContentsCoordinator?
     @AccessibilityFocusState private var accessibilityFocused: Bool
     @FocusState private var keyboardFocused: Bool
 
@@ -86,11 +82,11 @@ private struct DetailContentsHeader: ViewModifier {
                 .accessibilityFocused($accessibilityFocused)
                 .focusable()
                 .focused($keyboardFocused)
-                .onChange(of: destination, initial: true) { _, destination in
+                .onChange(of: coordinator?.destination, initial: true) { _, destination in
                     guard let destination, destination.id == id else { return }
                     accessibilityFocused = true
                     keyboardFocused = true
-                    completeJump(destination.revision)
+                    coordinator?.complete(destination.revision)
                 }
                 .preference(key: DetailContentsEmptyStates.self, value: [id: empty])
                 .background {
@@ -122,7 +118,7 @@ package struct DetailContentsNavigation: ViewModifier {
     package var initialSectionID: String? = nil
     @State private var presented = false
     @State private var current: String?
-    @State private var destination: DetailContentsJump?
+    @State private var coordinator = DetailContentsCoordinator()
     @State private var emptyStates: [String: Bool] = [:]
 
     package init(entries: [DetailContentsEntry], initialSectionID: String? = nil) {
@@ -141,11 +137,7 @@ package struct DetailContentsNavigation: ViewModifier {
                         }
                     #endif
                     content
-                        .environment(\.detailContentsDestination, destination)
-                        .environment(\.completeDetailContentsJump) { revision in
-                            guard destination?.revision == revision else { return }
-                            destination = nil
-                        }
+                        .environment(coordinator)
                         .onPreferenceChange(DetailContentsEmptyStates.self) { emptyStates = $0 }
                         .coordinateSpace(name: "detail.contents")
                         .onPreferenceChange(DetailContentsPositions.self) { positions in
@@ -180,7 +172,7 @@ package struct DetailContentsNavigation: ViewModifier {
                     // Initial action destinations use a bounded body row, clear of overlaid
                     // navigation bars even when the enclosing sheet is medium-height.
                     proxy.scrollTo(DetailContentsAnchorID(id: initialSectionID), anchor: .center)
-                    destination = DetailContentsJump(id: initialSectionID)
+                    coordinator.jump(to: initialSectionID)
                 }
             }
         }
@@ -225,12 +217,12 @@ package struct DetailContentsNavigation: ViewModifier {
                     ForEach(entries.filter { $0.group == group }) { entry in
                         Button {
                             proxy.scrollTo(DetailContentsAnchorID(id: entry.id), anchor: .top)
-                            destination = DetailContentsJump(id: entry.id)
+                            coordinator.jump(to: entry.id)
                             if dismissOnSelection { presented = false }
                             current = entry.id
                         } label: {
                             HStack {
-                                Text(entry.title).padding(.leading, 12)
+                                Text(entry.title).padding(.leading, CubbyTokens.Space.md)
                                     .foregroundStyle(emptyStates[entry.id] == true ? .secondary : .primary)
                                 if emptyStates[entry.id] == true {
                                     Text("Empty").font(.caption).foregroundStyle(.secondary)
@@ -285,22 +277,6 @@ package struct ContinuousDetailSection<Content: View>: View {
             }.detailContentsHeader(empty: empty)
         }
         .onPreferenceChange(DetailSectionEmpty.self) { empty = $0 }
-    }
-}
-
-package struct OpenDetailGroup<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-    package init(title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
-
-    package var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Text(title).font(.subheadline.weight(.medium))
-            content
-        }
     }
 }
 

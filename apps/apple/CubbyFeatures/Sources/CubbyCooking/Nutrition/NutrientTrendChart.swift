@@ -212,6 +212,7 @@ struct NutrientTrendChart: View {
 
     private func swatch(_ color: Color, _ label: String) -> some View {
         HStack(spacing: CubbyTokens.Space.xs) {
+            // token-ok: micro-geometry corner radius smaller than chip token
             RoundedRectangle(cornerRadius: 2)
                 .fill(color)
                 .frame(width: 10, height: 10)

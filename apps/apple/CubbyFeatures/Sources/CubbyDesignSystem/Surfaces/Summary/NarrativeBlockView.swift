@@ -32,9 +32,9 @@ package struct NarrativeBlockView: View {
     package var body: some View {
         if !parts.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                if let title { SummaryBlockHeader(title) }
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, part in
-                    NarrativePartView(part: part)
+                if let title { CubbySectionHeader(title, style: .editorial) }
+                ForEach(shown.stableKeyed { String(describing: $0) }) { entry in
+                    NarrativePartView(part: entry.value)
                 }
                 if parts.count > collapsedCount {
                     Button(expanded ? "Show less" : "Read more") { expanded.toggle() }

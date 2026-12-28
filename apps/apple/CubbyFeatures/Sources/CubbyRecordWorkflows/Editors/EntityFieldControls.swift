@@ -984,7 +984,7 @@ private struct TokenListRow: View {
                 HStack {
                     if let note {
                         // The whole token takes the warning tone, glyph and reason, never color alone.
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Label(token, icon: .warning).symbolVariant(.fill)
                                 .foregroundStyle(CubbyTokens.warningInk)
                             Text(note).font(.caption).foregroundStyle(.secondary)

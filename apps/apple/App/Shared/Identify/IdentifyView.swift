@@ -119,10 +119,10 @@ struct IdentifyResultsSection: View {
                         .scaledToFill()
                         .frame(width: 88, height: 88)
                         .clipShape(
-                            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+                            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                                 .strokeBorder(
                                     CubbyTokens.hairline,
                                     lineWidth: CubbyTokens.hairlineWidth

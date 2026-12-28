@@ -30,7 +30,7 @@ struct DiaryQuickCaptureBar: View {
                 CubbyButton("Repeat", icon: .copy, role: .secondary, action: onRepeatDay)
                     .accessibilityIdentifier("nutrition.action.repeatDay")
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, CubbyTokens.Space.xs)
         }
         .scrollClipDisabled()
     }
@@ -430,7 +430,7 @@ private struct DiaryMealCardView: View {
                     .font(.caption)
                     .foregroundStyle(AppDomain.cook.color)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(recipe.name)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(CubbyTokens.foreground)
@@ -546,7 +546,7 @@ private struct DiaryFoodRowView: View {
                 )
                 .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 titleLine(state: state)
                 detailLine
             }
@@ -635,7 +635,7 @@ private struct DiaryFoodRowView: View {
             if let source = food.sourceLabel {
                 Text(source).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
-            HStack(spacing: 4) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(amount)
                 if let weightText {
                     Text("(\(weightText))")

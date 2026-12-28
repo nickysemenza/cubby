@@ -434,7 +434,7 @@ private struct TaskDependencySections: View {
                 Image(finished ? .success : (state?.glyph ?? .incomplete))
                     .foregroundStyle(finished ? Color.secondary : CubbyTokens.interaction)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(task.title)
                         .foregroundStyle(CubbyTokens.foreground)
                         .fixedSize(horizontal: false, vertical: true)

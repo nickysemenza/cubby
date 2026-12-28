@@ -72,7 +72,7 @@ package struct FieldProvenanceCaption: View {
     }
 
     private func sourceLine(_ prefix: String, source: FieldEnvelope.Source) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
             Text(prefix).foregroundStyle(.secondary)
             if let entity = source.entity {
                 // Never the raw code: an unnamed source reads as "Linked product". The caption sits

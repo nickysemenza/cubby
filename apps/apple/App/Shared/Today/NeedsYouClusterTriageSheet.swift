@@ -569,7 +569,7 @@ struct NeedsYouClusterTriageSheet: View {
                         .disabled(!model.hasPreviousPage || !model.canInteract)
                     Spacer(minLength: 0)
                     if model.isLoading {
-                        ProgressView().controlSize(.small).accessibilityLabel("Loading page")
+                        LoadingIndicator.spinner(label: "Loading page")
                     } else if let range = model.pageRange {
                         Text(range).monospacedDigit().accessibilityLabel("Questions \(range)")
                     }
@@ -759,7 +759,7 @@ struct NeedsYouClusterTriageSheet: View {
                 model.show(card.id)
                 showingJumpList = false
             } label: {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title)
                         .font(.subheadline.weight(isCurrent ? .semibold : .regular))
                         .foregroundStyle(CubbyTokens.foreground)
@@ -782,8 +782,8 @@ struct NeedsYouClusterTriageSheet: View {
         }
         .buttonStyle(.plain)
         .background(
-            isCurrent ? CubbyTokens.inset : .clear,
-            in: RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+            isCurrent ? CubbyTokens.well : .clear,
+            in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
         )
         .task(id: card.id) {
             card.question.primaryRef?.recordReference?.requestTitle(in: appModel)
@@ -880,7 +880,9 @@ struct NeedsYouClusterTriageSheet: View {
                 confirmingGroup = true
             } label: {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    if model.isApplyingGroup { ProgressView().controlSize(.small) }
+                    if model.isApplyingGroup {
+                        LoadingIndicator.spinner(label: "Applying answers", hiddenFromAccessibility: true)
+                    }
                     Text("Answer \(selectedCountText)")
                 }
                 .frame(maxWidth: .infinity)
@@ -990,7 +992,7 @@ private struct NeedsYouQuestionCard: View {
             }
             .disabled(isAnswering || disabled)
             .overlay(alignment: .trailing) {
-                if isAnswering { ProgressView().controlSize(.small) }
+                if isAnswering { LoadingIndicator.spinner(label: "Saving answer") }
             }
         }
         .padding(CubbyTokens.Space.md)
@@ -1032,7 +1034,7 @@ private struct NeedsYouQuestionCard: View {
     }
 
     private func actionLabel(_ action: NeedsYouAction, recommended: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             if recommended, action.id == suggestion?.actionId {
                 Image(.ai).accessibilityHidden(true)
             } else if action.kind == .acknowledgeAlert {

@@ -148,8 +148,8 @@ package struct PhotoCornerPill: View {
         Text(text)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(prominent ? CubbyTokens.onInteraction : Color.primary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .background(
                 Capsule()
                     .fill(prominent ? CubbyTokens.interaction.opacity(0.92) : Color.clear)
@@ -170,7 +170,7 @@ package struct PhotoMetadataFooter: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(primary)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -225,7 +225,7 @@ package struct PhotoAttachmentImage: View {
                         .resizable()
                         .aspectRatio(contentMode: contentMode)
                 } else if state.error != nil {
-                    VStack(spacing: 6) {
+                    VStack(spacing: CubbyTokens.Space.sm) {
                         Image(.brokenImage)
                             .foregroundStyle(.secondary)
                         Button("Retry photo") {
@@ -262,23 +262,27 @@ package struct PhotoBatch: View {
     private struct Selection: Identifiable { let id: String }
 
     package var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 110), spacing: CubbyTokens.Space.sm)],
+            spacing: CubbyTokens.Space.sm
+        ) {
             ForEach(photos) { photo in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Button {
                         selection = Selection(id: photo.id)
                     } label: {
                         PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
                             .frame(maxWidth: .infinity).frame(height: 110)
-                            .background(CubbyTokens.inset)
+                            .background(CubbyTokens.well)
                             .clipShape(
-                                RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+                                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                             )
                             .overlay(alignment: .topLeading) {
                                 if photo.isCover {
-                                    PhotoCornerPill(text: "Cover", prominent: true).padding(6)
+                                    PhotoCornerPill(text: "Cover", prominent: true).padding(
+                                        CubbyTokens.Space.sm)
                                 } else if photo.isBorrowed {
-                                    PhotoCornerPill(text: "Borrowed").padding(6)
+                                    PhotoCornerPill(text: "Borrowed").padding(CubbyTokens.Space.sm)
                                 }
                             }
                     }
@@ -355,8 +359,8 @@ package struct PhotoPreview: View {
                         .accessibilityIdentifier("photo.preview.representation")
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
                             if photo.isCover { PhotoCornerPill(text: "Cover", prominent: true) }
                             if photo.isBorrowed { PhotoCornerPill(text: "Borrowed") }
                             Text(photo.primaryMetadataLine)

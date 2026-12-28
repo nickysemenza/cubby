@@ -59,9 +59,9 @@ package struct CubbyPhotoPicker: View {
                 {
                     Text(message)
                         .font(.callout)
-                        .padding()
-                        .background(.regularMaterial, in: .rect(cornerRadius: 12))
-                        .padding()
+                        .padding(CubbyTokens.Space.md)
+                        .background(.regularMaterial, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
+                        .padding(CubbyTokens.Space.md)
                 }
             }
             .navigationTitle(title)
@@ -810,7 +810,7 @@ private struct PhotoMonthHeader: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, 6)
+        .padding(.vertical, CubbyTokens.Space.sm)
         .background(.bar)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)

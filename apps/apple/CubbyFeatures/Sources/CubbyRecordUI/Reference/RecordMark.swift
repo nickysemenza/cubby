@@ -59,8 +59,8 @@ package struct ChipChrome: ViewModifier {
 
     package func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .background(
                 RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous).fill(
                     CubbyTokens.well)

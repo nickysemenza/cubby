@@ -8,19 +8,19 @@ package enum ActionOutcome: CaseIterable {
 
     package var ink: Color {
         switch self {
-        case .create: Color("ActionCreate")
-        case .link: Color("Slate")
-        case .change: Color("ActionChange")
+        case .create: CubbyTokens.Action.create
+        case .link: CubbyTokens.Action.slate
+        case .change: CubbyTokens.Action.change
         case .remove: CubbyTokens.destructive
         }
     }
 
     package var surface: Color {
         switch self {
-        case .create: Color("ActionCreateSurface")
-        case .link: Color("Inset")
-        case .change: Color("ActionChangeSurface")
-        case .remove: Color("DestructiveSurface")
+        case .create: CubbyTokens.Action.createSurface
+        case .link: CubbyTokens.well
+        case .change: CubbyTokens.Action.changeSurface
+        case .remove: CubbyTokens.destructiveSurface
         }
     }
 
@@ -45,7 +45,7 @@ package struct ActionChip: View {
     }
 
     package var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             Image(outcome.symbol)
                 .imageScale(.small)
                 .accessibilityHidden(true)
@@ -53,10 +53,10 @@ package struct ActionChip: View {
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(outcome.ink)
-        .padding(.horizontal, CubbyTokens.Space.sm - 2)
-        .padding(.vertical, 2)
+        .padding(.horizontal, CubbyTokens.Space.sm)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .background(
-            outcome.surface, in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip, style: .continuous)
+            outcome.surface, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
         )
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)

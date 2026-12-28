@@ -58,10 +58,14 @@ struct ProductUnitMappingsDetailSlot: View {
 
     var body: some View {
         if mappings.isEmpty {
-            Text("No unit conversions recorded.").foregroundStyle(.secondary)
+            CubbyEmptyState("No unit conversions recorded.", style: .inline)
         } else {
-            ForEach(Array(mappings.enumerated()), id: \.offset) { indexed in
-                let mapping = indexed.element
+            ForEach(
+                mappings.stableKeyed {
+                    "\(amount($0["a"]))=\(amount($0["b"]))|\($0["source"]?.stringValue ?? "")"
+                }
+            ) { entry in
+                let mapping = entry.value
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(amount(mapping["a"])) = \(amount(mapping["b"]))")
                     if let source = mapping["source"]?.stringValue {

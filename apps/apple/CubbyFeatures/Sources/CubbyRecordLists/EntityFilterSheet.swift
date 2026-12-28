@@ -740,7 +740,7 @@ struct EntityFilterSheet: View {
                     Text(unresolved ? "Known matches" : query == nil ? "Matches" : "Search matches")
                     Spacer(minLength: CubbyTokens.Space.sm)
                     if counts.isLoading {
-                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        LoadingIndicator.spinner(label: "Loading counts", hiddenFromAccessibility: true)
                     }
                     Text(
                         counts.total.map(matchText) ?? (counts.isLoading ? "Counting…" : "Count unavailable")

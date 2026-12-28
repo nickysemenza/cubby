@@ -39,12 +39,12 @@ struct PhotoImportHero: View {
 
     var body: some View {
         if let focusedItem {
-            VStack(spacing: 8) {
+            VStack(spacing: CubbyTokens.Space.sm) {
                 heroButton(for: focusedItem)
                 if items.count > 1 { filmstrip(focused: focusedItem) }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
             .background(.bar)
             .photoImportViewer(
                 isPresented: $showingFullScreen,
@@ -65,7 +65,7 @@ struct PhotoImportHero: View {
                         min(heightCap.points, length * heightCap.fraction)
                     }
                     .background(.quaternary)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Photo preview")
@@ -79,14 +79,14 @@ struct PhotoImportHero: View {
             }
             .buttonStyle(.glass)
             .controlSize(.small)
-            .padding(8)
+            .padding(CubbyTokens.Space.sm)
             .accessibilityLabel("Inspect full screen")
         }
     }
 
     private func filmstrip(focused: PhotoSelectionItem) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     PhotoImportFilmstripThumb(
                         item: item,
@@ -96,8 +96,8 @@ struct PhotoImportHero: View {
                         onFocus: { internalFocusedID = item.id })
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
+            .padding(.horizontal, CubbyTokens.Space.lg)
+            .padding(.vertical, CubbyTokens.Space.xs)
         }
         .frame(minHeight: 72)
     }
@@ -112,13 +112,13 @@ private struct PhotoImportFilmstripThumb: View {
     let onFocus: () -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             Button(action: onFocus) {
                 PhotoImportProgressiveImage(item: item, maxPixelSize: 220, loadsImmediately: false)
                     .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                             .stroke(isFocused ? Color.accentColor : .clear, lineWidth: 3)
                     }
             }
@@ -162,14 +162,13 @@ struct PhotoImportProgressiveImage: View {
                 .scaleEffect(zoomScale)
                 .accessibilityHidden(true)
             if loadsImmediately, image == nil, !failed {
-                ProgressView()
+                LoadingIndicator.spinner(label: "Loading full-resolution photo", controlSize: .regular)
                     .tint(.white)
-                    .accessibilityLabel("Loading full-resolution photo")
             } else if failed {
                 Label("Preview unavailable", icon: .brokenImage)
                     .font(.caption)
                     .foregroundStyle(.white)
-                    .padding(8)
+                    .padding(CubbyTokens.Space.sm)
                     .background(.black.opacity(0.65), in: Capsule())
             }
         }
@@ -288,7 +287,7 @@ private struct PhotoImportFullScreenViewer: View {
     var body: some View {
         #if os(macOS)
             NavigationStack {
-                VStack(spacing: 12) {
+                VStack(spacing: CubbyTokens.Space.md) {
                     if let item = items.first(where: { $0.id == selection }) ?? items.first {
                         PhotoImportProgressiveImage(
                             item: item, maxPixelSize: 1_800, fullResolution: true

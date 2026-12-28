@@ -102,6 +102,7 @@ package struct PlotSwatch: View {
                     context.stroke(hatch, with: .color(style.color), lineWidth: 1)
                     context.stroke(Path(rect), with: .color(style.color), lineWidth: 1)
                 }
+                // token-ok: micro-geometry corner radius smaller than chip token
                 .clipShape(RoundedRectangle(cornerRadius: 2))
             } else {
                 Circle().fill(style.color)

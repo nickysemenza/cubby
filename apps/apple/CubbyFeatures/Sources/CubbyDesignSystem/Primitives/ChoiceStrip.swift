@@ -52,7 +52,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
         }
 
         private var strip: some View {
-            HStack(spacing: 2) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 ForEach(0..<options.count, id: \.self) { index in
                     let option = options[index]
                     let isOn = option.value == selection
@@ -67,7 +67,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
                                 isOn ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary
                             )
                             .background(
-                                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
                                     .fill(isOn ? CubbyTokens.surface : Color.clear)
                             )
                             .contentShape(Rectangle())
@@ -76,10 +76,10 @@ package struct ChoiceStrip<Value: Hashable>: View {
                     .accessibilityAddTraits(isOn ? .isSelected : [])
                 }
             }
-            .padding(2)
+            .padding(CubbyTokens.Space.xs)
             .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
-                    .fill(CubbyTokens.inset)
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
+                    .fill(CubbyTokens.well)
             )
             .fixedSize()
             .accessibilityElement(children: .contain)
@@ -97,7 +97,7 @@ package struct ChoiceStrip<Value: Hashable>: View {
         }
 
         private var compactStrip: some View {
-            HStack(spacing: 2) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 ForEach(0..<options.count, id: \.self) { index in
                     let option = options[index]
                     let isOn = option.value == selection
@@ -122,8 +122,8 @@ package struct ChoiceStrip<Value: Hashable>: View {
                     .accessibilityAddTraits(isOn ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, 4)
-            .background(Capsule().fill(CubbyTokens.inset))
+            .padding(.horizontal, CubbyTokens.Space.xs)
+            .background(Capsule().fill(CubbyTokens.well))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(title)
         }

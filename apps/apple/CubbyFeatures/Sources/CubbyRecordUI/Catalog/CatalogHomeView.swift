@@ -306,7 +306,7 @@ private struct CatalogCategoryTile: View {
                     emoji: category.emoji
                 )
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         if let emoji = category.emoji, !emoji.isEmpty {
                             Text(emoji)
                                 .font(.caption)
@@ -352,7 +352,7 @@ private struct CatalogCoverCollage: View {
     private let height: CGFloat = 112
 
     private var plateColor: Color {
-        colorScheme == .dark ? Color(white: 0.94) : Color.white
+        colorScheme == .dark ? CubbyTokens.mediaPlate : Color.white
     }
 
     var body: some View {
@@ -373,7 +373,7 @@ private struct CatalogCoverCollage: View {
                 ZStack {
                     plateColor
                     collageContent
-                        .padding(6)
+                        .padding(CubbyTokens.Space.sm)
                 }
             }
         }
@@ -400,25 +400,25 @@ private struct CatalogCoverCollage: View {
         case 1:
             Thumb(url: urls[0], width: 96, height: 96, symbol: .product, contentMode: .fit)
         case 2:
-            HStack(spacing: 6) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Thumb(url: urls[0], width: 72, height: 92, symbol: .product, contentMode: .fit)
                 Thumb(url: urls[1], width: 72, height: 92, symbol: .product, contentMode: .fit)
             }
         case 3:
-            HStack(spacing: 6) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Thumb(url: urls[0], width: 72, height: 92, symbol: .product, contentMode: .fit)
-                VStack(spacing: 6) {
+                VStack(spacing: CubbyTokens.Space.sm) {
                     Thumb(url: urls[1], width: 56, height: 43, symbol: .product, contentMode: .fit)
                     Thumb(url: urls[2], width: 56, height: 43, symbol: .product, contentMode: .fit)
                 }
             }
         default:
-            VStack(spacing: 6) {
-                HStack(spacing: 6) {
+            VStack(spacing: CubbyTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     Thumb(url: urls[0], width: 64, height: 46, symbol: .product, contentMode: .fit)
                     Thumb(url: urls[1], width: 64, height: 46, symbol: .product, contentMode: .fit)
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     Thumb(url: urls[2], width: 64, height: 46, symbol: .product, contentMode: .fit)
                     Thumb(url: urls[3], width: 64, height: 46, symbol: .product, contentMode: .fit)
                 }

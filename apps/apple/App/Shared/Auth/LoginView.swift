@@ -81,7 +81,7 @@ struct LoginView: View {
                             }
                             .keyboardShortcut(.defaultAction)
                             .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                            .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.Radius.control))
                             .tint(CubbyTokens.interaction)
                             .disabled(submitting || email.isEmpty || password.isEmpty)
 
@@ -105,7 +105,7 @@ struct LoginView: View {
                                     .loginButtonWidth()
                             }
                             .buttonStyle(.bordered)
-                            .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                            .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.Radius.control))
                             .tint(CubbyTokens.interaction)
                             .disabled(submitting)
 

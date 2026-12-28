@@ -72,7 +72,7 @@ struct CategorySpendingSection: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(CubbyTokens.interaction)
         .buttonStyle(.plain)
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .contentShape(Rectangle())
         .accessibilityLabel("Change spending")
         .accessibilityIdentifier("detail.productCategory.spending.change")
@@ -125,7 +125,7 @@ struct CategorySpendingHeaderAction: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(CubbyTokens.interaction)
         .buttonStyle(.plain)
-        .padding(.vertical, 2)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .contentShape(Rectangle())
         .accessibilityLabel("Change spending")
         .accessibilityIdentifier("detail.productCategory.spending.change")
@@ -384,7 +384,7 @@ private struct CategorySpendingReviewSheet: View {
             let changed = records.filter { $0.outcome == .changed }
             if !changed.isEmpty {
                 ForEach(changed.prefix(10), id: \.expenseId) { item in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(item.name ?? item.expenseId).font(.subheadline)
                         let before = item.before.map { $0 ?? "Unclassified" }.joined(separator: ", ")
                         let after = item.after.map { $0 ?? "Unclassified" }.joined(separator: ", ")

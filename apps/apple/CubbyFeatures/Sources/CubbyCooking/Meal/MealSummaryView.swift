@@ -129,7 +129,7 @@ private struct MealMatrixLens: View {
                 }
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Per diner")
+                CubbySectionHeader("Per diner", style: .editorial)
                 MealNutritionSlot(mealID: mealID)
             }
         }
@@ -139,7 +139,7 @@ private struct MealMatrixLens: View {
     @ViewBuilder private var recipeStrip: some View {
         if !facts.recipes.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Recipes") {
+                CubbySectionHeader("Recipes", style: .editorial) {
                     Text("\(facts.recipes.count)").font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -158,7 +158,7 @@ private struct MealMatrixLens: View {
         let rows = MealMatrixRow.rows(recipes: facts.recipes, plans: plans)
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Recipe checklist")
+                CubbySectionHeader("Recipe checklist", style: .editorial)
                 Text("Check off recipe ingredients here. Checks reset when you leave this view.")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -359,7 +359,7 @@ private struct MealMatrixGrid: View {
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow(alignment: .center) {
                         pinnedIngredient {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(row.name).font(.subheadline)
                                 if row.cells.count > 1 {
                                     Text("×\(row.cells.count)").font(.caption2.monospacedDigit())
@@ -435,7 +435,7 @@ private struct MealMatrixGrid: View {
         return Button {
             if isChecked { checked.remove(row.id) } else { checked.insert(row.id) }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Image(.checkbox).symbolVariant(isChecked ? .fill : .none).font(.caption2)
                 Text(isChecked ? "Checked" : "Unchecked")
             }
@@ -465,7 +465,7 @@ private struct MealMenuLens: View {
                 HeroFigureStripView(hero: hero, secondary: Array(facts.figures.dropFirst()))
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("At the table")
+                CubbySectionHeader("At the table", style: .editorial)
                 MealNutritionSlot(mealID: mealID)
             }
         }
@@ -486,7 +486,7 @@ private struct MealMenuLens: View {
             }
             ForEach(facts.recipes) { recipe in
                 NavigationLink(value: Route.entityDetail(.recipe, id: recipe.recipeID)) {
-                    VStack(spacing: 2) {
+                    VStack(spacing: CubbyTokens.Space.xs) {
                         Text(recipe.name)
                             .font(.cubbyEditorialHeadline)
                             .foregroundStyle(CubbyTokens.foreground)
@@ -526,7 +526,7 @@ private struct MealMenuLens: View {
     }
 
     private var doubleRule: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: CubbyTokens.Space.xs) {
             SummaryRule()
             SummaryRule()
         }

@@ -44,7 +44,7 @@ struct RecipeCookSpreadView: View {
 
     private func mise(_ lines: [Int: String]) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            SummaryBlockHeader("Mise en place") {
+            CubbySectionHeader("Mise en place", style: .editorial) {
                 Text("\(staged.count)/\(model.lines.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -69,7 +69,7 @@ struct RecipeCookSpreadView: View {
 
     private var method: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SummaryBlockHeader("Method")
+            CubbySectionHeader("Method", style: .editorial)
             if model.plan.steps.isEmpty {
                 Text("This recipe has no method steps.").font(.subheadline)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -231,13 +231,13 @@ struct RecipePrepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Shopping and pantry")
+                CubbySectionHeader("Shopping and pantry", style: .editorial)
                 ReportDetailSlot(slot: .recipeAvailability, id: recipeID)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }
             }
             if !model.subRecipes.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    SummaryBlockHeader("Make ahead") {
+                    CubbySectionHeader("Make ahead", style: .editorial) {
                         Text("\(model.subRecipes.count - alreadyMade.count) to make")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -262,7 +262,7 @@ struct RecipePrepView: View {
                         isFloor: section.isPartial, icon: .ingredient)
                 })
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Totals coverage")
+                CubbySectionHeader("Totals coverage", style: .editorial)
                 ReportDetailSlot(slot: .recipeCostingCoverage, id: recipeID)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }
             }
@@ -308,7 +308,7 @@ struct RecipeMatrixView: View {
     var body: some View {
         let rows = rows
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            SummaryBlockHeader("Ingredient × component")
+            CubbySectionHeader("Ingredient × component", style: .editorial)
             ScrollView(.horizontal) {
                 Grid(
                     alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
@@ -369,7 +369,7 @@ struct RecipeMatrixView: View {
             Text(RecipeSummaryModel.massLabel(grams, factor: factor))
                 .font(.caption.monospacedDigit().weight(.semibold))
         } else {
-            HStack(spacing: 2) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 let known = RecipeSummaryModel.sum(row.cells.values.flatMap { $0 }.map(\.grams))
                 if known.upper > 0 {
                     Text(RecipeSummaryModel.massLabel(known, factor: factor))

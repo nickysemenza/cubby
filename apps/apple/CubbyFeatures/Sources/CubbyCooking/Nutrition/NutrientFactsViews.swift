@@ -139,14 +139,14 @@ struct NutrientGrid: View {
     }
 
     private func cell(_ fact: NutrientFact, wrapping: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 if showsIcons, let icon = icon(fact) { NutritionMetricIcon(icon: icon) }
                 Text(fact.label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 Text(fact.value)
                     .font(
                         prominent ? .title3.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
@@ -181,7 +181,7 @@ struct NutrientRow: View {
                 value.lineLimit(1)
                 dailyValue.frame(minWidth: 48, alignment: .trailing)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 name
                 value.fixedSize(horizontal: false, vertical: true)
                 dailyValue

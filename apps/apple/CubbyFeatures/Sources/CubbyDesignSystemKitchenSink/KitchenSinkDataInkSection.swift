@@ -3,7 +3,7 @@ import CubbyKitCore
 import Foundation
 import SwiftUI
 
-/// Layer 4 — DataInk specimens (`CompactEntityRow`, `ProgressMeter`, `StockBurnBar`,
+/// Layer 4 — DataInk specimens (`CompactEntityRow`, `ProgressMeter`,
 /// `SegmentedScoreBar`, `AllocationBar`, `PeriodSeriesChart`, `PlotSeriesStyle`, `PlotChart`,
 /// `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`).
 enum KitchenSinkDataInkSection {
@@ -24,14 +24,6 @@ enum KitchenSinkDataInkSection {
             summary:
                 "Segmented (≤12), proportional (>12), indeterminate, paused, row/block, and fraction progress tracks."
         ) { ProgressMeterSpecimen(config: $0) },
-        .rendered(
-            "stockBurnBar",
-            layer: .dataInk,
-            title: "StockBurnBar",
-            files: ["DataInk/StockBurnBar.swift"],
-            summary:
-                "Inline remaining-stock bar with aligned days-left countdown and terracotta urgency below threshold."
-        ) { StockBurnBarSpecimen(config: $0) },
         .rendered(
             "monogramTile",
             layer: .dataInk,
@@ -223,28 +215,6 @@ private struct ProgressMeterSpecimen: View {
             Text("Plain fraction mode").cubbyEyebrow()
             ProgressMeter(fraction: 0.72, label: "72% shelf walk coverage", variant: .block)
             ProgressMeter(fraction: 0.38, label: "38%", variant: .row)
-        }
-    }
-}
-
-private struct StockBurnBarSpecimen: View {
-    let config: KitchenSinkConfig
-
-    var body: some View {
-        WellInset {
-            row("Healthy stock (85%)", fraction: 0.85, daysLeft: config.worstCase ? 180 : 18)
-            row("Moderate stock (42%)", fraction: 0.42, daysLeft: 6)
-            row("Low stock — urgency (18%)", fraction: 0.18, daysLeft: 2)
-            row("Out of stock (0%)", fraction: 0.0, daysLeft: 0)
-            row("No burn estimate", fraction: 0.64, daysLeft: nil)
-        }
-    }
-
-    private func row(_ label: String, fraction: Double, daysLeft: Int?) -> some View {
-        HStack {
-            Text(label).font(.subheadline)
-            Spacer(minLength: CubbyTokens.Space.sm)
-            StockBurnBar(fraction: fraction, daysLeft: daysLeft)
         }
     }
 }

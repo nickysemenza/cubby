@@ -226,7 +226,7 @@ struct PhotoRelatedCreateEditor: View {
     private func editorFields(_ fields: [FieldDescriptor], model: GenericEntityEditModel) -> some View {
         ForEach(fields, id: \.key) { field in
             if let caption = provenanceCaption(for: field, model: model) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     EntityFieldControl(field: field, model: model, pickedTitles: $pickedTitles)
                     Text(caption).font(.caption).foregroundStyle(.secondary)
                 }

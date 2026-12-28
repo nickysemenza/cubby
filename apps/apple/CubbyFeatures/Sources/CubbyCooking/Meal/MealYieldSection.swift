@@ -22,7 +22,7 @@ struct MealYieldSection: View {
                 InlineLoadFailure(message: failure, isRetrying: isLoading) { await load() }
             }
             if let batches, !batches.isEmpty {
-                SummaryBlockHeader("Yield and portions")
+                CubbySectionHeader("Yield and portions", style: .editorial)
                 ForEach(batches) { MealBatchView(batch: $0) }
             } else if batches == nil, failure == nil {
                 LoadingIndicator(label: "Loading yields")

@@ -355,7 +355,7 @@ struct RecordQualityIntent: AppIntent {
             parts.append(quality.exempt > 0 ? "All exempt" : "Not assessed")
         }
         if quality.exempt > 0 { parts.append("\(quality.exempt) exempt") }
-        if quality.status == .defect { parts.append("Defect") }
+        if quality.status == .defect { parts.append("Problem") }
         parts.append(contentsOf: gaps.prefix(3).map(\.label))
         if gaps.count > 3 { parts.append("\(gaps.count - 3) more checks") }
         return .result(dialog: "\(parts.joined(separator: ". "))")

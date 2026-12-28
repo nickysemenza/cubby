@@ -73,6 +73,137 @@ struct DesignSystemCatalogCompletenessTests {
         #expect(registered.count == onDisk.count)
     }
 
+    @Test func everyExportedDesignSystemViewHasAProductionCaller() throws {
+        let appleRoot = Self.designSystemSourceRoot()
+            .deletingLastPathComponent()  // Sources
+            .deletingLastPathComponent()  // CubbyFeatures
+            .deletingLastPathComponent()  // apps/apple
+        let dsRoot = Self.designSystemSourceRoot()
+        let dsFiles = try Self.discoverNonKitchenSinkSwiftFiles(in: dsRoot)
+
+        let declPattern = try Regex(
+            #"\b(?:package|public)\s+(?:struct|class)\s+([A-Za-z0-9_]+)(?:\s*<[^>]+>)?\s*:\s*([^{]+)"#
+        )
+        let viewConformance = try Regex(#"\b(?:View|ViewModifier|ButtonStyle|Layout|Shape)\b"#)
+
+        struct ExportedView {
+            let name: String
+            let file: String
+        }
+
+        var exportedViews: [ExportedView] = []
+        var dsSources: [String: String] = [:]
+
+        for rel in dsFiles {
+            let url = dsRoot.appending(path: rel)
+            let stripped = Self.stripComments(try String(contentsOf: url, encoding: .utf8))
+            dsSources[rel] = stripped
+            for match in stripped.matches(of: declPattern) {
+                let name = String(match.output[1].substring ?? "")
+                let conformances = String(match.output[2].substring ?? "")
+                if conformances.firstMatch(of: viewConformance) != nil {
+                    exportedViews.append(ExportedView(name: name, file: rel))
+                }
+            }
+        }
+
+        // Collect all production Swift consumers outside CubbyDesignSystem, KitchenSink, and Tests.
+        let consumerRoots = [
+            appleRoot.appending(path: "App"),
+            appleRoot.appending(path: "CubbyFeatures/Sources"),
+        ]
+        var consumerTexts: [String] = []
+        let fm = FileManager.default
+        for root in consumerRoots {
+            guard
+                let enumerator = fm.enumerator(
+                    at: root,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else { continue }
+            for case let fileURL as URL in enumerator {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let path = fileURL.standardizedFileURL.path
+                if path.contains("/Tests/") || path.contains("/CubbyDesignSystem/")
+                    || path.contains("/CubbyDesignSystemKitchenSink/")
+                {
+                    continue
+                }
+                consumerTexts.append(Self.stripComments(try String(contentsOf: fileURL, encoding: .utf8)))
+            }
+        }
+        let allConsumers = consumerTexts.joined(separator: "\n")
+
+        // Seed reachability with views directly referenced by production code outside the design system.
+        var reachableFiles = Set<String>()
+        var reachableViews = Set<String>()
+        for view in exportedViews {
+            let word = try Regex("\\b\(view.name)\\b")
+            if allConsumers.firstMatch(of: word) != nil {
+                reachableViews.insert(view.name)
+                reachableFiles.insert(view.file)
+            }
+        }
+
+        // Propagate reachability transitively through live CubbyDesignSystem files so internal
+        // building blocks used by live design-system views (e.g. TrayContainer inside
+        // DataQualityInspectorRail) count as live.
+        var changed = true
+        while changed {
+            changed = false
+            let liveSources = reachableFiles.compactMap { dsSources[$0] }.joined(separator: "\n")
+            for view in exportedViews where !reachableViews.contains(view.name) {
+                // Only check files OTHER than the view's own declaration file (or another live view
+                // in the same file when the file is already live).
+                let otherLiveSources =
+                    reachableFiles
+                    .filter { $0 != view.file }
+                    .compactMap { dsSources[$0] }
+                    .joined(separator: "\n")
+                let word = try Regex("\\b\(view.name)\\b")
+                let referencedInOtherFile = otherLiveSources.firstMatch(of: word) != nil
+                let referencedInSameLiveFile: Bool = {
+                    guard reachableFiles.contains(view.file), let source = dsSources[view.file] else {
+                        return false
+                    }
+                    // More than 1 occurrence in a live file means another type in that live file calls it
+                    // (1 occurrence is only its own declaration).
+                    return source.matches(of: word).count > 1
+                }()
+                _ = liveSources
+                if referencedInOtherFile || referencedInSameLiveFile {
+                    reachableViews.insert(view.name)
+                    reachableFiles.insert(view.file)
+                    changed = true
+                }
+            }
+        }
+
+        let unreferenced =
+            exportedViews
+            .filter { !reachableViews.contains($0.name) }
+            .map { "\($0.name) (\($0.file))" }
+            .sorted()
+
+        #expect(
+            unreferenced.isEmpty,
+            "Exported CubbyDesignSystem views with no production caller (Kitchen Sink does not count): \(unreferenced.joined(separator: ", "))"
+        )
+    }
+
+    private static func stripComments(_ source: String) -> String {
+        source
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> Substring in
+                if let idx = line.range(of: "//")?.lowerBound {
+                    return line[..<idx]
+                }
+                return line
+            }
+            .joined(separator: "\n")
+    }
+
     @Test func everyEntryIsEitherRenderedOrExplainedNonVisualAndHasUniqueID() {
         var seenIDs = Set<String>()
         for entry in DesignSystemCatalog.entries {

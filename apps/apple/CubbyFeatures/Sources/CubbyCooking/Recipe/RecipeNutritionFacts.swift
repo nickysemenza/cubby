@@ -47,7 +47,7 @@ struct RecipeNutritionFacts: View {
         if let totals = raw["totals"], totals != .null {
             let multiplier = multiplier
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Nutrition")
+                CubbySectionHeader("Nutrition", style: .editorial)
                 if servings != nil {
                     ChoiceStrip(
                         "Nutrition basis", selection: $basis,

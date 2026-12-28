@@ -150,7 +150,7 @@ private struct ProjectReportLens: View {
             if let notes { NarrativeBlockView(markdown: notes, title: "Story") }
             if let arc {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    SummaryBlockHeader("Schedule")
+                    CubbySectionHeader("Schedule", style: .editorial)
                     MilestoneArcView(
                         start: arc.start, end: arc.end, milestones: arc.milestones,
                         tint: descriptor.key.domain.color)
@@ -252,7 +252,7 @@ private struct ProjectFinancialsLens: View {
     @ViewBuilder private var breakdown: some View {
         if let chart = reports.chart(grouping == .project ? "By project" : "By cost type") {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Net spend breakdown")
+                CubbySectionHeader("Net spend breakdown", style: .editorial)
                 Text("Actual and committed spend less credits, in either budget view.")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -274,7 +274,7 @@ private struct ProjectFinancialsLens: View {
     @ViewBuilder private var subProjects: some View {
         if let table = reports.subProjects, !table.rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader("Sub-projects") {
+                CubbySectionHeader("Sub-projects", style: .editorial) {
                     Text("\(table.rows.count)").font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -303,7 +303,7 @@ private struct SubProjectRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text(cells.first ?? "").font(.subheadline).foregroundStyle(CubbyTokens.interaction)
                 Spacer(minLength: CubbyTokens.Space.sm)

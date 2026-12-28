@@ -20,7 +20,10 @@ struct USDASummaryFields: View {
                         dataType(value["data_type"])
                     case "nutritionInfo":
                         let nutrients = value["nutrientSummary"]?.arrayValue ?? []
-                        ForEach(Array(nutrients.prefix(4).enumerated()), id: \.offset) { _, nutrient in
+                        ForEach(
+                            nutrients.prefix(4).stableKeyed { $0["name"]?.stringValue ?? "" }
+                        ) { entry in
+                            let nutrient = entry.value
                             if let name = nutrient["name"]?.stringValue,
                                 let amount = nutrient["amount"]?.doubleValue,
                                 let unit = nutrient["unit"]?.stringValue
@@ -40,7 +43,12 @@ struct USDASummaryFields: View {
                         }
                     case "portionInfoRaw":
                         let portions = value.arrayValue ?? []
-                        ForEach(Array(portions.prefix(3).enumerated()), id: \.offset) { _, portion in
+                        ForEach(
+                            portions.prefix(3).stableKeyed {
+                                "\($0["modifier"]?.stringValue ?? ""):\($0["gram_weight"]?.doubleValue ?? 0)"
+                            }
+                        ) { entry in
+                            let portion = entry.value
                             if let grams = portion["gram_weight"]?.doubleValue,
                                 let amount = portion["amount"]?.doubleValue
                             {

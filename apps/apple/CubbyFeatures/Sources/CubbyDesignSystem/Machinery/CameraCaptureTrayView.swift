@@ -150,9 +150,9 @@ package struct CameraCaptureTrayView: View {
                             .overlay(alignment: .bottomTrailing) {
                                 Image(shot.tag.symbol)
                                     .font(.system(size: 9, weight: .bold))
-                                    .padding(3)
+                                    .padding(CubbyTokens.Space.xs)
                                     .background(.ultraThinMaterial, in: Circle())
-                                    .padding(2)
+                                    .padding(CubbyTokens.Space.xs)
                             }
                             .id(shot.id)
                     }
@@ -190,8 +190,8 @@ package struct CameraCaptureTrayView: View {
         Button(action: onShutter) {
             ZStack {
                 Circle().strokeBorder(CubbyTokens.foreground, lineWidth: 3)
-                Circle().fill(CubbyTokens.surface).padding(6)
-                if isCapturing { ProgressView() }
+                Circle().fill(CubbyTokens.surface).padding(CubbyTokens.Space.sm)
+                if isCapturing { LoadingIndicator.spinner(label: "Capturing photo", controlSize: .regular) }
             }
             .frame(width: 68, height: 68)
             .contentShape(Circle())

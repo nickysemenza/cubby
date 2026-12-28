@@ -212,7 +212,7 @@ struct AuditEntryRow: View {
             if group.isFolded {
                 DisclosureGroup("Show \(group.entries.count) updates") {
                     ForEach(group.entries, id: \.entryKey) { update in
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             DateDisplay(date: update.createdAt)
                                 .font(.caption2).foregroundStyle(.secondary)
                             AuditChangeLines(entry: update)
@@ -271,7 +271,7 @@ struct AuditChangeLines: View {
                 effects.isEmpty || $0.field != "externalIds"
             }.prefix(2))
         let omitted = count - changes.count - (effects.isEmpty ? 0 : 1)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ForEach(changes, id: \.field) { change in
                 let field = descriptor?.field(change.field)
                 AttributeLabel(
@@ -691,11 +691,12 @@ struct TodayContent: View {
         /// Needs you: a few priority action cards under the heading, with the full queue in Work.
         private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                TodayGroupHeader(title: TodaySection.needsYou.rawValue) {
+                CubbySectionHeader(TodaySection.needsYou.rawValue) {
                     if let count = needsYou.badgeCount, count > 0 {
                         LiveCountBadge(count: count, attention: true)
                     }
                 }
+                .padding(.horizontal, CubbyTokens.Space.xs)
                 TodayNeedsYouRows(
                     model: needsYou, style: .cards,
                     maxPriorityGroups: Self.todayPriorityLimit,
@@ -825,8 +826,8 @@ struct TodayContent: View {
             Image(.shipment)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .cubbyIconSlot()
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
+                .padding(.top, CubbyTokens.Space.xs)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(item.itemSummary ?? item.vendorName)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -941,7 +942,7 @@ struct TodayContent: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 if let photoRun = update.photoRun {
                     NavigationLink(value: Route.entityDetail(.run, id: photoRun.shortcode)) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             HStack {
                                 Label("Photos", icon: .run)
                                     .font(.caption.weight(.semibold))
@@ -967,7 +968,7 @@ struct TodayContent: View {
                         .font(.subheadline)
                 }
                 Divider()
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Label("Calendar", icon: .calendar)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -1376,25 +1377,6 @@ extension View {
 }
 
 #if os(iOS)
-    /// One iPhone and iPad Today section heading: a plain title on the canvas with an optional
-    /// trailing count or action.
-    private struct TodayGroupHeader<Accessory: View>: View {
-        let title: String
-        @ViewBuilder var accessory: Accessory
-
-        var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Text(title)
-                    .font(.cubbyTitle)
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                accessory
-            }
-            .padding(.horizontal, CubbyTokens.Space.xs)
-        }
-    }
-
     /// One iPhone and iPad Today section: a plain heading over a single zero-padding sheet whose
     /// rows part on hairlines, sitting directly on the canvas (no tray around the sheet).
     private struct TodayGroup<Content: View>: View {
@@ -1405,9 +1387,10 @@ extension View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                TodayGroupHeader(title: section.rawValue) {
+                CubbySectionHeader(section.rawValue) {
                     if let orders { OrderScopePicker(selection: orders) }
                 }
+                .padding(.horizontal, CubbyTokens.Space.xs)
                 SheetCard(padding: 0, spacing: 0) {
                     Group(subviews: content) { rows in
                         let firstID = rows.first?.id

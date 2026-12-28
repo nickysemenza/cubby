@@ -94,9 +94,9 @@ private struct SummaryMetaItem: View {
     let figure: SummaryFigure
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             AttributeLabel(figure.label, icon: figure.icon).cubbyEyebrow().lineLimit(1)
-            HStack(spacing: 3) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(figure.value)
                     .font(.cubbyData)
                     .foregroundStyle(figure.tone?.color ?? CubbyTokens.foreground)

@@ -13,7 +13,7 @@ enum KitchenSinkSummarySection {
             title: "Summary tones, ◐ floor marker, block header & rule",
             files: ["Surfaces/Summary/SummaryBlockModels.swift"],
             summary:
-                "SummaryTone (condition, domain, category ramp), SummaryFigure, the ◐ SummaryFloorMarker, SummaryBlockHeader and SummaryRule."
+                "SummaryTone (condition, domain, category ramp), SummaryFigure, the ◐ SummaryFloorMarker and SummaryRule."
         ) { SummaryModelsSpecimen(config: $0) },
         .rendered(
             "summaryMasthead",
@@ -92,8 +92,9 @@ private struct SummaryModelsSpecimen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SummaryBlockHeader(
-                config.pick("Block header", "A block header long enough to wrap onto a second line")
+            CubbySectionHeader(
+                config.pick("Block header", "A block header long enough to wrap onto a second line"),
+                style: .editorial
             ) {
                 Text("12").font(.caption.monospacedDigit()).foregroundStyle(CubbyTokens.graphiteSecondary)
             }

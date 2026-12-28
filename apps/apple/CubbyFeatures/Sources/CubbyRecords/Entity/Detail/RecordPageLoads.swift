@@ -467,9 +467,13 @@ final class RecordPageLoadStore {
         }
         if output == "view:agent-transcript" {
             guard opening != .live else { return .empty }
+            let status = row.raw["status"]?.stringValue ?? ""
+            guard !SharedConstants.activeRunStatuses.contains(status) else { return .empty }
             let purpose = row.raw["purpose"]?.stringValue ?? ""
             let takesTrace =
                 SharedConstants.importReportRunPurposes.contains(purpose)
+                || purpose == "purchase_repair"
+                || purpose == "photo_inventory"
                 || purpose == "agent_work"
             return takesTrace ? .ready() : .empty
         }

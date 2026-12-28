@@ -158,8 +158,8 @@ private struct ReportSlotContent: View {
                             && (glance?.cellID == "stock" || glance?.cellID == "bought-from")
                         GlanceFigure(figure: figure.figure, context: linked ? nil : figure.context)
                         if linked {
-                            ForEach(Array(presentation.blocks.enumerated()), id: \.offset) { _, block in
-                                if case .records(let records) = block {
+                            ForEach(presentation.blocks.stableKeyed(by: ReportBlockKey.stableKey)) { entry in
+                                if case .records(let records) = entry.value {
                                     ForEach(records.rows) { row in
                                         if let entity = row.entity, let id = row.recordID {
                                             RecordReferenceLink(
@@ -293,9 +293,8 @@ private struct CompactReportBlocksView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(
-                        Array(records.rows.prefix(expanded ? records.rows.count : 3).enumerated()),
-                        id: \.offset
-                    ) { _, row in
+                        records.rows.prefix(expanded ? records.rows.count : 3)
+                    ) { row in
                         RecordRowView(row: row, informational: true)
                     }
                     if let source = records.connectionSource, let key = records.connectionViewKey {
@@ -314,8 +313,11 @@ private struct CompactReportBlocksView: View {
                 case .table(let table):
                     if let title = table.title { Text(title).font(.caption).foregroundStyle(.secondary) }
                     ForEach(
-                        Array(table.rows.prefix(expanded ? table.rows.count : 3).enumerated()), id: \.offset
-                    ) { _, row in
+                        table.rows.prefix(expanded ? table.rows.count : 3).stableKeyed {
+                            $0.cells.joined(separator: "\u{1F}")
+                        }
+                    ) { entry in
+                        let row = entry.value
                         if let route = routeTarget(row.ref) {
                             NavigationLink(value: route) { tableRow(row, columns: table.columns) }
                         } else {
@@ -349,11 +351,30 @@ private struct CompactReportBlocksView: View {
 
     private func tableRow(_ row: ReportPresentation.Table.Row, columns: [String]) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            ForEach(Array(row.cells.enumerated()), id: \.offset) { index, value in
-                LabeledContent(index < columns.count ? columns[index] : "Value", value: value)
+            ForEach(row.cells.stableKeyed { $0 }) { entry in
+                LabeledContent(
+                    entry.position < columns.count ? columns[entry.position] : "Value",
+                    value: entry.value
+                )
             }
         }
         .font(.caption)
+    }
+}
+
+private enum ReportBlockKey {
+    static func stableKey(_ block: ReportPresentation.Block) -> String {
+        switch block {
+        case .progress(let progress): "progress:\(progress.label)"
+        case .stats(let title, let figures):
+            "stats:\(title ?? ""):\(figures.map(\.label).joined(separator: ","))"
+        case .chart(let chart): "chart:\(chart.title ?? "")"
+        case .table(let table): "table:\(table.title ?? ""):\(table.columns.joined(separator: ","))"
+        case .records(let records):
+            "records:\(records.title ?? ""):\(records.rows.first?.key ?? "")"
+        case .note(let text, _, _): "note:\(text)"
+        case .unsupported(let raw): "unsupported:\(raw)"
+        }
     }
 }
 
@@ -372,11 +393,11 @@ package struct ReportBlocksView: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             if report.blocks.isEmpty {
-                Text("Empty").font(.caption).foregroundStyle(.secondary)
-                Text("No items").foregroundStyle(.secondary)
+                CubbyEmptyState("No items", style: .inline)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
-            ForEach(Array(report.blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(report.blocks.stableKeyed(by: ReportBlockKey.stableKey)) { entry in
+                let block = entry.value
                 switch block {
                 case .progress(let progress):
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -387,9 +408,7 @@ package struct ReportBlocksView: View {
                                 .accessibilityLabel(progress.label)
                                 .accessibilityValue(progress.summary)
                         } else {
-                            ProgressView().progressViewStyle(.linear)
-                                .accessibilityLabel(progress.label)
-                                .accessibilityValue(progress.summary)
+                            LoadingIndicator.linear(label: progress.label, value: progress.summary)
                         }
                         Text(progress.detail).font(.footnote).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

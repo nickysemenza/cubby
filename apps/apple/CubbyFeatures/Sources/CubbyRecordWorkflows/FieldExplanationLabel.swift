@@ -120,7 +120,7 @@ struct ExplanationEvidenceValue: View {
     @ViewBuilder private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
         let layout =
             fullWidth
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
         if property == "checks", let outcome = CheckOutcome(published: item.stringValue) {
             CheckOutcomeRow(label: factLabel(key), outcome: outcome)
@@ -160,10 +160,10 @@ struct ExplanationEvidenceValue: View {
             if values.isEmpty { return AnyView(Text("None").foregroundStyle(.secondary)) }
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ForEach(Array(values.enumerated()), id: \.offset) { index, item in
-                        if index > 0 { Divider() }
+                    ForEach(values.stableKeyed { String(describing: $0) }) { entry in
+                        if entry.position > 0 { Divider() }
                         ExplanationEvidenceValue(
-                            value: item, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey)
+                            value: entry.value, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey)
                     }
                 })
         case .object(let values):
@@ -192,7 +192,11 @@ struct ExplanationEvidenceValue: View {
                     }
                     if !short.isEmpty {
                         LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 268), spacing: 16, alignment: .topLeading)],
+                            columns: [
+                                GridItem(
+                                    .adaptive(minimum: 268), spacing: CubbyTokens.Space.lg,
+                                    alignment: .topLeading)
+                            ],
                             alignment: .leading, spacing: CubbyTokens.Space.xs
                         ) {
                             ForEach(short, id: \.self) { key in

@@ -18,12 +18,16 @@ package struct RecordPathView: View {
         if let shortest = paths.first,
             paths.count > 1 || !ConnectedPathPresentation.intermediates(shortest).isEmpty
         {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 trail(shortest)
                 if paths.count > 1 {
                     DisclosureGroup("+\(paths.count - 1) \(paths.count == 2 ? "path" : "paths")") {
-                        ForEach(Array(paths.dropFirst().enumerated()), id: \.offset) { indexed in
-                            trail(indexed.element)
+                        ForEach(
+                            paths.dropFirst().stableKeyed {
+                                $0.map(\.entityId).joined(separator: "->")
+                            }
+                        ) { entry in
+                            trail(entry.value)
                         }
                     }
                 }
@@ -39,12 +43,12 @@ package struct RecordPathView: View {
             Text("Direct").foregroundStyle(.secondary)
         } else {
             ScrollView(.horizontal) {
-                HStack(spacing: 3) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Text("via").foregroundStyle(.secondary)
-                    ForEach(Array(middle.enumerated()), id: \.offset) { indexed in
-                        let node = indexed.element
+                    ForEach(middle.stableKeyed(by: \.entityId)) { entry in
+                        let node = entry.value
                         let kind = EntityCatalog[node.entityKind].singular
-                        if indexed.offset > 0 {
+                        if entry.position > 0 {
                             Text("→").foregroundStyle(.secondary).accessibilityHidden(true)
                         }
                         NavigationLink(value: Route.entityDetail(node.entityKind, id: node.entityId)) {

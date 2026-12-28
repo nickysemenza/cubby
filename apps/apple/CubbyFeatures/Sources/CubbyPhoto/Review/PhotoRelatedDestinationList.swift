@@ -115,7 +115,7 @@ struct PhotoRelatedDestinationList: View {
                 Button {
                     onSelect(row)
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         EntityRowView(key: context.option.route.target, row: row, photoMode: true)
                         if developerOverlays {
                             DevOverlayText(rankDiagnosticCaption(for: row, rank: index))

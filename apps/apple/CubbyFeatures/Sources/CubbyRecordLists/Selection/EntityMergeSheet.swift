@@ -94,7 +94,7 @@ struct EntityMergeSheet: View {
                 Section {
                     Picker("Keep", selection: $model.keepID) {
                         ForEach(preview.candidates, id: \.id) { candidate in
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(candidate.name ?? candidate.id)
                                 Text(
                                     candidateCaption(
@@ -126,7 +126,7 @@ struct EntityMergeSheet: View {
                                     Text(option.label).tag(Optional(option.id))
                                 }
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     AttributeLabel(
                                         conflict.label,
                                         icon: model.descriptor.field(conflict.field)?.icon ?? .info)

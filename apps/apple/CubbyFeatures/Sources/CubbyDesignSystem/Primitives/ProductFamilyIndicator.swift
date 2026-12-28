@@ -18,7 +18,7 @@ package struct ProductFamilyIndicator: View {
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(CubbyTokens.interaction)
                 .padding(.horizontal, CubbyTokens.Space.sm)
-                .padding(.vertical, 3)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .background(Capsule().fill(CubbyTokens.positiveSurface))
                 .overlay(
                     Capsule().strokeBorder(

@@ -1,4 +1,5 @@
 import CubbyAPI
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 
@@ -98,6 +99,92 @@ enum RunWorkPresentation {
             title = "Run failed"
         }
         return FailureNotice(title: title, detail: error)
+    }
+
+    /// Builds the page-level notices owned by Run's Work section (failure, stuck/waiting with
+    /// recovery actions inside it, or a browser repair question waiting on member input).
+    static func pageNotices(
+        runID: String,
+        in raw: JSONValue,
+        commands: [RunCommand] = [],
+        busyCommandID: String? = nil,
+        onCommand: ((RunCommand) -> Void)? = nil
+    ) -> [RecordPageNoticeItem] {
+        var items: [RecordPageNoticeItem] = []
+
+        if let failure = failureNotice(in: raw) {
+            items.append(
+                RecordPageNoticeItem(
+                    id: "run.failure",
+                    tone: .destructive,
+                    title: failure.title,
+                    message: failure.detail,
+                    stateReasonText: failure.detail,
+                    accessibilityIdentifier: "run.work.failureNotice"
+                )
+            )
+        }
+
+        if let stall = RunFieldPresentation.stallNotice(in: raw) {
+            let liveCommands =
+                commands.isEmpty
+                ? stall.commands
+                : commands.filter { cmd in
+                    stall.commands.contains(where: { $0.id == cmd.id })
+                }
+            let noticeActions: [RecordPageNoticeItem.Action] = liveCommands.map { command in
+                RecordPageNoticeItem.Action(
+                    id: command.id,
+                    label: command.label,
+                    icon: nil,
+                    style: command.tone == .destructive
+                        ? .destructive
+                        : (command.tone == .primary ? .primary : .secondary),
+                    isBusy: busyCommandID == command.id,
+                    isDisabled: busyCommandID != nil,
+                    accessibilityIdentifier: "run.work.stallNotice.action.\(command.id)",
+                    perform: { onCommand?(command) }
+                )
+            }
+            items.append(
+                RecordPageNoticeItem(
+                    id: "run.stall",
+                    tone: .warning,
+                    title: stall.title,
+                    message: stall.reason,
+                    footnote: stall.nextStep,
+                    stateReasonText: stall.reason,
+                    actions: noticeActions,
+                    accessibilityIdentifier: "run.work.stallNotice"
+                )
+            )
+        }
+
+        let purpose = raw.recordValue("purpose")?.stringValue ?? ""
+        let status = raw.recordValue("status")?.stringValue ?? ""
+        if purpose == "purchase_repair" && status == "needs_review" {
+            let stateReason = raw.recordValue("stateReason")?.stringValue?.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            let message =
+                (stateReason?.isEmpty == false ? stateReason : nil)
+                ?? "Review the staged evidence and answer the repair question on web."
+            items.append(
+                RecordPageNoticeItem(
+                    id: "run.repair",
+                    tone: .warning,
+                    title: "Repair needs your input",
+                    message: message,
+                    stateReasonText: stateReason,
+                    handoff: .init(
+                        label: "Open browser repair on web",
+                        target: .record(id: runID, section: RecordSectionKey.Run.work)
+                    ),
+                    accessibilityIdentifier: "run.work.repairNotice"
+                )
+            )
+        }
+
+        return items
     }
 
     /// Photo progress only shows on active photo runs or finished photo runs that actually have
