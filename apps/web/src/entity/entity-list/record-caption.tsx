@@ -5,7 +5,10 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { QueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
-import { renderCompactFieldValue } from "~/entity/display/field-value-renderers";
+import {
+  type DisplayField,
+  renderCompactFieldValue,
+} from "~/entity/display/field-value-renderers";
 import {
   readDisplayReferenceField,
   readRecordField,
@@ -96,6 +99,20 @@ function isEmptyCardValue(value: unknown, format?: string | null): boolean {
   return false;
 }
 
+/** The value a card tests for emptiness: the composed label first, then the path. */
+function storedCardValue(
+  row: object,
+  field: DisplayField,
+  resolution: ReturnType<typeof fieldResolutionFor>,
+): unknown {
+  const path = field.display.labelPath ?? field.display.readPath;
+  if (path != null) return readPathValue(row, path);
+  const resolved = resolution ? fieldValueOf(resolution) : undefined;
+  return resolved !== undefined
+    ? resolved
+    : readPathValue(row, field.readKey ?? field.key);
+}
+
 /**
  * Dense metadata extracted from a list row for shelf cards and image hover
  * previews. Reads only fields already present on the row, skips unresolved
@@ -183,21 +200,14 @@ export function recordCardMetadata(
     if (reference) {
       if (reference.items.length === 0) continue;
     } else {
-      const resolvedValue = resolution ? fieldValueOf(resolution) : undefined;
-      const rawValue =
-        field.display.labelPath != null
-          ? readPathValue(row, field.display.labelPath)
-          : field.display.readPath != null
-            ? readPathValue(row, field.display.readPath)
-            : resolvedValue !== undefined
-              ? resolvedValue
-              : readPathValue(row, field.readKey ?? field.key);
+      const rawValue = storedCardValue(row, field, resolution);
       if (isEmptyCardValue(rawValue, field.display.format)) continue;
       if (field.kind === "number" && rawValue === 0) continue;
       if (field.kind === "json" && field.display.format === null) {
         if (typeof rawValue !== "string" || rawValue.trim().length === 0)
           continue;
-        jsonTextValue = rawValue;
+        // A value from a listed set prints its label, never the stored code.
+        if (!field.display.valueOptions?.length) jsonTextValue = rawValue;
       }
     }
 
