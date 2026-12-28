@@ -282,7 +282,7 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
 }
 
 /** The value a field editor compares against to see its own save arrive. */
-export const publishedValue = (record: unknown, field: Field) =>
+const publishedValue = (record: unknown, field: Field) =>
   readPathValue(record, field.display.readPath ?? field.readKey ?? field.key);
 
 /** A group folds its unrecorded fields once at least this many are empty. */
@@ -348,7 +348,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   entity: E;
   record: DetailRecordOf<E>;
   fields: readonly string[];
-  /** The heading above: a lone field matching its band title needn't say its name twice. */
+  /** The heading above: a lone field matching its section title needn't say its name twice. */
   sectionTitle?: string;
 }) {
   const queryClient = useQueryClient();

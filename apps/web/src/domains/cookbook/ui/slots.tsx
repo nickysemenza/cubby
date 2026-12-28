@@ -7,7 +7,10 @@ import { useState } from "react";
 
 import { IngredientUsageList } from "~/domains/ingredient/ui/ingredient-usage-panel";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type {
+  DetailHeaderAction,
+  DetailSlotComponent,
+} from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { useBulkStream } from "~/entity/hooks/use-bulk-stream";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -34,7 +37,7 @@ export const CookbookContents: DetailSlotComponent<"cookbook"> = ({
  * Re-derive recipes from the stored extraction (no AI) and selectively
  * import the ones the source holds that the book does not yet.
  */
-export const CookbookActions: DetailSlotComponent<"cookbook"> = ({
+export const CookbookActions: DetailHeaderAction<"cookbook"> = ({
   record: cookbook,
 }) => {
   const effectiveCookbookSourceRecipeCount = fieldValueOf(

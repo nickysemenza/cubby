@@ -1,5 +1,4 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
-import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -24,10 +23,7 @@ import {
 import { entityRowActionReadFields } from "~/entity/actions/entity-actions";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { createEntityDisplayColumns } from "~/entity/display/entity-display";
-import {
-  EntityEditDialog,
-  type EntityEditDialogRequest,
-} from "~/entity/editing/entity-edit-dialog";
+import { type EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import type {
   EditableEntity,
   EntityMutationPort,
@@ -62,15 +58,6 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
-import { formatCurrency } from "~/lib/number-format";
-import { additiveForRecord } from "~/ui/data-ink/table/bulk/table-money";
-import {
-  useBand,
-  useSectionCount,
-  useSectionEmpty,
-  useSectionPath,
-  useSectionTotal,
-} from "~/ui/data-ink/table/detail-section-state";
 import {
   createCubbyColumnHelper,
   createCubbyColumnCollection,
@@ -78,8 +65,6 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { groupSections } from "~/ui/data-ink/table/use-grouped-list";
 import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
-import { AddIcon } from "~/ui/icons/add.gen";
-import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -100,14 +85,12 @@ import {
   type RelationshipMovementOperations,
 } from "./relationship-movement";
 
-/** What a section says about its table, on an old page or a resolved one. */
-type RelationSection = Pick<
-  Extract<
-    CompiledEntityPresentation["detail"]["sections"][number],
-    { kind: "relation" }
-  >,
-  "id" | "relation" | "plan"
->;
+/** What a section says about its table. */
+type RelationSection = {
+  id: string;
+  relation: string;
+  plan?: import("@cubby/schemas/entity-definitions/relation-plan").CompiledRelationSectionPlan;
+};
 
 /** A compiled relation section, bound to its source entity for runtime actions. */
 export type RelationSectionPlan = Omit<
@@ -223,76 +206,6 @@ export const relationCreateRequest = (
         },
       } as never);
 
-/**
- * A relation section's header-row actions: "+ Add" (or a declared
- * `createLabel`, e.g. the journal's "Log entry") plus "Open all", rendered as
- * the `SectionCard`'s `headerAction` — physically in the header row, not the
- * body, so both persist even while the section is collapsed... except they
- * don't: `SectionCard` hides `headerAction` while collapsed-and-closed.
- */
-export function RelationSectionActions({
-  plan,
-  recordId,
-  title,
-  createLabel,
-}: {
-  plan: RelationSectionPlan;
-  recordId: string;
-  title: string;
-  createLabel?: string;
-}) {
-  // Header labels must not admit the target's full metadata before its table.
-  const { singular } = entityRoster[plan.target];
-  const [creating, setCreating] = useState(false);
-  const request = relationCreateRequest(plan, recordId);
-  // A ghost band offers Add alone: there is nothing to open.
-  const ghost = useBand()?.empty === true;
-
-  return (
-    <div className="flex items-center gap-1">
-      {request !== null ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={createLabel ?? `New ${singular.toLocaleLowerCase()}`}
-          onClick={() => setCreating(true)}
-        >
-          <AddIcon />
-          {createLabel ?? "Add"}
-        </Button>
-      ) : null}
-      {ghost ? null : (
-        <Button
-          variant="ghost"
-          size="sm"
-          nativeButton={false}
-          render={
-            <Link
-              to="/graph"
-              search={{
-                source: plan.source,
-                id: recordId,
-                view: `relation:${plan.relation}`,
-              }}
-              aria-label={`Open all ${title.toLocaleLowerCase()}`}
-            />
-          }
-        >
-          Open all
-          <OpenIcon />
-        </Button>
-      )}
-      {request !== null ? (
-        <EntityEditDialog
-          open={creating}
-          onOpenChange={setCreating}
-          request={request}
-        />
-      ) : null}
-    </div>
-  );
-}
-
 /** The section header owns creation; an empty body keeps one compact state message. */
 function RelationEmptyState({ emptyLabel }: { emptyLabel: string }) {
   return <p className="text-sm text-muted-foreground">{emptyLabel}</p>;
@@ -384,20 +297,6 @@ function RelationLoadingSkeleton<TItem extends RowData>({
 
 type RelationRow = BaseListRow;
 
-/** The server's sum of the table's first summed money column. */
-function relationMoneyTotal(table: CubbyTable<RelationRow>) {
-  const sums = table.options.meta?.serverTotals?.sums;
-  const money = table
-    .getAllLeafColumns()
-    .find(
-      (column) =>
-        column.columnDef.meta?.valueKind === "money" &&
-        additiveForRecord(column) &&
-        sums?.[column.id] !== undefined,
-    );
-  return money ? sums?.[money.id] : undefined;
-}
-
 /** One descriptor key → the record's shortcode; the target's schema parses it. */
 type RelationFilters = Partial<Record<string, string | boolean>>;
 
@@ -454,8 +353,7 @@ type EntityRelationTableProps = {
   plan: RelationSectionPlan;
   recordId: string;
   title: string;
-  /** The journal variant's single-line empty copy, in place of the generic
-   * "No <plural> yet" sentence. */
+  /** One line for an empty table. */
   emptyLabel?: string;
   /** Injectable transport seam for tests; production keeps the real one. */
   operations?: EntityRelationTableOperations;
@@ -470,6 +368,11 @@ type EntityRelationTableProps = {
    * wait in the column menu of the full view.
    */
   declaredOnly?: boolean;
+  /**
+   * Alone on its own tab: the table fills the viewport and brings its tools,
+   * even when empty, so a member can still include descendants.
+   */
+  fillViewport?: boolean;
 };
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
@@ -705,6 +608,7 @@ function LiveEntityRelationTable({
   expectedRows,
   descendants = false,
   declaredOnly = false,
+  fillViewport = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const effectivePageSize = overviewLimit ?? plan.pageSize;
@@ -715,9 +619,6 @@ function LiveEntityRelationTable({
     plan.source,
     purchasedRelation,
   )?.purchasedRelationCell;
-  // Alone on its own detail tab, the table fills the viewport; stacked on
-  // Overview or All it keeps the compact cap.
-  const fillViewport = useBand()?.solo === true;
   const [includeDescendants, setIncludeDescendants] = useState(false);
   const canIncludeDescendants = fillViewport && plan.subtree !== null;
   const subtree =
@@ -935,14 +836,10 @@ function LiveEntityRelationTable({
     () => new Map(evidenceItems.map((item) => [item.target.entityId, item])),
     [evidenceItems],
   );
-  // A direct reference prints no path. A route every row shares prints once in
-  // the band's gutter ("via Purchases"); only routes that differ by row earn
-  // the "Connected through" column.
+  // Only routes that differ by row earn the "Connected through" column.
   const routes = new Set(
     evidenceItems.map((item) => connectionRoute(item.paths)),
   );
-  const sharedRoute = routes.size === 1 ? [...routes][0] : undefined;
-  useSectionPath(sharedRoute);
   const varyingRoutes = routes.size > 1;
   const connectionColumn = plan.derived
     ? undefined
@@ -961,7 +858,6 @@ function LiveEntityRelationTable({
     directCount !== list.totalCount
   )
     setDirectCount(list.totalCount);
-  useSectionCount(directCount);
   const sectionReporter = usePageSectionReporter();
   // Report the list's own total and hasNextPage to the page planner so overridden
   // and non-local relations (without graph counts) still get a full View all tab.
@@ -971,22 +867,6 @@ function LiveEntityRelationTable({
     overviewLimit,
     active: !filtered && !subtree,
   });
-  // A solo tab keeps its tools when the direct relation is empty, so users
-  // can still include descendants. Stacked empty bands become ghost cells.
-  const resolvedEmpty =
-    !fillViewport &&
-    !list.workbench.error &&
-    !filtered &&
-    list.totalCount === 0;
-  useSectionEmpty(resolvedEmpty);
-  const moneyTotal = list.workbench.isLoading
-    ? undefined
-    : relationMoneyTotal(list.workbench.table);
-  useSectionTotal(
-    filtered || subtree || moneyTotal === undefined
-      ? undefined
-      : formatCurrency(moneyTotal),
-  );
 
   if (!fillViewport && list.workbench.error && list.data.length === 0) {
     return sectionReporter?.handledFailure === true ? null : (
@@ -1205,7 +1085,6 @@ function RelationWorkbench({
     onRowHover,
     onRowHoverEnd,
   } = list.inspection;
-  const actions = useBand()?.toolbarActions;
   const onPage = usePageSectionReporter() !== null;
   const mobile = useIsMobile();
   const [asTable, setAsTable] = useState(false);
@@ -1240,7 +1119,7 @@ function RelationWorkbench({
       ariaLabel={title}
       fillViewport={fillViewport}
       contextualStatus={
-        actions || descendants ? (
+        descendants ? (
           <div className="flex items-center gap-1">
             {descendants ? (
               <Button
@@ -1252,7 +1131,6 @@ function RelationWorkbench({
                 Include descendants
               </Button>
             ) : null}
-            {actions}
           </div>
         ) : undefined
       }

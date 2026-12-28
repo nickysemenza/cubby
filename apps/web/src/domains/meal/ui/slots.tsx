@@ -12,7 +12,10 @@ import { toast } from "sonner";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type {
+  DetailHeaderAction,
+  DetailSlotComponent,
+} from "~/entity/entity-detail/detail-slots";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatCount } from "~/lib/number-format";
@@ -513,7 +516,7 @@ export const MealNutrition: DetailSlotComponent<"meal"> = ({
   );
 };
 
-export const MealActions: DetailSlotComponent<"meal"> = ({ record: meal }) => {
+export const MealActions: DetailHeaderAction<"meal"> = ({ record: meal }) => {
   const mealId = meal.id;
   const [addFoodOpen, setAddFoodOpen] = useState(false);
   const [recipeFoodId, setRecipeFoodId] = useState<RecipeShortcode | null>(

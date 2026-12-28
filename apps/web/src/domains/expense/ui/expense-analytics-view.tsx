@@ -398,7 +398,7 @@ function ExpenseAnalytics({
             },
             {
               id: "cost-type",
-              pairs: "always",
+              pairs: true,
               title: "Spending by Cost Type",
               description:
                 "Tax, shipping, and fees follow the items they were charged on.",
@@ -426,7 +426,7 @@ function ExpenseAnalytics({
             },
             {
               id: "trade",
-              pairs: "always",
+              pairs: true,
               title: "Spending by Trade",
               description: selectedCostType ? (
                 <button
@@ -495,7 +495,7 @@ function ExpenseAnalytics({
             },
             {
               id: "by-project",
-              pairs: "always",
+              pairs: true,
               count: byProject.length,
               title: "By Project",
               description: "Net spend per project.",
@@ -503,7 +503,7 @@ function ExpenseAnalytics({
             },
             {
               id: "by-vendor",
-              pairs: "always",
+              pairs: true,
               count: byVendor.length,
               title: "By Vendor",
               description:

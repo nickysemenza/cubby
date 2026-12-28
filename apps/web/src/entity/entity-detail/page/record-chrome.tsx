@@ -17,7 +17,7 @@ import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { Kbd } from "~/ui/primitives/kbd";
 
-import "./record-workspace.css";
+import "~/ui/data-ink/table/record-workspace.css";
 
 const FINE_DESKTOP =
   "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
@@ -25,8 +25,8 @@ const FINE_DESKTOP =
 const ROWS =
   '[data-slot="table-row"]:not(thead *, tfoot *), [data-slot="record-row"], [data-row-cursor-target]';
 
-/** Bands whose rows J/K walk; a ghost's hidden content has none to walk. */
-const BANDS = "[data-detail-section]";
+/** Sections whose rows J/K walk. */
+const SECTIONS = "[data-detail-section]";
 
 export const isHosted = () =>
   typeof document !== "undefined" &&
@@ -78,7 +78,7 @@ const isVisibleInHost = (element: HTMLElement, host: HTMLElement): boolean =>
   element.getClientRects().length > 0;
 
 /**
- * The record page's keys: J/K move a row cursor through the bands' rows in
+ * The record page's keys: J/K move a row cursor through the sections' rows in
  * reading order, Enter opens the row, E edits the record, 1-9
  * reach the Needs you items and [ ] step to the neighbouring record. A key
  * that belongs to a field, a menu or a dialog is left alone, and a focused
@@ -102,7 +102,7 @@ export function useRecordKeys(
       const root = workspace.current;
       if (!root) return false;
       const rows = () =>
-        Array.from(root.querySelectorAll<HTMLElement>(BANDS))
+        Array.from(root.querySelectorAll<HTMLElement>(SECTIONS))
           .flatMap((section) =>
             Array.from(section.querySelectorAll<HTMLElement>(ROWS)),
           )
@@ -113,9 +113,9 @@ export function useRecordKeys(
         if (!next) return setCursor(null);
         next.setAttribute("data-row-cursor", "");
         next.scrollIntoView({ block: "nearest" });
-        const section = next.closest<HTMLElement>(BANDS);
+        const section = next.closest<HTMLElement>(SECTIONS);
         const peers = all.filter(
-          (candidate) => candidate.closest(BANDS) === section,
+          (candidate) => candidate.closest(SECTIONS) === section,
         );
         setCursor({
           section: section?.dataset.sectionTitle ?? "",
@@ -318,7 +318,7 @@ export function useTitleGone(
   return gone;
 }
 
-export interface DossierTab {
+export interface RecordTab {
   id: string;
   label: string;
   count?: number;
@@ -335,19 +335,18 @@ function TabCount({ count }: { count: number | undefined }) {
 }
 
 /**
- * Counted tabs over the dossier's bands: Overview (figures, Needs you and the
- * fact bands), one tab per declared band with its live count, Activity, and
- * All — the whole stacked dossier, so ⌘F reaches every band. Switching keeps every
- * band mounted, so counts stay live.
+ * The page's tab strip: Overview, one tab per section that has its own,
+ * Activity, and All, which stacks every section so ⌘F reaches it. Switching
+ * keeps every section mounted, so counts stay live.
  */
-export function DossierTabs({
+export function RecordTabs({
   tabs,
   active,
   onSelect,
   tabId,
   panelId,
 }: {
-  tabs: readonly DossierTab[];
+  tabs: readonly RecordTab[];
   active: string;
   /** `keys` steps along the strip; `press` opens one tab. */
   onSelect: (id: string, how: "press" | "keys") => void;
@@ -361,10 +360,10 @@ export function DossierTabs({
   const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey)
       return;
-    const strip = event.currentTarget.closest("[data-dossier-tabs]");
+    const strip = event.currentTarget.closest("[data-record-tabs]");
     if (!strip) return;
     const buttons = Array.from(
-      strip.querySelectorAll<HTMLButtonElement>("[data-dossier-tab]"),
+      strip.querySelectorAll<HTMLButtonElement>("[data-record-tab]"),
     );
     const at = buttons.indexOf(event.currentTarget);
     if (at === -1) return;
@@ -384,7 +383,7 @@ export function DossierTabs({
     if (next === null) return;
     event.preventDefault();
     const button = buttons[next];
-    const id = button?.dataset.dossierTab;
+    const id = button?.dataset.recordTab;
     if (!button || !id) return;
     button.focus();
     onSelect(id, "keys");
@@ -408,7 +407,7 @@ export function DossierTabs({
     }
   }, [active]);
   useOverflowFade(navRef);
-  const tabButton = (tab: DossierTab) => {
+  const tabButton = (tab: RecordTab) => {
     const isSelected = tab.id === active;
     return (
       <button
@@ -419,7 +418,7 @@ export function DossierTabs({
         aria-selected={isSelected}
         aria-controls={panelId}
         tabIndex={isSelected ? 0 : -1}
-        data-dossier-tab={tab.id}
+        data-record-tab={tab.id}
         onClick={() => onSelect(tab.id, "press")}
         onKeyDown={onKeyDown}
         className={cn("record-tab", isSelected && "record-tab-active")}
@@ -433,7 +432,7 @@ export function DossierTabs({
     <div
       role="tablist"
       aria-label="Record sections"
-      data-dossier-tabs=""
+      data-record-tabs=""
       className="flex min-w-0"
     >
       <div ref={navRef} className={cn("record-tabs", OVERFLOW_FADE_X)}>

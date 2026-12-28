@@ -60,7 +60,6 @@ export const plugin = defineEntityWebPlugin("vendor")({
     "spending-classification": detailSlot<"vendor">(
       () => named(spending(), "VendorSpending"),
       undefined,
-      undefined,
       () => named(spending(), "ChangeVendorSpending"),
     ),
   },

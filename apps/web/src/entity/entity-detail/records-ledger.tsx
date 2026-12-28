@@ -161,7 +161,7 @@ export function ReportRefLink({
  * The row's lines, one under another: an untoned line is its result, the rest evidence. On a wide
  * row each quiet line clips with its whole text as its tooltip; failures and warnings wrap in full.
  */
-export function ReportRowText({ row }: { row: ReportRecordRow }) {
+function ReportRowText({ row }: { row: ReportRecordRow }) {
   const clip = !isLoud(row);
   return (
     <span className="block min-w-0 text-xs/5 break-words">

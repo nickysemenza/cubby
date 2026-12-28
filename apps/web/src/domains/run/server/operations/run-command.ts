@@ -56,7 +56,7 @@ async function readTarget(db: Database, publicId: string) {
 type Target = Awaited<ReturnType<typeof readTarget>>;
 
 /** Send one verb to the handler that owns this kind of Run. */
-export async function applyRunControl(
+async function applyRunControl(
   db: Database,
   actor: ActorContext,
   target: Pick<Target, "purpose">,

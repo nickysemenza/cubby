@@ -106,8 +106,8 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
           ? { state: "empty", count: 0 }
           : { state: "ready", hasMore: changes.hasNextPage },
   );
-  // On a page the section's frame shows the failure and its Retry.
-  if (changes.isError && place?.reportLoad) return null;
+  // The section's frame shows the failure and its Retry.
+  if (changes.isError) return null;
   return <AuditLogList runId={record.id} limit={CHANGES_PAGE_SIZE} />;
 };
 

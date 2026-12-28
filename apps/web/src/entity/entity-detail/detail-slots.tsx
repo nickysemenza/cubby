@@ -39,7 +39,7 @@ export interface CustomSectionPlace {
   /** Opens the section's full view. */
   onOpenAll: () => void;
   /** Registers this section's current read state, count, overflow and retry handler. */
-  reportLoad?: (load: SectionLoadReport) => void;
+  reportLoad: (load: SectionLoadReport) => void;
 }
 
 /** Reports a custom section's read state without re-triggering on fresh retry closures. */
@@ -69,12 +69,13 @@ export function useReportSectionLoad(
   }, [report, state, count, hasMore, error, summary, hasRetry]);
 }
 
-/**
- * A slot renders one declared section body against the loaded record.
- * SECTIONS-SHIM: `place` is absent on an old page; then it is always given.
- */
+/** Draws one declared section's body against the loaded record. */
 export type DetailSlotComponent<E extends GenericDetailEntity> =
-  FunctionComponent<{ record: DetailRecordOf<E>; place?: CustomSectionPlace }>;
+  FunctionComponent<{ record: DetailRecordOf<E>; place: CustomSectionPlace }>;
+
+/** The record's own commands, in the page's action menu. */
+export type DetailHeaderAction<E extends GenericDetailEntity> =
+  FunctionComponent<{ record: DetailRecordOf<E> }>;
 
 export interface DetailSlot<E extends GenericDetailEntity> {
   component: LazyExoticComponent<DetailSlotComponent<E>>;
@@ -113,8 +114,6 @@ export interface DetailSlot<E extends GenericDetailEntity> {
   create?(record: DetailRecordOf<E>): EntityEditDialogRequest;
   /** Button text for `create` when plain "Add" would be ambiguous beside other commands. */
   createLabel?: string;
-  /** Band title for a slot whose declared section has no title of its own. */
-  indexTitle?: string;
 }
 
 /** The slots for one entity, read from its loaded `EntityWebPlugin`. */

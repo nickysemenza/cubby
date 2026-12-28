@@ -17,7 +17,7 @@ import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen
 import { authClient } from "~/lib/auth-client";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
+import { useSectionCount } from "~/ui/data-ink/table/indexed-sections";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { CopyIcon } from "~/ui/icons/copy.gen";

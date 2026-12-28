@@ -140,15 +140,7 @@ function relationDetailStatus(
 }
 
 /** Declared sections and derived tables, without the generic remainder. */
-function detailSections({ detail, page }: EntitySummary) {
-  // SECTIONS-SHIM: an old page still draws its own list.
-  if (detail.sections.length > 0)
-    return detail.sections.map(({ id, kind, title, group }) => ({
-      id,
-      kind,
-      title,
-      group,
-    }));
+function detailSections({ page }: EntitySummary) {
   const generic = new Set<string>(GENERIC_SECTION_IDS);
   return page.sections
     .filter(({ id }) => !generic.has(id))
@@ -156,7 +148,7 @@ function detailSections({ detail, page }: EntitySummary) {
       id,
       kind: body.kind,
       title,
-      group: weight,
+      weight,
     }));
 }
 
@@ -277,7 +269,6 @@ export function loadSchemaEntity(entity: Entity) {
     description: summary.description,
     repository: facts.repositoryPort,
     detail: {
-      variant: summary.detail.variant,
       sections: detailSections(summary),
     },
     filters: facts.filterDescriptors.map(

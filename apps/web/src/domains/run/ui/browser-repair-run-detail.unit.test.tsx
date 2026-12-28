@@ -17,6 +17,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
@@ -271,13 +272,7 @@ function mountRepairWorkflow({
 
   const opening: "live" | "finished" =
     currentRun.status === "running" ? "live" : "finished";
-  const place = {
-    surface: "page" as const,
-    rows: null,
-    opening,
-    anchor: (part: string) => part,
-    onOpenAll: () => {},
-  };
+  const place = sectionPlace({ opening });
 
   const renderTree = () => {
     const inner = (

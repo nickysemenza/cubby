@@ -384,7 +384,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
   await userEvent.type(pageNoteInput, "Include the synthetic seal");
   expect(pageNoteInput).toHaveValue("Include the synthetic seal");
 
-  const tabBar = pagePane.querySelector<HTMLElement>("[data-dossier-tabs]")!;
+  const tabBar = pagePane.querySelector<HTMLElement>("[data-record-tabs]")!;
 
   // Switch Overview -> Telemetry -> More -> All sections -> Overview: draft survives untouched.
   await userEvent.click(within(tabBar).getByRole("tab", { name: "Telemetry" }));

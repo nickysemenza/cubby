@@ -168,22 +168,6 @@ function QualityCheckRows({
   );
 }
 
-/**
- * A section's failing checks and accepted exceptions, beside the evidence the
- * section owns. The explanation lists every applicable check.
- */
-export function QualitySectionChecks({ section }: { section: string }) {
-  const context = useContext(QualityContext);
-  const checks =
-    context?.checks.filter((check) => {
-      const placement = placementOf(check);
-      return (
-        placement && "section" in placement && placement.section === section
-      );
-    }) ?? EMPTY_CHECKS;
-  return <QualityCheckRows checks={checks} />;
-}
-
 const failsStated = (
   { check, state }: RecordQualityCheck,
   stated: readonly string[],

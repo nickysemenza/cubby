@@ -7,13 +7,13 @@ import {
   describe,
   expect,
   it,
-  vi,
 } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
 import { RunChildrenSection } from "~/domains/run/ui/run-children";
 import type { SectionLoadReport } from "~/entity/entity-detail/detail-slots";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
@@ -94,14 +94,10 @@ describe("RunChildrenSection paging and state reporting", () => {
     render(
       <RunChildrenSection
         record={record}
-        place={{
-          surface: "page",
+        place={sectionPlace({
           rows: 10,
-          opening: "finished",
-          anchor: (id) => id,
-          onOpenAll: vi.fn(),
           reportLoad: (load) => reported.push(load),
-        }}
+        })}
       />,
       { wrapper: harness.wrapper },
     );
@@ -120,19 +116,9 @@ describe("RunChildrenSection paging and state reporting", () => {
 
   it("pages through all child runs beyond 25 on the full view", async () => {
     const record = mock(runDetail, { seed: 1, overrides: { id: PARENT_RUN } });
-    render(
-      <RunChildrenSection
-        record={record}
-        place={{
-          surface: "page",
-          rows: null,
-          opening: "finished",
-          anchor: (id) => id,
-          onOpenAll: vi.fn(),
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
+    render(<RunChildrenSection record={record} place={sectionPlace()} />, {
+      wrapper: harness.wrapper,
+    });
 
     await screen.findByText("Child run 25");
     expect(screen.queryByText("Child run 26")).toBeNull();

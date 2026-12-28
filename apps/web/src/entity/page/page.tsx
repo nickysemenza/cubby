@@ -182,7 +182,7 @@ interface PageDetailProps extends PageBaseProps {
   heroActions?: DetailHeroActions;
   rawData?: unknown;
   /**
-   * The children render the record workspace (`DetailSections`), whose title
+   * The children render the record workspace (`RecordPageBody`), whose title
    * bar owns the record's identity. Without it the page keeps a header block,
    * for a body that is one form.
    */

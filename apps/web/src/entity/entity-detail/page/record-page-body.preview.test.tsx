@@ -416,7 +416,7 @@ const tab = (name: RegExp) =>
     { name },
   );
 const selected = () =>
-  document.querySelector('[data-dossier-tab][aria-selected="true"]')
+  document.querySelector('[data-record-tab][aria-selected="true"]')
     ?.textContent;
 const visible = (id: string) =>
   (document.getElementById(id)?.getClientRects().length ?? 0) > 0;

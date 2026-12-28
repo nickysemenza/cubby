@@ -235,16 +235,10 @@ function relationCountFilter(
     return null;
   const [source, ...others] = field.provenance.sources;
   if (!source?.relation || others.length > 0) return null;
-  const { detail, page } = entityMetadata(queryClient, entity).summary;
-  // SECTIONS-SHIM: read only the resolved page's plans.
-  const plan = [
-    ...detail.sections.flatMap((section) =>
-      section.kind === "relation" ? [section] : [],
-    ),
-    ...page.sections.flatMap(({ body }) =>
-      body.kind === "relation" ? [body] : [],
-    ),
-  ].find(({ relation }) => relation === source.relation)?.plan;
+  const { page } = entityMetadata(queryClient, entity).summary;
+  const plan = page.sections
+    .flatMap(({ body }) => (body.kind === "relation" ? [body] : []))
+    .find(({ relation }) => relation === source.relation)?.plan;
   if (!plan || !isBrowserRoutedEntity(plan.target)) return null;
   return {
     to: entities[plan.target].routes.list,

@@ -58,7 +58,7 @@ export function readAvailableCommands(row: unknown): RunCommand[] {
 }
 
 /** Finds one offered command by id on a Run record or list row. */
-export function findAvailableCommand(
+function findAvailableCommand(
   row: unknown,
   id: RunCommandId,
 ): RunCommand | undefined {
@@ -186,7 +186,7 @@ function armedRunsChanged(
  * Shared mutation for `run.command`. Navigates to a returned successor Run
  * and refreshes run-tagged queries.
  */
-export function useRunCommandMutation({
+function useRunCommandMutation({
   onSuccess,
 }: {
   onSuccess?: () => void;
@@ -208,7 +208,7 @@ export function useRunCommandMutation({
  * list. When the armed command's revision changes or it disappears, the
  * confirm step closes automatically with a short explanation.
  */
-export function useRunCommandConfirmation(commands: readonly RunCommand[]) {
+function useRunCommandConfirmation(commands: readonly RunCommand[]) {
   const [armed, setArmed] = useState<RunCommand | null>(null);
   const [revisionNotice, setRevisionNotice] = useState<string | null>(null);
 

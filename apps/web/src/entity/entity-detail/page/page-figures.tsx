@@ -139,27 +139,26 @@ export function PageFigures<E extends GenericDetailEntity>({
         });
       }
       case "records": {
-        const slot = {
-          kind: "records" as const,
-          id: output,
-          title: label,
-          viewKey: key,
-        };
         return withFailure(output, label, {
           value: (
-            <RecordsFigure entity={entity} id={id} slot={slot} part="figure" />
+            <RecordsFigure
+              entity={entity}
+              id={id}
+              viewKey={key}
+              part="figure"
+            />
           ),
         });
       }
       case "chart": {
-        const slot = {
-          kind: "chart" as const,
-          id: output,
-          title: label,
-          viewKey: key,
-        };
         const part = (name: "figure" | "spark" | "context") => (
-          <SpendFigure entity={entity} id={id} slot={slot} part={name} />
+          <SpendFigure
+            entity={entity}
+            id={id}
+            title={label}
+            viewKey={key}
+            part={name}
+          />
         );
         return withFailure(output, label, {
           money: true,
@@ -169,12 +168,7 @@ export function PageFigures<E extends GenericDetailEntity>({
         });
       }
       case "report": {
-        const slot = {
-          kind: "report" as const,
-          id: output,
-          title: label,
-          slot: reportSlot.parse(key),
-        };
+        const slot = reportSlot.parse(key);
         return withFailure(output, label, {
           value: (
             <ReportFigure id={id} slot={slot} slots={reports} part="figure" />

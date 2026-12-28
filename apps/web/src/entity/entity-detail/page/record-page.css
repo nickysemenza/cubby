@@ -28,7 +28,7 @@
   align-items: center;
   padding-inline: 0.5rem;
 }
-.record-page-tabs [data-dossier-tabs] {
+.record-page-tabs [data-record-tabs] {
   flex: 0 1 auto;
 }
 .record-page-tabs .record-tab {

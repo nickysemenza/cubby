@@ -23,7 +23,6 @@ import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
 import { formatCurrency } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -56,7 +55,7 @@ import { reportIsEmpty } from "./report-empty";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
-/** A report on its way: one quiet line in its band, never a grey box. */
+/** A report on its way: one quiet line in its section, never a grey box. */
 function ReportPending() {
   return (
     <output className="flex h-(--table-row-height) items-center text-xs text-muted-foreground">
@@ -297,7 +296,7 @@ function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
 }
 
 /** Blocks have no id; a kind plus its title or text names each one within a report. */
-export const reportBlockKey = (block: ReportBlock, index: number) =>
+const reportBlockKey = (block: ReportBlock, index: number) =>
   block.kind === "records" && block.form
     ? // A form keeps its answers while other batches appear or the block's title changes.
       `form:${block.form.command.id}`
@@ -608,8 +607,6 @@ function useReportBlocks(
     ? shared.refetch
     : () => void (batched ? batch.refetch() : paged.refetch());
   const isEmpty = loaded && !isError && reportIsEmpty(blocks);
-  // Nested reports cannot mark their enclosing workflow empty.
-  useSectionEmpty(!nested && isEmpty);
 
   // Self-report paged reports to the enclosing PageSection so planning stays accurate.
   const sectionReporter = usePageSectionReporter();
@@ -777,7 +774,7 @@ export function RunSentryAction({
   ) : null;
 }
 
-export const PurchaseDetailActions: import("./detail-slots").DetailSlotComponent<
+export const PurchaseDetailActions: import("./detail-slots").DetailHeaderAction<
   "purchase"
 > = ({ record }) => (
   <>
@@ -793,7 +790,7 @@ export const PurchaseDetailActions: import("./detail-slots").DetailSlotComponent
     />
   </>
 );
-export const ExpenseDetailActions: import("./detail-slots").DetailSlotComponent<
+export const ExpenseDetailActions: import("./detail-slots").DetailHeaderAction<
   "expense"
 > = ({ record }) => (
   <ReportDetailActions

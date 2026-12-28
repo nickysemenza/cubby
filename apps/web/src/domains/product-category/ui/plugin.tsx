@@ -19,7 +19,6 @@ export const plugin = defineEntityWebPlugin("productCategory")({
     "spending-classification": detailSlot<"productCategory">(
       () => named(spending(), "CategorySpending"),
       undefined,
-      undefined,
       () => named(spending(), "ChangeCategorySpending"),
     ),
   },

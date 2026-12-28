@@ -1,15 +1,10 @@
 import { runTargetState } from "@cubby/schemas/purchase-import";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
-import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import RTable from "~/entity/table/table";
-import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -22,12 +17,9 @@ import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { QueryError } from "~/ui/primitives/error-display";
-import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
-import { runPollInterval } from "./run-polling";
 import {
   RUN_TARGET_STATE_LABEL,
   RUN_TARGET_STATE_STAGE,
@@ -321,34 +313,3 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
     </div>
   );
 }
-
-export function RunTargets({ record }: { record: RunOut }) {
-  const query = useQuery({
-    ...runOperations.work.queryOptions({ runId: record.id }),
-    refetchInterval: (current) => runPollInterval(current.state.data, 3_000),
-  });
-  useSectionCount(query.data?.targets.length);
-  const loading = useHydratedLoading(query.isPending);
-  if (loading) return <LoadingLine label="Loading targets…" />;
-  return (
-    <>
-      {query.isError ? <QueryError query={query} title="targets" /> : null}
-      {query.data ? (
-        query.data.targets.length ? (
-          <RunTargetsTable key={record.id} rows={query.data.targets} />
-        ) : (
-          <EmptyState
-            size="inline"
-            description="This run has no explicit target records."
-          >
-            No targets recorded
-          </EmptyState>
-        )
-      ) : query.isPending ? (
-        <StatusText>Loading targets…</StatusText>
-      ) : null}
-    </>
-  );
-}
-
-type RunOut = DetailRecordOf<"run">;

@@ -18,7 +18,6 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type RunRow = ListRowOf<"run">;
@@ -53,9 +52,9 @@ function ChildRuns({
   place,
 }: {
   parentId: string;
-  place?: CustomSectionPlace;
+  place: CustomSectionPlace;
 }) {
-  const overviewLimit = place?.rows ?? null;
+  const overviewLimit = place.rows;
   const pageSize = overviewLimit ?? FULL_PAGE_SIZE;
   const queryClient = useQueryClient();
   useEntityMetadata("run");
@@ -134,10 +133,8 @@ function ChildRuns({
   );
 
   if (loaded === 0 && !filtered) {
-    if (error)
-      return place?.reportLoad ? null : (
-        <ErrorDisplay error={error} title="child runs" onRetry={retry} />
-      );
+    // The section's frame shows the failure and its Retry.
+    if (error) return null;
     if (isLoading) return <LoadingLine label="Loading child runs…" />;
     return (
       <p className="text-sm text-muted-foreground">

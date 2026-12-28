@@ -23,7 +23,7 @@ import { Button } from "~/ui/primitives/button";
 
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { RecordDetailBody } from "./generic-entity-detail";
+import { RecordPageBody } from "./page/record-page-body";
 
 function presentationEditable(
   queryClient: QueryClient,
@@ -131,11 +131,12 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
         />
       ) : (
         /* The record page's sheet at the panel's width. */
-        <RecordDetailBody
+        <RecordPageBody
+          key={entity}
+          surface="inspector"
           entity={entity}
           record={record}
           onEdit={editable ? () => setEditing(true) : null}
-          page={false}
         />
       )}
       {EditOverride && editing ? (

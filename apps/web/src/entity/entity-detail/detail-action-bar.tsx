@@ -61,15 +61,11 @@ function ReportCollectionActions<E extends GenericDetailEntity>({
 }) {
   const presentation: CompiledEntityPresentation =
     useEntityMetadata(entity).summary;
-  // SECTIONS-SHIM: read only the resolved page's reports.
-  const actions = new Set([
-    ...presentation.detail.sections.flatMap((section) =>
-      section.kind === "slot" ? slotActionsOf(`${entity}.${section.id}`) : [],
-    ),
-    ...presentation.page.sections.flatMap(({ body }) =>
+  const actions = new Set(
+    presentation.page.sections.flatMap(({ body }) =>
       body.kind === "report" ? slotActionsOf(body.report) : [],
     ),
-  ]);
+  );
   return (
     <>
       {[...actions].map((action) => (

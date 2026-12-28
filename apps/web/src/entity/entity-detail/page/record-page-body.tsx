@@ -18,21 +18,11 @@ import {
 } from "~/entity/components/entity-provenance/entity-provenance-inspector";
 import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenance/provenance-helpers";
 import { readRecordField } from "~/entity/entity-references";
+import { useRecordNeedsYou } from "~/entity/machinery/record-needs-you";
 import { entityMetadata } from "~/entity/metadata";
 import { usePageDetailContext } from "~/entity/page/page";
 import { formatInstant } from "~/lib/date-format";
 import { useDebug } from "~/lib/hooks/use-debug";
-import { useActiveSection } from "~/ui/data-ink/table/indexed-sections";
-import {
-  type DossierTab,
-  DossierTabs,
-  HintLine,
-  isHosted,
-  useFineDesktop,
-  useKeyTargets,
-  useRecordKeys,
-  useTitleGone,
-} from "~/ui/data-ink/table/record-chrome";
 import { FactsAddProvider } from "~/ui/domain/facts";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import JsonRenderer from "~/ui/primitives/json-renderer";
@@ -53,14 +43,8 @@ import {
   RecordAiSummary,
   recordOpeningOf,
 } from "../record-header";
-import {
-  RailNeeds,
-  RecordGapsSection,
-  RecordMachineryDetails,
-  useMachineryAlert,
-} from "../record-machinery-column";
 import { RecordQualityProvider, useQualityAssessment } from "../record-quality";
-import { similarBand } from "../record-relations";
+import { similarSection } from "../record-relations";
 import { isTracedEntity } from "../record-trace-strip";
 import { sectionActionsFor } from "../section-actions";
 import {
@@ -76,6 +60,22 @@ import { InspectorMore, PageMoreMenu, SIMILAR } from "./page-more";
 import { PageNoticeProvider } from "./page-notice";
 import type { PageOperations } from "./page-operations";
 import { PageSection } from "./page-section";
+import {
+  type RecordTab,
+  RecordTabs,
+  HintLine,
+  isHosted,
+  useFineDesktop,
+  useKeyTargets,
+  useRecordKeys,
+  useTitleGone,
+} from "./record-chrome";
+import {
+  RailNeeds,
+  RecordGapsSection,
+  RecordMachineryDetails,
+} from "./record-rail";
+import { useActiveSection } from "./use-active-section";
 
 import "./record-page.css";
 
@@ -179,13 +179,9 @@ function MachineryFold<E extends GenericDetailEntity>({
   onOpenChange: (open: boolean) => void;
   onOpenTrace: () => void;
 }) {
-  const queryClient = useQueryClient();
   const { id } = record;
-  const headerShowsState =
-    entityMetadata(queryClient, entity).summary.state !== null;
-  const alert = useMachineryAlert(entity, record, {
-    includeRecordState: !headerShowsState,
-  });
+  // Questions that did not load are worth a look.
+  const alert = useRecordNeedsYou(id).error !== null;
   const [lens, setLens] = useState<CompositionLens | null>(null);
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
   const composed =
@@ -201,7 +197,6 @@ function MachineryFold<E extends GenericDetailEntity>({
       <RecordMachineryDetails
         entity={entity}
         record={record}
-        showState={!headerShowsState}
         onOpenTrace={
           composed
             ? () => {
@@ -264,12 +259,12 @@ function resolveViewForVisit(
   return place === "main" ? OVERVIEW : null;
 }
 
-function buildDossierTabs(
+function buildRecordTabs(
   plan: DetailPagePlan,
   fullViews: ReadonlyMap<string, PlannedSection>,
   view: string,
-): DossierTab[] {
-  const tabs: DossierTab[] = [
+): RecordTab[] {
+  const tabs: RecordTab[] = [
     { id: OVERVIEW, label: "Overview" },
     ...plan.tabs.map((section) => ({
       id: section.id,
@@ -433,7 +428,7 @@ function PageSheet<E extends GenericDetailEntity>({
   );
   const panelId = domId(PAGE_DOM_IDS.tabPanel);
   const sideId = domId(PAGE_DOM_IDS.sideDetails);
-  const similar = similarBand(queryClient, { entity, recordId: id });
+  const similar = similarSection(queryClient, { entity, recordId: id });
   const { visit, open } = usePageLinks({
     page,
     surface,
@@ -667,7 +662,7 @@ function PageSheet<E extends GenericDetailEntity>({
     }),
   );
 
-  const tabs = buildDossierTabs(plan, fullViews, view);
+  const tabs = buildRecordTabs(plan, fullViews, view);
 
   const fine = useFineDesktop();
   const [hosted] = useState(isHosted);
@@ -720,7 +715,7 @@ function PageSheet<E extends GenericDetailEntity>({
             >
               {/* First, so a phone and a screen reader meet it before the facts. */}
               <div className="record-page-side-block record-page-needs">
-                <RailNeeds entity={entity} record={record} />
+                <RailNeeds record={record} />
               </div>
               {figures.map((group) => (
                 <div
@@ -776,7 +771,7 @@ function PageSheet<E extends GenericDetailEntity>({
             <div ref={mainRef} className="record-page-main">
               {owner ? (
                 <div className="record-tabs-slot record-page-tabs">
-                  <DossierTabs
+                  <RecordTabs
                     tabs={tabs}
                     active={view}
                     tabId={tabId}
@@ -823,8 +818,8 @@ function PageSheet<E extends GenericDetailEntity>({
                 ) : null}
                 {mainSections}
                 {similar && (view === SIMILAR || view === ALL) ? (
-                  <SectionFrame id={domId(SIMILAR)} title={similar.title}>
-                    {similar.content}
+                  <SectionFrame id={domId(SIMILAR)} title="Similar">
+                    {similar}
                   </SectionFrame>
                 ) : null}
                 {isDebugEnabled ? (

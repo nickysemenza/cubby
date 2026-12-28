@@ -1,6 +1,6 @@
 import { RUN_ROW_COMMANDS } from "@cubby/schemas/run-commands";
 
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import type { DetailHeaderAction } from "~/entity/entity-detail/detail-slots";
 import { RunSentryAction } from "~/entity/entity-detail/report-slot";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { CopyIcon } from "~/ui/icons/copy.gen";
@@ -16,7 +16,7 @@ import { useRun } from "./run-lineage";
  * as a quick header verb, photo grouping when eligible, error copy, and the
  * Sentry link.
  */
-export const RunDetailActions: DetailSlotComponent<"run"> = ({ record }) => {
+export const RunDetailActions: DetailHeaderAction<"run"> = ({ record }) => {
   const runQuery = useRun(record.id);
   const run = runQuery.data;
   const commands = run?.availableCommands ?? readAvailableCommands(record);

@@ -110,10 +110,7 @@ function SchemaFacts({
     ["Storage table", row.table ?? dash],
     ["Domain", row.domain ? domainWayfinding(row.domain).label : "Shared"],
     ["Routes", route ? `${route.list} · ${route.detail}` : "workflow owned"],
-    [
-      "Detail",
-      `${presentation.detail.variant} · ${presentation.detail.sections.length} sections`,
-    ],
+    ["Detail", `${presentation.detail.sections.length} sections`],
     [
       "Relation tables",
       `${row.tables.declared} declared · ${row.tables.derived} derived · ${row.tables.omitted} omitted`,
@@ -424,7 +421,7 @@ function DetailSectionsTable({ presentation }: { presentation: SchemaEntity }) {
           headClassName: head,
           cellClassName: cell,
         }),
-        col.text("Group", (section) => section.group, {
+        col.text("Weight", (section) => section.weight, {
           headClassName: head,
           cellClassName: cell,
         }),

@@ -11,7 +11,6 @@ import {
   formatRunWorkPhaseEstimate,
   type RunWorkPhase,
 } from "@cubby/schemas/run-work-progress";
-import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import {
@@ -420,17 +419,9 @@ function LiveAgentWork({
  * agent activity remain independent inputs.
  */
 export const RunWorkflow: DetailSlotComponent<"run"> = ({ record, place }) => {
-  const [fallbackOpening] = useState<"live" | "finished">(() =>
-    ACTIVE_RUN_STATUSES.some((status) => status === record.status)
-      ? "live"
-      : "finished",
-  );
-  const opening = place?.opening ?? fallbackOpening;
-  const anchorPrefix = place ? place.anchor("w-") : "";
-
   return (
-    <RunAnchorPrefix value={anchorPrefix}>
-      <RunWorkflowBody record={record} opening={opening} />
+    <RunAnchorPrefix value={place.anchor("w-")}>
+      <RunWorkflowBody record={record} opening={place.opening} />
     </RunAnchorPrefix>
   );
 };

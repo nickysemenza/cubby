@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 
@@ -42,7 +43,9 @@ describe("the dishes of a meal that was not cooked", () => {
       mealOperations.getPreparations.queryOptions({ mealId }).queryKey,
       { preparations: [] },
     );
-    render(<MealComposition record={takeout} />, { wrapper: harness.wrapper });
+    render(<MealComposition record={takeout} place={sectionPlace()} />, {
+      wrapper: harness.wrapper,
+    });
 
     expect(screen.queryByRole("button", { name: "Shopping" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Recipes" }));
