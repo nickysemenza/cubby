@@ -426,7 +426,6 @@ export const nativeCoverage = {
       "project.budget",
       "project.contribution",
       "expense.attribution-summary",
-      "location.contents-valuation",
       "vendor.mail-search",
       // The server's recipes (scale, cost) and portions, edited with report commands that carry
       // the exact meal operation: add a recipe, change its scale, remove it (confirmed), set or
@@ -444,7 +443,6 @@ export const nativeCoverage = {
       "imageJob.attempts",
       "shipment.tracking",
       "purchase.runs",
-      "location.ai-description",
       "productCategory.catalog",
       "productCategory.spending-classification",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
