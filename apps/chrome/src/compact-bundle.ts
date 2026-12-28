@@ -1182,7 +1182,10 @@ export function compactPageBundle(
   // numbers and perhaps a barcode at the end. Other parts are few and short:
   // a token is mostly those.
   const isTitleSlug = (name: string) => {
-    if (name.length > 200 || /^[\da-f]{8}(?:-[\da-f]{4}){3}-/iu.test(name))
+    if (
+      name.length > 200 ||
+      /(?:^|-)[\da-f]{8}(?:-[\da-f]{4}){3}-/iu.test(name)
+    )
       return false;
     const parts = name
       .replace(/\.html?$/iu, "")
@@ -1353,13 +1356,20 @@ export function compactPageBundle(
     // price precede other content, so a long menu can't crowd them out.
     const items = new Map<string, BundleLink>();
     const oneOrder =
-      Boolean(limits.listingDomain) &&
+      investigation &&
       orderRows.length < 2 &&
-      labeledOrderIds(lines.join("\n")).length === 1;
+      new Set(
+        lines.flatMap((line) =>
+          labeledOrderIds(line.replaceAll("#:", "#")).map((id) =>
+            id.toUpperCase(),
+          ),
+        ),
+      ).size === 1;
     const besidePrice = (anchor: HTMLAnchorElement) => {
       if (
         !oneOrder ||
         items.size >= 40 ||
+        ACCOUNT.test(anchor.pathname) ||
         !visible(anchor) ||
         anchor.closest(`${SITE_CHROME},header,[role='banner'],${CART_SIDEBAR}`)
       )
@@ -1377,17 +1387,23 @@ export function compactPageBundle(
       return false;
     };
     // Any other link that leaves the page's host must be in `pairedDetails`.
-    const listing = (url: URL) =>
-      !url.port &&
-      (url.hostname === limits.listingDomain ||
-        url.hostname.endsWith("." + limits.listingDomain)) &&
-      [...url.searchParams.keys()].every((key) =>
-        /^(?:variant|sku)$/u.test(key),
-      ) &&
-      !/\/(?:account|orders?|purchases?)(?:\/|$)/iu.test(url.pathname) &&
-      !EVIDENCE_ACTION_SEGMENT.test(
-        `/${url.hostname.split(".")[0]}${url.pathname}`,
+    const listing = (url: URL) => {
+      const path = decodeStrict(url.pathname)?.at(-1);
+      const address = `/${url.hostname.replaceAll(".", "/")}${path}`;
+      return (
+        Boolean(limits.listingDomain && path) &&
+        !url.port &&
+        (url.hostname === limits.listingDomain ||
+          url.hostname.endsWith("." + limits.listingDomain)) &&
+        [...url.searchParams.keys()].every((key) =>
+          /^(?:variant|sku)$/u.test(key),
+        ) &&
+        !/\/(?:accounts?|(?:order|purchase|receipt|invoice)s?(?:-[^/]*)?)(?:\/|$)/iu.test(
+          address,
+        ) &&
+        !EVIDENCE_ACTION_SEGMENT.test(address)
       );
+    };
     const anchors = [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ];
@@ -1475,7 +1491,7 @@ export function compactPageBundle(
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size <= 10);
-      const isItem = besidePrice(anchor);
+      const isItem = !next && besidePrice(anchor);
       if (!isItem && atCapacity(anchor, Boolean(room), next)) continue;
       const candidate = navigationCandidate(anchor, isItem);
       if (!candidate) continue;

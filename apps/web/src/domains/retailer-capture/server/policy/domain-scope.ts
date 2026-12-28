@@ -268,10 +268,16 @@ export function approvalScope(host: string): string | null {
  * its listings are often on different hosts, or else the host alone. */
 export function runSite(host: string): string | null {
   const store = approvalScope(host);
-  return store && !TENANT_HOST_DOMAINS.some((domain) => domain === store)
+  return store && !holdsManyStores(store)
     ? store
     : normalizeBrowserDomain(host);
 }
+
+/** Whether each subdomain of `domain` is an unrelated store. A marketplace's
+ * subdomains are its own. */
+export const holdsManyStores = (domain: string) =>
+  isHostingPlatformDomain(domain) ||
+  TENANT_HOST_DOMAINS.some((host) => host === domain);
 
 /** Whether two hosts belong to the same registrable (or tenant) domain. */
 export function sameStoreOrigin(left: string, right: string): boolean {

@@ -95,6 +95,7 @@ import {
   SEED_COMMAND,
   vendorDomainsOf,
 } from "../policy/browser-policy";
+import { holdsManyStores } from "../policy/domain-scope";
 import { foldTitle, orderItemEvidence } from "../policy/order-item-evidence";
 import { provenCard, provesTotal } from "../policy/printed-order";
 import {
@@ -1787,7 +1788,7 @@ export async function claimNextBrowserCommand(
     pickupMs = Math.max(0, now.getTime() - chosen.command.createdAt.getTime());
     const run = { trigger: chosen.runTrigger };
     const runInput = purchaseRepairRunInput.parse(chosen.runInput);
-    const listingDomain = runInput.allowedOrigins
+    const storeDomain = runInput.allowedOrigins
       .filter((domain) =>
         browserHostMatchesDomain(chosen.command.expectedHost, domain),
       )
@@ -1800,8 +1801,9 @@ export async function claimNextBrowserCommand(
         kind: chosen.command.kind,
         url: chosen.command.url,
         expectedHost: chosen.command.expectedHost,
-        storeDomain: isUnattended(run) ? undefined : listingDomain,
-        listingDomain,
+        storeDomain: isUnattended(run) ? undefined : storeDomain,
+        listingDomain:
+          storeDomain && holdsManyStores(storeDomain) ? undefined : storeDomain,
         sectionHint: chosen.command.sectionHint,
         claimExpiresAt: claimExpiresAt.toISOString(),
         ...(isUnattended(run) &&

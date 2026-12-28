@@ -1435,7 +1435,7 @@ function observationContent(
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
   const { links, linkRefs } = agentLinksFromBundle(
     bundle,
-    kind === "order_list" ? undefined : listingDomain,
+    kind === "order" ? listingDomain : undefined,
   );
   const visibleOrders = pairVisibleOrderLinks(
     inspection,

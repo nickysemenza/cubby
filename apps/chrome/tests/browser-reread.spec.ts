@@ -4438,7 +4438,7 @@ for (const [name, host, href, row = itemRow(href)] of [
     await page.route("**/*", (route) =>
       route.fulfill({
         contentType: "text/html",
-        body: `<title>Order</title>${menuLinks}<main><h1>Order #100200</h1>${row}<p>Total $10.00</p></main>`,
+        body: `<title>Order</title>${menuLinks}<main><h1>Order #: 100200</h1>${row}<p>Thank you for your order</p><p>2026-04-12 Delivered</p><p>Total $10.00</p></main>`,
       }),
     );
     await page.goto(url);
@@ -4461,8 +4461,7 @@ test("a long order keeps its way back to the order history", async ({
   await page.route("**/*", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<title>Order</title><main><h1>Order #100200</h1>${rows}<p>Total $450.00</p></main>
-      <nav><a href="/account/orders">Order history</a></nav>`,
+      body: `<title>Order</title><main><h1>Order #100200</h1>${rows}<div><p>Total $450.00</p><a href="/account/orders">Order history</a></div></main>`,
     }),
   );
   await page.goto(url);
@@ -4490,7 +4489,10 @@ test("one order still refuses links that are not the store's listings", async ({
     "https://shop.example/share/XKCDQWERTYUI-ASDFGHJKLZXC",
     "https://shop.example/share/receipt_a1b2_c3d4_e5f6_g7h8.html",
     "https://shop.example/orders/100201",
-    "https://logout.shop.example/done",
+    "https://shop.example/%6Frders/100201",
+    "https://shop.example/order-details/100201",
+    "https://orders.shop.example/100201",
+    "https://m.logout.shop.example/done",
     "https://shop.example/cart/remove/sample-kettle",
   ];
   await page.route("**/*", (route) =>
@@ -4507,7 +4509,7 @@ test("one order still refuses links that are not the store's listings", async ({
 
 for (const [name, printed] of [
   ["several orders", "<h2>Order #100200</h2><h2>Order #100201</h2>"],
-  ["no order", "<h2>Featured</h2>"],
+  ["no order", "<p>Track your order</p><p>100% total satisfaction</p>"],
 ] as const)
   test(`a page that prints ${name} never links to another host`, async ({
     page,
