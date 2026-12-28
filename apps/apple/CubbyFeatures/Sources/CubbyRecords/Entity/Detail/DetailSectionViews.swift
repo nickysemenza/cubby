@@ -332,6 +332,26 @@ enum DetailHeroMedia {
         return [cover] + others
     }
 
+    static func summaryPhotos(gallery: [PhotoAttachment], descriptor: EntityDescriptor, row: EntityRow)
+        -> [SummaryPhoto]
+    {
+        let coverURL: URL? =
+            if let hero = DetailHeroMedia.heroPhoto(descriptor: descriptor, row: row),
+                case .remote(let url) = hero.source
+            {
+                url
+            } else {
+                row.imageURL
+            }
+        return gallery.compactMap { photo in
+            guard case .remote(let url) = photo.source else { return nil }
+            return SummaryPhoto(
+                id: photo.id, url: photo.originalURL ?? url, label: photo.filename,
+                cutoutURL: photo.transparentURL, isCover: photo.isCover,
+                cutoutIsCover: photo.isCover && coverURL != nil && coverURL == photo.transparentURL)
+        }
+    }
+
     static func attachment(
         from item: DisplayImageSummary,
         descriptor: EntityDescriptor,
@@ -364,6 +384,26 @@ enum DetailHeroMedia {
             subjectEntity: descriptor.key,
             subjectID: row.id,
             useOriginal: item.prefersOriginalOverCutout)
+    }
+}
+
+struct DetailPhotoGallery: View {
+    let photos: [SummaryPhoto]
+    let gallery: [PhotoAttachment]
+    @State private var selection: Selection?
+
+    private struct Selection: Identifiable {
+        let id: String
+        let cutout: Bool
+    }
+
+    var body: some View {
+        CompactPhotoGridView(photos: photos) { photo, cutout in
+            selection = Selection(id: photo.id, cutout: cutout)
+        }
+        .photoPreviewPresentation(item: $selection) { selected in
+            PhotoPreview(photos: gallery, selectedID: selected.id, initialCutout: selected.cutout)
+        }
     }
 }
 

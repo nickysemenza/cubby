@@ -186,7 +186,7 @@ private struct CompactPhotoGridSpecimen: View {
             Text("3-up").cubbyEyebrow()
             CompactPhotoGridView(photos: photos(3))
             Text(config.pick("2×2", "2×2 with +33")).cubbyEyebrow()
-            CompactPhotoGridView(photos: photos(config.worstCase ? 37 : 4)) { _ in }
+            CompactPhotoGridView(photos: photos(config.worstCase ? 37 : 4)) { _, _ in }
             Text("Empty (renders nothing)").cubbyEyebrow()
             CompactPhotoGridView(photos: [])
         }

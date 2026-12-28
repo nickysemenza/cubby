@@ -91,10 +91,7 @@ struct EntitySummaryFacts {
 
         let gallery = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
         self.gallery = gallery
-        photos = gallery.compactMap { photo in
-            guard case .remote(let url) = photo.source else { return nil }
-            return SummaryPhoto(id: photo.id, url: url, label: photo.filename)
-        }
+        photos = DetailHeroMedia.summaryPhotos(gallery: gallery, descriptor: descriptor, row: row)
 
         milestones = descriptor.fields.compactMap { field -> SummaryMilestone? in
             guard field.showInDetail, !Self.auditKeys.contains(field.key),
