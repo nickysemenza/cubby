@@ -25,11 +25,7 @@ export const inventoryOwnershipModeValues = ["inherit", "explicit"] as const;
 export const inventoryOwnershipMode = z.enum(inventoryOwnershipModeValues);
 export type InventoryOwnershipMode = z.infer<typeof inventoryOwnershipMode>;
 
-const inventoryOwner = ledgerPartyPersonSummary;
-z.globalRegistry.add(inventoryOwner, {
-  ...z.globalRegistry.get(inventoryOwner),
-  id: "InventoryOwner",
-});
+const inventoryOwner = ledgerPartyPersonSummary.meta({ id: "InventoryOwner" });
 
 const inventoryOwnershipSourceValues = [
   "explicit",

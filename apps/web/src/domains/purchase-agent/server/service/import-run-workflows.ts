@@ -75,8 +75,9 @@ const REPAIR_ITEMS = `## Items
   the recorded \`orderId\`, give it, also when called a transaction number.
 - A cut-off name on an order page or a value you had to choose lowers
   \`confidence\`. A missing day, total or quantity does not.
-- Retry \`unavailable\` once, unchanged. After \`claim_mismatch\`, correct a
-  misreading once, from the same source under a new \`requestKey\`.`;
+- Retry \`unavailable\` from \`itemize_purchase\` once, unchanged. After
+  \`claim_mismatch\`, correct a misreading once, from the same source under a new
+  \`requestKey\`.`;
 
 /** What a Run that is not limited to one saved page may also read and save. */
 const REPAIR_SAVES = `## Evidence and saves

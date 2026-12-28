@@ -76,11 +76,6 @@ export type RunPurposeLifecycle = {
       detail: string | undefined;
     },
   ) => Promise<void>;
-  /** The coordinator never started, so nothing else will release its work. */
-  readonly dispatchFailed?: (
-    tx: DrizzleTransaction,
-    runId: RunId,
-  ) => Promise<void>;
   /** Waits until the Run may admit its coordinator. */
   readonly beforeCoordinatorAdmission?: (
     db: Database,

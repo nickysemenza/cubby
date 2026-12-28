@@ -251,9 +251,7 @@ export type ReportCommandRequest = z.infer<typeof reportCommandRequest>;
  * a primitive both clients already draw (a number field, the entity picker, an option list, a
  * text field).
  */
-const reportCommandInput = workflowCommandInput;
-z.globalRegistry.add(reportCommandInput, {
-  ...z.globalRegistry.get(reportCommandInput),
+const reportCommandInput = workflowCommandInput.meta({
   id: "ReportCommandInput",
 });
 export type ReportCommandInput = z.infer<typeof reportCommandInput>;
