@@ -30,15 +30,11 @@ export const VERDICT_BADGE = {
 /** The member-facing sentence for a kernel wait cause (and the `timer` fallback). */
 const WAIT_CAUSE_LABEL: Record<string, string> = {
   quiet_hours: "Held for quiet hours",
-  rate_limited: "Paused for rate limit",
   rate_limit: "Paused for rate limit",
   [SHOP_RATE_LIMIT_WAIT]: SHOP_RATE_LIMIT_LABEL,
   funding: "Waiting for AI funding",
   authorization: AGENT_AUTHORIZATION_WAIT,
-  gate_contention: "Waiting on money write gate",
-  coordinator_slots_full: "Waiting for an import slot",
   provider_capacity: "Waiting for provider capacity",
-  in_flight: "Waiting on in-flight work",
   configuration: "Waiting on configuration",
   rendition: "Waiting for an image rendition",
   sweep_turn: "Waiting for its sweep turn",
@@ -62,7 +58,7 @@ export const runHealthBadge = (health: RunHealth) => {
  * hold, so a quiet-hours night never reads as slow work.
  */
 export const isHoldCause = (cause: string | null | undefined) =>
-  cause !== null && cause !== undefined && cause !== "in_flight";
+  cause !== null && cause !== undefined;
 
 /** `+38 s`, `+4 min 12 s`, `+3 h 12 min`; `now` once it has passed. */
 export function formatCountdown(untilMs: number, nowMs: number): string {

@@ -40,16 +40,12 @@ export type AuditProvenance = z.infer<typeof auditProvenance>;
 export const waitCause = z.enum([
   "funding",
   "provider_capacity",
-  "in_flight",
   "configuration",
   "rendition",
   "sweep_turn",
   "rate_limit",
-  "rate_limited",
   "device",
   "quiet_hours",
-  "gate_contention",
-  "coordinator_slots_full",
 ]);
 
 export const recordStage = z.enum([

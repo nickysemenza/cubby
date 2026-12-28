@@ -40,6 +40,7 @@ import type { AuditEntityKind, AuditFieldChange } from "@cubby/schemas/audit";
 import type { Amount } from "@cubby/schemas/codec";
 import {
   auditChannelSchema,
+  writeSourceSchema,
   type AuditChannel,
   type WriteSource,
 } from "@cubby/schemas/context";
@@ -766,6 +767,15 @@ export const auditLog = pgTable(
       sql`${table.channel} IN (${sql.join(
         auditChannelSchema.options.map((channel) =>
           sqlEnumConstant(auditChannelSchema, channel),
+        ),
+        sql`, `,
+      )})`,
+    ),
+    check(
+      "AuditLog_writeSource_check",
+      sql`${table.writeSource} IS NULL OR ${table.writeSource} IN (${sql.join(
+        writeSourceSchema.options.map((source) =>
+          sqlEnumConstant(writeSourceSchema, source),
         ),
         sql`, `,
       )})`,

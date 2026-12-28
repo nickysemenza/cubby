@@ -19,6 +19,7 @@ import {
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
+import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
@@ -1130,3 +1131,40 @@ it.each(["same", "changed"] as const)(
     expect(await q.select().from(purchase)).toHaveLength(1);
   },
 );
+
+it("keeps a partially_fulfilled Shop order ambiguous in resolveOrderShipmentTargets", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const mapped = await mapShopOrder({
+    ...shopOrderFixture(1500),
+    status: "PARTIALLY_FULFILLED",
+    delivery_status: "PARTIALLY_FULFILLED",
+  });
+  expect(mapped.row).toMatchObject({
+    status: "partially_fulfilled",
+    deliveryStatus: "partially_fulfilled",
+  });
+  const ingested = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    mapped,
+  );
+  expect(ingested.purchaseId).toBeTruthy();
+
+  const openShipment = await insertWithShortcode(ctx.db, "shipment", {
+    name: "Synthetic partial box",
+    purchaseId: ingested.purchaseId!,
+  });
+  const match = await resolveOrderShipmentTargets(ctx.db, {
+    ledgerPartyId: party.id,
+    purchaseIds: [ingested.purchaseId!],
+    text: "Your order has been delivered.",
+  });
+  expect(match).toEqual({
+    kind: "ambiguous",
+    candidates: [openShipment.shortcode],
+    reason: "partial_order",
+  });
+});

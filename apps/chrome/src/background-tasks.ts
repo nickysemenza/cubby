@@ -866,6 +866,9 @@ export async function waitForTabDom(
   }
 }
 
+/** How long a store's own check of the browser may take to clear. */
+const STORE_CHECK_MS = 10_000;
+
 /**
  * Shared guarded background-tab loader for `captureUrlInBackground` and Pi
  * `executeClaimedAgentCommand`.
@@ -1000,68 +1003,110 @@ async function openGuardedBackgroundTab(options: {
       loaded = current;
   }
   if (!loaded?.url) return { ok: false, tabId, kind: "timeout" };
-  const loadedCheck = await checkUrl(loaded.url, tabId);
-  if (!loadedCheck.ok) return loadedCheck;
 
-  const documentId =
+  let documentId =
     previous && options.command?.kind === "reread"
       ? previous.documentId
       : undefined;
   const settleStart = performance.now();
-  if (!options.exactUrl)
-    await waitForTabDom(
-      tabId,
-      {
-        quietMs: 350,
-        maxWaitMs: options.maxWaitMs ?? 8_500,
-        ...(options.command && { stillMs: 3_000 }),
-        navigationOnly:
-          options.homepageDiscovery === true &&
-          requestedIsRoot &&
-          !requestedUrl.hash &&
-          isPlainHomepageUrl(loadedCheck.parsed) &&
-          !loadedCheck.parsed.hash,
-      },
-      documentId,
-      true,
-    );
+  const probeCheck = (id: number) =>
+    chrome.scripting
+      .executeScript({ target: { tabId: id }, func: pageChallenge })
+      .catch(() => []);
+  const settle = async (
+    id: number,
+    at: string,
+    again = true,
+  ): Promise<GuardedTabOutcome> => {
+    const arrived = await checkUrl(at, id);
+    if (!arrived.ok) return arrived;
+    if (!options.exactUrl)
+      await waitForTabDom(
+        id,
+        {
+          quietMs: 350,
+          maxWaitMs: options.maxWaitMs ?? 8_500,
+          ...(options.command && { stillMs: 3_000 }),
+          navigationOnly:
+            options.homepageDiscovery === true &&
+            requestedIsRoot &&
+            !requestedUrl.hash &&
+            isPlainHomepageUrl(arrived.parsed) &&
+            !arrived.parsed.hash,
+        },
+        documentId,
+        true,
+      );
 
-  const settleMs = Math.round(performance.now() - settleStart);
-  const settled = await chrome.tabs.get(tabId).catch(() => null);
-  if (!settled?.url) return { ok: false, tabId, kind: "tab_closed" };
-  const settledCheck = await checkUrl(settled.url, tabId);
-  if (!settledCheck.ok) return settledCheck;
+    const settleMs = Math.round(performance.now() - settleStart);
+    const settled = await chrome.tabs.get(id).catch(() => null);
+    if (!settled?.url) return { ok: false, tabId: id, kind: "tab_closed" };
+    let settledCheck = await checkUrl(settled.url, id);
+    if (!settledCheck.ok) return settledCheck;
 
-  // Pin the document that passed the challenge check, even on same-URL reloads.
-  const [probe] = options.exactUrl
-    ? []
-    : await chrome.scripting
-        .executeScript({ target: { tabId }, func: pageChallenge })
-        .catch(() => []);
-  const domHuman = probe?.result?.reason;
-  if (domHuman) {
+    // Pin the document that passed the challenge check, even on same-URL reloads.
+    const [probe] = options.exactUrl ? [] : await probeCheck(id);
+    // It went on to another page after its address was read.
+    const here = probe?.result?.url ?? settled.url;
+    if (here !== settled.url) {
+      if (again) return settle(id, here, false);
+      settledCheck = await checkUrl(here, id);
+      if (!settledCheck.ok) return settledCheck;
+    }
+    const domHuman = probe?.result?.reason;
+    if (domHuman) {
+      return {
+        ok: false,
+        tabId: id,
+        kind: "human",
+        reason: domHuman,
+        url: here,
+      };
+    }
     return {
-      ok: false,
-      tabId,
-      kind: "human",
-      reason: domHuman,
-      url: settled.url,
+      ok: true,
+      tabId: id,
+      expectedHost: settledCheck.parsed.hostname,
+      loadMs,
+      settleMs,
+      settledTab: { ...settled, url: here },
+      observed:
+        probe?.documentId && probe.result
+          ? { documentId: probe.documentId, url: probe.result.url }
+          : null,
+      ...(documentId && { documentId }),
+      settledParsed: settledCheck.parsed,
     };
-  }
-  return {
-    ok: true,
-    tabId,
-    expectedHost: settledCheck.parsed.hostname,
-    loadMs,
-    settleMs,
-    settledTab: settled,
-    observed:
-      probe?.documentId && probe.result
-        ? { documentId: probe.documentId, url: probe.result.url }
-        : null,
-    ...(documentId && { documentId }),
-    settledParsed: settledCheck.parsed,
   };
+  let outcome = await settle(tabId, loaded.url);
+  // Until the member takes the tab over or presses Stop.
+  const ours = () => agentTab === tabId && !options.read.stopped;
+  // A store can check the browser by itself and then let it through. Wait for
+  // that before asking the member. Cubby never answers a check.
+  while (
+    !outcome.ok &&
+    outcome.reason === "captcha" &&
+    options.command &&
+    !options.read.stopped &&
+    performance.now() - settleStart < STORE_CHECK_MS
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    if (!now?.url) return { ok: false, tabId, kind: "tab_closed" };
+    let there = await checkUrl(now.url, tabId);
+    const [probe] = there.ok && ours() ? await probeCheck(tabId) : [];
+    const { url, reason } = probe?.result ?? {};
+    // It may have gone on to another address in between.
+    if (url && url !== now.url) there = await checkUrl(url, tabId);
+    if (!ours()) return { ok: false, tabId, kind: "tab_closed" };
+    if (!there.ok && there.reason !== "captcha") return there;
+    if (!there.ok || !url || reason === "captcha") continue;
+    if (reason) return { ok: false, tabId, kind: "human", reason, url };
+    // What a reread was to look at again is gone. This page took its place.
+    documentId = undefined;
+    outcome = await settle(tabId, url);
+  }
+  return outcome;
 }
 
 // A thin page can still hydrate after the initial settle window.
