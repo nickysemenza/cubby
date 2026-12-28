@@ -1,10 +1,10 @@
 import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
-import { z } from "zod";
 
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -15,8 +15,8 @@ import {
 } from "~/entity/entity-detail/detail-slots";
 import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
+import { entityListFor } from "~/entity/entity-list-query";
 import { MarkdownText } from "~/entity/prose/markdown";
-import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
@@ -27,6 +27,7 @@ import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import {
   CodeBlock,
   CodeBlockContent,
@@ -508,89 +509,102 @@ function useDeckTelemetry(
   };
 }
 
-const imageJobRow = z.object({
-  id: z.string(),
-  kind: z.string().nullish(),
-  state: z.string().nullish(),
-  lane: z.string().nullish(),
-  errorMessage: z.string().nullish(),
-});
+const IMAGE_JOBS_PAGE_SIZE = 25;
 
 function RunImageJobsFold({ runId }: { runId: RunOut["id"] }) {
-  const query = useQuery(
-    entityList.list.queryOptions({
-      entity: "imageJob",
+  const query = useInfiniteQuery(
+    entityListFor("imageJob").infiniteQueryOptions({
       filters: { runId: [runId] },
-      pagination: { pageIndex: 0, pageSize: 25 },
+      pagination: { pageIndex: 0, pageSize: IMAGE_JOBS_PAGE_SIZE },
     }),
   );
-  if (query.isError && !query.data)
-    return (
+  const failure = query.isError ? (
+    <InlineLoadFailure
+      error={query.error}
+      onRetry={() =>
+        void (query.isFetchNextPageError
+          ? query.fetchNextPage()
+          : query.refetch())
+      }
+    />
+  ) : null;
+  const jobs = query.data?.pages.flatMap((page) => page.items) ?? [];
+  const total = query.data?.pages[0]?.meta.totalCount ?? 0;
+  // A kept count of zero is no answer once the read that would change it fails.
+  if (jobs.length === 0)
+    return failure ? (
       <Disclosure trace summary="Image jobs" meta="Error">
-        <div className="pt-2">
-          <InlineLoadFailure
-            error={query.error}
-            onRetry={() => void query.refetch()}
-          />
-        </div>
+        <div className="pt-2">{failure}</div>
       </Disclosure>
-    );
-  const total = query.data?.meta.totalCount ?? 0;
-  if (!query.data || total === 0) return null;
-  const items = query.data.items
-    .map((item) => imageJobRow.safeParse(item))
-    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
+    ) : null;
   return (
-    <Disclosure trace summary="Image jobs" meta={countLabel(total, "job")}>
-      <div className="pt-2">
+    <Disclosure
+      trace
+      summary="Image jobs"
+      meta={`${countLabel(total, "job")}${failure ? " · couldn't refresh" : ""}`}
+    >
+      <Stack gap="sm" className="pt-2">
+        {failure}
         <RecordList aria-label="Image jobs">
-          {items.map((job) => (
-            <RecordRow
-              key={job.id}
-              leading={
-                <RecordDot
-                  state={
-                    job.state === "ready"
-                      ? "done"
-                      : job.state === "failed"
-                        ? "failed"
-                        : "running"
-                  }
-                  label={job.state ?? "Job"}
-                />
-              }
-              primary={
-                <RecordPillHost host="mixed">
-                  <EntityRefLink
-                    entity="imageJob"
-                    id={job.id}
-                    name={job.kind ? job.kind.replaceAll("_", " ") : undefined}
-                  />
-                </RecordPillHost>
-              }
-              secondary={
-                job.errorMessage ?? (job.lane ? `${job.lane} lane` : undefined)
-              }
-              trailing={
-                job.state ? (
-                  <Badge
-                    variant={
-                      job.state === "ready"
-                        ? "positive"
-                        : job.state === "failed"
-                          ? "destructive"
-                          : "secondary"
+          {jobs.map((job) => {
+            const state = fieldValueOf(job.fields.state) ?? null;
+            return (
+              <RecordRow
+                key={job.id}
+                leading={
+                  <RecordDot
+                    state={
+                      state === "ready"
+                        ? "done"
+                        : state === "failed"
+                          ? "failed"
+                          : "running"
                     }
-                    size="xs"
-                  >
-                    {job.state}
-                  </Badge>
-                ) : null
-              }
-            />
-          ))}
+                    label={state ?? "Job"}
+                  />
+                }
+                primary={
+                  <RecordPillHost host="mixed">
+                    <EntityRefLink
+                      entity="imageJob"
+                      id={job.id}
+                      name={job.kind.replaceAll("_", " ")}
+                    />
+                  </RecordPillHost>
+                }
+                secondary={job.lastError ?? undefined}
+                trailing={
+                  state ? (
+                    <Badge
+                      variant={
+                        state === "ready"
+                          ? "positive"
+                          : state === "failed"
+                            ? "destructive"
+                            : "secondary"
+                      }
+                      size="xs"
+                    >
+                      {state}
+                    </Badge>
+                  ) : null
+                }
+              />
+            );
+          })}
         </RecordList>
-      </div>
+        {query.hasNextPage ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="self-start"
+            disabled={query.isFetchingNextPage}
+            onClick={() => void query.fetchNextPage()}
+          >
+            {query.isFetchingNextPage ? "Loading…" : "Load more"}
+          </Button>
+        ) : null}
+      </Stack>
     </Disclosure>
   );
 }
