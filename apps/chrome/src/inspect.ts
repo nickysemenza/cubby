@@ -53,8 +53,6 @@ export type PageInspection = {
   /** The opaque same-origin detail URL, origin and path only. */
   orderLocatorUrl: string | null;
   identifiers: ProductIdentifier[];
-  /** Whether the page contains at least one priced order-item row. */
-  hasItemRow: boolean;
   /** Same-row order numbers and detail links of an order list. */
   visibleOrders: BundleOrderRow[];
   /** The order's printed total, when the page states one. */
