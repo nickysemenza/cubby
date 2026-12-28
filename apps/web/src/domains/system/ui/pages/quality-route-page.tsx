@@ -7,7 +7,7 @@ const route = getRouteApi("/_authenticated/system/quality");
 
 export function QualityRoutePage() {
   const navigate = route.useNavigate();
-  const { view } = route.useSearch();
+  const { view, entity, record } = route.useSearch();
   return (
     <Page
       variant="list"
@@ -18,12 +18,11 @@ export function QualityRoutePage() {
     >
       <QualityPage
         view={view}
+        entity={entity}
+        record={record}
         onViewChange={(next) =>
           void navigate({
-            search: (previous) => ({
-              ...previous,
-              view: next === "scorecard" ? undefined : next,
-            }),
+            search: { view: next === "scorecard" ? undefined : next },
             replace: true,
           })
         }

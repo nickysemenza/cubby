@@ -53,6 +53,7 @@ interface PhotoViewerProps<TImage extends PhotoGridImage> {
   images: TImage[];
   imageUrl: (image: TImage) => string | undefined;
   index: number | null;
+  initialCutout?: boolean;
   onOpenChange: (open: boolean) => void;
   onIndexChange: (index: number) => void;
   detailLink?: (image: TImage) => { shortcode: string };
@@ -81,6 +82,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
   images,
   imageUrl,
   index,
+  initialCutout = false,
   onOpenChange,
   onIndexChange,
   detailLink,
@@ -153,8 +155,8 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
 
   useEffect(() => {
     setZoomed(false);
-    setShowCutout(false);
-  }, [image?.id]);
+    setShowCutout(isOpen && initialCutout);
+  }, [image?.id, isOpen, initialCutout]);
 
   usePhotoViewerShortcuts({
     enabled: Boolean(isOpen && image),

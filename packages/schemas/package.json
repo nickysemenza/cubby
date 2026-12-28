@@ -137,6 +137,7 @@
     "./data-quality": "./src/data-quality.ts",
     "./data-quality-facets": "./src/data-quality-facets.ts",
     "./data-quality-shape": "./src/data-quality-shape.ts",
+    "./quality-rubric": "./src/quality-rubric.ts",
     "./ingredient": "./src/ingredient.ts",
     "./ingredient-raw-read": "./src/ingredient-raw-read.ts",
     "./ingredient-cooccurrence": "./src/ingredient-cooccurrence.ts",

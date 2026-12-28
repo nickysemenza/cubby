@@ -439,7 +439,7 @@ it("keeps a sparse category short and offers what it hides from More", async () 
   await waitFor(() => expect(visible("subcategories")).toBe(false));
   expect(document.getElementById("connected")).toBeNull();
   expect(section("spending-classification")).toHaveTextContent(
-    "No spending category",
+    "None set here or on a category above",
   );
   await userEvent.click(screen.getByRole("button", { name: "More" }));
   await expect

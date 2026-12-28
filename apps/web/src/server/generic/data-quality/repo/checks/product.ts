@@ -12,7 +12,6 @@ import { productKindSchema } from "@cubby/schemas/product-fields";
 import { type InventoryPlacement } from "@cubby/schemas/values/category-theme";
 import { and, type SQL, sql } from "drizzle-orm";
 
-import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldInSql } from "~/server/db/computed/effective-field";
 import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
@@ -32,10 +31,13 @@ import {
   productHasDisplayableImageSql,
   readyCutoutWhere,
 } from "~/server/entity-kernel/repo/image-media-sql";
+import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
 import {
-  hasOpenNeedsYouQuestionSql,
-  qualityCheck,
-} from "~/server/generic/data-quality/repo/builders";
+  type Condition,
+  filled,
+  not,
+  present,
+} from "~/server/generic/data-quality/repo/rules";
 import {
   defineStoredEntityChecks,
   type PurchaseVisibility,
@@ -422,8 +424,19 @@ const PRODUCT_QUALITY_WATCHED_PURCHASE_COLUMNS = [
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>
 >[number];
-const observed = qualityCheck.observed<ProductQualityRecord>;
-const when = qualityCheck.when<ProductQualityRecord>;
+// Catalog research is owed only to goods, never to a commodity, a misc: bucket
+// or a service.
+const catalogued = { commodity: false, miscCollection: false, service: false };
+// Active, stocked, recurring or durable goods; `productResearchApplies` is the
+// same rule in SQL for snapshot reads.
+const researched = [
+  { hasInventory: true },
+  { stockTracked: true },
+  { recurring: true },
+  { durable: true },
+  { activeWithinYear: true, consumable: false },
+] satisfies Condition<ProductQualityRecord>[];
+
 export const productChecks = defineStoredEntityChecks({
   entity: "product",
   table: product,
@@ -434,69 +447,100 @@ export const productChecks = defineStoredEntityChecks({
   watchedColumns: {
     Purchase: PRODUCT_QUALITY_WATCHED_PURCHASE_COLUMNS,
   },
+  facts: {
+    miscCollection: "misc collection",
+    brandId: "brand",
+    model: "model number",
+    hasExternalId: "has external ID",
+    hasLiveCategory: "has category",
+    recurring: "bought repeatedly",
+    activeWithinYear: "active within a year",
+    hasProductImage: "has photo",
+    hasAmazonPurchase: "has Amazon purchase",
+    hasAmazonId: "has ASIN",
+    hasAcquiringExpense: "has purchase line",
+    hasPurchaseProductLink: "has confirmed purchase",
+    hasUnitMapping: "has package size",
+    wholeMapping: "whole unit mapping",
+    hasEnergyMapping: "has manual calories",
+    hasOpenNeedsYou: "has open question",
+  },
   checks: {
-    product_orphaned: observed((r) => !r.orphaned),
-    product_name: observed((r) => hasText(r.name)),
-    product_brand: (r) => r.product_brand,
-    product_external_id: (r) => r.product_external_id,
-    product_category: (r) => r.product_category,
+    product_orphaned: { pass: { orphaned: false } },
+    product_name: { pass: { name: filled } },
+    product_brand: {
+      when: { ...catalogued, any: researched },
+      pass: { brandId: present },
+    },
+    product_external_id: {
+      when: { ...catalogued, any: researched },
+      pass: { any: [{ model: filled }, { hasExternalId: true }] },
+    },
+    product_category: {
+      when: { any: researched },
+      pass: { hasLiveCategory: true },
+    },
     // Zero is known. Unstocked historical Products are never charged a price gap;
     // heterogeneous misc: buckets deliberately carry no valuation expectation.
-    product_price: when(
-      (r) => !r.service && !r.miscCollection && (r.hasStock || r.hasPrice),
-      observed((r) => r.hasPrice),
-    ),
+    product_price: {
+      when: {
+        service: false,
+        miscCollection: false,
+        any: [{ hasStock: true }, { hasPrice: true }],
+      },
+      pass: { hasPrice: true },
+    },
     // Installed fixtures count as inventory for image and purchase evidence.
-    product_image: (r) => r.product_image,
+    product_image: {
+      when: { ...catalogued, hasInventory: true },
+      pass: { hasProductImage: true },
+    },
     // Wardrobe cards compose apparel cutouts; with no photo at all there is
     // nothing to cut out, and `product_image` owns that gap.
-    product_cutout: when(
-      (r) => r.apparel && r.hasInventory && r.hasProductImage,
-      observed((r) => r.hasCutout),
-    ),
-    product_display_image: observed((r) => r.hasDisplayImage),
-    amazon_asin: when(
-      (r) =>
-        !r.commodity && !r.service && !r.miscCollection && r.hasAmazonPurchase,
-      observed((r) => r.hasAmazonId),
-    ),
-    product_unpurchased: when(
-      (r) =>
-        r.hasInventory &&
-        !["gift", "previously_owned"].includes(r.acquisitionOrigin),
-      observed((r) => r.hasAcquiringExpense || r.hasPurchaseProductLink),
-    ),
-    product_nutrition: when(
-      (r) => !r.commodity && !r.miscCollection && !r.service && r.hasIngredient,
-      observed((r) => r.hasNutrition),
-    ),
-    product_package_size: when(
-      (r) =>
-        !r.commodity &&
-        !r.miscCollection &&
-        !r.service &&
-        r.hasIngredient &&
-        r.hasPrice,
-      observed((r) => r.hasUnitMapping),
-    ),
+    product_cutout: {
+      when: { apparel: true, hasInventory: true, hasProductImage: true },
+      pass: { hasCutout: true },
+    },
+    product_display_image: { pass: { hasDisplayImage: true } },
+    amazon_asin: {
+      when: { ...catalogued, hasAmazonPurchase: true },
+      pass: { hasAmazonId: true },
+    },
+    product_unpurchased: {
+      when: {
+        hasInventory: true,
+        acquisitionOrigin: not("gift", "previously_owned"),
+      },
+      pass: {
+        any: [{ hasAcquiringExpense: true }, { hasPurchaseProductLink: true }],
+      },
+    },
+    product_nutrition: {
+      when: { ...catalogued, hasIngredient: true },
+      pass: { hasNutrition: true },
+    },
+    product_package_size: {
+      when: { ...catalogued, hasIngredient: true, hasPrice: true },
+      pass: { hasUnitMapping: true },
+    },
     // `whole` is a count unit shared by every sibling Product of an
     // Ingredient; a package mapped as `whole` prices a recipe's "2 bay
     // leaves" as two jars. Fresh countable produce keeps its `whole`.
-    product_whole_unit_mapping: when(
-      (r) => r.wholeMapping !== "none",
-      observed((r) => r.wholeMapping !== "package"),
-    ),
+    product_whole_unit_mapping: {
+      when: { wholeMapping: not("none") },
+      pass: { wholeMapping: not("package") },
+    },
     // A stored kcal edge bypasses USDA and label nutrition resolution, so one
     // typo (`1 g = 0.0001 kcal`) silently rewrites every recipe's energy.
-    product_manual_kcal_mapping: when(
-      (r) => r.hasUnitMapping,
-      observed((r) => !r.hasEnergyMapping),
-    ),
-    product_food_ingredient: when(
-      (r) => r.isFood && !r.miscCollection && !r.service,
-      observed((r) => r.hasIngredient),
-    ),
-    product_needs_you: observed((r) => !r.hasOpenNeedsYou),
+    product_manual_kcal_mapping: {
+      when: { hasUnitMapping: true },
+      pass: { hasEnergyMapping: false },
+    },
+    product_food_ingredient: {
+      when: { isFood: true, miscCollection: false, service: false },
+      pass: { hasIngredient: true },
+    },
+    product_needs_you: { pass: { hasOpenNeedsYou: false } },
   },
 });
 
@@ -525,7 +569,15 @@ async function loadProductQualityRecords(
       orphaned: sql<boolean>`${orphanedProductCondition(product)}`,
       hasInventory: sql<boolean>`${hasInventory(product)}`,
       hasStock: sql<boolean>`${hasStock(product)}`,
-      ...liveChecks(product),
+      stockTracked: product.stockTracked,
+      recurring: isRecurringProduct(sql`${product.id}`),
+      durable: isDurableProduct(product),
+      consumable: isConsumableProduct(product),
+      activeWithinYear: isActiveWithinYear(product),
+      brandId: product.brandId,
+      model: product.model,
+      hasExternalId: sql<boolean>`${hasExternalId(product)}`,
+      hasLiveCategory: sql<boolean>`${hasLiveCategory(product)}`,
       hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
       hasCutout: sql<boolean>`${hasCutout(product)}`,
       apparel: sql<boolean>`${categoryFeatureInSql(sql`${product.categoryId}`, ["apparel"])}`,
@@ -542,7 +594,6 @@ async function loadProductQualityRecords(
       ),
       hasNutrition: sql<boolean>`${hasNutrition(product)}`,
       hasUnitMapping: sql<boolean>`${hasUnitMapping(product)}`,
-      branded: sql<boolean>`${product.brandId} IS NOT NULL`,
       hasLabelNutrition: sql<boolean>`${product.labelNutrition} IS NOT NULL`,
       categoryPath: categoryPath(product),
     })
@@ -560,20 +611,18 @@ async function loadProductQualityRecords(
       rows.filter((row) => row.hasUnitMapping).map((row) => row.id),
     ),
   ]);
-  return rows.map(
-    ({ branded, hasLabelNutrition, categoryPath: path, ...row }) => {
-      const mappings = mappingsById[row.id] ?? [];
-      return {
-        ...row,
-        hasPrice: pricing.get(row.id)?.effectivePrice != null,
-        wholeMapping: wholeMappingVerdict({
-          mappings,
-          categoryPath: path,
-          branded,
-          hasLabelNutrition,
-        }),
-        hasEnergyMapping: mappings.some(isEnergyMapping),
-      };
-    },
-  );
+  return rows.map(({ hasLabelNutrition, categoryPath: path, ...row }) => {
+    const mappings = mappingsById[row.id] ?? [];
+    return {
+      ...row,
+      hasPrice: pricing.get(row.id)?.effectivePrice != null,
+      wholeMapping: wholeMappingVerdict({
+        mappings,
+        categoryPath: path,
+        branded: row.brandId !== null,
+        hasLabelNutrition,
+      }),
+      hasEnergyMapping: mappings.some(isEnergyMapping),
+    };
+  });
 }

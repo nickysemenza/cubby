@@ -1,6 +1,5 @@
 import { and, sql } from "drizzle-orm";
 
-import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -8,16 +7,11 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { productCategory } from "~/server/db/retained-tables";
 import { loadProductCategoryQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { filled, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const PRODUCT_CATEGORY_QUALITY_RULES_VERSION = 3;
 
-type ProductCategoryQualityRecord = Awaited<
-  ReturnType<typeof loadProductCategoryQualityRecords>
->[number];
-const observed = qualityCheck.observed<ProductCategoryQualityRecord>;
-const when = qualityCheck.when<ProductCategoryQualityRecord>;
 const productCategoryId = sql`"ProductCategory"."id"`;
 
 export const productCategoryChecks = defineStoredEntityChecks({
@@ -25,17 +19,18 @@ export const productCategoryChecks = defineStoredEntityChecks({
   table: productCategory,
   rulesVersion: PRODUCT_CATEGORY_QUALITY_RULES_VERSION,
   load: loadProductCategoryQualityRecords,
+  facts: {
+    groupOnly: "only a group",
+    spendingMappingState: "spending category",
+  },
   checks: {
-    productcategory_display_image: qualityCheck.hasImage,
-    category_description: observed((record) => hasText(record.description)),
-    category_feature: when(
-      (record) => record.parentId === null,
-      observed((record) => record.feature !== null),
-    ),
-    category_spending_category: when(
-      (record) => !record.groupOnly,
-      observed((record) => record.spendingMappingState !== "unmapped"),
-    ),
+    productcategory_display_image: { pass: { hasDisplayImage: true } },
+    category_description: { pass: { description: filled } },
+    category_feature: { when: { parentId: null }, pass: { feature: present } },
+    category_spending_category: {
+      when: { groupOnly: false },
+      pass: { spendingMappingState: not("unmapped") },
+    },
   },
 });
 

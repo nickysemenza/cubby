@@ -23,11 +23,9 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import {
-  hasOpenNeedsYouQuestionSql,
-  qualityCheck,
-} from "~/server/generic/data-quality/repo/builders";
+import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
 import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/purchase-paperwork";
+import { not, over, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
@@ -98,15 +96,6 @@ const purchaseDecisionDirtyPredicate = (alias: string): SQL => {
   )`;
 };
 
-type PurchaseQualityRecord = Awaited<
-  ReturnType<typeof loadPurchaseQualityRecords>
->[number];
-const observed = qualityCheck.observed<PurchaseQualityRecord>;
-const when = qualityCheck.when<PurchaseQualityRecord>;
-/** Ledger checks wait while a notice's empty Purchase waits for its order details. */
-const withOrderDetails = (check: ReturnType<typeof observed>) =>
-  when((r) => !r.awaitingOrderDetails, check);
-
 export const purchaseChecks = defineStoredEntityChecks({
   entity: "purchase",
   table: purchase,
@@ -133,72 +122,100 @@ export const purchaseChecks = defineStoredEntityChecks({
         WHERE ${requested(sql`line."purchaseId"`)} AND ${notDeleted("line")}`,
     },
   },
+  facts: {
+    expectsOrderId: "expects order ID",
+    orderId: "order ID",
+    hasPrimaryDocument: "has order document",
+    expectation: "itemization expectation",
+    lifecycleDisposition: "order state",
+    hasOpenNeedsYou: "has open question",
+    settleableUnpricedCount: "unpriced line count",
+    settleableTotal: "line total",
+    postedSettlementCount: "posted payment count",
+    hasSettlementReference: "has payment",
+    brokenCancellation: "has cancellation conflict",
+    settlementMismatch: "has payment mismatch",
+    partyConflict: "has payer conflict",
+    tenderConflict: "has tender conflict",
+  },
   checks: {
-    purchase_vendor_account: when(
-      (r) => r.orderEvidence !== "not_expected",
-      observed((r) => r.vendorAccountId !== null),
-    ),
-    purchase_date: observed((r) => r.date !== null),
-    order_id: when(
-      (r) => r.expectsOrderId,
-      observed((r) => r.orderId !== null),
-    ),
-    stated_total: when(
-      (r) => r.hasPrimaryDocument && !r.awaitingOrderDetails,
-      observed((r) => r.statedTotal !== null),
-    ),
-    empty_expenses: withOrderDetails(observed((r) => r.expenseCount > 0)),
-    purchase_spending_category_origin: when(
-      (r) => r.spendingCategoryId !== null,
-      observed((r) => r.spendingCategoryOrigin !== "legacy"),
-    ),
-    purchase_itemization_expectation: observed(
-      (r) => r.expectation !== "unknown",
-    ),
+    purchase_vendor_account: {
+      when: { orderEvidence: not("not_expected") },
+      pass: { vendorAccountId: present },
+    },
+    purchase_date: { pass: { date: present } },
+    order_id: { when: { expectsOrderId: true }, pass: { orderId: present } },
+    stated_total: {
+      when: { hasPrimaryDocument: true, awaitingOrderDetails: false },
+      pass: { statedTotal: present },
+    },
+    // Ledger checks wait while a notice's empty Purchase waits for its order details.
+    empty_expenses: {
+      when: { awaitingOrderDetails: false },
+      pass: { expenseCount: over(0) },
+    },
+    purchase_spending_category_origin: {
+      when: { spendingCategoryId: present },
+      pass: { spendingCategoryOrigin: not("legacy") },
+    },
+    purchase_itemization_expectation: { pass: { expectation: not("unknown") } },
     // A receipt on an empty Purchase still needs extraction, regardless of policy.
-    purchase_itemization: when(
-      (r) =>
-        (r.hasPrimaryDocument || r.expectation === "required") &&
-        !r.awaitingOrderDetails,
-      observed((r) => r.hasItemization),
-    ),
-    purchase_primary_evidence: when(
-      (r) =>
-        (r.orderEvidence === "online_account" ||
-          r.orderEvidence === "receipt_only") &&
-        !r.awaitingOrderDetails &&
-        r.lifecycleDisposition !== "cancelled",
-      observed(
-        (r) =>
-          r.hasPrimaryDocument ||
-          r.hasAcceptedOrder ||
-          r.hasImportOrder ||
-          r.hasLinkedEmail,
-      ),
-    ),
-    purchase_needs_you: observed((r) => !r.hasOpenNeedsYou),
-    unpriced_expense: observed((r) => r.settleableUnpricedCount === 0),
-    paperwork_mismatch: observed(paperworkReconciles),
-    settlement_reference: withOrderDetails(
-      when(
-        (r) => r.lifecycleDisposition !== "cancelled",
-        observed(
-          (r) =>
-            r.hasSettlementReference ||
-            (r.hasAcceptedOrder &&
-              r.settleableUnpricedCount === 0 &&
-              r.settleableTotal !== 0 &&
-              r.postedSettlementCount === 0),
-        ),
-      ),
-    ),
-    cancellation_integrity: when(
-      (r) => r.lifecycleDisposition === "cancelled",
-      observed((r) => !r.brokenCancellation),
-    ),
-    settlement_mismatch: observed((r) => !r.settlementMismatch),
-    settlement_party_conflict: observed((r) => !r.partyConflict),
-    settlement_tender_conflict: observed((r) => !r.tenderConflict),
+    purchase_itemization: {
+      when: {
+        awaitingOrderDetails: false,
+        any: [{ hasPrimaryDocument: true }, { expectation: "required" }],
+      },
+      pass: { hasItemization: true },
+    },
+    purchase_primary_evidence: {
+      when: {
+        orderEvidence: ["online_account", "receipt_only"],
+        awaitingOrderDetails: false,
+        lifecycleDisposition: not("cancelled"),
+      },
+      pass: {
+        any: [
+          { hasPrimaryDocument: true },
+          { hasAcceptedOrder: true },
+          { hasImportOrder: true },
+          { hasLinkedEmail: true },
+        ],
+      },
+    },
+    purchase_needs_you: { pass: { hasOpenNeedsYou: false } },
+    unpriced_expense: { pass: { settleableUnpricedCount: 0 } },
+    paperwork_mismatch: {
+      pass: {
+        custom: {
+          label: "paperwork agrees with the expense lines",
+          test: paperworkReconciles,
+        },
+      },
+    },
+    settlement_reference: {
+      when: {
+        awaitingOrderDetails: false,
+        lifecycleDisposition: not("cancelled"),
+      },
+      pass: {
+        any: [
+          { hasSettlementReference: true },
+          {
+            hasAcceptedOrder: true,
+            settleableUnpricedCount: 0,
+            settleableTotal: not(0),
+            postedSettlementCount: 0,
+          },
+        ],
+      },
+    },
+    cancellation_integrity: {
+      when: { lifecycleDisposition: "cancelled" },
+      pass: { brokenCancellation: false },
+    },
+    settlement_mismatch: { pass: { settlementMismatch: false } },
+    settlement_party_conflict: { pass: { partyConflict: false } },
+    settlement_tender_conflict: { pass: { tenderConflict: false } },
   },
 });
 

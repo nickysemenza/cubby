@@ -21,7 +21,12 @@ struct EntitySummaryView: View {
     /// Opens the Full Record, scrolled to the band or section id when one is given.
     var openFullRecord: (String?) -> Void = { _ in }
 
-    @State private var galleryPhoto: PhotoAttachment?
+    @State private var galleryPhoto: GallerySelection?
+
+    private struct GallerySelection: Identifiable {
+        let id: String
+        let cutout: Bool
+    }
 
     private var presentation: EntityPresentation { descriptor.presentation }
     private var layout: DetailSummaryLayout { presentation.detailSummaryLayout }
@@ -72,7 +77,7 @@ struct EntitySummaryView: View {
             await Self.loadRelationSections(relationSections)
         }
         .photoPreviewPresentation(item: $galleryPhoto) { photo in
-            PhotoPreview(photos: facts.gallery, selectedID: photo.id)
+            PhotoPreview(photos: facts.gallery, selectedID: photo.id, initialCutout: photo.cutout)
         }
     }
 
@@ -103,7 +108,7 @@ struct EntitySummaryView: View {
                 descriptor: descriptor, row: row, photos: facts.photos, notes: facts.notes, arc: facts.arc,
                 openRelations: { openFullRecord(DetailBandID.relations) }
             ) {
-                select($0, in: facts)
+                select($0, cutout: $1)
             }
         case .meal:
             MealSummaryView(row: row)
@@ -111,12 +116,12 @@ struct EntitySummaryView: View {
             GenericSummaryLayout(
                 layout: layout, descriptor: descriptor, row: row, facts: facts,
                 connected: connectedRows, openFullRecord: openFullRecord
-            ) { select($0, in: facts) }
+            ) { select($0, cutout: $1) }
         }
     }
 
-    private func select(_ photo: SummaryPhoto, in facts: EntitySummaryFacts) {
-        galleryPhoto = facts.gallery.first { $0.id == photo.id }
+    private func select(_ photo: SummaryPhoto, cutout: Bool) {
+        galleryPhoto = GallerySelection(id: photo.id, cutout: cutout)
     }
 
     /// Each loaded, non-empty relation as a counted row (`Recipes 12`), in declared order.
@@ -282,7 +287,7 @@ private struct GenericSummaryLayout: View {
     let facts: EntitySummaryFacts
     let connected: [SummaryConnectionRow]
     let openFullRecord: (String?) -> Void
-    let onPhoto: (SummaryPhoto) -> Void
+    let onPhoto: (SummaryPhoto, Bool) -> Void
 
     private enum Block: Hashable {
         case figures, photos, narrative, facts(String), receipt, arc, connected(String), reports

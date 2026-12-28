@@ -31,6 +31,7 @@ import {
   type ExplanationSource,
   type ExplanationValue,
 } from "./explanation-primitives";
+import { VendorOwnerDefaultToggle } from "./vendor-owner-default-toggle";
 
 type Evidence = NonNullable<FieldExplanationOutput["resolutionEvidence"]>;
 type Chain = Evidence["chain"];
@@ -971,6 +972,48 @@ function LedgerLines({
   ));
 }
 
+function observedPartyId(observation: ExplanationSource): string | null {
+  const parsed = observationRecord.safeParse(observation.value);
+  if (!parsed.success) return null;
+  const party = observationRecord.safeParse(parsed.data.party);
+  if (!party.success) return null;
+  const id = z.string().safeParse(party.data.id);
+  return id.success && parseShortcode(id.data)?.type === "ledgerParty"
+    ? id.data
+    : null;
+}
+
+function vendorAccountToggleTarget(
+  row: ReportRecordRow,
+  steps: readonly FieldDecisionStep[],
+): { accountId: string; partyId: string; enabled: boolean } | null {
+  const step = steps.find(
+    (candidate) =>
+      candidate.reason === "vendor_enabled" ||
+      candidate.reason === "vendor_disabled",
+  );
+  if (!step) return null;
+  const observed = step.observed.find(
+    (entry) => entry.entity?.entityKind === "vendorAccount",
+  );
+  const candidateId =
+    row.entity === "vendorAccount" && row.id
+      ? row.id
+      : (observed?.entity?.entityId ?? null);
+  const partyId = observed ? observedPartyId(observed) : null;
+  if (
+    !candidateId ||
+    !partyId ||
+    parseShortcode(candidateId)?.type !== "vendorAccount"
+  )
+    return null;
+  return {
+    accountId: candidateId,
+    partyId,
+    enabled: step.reason === "vendor_enabled",
+  };
+}
+
 function LedgerWhyCell({
   row,
   steps,
@@ -997,12 +1040,14 @@ function LedgerWhyCell({
     primaryStep.reason !== "not_set"
       ? primaryStep.reason
       : null;
+  const vendorToggle = vendorAccountToggleTarget(row, steps);
   if (
     !lines.length &&
     !reason &&
     !detailObservations.length &&
     !coverageSteps.length &&
-    !row.detail
+    !row.detail &&
+    !vendorToggle
   )
     return null;
   return (
@@ -1016,6 +1061,8 @@ function LedgerWhyCell({
           {humanizeExplanationToken(reason)}
         </p>
       ) : null}
+
+      {vendorToggle ? <VendorOwnerDefaultToggle {...vendorToggle} /> : null}
 
       {detailObservations.length > 0 ? (
         <StepObservationList

@@ -8,16 +8,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { recipe } from "~/server/db/retained-tables";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { atMost, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const RECIPE_QUALITY_RULES_VERSION = 4;
 
-type RecipeQualityRecord = Awaited<
-  ReturnType<typeof loadRecipeQualityRecords>
->[number];
-const observed = qualityCheck.observed<RecipeQualityRecord>;
-const when = qualityCheck.when<RecipeQualityRecord>;
 const recipeColumn = (column: string) =>
   sql`"Recipe".${sql.identifier(column)}`;
 
@@ -26,51 +21,54 @@ export const recipeChecks = defineStoredEntityChecks({
   table: recipe,
   rulesVersion: RECIPE_QUALITY_RULES_VERSION,
   load: loadRecipeQualityRecords,
+  facts: {
+    sourceUrl: "source URL",
+    costCoverageTotal: "costable ingredient count",
+  },
   checks: {
-    recipe_display_image: qualityCheck.hasImage,
-    recipe_ingredients: when(
-      (record) => record.cookbookId === null,
-      observed((record) => record.hasIngredientLines),
-    ),
-    recipe_instructions: when(
-      (record) => record.cookbookId === null && record.sourceType !== "Book",
-      observed((record) => record.hasInstructions),
-    ),
-    recipe_source: when(
-      (record) => record.cookbookId === null,
-      observed(
-        (record) =>
-          record.sourceType !== null &&
-          !(
-            record.sourceType === "Other" &&
-            record.sourceUrl === null &&
-            record.sourceLabel === null
-          ),
-      ),
-    ),
-    recipe_servings: when(
-      (record) => record.cookbookId === null,
-      observed(
-        (record) =>
-          (resolveRecipeServingValue({
-            servings: record.servings,
-            yield: record.yield,
-          }) ?? 0) > 0,
-      ),
-    ),
-    recipe_cost_complete: when(
-      (record) =>
-        record.cookbookId === null &&
-        record.hasIngredientLines &&
-        record.costStatus !== null,
-      observed(
-        (record) =>
-          record.costStatus !== "partial" &&
-          !(
-            record.costStatus === "unavailable" && record.costCoverageTotal > 0
-          ),
-      ),
-    ),
+    recipe_display_image: { pass: { hasDisplayImage: true } },
+    recipe_ingredients: {
+      when: { cookbookId: null },
+      pass: { hasIngredientLines: true },
+    },
+    recipe_instructions: {
+      when: { cookbookId: null, sourceType: not("Book") },
+      pass: { hasInstructions: true },
+    },
+    recipe_source: {
+      when: { cookbookId: null },
+      pass: {
+        sourceType: present,
+        any: [
+          { sourceType: not("Other") },
+          { sourceUrl: present },
+          { sourceLabel: present },
+        ],
+      },
+    },
+    recipe_servings: {
+      when: { cookbookId: null },
+      pass: {
+        custom: {
+          label: "servings or yield gives a serving count",
+          test: (r) =>
+            (resolveRecipeServingValue({
+              servings: r.servings,
+              yield: r.yield,
+            }) ?? 0) > 0,
+        },
+      },
+    },
+    recipe_cost_complete: {
+      when: { cookbookId: null, hasIngredientLines: true, costStatus: present },
+      pass: {
+        costStatus: not("partial"),
+        any: [
+          { costStatus: not("unavailable") },
+          { costCoverageTotal: atMost(0) },
+        ],
+      },
+    },
   },
 });
 

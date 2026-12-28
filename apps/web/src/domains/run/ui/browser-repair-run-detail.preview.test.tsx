@@ -387,9 +387,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
   const tabBar = pagePane.querySelector<HTMLElement>("[data-dossier-tabs]")!;
 
   // Switch Overview -> Telemetry -> More -> All sections -> Overview: draft survives untouched.
-  await userEvent.click(
-    within(tabBar).getByRole("button", { name: "Telemetry" }),
-  );
+  await userEvent.click(within(tabBar).getByRole("tab", { name: "Telemetry" }));
   await waitFor(
     () =>
       expect(within(pagePane).getByTestId("telemetry-inspector")).toBeVisible(),
@@ -405,9 +403,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
   expect(pageNoteInput).toHaveValue("Include the synthetic seal");
   assertNoDuplicateDomIds();
 
-  await userEvent.click(
-    within(tabBar).getByRole("button", { name: "Overview" }),
-  );
+  await userEvent.click(within(tabBar).getByRole("tab", { name: "Overview" }));
   await waitFor(() => expect(pageNoteInput).toBeVisible());
   expect(pageNoteInput).toHaveValue("Include the synthetic seal");
 

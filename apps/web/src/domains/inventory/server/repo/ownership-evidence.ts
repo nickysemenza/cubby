@@ -66,31 +66,34 @@ type PaymentEvidenceResolution<PartyId extends string> = {
   ownerId: PartyId | null;
   reason:
     | "payment_absent"
-    | "payment_disabled"
     | "payment_unresolved"
     | "payment_not_individual"
+    | "payment_shared_access"
     | "payment_conflict"
     | "payment_agreement";
 };
 
 export const resolvePaymentEvidence = <PartyId extends string>(args: {
-  rows: readonly { enabled: boolean; ledgerPartyId: PartyId | null }[];
+  rows: readonly { soleAccess: boolean; ledgerPartyId: PartyId | null }[];
   isIndividual: (id: PartyId) => boolean;
 }): PaymentEvidenceResolution<PartyId> => {
   if (args.rows.length === 0)
     return { ownerId: null, reason: "payment_absent" };
   const owners = args.rows.map((row) =>
-    row.enabled && row.ledgerPartyId && args.isIndividual(row.ledgerPartyId)
+    row.soleAccess && row.ledgerPartyId && args.isIndividual(row.ledgerPartyId)
       ? row.ledgerPartyId
       : null,
   );
   const distinct = new Set(owners.filter((id) => id !== null));
-  const reason = args.rows.some((row) => !row.enabled)
-    ? "payment_disabled"
-    : args.rows.some((row) => row.ledgerPartyId === null)
-      ? "payment_unresolved"
-      : owners.some((id) => id === null)
-        ? "payment_not_individual"
+  const reason = args.rows.some((row) => row.ledgerPartyId === null)
+    ? "payment_unresolved"
+    : args.rows.some(
+          (row) =>
+            row.ledgerPartyId !== null && !args.isIndividual(row.ledgerPartyId),
+        )
+      ? "payment_not_individual"
+      : args.rows.some((row) => !row.soleAccess)
+        ? "payment_shared_access"
         : "payment_conflict";
   return owners.every((id) => id !== null) && distinct.size === 1
     ? { ownerId: [...distinct][0]!, reason: "payment_agreement" }

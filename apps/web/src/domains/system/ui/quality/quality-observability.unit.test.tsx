@@ -1,7 +1,5 @@
-import type {
-  qualityComparison,
-  QualityOverview,
-} from "@cubby/schemas/observability";
+import type { QualityOverview } from "@cubby/schemas/observability";
+import type { QualityRubric } from "@cubby/schemas/quality-rubric";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   afterEach,
@@ -11,7 +9,6 @@ import {
   it,
   vi,
 } from "vite-plus/test";
-import type { z } from "zod";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -142,10 +139,9 @@ const DATA: NonNullable<QualityOverview["data"]> = {
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 let answer: QualityOverview;
-let comparisonRows: z.infer<typeof qualityComparison>["rows"];
+let rubric: QualityRubric;
 
 beforeEach(() => {
-  comparisonRows = [];
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-04T18:00:00.000Z"));
   harness = createBrowserTestHarness();
@@ -170,8 +166,8 @@ beforeEach(() => {
         }
       : operation === "observability.qualityOverview"
         ? { ok: true, data: answer }
-        : operation === "observability.qualityComparison"
-          ? { ok: true, data: { rows: comparisonRows, hasMore: false } }
+        : operation === "observability.qualityRubric"
+          ? { ok: true, data: rubric }
           : operation === "observability.projectionFreshness"
             ? {
                 ok: true,
@@ -262,59 +258,96 @@ describe("/system/quality console", () => {
       await screen.findByRole("button", { name: "With open checks" }),
     );
     const row = screen
-      .getByRole("button", { name: "Recipe" })
+      .getByRole("link", { name: "Recipe" })
       .closest("tr") as HTMLElement;
     expect(within(row).getByText("100%")).toBeVisible();
     expect(within(row).getByText("3")).toBeVisible();
   });
 
-  it("distinguishes partial scores, excluded records and missing publications", async () => {
-    const row = {
-      computedAt: META.computedAt,
-      checks: {},
-      passed: 0,
-      missing: 0,
-      exempt: 0,
-      score: null,
-      unassessed: 0,
-      notApplicable: 0,
-    };
-    comparisonRows = [
-      { ...row, shortcode: "PROD-AAAA", computedAt: null, unassessed: 11 },
-      { ...row, shortcode: "PROD-BBBB", notApplicable: 11 },
-      {
-        ...row,
-        shortcode: "PROD-CCCC",
-        checks: { product_name: "pass" },
-        passed: 1,
-        score: 100,
-        unassessed: 10,
+  it("prints each rule and one record's result against it", async () => {
+    answer = {
+      meta: META,
+      data: {
+        ...DATA,
+        entityScorecard: [
+          {
+            ...DATA.entityScorecard[0]!,
+            checkCounts: { product_brand: { open: 3, applicable: 12 } },
+          },
+        ],
       },
-      { ...row, shortcode: "PROD-DDDD", exempt: 1, unassessed: 10 },
-    ];
-    answer = { meta: META, data: DATA };
-    renderView("scorecard");
-    fireEvent.click(await screen.findByRole("button", { name: "Product" }));
-    expect(await screen.findByText("Partial · 100/100 · 1 of 1")).toBeVisible();
-    expect(screen.getByText("No applicable checks")).toBeVisible();
-    expect(screen.getByText("Incomplete assessment")).toBeVisible();
-    expect(screen.queryByText("All exempt")).toBeNull();
-  });
-
-  it("keeps the open-only filter across comparison and return", async () => {
-    answer = { meta: META, data: DATA };
-    renderView("scorecard");
-    const toggle = await screen.findByRole("button", {
-      name: "With open checks",
+    };
+    rubric = {
+      rules: [
+        {
+          key: "product_brand",
+          when: [
+            { kind: "fact", text: "not service", holds: true },
+            { kind: "join", text: "and", holds: null },
+            { kind: "join", text: "(", holds: null },
+            { kind: "fact", text: "has inventory", holds: false },
+            { kind: "join", text: "or", holds: null },
+            { kind: "fact", text: "durable", holds: true },
+            { kind: "join", text: ")", holds: null },
+          ],
+          pass: [{ kind: "fact", text: "brand recorded", holds: false }],
+        },
+        {
+          key: "product_image",
+          when: [{ kind: "fact", text: "has inventory", holds: false }],
+          pass: [{ kind: "fact", text: "has photo", holds: false }],
+        },
+      ],
+      record: {
+        score: 0,
+        passed: 0,
+        missing: 1,
+        exempt: 0,
+        status: "needs_data",
+        weightedScore: 0,
+        scoreCap: null,
+        expectedWeight: 1,
+        satisfiedWeight: 0,
+        summary: "",
+        checks: [
+          {
+            check: "product_brand",
+            label: "Brand",
+            facet: "identity",
+            kind: "missing",
+            weight: 1,
+            scoreCap: 100,
+            state: "gap",
+            stateLabel: "Missing data",
+            weightLabel: "",
+            description: "",
+            exceptionReasons: [],
+          },
+        ],
+      },
+    };
+    render(
+      <QualityPage
+        view="rubric"
+        entity="product"
+        record="PROD-AAAA"
+        onViewChange={vi.fn()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const table = await screen.findByRole("table", {
+      name: "Products quality checks",
     });
-    fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("button", { name: "Product" }));
-    expect(await screen.findByText(/Product checks/i)).toBeVisible();
-    expect(await screen.findByText("No matching records.")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Back to scorecard" }));
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Product" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Recipe" })).toBeNull();
+    const brand = within(table).getByText("Missing data").closest("tr")!;
+    expect(brand).toHaveTextContent(
+      "Appliesnot service and (has inventory or durable)",
+    );
+    expect(brand).toHaveTextContent("Passesbrand recorded");
+    expect(brand).toHaveTextContent("25%");
+    expect(within(table).getByText("Does not apply")).toBeVisible();
+    expect(screen.getByText(/0 of 1 point/)).toHaveTextContent(
+      "1 check does not apply",
+    );
   });
 
   it("renders the external ID matrix, evidence adapters and disagreements", async () => {
@@ -422,7 +455,7 @@ it("marks a perfect observed rate as partial when records are unavailable overni
     },
   };
   renderView("scorecard");
-  const row = (await screen.findByRole("button", { name: "Recipe" })).closest(
+  const row = (await screen.findByRole("link", { name: "Recipe" })).closest(
     "tr",
   ) as HTMLElement;
   expect(

@@ -17,6 +17,7 @@ Additional invariants:
 - **System and audit entities are defect-gated only.** Entities whose checks are purely operational invariants (`run`, `sourceTransactionRecord`, `imageJob`, `transactionImport`, `device`, `deviceInstall`, `ledgerParty`, `spendingCategory`) carry weight-0 defect checks so clean rows read as `not_assessed` instead of inflating completeness averages at `100`.
 - **Scores stay local.** Linked records' scores never roll up recursively into a parent's score. When a parent is genuinely unusable without a child fact (such as an unitemized order's whole-order expense line or a recipe's ingredient cost coverage), a targeted single-hop check owns the gap and its refresh trigger.
 - **One rule everywhere.** TypeScript (`packages/schemas/src/data-quality-score.ts`), PostgreSQL (`stored-sql.ts`), Retailer Capture / Chrome (`purchase-state.ts`), System Quality (`cohorts.ts`), and Apple read the same generated `dataCheckWeight` map and server-computed breakdown fields (`earnedWeight`, `totalWeight`, `halved`, `scoreAfterExemption`).
+- **A check is data, not a function.** Each rule in `data-quality/repo/checks/` states when it applies and when it passes as conditions over the loaded record (`rules.ts`). The evaluator runs that object and System Quality → Rubric prints it, so the page cannot describe a rule Cubby does not apply. Logic no fact comparison can state carries its own label.
 
 ## Considered Options
 

@@ -1,12 +1,12 @@
 import { sql } from "drizzle-orm";
 
-import { hasText } from "~/lib/text-whitespace";
 import { place } from "~/server/db/schema";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
+import { filled, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 import { liveAliasSql } from "~/server/lib/live-row";
 
-const loadPlaceQualityRecords = qualityCheck.records("place", place, {
+const loadPlaceQualityRecords = qualityRecords("place", place, {
   kind: place.kind,
   address: place.address,
   latitude: place.latitude,
@@ -31,27 +31,18 @@ const loadPlaceQualityRecords = qualityCheck.records("place", place, {
 
 const PLACE_QUALITY_RULES_VERSION = 2;
 
-type PlaceQualityRecord = Awaited<
-  ReturnType<typeof loadPlaceQualityRecords>
->[number];
-
 export const placeChecks = defineStoredEntityChecks({
   entity: "place",
   table: place,
   rulesVersion: PLACE_QUALITY_RULES_VERSION,
   load: loadPlaceQualityRecords,
   checks: {
-    place_locality: qualityCheck.observed<PlaceQualityRecord>(
-      (record) => record.hasLocality,
-    ),
-    place_address_geo: qualityCheck.when(
-      (record: PlaceQualityRecord) =>
-        record.kind === "venue" || record.kind === "restaurant",
-      qualityCheck.observed<PlaceQualityRecord>(
-        (record) =>
-          hasText(record.address) ||
-          (record.latitude !== null && record.longitude !== null),
-      ),
-    ),
+    place_locality: { pass: { hasLocality: true } },
+    place_address_geo: {
+      when: { kind: ["venue", "restaurant"] },
+      pass: {
+        any: [{ address: filled }, { latitude: present, longitude: present }],
+      },
+    },
   },
 });

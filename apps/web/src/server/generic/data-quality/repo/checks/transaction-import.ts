@@ -4,11 +4,12 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { outer } from "~/server/db/helpers/related";
 import { transactionImport } from "~/server/db/schema";
 import { loadFinancialProblemHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
+import { present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const load = (db: Database | DrizzleTransaction, ids: readonly string[]) =>
-  qualityCheck.records("transactionImport", transactionImport, async () => {
+  qualityRecords("transactionImport", transactionImport, async () => {
     const { buildIncompleteTransactionImportsSql } =
       await loadFinancialProblemHooks();
     const incomplete = buildIncompleteTransactionImportsSql(ids);
@@ -18,16 +19,16 @@ const load = (db: Database | DrizzleTransaction, ids: readonly string[]) =>
     };
   })(db, ids);
 const TRANSACTION_IMPORT_QUALITY_RULES_VERSION = 1;
-type ImportRow = Awaited<ReturnType<typeof load>>[number];
 export const transactionImportChecks = defineStoredEntityChecks({
   entity: "transactionImport",
   table: transactionImport,
   rulesVersion: TRANSACTION_IMPORT_QUALITY_RULES_VERSION,
   load,
+  facts: { declared: "declared coverage", incomplete: "missing rows" },
   checks: {
-    transaction_import_coverage: qualityCheck.when(
-      (r: ImportRow) => r.declared !== null,
-      qualityCheck.observed<ImportRow>((r) => !r.incomplete),
-    ),
+    transaction_import_coverage: {
+      when: { declared: present },
+      pass: { incomplete: false },
+    },
   },
 });

@@ -29,9 +29,7 @@ export const CategorySpending: CategorySlot = ({ record }) => {
           name={category.name}
           emoji={category.emoji}
         />
-      ) : (
-        <span className="text-muted-foreground">No spending category</span>
-      )}
+      ) : null}
       <span className="text-xs text-muted-foreground">
         {source ? (
           <>
@@ -45,11 +43,11 @@ export const CategorySpending: CategorySlot = ({ record }) => {
             />
           </>
         ) : mapping?.state === "blocked" ? (
-          "Kept unresolved on this category"
+          "No spending category, kept unresolved here"
         ) : mapping?.state === "direct" ? (
           "Set on this category"
         ) : (
-          "No category above this one sets it"
+          "None set here or on a category above"
         )}
       </span>
     </div>

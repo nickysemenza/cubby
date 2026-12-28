@@ -7,6 +7,7 @@ import { startImportRunFixture } from "~/domains/purchase-import/server/service/
 import { readRunById } from "~/domains/run/server/repo/run";
 import {
   readVendorAccount,
+  setVendorAccountOwnerDefault,
   vendorAccountScaffold,
   foldVendorAccountsInto,
 } from "~/domains/vendor-account/server/repo/vendor-account";
@@ -521,5 +522,174 @@ describe("derived vendor account label", () => {
       include: [],
     });
     expect(options.items).toEqual([{ id: account.shortcode, label: expected }]);
+  });
+
+  it("defaults inventoryOwnerDefaultEnabled to true and preserves opt-out when folding vendor accounts", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Opt-out member",
+      kind: "member",
+    });
+    const keepVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Keep Store",
+    });
+    const mergeVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Merge Store",
+    });
+    const { entityKernelContextSchema } =
+      await import("~/server/entity-kernel/adapter");
+    const { executeEntity } = await import("~/server/entity-kernel/execute");
+    const { requireActor } = await import("~/server/http/request-context");
+    const { createTestRequestContext } =
+      await import("~/server/testing/request-context");
+    const kernel = entityKernelContextSchema.parse(
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+    );
+    const { vendorAccountCreateInput } =
+      await import("@cubby/schemas/entities/vendorAccount");
+    const created = await executeEntity(kernel, {
+      action: "create",
+      entity: "vendorAccount",
+      data: vendorAccountCreateInput.parse({
+        vendorId: parseShortcodeFor("vendor", keepVendor.shortcode),
+        ledgerPartyId: parseShortcodeFor("ledgerParty", member.shortcode),
+      }),
+    });
+    expect(created.item.inventoryOwnerDefaultEnabled).toBe(true);
+
+    await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: mergeVendor.id,
+      ledgerPartyId: member.id,
+      inventoryOwnerDefaultEnabled: false,
+    });
+    const folded = await withTransaction(ctx.db, (tx) =>
+      foldVendorAccountsInto(tx, {
+        keepVendorId: keepVendor.id,
+        loserVendorIds: [mergeVendor.id],
+        actor: ctx.actor,
+      }),
+    );
+    expect(folded).toEqual({ moved: 0, folded: 1 });
+    expect(
+      (await readVendorAccount(ctx.db, created.item.id))
+        ?.inventoryOwnerDefaultEnabled,
+    ).toBe(false);
+  });
+
+  it("guards setVendorAccountOwnerDefault against stale writes, member reassignment, and stale undo", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Guard Member",
+      kind: "member",
+    });
+    const otherMember = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Other Guard Member",
+      kind: "member",
+    });
+    const store = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Guard Supply",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: store.id,
+      ledgerPartyId: member.id,
+      inventoryOwnerDefaultEnabled: true,
+    });
+    const vendorAccountId = parseShortcodeFor(
+      "vendorAccount",
+      account.shortcode,
+    );
+    const memberId = parseShortcodeFor("ledgerParty", member.shortcode);
+
+    const toggled = await setVendorAccountOwnerDefault(
+      ctx.db,
+      {
+        vendorAccountId,
+        enabled: false,
+        expectedEnabled: true,
+        expectedLedgerPartyId: memberId,
+      },
+      ctx.actor,
+    );
+    expect(toggled.message).toBe(
+      "Stopped defaulting owner from Guard Supply · Guard Member",
+    );
+    expect(toggled.undo).toMatchObject({
+      vendorAccountId,
+      enabled: true,
+      expectedEnabled: false,
+      expectedLedgerPartyId: memberId,
+    });
+
+    // Stale inspector trying the same toggle is refused instead of succeeding with an unsafe undo.
+    await expect(
+      setVendorAccountOwnerDefault(
+        ctx.db,
+        {
+          vendorAccountId,
+          enabled: false,
+          expectedEnabled: true,
+          expectedLedgerPartyId: memberId,
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("changed since you looked");
+
+    // Valid undo succeeds while nothing else modified the account.
+    const undone = await setVendorAccountOwnerDefault(
+      ctx.db,
+      toggled.undo!,
+      ctx.actor,
+    );
+    expect(undone.undo).toBeNull();
+    expect(
+      (await readVendorAccount(ctx.db, vendorAccountId))
+        ?.inventoryOwnerDefaultEnabled,
+    ).toBe(true);
+
+    // Reassigning the account to another member blocks a stale forward toggle even when the boolean still matches.
+    await getDb(ctx.db)
+      .update(vendorAccount)
+      .set({ ledgerPartyId: otherMember.id })
+      .where(eq(vendorAccount.id, account.id));
+    await expect(
+      setVendorAccountOwnerDefault(
+        ctx.db,
+        {
+          vendorAccountId,
+          enabled: false,
+          expectedEnabled: true,
+          expectedLedgerPartyId: memberId,
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("changed since you looked");
+
+    // If another member edits the account after a toggle, stale undo is refused.
+    const otherMemberId = parseShortcodeFor(
+      "ledgerParty",
+      otherMember.shortcode,
+    );
+    const secondToggle = await setVendorAccountOwnerDefault(
+      ctx.db,
+      {
+        vendorAccountId,
+        enabled: false,
+        expectedEnabled: true,
+        expectedLedgerPartyId: otherMemberId,
+      },
+      ctx.actor,
+    );
+    await getDb(ctx.db)
+      .update(vendorAccount)
+      .set({
+        standingMailPurchaser: true,
+        updatedAt: new Date(Date.now() + 5000),
+      })
+      .where(eq(vendorAccount.id, account.id));
+    await expect(
+      setVendorAccountOwnerDefault(ctx.db, secondToggle.undo!, ctx.actor),
+    ).rejects.toThrow("undo was skipped");
   });
 });

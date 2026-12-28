@@ -6,12 +6,12 @@ import {
   transactionImport,
   transactionImportRecord,
 } from "~/server/db/schema";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 // Check the retained observation's own evidence, including historical versions.
 // The current event's acceptance and ledger decisions belong to reconciliation.
-const load = qualityCheck.records("sourceTransactionRecord", row, {
+const load = qualityRecords("sourceTransactionRecord", row, {
   original: related(
     transactionImport,
     (b) =>
@@ -24,15 +24,18 @@ const load = qualityCheck.records("sourceTransactionRecord", row, {
   ).exists(),
 });
 const SOURCE_TRANSACTION_RECORD_QUALITY_RULES_VERSION = 1;
-type Observation = Awaited<ReturnType<typeof load>>[number];
-const observed = qualityCheck.observed<Observation>;
 export const sourceTransactionRecordChecks = defineStoredEntityChecks({
   entity: "sourceTransactionRecord",
   table: row,
   rulesVersion: SOURCE_TRANSACTION_RECORD_QUALITY_RULES_VERSION,
   load,
+  facts: {
+    retained: "import retained",
+    original: "has original record",
+    root: "has source event",
+  },
   checks: {
-    source_record_import: observed((r) => r.retained && r.original),
-    source_record_event: observed((r) => r.root),
+    source_record_import: { pass: { retained: true, original: true } },
+    source_record_event: { pass: { root: true } },
   },
 });

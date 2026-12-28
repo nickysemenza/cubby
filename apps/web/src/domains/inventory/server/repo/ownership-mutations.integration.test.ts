@@ -29,6 +29,7 @@ import {
 } from "~/domains/inventory/server/repo/crud";
 import {
   loadEffectiveInventoryOwnershipById,
+  loadInventoryOwnershipTraces,
   computeProductOwners,
   productOwnerFilterSql,
 } from "~/domains/inventory/server/repo/ownership";
@@ -213,8 +214,7 @@ describe("inventory ownership mutations", () => {
         {
           name: "Unknown attribution payment account",
           identity: { kind: "cash" },
-          ledgerPartyId: owner.entityId,
-          inventoryOwnerDefaultEnabled: false,
+          ledgerPartyId: null,
         },
       );
       const payment = await insertWithShortcode(
@@ -263,7 +263,7 @@ describe("inventory ownership mutations", () => {
       } else {
         await dbc
           .update(financialAccount)
-          .set({ inventoryOwnerDefaultEnabled: true })
+          .set({ ledgerPartyId: owner.entityId })
           .where(eq(financialAccount.id, paymentAccount.id));
       }
       const effective = await loadEffectiveInventoryOwnershipById(
@@ -315,6 +315,193 @@ describe("inventory ownership mutations", () => {
       ).toEqual(before.map((row) => row.beneficiaries));
     },
   );
+
+  it("blocks payment ownership on shared card access, cardholder conflicts, void charges, and household accounts", async () => {
+    const [memberA, memberB, household] = await Promise.all([
+      createLedgerParty(
+        ctx.db,
+        { name: "Cardholder A", kind: "member", notes: null },
+        TEST_ACTOR,
+      ),
+      createLedgerParty(
+        ctx.db,
+        { name: "Cardholder B", kind: "member", notes: null },
+        TEST_ACTOR,
+      ),
+      createLedgerParty(
+        ctx.db,
+        { name: "Shared Household", kind: "household", notes: null },
+        TEST_ACTOR,
+      ),
+    ]);
+
+    const resolveCase = async (args: {
+      label: string;
+      purchaseDate?: string | null;
+      chargeDate?: string;
+      account: {
+        ledgerPartyId: typeof memberA.entityId;
+        primaryCardholderId?: typeof memberA.entityId | null;
+        primaryCardholderMode?: "inherit" | "explicit";
+        authorizedUsers?: {
+          ledgerPartyId: LedgerPartyShortcode;
+          validFrom: string | null;
+          validTo: string | null;
+        }[];
+      };
+      status?: "posted" | "void";
+    }) => {
+      const subject = await createSubject(args.label);
+      const acquired = await addPurchase({
+        label: args.label,
+        date: args.purchaseDate ?? "2026-09-01",
+        lines: [
+          { name: args.label, ownerId: null, productId: subject.product.id },
+        ],
+      });
+      if (args.purchaseDate === null) {
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "purchase",
+          { date: null },
+          eq(purchase.id, acquired.purchase.id),
+        );
+      }
+      const paymentAccount = await insertWithShortcode(
+        ctx.db,
+        "financialAccount",
+        {
+          name: `${args.label} card`,
+          identity: { kind: "credit_card", network: "visa" },
+          ledgerPartyId: args.account.ledgerPartyId,
+          primaryCardholderId: args.account.primaryCardholderId ?? null,
+          primaryCardholderMode:
+            args.account.primaryCardholderMode ?? "inherit",
+          authorizedUsers: args.account.authorizedUsers ?? [],
+        },
+      );
+      const paymentDate = args.chargeDate ?? "2026-09-01";
+      const payment = await insertWithShortcode(
+        ctx.db,
+        "financialTransaction",
+        {
+          accountId: paymentAccount.id,
+          kind: "purchase",
+          status: args.status ?? "posted",
+          amount: moneyToMinor(100),
+          transactionDate: paymentDate,
+          postedDate: paymentDate,
+        },
+      );
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: payment.id,
+        purchaseId: acquired.purchase.id,
+        amountMinor: moneyToMinor(100),
+      });
+      const traces = await loadInventoryOwnershipTraces(ctx.db, [
+        {
+          id: subject.entryId,
+          productId: subject.product.entityId,
+          ownershipMode: "inherit",
+          ownerLedgerPartyId: null,
+        },
+      ]);
+      return traces.get(subject.entryId)!;
+    };
+
+    const sharedAccess = await resolveCase({
+      label: "Shared access card",
+      account: {
+        ledgerPartyId: memberA.entityId,
+        authorizedUsers: [
+          {
+            ledgerPartyId: memberB.output.id,
+            validFrom: "2026-09-01",
+            validTo: "2026-09-01",
+          },
+        ],
+      },
+    });
+    expect(sharedAccess.ownership.effectiveOwner).toBeNull();
+    expect(sharedAccess.steps.at(-1)?.reason).toBe("payment_shared_access");
+
+    const nullOrderDateWithHistory = await resolveCase({
+      label: "Null order date with access history",
+      purchaseDate: null,
+      chargeDate: "2025-12-01",
+      account: {
+        ledgerPartyId: memberA.entityId,
+        authorizedUsers: [
+          {
+            ledgerPartyId: memberB.output.id,
+            validFrom: "2026-01-01",
+            validTo: null,
+          },
+        ],
+      },
+    });
+    expect(nullOrderDateWithHistory.ownership.effectiveOwner).toBeNull();
+    expect(nullOrderDateWithHistory.steps.at(-1)?.reason).toBe(
+      "payment_shared_access",
+    );
+
+    const beforeAuthorizedUser = await resolveCase({
+      label: "Before authorized user period",
+      purchaseDate: "2025-12-01",
+      chargeDate: "2025-12-01",
+      account: {
+        ledgerPartyId: memberA.entityId,
+        authorizedUsers: [
+          {
+            ledgerPartyId: memberB.output.id,
+            validFrom: "2026-01-01",
+            validTo: null,
+          },
+        ],
+      },
+    });
+    expect(beforeAuthorizedUser.ownership.effectiveOwner?.id).toBe(
+      memberA.output.id,
+    );
+    expect(beforeAuthorizedUser.steps.at(-1)?.reason).toBe("payment_agreement");
+
+    const mismatchCardholder = await resolveCase({
+      label: "Mismatched cardholder",
+      account: {
+        ledgerPartyId: memberA.entityId,
+        primaryCardholderId: memberB.entityId,
+        primaryCardholderMode: "explicit",
+      },
+    });
+    expect(mismatchCardholder.ownership.effectiveOwner).toBeNull();
+    expect(mismatchCardholder.steps.at(-1)?.reason).toBe(
+      "payment_shared_access",
+    );
+
+    const voidCharge = await resolveCase({
+      label: "Void charge",
+      account: { ledgerPartyId: memberA.entityId },
+      status: "void",
+    });
+    expect(voidCharge.ownership.effectiveOwner).toBeNull();
+    expect(voidCharge.steps.at(-1)?.reason).toBe("payment_absent");
+
+    const householdCard = await resolveCase({
+      label: "Household card",
+      account: {
+        ledgerPartyId: household.entityId,
+        authorizedUsers: [
+          {
+            ledgerPartyId: memberB.output.id,
+            validFrom: "2026-01-01",
+            validTo: null,
+          },
+        ],
+      },
+    });
+    expect(householdCard.ownership.effectiveOwner).toBeNull();
+    expect(householdCard.steps.at(-1)?.reason).toBe("payment_not_individual");
+  });
 
   it("serializes concurrent partial ownership transfers and conserves quantity", async () => {
     const [firstOwner, secondOwner, subject] = await Promise.all([

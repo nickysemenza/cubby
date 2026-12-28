@@ -8,11 +8,20 @@ package struct SummaryPhoto: Identifiable, Hashable {
     package let id: String
     package let url: URL
     package var label: String?
+    package var cutoutURL: URL?
+    package var isCover: Bool
+    package var cutoutIsCover: Bool
 
-    package init(id: String, url: URL, label: String? = nil) {
+    package init(
+        id: String, url: URL, label: String? = nil, cutoutURL: URL? = nil,
+        isCover: Bool = false, cutoutIsCover: Bool = false
+    ) {
         self.id = id
         self.url = url
         self.label = label
+        self.cutoutURL = cutoutURL
+        self.isCover = isCover
+        self.cutoutIsCover = cutoutIsCover
     }
 }
 
@@ -21,9 +30,9 @@ package struct SummaryPhoto: Identifiable, Hashable {
 /// images never shows an empty frame. Tapping a tile hands its photo to the caller (a gallery).
 package struct CompactPhotoGridView: View {
     private let photos: [SummaryPhoto]
-    private let onSelect: ((SummaryPhoto) -> Void)?
+    private let onSelect: ((SummaryPhoto, Bool) -> Void)?
 
-    package init(photos: [SummaryPhoto], onSelect: ((SummaryPhoto) -> Void)? = nil) {
+    package init(photos: [SummaryPhoto], onSelect: ((SummaryPhoto, Bool) -> Void)? = nil) {
         self.photos = photos
         self.onSelect = onSelect
     }
@@ -68,27 +77,64 @@ package struct CompactPhotoGridView: View {
     }
 
     @ViewBuilder private func tile(_ photo: SummaryPhoto, ratio: CGFloat, more: Int = 0) -> some View {
-        let plate = SummaryPhotoTile(photo: photo, ratio: ratio, more: more)
+        if let cutoutURL = photo.cutoutURL, cutoutURL != photo.url {
+            HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
+                preview(photo, url: cutoutURL, ratio: ratio, cutout: true, version: "Cutout · Derived")
+                preview(photo, url: photo.url, ratio: ratio, more: more, version: "Original")
+            }
+            .padding(CubbyTokens.Space.xs)
+            .background(CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
+            .accessibilityElement(children: .contain)
+        } else {
+            preview(photo, url: photo.url, ratio: ratio, more: more)
+        }
+    }
+
+    @ViewBuilder private func preview(
+        _ photo: SummaryPhoto, url: URL, ratio: CGFloat, more: Int = 0,
+        cutout: Bool = false, version: String? = nil
+    ) -> some View {
+        let isCover = photo.isCover && (photo.cutoutURL == nil || photo.cutoutIsCover == cutout)
+        let plate = VStack(alignment: .leading, spacing: 4) {
+            SummaryPhotoTile(url: url, ratio: ratio, more: more, fitsImage: version != nil)
+                .overlay(alignment: .topLeading) {
+                    if isCover {
+                        Text("Cover")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(CubbyTokens.inset, in: Capsule())
+                            .padding(3)
+                    }
+                }
+            if let version {
+                Text(version).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        let label = [photo.label ?? "Photo", version, isCover ? "Cover" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
         if let onSelect {
             Button {
-                onSelect(photo)
+                onSelect(photo, cutout)
             } label: {
                 plate
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(photo.label ?? "Photo")
+            .accessibilityLabel(label)
             .accessibilityHint(more > 0 ? "Opens the gallery, \(more) more photos" : "Opens the gallery")
         } else {
-            plate.accessibilityLabel(photo.label ?? "Photo")
+            plate.accessibilityLabel(label)
         }
     }
 }
 
 /// One cropped photo plate in the well radius, with an optional "+N" scrim on the last tile.
 private struct SummaryPhotoTile: View {
-    let photo: SummaryPhoto
+    let url: URL
     let ratio: CGFloat
     let more: Int
+    let fitsImage: Bool
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -117,7 +163,7 @@ private struct SummaryPhotoTile: View {
     private var image: some View {
         LazyImage(request: request) { state in
             if let image = state.image {
-                image.resizable().scaledToFill()
+                image.resizable().aspectRatio(contentMode: fitsImage ? .fit : .fill)
             } else {
                 CubbyTokens.well
             }
@@ -126,6 +172,6 @@ private struct SummaryPhotoTile: View {
 
     /// The same Cloudflare-transformed rung as the web client for this rendered width.
     private var request: ImageRequest {
-        ImageRequest(url: ImageTransform.transformed(photo.url, renderedWidth: max(width, 160)))
+        ImageRequest(url: ImageTransform.transformed(url, renderedWidth: max(width, 160)))
     }
 }

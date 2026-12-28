@@ -84,7 +84,6 @@ describe("consolidated household ledger", () => {
           sourceAliases: [],
           ledgerPartyId: guest.output.id,
           providerVendorId: null,
-          inventoryOwnerDefaultEnabled: false,
           notes: null,
         },
         ctx.actor,
