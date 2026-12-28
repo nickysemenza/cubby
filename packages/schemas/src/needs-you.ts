@@ -6,7 +6,7 @@ import { standingRuleDraftSchema } from "./standing-rule";
 
 export const shortcodeEntitySchema = z.enum(shortcodeEntities);
 
-const needsYouKindSchema = z.enum([
+export const needsYouKindSchema = z.enum([
   "unmapped_account",
   "duplicate_or_conflict",
   "ambiguous_purchaser",
@@ -29,7 +29,7 @@ export type NeedsYouUrgency = z.infer<typeof needsYouUrgencySchema>;
 export const needsYouDomainSchema = z.enum(["finance"]);
 export type NeedsYouDomain = z.infer<typeof needsYouDomainSchema>;
 
-const needsYouActionKindSchema = z.enum([
+export const needsYouActionKindSchema = z.enum([
   "map_account",
   "merge_same",
   "keep_distinct",

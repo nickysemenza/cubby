@@ -19,6 +19,7 @@ import {
   BROWSER_COMMAND_NAVIGATION_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
+import type { BrowserAgentCommandClaimResponse } from "@cubby/schemas/browser-companion";
 import type {
   BrowserAgentCommandClaimOut,
   BrowserAgentCommandReport,
@@ -1302,9 +1303,7 @@ export async function captureUrlInBackground(options: {
 
 type ClaimedAgentCommand = NonNullable<BrowserAgentCommandClaimOut["command"]>;
 
-type AgentCommandClaimResponse = BrowserAgentCommandClaimOut & {
-  evidence?: unknown;
-};
+type AgentCommandClaimResponse = BrowserAgentCommandClaimResponse;
 
 async function reportAgentCommandResult(
   connection: Connection,

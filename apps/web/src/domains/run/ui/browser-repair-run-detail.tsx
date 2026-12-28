@@ -1,3 +1,4 @@
+import { browserClipStage } from "@cubby/schemas/browser-companion";
 import type {
   BrowserLiveState,
   BrowserRepairAction,
@@ -921,13 +922,7 @@ const orderCaptureReply = z.union([
   z.object({
     ok: z.literal(true),
     opened: z.never().optional(),
-    stage: z.enum([
-      "captured",
-      "itemized",
-      "settled",
-      "updated",
-      "needs_review",
-    ]),
+    stage: browserClipStage,
     runShortcode: runShortcode.optional(),
     reviewReasons: z.array(z.string().trim().min(1)).default([]),
     summary: z.string().trim().optional(),

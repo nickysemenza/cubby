@@ -1,4 +1,6 @@
 import {
+  browserAgentCommandClaimInput,
+  browserAgentCommandClaimResponse,
   browserClipInput,
   browserClipOut,
   browserCompanionConfig,
@@ -36,8 +38,6 @@ import {
   type BrowserSearchOut,
 } from "@cubby/schemas/browser-companion";
 import {
-  evidenceClaimRequest,
-  browserAgentCommandClaimOut,
   browserEvidenceRequest,
   browserEvidenceResponse,
   type BrowserEvidenceRequest,
@@ -754,17 +754,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
 
   const commandsNext = tokenPost(
-    z
-      .object({
-        trackingOrigins: evidenceClaimRequest.shape.trackingOrigins,
-        evidence: evidenceClaimRequest.optional(),
-        /** This build leaves pictures alone when a command says so. */
-        skipImages: z.literal(true).optional(),
-      })
-      .optional(),
-    browserAgentCommandClaimOut.extend({
-      evidence: browserEvidenceResponse.optional(),
-    }),
+    browserAgentCommandClaimInput,
+    browserAgentCommandClaimResponse,
     async (grant, input, request, headers) => {
       const skipImages = input?.skipImages;
       const evidence = input?.evidence;

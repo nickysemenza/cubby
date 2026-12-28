@@ -7,6 +7,7 @@ import {
   type ClipDestination,
   type ClipIntent,
   type ContextRequest,
+  type InvestigateRequest,
   type ProductIdentifier,
   type QuickActionRequest,
   type RunInterventionRequest,
@@ -56,7 +57,7 @@ export type WorkerRequest =
   | { type: "set-tab-badge"; tabId: number; title: string }
   | {
       type: "investigate";
-      targetKind: "purchase" | "vendor_account";
+      targetKind: InvestigateRequest["targetKind"];
       shortcode: string;
       url?: string;
       tabId?: number;

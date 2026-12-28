@@ -1,34 +1,14 @@
+import {
+  BROWSER_BRIDGE_CHANNEL,
+  type BridgeReply,
+  type ChromeBridgeStatus,
+  type ChromeCaptureUrlRequest,
+  type ChromeCaptureUrlResult,
+} from "@cubby/schemas/values/browser-bridge";
 import { useEffect, useState } from "react";
 
-const BRIDGE_CHANNEL = "cubby-capture-bridge";
 const DEFAULT_TIMEOUT_MS = 10_000;
 const LONG_TIMEOUT_MS = 90_000;
-
-export type ChromeBridgeStatus = {
-  installed: boolean;
-  version: string | null;
-  connected: boolean;
-  origin: string | null;
-  grantId?: string | null;
-  deviceLabel: string | null;
-  memberName: string | null;
-  paused: boolean;
-};
-
-export type ChromeCaptureUrlResult = {
-  ok: true;
-  opened?: true;
-  shortcode?: string | null;
-  runShortcode?: string;
-  stage?: string;
-  summary?: string;
-  reviewReasons?: string[];
-  attachedMediaCount?: number;
-};
-
-type BridgeReply<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: string; needsHuman?: boolean };
 
 /** Whether the Cubby Capture content script marked this document on load. */
 function detectedExtensionVersion(): string | null {
@@ -72,7 +52,7 @@ function sendChromeBridgeCommand<T>(
       const msg = event.data as Record<string, unknown> | null | undefined;
       if (
         !msg ||
-        msg["channel"] !== BRIDGE_CHANNEL ||
+        msg["channel"] !== BROWSER_BRIDGE_CHANNEL ||
         msg["direction"] !== "ext-to-web" ||
         msg["requestId"] !== requestId
       )
@@ -88,6 +68,7 @@ function sendChromeBridgeCommand<T>(
               ? msg["error"]
               : "Extension request failed.",
           ...(msg["needsHuman"] === true ? { needsHuman: true } : {}),
+          ...(msg["deferred"] === true ? { deferred: true } : {}),
         });
       }
     };
@@ -101,7 +82,7 @@ function sendChromeBridgeCommand<T>(
     window.addEventListener("message", onMessage);
     window.postMessage(
       {
-        channel: BRIDGE_CHANNEL,
+        channel: BROWSER_BRIDGE_CHANNEL,
         direction: "web-to-ext",
         requestId,
         command,
@@ -119,14 +100,7 @@ function pingChromeBridge(): Promise<ChromeBridgeStatus | null> {
   );
 }
 
-export function captureUrlWithChrome(options: {
-  url: string;
-  destination: "auto" | "order" | "product" | "recipe";
-  intent?: "save" | "enrich";
-  targetProductId?: string;
-  expectedOrderId?: string;
-  openVisible?: boolean;
-}) {
+export function captureUrlWithChrome(options: ChromeCaptureUrlRequest) {
   return sendChromeBridgeCommand<ChromeCaptureUrlResult>(
     "captureUrl",
     options,

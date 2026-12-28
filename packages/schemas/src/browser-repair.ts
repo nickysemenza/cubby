@@ -1088,9 +1088,11 @@ const startPurchaseRepairOut = z.object({
 });
 export type StartPurchaseRepairOut = z.infer<typeof startPurchaseRepairOut>;
 
+export const browserInterventionAction = z.enum(["continue", "cancel"]);
+
 export const browserInterventionDecisionInput = z.object({
   interventionId: z.string().trim().min(1).max(128),
-  action: z.enum(["continue", "cancel"]),
+  action: browserInterventionAction,
   url: z.string().url().max(2_048).optional(),
   note: z.string().trim().max(1_000).optional(),
 });

@@ -54,6 +54,7 @@ import {
   photoRunNotificationEndInput,
   photoRunNotificationEndOutput,
 } from "@cubby/schemas/photo-import-run";
+import { ALLOWED_IMAGE_TYPES } from "@cubby/schemas/values/image-types";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -70,14 +71,7 @@ const perceptualHashSchema = z.string().regex(/^[0-9a-f]{16}$/);
 const stagedPhotoSchema = z.object({
   clientId: z.string().min(1).max(128),
   filename: z.string().min(1).max(255),
-  contentType: z.enum([
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-    "image/heif",
-  ]),
+  contentType: z.enum(ALLOWED_IMAGE_TYPES),
   size: z
     .int()
     .positive()

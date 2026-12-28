@@ -33,6 +33,7 @@ import {
   type RunPushKind,
   type RunTargetDeviceWorkState,
 } from "@cubby/schemas/photo-import-run";
+import type { RunControlAction } from "@cubby/schemas/run-fields";
 import {
   runStepState,
   type RunStepError,
@@ -73,24 +74,39 @@ import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 const photoRunImageOutcome = z.enum(["attached", "skipped"]);
 const runOperationState = z.enum(["started", "completed", "failed"]);
 const photoGroupProductKind = z.enum(["existing", "create"]);
+/**
+ * Compile-time guard: every wire `RunControlAction` except `restart` (which
+ * spawns a successor Run without writing a `RunControlEvent`) must remain in
+ * `RunControlEvent_action_check`.
+ */
+function storedRunControlActions<
+  Schema extends z.ZodEnum<
+    Record<Exclude<RunControlAction, "restart">, string>
+  >,
+>(schema: Schema): Schema {
+  return schema;
+}
+
 // Stored CHECK lists retain historical DB values (`prompt`/`approve`).
-const runControlActionStored = z.enum([
-  "prompt",
-  "abort",
-  "pause",
-  "resume",
-  "cancel",
-  "approve",
-  "reject",
-  "retry",
-  "retry_dispatch",
-  "wake_now",
-  "retry_failed_slice",
-  "watchdog_nudge",
-  "upload_evidence",
-  "no_evidence_available",
-  "escalate_sol",
-]);
+const runControlActionStored = storedRunControlActions(
+  z.enum([
+    "prompt",
+    "abort",
+    "pause",
+    "resume",
+    "cancel",
+    "approve",
+    "reject",
+    "retry",
+    "retry_dispatch",
+    "wake_now",
+    "retry_failed_slice",
+    "watchdog_nudge",
+    "upload_evidence",
+    "no_evidence_available",
+    "escalate_sol",
+  ]),
+);
 
 export const photoRunImage = pgTable(
   "PhotoRunImage",

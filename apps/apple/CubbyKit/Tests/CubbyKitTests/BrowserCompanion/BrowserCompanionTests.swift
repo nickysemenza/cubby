@@ -64,8 +64,7 @@ struct BrowserCompanionTests {
                   "lastCaptureAt": null,
                   "captureCount": 0
                 }
-              ],
-              "settings": {"deniedDomains": []}
+              ]
             }
             """
         let overview = try JSONDecoder.cubby().decode(BrowserCompanionOverview.self, from: Data(json.utf8))
@@ -73,7 +72,6 @@ struct BrowserCompanionTests {
         #expect(overview.activeGrants.map(\.deviceLabel) == ["Example Mac Chrome"])
         #expect(overview.grants[0].extensionVersion == "0.12.0")
         #expect(overview.grants[1].revokedAt != nil)
-        #expect(overview.settings.deniedDomains.isEmpty)
     }
 
     @Test func readsAndWritesGoThroughTheOperationTransport() async throws {

@@ -9,7 +9,13 @@ import {
   productPublicReadFields,
 } from "./generated/entity-field-envelope-fields.product.gen";
 import { rawProductDetail } from "./product-raw-read";
-import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
+import {
+  apnsEnvironment,
+  apnsPushToken,
+  appleAppIdentity,
+  type ApnsEnvironment,
+  type AppleAppIdentity,
+} from "./device-fields";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import {
@@ -41,7 +47,11 @@ import { runStatus } from "./run-fields";
 import { purchaseImportRunExecution } from "./purchase-import";
 import { productImagePurpose } from "./image";
 import { imageSightingReportFields } from "./image-sighting";
-import { photoRunProcessor, photoRunDefaults } from "./photo-run-input";
+import {
+  photoRunDefaults,
+  photoRunProcessor,
+  photoStockIntent,
+} from "./photo-run-input";
 import { selectedImageDescriptionEvidence } from "./image-processing";
 import { imageProcessingJobState } from "./image-processing";
 import { inventoryOwnershipMode } from "./inventory-ownership";
@@ -178,7 +188,7 @@ export const photoGroupReview = z.object({
   observedName: z.string().trim().min(1).max(500),
   /** Regrouping combines predecessor concerns without truncating their evidence. */
   unresolvedReason: z.string().trim().min(1).nullable(),
-  stockIntent: z.enum(["evidence", "counted", "historical", "receive"]),
+  stockIntent: photoStockIntent,
   productChanges: photoGroupProductFields
     .partial()
     .refine(onePhotoBrandChoice, photoBrandChoiceError)
@@ -1109,8 +1119,7 @@ export const photoImportFinalizeOutput = z.object({
  * per-activity APNs push token is a credential: it is stored for delivery and
  * never returned by any read.
  */
-export const apnsEnvironment = z.enum(["development", "production"]);
-export type ApnsEnvironment = z.infer<typeof apnsEnvironment>;
+export { apnsEnvironment, type ApnsEnvironment };
 /** What a `RunPushRegistration` token is for: an Activity or opt-in alerts. */
 export const runPushKind = z.enum(["live_activity", "alert"]);
 export type RunPushKind = z.infer<typeof runPushKind>;
@@ -1119,18 +1128,11 @@ export type RunPushKind = z.infer<typeof runPushKind>;
  * `APPLE_APP_IDENTITIES`: it names the APNs topic (the build's bundle id), so
  * a token is never addressed to another build's topic.
  */
-export const photoRunPushAppIdentity = z.keyof(
-  z.object(
-    // SAFETY: one entry per APPLE_APP_IDENTITIES key, built from its own keys.
-    Object.fromEntries(
-      Object.keys(APPLE_APP_IDENTITIES).map((key) => [key, z.unknown()]),
-    ) as Record<keyof typeof APPLE_APP_IDENTITIES, z.ZodUnknown>,
-  ),
-);
-export type PhotoRunPushAppIdentity = z.infer<typeof photoRunPushAppIdentity>;
+export const photoRunPushAppIdentity = appleAppIdentity;
+export type PhotoRunPushAppIdentity = AppleAppIdentity;
 export const photoRunLiveActivityRegisterInput = z.object({
   runId: runShortcode,
-  pushToken: z.string().regex(/^[0-9a-f]{16,256}$/),
+  pushToken: apnsPushToken,
   apnsEnvironment,
   /** Live Activities exist only in the production app; `development` is refused. */
   appIdentity: photoRunPushAppIdentity,
@@ -1151,7 +1153,7 @@ export const photoRunLiveActivityEndOutput = z.object({
  */
 export const photoRunNotificationRegisterInput = z.object({
   runId: runShortcode,
-  deviceToken: z.string().regex(/^[0-9a-f]{16,256}$/),
+  deviceToken: apnsPushToken,
   apnsEnvironment,
   appIdentity: photoRunPushAppIdentity,
 });

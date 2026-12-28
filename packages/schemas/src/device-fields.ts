@@ -1,3 +1,4 @@
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import { z } from "zod";
 
 /** The native platform one physical device runs on. */
@@ -13,13 +14,35 @@ export const deviceInstallBundle = z.enum([
 ]);
 export type DeviceInstallBundle = z.infer<typeof deviceInstallBundle>;
 
+/** Lowercase hex APNs device or Live Activity push token. */
+export const apnsPushToken = z.string().regex(/^[0-9a-f]{16,512}$/u);
+
+/** APNs delivery gateway for a registered push token. */
+export const apnsEnvironment = z.enum(["development", "production"]);
+export type ApnsEnvironment = z.infer<typeof apnsEnvironment>;
+
+/**
+ * Which Cubby app build registered a push token, keyed like
+ * `APPLE_APP_IDENTITIES`: it names the APNs topic (the build's bundle id), so
+ * a token is never addressed to another build's topic.
+ */
+export const appleAppIdentity = z.keyof(
+  z.object(
+    // SAFETY: one entry per APPLE_APP_IDENTITIES key, built from its own keys.
+    Object.fromEntries(
+      Object.keys(APPLE_APP_IDENTITIES).map((key) => [key, z.unknown()]),
+    ) as Record<keyof typeof APPLE_APP_IDENTITIES, z.ZodUnknown>,
+  ),
+);
+export type AppleAppIdentity = z.infer<typeof appleAppIdentity>;
+
 /** Private install credential, bound to the authenticated login and one registration generation. */
 export const devicePushRegistration = z.object({
   userId: z.string(),
   sessionId: z.string(),
-  token: z.string().regex(/^[a-f0-9]{32,512}$/),
-  environment: z.enum(["development", "production"]),
-  appIdentity: z.enum(["development", "production"]),
+  token: apnsPushToken,
+  environment: apnsEnvironment,
+  appIdentity: appleAppIdentity,
   generation: z.uuid(),
 });
 

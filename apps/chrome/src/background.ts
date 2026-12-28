@@ -13,6 +13,10 @@
  * storage on the next event.
  */
 import type { BillingStop } from "@cubby/schemas/browser-companion";
+import type {
+  BridgeReply,
+  ChromeBridgeStatus,
+} from "@cubby/schemas/values/browser-bridge";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
@@ -942,9 +946,7 @@ async function detect(tabId: number): Promise<Detected | null> {
   };
 }
 
-type BridgeResponse =
-  | { ok: true; data: unknown }
-  | { ok: false; error: string; needsHuman?: boolean; deferred?: boolean };
+type BridgeResponse = BridgeReply<unknown>;
 
 async function bridgeCaptureUrl(
   data: Record<string, unknown>,
@@ -962,6 +964,7 @@ async function bridgeCaptureUrl(
     destRaw === "order" ||
     destRaw === "product" ||
     destRaw === "recipe" ||
+    destRaw === "outing" ||
     destRaw === "auto"
       ? destRaw
       : "auto";
@@ -1106,7 +1109,7 @@ async function handleBridgeCommand(
             seen?.connection?.deviceLabel ?? config?.grant.deviceLabel ?? null,
           memberName: config?.member.name ?? null,
           paused: seen?.paused ?? false,
-        },
+        } satisfies ChromeBridgeStatus,
       };
     }
 
@@ -1364,7 +1367,9 @@ async function startPopupInvestigate(
     targetKind: request.targetKind,
     shortcode: request.shortcode,
     // Fill what is missing; never reread orders Cubby already has.
-    reconciliation: { mode: "fill_gaps" },
+    ...(request.targetKind !== "product"
+      ? { reconciliation: { mode: "fill_gaps" } }
+      : {}),
     ...(safeUrl ? { url: safeUrl } : {}),
     ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
       ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }

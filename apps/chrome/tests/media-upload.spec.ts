@@ -26,8 +26,6 @@ test.beforeEach(() => {
               config: {
                 version: 2,
                 grant: { id: grantId },
-                settings: { deniedDomains: [] },
-                effectiveDeniedDomains: [],
                 knownIndex: { hashes: [] },
               },
             },
