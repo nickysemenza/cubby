@@ -18,7 +18,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
@@ -39,6 +39,14 @@ import {
   loadRunCommandStates,
   readRunCommands,
 } from "~/domains/run/server/repo/run-commands";
+import {
+  recordRunStepPage,
+  reopenFailedRunSteps,
+} from "~/domains/run/server/repo/run-step";
+import {
+  advanceStepRun,
+  type StepPlan,
+} from "~/domains/run/server/service/step-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
@@ -53,6 +61,7 @@ import {
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { withTestRunExecution } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { runCommandOperation } from "./run-command";
@@ -702,6 +711,256 @@ describe("run.command", () => {
     expect((await offered(id)).map((item) => item.id)).not.toContain(
       "retry_failed_slice",
     );
+  });
+
+  describe("retry_failed_slice against the worker finishing the Run", () => {
+    // Failure modes: the worker reads every step as terminal, a member reopens
+    // one, and the Run still ends over the queued step; two members confirm the
+    // same retry; a step that fails after the confirmation was checked is
+    // reopened without anyone having seen it.
+    const step = (
+      runId: RunId,
+      key: string,
+      position: number,
+      values: Partial<typeof runStep.$inferInsert>,
+    ) => ({ runId, key, label: `Synthetic ${key}`, position, ...values });
+    const stepsOf = async (runId: RunId) =>
+      new Map(
+        (
+          await getDb(ctx.db)
+            .select()
+            .from(runStep)
+            .where(eq(runStep.runId, runId))
+        ).map((row) => [row.key, row]),
+      );
+    const phasesOf = async (id: RunId) =>
+      ((await rowOf(id)).progressHistory ?? []).map((event) => event.phase);
+
+    /** A running Run whose steps have all ended: one failed, one retained. */
+    const endedLedger = async () => {
+      const id = await plainRun(await members(), "maintenance");
+      await set(id, { status: "running", progress: { attempt: 1 } });
+      await getDb(ctx.db)
+        .insert(runStep)
+        .values([
+          step(id, "retired_legacy_step", 0, { state: "failed", failed: 2 }),
+          step(id, "exif", 1, {
+            state: "failed",
+            failed: 2,
+            pages: 1,
+            meta: { failedRefs: ["image:synthetic-1"] },
+          }),
+        ]);
+      const { shortcode } = await rowOf(id);
+      const { revision } = await offer(id, "retry_failed_slice");
+      queueSend.mockClear();
+      return { id, shortcode, revision };
+    };
+    const retried = vi.fn();
+    const plan: StepPlan = [
+      {
+        declaration: {
+          key: "exif",
+          label: "Synthetic exif",
+          purpose: "A synthetic step.",
+          action: "Running exif",
+          unit: "items",
+          input: { mode: "tally", reason: "once" },
+        },
+        driver: {
+          page: async ({ step: { meta } }) => {
+            retried(meta?.retryRefs);
+            return { kind: "progress", delta: { done: 1 }, done: true };
+          },
+        },
+      },
+    ];
+    /** One page of the worker, as its queue job runs it. */
+    const worker = (id: RunId) =>
+      withTestRunExecution(
+        ctx.db,
+        id,
+        () => advanceStepRun(ctx.db, { runId: id, attempt: 1 }, plan),
+        { generation: 1 },
+      );
+
+    /** Runs `body` while another session holds the Run row. */
+    const whileRunLocked = async (
+      id: RunId,
+      body: (tx: Database) => Promise<void>,
+    ) =>
+      withTransactionDatabase(ctx.db, async (tx) => {
+        await getDb(tx)
+          .select({ id: runTable.id })
+          .from(runTable)
+          .where(eq(runTable.id, id))
+          .for("no key update");
+        await body(tx);
+      });
+    const waitForBlocked = (count: number) =>
+      expect
+        .poll(
+          async () =>
+            (
+              await getDb(ctx.db).execute<{ count: number }>(sql`
+                SELECT count(*)::int AS count FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+            ).rows[0]?.count,
+          { timeout: 10_000 },
+        )
+        .toBe(count);
+
+    it("keeps the Run going when a member reopens a step the worker saw as ended", async () => {
+      const { id, shortcode, revision } = await endedLedger();
+      let finishing: ReturnType<typeof worker> | undefined;
+      await whileRunLocked(id, async (tx) => {
+        // The worker has read the ledger, all ended, and waits to finish.
+        finishing = worker(id);
+        finishing.catch(() => undefined);
+        await waitForBlocked(1);
+        await command(tx, shortcode, "retry_failed_slice", revision);
+      });
+
+      // `continue` makes the queue job schedule the next page.
+      expect(await finishing).toEqual({ kind: "continue" });
+      expect(await rowOf(id)).toMatchObject({
+        status: "running",
+        endedAt: null,
+        failureCode: null,
+      });
+      expect(await phasesOf(id)).not.toContain("finished");
+      expect((await stepsOf(id)).get("exif")).toMatchObject({
+        state: "queued",
+        failed: 0,
+      });
+
+      // The reopened failures run, then the Run ends once.
+      expect(await worker(id)).toEqual({ kind: "continue" });
+      expect(retried).toHaveBeenLastCalledWith(["image:synthetic-1"]);
+      expect(await worker(id)).toEqual({ kind: "finished" });
+      expect(
+        (await phasesOf(id)).filter((phase) => phase === "finished"),
+      ).toHaveLength(1);
+      expect((await stepsOf(id)).get("retired_legacy_step")).toMatchObject({
+        state: "failed",
+        failed: 2,
+      });
+      // The retained failure is still open, so the Run asks for review.
+      expect((await rowOf(id)).status).toBe("needs_review");
+    });
+
+    it("refuses the retry when the worker finishes first", async () => {
+      const { id, shortcode, revision } = await endedLedger();
+      let finishing: ReturnType<typeof worker> | undefined;
+      let retry: Promise<unknown> | undefined;
+      await whileRunLocked(id, async () => {
+        finishing = worker(id);
+        finishing.catch(() => undefined);
+        await waitForBlocked(1);
+        retry = command(ctx.db, shortcode, "retry_failed_slice", revision);
+        retry.catch(() => undefined);
+        await waitForBlocked(2);
+      });
+      expect(await finishing).toEqual({ kind: "finished" });
+      await expect(retry).rejects.toMatchObject({
+        reason: "RUN_CONTROL_REFUSED",
+      });
+      expect((await rowOf(id)).status).toBe("needs_review");
+      expect((await stepsOf(id)).get("exif")).toMatchObject({
+        state: "failed",
+        failed: 2,
+      });
+      expect(runStepJobs()).toEqual([]);
+    });
+
+    it("accepts one of two simultaneous confirmations", async () => {
+      const { id, shortcode, revision } = await endedLedger();
+      let submitted: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      await whileRunLocked(id, async () => {
+        submitted = Promise.allSettled([
+          command(ctx.db, shortcode, "retry_failed_slice", revision),
+          command(ctx.db, shortcode, "retry_failed_slice", revision),
+        ]);
+        await waitForBlocked(2);
+      });
+      const outcomes = await submitted!;
+      expect(outcomes.map(({ status }) => status).toSorted()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      expect(
+        outcomes.find((outcome) => outcome.status === "rejected"),
+      ).toMatchObject({ reason: { reason: "RUN_CONTROL_REFUSED" } });
+      const steps = await stepsOf(id);
+      expect(steps.get("exif")).toMatchObject({
+        state: "queued",
+        failed: 0,
+        meta: { retriedFailures: 2, retryRefs: ["image:synthetic-1"] },
+      });
+      expect(steps.get("retired_legacy_step")).toMatchObject({
+        state: "failed",
+        failed: 2,
+      });
+      expect(runStepJobs()).toHaveLength(1);
+      const events = await getDb(ctx.db)
+        .select({ action: runControlEvent.action })
+        .from(runControlEvent)
+        .where(eq(runControlEvent.runId, id));
+      expect(events).toEqual([{ action: "retry_failed_slice" }]);
+    });
+
+    it("reopens the failures the member confirmed and no later one", async () => {
+      const { id, shortcode, revision } = await endedLedger();
+      await getDb(ctx.db)
+        .insert(runStep)
+        .values(step(id, "embeddings", 2, { state: "running", pages: 1 }));
+      let failing: Promise<boolean> | undefined;
+      await whileRunLocked(id, async (tx) => {
+        // A page that ends in failure while the retry holds the Run.
+        failing = recordRunStepPage(ctx.db, id, "embeddings", {
+          state: "failed",
+          delta: { failed: 1 },
+          requireRunning: true,
+        });
+        await waitForBlocked(1);
+        // It has written nothing yet, so the retry cannot pick it up.
+        expect((await stepsOf(id)).get("embeddings")?.state).toBe("running");
+        await command(tx, shortcode, "retry_failed_slice", revision);
+      });
+      expect(await failing).toBe(true);
+      const steps = await stepsOf(id);
+      expect(steps.get("exif")?.state).toBe("queued");
+      expect(steps.get("embeddings")).toMatchObject({
+        state: "failed",
+        failed: 1,
+      });
+    });
+
+    it("refuses to reopen anything when the ledger no longer matches the confirmed steps", async () => {
+      const { id } = await endedLedger();
+      const confirmed = (
+        await loadRunCommandStates(ctx.db, [id], ctx.actor)
+      ).get(id)!.failedSteps;
+      expect(confirmed.map(({ key }) => key)).toEqual(["exif"]);
+      await getDb(ctx.db)
+        .insert(runStep)
+        .values(step(id, "embeddings", 2, { state: "failed", failed: 1 }));
+      await expect(
+        reopenFailedRunSteps(ctx.db, id, [
+          ...confirmed,
+          { key: "embeddings", state: "failed", failed: 9, retriedFailures: 0 },
+        ]),
+      ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+      const steps = await stepsOf(id);
+      expect(steps.get("exif")?.state).toBe("failed");
+      expect(steps.get("embeddings")?.state).toBe("failed");
+      expect(
+        (await reopenFailedRunSteps(ctx.db, id, confirmed)).map(
+          ({ key }) => key,
+        ),
+      ).toEqual(["exif"]);
+      expect((await stepsOf(id)).get("embeddings")?.state).toBe("failed");
+    });
   });
 
   it("invalidates wake_now confirmation when waiting state changes or after a wake fires", async () => {
