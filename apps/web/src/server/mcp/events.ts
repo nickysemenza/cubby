@@ -33,10 +33,8 @@ import {
   shipment,
   shipmentReadSnapshot,
 } from "~/server/db/schema";
-import {
-  openQuestionForMember,
-  needsYouQuestionUrgency,
-} from "~/server/db/tables/needs-you";
+import { needsYouQuestionUrgency } from "~/server/db/tables/needs-you";
+import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import type { Principal } from "~/server/http/authenticate";
 import { createLogger } from "~/server/observability/log";
 
@@ -295,8 +293,12 @@ export function createCubbyEventsExtension(): EventsExtension {
     check: async (ctx, args, cursor) => {
       const principal = requireEventsPrincipal();
       const db = getDb(principal.context.db);
+      const { needsYouQuestionNow, openNeedsYouInScope, repairQuestionView } =
+        await loadQuestionHooks();
       const basePredicates = [
-        openQuestionForMember((await principal.context.currentParty())?.id),
+        openNeedsYouInScope({
+          memberPartyId: (await principal.context.currentParty())?.id,
+        }),
         ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
         ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
       ];
@@ -342,6 +344,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             kind: needsYouQuestion.kind,
             urgency: needsYouQuestion.urgency,
             prompt: needsYouQuestion.prompt,
+            metadata: needsYouQuestionNow().metadata,
             primaryEntity: needsYouQuestion.primaryEntity,
             primaryShortcode: needsYouQuestion.primaryShortcode,
             secondaryEntity: needsYouQuestion.secondaryEntity,
@@ -388,7 +391,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             dedupeKey: row.dedupeKey,
             kind: row.kind,
             urgency: row.urgency,
-            prompt: row.prompt,
+            prompt: repairQuestionView(row.metadata)?.prompt ?? row.prompt,
             primaryEntity: row.primaryEntity,
             primaryShortcode: row.primaryShortcode,
             secondaryEntity: row.secondaryEntity,

@@ -10,12 +10,13 @@ import {
   parseShortcodeFor,
   userId,
   type DeviceInstallId,
+  type LedgerPartyId,
   type LedgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
 import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
 import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -35,9 +36,16 @@ import {
   deviceInstall,
   ledgerParty,
 } from "~/server/db/schema";
+import {
+  isRepairQuestion,
+  needsYouQuestion,
+} from "~/server/db/tables/needs-you";
+import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
+  DAILY_QUESTIONS_KEY_PREFIX,
+  RUN_QUESTIONS_KEY_PREFIX,
   SHIPMENT_MILESTONE_KEY_PREFIX,
   shipmentMilestoneKind,
 } from "~/server/generic/push/repo/admission";
@@ -54,6 +62,13 @@ import {
 } from "./apns";
 
 const resultRecord = z.object({ id: z.string() }).catchall(z.unknown());
+const recordTitle = (entity: Entity, record: z.output<typeof resultRecord>) =>
+  String(
+    record[entityRoster[entity].titleField] ??
+      record.name ??
+      record.title ??
+      entityRoster[entity].singular,
+  ).slice(0, 100);
 const alertPolicy = z.object({
   amountField: z.string().optional(),
   group: z.object({ entity: entitySchema, field: z.string() }).optional(),
@@ -123,6 +138,7 @@ async function livePushInstall(db: Database, id: DeviceInstallId) {
     ? {
         row,
         registration,
+        ledgerPartyId: row.ledgerPartyId,
         member: parseShortcodeFor("ledgerParty", owner.shortcode),
       }
     : null;
@@ -254,13 +270,7 @@ async function resultContent(
     }
     const amountField = policies[entity]?.amountField;
     const amount = amountField ? record[amountField] : null;
-    const titleField = entityRoster[entity].titleField;
-    const title = String(
-      record[titleField] ??
-        record.name ??
-        record.title ??
-        entityRoster[entity].singular,
-    ).slice(0, 100);
+    const title = recordTitle(entity, record);
     const groupKey = `${entity}:${record.id}`;
     groups.set(groupKey, {
       entity,
@@ -470,6 +480,80 @@ async function shipmentMilestoneContent(
 }
 
 /**
+ * What repair Runs still ask a member: what one Run asked, or all of it. A tap on a single question
+ * opens its Purchase, which shows it. Several open the app, whose first page lists them. Null once
+ * each is settled.
+ */
+async function questionContent(
+  db: Database,
+  creationKey: string,
+  memberPartyId: LedgerPartyId,
+) {
+  const questions = await loadQuestionHooks();
+  const asked = creationKey.startsWith(RUN_QUESTIONS_KEY_PREFIX)
+    ? await questions.readRunAsks(
+        db,
+        parseEntityId(
+          "run",
+          creationKey.slice(RUN_QUESTIONS_KEY_PREFIX.length),
+        ),
+      )
+    : null;
+  const open = await getDb(db)
+    .select(questions.needsYouQuestionNow())
+    .from(needsYouQuestion)
+    .where(
+      and(
+        questions.openNeedsYouInScope({ memberPartyId }),
+        isRepairQuestion,
+        asked
+          ? inArray(
+              needsYouQuestion.primaryShortcode,
+              asked.map(({ purchaseShortcode }) => purchaseShortcode),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(needsYouQuestion.updatedAt));
+  const [first, ...rest] = open;
+  if (!first) return null;
+  const { data } = (await kernelScaffold("purchase")?.getByIds(
+    db,
+    open.slice(0, 3).map((question) => question.primaryEntityId),
+  )) ?? { data: [] };
+  const titles = z
+    .array(resultRecord)
+    .parse(data)
+    .map((record) => recordTitle("purchase", record));
+  return {
+    collapseId: "questions",
+    content: {
+      aps: {
+        alert: {
+          title: rest.length
+            ? `Cubby has questions about ${open.length} purchases`
+            : "Cubby has a question",
+          body: (rest.length
+            ? titles.join("; ")
+            : [titles[0], questions.repairQuestionView(first.metadata)?.prompt]
+                .filter(Boolean)
+                .join(" \u2014 ")
+          ).slice(0, 600),
+        },
+        sound: "default",
+      },
+      ...(rest.length
+        ? {}
+        : {
+            entity: "purchase",
+            entityId: first.primaryShortcode,
+            backgroundResults: true,
+          }),
+    },
+  };
+}
+
+/**
  * Frozen batch membership and a fenced lease survive a crash before or after
  * APNs acceptance. Admission offers every install each record, because the
  * purchaser is often learned after the record is written; whose it is gets
@@ -509,16 +593,23 @@ export async function dispatchBackgroundAlerts(
     const first = claimed[0];
     if (!first) break;
     const current = await livePushInstall(db, first.deviceId);
-    // A milestone is admitted in a batch of its own; it never rides with result receipts.
-    const isMilestone = first.creationKey.startsWith(
-      SHIPMENT_MILESTONE_KEY_PREFIX,
-    );
-    const milestone =
-      current && isMilestone
-        ? await shipmentMilestoneContent(db, first.creationKey, current.member)
-        : null;
+    // Milestones and questions are admitted in batches of their own, never with result receipts.
+    const key = first.creationKey;
+    const isMilestone = key.startsWith(SHIPMENT_MILESTONE_KEY_PREFIX);
+    const isQuestion = [
+      RUN_QUESTIONS_KEY_PREFIX,
+      DAILY_QUESTIONS_KEY_PREFIX,
+    ].some((prefix) => key.startsWith(prefix));
+    const own = !current
+      ? null
+      : isMilestone
+        ? await shipmentMilestoneContent(db, key, current.member)
+        : isQuestion
+          ? await questionContent(db, key, current.ledgerPartyId)
+          : null;
+    const isResult = !isMilestone && !isQuestion;
     const receipts =
-      current && !isMilestone
+      current && isResult
         ? await getDb(db)
             .select({
               entityKind: auditLog.entityKind,
@@ -535,8 +626,8 @@ export async function dispatchBackgroundAlerts(
         : [];
     const content = !current
       ? null
-      : isMilestone
-        ? (milestone?.content ?? null)
+      : !isResult
+        ? (own?.content ?? null)
         : await resultContent(
             db,
             receipts.map((r) => ({
@@ -550,7 +641,7 @@ export async function dispatchBackgroundAlerts(
           db,
           first.deviceId,
           content,
-          milestone?.collapseId ?? first.batchId,
+          own?.collapseId ?? first.batchId,
           {
             ...ports,
             requireEnabled: true,

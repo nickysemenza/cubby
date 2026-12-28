@@ -232,6 +232,10 @@ const syncPhotoEmbeddings = lazyJob(
   () => import("~/server/generic/embedding/service/photo-embedding-sync"),
   "syncPhotoEmbeddings",
 );
+const admitDailyQuestions = lazyJob(
+  () => import("~/server/generic/push/repo/admission"),
+  "admitDailyQuestions",
+);
 const dispatchBackgroundAlerts = lazyJob(
   () => import("~/server/generic/push/repo/delivery"),
   "dispatchBackgroundAlerts",
@@ -879,6 +883,11 @@ async function runScheduledJob(
               await snapUnsettledForeignPurchasesFx(db);
               await admitRetainedMailClassification(db, claim.fenced);
               await admitReceipts(db);
+              if (await admitDailyQuestions(db))
+                await enqueueBackgroundJob({
+                  version: 4,
+                  kind: "push_deliver",
+                });
             }
             return discoverPurchases(db, currentCursor, claim);
           },

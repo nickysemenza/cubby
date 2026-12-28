@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
-import { sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -22,14 +22,31 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import {
+  isRepairQuestion,
+  needsYouQuestion,
+} from "~/server/db/tables/needs-you";
+import {
   device,
   deviceInstall,
   ledgerParty,
 } from "~/server/generated/entity-table-definitions.gen";
+import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
 const backgroundRunPurposes = Object.entries(RUN_KINDS)
   .filter(([, kind]) => kind.trigger === "scheduled")
   .map(([purpose]) => purpose);
+
+/** Each install with background alerts on, while its login is still its owner's. */
+const alertInstalls = sql`(
+    SELECT di.id, d."ledgerPartyId", (di."pushRegistration"->>'generation')::uuid AS registration
+    FROM "DeviceInstall" di
+    JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
+    JOIN "LedgerParty" owner ON owner.id = d."ledgerPartyId"
+      AND owner."userId" = di."pushRegistration"->>'userId' AND ${notDeleted(alias(ledgerParty, "owner"))}
+    JOIN "session" login ON login.id = di."pushRegistration"->>'sessionId'
+      AND login.user_id = di."pushRegistration"->>'userId' AND login.expires_at > now()
+    WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts" AND di."pushRegistration" IS NOT NULL
+  )`;
 
 /** Recursive Run ancestry CTE over `parentRunId` and `predecessorRunId` seeded by `(rootKey, runId)`. */
 export const runLineageSql = (seed: SQL) => sql`
@@ -57,16 +74,10 @@ export async function admitBackgroundAlerts(
   // includes-deleted: Run ancestry is immutable attribution even after a Run is retired.
   const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "availableAt")
-    SELECT di.id, a.id, a."entityKind" || ':' || a."entityId"::text, (di."pushRegistration"->>'generation')::uuid, now() + interval '2 minutes'
-    FROM "AuditLog" a CROSS JOIN "DeviceInstall" di
-    JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
-    JOIN "LedgerParty" owner ON owner.id = d."ledgerPartyId"
-      AND owner."userId" = di."pushRegistration"->>'userId' AND ${notDeleted(alias(ledgerParty, "owner"))}
-    JOIN "session" login ON login.id = di."pushRegistration"->>'sessionId'
-      AND login.user_id = di."pushRegistration"->>'userId' AND login.expires_at > now()
+    SELECT install.id, a.id, a."entityKind" || ':' || a."entityId"::text, install.registration, now() + interval '2 minutes'
+    FROM "AuditLog" a CROSS JOIN ${alertInstalls} install
     WHERE a.id = ANY(${columnArrayParam(auditIds)}) AND a.action = ${auditLogActionSchema.enum.create}
       AND a."entityKind" = ANY(${textArrayParam(backgroundResultAlertEntities)})
-      AND ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts" AND di."pushRegistration" IS NOT NULL
       AND (
         a.provenance IS NULL AND EXISTS (
           ${runLineageSql(sql`SELECT 1 AS "rootKey", a."runId" AS "runId"`)}
@@ -127,15 +138,53 @@ export async function admitShipmentMilestoneAlerts(
       ORDER BY s.id, d.day DESC, o."lastSeenAt" DESC, o.id
     )
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
-    SELECT di.id, m."observationId", ${SHIPMENT_MILESTONE_KEY_PREFIX} || m."shipmentId"::text || ':' || m.kind,
-      (di."pushRegistration"->>'generation')::uuid, gen_random_uuid(), now()
-    FROM milestone m CROSS JOIN "DeviceInstall" di
-    JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
-    JOIN "LedgerParty" owner ON owner.id = d."ledgerPartyId"
-      AND owner."userId" = di."pushRegistration"->>'userId' AND ${notDeleted(alias(ledgerParty, "owner"))}
-    JOIN "session" login ON login.id = di."pushRegistration"->>'sessionId'
-      AND login.user_id = di."pushRegistration"->>'userId' AND login.expires_at > now()
-    WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts" AND di."pushRegistration" IS NOT NULL
+    SELECT install.id, m."observationId", ${SHIPMENT_MILESTONE_KEY_PREFIX} || m."shipmentId"::text || ':' || m.kind,
+      install.registration, gen_random_uuid(), now()
+    FROM milestone m CROSS JOIN ${alertInstalls} install
+    ON CONFLICT DO NOTHING RETURNING id`);
+  return admitted.rows.length > 0;
+}
+
+/** `DeviceAlertDelivery.creationKey` of what repair Runs asked a member: one key for each Run its
+ * member started, and one for each day. */
+export const RUN_QUESTIONS_KEY_PREFIX = "questions-run:";
+export const DAILY_QUESTIONS_KEY_PREFIX = "questions-day:";
+const QUESTIONS_DELAY_MS = 2 * 60_000;
+
+/**
+ * Tell a member once what a Run they started has asked, when it has had time to ask the rest. In
+ * the quiet hours nothing is admitted, and the next daily notice tells it.
+ */
+export async function admitRunQuestions(
+  db: RepositoryQueryInput,
+  { runId, memberPartyId }: { runId: string; memberPartyId: string },
+): Promise<boolean> {
+  const at = new Date(Date.now() + QUESTIONS_DELAY_MS);
+  if (quietHoursEndAt(at.getTime())) return false;
+  const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
+    INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
+    SELECT install.id, ${runId}::uuid, ${RUN_QUESTIONS_KEY_PREFIX + runId}, install.registration, gen_random_uuid(), ${at.toISOString()}::timestamp
+    FROM ${alertInstalls} install WHERE install."ledgerPartyId" = ${memberPartyId}::uuid
+    ON CONFLICT DO NOTHING RETURNING id`);
+  return admitted.rows.length > 0;
+}
+
+/**
+ * Tell each member once a day that repair Runs have asked them something since the last such notice.
+ * `auditId` holds the newest question. What it says is read when it is sent.
+ */
+export async function admitDailyQuestions(
+  db: RepositoryQueryInput,
+): Promise<boolean> {
+  const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
+    INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
+    SELECT DISTINCT ON (install.id) install.id, ${needsYouQuestion.id}, ${DAILY_QUESTIONS_KEY_PREFIX + householdLocalDate()}, install.registration, gen_random_uuid(), now()
+    FROM ${alertInstalls} install
+    JOIN ${needsYouQuestion} ON ${needsYouQuestion.memberPartyId} = install."ledgerPartyId"
+      AND ${eq(needsYouQuestion.status, "open")} AND ${isRepairQuestion}
+      AND ${needsYouQuestion.updatedAt} > coalesce((SELECT max(told."createdAt") FROM "DeviceAlertDelivery" told
+        WHERE told."deviceId" = install.id AND starts_with(told."creationKey", ${DAILY_QUESTIONS_KEY_PREFIX})), '-infinity')
+    ORDER BY install.id, ${needsYouQuestion.updatedAt} DESC
     ON CONFLICT DO NOTHING RETURNING id`);
   return admitted.rows.length > 0;
 }

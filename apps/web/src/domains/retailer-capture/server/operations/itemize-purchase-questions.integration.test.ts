@@ -1,10 +1,16 @@
 import { type BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
@@ -14,6 +20,7 @@ import { resolveProductIdentifierSource } from "~/domains/product/server/repo/pr
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
   browserOrderLocator,
@@ -24,6 +31,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
+  deviceAlertDelivery,
   entityExternalId,
   expense,
   externalSource,
@@ -34,6 +42,19 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { admitDailyQuestions } from "~/server/generic/push/repo/admission";
+import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
+import {
+  givePhone,
+  syntheticApnsCredentials,
+} from "~/server/generic/push/repo/delivery.fixtures";
+import type { Principal } from "~/server/http/authenticate";
+import {
+  createCubbyEventsExtension,
+  encodeEventCursor,
+} from "~/server/mcp/events";
+import { withMcpPrincipal } from "~/server/mcp/principal-context";
+import { createMcpClientValidator } from "~/server/mcp/validation";
 
 import { readRunAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
@@ -348,6 +369,170 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           expect(await q().$count(browserProductEvidence)).toBe(0);
         },
       );
+
+      describe("telling the member's phone", () => {
+        /** Sends what is due, and returns what this member's phone shows. */
+        const send = async (token: string) => {
+          await q()
+            .update(deviceAlertDelivery)
+            .set({ availableAt: new Date(0) });
+          const sent: { title: string; body: string; entityId?: string }[] = [];
+          await dispatchBackgroundAlerts(ctx.db, {
+            credentials: await syntheticApnsCredentials(),
+            transport: async ({ pushToken, body }) => {
+              expect(pushToken).toBe(token);
+              const { aps, entityId } = JSON.parse(body);
+              sent.push({ ...aps.alert, entityId });
+              return { status: 200, reason: null };
+            },
+          });
+          return sent;
+        };
+        const withPhone = async (item: Pick<Item, "home">) => {
+          const { userId } = ctx.actor;
+          await q()
+            .insert(user)
+            .values({ id: userId, name: "Member", email: "m@example.test" })
+            .onConflictDoNothing();
+          await insert(ctx.db, "ledgerParty", {
+            kind: "member",
+            name: "Synthetic housemate",
+          });
+          const { party } = item.home;
+          return (await givePhone(ctx.db, { party, userId }, "a")).pushToken;
+        };
+
+        it("tells once what a Run its member started has asked", async () => {
+          const item = await unsure();
+          const token = await withPhone(item);
+          await item.link(item.asked, "again");
+          await item.link(item.asked, "and again");
+          expect(await send(token)).toEqual([
+            {
+              title: "Cubby has a question",
+              body: expect.stringContaining(
+                "Cubby could not decide 2 things about this purchase",
+              ),
+              entityId: item.target.shortcode,
+            },
+          ]);
+          await item.link(item.asked, "once more");
+          expect(await send(token)).toEqual([]);
+        });
+
+        it("names several purchases in one notice, and tells an MCP client of each", async () => {
+          const first = await itemized(["Pine mug"], {
+            page: transactionPage(),
+          });
+          const { home } = first;
+          const second = await itemized(["Pine mug"], {
+            home,
+            orderId: "1002",
+            page: orderPage("Pine mug", { links: [] }, "1002"),
+          });
+          const token = await withPhone(first);
+          const existing = await stocked(home, "Pine mug tall");
+          for (const { link, code } of [first, second])
+            await link([{ expenseShortcode: code, choices: [{ existing }] }]);
+          await q().delete(deviceAlertDelivery);
+          expect(await admitDailyQuestions(ctx.db)).toBe(true);
+          expect(await send(token)).toEqual([
+            {
+              title: "Cubby has questions about 2 purchases",
+              body: expect.any(String),
+              entityId: undefined,
+            },
+          ]);
+
+          const poll = async (id: string | null) => {
+            const server = new McpServer(
+              { name: "synthetic", version: "1.0.0" },
+              { extensions: [createCubbyEventsExtension()] },
+            );
+            const handler = createMcpHandler(() => server, {
+              legacy: "reject",
+              responseMode: "json",
+            });
+            const client = new Client(
+              { name: "synthetic", version: "1.0.0" },
+              {
+                versionNegotiation: { mode: { pin: "2026-07-28" } },
+                jsonSchemaValidator: createMcpClientValidator(),
+              },
+            );
+            await client.connect(
+              new StreamableHTTPClientTransport(
+                new URL("https://cubby.test/api/mcp"),
+                {
+                  fetch: (input, init) =>
+                    handler.fetch(new Request(input, init)),
+                },
+              ),
+            );
+            const principal = fromPartial<Principal>({
+              channel: "mcp",
+              context: {
+                db: ctx.db,
+                actorContext: ctx.actor,
+                currentParty: async () => (id ? { id } : null),
+              },
+            });
+            const { events } = await withMcpPrincipal(principal, () =>
+              client.request(
+                {
+                  method: "events/poll",
+                  params: {
+                    name: "cubby.needs_you.opened",
+                    cursor: encodeEventCursor(
+                      "cubby.needs_you.opened",
+                      new Date(0),
+                      "",
+                    ),
+                  },
+                },
+                z.looseObject({
+                  events: z.array(
+                    z.looseObject({
+                      data: z.object({
+                        prompt: z.string(),
+                        primaryShortcode: z.string(),
+                      }),
+                    }),
+                  ),
+                }),
+              ),
+            );
+            await client.close();
+            return events.map(({ data }) => data);
+          };
+          expect(await poll(home.party.id)).toEqual(
+            [first, second].map(({ target }) => ({
+              prompt: "Which Product is \u201CPine mug\u201D?",
+              primaryShortcode: target.shortcode,
+            })),
+          );
+          expect(await poll(crypto.randomUUID())).toEqual([]);
+        });
+
+        it("says nothing about a question that was answered meanwhile", async () => {
+          const item = await unsure();
+          const token = await withPhone(item);
+          await item.link(item.asked, "again");
+          await over(item);
+          const [question] = await questions(item.home);
+          await answer(item.home, question!.id, [
+            choiceOf(question, "Pine mug", "Use Blue mug"),
+            choiceOf(question, "Oak tray", "Use Oak tray"),
+          ]);
+          expect(await send(token)).toEqual([]);
+          expect(
+            await q().$count(
+              deviceAlertDelivery,
+              isNull(deviceAlertDelivery.acceptedAt),
+            ),
+          ).toBe(0);
+        });
+      });
 
       it("asks once for several items, and saves the answers together", async () => {
         const item = await unsure();
