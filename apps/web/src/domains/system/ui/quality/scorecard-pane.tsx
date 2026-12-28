@@ -1,6 +1,7 @@
-import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
+import { scoredEntities } from "@cubby/schemas/data-quality";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { createContext, useContext, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
 import { formatCount } from "~/lib/number-format";
@@ -21,7 +22,6 @@ import { Button } from "~/ui/primitives/button";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { QualityComparison } from "./quality-comparison";
 import {
   CodeLink,
   Count,
@@ -66,20 +66,16 @@ function checkSegments(row: ScoreRow): ScoreSegment[] {
   ].filter((segment) => segment.weight > 0);
 }
 
-const CompareContext = createContext<((entity: ScoredEntity) => void) | null>(
-  null,
-);
-function CompareLink({ row }: { row: ScoreRow }) {
-  const select = useContext(CompareContext);
-  const kind = scoredEntities.find((entity) => entity === row.entityType);
-  return kind && select ? (
-    <button
-      type="button"
+function RubricLink({ row }: { row: ScoreRow }) {
+  const entity = scoredEntities.find((kind) => kind === row.entityType);
+  return entity ? (
+    <Link
+      to="/system/quality"
+      search={{ view: "rubric", entity }}
       className="text-link hover:underline"
-      onClick={() => select(kind)}
     >
       {row.label}
-    </button>
+    </Link>
   ) : (
     <span>{row.label}</span>
   );
@@ -95,7 +91,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
       meta: attachCubbyColumnMeta<ScoreRow>({
         entityColumnRole: "identity",
       }),
-      cell: ({ row }) => <CompareLink row={row.original} />,
+      cell: ({ row }) => <RubricLink row={row.original} />,
     }),
   );
   add(
@@ -245,7 +241,6 @@ const scorecardSearch = {
 
 function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
   const [openOnly, setOpenOnly] = useState(false);
-  const [selected, select] = useState<ScoredEntity>();
   const filtered = useMemo(
     () =>
       openOnly
@@ -264,36 +259,23 @@ function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
   });
 
   return (
-    <Stack gap="sm">
-      {selected && (
-        <QualityComparison
-          entity={selected}
-          key={selected}
-          onBack={() => select(undefined)}
-        />
-      )}
-      <CompareContext value={select}>
-        <div hidden={!!selected}>
-          <RTable
-            table={table}
-            embedded
-            ariaLabel="Entity scorecard"
-            withoutImages="Scorecard rows summarize entity types, not household records."
-            additionalToolbarContent={
-              <Button
-                type="button"
-                size="sm"
-                variant={openOnly ? "secondary" : "outline"}
-                aria-pressed={openOnly}
-                onClick={() => setOpenOnly((prev) => !prev)}
-              >
-                With open checks
-              </Button>
-            }
-          />
-        </div>
-      </CompareContext>
-    </Stack>
+    <RTable
+      table={table}
+      embedded
+      ariaLabel="Entity scorecard"
+      withoutImages="Scorecard rows summarize entity types, not household records."
+      additionalToolbarContent={
+        <Button
+          type="button"
+          size="sm"
+          variant={openOnly ? "secondary" : "outline"}
+          aria-pressed={openOnly}
+          onClick={() => setOpenOnly((prev) => !prev)}
+        >
+          With open checks
+        </Button>
+      }
+    />
   );
 }
 

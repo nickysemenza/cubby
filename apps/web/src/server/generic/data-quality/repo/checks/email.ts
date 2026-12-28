@@ -11,17 +11,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, orderMail } from "~/server/db/schema";
 import { loadEmailQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
 const EMAIL_QUALITY_RULES_VERSION = 6;
-
-type EmailQualityRecord = Awaited<
-  ReturnType<typeof loadEmailQualityRecords>
->[number];
-const observed = qualityCheck.observed<EmailQualityRecord>;
-const when = qualityCheck.when<EmailQualityRecord>;
 
 /** Automated decisions are final; an import outcome resolves relevance, so
  * linked or imported mail is never undecided and no member review is owed. */
@@ -30,42 +24,48 @@ export const emailChecks = defineStoredEntityChecks({
   table: email,
   rulesVersion: EMAIL_QUALITY_RULES_VERSION,
   load: loadEmailQualityRecords,
+  facts: {
+    historyHeld: "held as history",
+    completedImport: "has completed import",
+    completedShipment: "has completed shipment",
+    orderMailId: "original message",
+    contentClearedAt: "cleared content",
+  },
   checks: {
-    email_relevance_undecided: when(
-      (r) => !r.historyHeld,
-      observed(
-        (r) =>
-          r.linked ||
-          r.completedImport ||
-          (r.classification !== null && r.classification !== "uncertain"),
-      ),
-    ),
-    email_original_missing: when(
-      (r) =>
-        !r.historyHeld &&
-        (r.classification === "related" || r.classification === "uncertain"),
-      observed(
-        (r) =>
-          r.orderMailId !== null &&
-          r.contentClearedAt === null &&
-          (r.hasRetainedText === true || r.hasRetainedAttachment),
-      ),
-    ),
-    email_preview_missing: when(
-      (r) => r.classification === "related" && !r.linked,
-      observed((r) => r.hasCurrentPreview),
-    ),
-    email_not_imported: when(
-      (r) => r.classification === "related",
+    email_relevance_undecided: {
+      when: { historyHeld: false },
+      pass: {
+        any: [
+          { linked: true },
+          { completedImport: true },
+          { classification: not(null, "uncertain") },
+        ],
+      },
+    },
+    email_original_missing: {
+      when: { historyHeld: false, classification: ["related", "uncertain"] },
+      pass: {
+        orderMailId: present,
+        contentClearedAt: null,
+        any: [{ hasRetainedText: true }, { hasRetainedAttachment: true }],
+      },
+    },
+    email_preview_missing: {
+      when: { classification: "related", linked: false },
+      pass: { hasCurrentPreview: true },
+    },
+    email_not_imported: {
+      when: { classification: "related" },
       // A completed batch can leave individual sources waiting for evidence.
       // A live link still counts while the Email status catches up.
-      observed(
-        (r) =>
-          r.linked ||
-          (r.status !== emailStatus.enum.unsettled && r.completedImport) ||
-          r.completedShipment,
-      ),
-    ),
+      pass: {
+        any: [
+          { linked: true },
+          { status: not(emailStatus.enum.unsettled), completedImport: true },
+          { completedShipment: true },
+        ],
+      },
+    },
   },
 });
 

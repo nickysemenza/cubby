@@ -11,47 +11,75 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, shipment, shipmentObservation } from "~/server/db/schema";
 import { loadShipmentQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
 const SHIPMENT_QUALITY_RULES_VERSION = 6;
-
-type ShipmentQualityRecord = Awaited<
-  ReturnType<typeof loadShipmentQualityRecords>
->[number];
-const observed = qualityCheck.observed<ShipmentQualityRecord>;
 
 export const shipmentChecks = defineStoredEntityChecks({
   entity: "shipment",
   table: shipment,
   rulesVersion: SHIPMENT_QUALITY_RULES_VERSION,
   load: loadShipmentQualityRecords,
+  facts: {
+    purchaseId: "linked purchase",
+    livePurchaseId: "current purchase",
+    purchaseAssociationReviewed: "reviewed as not a purchase",
+    itemConflict: "has item conflict",
+  },
   checks: {
-    shipment_purpose: observed((r) => r.purpose !== "unknown"),
+    shipment_purpose: { pass: { purpose: not("unknown") } },
     // Reviewed null is a deliberate non-purchase decision; a deleted link is not.
-    shipment_purchase_association: observed((r) =>
-      r.purchaseId !== null
-        ? r.livePurchaseId !== null
-        : r.purchaseAssociationReviewed,
-    ),
-    shipment_tracking_progress: observed(
-      (r) =>
-        r.events.some(movement) &&
-        r.events.some((event) => event.kind === "delivered"),
-    ),
-    shipment_milestone_dates: observed(
-      (r) =>
-        r.events.some((event) => movement(event) && dated(event)) &&
-        r.events.some((event) => event.kind === "delivered" && dated(event)),
-    ),
-    shipment_contents: qualityCheck.when(
-      (r: ShipmentQualityRecord) =>
-        r.livePurchaseId !== null && expectsPurchaseItems(r.purpose),
-      observed((r) => r.hasItems),
-    ),
-    shipment_item_integrity: observed((r) => !r.itemConflict),
-    shipment_chronology: observed((r) => r.milestones.conflicts.length === 0),
+    shipment_purchase_association: {
+      pass: {
+        any: [
+          { purchaseId: present, livePurchaseId: present },
+          { purchaseId: null, purchaseAssociationReviewed: true },
+        ],
+      },
+    },
+    shipment_tracking_progress: {
+      pass: {
+        custom: {
+          label: "has a movement event and a delivered event",
+          test: (r) =>
+            r.events.some(movement) &&
+            r.events.some((event) => event.kind === "delivered"),
+        },
+      },
+    },
+    shipment_milestone_dates: {
+      pass: {
+        custom: {
+          label: "a movement event and a delivered event are dated",
+          test: (r) =>
+            r.events.some((event) => movement(event) && dated(event)) &&
+            r.events.some(
+              (event) => event.kind === "delivered" && dated(event),
+            ),
+        },
+      },
+    },
+    shipment_contents: {
+      when: {
+        livePurchaseId: present,
+        custom: {
+          label: "purpose expects purchased items",
+          test: (r) => expectsPurchaseItems(r.purpose),
+        },
+      },
+      pass: { hasItems: true },
+    },
+    shipment_item_integrity: { pass: { itemConflict: false } },
+    shipment_chronology: {
+      pass: {
+        custom: {
+          label: "milestone dates agree",
+          test: (r) => r.milestones.conflicts.length === 0,
+        },
+      },
+    },
   },
 });
 

@@ -5,15 +5,11 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { financialAccount, ledgerParty } from "~/server/db/retained-tables";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { filled } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
 const LEDGER_PARTY_QUALITY_RULES_VERSION = 2;
-
-type LedgerPartyQualityRecord = Awaited<
-  ReturnType<typeof loadLedgerPartyQualityRecords>
->[number];
 
 export const ledgerPartyChecks = defineStoredEntityChecks({
   entity: "ledgerParty",
@@ -22,12 +18,10 @@ export const ledgerPartyChecks = defineStoredEntityChecks({
   load: loadLedgerPartyQualityRecords,
   checks: {
     // Only household members are expected to map at least one account.
-    ledger_party_financial_account: qualityCheck.when(
-      (record: LedgerPartyQualityRecord) => record.kind === "member",
-      qualityCheck.hasRelated(
-        (record: LedgerPartyQualityRecord) => record.financialAccounts,
-      ),
-    ),
+    ledger_party_financial_account: {
+      when: { kind: "member" },
+      pass: { financialAccounts: filled },
+    },
   },
 });
 

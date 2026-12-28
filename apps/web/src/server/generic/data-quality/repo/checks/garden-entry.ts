@@ -1,12 +1,12 @@
 import { sql } from "drizzle-orm";
 
-import { hasText } from "~/lib/text-whitespace";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { gardenEntry } from "~/server/db/retained-tables";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
+import { filled } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const loadGardenEntryQualityRecords = qualityCheck.records(
+const loadGardenEntryQualityRecords = qualityRecords(
   "gardenEntry",
   gardenEntry,
   {
@@ -27,26 +27,20 @@ const loadGardenEntryQualityRecords = qualityCheck.records(
 /** Bump when the rules or their declared scoring metadata change. */
 const GARDEN_ENTRY_QUALITY_RULES_VERSION = 2;
 
-type GardenEntryQualityRecord = Awaited<
-  ReturnType<typeof loadGardenEntryQualityRecords>
->[number];
-
 export const gardenEntryChecks = defineStoredEntityChecks({
   entity: "gardenEntry",
   table: gardenEntry,
   rulesVersion: GARDEN_ENTRY_QUALITY_RULES_VERSION,
   load: loadGardenEntryQualityRecords,
   checks: {
-    gardenentry_display_image: qualityCheck.hasImage,
-    garden_entry_note: qualityCheck.when(
-      (record: GardenEntryQualityRecord) => record.kind === "note",
-      qualityCheck.observed<GardenEntryQualityRecord>(
-        (record) => hasText(record.notes) || record.hasOwnPhoto,
-      ),
-    ),
-    garden_entry_harvest_amount: qualityCheck.when(
-      (record: GardenEntryQualityRecord) => record.kind === "harvest",
-      qualityCheck.required("harvestAmount"),
-    ),
+    gardenentry_display_image: { pass: { hasDisplayImage: true } },
+    garden_entry_note: {
+      when: { kind: "note" },
+      pass: { any: [{ notes: filled }, { hasOwnPhoto: true }] },
+    },
+    garden_entry_harvest_amount: {
+      when: { kind: "harvest" },
+      pass: { harvestAmount: filled },
+    },
   },
 });

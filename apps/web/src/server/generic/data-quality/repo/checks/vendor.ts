@@ -5,7 +5,6 @@ import {
 import { imageAssociationRole } from "@cubby/schemas/image-processing";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import {
-  type VendorKind,
   vendorKind,
   vendorOrderEvidence,
 } from "@cubby/schemas/vendor-import-fields";
@@ -21,7 +20,12 @@ import { vendor } from "~/server/db/retained-tables";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import {
+  type Condition,
+  filled,
+  not,
+  present,
+} from "~/server/generic/data-quality/repo/rules";
 import {
   defineStoredEntityChecks,
   type PurchaseVisibility,
@@ -58,6 +62,15 @@ const livePurchases = (t: typeof vendor, visible?: PurchaseVisibility) => sql`
     AND ${notDeleted("dq_vendor_purchase")} ${visible ? sql`AND ${visible.includes(sql`dq_vendor_purchase.id`)}` : sql``}
 `;
 
+const hasSeveralPurchases = (t: typeof vendor, visible?: PurchaseVisibility) =>
+  sql`EXISTS (${livePurchases(t, visible)} OFFSET 2)`;
+
+const brandsProducts = (t: typeof vendor) => sql`EXISTS (
+  SELECT 1 FROM "Product" dq_brand_product
+  WHERE dq_brand_product."brandId" = ${outer(t.id)}
+    AND ${notDeleted("dq_brand_product")}
+)`;
+
 // Logos and websites are business identity; an individual Vendor has neither.
 const catalogResearchApplies = (
   t: typeof vendor,
@@ -65,12 +78,8 @@ const catalogResearchApplies = (
 ) => sql`
   ${t.systemKey} IS NULL AND ${t.kind} <> ${individualKind} AND (
     ${t.orderEvidence} IN (${availableOrderEvidence})
-    OR EXISTS (
-      SELECT 1 FROM "Product" dq_brand_product
-      WHERE dq_brand_product."brandId" = ${outer(t.id)}
-        AND ${notDeleted("dq_brand_product")}
-    )
-    OR EXISTS (${livePurchases(t, visible)} OFFSET 2)
+    OR ${brandsProducts(t)}
+    OR ${hasSeveralPurchases(t, visible)}
   )
 `;
 
@@ -107,22 +116,62 @@ const liveChecks = (t: typeof vendor, visible?: PurchaseVisibility) => ({
     WHEN cardinality(${t.browserDomains}) > 0 OR cardinality(${t.orderEmailSenders}) > 0 THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
+type VendorQualityRecord = Awaited<
+  ReturnType<typeof loadVendorQualityRecords>
+>[number];
+
+// `catalogResearchApplies` is the same rule in SQL for snapshot reads.
+const researched: Condition<VendorQualityRecord> = {
+  systemKey: null,
+  kind: not(vendorKind.enum.individual),
+  any: [
+    { orderEvidence: ["online_account", "receipt_only"] },
+    { brandsProducts: true },
+    { hasSeveralPurchases: true },
+  ],
+};
+
 export const vendorChecks = defineStoredEntityChecks({
   entity: "vendor",
   table: vendor,
   rulesVersion: VENDOR_QUALITY_RULES_VERSION,
   load: loadVendorQualityRecords,
   liveChecks,
+  facts: {
+    systemKey: "system vendor",
+    hasSeveralPurchases: "has at least 3 purchases",
+    brandsProducts: "brand of a product",
+  },
   checks: {
-    vendor_display_image: qualityCheck.when<{
-      kind: VendorKind;
-      hasDisplayImage: boolean;
-    }>((r) => r.kind !== vendorKind.enum.individual, qualityCheck.hasImage),
-    vendor_order_evidence: (r) => r.vendor_order_evidence,
-    vendor_order_evidence_conflict: (r) => r.vendor_order_evidence_conflict,
-    vendor_logo: (r) => r.vendor_logo,
-    vendor_website: (r) => r.vendor_website,
-    vendor_capture_routing: (r) => r.vendor_capture_routing,
+    vendor_display_image: {
+      when: { kind: not(vendorKind.enum.individual) },
+      pass: { hasDisplayImage: true },
+    },
+    vendor_order_evidence: {
+      when: { hasPurchase: true },
+      pass: { orderEvidence: present },
+    },
+    vendor_order_evidence_conflict: {
+      pass: {
+        any: [
+          { orderEvidence: not("not_expected") },
+          { itemizationExpectation: not("required") },
+        ],
+      },
+    },
+    vendor_logo: { when: researched, pass: { hasLogo: true } },
+    vendor_website: { when: researched, pass: { website: filled } },
+    vendor_capture_routing: {
+      when: {
+        systemKey: null,
+        kind: not(vendorKind.enum.individual),
+        orderEvidence: "online_account",
+        hasPurchase: true,
+      },
+      pass: {
+        any: [{ browserDomains: filled }, { orderEmailSenders: filled }],
+      },
+    },
   },
 });
 
@@ -136,7 +185,16 @@ async function loadVendorQualityRecords(
       id: vendor.id,
       shortcode: vendor.shortcode,
       kind: vendor.kind,
-      ...liveChecks(vendor),
+      systemKey: vendor.systemKey,
+      orderEvidence: vendor.orderEvidence,
+      itemizationExpectation: vendor.itemizationExpectation,
+      website: vendor.website,
+      browserDomains: vendor.browserDomains,
+      orderEmailSenders: vendor.orderEmailSenders,
+      hasPurchase: sql<boolean>`EXISTS (${livePurchases(vendor)})`,
+      hasSeveralPurchases: sql<boolean>`${hasSeveralPurchases(vendor)}`,
+      brandsProducts: sql<boolean>`${brandsProducts(vendor)}`,
+      hasLogo: sql<boolean>`${hasDisplayableLogo(vendor)}`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(
         "vendor",
         outer(vendor.id),

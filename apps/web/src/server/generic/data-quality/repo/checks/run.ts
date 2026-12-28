@@ -8,7 +8,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { photoRunImage, run, runOperation } from "~/server/db/retained-tables";
 import { loadRunQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { filled, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
@@ -16,11 +16,18 @@ const RUN_QUALITY_RULES_VERSION = 2;
 type RunQualityRecord = Awaited<
   ReturnType<typeof loadRunQualityRecords>
 >[number];
-const observed = qualityCheck.observed<RunQualityRecord>;
 
 // `related.expense` is `detailOnly: true`, so only live detail hydration invokes
 // `pairs`, immediately after `loadRunQualityRecords` primes this lazy hook.
 let acceptedOrderLinesForObservations: ((observations: SQL) => SQL) | undefined;
+
+const targetSettled = (target: RunQualityRecord["outcomes"][number]) =>
+  (target.state === "completed" ||
+    target.state === "skipped" ||
+    target.state === "unavailable") &&
+  target.outcome !== null &&
+  target.completedAt !== null &&
+  (target.state === "completed" || hasText(target.warning));
 
 export const runChecks = defineStoredEntityChecks({
   entity: "run",
@@ -55,36 +62,48 @@ export const runChecks = defineStoredEntityChecks({
       },
     },
   },
+  facts: {
+    actorName: "actor",
+    endedAt: "end time",
+    outcomes: "target outcomes",
+  },
   checks: {
-    run_attribution: qualityCheck.required("actorName"),
-    run_timeline: observed((r) =>
-      r.endedAt === null
-        ? r.status !== "completed" &&
-          r.status !== "failed" &&
-          r.status !== "dispatch_failed"
-        : r.endedAt >= r.startedAt,
-    ),
-    run_target_outcomes: qualityCheck.when(
-      (r: RunQualityRecord) =>
-        r.status === "completed" &&
-        (r.purpose === "purchase_validation" ||
-          r.purpose === "product_enrichment" ||
-          r.purpose === "photo_inventory"),
+    run_attribution: { pass: { actorName: filled } },
+    run_timeline: {
+      pass: {
+        any: [
+          {
+            endedAt: null,
+            status: not("completed", "failed", "dispatch_failed"),
+          },
+          {
+            endedAt: present,
+            custom: {
+              label: "ended on or after it started",
+              test: (r) => r.endedAt !== null && r.endedAt >= r.startedAt,
+            },
+          },
+        ],
+      },
+    },
+    run_target_outcomes: {
+      when: {
+        status: "completed",
+        purpose: [
+          "purchase_validation",
+          "product_enrichment",
+          "photo_inventory",
+        ],
+      },
       // Generic receipts are immutable history; only photo membership is a live roster.
-      observed(
-        (r) =>
-          r.outcomes.length > 0 &&
-          r.outcomes.every(
-            (target) =>
-              (target.state === "completed" ||
-                target.state === "skipped" ||
-                target.state === "unavailable") &&
-              target.outcome !== null &&
-              target.completedAt !== null &&
-              (target.state === "completed" || hasText(target.warning)),
-          ),
-      ),
-    ),
+      pass: {
+        outcomes: filled,
+        custom: {
+          label: "every target finished with an outcome",
+          test: (r) => r.outcomes.every(targetSettled),
+        },
+      },
+    },
   },
 });
 

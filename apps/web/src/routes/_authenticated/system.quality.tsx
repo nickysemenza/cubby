@@ -1,3 +1,4 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
@@ -9,6 +10,9 @@ import { pageTitle } from "~/lib/page-title";
 const searchSchema = z.object({
   // An unknown view shows the scorecard rather than a route error.
   view: qualityView.optional().catch(undefined),
+  /** The rubric's record type and the record checked against it. */
+  entity: z.enum(scoredEntities).optional().catch(undefined),
+  record: z.string().optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/system/quality")({

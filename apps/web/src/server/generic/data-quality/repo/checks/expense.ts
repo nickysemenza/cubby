@@ -14,7 +14,14 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, purchase } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadExpenseQualityCheckHooks } from "~/server/entity-kernel/plugins";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import {
+  atMost,
+  filled,
+  not,
+  over,
+  present,
+  under,
+} from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
@@ -80,12 +87,6 @@ const expenseDecisionDirtyPredicate = (alias: string): SQL => {
   )`;
 };
 
-type ExpenseQualityRecord = Awaited<
-  ReturnType<typeof loadExpenseQualityRecords>
->[number];
-const observed = qualityCheck.observed<ExpenseQualityRecord>;
-const when = qualityCheck.when<ExpenseQualityRecord>;
-
 export const expenseChecks = defineStoredEntityChecks({
   entity: "expense",
   table: expense,
@@ -98,55 +99,66 @@ export const expenseChecks = defineStoredEntityChecks({
   dirtyPredicates: {
     Decision: expenseDecisionDirtyPredicate,
   },
+  facts: {
+    future: "planned",
+    lineKind: "line type",
+    costAccountedElsewhere: "covered elsewhere",
+    categoryMissing: "missing a category",
+  },
   checks: {
-    expense_label: observed((r) => r.name.trim().length > 0),
-    expense_receipt_role: when(
-      (r) => !r.future,
-      observed((r) => r.lineKind !== "unclassified"),
-    ),
+    expense_label: { pass: { name: filled } },
+    expense_receipt_role: {
+      when: { future: false },
+      pass: { lineKind: not("unclassified") },
+    },
     // Planned lines and unpriced itemization/foreign lines whose money is
     // accounted for elsewhere may have null USD cost. Zero is a recorded cost.
-    expense_cost: when(
-      (r) => !r.future && !r.costAccountedElsewhere,
-      observed((r) => r.cost !== null),
-    ),
-    expense_spending_category: when(
-      (r) => !r.future,
-      observed((r) => !r.categoryMissing),
-    ),
+    expense_cost: {
+      when: { future: false, costAccountedElsewhere: false },
+      pass: { cost: present },
+    },
+    expense_spending_category: {
+      when: { future: false },
+      pass: { categoryMissing: false },
+    },
     // Mirrors the order's `purchase_itemization` check for live, non-future
     // principal lines. Any Purchase with a live Expense cannot be
     // `awaitingOrderDetails` (that notice rule applies only to empty Purchases).
-    expense_itemization: when(
-      (r) =>
-        !r.future &&
-        r.lineKind === "principal" &&
-        r.purchaseItemizationExpected,
-      observed((r) => r.productId !== null || r.purchaseItemized),
-    ),
+    expense_itemization: {
+      when: {
+        future: false,
+        lineKind: "principal",
+        purchaseItemizationExpected: true,
+      },
+      pass: { any: [{ productId: present }, { purchaseItemized: true }] },
+    },
     // Zero-cost discards and free/conveyed ledger entries have no vendor purchase.
-    expense_purchase: when(
-      (r) => !r.future && r.lineKind === "principal" && r.cost !== 0,
-      observed((r) => r.purchaseId !== null),
-    ),
+    expense_purchase: {
+      when: { future: false, lineKind: "principal", cost: not(0) },
+      pass: { purchaseId: present },
+    },
     // Only merchandise expected by the domain policy feeds the unit ledger.
-    expense_quantity: when(
-      (r) => !r.future && r.productExpected,
-      observed((r) => r.productQuantity !== null),
-    ),
-    expense_quantity_sign: when(
-      (r) => !r.future && r.productQuantity !== null,
-      observed(
-        (r) =>
-          r.productQuantity! > 0 ||
-          (r.productQuantity! < 0 && (r.cost === null || r.cost <= 0)) ||
-          (r.productQuantity === 0 && r.cost !== null && r.cost < 0),
-      ),
-    ),
-    expense_product_resolution: when(
-      (r) => r.productExpected,
-      observed((r) => r.productId !== null),
-    ),
+    expense_quantity: {
+      when: { future: false, productExpected: true },
+      pass: { productQuantity: present },
+    },
+    expense_quantity_sign: {
+      when: { future: false, productQuantity: present },
+      pass: {
+        any: [
+          { productQuantity: over(0) },
+          {
+            productQuantity: under(0),
+            any: [{ cost: null }, { cost: atMost(0) }],
+          },
+          { productQuantity: 0, cost: under(0) },
+        ],
+      },
+    },
+    expense_product_resolution: {
+      when: { productExpected: true },
+      pass: { productId: present },
+    },
   },
 });
 

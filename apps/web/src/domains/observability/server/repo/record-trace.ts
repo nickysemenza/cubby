@@ -15,6 +15,7 @@ import { readRecordHops } from "~/domains/observability/server/repo/record-trace
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
+import { memberVisibleEntitySql } from "~/server/entity-kernel/repo/member-visible-entity";
 import { createAppError } from "~/server/errors/app-error";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -69,11 +70,7 @@ export async function readRecordTrace(
       entity: z.enum(shortcodeEntities),
     }),
     sql`WITH
-    visible AS NOT MATERIALIZED (SELECT e.* FROM "Entity" e WHERE ${notDeleted("e")}
-      AND (e.kind<>${kind.vendorAccount} OR EXISTS(SELECT FROM "VendorAccount" va WHERE va.id=e.id AND ${notDeleted("va")} AND va."ledgerPartyId"=${member}::uuid))
-      AND (e.kind<>${kind.email} OR EXISTS(SELECT FROM "Email" m WHERE ${notDeleted("m")} AND m.id=e.id AND m."ledgerPartyId"=${member}::uuid))
-      AND (e.kind<>${kind.shopOrder} OR EXISTS(SELECT FROM "ShopOrder" o WHERE ${notDeleted("o")} AND o.id=e.id AND o."ledgerPartyId"=${member}::uuid))
-      AND (e.kind<>${kind.run} OR EXISTS(SELECT FROM "Run" r WHERE ${notDeleted("r")} AND r.id=e.id AND (r."ledgerPartyId" IS NULL OR r."ledgerPartyId"=${member}::uuid)))),
+    visible AS NOT MATERIALIZED (SELECT e.* FROM "Entity" e WHERE ${notDeleted("e")} AND ${memberVisibleEntitySql(member)}),
     root AS (${rootQuery}),
     seed_mail AS (
       SELECT m.id FROM "Email" m JOIN root r ON r.id=m.id WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid

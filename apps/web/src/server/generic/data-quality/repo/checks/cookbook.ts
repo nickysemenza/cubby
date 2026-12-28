@@ -10,7 +10,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadFieldExplanationEvidenceHooks } from "~/server/entity-kernel/plugins";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const coverRole = sqlEnumConstant(
@@ -20,10 +20,6 @@ const coverRole = sqlEnumConstant(
 
 const COOKBOOK_QUALITY_RULES_VERSION = 3;
 
-type CookbookQualityRecord = Awaited<
-  ReturnType<typeof loadCookbookQualityRecords>
->[number];
-const observed = qualityCheck.observed<CookbookQualityRecord>;
 const cookbookColumn = (column: string) =>
   sql`"Cookbook".${sql.identifier(column)}`;
 
@@ -33,12 +29,17 @@ export const cookbookChecks = defineStoredEntityChecks({
   rulesVersion: COOKBOOK_QUALITY_RULES_VERSION,
   load: loadCookbookQualityRecords,
   checks: {
-    cookbook_display_image: qualityCheck.hasImage,
-    cookbook_import_incomplete: observed(
-      (record) => record.sourceRecipeCount <= record.liveRecipeCount,
-    ),
-    cookbook_cover: observed((record) => record.hasDisplayableCover),
-    cookbook_product: observed((record) => record.productId !== null),
+    cookbook_display_image: { pass: { hasDisplayImage: true } },
+    cookbook_import_incomplete: {
+      pass: {
+        custom: {
+          label: "every source recipe imported",
+          test: (r) => r.sourceRecipeCount <= r.liveRecipeCount,
+        },
+      },
+    },
+    cookbook_cover: { pass: { hasDisplayableCover: true } },
+    cookbook_product: { pass: { productId: present } },
   },
 });
 

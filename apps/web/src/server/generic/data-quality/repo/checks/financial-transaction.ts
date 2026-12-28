@@ -8,11 +8,12 @@ import {
 import { loadFinancialTransactionQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import {
   hasOpenNeedsYouQuestionSql,
-  qualityCheck,
+  qualityRecords,
 } from "~/server/generic/data-quality/repo/builders";
+import { filled, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
-const loadFinancialTransactionQualityRecords = qualityCheck.records(
+const loadFinancialTransactionQualityRecords = qualityRecords(
   "financialTransaction",
   financialTransaction,
   async () => {
@@ -49,57 +50,57 @@ const loadFinancialTransactionQualityRecords = qualityCheck.records(
 
 /** Bump when the rules or their declared scoring metadata change. */
 const FINANCIAL_TRANSACTION_QUALITY_RULES_VERSION = 4;
-type FinancialTransactionQualityRecord = Awaited<
-  ReturnType<typeof loadFinancialTransactionQualityRecords>
->[number];
-const observed = qualityCheck.observed<FinancialTransactionQualityRecord>;
-const when = qualityCheck.when<FinancialTransactionQualityRecord>;
-const incomplete = (value: string) =>
-  value === "missing" || value === "partial";
-
 export const financialTransactionChecks = defineStoredEntityChecks({
   entity: "financialTransaction",
   table: financialTransaction,
   rulesVersion: FINANCIAL_TRANSACTION_QUALITY_RULES_VERSION,
   load: loadFinancialTransactionQualityRecords,
+  facts: {
+    allocationDefect: "has allocation defect",
+    hasOpenNeedsYou: "has open question",
+    requiresBooking: "has to be booked",
+    expectation: "itemization expectation",
+    products: "product status",
+  },
   checks: {
-    financial_transaction_allocation_integrity: observed(
-      (r) => !r.allocationDefect,
-    ),
-    financial_transaction_date: when(
-      (r) => r.status !== "void",
-      observed((r) => r.postedDate !== null || r.transactionDate !== null),
-    ),
-    financial_transaction_needs_you: observed((r) => !r.hasOpenNeedsYou),
-    financial_transaction_classification: when(
-      (r) => r.status !== "void",
-      observed((r) => r.kind !== "other"),
-    ),
-    financial_transaction_allocation: when(
-      (r) => r.requiresBooking,
-      observed((r) => r.hasAllocation),
-    ),
-    financial_transaction_merchant: when(
-      (r) => r.requiresBooking,
-      qualityCheck.required("merchant"),
-    ),
-    financial_transaction_itemization_expectation: when(
-      (r) => r.requiresBooking,
-      observed((r) => r.expectation !== "unknown"),
-    ),
-    financial_transaction_booking: when(
-      (r) => r.requiresBooking,
-      observed((r) => !incomplete(r.booking)),
-    ),
-    financial_transaction_itemization: when(
-      (r) => r.requiresBooking && r.expectation === "required",
-      observed((r) => !incomplete(r.itemization)),
-    ),
-    financial_transaction_products: when(
-      (r) =>
-        r.requiresBooking &&
-        (incomplete(r.products) || r.products === "present"),
-      observed((r) => !incomplete(r.products)),
-    ),
+    financial_transaction_allocation_integrity: {
+      pass: { allocationDefect: false },
+    },
+    financial_transaction_date: {
+      when: { status: not("void") },
+      pass: { any: [{ postedDate: present }, { transactionDate: present }] },
+    },
+    financial_transaction_needs_you: { pass: { hasOpenNeedsYou: false } },
+    financial_transaction_classification: {
+      when: { status: not("void") },
+      pass: { kind: not("other") },
+    },
+    financial_transaction_allocation: {
+      when: { requiresBooking: true },
+      pass: { hasAllocation: true },
+    },
+    financial_transaction_merchant: {
+      when: { requiresBooking: true },
+      pass: { merchant: filled },
+    },
+    financial_transaction_itemization_expectation: {
+      when: { requiresBooking: true },
+      pass: { expectation: not("unknown") },
+    },
+    financial_transaction_booking: {
+      when: { requiresBooking: true },
+      pass: { booking: not("missing", "partial") },
+    },
+    financial_transaction_itemization: {
+      when: { requiresBooking: true, expectation: "required" },
+      pass: { itemization: not("missing", "partial") },
+    },
+    financial_transaction_products: {
+      when: {
+        requiresBooking: true,
+        products: ["missing", "partial", "present"],
+      },
+      pass: { products: not("missing", "partial") },
+    },
   },
 });

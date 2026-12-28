@@ -1,7 +1,5 @@
-import type { LocationType } from "@cubby/schemas/values/location-type-theme";
 import { and, sql } from "drizzle-orm";
 
-import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -10,17 +8,11 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { location } from "~/server/db/retained-tables";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
+import { filled } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 const LOCATION_QUALITY_RULES_VERSION = 2;
 
-type LocationQualityRecord = Awaited<
-  ReturnType<typeof loadLocationQualityRecords>
->[number];
-const observed = qualityCheck.observed<LocationQualityRecord>;
-const when = qualityCheck.when<LocationQualityRecord>;
-const furnitureLocationType: LocationType = "furniture";
 const locationColumn = (column: string) =>
   sql`"Location".${sql.identifier(column)}`;
 
@@ -29,17 +21,22 @@ export const locationChecks = defineStoredEntityChecks({
   table: location,
   rulesVersion: LOCATION_QUALITY_RULES_VERSION,
   load: loadLocationQualityRecords,
+  facts: {
+    hasAttachedDisplayableImage: "has photo",
+    aiDescription: "AI description",
+    hasInventoryForProduct: "has inventory of its product",
+  },
   checks: {
-    location_display_image: qualityCheck.hasImage,
-    location_ai_description: when(
-      (record) => record.hasAttachedDisplayableImage,
-      observed((record) => hasText(record.aiDescription)),
-    ),
+    location_display_image: { pass: { hasDisplayImage: true } },
+    location_ai_description: {
+      when: { hasAttachedDisplayableImage: true },
+      pass: { aiDescription: filled },
+    },
     // Furniture is the place itself; live inventory of its Product counts it twice.
-    location_furniture_counted: when(
-      (record) => record.type === furnitureLocationType,
-      observed((record) => !record.hasInventoryForProduct),
-    ),
+    location_furniture_counted: {
+      when: { type: "furniture" },
+      pass: { hasInventoryForProduct: false },
+    },
   },
 });
 

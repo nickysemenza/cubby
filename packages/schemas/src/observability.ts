@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { shipmentEstimateBounds } from "./shipment-evidence";
-import { scoredEntities } from "./generated/data-quality-checks.gen";
 import {
   googleCalendarKindSchema,
   googleCalendarReceiptStatusSchema,
@@ -11,7 +10,6 @@ import {
   evidenceRoute,
   householdDataSourceKey,
 } from "./data-sources";
-import { entityQualityCheckState, qualityCounts } from "./data-quality-shape";
 import {
   ledgerPartyShortcode,
   recipeShortcode,
@@ -264,24 +262,6 @@ export const sourcesOverviewData = z.object({
     textVectorsMissing: count,
   }),
 });
-export const qualityComparisonInput = z.strictObject({
-  entity: z.enum(scoredEntities),
-  openOnly: z.boolean(),
-  offset: z.int().nonnegative(),
-});
-export const qualityComparison = z.object({
-  rows: z.array(
-    z.object({
-      shortcode: z.string(),
-      computedAt: z.iso.datetime().nullable(),
-      checks: z.record(z.string(), entityQualityCheckState),
-      notApplicable: count,
-      unassessed: count,
-      ...qualityCounts,
-    }),
-  ),
-  hasMore: z.boolean(),
-});
 export const recipeCoverageInput = z.strictObject({
   after: recipeShortcode.optional(),
 });
@@ -319,6 +299,10 @@ export const qualityOverviewData = z.object({
         terminalExempt: count,
         diagnosticGaps: count.optional(),
       }),
+      /** Published records each check applies to and has a gap on, by check id. Unlike `blockers`, a gap waiting on evidence is not open here, so the number matches the list filter it links to. Absent on snapshots retained before it was counted. */
+      checkCounts: z
+        .record(z.string(), z.object({ open: count, applicable: count }))
+        .optional(),
     }),
   ),
   externalIdMatrix: z.array(
