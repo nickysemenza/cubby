@@ -13,6 +13,7 @@ import {
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
 import type { Principal } from "~/server/http/authenticate";
 import { recordMcpToolCall } from "~/server/observability/analytics-engine";
+import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
 
 import {
   purchaseRepairReadBinding,
@@ -95,6 +96,11 @@ export const readRepair = (
   args: unknown,
   signal: AbortSignal,
 ) => invokeRepair(read!, principal, args, signal);
+
+/** Load the binding and handler used by Pi's initial repair context read. */
+export async function prepareRepairContextRead(): Promise<void> {
+  await Promise.all([read!.load(), loadOperationHandler("run.repairContext")]);
+}
 
 /** The Run's writes, through the same writer and checks as standard MCP. */
 export const writeRepair = (

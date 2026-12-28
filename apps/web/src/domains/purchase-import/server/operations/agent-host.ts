@@ -1237,8 +1237,21 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     return withWorkerInvocation(
       "purchase-agent.dispatch",
-      () =>
-        this.runUnderClaim(
+      () => {
+        if (!this.agent && this.ctx.id.name?.startsWith("purchase-repair:")) {
+          // Only module loading overlaps admission. The real calls still
+          // acquire their own database scopes and check the active claim.
+          this.ctx.waitUntil(
+            Promise.resolve()
+              .then(() => runServiceStub(this.ctx).prepareRepair())
+              .catch((error: unknown) => {
+                serviceLog.debug("repair service preparation failed", {
+                  error,
+                });
+              }),
+          );
+        }
+        return this.runUnderClaim(
           claim,
           async () => {
             memoryCheckpoint("agent.dispatch.start");
@@ -1267,7 +1280,8 @@ class PurchaseImportRunAgentHost
             }
           },
           { accepted: false },
-        ),
+        );
+      },
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
     );
   }

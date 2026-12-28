@@ -267,7 +267,7 @@ describe("non-agent host service authority", () => {
       losesAnswer?: () => boolean;
     } = {},
   ) {
-    const stub: RunServiceRpc = {
+    const stub: Pick<RunServiceRpc, "call"> = {
       call: async (sentTurn, method, args, caller) => {
         const answer = await executeRunServiceCall(
           env,
